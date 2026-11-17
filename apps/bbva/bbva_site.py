@@ -888,7 +888,10 @@ def listed_rows(page, config=None, fresh=False, scope=None):
         present = False
     stale = (fresh or not _cache or _cache[0] is not page or not present
              or time.monotonic() - _cache[1] > 120)
-    if not stale and scope["day"] is not None and scope["day"] in _cache[3]:
+    # A day compared whole with each day left unasked, never looked for
+    # inside another.
+    if (not stale and scope["day"] is not None
+            and any(day == scope["day"] for day in _cache[3])):
         stale = True
     if not stale and scope["day"] is None and _cache[3]:
         stale = True

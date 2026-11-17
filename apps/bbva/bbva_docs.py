@@ -510,9 +510,9 @@ class App:
             # a Resume after it says to run All, which lists them.
             print(f"{counts['unasked']} message(s) older than the Pilot's documents were not "
                   "opened. A full run lists them.")
-        else:
-            # The whole list is in, and only now may a Resume that carries
-            # on from it call the run finished (paperpull_core.listing).
+        # The whole list is in, and only now may a Resume that carries on
+        # from it call the run finished (paperpull_core.listing).
+        if not counts.get("unasked"):
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
         if counts.get("text_only_messages"):
