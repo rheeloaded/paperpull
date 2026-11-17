@@ -35,8 +35,21 @@ documents already downloaded.
 
 PaperPull uses the signed-in portal client for GET requests to the Postfach
 list, message details and PDF endpoints. It leaves the portal's separate
-mark-as-read action alone. Messages without PDF attachments are reported.
-The session and request headers stay in the browser.
+mark-as-read action alone. A message's details are asked for once, the
+first time it is listed, one at a time with a pause between, and again only
+to take a PDF not saved yet. What they named is kept in
+`message-attachments.json` beside `progress.json`. Whether asking for a
+message's details or its PDF marks it read at the bank has not been
+checked. Messages without attachments and attachments that are not PDFs
+are counted and said. An attachment that cannot be read is listed and fails
+with a note, and the next run asks for it again. The session and request
+headers stay in the browser.
+
+The list is read 20 messages a page. A page of 20 with no next page stops
+the listing rather than be taken as the last, so a Postfach of exactly 20,
+40 or 60 messages stops until the next message arrives. A sign-in that
+shows more than one customer stops the listing too, since only one has
+been seen.
 
 One contributor's account listed 26 PDFs across two pages, including six
 account statements. Three PDFs were saved and verified. A repeated pilot

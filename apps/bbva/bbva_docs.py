@@ -15,6 +15,13 @@ Filters: --year YYYY  --start-date YYYY-MM-DD  --end-date YYYY-MM-DD
 
 Downloads existing PDFs from the BBVA web Postfach using its signed-in
 portal client. PaperPull keeps its local document index and progress.
+
+READ-ONLY: this tool only sends GETs to the Postfach list, a message's
+detail and the PDF endpoints, and never calls the portal's mark-as-read
+action. A message's detail is asked for once, the first time it is listed,
+and again only to take a PDF not saved yet (bbva_site.listed_rows). Whether
+the bank marks a message read when its detail or its PDF is fetched has not
+been checked. Contributed by @MelleD (#209, #218).
 """
 from __future__ import annotations
 
@@ -173,6 +180,12 @@ class App:
         self.discovery = JsonStore(self.paths.discovery_json, self.paths.backups)
         self.progress.load()
         self.discovery.load()
+        # What each message's detail named, so a message is asked for once
+        # and never again (bbva_site.listed_rows).
+        self.messages = JsonStore(self.paths.root / "message-attachments.json",
+                                  self.paths.backups)
+        self.messages.load()
+        site.remember_in(self.messages)
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
@@ -493,9 +506,17 @@ class App:
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
-        skipped = site._summary.get("without_document", 0)
-        if skipped:
-            print(f"{skipped} Postfach item(s) have no downloadable attachment.")
+        counts = getattr(site, "_summary", {}) or {}
+        if counts.get("text_only_messages"):
+            print(f"{counts['text_only_messages']} message(s) have no attachment, and a message's "
+                  "own text is not saved.")
+        if counts.get("other_attachments"):
+            print(f"{counts['other_attachments']} message attachment(s) are not PDFs (a photo or "
+                  "a Word file, say), so they are left out. Open them in the Postfach yourself.")
+        if counts.get("refused"):
+            print(f"\n!! {counts['refused']} message attachment(s) could not be read as a PDF or "
+                  "as another kind of file. Each is listed, fails with a note, and is asked "
+                  "for again next run. Open them in the Postfach yourself.")
 
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -546,8 +567,7 @@ class App:
         # a quarantined / failed one should be retried.
         if state == State.NEEDS_MANUAL_REVIEW.value:
             p = rec.get("pdf_path", "")
-            return bool(p and Path(p).exists()
-                        and receipt_pdf.validate_pdf(Path(p), self.config["min_pdf_bytes"]).ok)
+            return receipt_pdf.copy_still_valid(p, self.config["min_pdf_bytes"])
         return False
 
     # -- processing --------------------------------------------------------
@@ -984,7 +1004,12 @@ class App:
             # are masked and JSON bodies are recorded as shape only.
             info["survey"] = site.survey(page)
             try:
-                docs = site.collect_documents(page)
+                # The kinds and years a run asks for, from the same config and
+                # command line, so a report lists what a run lists
+                # (test_every_diagnose_lists_as_its_discover_does).
+                docs = site.collect_documents(
+                    page, keep=scope.period_filter(self.args, self.config),
+                    config=self.config)
             except Exception as e:
                 # This read `except site.NotMapped`, a name no module in
                 # this repository defines. An except clause is evaluated

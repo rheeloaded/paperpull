@@ -1,0 +1,636 @@
+"""BBVA's own main against a made-up web Postfach, in a browser.
+
+Each run goes through the app's main as the panel starts it, with its real
+stores, index and files and a made-up config and output folder. The page is
+Playwright's own Chromium on web.bbva.de, every request answered by the
+route below and every name resolved to nowhere, so the app's own page
+script runs as it does at the bank, its import of the portal's client
+chunk included, and its listing, numbering, resolve_item and
+download_document all run. Every PDF carries the name of the document it
+is, so a file is known by its bytes and never by its name.
+
+The answers are the shapes the contributor mapped (bbva_site.py and the
+PR's own bridge test). Every customer, id, subject and date is invented.
+"""
+import base64
+import io
+import json
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from pypdf import PdfWriter
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import bbva_docs as docs
+import bbva_site as site
+from paperpull_core import storage as core_storage
+from paperpull_core.run_reporting import ListNotRead
+
+pw_api = pytest.importorskip("playwright.sync_api")
+
+APP = Path(__file__).resolve().parents[1]
+PORTAL = "https://web.bbva.de"
+API = "https://de-net.bbva.com"
+LIST = "/notifications/v0/virtual-mails"
+CUSTOMER = "C0000001"
+
+# Playwright's own Chromium, never a browser installed on this computer,
+# with every name resolved to nowhere so a request the route does not
+# answer cannot leave the machine.
+ARGS = ["--disable-extensions", "--disable-sync", "--no-first-run",
+        "--disable-background-networking", "--disable-component-update",
+        "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"]
+
+# The portal's client chunk, as the contributor found it, exporting the
+# client as r and its set-up as i.
+CLIENT_JS = """
+export const i = () => { window.__clientSetUp = (window.__clientSetUp || 0) + 1; };
+export const r = {aso: {request: async ({url, method, isDownload}) => {
+  const answer = await fetch(url, {method});
+  if (answer.status !== 200) throw {xhr: {status: answer.status}};
+  const model = isDownload ? await answer.blob() : await answer.json();
+  return {xhr: {status: answer.status}, model};
+}}};
+"""
+OTHER_JS = "export const i = () => {}; export const r = {aso: {request: async () => ({})}};"
+RENAMED_JS = "export const init = () => {}; export const client = {};"
+
+
+def pdf_of(document: str) -> bytes:
+    """A PDF that opens, with a page, carrying which document it is."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    writer.add_metadata({"/Subject": "document %s" % document})
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue().ljust(4000, b" ")
+
+
+def whose(body: bytes) -> str:
+    return body.split(b"(document ", 1)[1].split(b")", 1)[0].decode()
+
+
+def letter(name, subject="Kontoauszug", day="2031-02-02"):
+    """A CORRESPONDENCE row, a document of its own."""
+    return {"id": "r-" + name, "origin": "CORRESPONDENCE", "subject": subject,
+            "sendDate": day, "document": {"id": name}}
+
+
+def message(name, subject="Information", day="2031-03-02", attachments=None):
+    """A COMMUNICATION row. `attachments` is the detail's list, None for a
+    detail with no attachments key at all."""
+    return {"id": name, "origin": "COMMUNICATION", "subject": subject, "sendDate": day,
+            "attachments": attachments}
+
+
+def inline(document, name=None):
+    return {"name": name if name is not None else document + ".pdf",
+            "contentFile": base64.b64encode(pdf_of(document)).decode()}
+
+
+# A detail whose attachments key the bank sends as null.
+NULL = "null"
+
+
+def linked(message_id, name):
+    return {"name": name, "file": "/announcements/V01/%s/pdf/" % message_id}
+
+
+class Bank:
+    """What the bank answers. `rows` is the Postfach, newest first, read 20
+    at a time. A name in `refuse` answers that status ("list", "detail:<id>",
+    or a document's own name), a document in `not_pdf` answers an HTML page
+    in place of its PDF, and once the one in `signs_out` is asked for, every
+    answer is 401. `paging` changes how a page says what follows."""
+
+    def __init__(self):
+        self.rows = []
+        self.refuse = {}
+        self.not_pdf = set()
+        self.signs_out = None
+        self.paging = "next"
+        self.customers = [CUSTOMER]
+        self.modules = {"/js/icon-grT3st.js": CLIENT_JS}
+        self.asked = []
+        self.fetched = []
+        self.elsewhere = []
+
+    def page_html(self):
+        scripts = "".join('<script type="module" src="%s"></script>' % path
+                          for path in self.modules)
+        loads = "".join('fetch("%s%s?customerId=%s&paginationKey=000000000-0&pageSize=20");'
+                        % (API, LIST, c) for c in self.customers)
+        return ("<!doctype html><html><head><title>BBVA</title>%s</head><body><h1>Postfach</h1>"
+                "<script>%s</script></body></html>" % (scripts, loads))
+
+    def answer(self, route):
+        request = route.request
+        url = urlsplit(request.url)
+        if url.hostname == "web.bbva.de":
+            if url.path == "/index.html":
+                return route.fulfill(status=200, content_type="text/html", body=self.page_html())
+            if url.path in self.modules:
+                return route.fulfill(status=200, content_type="text/javascript",
+                                     body=self.modules[url.path])
+            return route.fulfill(status=404, body="")
+        if url.hostname != "de-net.bbva.com":
+            self.elsewhere.append(request.url)
+            return route.fulfill(status=404, body="")
+        assert request.method == "GET"
+        if self.signs_out == "all":
+            return self._send(route, 401, "text/html", "no")
+        if url.path == LIST:
+            return self._list(route, parse_qs(url.query))
+        parts = url.path.strip("/").split("/")
+        if parts[:2] == ["announcements", "V01"] and len(parts) == 3:
+            return self._detail(route, parts[2])
+        if parts[:2] == ["announcements", "V01"] and parts[3:] == ["pdf"]:
+            return self._file(route, "file" + parts[2])
+        if parts[:2] == ["bankingVirtualMails", "V02"]:
+            return self._file(route, parts[2])
+        return self._send(route, 404, "text/plain", "not found")
+
+    def _send(self, route, status, kind, body):
+        return route.fulfill(status=status, content_type=kind, body=body,
+                             headers={"Access-Control-Allow-Origin": PORTAL})
+
+    def _list(self, route, query):
+        self.asked.append("list")
+        if "list" in self.refuse:
+            return self._send(route, self.refuse["list"], "text/html", "no")
+        key = query["paginationKey"][0]
+        size = int(query["pageSize"][0])
+        start = 0 if key == "000000000-0" else int(key[1:])
+        if self.paging == "repeat":
+            start = 0
+        page = [{k: v for k, v in row.items() if k != "attachments"}
+                for row in self.rows[start:start + size]]
+        if self.paging == "long":
+            page = [{k: v for k, v in row.items() if k != "attachments"} for row in self.rows]
+        model = {"data": page}
+        follows = start + size < len(self.rows)
+        if self.paging == "repeat" and len(self.rows) > size:
+            follows = True
+        if follows and self.paging in ("next", "repeat"):
+            model["pagination"] = {"nextPage": "%s?customerId=%s&paginationKey=K%d&pageSize=%d"
+                                   % (LIST, query["customerId"][0], start + size, size)}
+        elif follows and self.paging == "foreign":
+            model["pagination"] = {"nextPage": "https://example.invalid%s?customerId=%s"
+                                   "&paginationKey=K%d&pageSize=%d"
+                                   % (LIST, query["customerId"][0], start + size, size)}
+        elif follows and self.paging == "renamed":
+            model["pagination"] = {"next": "K%d" % (start + size)}
+        return self._send(route, 200, "application/json", json.dumps(model))
+
+    def _detail(self, route, ident):
+        self.asked.append("detail:" + ident)
+        if "detail:" + ident in self.refuse:
+            return self._send(route, self.refuse["detail:" + ident], "text/html", "no")
+        row = next(r for r in self.rows if r["id"] == ident)
+        body = {"id": ident, "subject": row["subject"]}
+        if row["attachments"] is not None:
+            body["attachments"] = None if row["attachments"] == NULL else row["attachments"]
+        return self._send(route, 200, "application/json", json.dumps(body))
+
+    def _file(self, route, name):
+        self.fetched.append(name)
+        if name in self.refuse:
+            return self._send(route, self.refuse[name], "text/html", "no")
+        if name == self.signs_out:
+            self.signs_out = "all"
+            return self._send(route, 200, "text/html", "<html>Anmelden</html>")
+        if name in self.not_pdf:
+            return self._send(route, 200, "text/html", "<html>Anmelden</html>")
+        return route.fulfill(status=200, content_type="application/pdf", body=pdf_of(name),
+                             headers={"Access-Control-Allow-Origin": PORTAL})
+
+
+@pytest.fixture(scope="module")
+def chromium():
+    with pw_api.sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True, args=ARGS)
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+class Home:
+    def __init__(self, chromium, tmp_path, monkeypatch, capsys):
+        self.bank = Bank()
+        self.chromium = chromium
+        self.capsys = capsys
+        self.out = tmp_path / "out"
+        self.config = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
+        self.config.update({"owner": "Dana Example", "output_dir": str(self.out),
+                            "profile_dir": str(tmp_path / "profile"),
+                            "cdp_url": "http://127.0.0.1:9", "delay_min_seconds": 0,
+                            "delay_max_seconds": 0, "default_start_date": ""})
+        self.cfg = tmp_path / "config.json"
+        self.cfg.write_text(json.dumps(self.config), encoding="utf-8")
+        for name in ("_FILENAME_PATTERN", "_PATTERN_OWNER", "_FILENAME_OWNER"):
+            monkeypatch.setattr(core_storage, name, getattr(core_storage, name))
+        self.context = None
+        self.open()
+        monkeypatch.setattr(docs.App, "page", lambda app: self.page)
+        monkeypatch.setattr(docs.App, "_on_its_site", lambda app: self.page)
+        monkeypatch.setattr(docs.App, "close", lambda app: None)
+        monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
+        monkeypatch.setattr(site, "_cache", None)
+        monkeypatch.setattr(site, "_summary", {})
+        monkeypatch.setattr(site, "_remembered", site._Remembered())
+
+    def open(self):
+        """The person's tab on the portal, loaded afresh, so the chunks and
+        customers the bank serves now are the ones the page holds."""
+        if self.context is not None:
+            self.context.close()
+        self.context = self.chromium.new_context()
+        self.context.route("**/*", self.bank.answer)
+        self.page = self.context.new_page()
+        self.page.goto(PORTAL + "/index.html#inbox/messages")
+        self.page.wait_for_function(site._MAILBOX_READY, timeout=10000)
+        self.bank.asked = []
+
+    def run(self, *flags):
+        """The app's main and what it said, each run as a process of its own
+        with no listing kept from the run before."""
+        self.capsys.readouterr()
+        self.bank.fetched = []
+        site._cache = None
+        site._summary = {}
+        site._remembered = site._Remembered()
+        code = docs.main(["--config", str(self.cfg), *flags])
+        return code, " ".join(self.capsys.readouterr().out.split())
+
+    def run_all(self, *flags):
+        return self.run("--all", "--yes", *flags)
+
+    def store(self, name: str) -> dict:
+        path = self.out / name
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+    def on_disk(self) -> list:
+        return sorted(whose(p.read_bytes()) for p in self.out.rglob("*.pdf"))
+
+    def held(self) -> dict:
+        return {key: whose(Path(rec["pdf_path"]).read_bytes())
+                for key, rec in sorted(self.store("progress.json").items())
+                if isinstance(rec, dict) and rec.get("downloaded_ok")}
+
+    def states(self) -> dict:
+        return {rec["item_id"]: rec["state"] for rec in self.store("progress.json").values()
+                if isinstance(rec, dict)}
+
+    def details(self) -> list:
+        return [a for a in self.bank.asked if a.startswith("detail:")]
+
+    def listed_whole(self) -> bool:
+        return self.store("last-listing.json").get("complete") is True
+
+
+@pytest.fixture
+def home(chromium, tmp_path, monkeypatch, capsys):
+    home = Home(chromium, tmp_path, monkeypatch, capsys)
+    try:
+        yield home
+    finally:
+        home.context.close()
+
+
+def discover_stops(home) -> str:
+    """Discover stopped with its list not called whole and nothing recorded,
+    and what it said."""
+    with pytest.raises(SystemExit) as stop:
+        home.run("--discover")
+    said = " ".join(home.capsys.readouterr().out.split())
+    assert stop.value.code == 1
+    assert not home.listed_whole()
+    assert home.store("discovery.json") == {}
+    return said
+
+
+# -- a run that reads everything -------------------------------------------------
+
+def test_a_run_saves_letters_and_message_pdfs_each_with_its_own_bytes(home):
+    home.bank.rows = [
+        letter("D1"),
+        message("M1", attachments=[inline("F1"), {"name": "foto.jpg", "contentFile": "/9j/4AAQ"},
+                                   linked("M1", "Brief.pdf")]),
+        message("T1", attachments=[]),
+    ]
+    code, said = home.run_all()
+    assert code == 0
+    assert home.on_disk() == ["D1", "F1", "fileM1"]
+    assert sorted(home.held().values()) == ["D1", "F1", "fileM1"]
+    assert "1 message attachment(s) are not PDFs" in said
+    assert "1 message(s) have no attachment" in said
+    assert home.listed_whole()
+    # The portal's own set-up ran, and only GETs were sent (Bank.answer).
+    assert home.page.evaluate("window.__clientSetUp") >= 1
+
+
+def test_a_second_run_asks_for_no_message_it_has_read_and_still_lists_them(home):
+    """MAJOR 2. Every list read asked for every message's detail, a GET
+    whose effect on read status is unmeasured, on every run."""
+    home.bank.rows = [message("M2", attachments=[inline("F2")]),
+                      message("M1", attachments=[inline("F1"), inline("G1")]),
+                      letter("D1")]
+    assert home.run_all()[0] == 0
+    # Each listed once, and each inline PDF's own download reads its
+    # message again, a document not saved yet.
+    assert sorted(home.details()) == ["detail:M1"] * 3 + ["detail:M2"] * 2
+    known = len(home.store("discovery.json"))
+    home.bank.asked = []
+    code, said = home.run_all()
+    assert code == 0
+    assert home.details() == []
+    assert home.bank.fetched == []
+    assert len(home.store("discovery.json")) == known == 4
+    # A new message is the only one asked for.
+    home.bank.rows.insert(0, message("M3", attachments=[inline("F3")]))
+    home.bank.asked = []
+    assert home.run_all()[0] == 0
+    assert home.details() == ["detail:M3", "detail:M3"]
+    assert home.on_disk() == ["D1", "F1", "F2", "F3", "G1"]
+
+
+def test_message_details_are_asked_one_at_a_time_with_a_pause_between(home, monkeypatch):
+    paused = []
+    monkeypatch.setattr(site, "_pause", lambda config: paused.append(home.details()[:]))
+    home.bank.rows = [message("M%d" % n, attachments=[inline("F%d" % n)]) for n in range(3)]
+    assert home.run("--discover")[0] == 0
+    assert paused == [["detail:M0"], ["detail:M0", "detail:M1"]]
+
+
+def test_the_pause_is_half_the_wait_between_downloads(monkeypatch):
+    waited = []
+    monkeypatch.setattr(site.time, "sleep", waited.append)
+    for _ in range(50):
+        site._pause({"delay_min_seconds": 2.5, "delay_max_seconds": 5.0})
+    assert all(1.25 <= w <= 2.5 for w in waited) and len(waited) == 50
+    assert min(waited) < 2.0
+
+
+def test_a_message_with_one_pdf_saved_and_one_failed_saves_the_other_next_run(home):
+    home.bank.rows = [message("M1", attachments=[linked("M1", "Brief.pdf"), inline("G1")])]
+    home.bank.refuse = {"fileM1": 500}
+    code, _said = home.run_all()
+    assert code == 1
+    assert home.on_disk() == ["G1"]
+    home.bank.refuse = {}
+    home.bank.asked = []
+    code, _said = home.run_all()
+    assert code == 0
+    assert home.on_disk() == ["G1", "fileM1"]
+    # Listed from what was kept, so no detail was asked to list it.
+    assert home.details() == []
+
+
+# -- what a message holds is never left out quietly -------------------------------
+
+def test_a_detail_with_no_attachments_list_fails_loudly_and_is_asked_again(home):
+    """MAJOR 3. A detail with no attachments key read as a message with no
+    attachment, and its statement was gone from a list called whole."""
+    home.bank.rows = [message("M1", attachments=None), letter("D1")]
+    code, said = home.run_all()
+    assert code == 1
+    assert home.on_disk() == ["D1"]
+    assert home.states()["message:M1"] == "Failed"
+    assert "1 message attachment(s) could not be read" in said
+    assert "M1" not in home.store("message-attachments.json")
+    home.bank.rows[0]["attachments"] = [inline("F1")]
+    home.bank.asked = []
+    code, _said = home.run_all()
+    # Listed, then read again for its PDF.
+    assert home.details() == ["detail:M1", "detail:M1"]
+    assert "F1" in home.on_disk()
+    # The row that failed is gone from the list, and says so, as any
+    # document gone from the list does.
+    assert code == 1
+    notes = [rec.get("notes", "") for rec in home.store("progress.json").values()]
+    assert any("no longer shows this document" in n for n in notes)
+
+
+def test_a_detail_whose_attachments_are_null_is_a_message_without_one(home):
+    home.bank.rows = [message("M1", attachments=NULL), letter("D1")]
+    code, said = home.run_all()
+    assert code == 0
+    assert home.on_disk() == ["D1"]
+    assert "1 message(s) have no attachment" in said
+    home.bank.asked = []
+    assert home.run_all()[0] == 0
+    assert home.details() == []
+
+
+@pytest.mark.parametrize("attachment,saved,refused", [
+    # A PDF by its bytes, whatever its name says.
+    (inline("F1", name="Kontoauszug"), ["F1"], 0),
+    (inline("F1", name="Kontoauszug.PDF "), ["F1"], 0),
+    # A file link with a name that says no kind is taken by its bytes.
+    (linked("M1", "Kontoauszug"), ["fileM1"], 0),
+    # No name, or named a PDF and its bytes are not one.
+    (dict(inline("F1"), name=""), [], 1),
+    ({"name": "Brief.pdf", "contentFile": "/9j/4AAQ"}, [], 1),
+    ({"name": "Brief", "contentFile": ""}, [], 1),
+])
+def test_an_attachment_is_a_pdf_by_its_bytes_or_fails_loudly(home, attachment, saved, refused):
+    home.bank.rows = [message("M1", attachments=[attachment])]
+    code, said = home.run_all()
+    assert home.on_disk() == saved
+    assert code == (1 if refused else 0)
+    assert (("%d message attachment(s) could not be read" % refused) in said) is bool(refused)
+
+
+def test_a_named_photo_is_counted_and_never_fetched(home):
+    home.bank.rows = [message("M1", attachments=[linked("M1", "foto.jpg")])]
+    code, said = home.run_all()
+    assert code == 0
+    assert home.bank.fetched == []
+    assert "1 message attachment(s) are not PDFs" in said
+
+
+# -- the list is whole or it is not called whole --------------------------------
+
+def test_a_list_of_two_pages_is_read_to_its_end(home):
+    """The contributor's own shape, 26 documents on two pages."""
+    home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(26)]
+    code, _said = home.run("--discover")
+    assert code == 0
+    assert len(home.store("discovery.json")) == 26
+    assert home.bank.asked.count("list") == 2
+    assert home.listed_whole()
+
+
+@pytest.mark.parametrize("count", [0, 6])
+def test_a_short_page_with_no_next_page_is_the_whole_list(home, count):
+    home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(count)]
+    code, _said = home.run("--discover")
+    assert code == 0
+    assert len(home.store("discovery.json")) == count
+    assert home.listed_whole()
+
+
+@pytest.mark.parametrize("paging,count", [
+    # MAJOR 4. A full page with no next page was read as the last.
+    ("none", 20), ("none", 26), ("renamed", 26),
+    # A page longer than asked for with no next page, and the same page again.
+    ("long", 26), ("repeat", 26),
+    # A next page on another host, never asked for.
+    ("foreign", 26),
+])
+def test_a_list_whose_end_is_not_known_stops(home, paging, count):
+    home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(count)]
+    home.bank.paging = paging
+    said = discover_stops(home)
+    assert "could not be read whole" in said
+    assert home.bank.elsewhere == []
+
+
+def test_a_message_listed_twice_stops_the_list(home):
+    home.bank.rows = [letter("D%02d" % n) for n in range(25)]
+    home.bank.rows[22] = dict(home.bank.rows[3])
+    discover_stops(home)
+
+
+def test_more_than_one_customer_stops_the_list(home):
+    """One sign-in may hold several customers, and only the first was read."""
+    home.bank.customers = [CUSTOMER, "C0000002"]
+    home.bank.rows = [letter("D1")]
+    home.open()
+    said = discover_stops(home)
+    assert "more than one customer" in said
+
+
+@pytest.mark.parametrize("modules", [
+    {"/js/icon-grT3st.js": CLIENT_JS, "/js/icon-grOth3r.js": OTHER_JS},
+    {"/js/icon-grT3st.js": RENAMED_JS},
+])
+def test_a_client_chunk_that_is_not_the_one_mapped_stops_the_list(home, modules):
+    home.bank.modules = modules
+    home.bank.rows = [letter("D1")]
+    home.open()
+    said = discover_stops(home)
+    assert "client is unavailable" in said
+    assert "list" not in home.bank.asked
+
+
+@pytest.mark.parametrize("what", ["list", "detail:M1"])
+def test_a_part_of_the_list_that_answers_500_stops_the_listing(home, what):
+    home.bank.rows = [message("M1", attachments=[inline("F1")]), letter("D1")]
+    home.bank.refuse = {what: 500}
+    discover_stops(home)
+
+
+def test_a_list_that_stops_while_documents_download_stops_the_run_once(home):
+    home.bank.rows = [letter("D2", "Kontoauszug 2", "2031-03-02"), letter("D1")]
+    home.run("--discover")
+    assert home.listed_whole()
+    home.bank.refuse = {"list": 500}
+    with pytest.raises(ListNotRead):
+        home.run("--resume")
+    assert home.bank.fetched == []
+    assert home.store("progress.json") == {}
+
+
+# -- one document that will not download ----------------------------------------
+
+@pytest.mark.parametrize("how", ["http_500", "not_a_pdf"])
+def test_one_document_without_a_pdf_fails_alone_and_the_run_goes_on(home, how):
+    home.bank.rows = [letter("D2", "Kontoauszug 2", "2031-03-02"), letter("D1")]
+    if how == "http_500":
+        home.bank.refuse = {"D2": 500}
+    else:
+        home.bank.not_pdf = {"D2"}
+    code, said = home.run_all()
+    assert code == 1
+    assert home.on_disk() == ["D1"]
+    assert home.states() == {"document:D2": "Failed", "document:D1": "Completed"}
+    assert "Nothing was saved, and the next run tries it again" in said
+    home.bank.refuse, home.bank.not_pdf = {}, set()
+    assert home.run_all()[0] == 0
+    assert home.on_disk() == ["D1", "D2"]
+
+
+def test_a_signed_out_answer_stops_the_run_with_nothing_recorded_against_it(home):
+    home.bank.rows = [letter("D2", "Kontoauszug 2", "2031-03-02"), letter("D1")]
+    home.run("--discover")
+    home.bank.signs_out = "all"
+    with pytest.raises(SystemExit) as stop:
+        home.run("--resume")
+    assert stop.value.code == 0
+    assert home.bank.fetched == []
+    assert home.on_disk() == []
+    assert "Completed" not in home.states().values()
+
+
+def test_a_sign_in_page_in_place_of_a_pdf_stops_the_run_when_the_list_answers_signed_out(home):
+    home.bank.rows = [letter("D3", "Kontoauszug 3", "2031-04-02"),
+                      letter("D2", "Kontoauszug 2", "2031-03-02"), letter("D1")]
+    home.run("--discover")
+    home.bank.signs_out = "D3"
+    with pytest.raises(SystemExit) as stop:
+        home.run("--resume")
+    assert stop.value.code == 0
+    said = " ".join(home.capsys.readouterr().out.split())
+    assert "Your session has expired" in said
+    assert home.bank.fetched == ["D3"]
+    assert home.on_disk() == []
+    assert set(home.states().values()) <= {"Discovered"}
+
+
+# -- each document's own bytes ----------------------------------------------------
+
+def test_two_statements_alike_keep_their_own_bytes_when_the_list_turns_round(home):
+    """Two accounts' statements of one day carry one subject, and the
+    Postfach names no account, so they are told apart by their ids."""
+    home.bank.rows = [letter("K1"), letter("K2")]
+    home.bank.not_pdf = {"K2"}
+    home.run_all()
+    assert home.on_disk() == ["K1"]
+    home.bank.not_pdf = set()
+    home.bank.rows.reverse()
+    home.run_all()
+    assert home.on_disk() == ["K1", "K2"]
+    assert sorted(home.held().values()) == ["K1", "K2"]
+    assert len({p.name for p in home.out.rglob("*.pdf")}) == 2
+
+
+def test_a_held_message_beside_a_new_look_alike_keeps_its_number(home):
+    """F1 of the plan. A remembered message is still listed, so a new one
+    alike takes the next number, never the saved one's."""
+    home.bank.rows = [message("M1", attachments=[inline("F1", "Brief.pdf")])]
+    home.run_all()
+    home.bank.rows.insert(0, message("M2", attachments=[inline("F2", "Brief.pdf")]))
+    code, _said = home.run_all()
+    assert code == 0
+    assert home.on_disk() == ["F1", "F2"]
+    assert sorted(home.held().values()) == ["F1", "F2"]
+
+
+# -- dates --------------------------------------------------------------------------
+
+def test_a_message_sent_after_midnight_in_berlin_is_filed_under_that_day(home):
+    home.bank.rows = [message("M1", day="2031-02-28T23:30:00Z", attachments=[inline("F1")])]
+    home.run_all()
+    dates = {rec["date"] for rec in home.store("discovery.json").values()}
+    assert dates == {"2031-03-01"}
+    assert [p.name[:10] for p in home.out.rglob("*.pdf")] == ["2031-03-01"]
+
+
+# -- the sign-in -----------------------------------------------------------------
+
+@pytest.mark.parametrize("status,claims", [(200, True), (401, False), (500, False)])
+def test_login_says_success_only_when_the_list_answers(home, status, claims):
+    home.bank.rows = [letter("D1"), message("M1", attachments=[inline("F1")])]
+    if status != 200:
+        home.bank.refuse = {"list": status}
+    code, said = home.run("--login")
+    assert code == 0
+    assert ("Success" in said) is claims
+    # The list alone proves the session, so no message is asked for.
+    assert home.details() == []

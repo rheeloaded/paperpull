@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import random
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 
+from paperpull_core import shared_folder
 from paperpull_core import failure
 from paperpull_core import intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
@@ -276,6 +278,13 @@ async (args) => {
   const api = "https://de-net.bbva.com";
   const listPath = "/notifications/v0/virtual-mails";
   const stateKey = "__paperpullBBVAPostfachV1";
+  // The page size asked for. A page with fewer rows than this and no next
+  // page is the last, and a full page with no next page says nothing of
+  // whether the list goes on.
+  const pageSize = 20;
+  // An attachment named as one of these is another kind of file, counted
+  // and left in the Postfach. Any other name is taken by its bytes.
+  const otherFile = /\.(jpe?g|png|gif|bmp|tiff?|heic|webp|docx?|xlsx?|pptx?|odt|ods|rtf|txt|csv|xml|html?|zip|eml|msg)$/i;
   const segment = value => {
     if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(value))
       throw new Error("Invalid document identifier");
@@ -286,10 +295,23 @@ async (args) => {
     if (location.origin !== portal || location.pathname !== "/index.html")
       fail("Open the signed-in BBVA portal");
     const assets = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
-    const module = assets.find(url => url.origin === portal && !url.search &&
-      /^\/js\/icon-gr[A-Za-z0-9_-]+\.js$/.test(url.pathname));
-    if (!module) fail("The BBVA portal client is unavailable");
-    const {r: client, i: init} = await import(module.pathname);
+    // The portal's own client is in a webpack chunk whose name carries a
+    // build hash, exported as r (the client) and i (its set-up, which the
+    // portal's own code calls before its first request). The chunk is
+    // found among the files the page loaded, and taken only when exactly
+    // one such chunk exports both, so a renamed export or a second chunk
+    // says the client is unavailable rather than call something else.
+    const candidates = [...new Set(assets.filter(url => url.origin === portal && !url.search &&
+      /^\/js\/icon-gr[A-Za-z0-9_-]+\.js$/.test(url.pathname)).map(url => url.pathname))];
+    const modules = [];
+    for (const path of candidates) {
+      let loaded = null;
+      try { loaded = await import(path); } catch (error) { continue; }
+      if (typeof loaded?.i === "function" && loaded?.r && typeof loaded.r === "object")
+        modules.push(loaded);
+    }
+    if (modules.length !== 1) fail("The BBVA portal client is unavailable");
+    const {r: client, i: init} = modules[0];
     init();
     if (typeof client?.aso?.request !== "function") fail("The BBVA portal client is unavailable");
 
@@ -319,9 +341,17 @@ async (args) => {
       return btoa(binary);
     };
 
+    const link = file => {
+      const url = new URL(file, api);
+      if (!allowed(url) || !/^\/announcements\/V01\/[A-Za-z0-9_-]+\/pdf\/$/.test(url.pathname))
+        fail("A listed PDF has an unexpected address");
+      return url.href;
+    };
+
     if (args.op === "download") {
-      const item = window[stateKey]?.get(args.id);
+      const item = window[stateKey]?.items?.get(args.id);
       if (!item) fail("List the Postfach again before downloading");
+      if (item.refused) fail("The Postfach named no PDF for this message");
       if (item.message) {
         const detail = await ask(new URL("/announcements/V01/" + item.message + "/", api));
         const attachment = detail?.attachments?.[item.index];
@@ -333,27 +363,91 @@ async (args) => {
       }
       return {ok: true, data: await readPdf(await ask(new URL(item.url), true))};
     }
+    if (args.op === "detail") {
+      // One message's attachments, asked for only for a message this
+      // install has not read before (bbva_site.listed_rows). Its PDFs, its
+      // other files and anything that cannot be read are each said, never
+      // left out quietly.
+      const state = window[stateKey];
+      const id = segment(args.id);
+      if (!state?.messages?.has(id)) fail("List the Postfach again before downloading");
+      const detail = await ask(new URL("/announcements/V01/" + id + "/", api));
+      if (!detail || typeof detail !== "object") fail("The Postfach did not return the attachments");
+      // No attachments key at all could be a renamed field as well as a
+      // message without one, so that message is a row that fails, said.
+      // A key the bank sends as null says there is none.
+      if (!("attachments" in detail)) {
+        state.items.set("message:" + id, {refused: true});
+        return {ok: true, refused: true, attachments: []};
+      }
+      if (detail.attachments !== null && !Array.isArray(detail.attachments))
+        fail("The Postfach did not return the attachments");
+      const out = [];
+      for (const [index, attachment] of (detail.attachments || []).entries()) {
+        const key = "message:" + id + ":" + index;
+        const name = typeof attachment?.name === "string" ? attachment.name.trim() : "";
+        const content = attachment?.contentFile;
+        const inline = typeof content === "string" && content.length > 0;
+        const file = typeof attachment?.file === "string" && attachment.file ? attachment.file : null;
+        if (!name) {
+          state.items.set(key, {refused: true});
+          out.push({index, name: "", kind: "refused"});
+        } else if (inline && content.startsWith("JVBERi0")) {
+          state.items.set(key, {message: id, index, name: attachment.name});
+          out.push({index, name: attachment.name, kind: "pdf", file: null});
+        } else if (inline || (otherFile.test(name) && !/\.pdf$/i.test(name))) {
+          // Inline bytes that are not a PDF, or a file named as another
+          // kind. One named a PDF whose bytes are not one is refused.
+          if (/\.pdf$/i.test(name)) {
+            state.items.set(key, {refused: true});
+            out.push({index, name: attachment.name, kind: "refused"});
+          } else out.push({index, name: attachment.name, kind: "other"});
+        } else if (file) {
+          // A PDF by its name, or a name that says no kind, taken by its
+          // bytes at download, which must start %PDF.
+          const href = link(file);
+          state.items.set(key, {url: href});
+          out.push({index, name: attachment.name, kind: "pdf", file});
+        } else if (/\.pdf$/i.test(name)) {
+          fail("A listed PDF has no download");
+        } else {
+          state.items.set(key, {refused: true});
+          out.push({index, name: attachment.name, kind: "refused"});
+        }
+      }
+      return {ok: true, refused: false, attachments: out};
+    }
     if (args.op !== "collect") fail("Unknown Postfach operation");
-    const observed = assets.find(url => allowed(url) && url.pathname === listPath &&
-      url.searchParams.has("customerId"));
-    if (!observed) fail("Open the BBVA Postfach and wait for the list");
-    const customer = observed.searchParams.get("customerId");
+    // Every customer the page's own list requests name. One sign-in may
+    // hold several, and only one has been seen, so more than one is refused
+    // rather than read the first alone.
+    const customers = new Set(assets.filter(url => allowed(url) && url.pathname === listPath &&
+      url.searchParams.has("customerId")).map(url => url.searchParams.get("customerId")));
+    if (!customers.size) fail("Open the BBVA Postfach and wait for the list");
+    if (customers.size > 1) fail("The sign-in shows more than one customer");
+    const customer = [...customers][0];
     let url = new URL(listPath, api);
-    url.search = new URLSearchParams({customerId: customer, paginationKey: "000000000-0", pageSize: "20"});
+    url.search = new URLSearchParams({customerId: customer, paginationKey: "000000000-0", pageSize: String(pageSize)});
     const seen = new Set();
     const messages = new Map();
     for (let n = 0; ; n++) {
       if (n >= 500 || seen.has(url.href)) fail("The Postfach did not return a complete list");
       seen.add(url.href);
       const model = await ask(url);
-      if (!Array.isArray(model?.data)) fail("The Postfach did not return a complete list");
+      if (!Array.isArray(model?.data))
+        fail("The Postfach did not return a complete list");
       for (const row of model.data) {
         const id = segment(row.id);
         if (messages.has(id)) fail("The Postfach repeated a message");
         messages.set(id, row);
       }
       const next = model.pagination?.nextPage;
-      if (!next) break;
+      if (!next) {
+        // Only a short page is known to be the last. A full one with no
+        // next page could be a renamed field as well as the end.
+        if (model.data.length >= pageSize) fail("The Postfach did not say whether its list goes on");
+        break;
+      }
       url = new URL(next, api);
       if (url.pathname !== listPath || !allowed(url) ||
           url.searchParams.get("customerId") !== customer ||
@@ -363,7 +457,8 @@ async (args) => {
     }
     const items = new Map();
     const rows = [];
-    const summary = {without_document: 0};
+    const listed = [];
+    const known = args.known && typeof args.known === "object" ? args.known : {};
     for (const [id, row] of messages) {
       if (row.origin === "CORRESPONDENCE") {
         const doc = segment(row.document?.id);
@@ -372,32 +467,25 @@ async (args) => {
         items.set(key, {url: api + "/bankingVirtualMails/V02/" + doc + "/bankingVirtualDocument/"});
         rows.push({item_id: key, title: row.subject, date: row.sendDate});
       } else if (row.origin === "COMMUNICATION") {
-        const detail = await ask(new URL("/announcements/V01/" + id + "/", api));
-        if (!detail || (detail.attachments != null && !Array.isArray(detail.attachments)))
-          fail("The Postfach did not return the attachments");
-        const attachments = detail.attachments || [];
-        let found = 0;
-        for (const [index, attachment] of attachments.entries()) {
-          if (typeof attachment.name !== "string" || !/\.pdf$/i.test(attachment.name)) continue;
-          const key = "message:" + id + ":" + index;
-          const inline = typeof attachment.contentFile === "string" && attachment.contentFile.startsWith("JVBERi0");
-          if (!inline && !attachment.file) fail("A listed PDF has no download");
-          const link = attachment.file ? new URL(attachment.file, api) : null;
-          if (!inline && (!allowed(link) || !/^\/announcements\/V01\/[A-Za-z0-9_-]+\/pdf\/$/.test(link.pathname)))
-            fail("A listed PDF has an unexpected address");
-          // Keep only the message id and attachment index for inline
-          // PDFs so discovery does not retain the whole archive in memory.
-          items.set(key, inline ? {message: id, index, name: attachment.name} : {url: link.href});
-          rows.push({item_id: key, title: row.subject + " – " + attachment.name, date: row.sendDate});
-          found++;
+        // A message's attachments are not asked for here. One read before
+        // is taken from what this install kept of it (args.known), so its
+        // detail is never asked for again, and any other is asked for one
+        // at a time by the detail operation.
+        for (const spec of Array.isArray(known[id]) ? known[id] : []) {
+          if (!Number.isInteger(spec?.index) || typeof spec?.name !== "string")
+            fail("The Postfach did not return the attachments");
+          // Only the message id and attachment index for an inline PDF,
+          // so the list does not hold the whole archive in memory.
+          items.set("message:" + id + ":" + spec.index, spec.file ? {url: link(spec.file)} :
+            {message: id, index: spec.index, name: spec.name});
         }
-        if (!found) summary.without_document++;
+        listed.push({id, title: row.subject, date: row.sendDate});
       } else {
         fail("The Postfach returned an unknown message type");
       }
     }
-    window[stateKey] = items;
-    return {ok: true, rows, summary};
+    window[stateKey] = {items, messages: new Set(listed.map(m => m.id))};
+    return {ok: true, rows, messages: listed};
   } catch (error) {
     if (ppRefused(error)) throw error;
     const message = String(error?.message || "");
@@ -408,7 +496,9 @@ async (args) => {
       "Open the BBVA Postfach and wait for the list", "The Postfach did not return a complete list",
       "The Postfach repeated a message", "The next Postfach page has an unexpected address",
       "The Postfach did not return the attachments", "A listed PDF has no download",
-      "A listed PDF has an unexpected address", "The Postfach returned an unknown message type"
+      "A listed PDF has an unexpected address", "The Postfach returned an unknown message type",
+      "The Postfach named no PDF for this message", "The sign-in shows more than one customer",
+      "The Postfach did not say whether its list goes on"
     ];
     return {ok: false, expired: message === "SESSION_EXPIRED",
       error: fixed.includes(message) ? message : "The BBVA Postfach request failed"};
@@ -475,7 +565,12 @@ def ensure_statements(page):
 
 
 def answers_its_list(page):
-    listed_rows(page, fresh=True)
+    """Whether the Postfach answers its list, read whole, page by page. No
+    message's detail is asked for, since the list alone proves the
+    session."""
+    result = _execute(page, "collect", known={})
+    if not isinstance(result.get("rows"), list) or not isinstance(result.get("messages"), list):
+        raise ListStopped("the document list could not be read")
     return True
 
 
@@ -495,7 +590,17 @@ def classify(kind, title=""):
 
 
 def filed_category(row):
-    return row.get("category") or classify(row.get("kind"), row.get("title"))
+    """The category a listed row's document is recorded under. The row's
+    own, or the one its kind and title name, except that an Other Document
+    whose title says it is a statement is recorded as one
+    (bbva_docs._record_statement_doc), as DKB's is. Discover numbers the
+    rows by it and a download finds its row by it, so the two read a row as
+    the record holds it."""
+    category = row.get("category") or classify(row.get("kind"), row.get("title"))
+    title = re.sub(r"\s+", " ", str(row.get("title") or "")).strip() or "Statement"
+    if category == "Other Document" and re.search(r"statement|kontoauszug", title, re.I):
+        return "Statement"
+    return category
 
 
 def _last_sunday(year: int, month: int) -> int:
@@ -562,6 +667,114 @@ def _normalize(row):
             "client_id": "", "href": URLS["documents"]}
 
 
+class _Remembered:
+    """What this install read of each message's attachments, by message id,
+    so a message's detail is asked for once and never again. The app puts
+    its own store here (bbva_docs.App, message-attachments.json beside
+    progress.json). Without one, nothing is kept past the process."""
+
+    def __init__(self):
+        self.data = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def update(self, key, record, save=True):
+        self.data[key] = dict(record)
+
+
+_remembered = _Remembered()
+
+
+def remember_in(store) -> None:
+    """Keep what a message's detail named in `store` (a JsonStore)."""
+    global _remembered
+    _remembered = store
+
+
+def _pause(config) -> None:
+    """The wait between two message details, half the wait between two
+    downloads, so a first run with many messages does not ask for them all
+    at once."""
+    config = config or {}
+    try:
+        low = float(config.get("delay_min_seconds", 2.5)) / 2
+        high = float(config.get("delay_max_seconds", 5.0)) / 2
+    except (TypeError, ValueError):
+        low, high = 1.25, 2.5
+    time.sleep(random.uniform(max(low, 0), max(high, low, 0)))
+
+
+def _specs(record):
+    """The attachments a remembered message holds, or None when the record
+    is not one this app wrote."""
+    specs = (record or {}).get("attachments")
+    if not isinstance(specs, list):
+        return None
+    out = []
+    for spec in specs:
+        if (not isinstance(spec, dict) or not isinstance(spec.get("index"), int)
+                or isinstance(spec.get("index"), bool) or not isinstance(spec.get("name"), str)
+                or spec.get("kind") not in ("pdf", "other")
+                or not isinstance(spec.get("file"), (str, type(None)))):
+            return None
+        out.append({"index": spec["index"], "name": spec["name"], "kind": spec["kind"],
+                    "file": spec.get("file")})
+    return out
+
+
+def _message_rows(page, messages, known, config):
+    """The rows of the Postfach's messages, one per PDF attachment, and the
+    counts of what was not a PDF. A message read before is taken from what
+    was kept of it. Any other has its detail asked for, one at a time with
+    a pause between, and is kept only when every attachment was read."""
+    rows = []
+    counts = {"text_only_messages": 0, "other_attachments": 0, "refused": 0}
+    asked = 0
+    for message in messages:
+        if not isinstance(message, dict) or not isinstance(message.get("id"), str):
+            raise ListStopped("the document list could not be read")
+        ident = message["id"]
+        specs = known.get(ident)
+        if specs is None:
+            if asked:
+                _pause(config)
+            asked += 1
+            detail = _execute(page, "detail", id=ident)
+            if detail.get("refused"):
+                # No list of attachments at all. A row of its own that
+                # fails at download, said, and asked for again next run.
+                counts["refused"] += 1
+                rows.append({"item_id": "message:" + ident, "title": message.get("title"),
+                             "date": message.get("date")})
+                continue
+            specs = detail.get("attachments")
+            if not isinstance(specs, list) or not all(isinstance(s, dict) for s in specs):
+                raise ListStopped("the document list could not be read")
+            if all(s.get("kind") in ("pdf", "other") for s in specs):
+                _remembered.update(ident, {"attachments": [
+                    {"index": s.get("index"), "name": s.get("name"), "kind": s.get("kind"),
+                     "file": s.get("file")} for s in specs]})
+        pdfs = 0
+        for spec in specs:
+            kind = spec.get("kind")
+            if kind == "other":
+                counts["other_attachments"] += 1
+                continue
+            if kind not in ("pdf", "refused"):
+                raise ListStopped("the document list could not be read")
+            if kind == "refused":
+                counts["refused"] += 1
+            pdfs += 1
+            name = spec.get("name") or "attachment %d" % (int(spec.get("index") or 0) + 1)
+            rows.append({"item_id": "message:%s:%s" % (ident, spec.get("index")),
+                         "title": "%s – %s" % (message.get("title") or "", name),
+                         "date": message.get("date")})
+        if not pdfs and not any(s.get("kind") == "other" for s in specs):
+            counts["text_only_messages"] += 1
+    return rows, counts
+
+
 def listed_rows(page, config=None, fresh=False):
     global _cache, _summary
     try:
@@ -570,14 +783,22 @@ def listed_rows(page, config=None, fresh=False):
         present = False
     if (fresh or not _cache or _cache[0] is not page or not present
             or time.monotonic() - _cache[1] > 120):
-        result = _execute(page, "collect")
-        raw = result.get("rows")
-        if not isinstance(raw, list):
+        known = {}
+        for ident in list(getattr(_remembered, "data", {}) or {}):
+            specs = _specs(_remembered.get(ident))
+            if specs is not None:
+                known[ident] = specs
+        # Only the PDFs go to the page, which makes their downloads ready.
+        result = _execute(page, "collect", known={
+            ident: [s for s in specs if s["kind"] == "pdf"] for ident, specs in known.items()})
+        raw, messages = result.get("rows"), result.get("messages")
+        if not isinstance(raw, list) or not isinstance(messages, list):
             raise ListStopped("the document list could not be read")
-        rows = [_normalize(row) for row in raw]
+        more, counts = _message_rows(page, messages, known, config)
+        rows = [_normalize(row) for row in raw + more]
         if len({r["item_id"] for r in rows}) != len(rows):
             raise ListStopped("the document list repeats an identity")
-        _summary = result.get("summary") or {}
+        _summary = counts
         _cache = (page, time.monotonic(), rows)
     wanted = set((config or {}).get("document_types") or storage_categories())
     return [dict(row) for row in _cache[2] if row["category"] in wanted]
@@ -652,5 +873,5 @@ def download_document(page, title, date, out_path, occurrence=0, item_hint="",
         return ""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(data)
+    shared_folder.write_bytes(out_path, data)
     return row["item_id"]
