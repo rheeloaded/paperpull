@@ -13,20 +13,27 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **BBVA Germany, the web Postfach (#209).** It reads the Postfach through
   the portal's own client from inside the signed-in page, page by page, and
   saves the bank's own documents and the PDF attachments of its messages,
-  with nothing pressed and only GETs sent. Before merging, every list read
-  asked for every message's attachments again, and now a message is asked
-  for once, the first time it is listed, one at a time with a pause
-  between, and again only to take a PDF not saved yet. Whether asking
-  marks a message read has not been checked. A full page with no next page
-  stops the listing rather than read as the last, a sign-in that shows more
-  than one customer stops it rather than read the first alone, and a
-  message whose attachments cannot be read, or an attachment with no name
-  or one named a PDF whose bytes are not one, is listed and fails with a
-  note where it had been left out. An attachment is a PDF by its bytes
-  whatever its name says, and a photo or a Word file is counted and said.
-  Run on the contributor's own account, where Discover listed 26 PDFs on
-  two pages, a Pilot saved three and a second Pilot saved nothing new.
-  Contributed by @MelleD.
+  with nothing pressed and only GETs sent. The contributed version was run
+  on the contributor's own account, where Discover listed 26 PDFs on two
+  pages, a Pilot saved three and a second Pilot saved nothing new. It was
+  changed after that run, before merging, and the changed version has not
+  been run against the bank yet. Every list read had asked for every
+  message's attachments again, and now a message is asked for only when a
+  run needs it, once, newest first, one at a time with a pause between,
+  never for a year the run leaves out or past a Pilot's newest documents,
+  and never by Diagnose. It is asked again only to take a PDF not saved
+  yet, or after a download of it failed. Whether asking marks a message
+  read has not been checked. A 401 or a 403 for one PDF or one message
+  fails that one alone once the list read again still answers, where it
+  had ended every run as signed out, and a message whose details will not
+  answer is listed and fails with a note rather than stop the listing. A
+  full page with no next page stops the listing rather than read as the
+  last, a sign-in that shows more than one customer stops it rather than
+  read the first alone, and a message whose attachments cannot be read,
+  or an attachment with no name or one named a PDF whose bytes are not
+  one, is listed and fails with a note where it had been left out. An
+  attachment is a PDF by its bytes whatever its name says, and a photo or
+  a Word file is counted and said. Contributed by @MelleD.
 
 ## [0.68.0] - 2026-11-16
 

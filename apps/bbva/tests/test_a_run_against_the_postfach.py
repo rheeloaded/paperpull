@@ -188,6 +188,9 @@ class Bank:
 
     def _detail(self, route, ident):
         self.asked.append("detail:" + ident)
+        if self.signs_out == "detail:" + ident:
+            self.signs_out = "all"
+            return self._send(route, 401, "text/html", "no")
         if "detail:" + ident in self.refuse:
             return self._send(route, self.refuse["detail:" + ident], "text/html", "no")
         row = next(r for r in self.rows if r["id"] == ident)
@@ -519,10 +522,9 @@ def test_a_client_chunk_that_is_not_the_one_mapped_stops_the_list(home, modules)
     assert "list" not in home.bank.asked
 
 
-@pytest.mark.parametrize("what", ["list", "detail:M1"])
-def test_a_part_of_the_list_that_answers_500_stops_the_listing(home, what):
+def test_a_list_that_answers_500_stops_the_listing(home):
     home.bank.rows = [message("M1", attachments=[inline("F1")]), letter("D1")]
-    home.bank.refuse = {what: 500}
+    home.bank.refuse = {"list": 500}
     discover_stops(home)
 
 
@@ -634,3 +636,174 @@ def test_login_says_success_only_when_the_list_answers(home, status, claims):
     assert ("Success" in said) is claims
     # The list alone proves the session, so no message is asked for.
     assert home.details() == []
+
+
+# -- the review of 37423136 (review-218-final.md), its probes as tests -------------
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_pdf_fails_alone_when_the_list_still_answers(home, status):
+    """F1, probe P1. A 401 or 403 on one PDF stopped every run as signed
+    out, and runs go newest first, so nothing older was ever saved."""
+    home.bank.rows = [letter("D3", "Kontoauszug 3", "2031-04-02"),
+                      letter("D2", "Kontoauszug 2", "2031-03-02"), letter("D1")]
+    home.bank.refuse = {"D3": status}
+    code, said = home.run_all()
+    assert code == 1
+    assert home.on_disk() == ["D1", "D2"]
+    assert home.states()["document:D3"] == "Failed"
+    assert "Your session has expired" not in said
+
+
+def test_a_refused_inline_pdf_fails_alone_when_the_list_still_answers(home):
+    """F1. The download of an inline PDF reads its message again, and a 403
+    there is that document's refusal."""
+    home.bank.rows = [message("M1", attachments=[inline("F1")]), letter("D1")]
+    assert home.run("--discover")[0] == 0
+    home.bank.refuse = {"detail:M1": 403}
+    code, _said = home.run_all()
+    assert code == 1
+    assert home.on_disk() == ["D1"]
+    assert home.states()["message:M1:0"] == "Failed"
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 500])
+def test_a_detail_that_will_not_answer_is_that_messages_row_and_the_rest_goes_on(home, status):
+    """F1 and F5, probes P4 and P5. One detail answering anything but 200
+    stopped the whole listing on every run, a 401 or 403 as signed out."""
+    home.bank.rows = [message("M1", attachments=[inline("F1")]), letter("D1")]
+    home.bank.refuse = {"detail:M1": status}
+    code, said = home.run_all()
+    assert code == 1
+    assert home.on_disk() == ["D1"]
+    assert home.states()["message:M1"] == "Failed"
+    assert "1 message attachment(s) could not be read" in said
+    assert home.listed_whole()
+    assert "M1" not in home.store("message-attachments.json")
+    # It answers again, and the next run asks for it and saves its PDF.
+    home.bank.refuse = {}
+    home.bank.asked = []
+    home.run_all()
+    assert "detail:M1" in home.details()
+    assert "F1" in home.on_disk()
+
+
+def test_a_detail_refused_because_the_session_ended_stops_as_signed_out(home):
+    """F1. After a detail is refused the list is read again, and a list
+    that answers signed out stops the run, with nothing recorded."""
+    home.bank.rows = [message("M1", attachments=[inline("F1")]), letter("D1")]
+    home.bank.signs_out = "detail:M1"
+    with pytest.raises(SystemExit) as stop:
+        home.run_all()
+    assert stop.value.code == 0
+    said = " ".join(home.capsys.readouterr().out.split())
+    assert "signed out" in said
+    assert home.on_disk() == []
+    assert home.store("discovery.json") == {}
+
+
+def test_a_remembered_link_that_moved_is_asked_for_again_after_it_fails(home):
+    """F2, probe P2. What was kept of a message was never refreshed, so a
+    link the bank moved failed that document on every run."""
+    home.bank.rows = [message("M1", attachments=[linked("M1", "Brief.pdf")]),
+                      message("M2", attachments=[linked("M2", "Zinsen.pdf")]), letter("D1")]
+    assert home.run("--discover")[0] == 0
+    home.bank.rows[0]["attachments"] = [linked("M1new", "Brief.pdf")]
+    home.bank.refuse = {"fileM1": 404}
+    home.bank.asked = []
+    code, _said = home.run_all()
+    assert code == 1
+    # Forgotten when it failed, so the next list read asked for it again
+    # and kept what the bank names now.
+    assert "detail:M1" in home.details()
+    kept = home.store("message-attachments.json")
+    assert kept["M1"]["attachments"][0]["file"] == "/announcements/V01/M1new/pdf/"
+    # Everything else stays remembered, never asked again.
+    assert "M2" in kept and "detail:M2" not in home.details()
+    code, _said = home.run_all()
+    assert code == 0
+    assert "fileM1new" in home.on_disk()
+
+
+def test_a_remembered_attachment_renamed_is_asked_for_again_after_it_fails(home):
+    """F2, probe P7."""
+    home.bank.rows = [message("M1", attachments=[inline("F1", "Brief.pdf")])]
+    assert home.run("--discover")[0] == 0
+    home.bank.rows[0]["attachments"] = [inline("F1", "Brief_2031.pdf")]
+    code, _said = home.run_all()
+    assert code == 1
+    assert home.on_disk() == []
+    code, _said = home.run_all()
+    assert home.on_disk() == ["F1"]
+
+
+def test_a_remembered_link_of_another_shape_is_asked_for_again(home):
+    """N6. A kept link that is not a message PDF's shape (a hand edit, a
+    damaged file) stopped every list. It is asked for again instead."""
+    home.bank.rows = [message("M1", attachments=[linked("M1", "Brief.pdf")])]
+    assert home.run("--discover")[0] == 0
+    path = home.out / "message-attachments.json"
+    kept = json.loads(path.read_text(encoding="utf-8"))
+    kept["M1"]["attachments"][0]["file"] = "/elsewhere/M1/pdf/"
+    path.write_text(json.dumps(kept), encoding="utf-8")
+    home.bank.asked = []
+    code, _said = home.run_all()
+    assert code == 0
+    assert home.details() == ["detail:M1"]
+    assert home.on_disk() == ["fileM1"]
+
+
+def _five_years(home):
+    home.bank.rows = [message("M%d" % n, day="20%02d-03-02" % (24 - n),
+                              attachments=[inline("F%d" % n)]) for n in range(5)]
+
+
+def _pilot_of(home, count):
+    home.config["pilot_count"] = count
+    home.cfg.write_text(json.dumps(home.config), encoding="utf-8")
+
+
+def test_a_pilot_of_one_year_opens_only_that_years_messages(home):
+    """F3, probe P6. A Pilot of one document for 2024 opened all five
+    messages of 2020 to 2024."""
+    _five_years(home)
+    _pilot_of(home, 1)
+    home.run("--pilot", "--year", "2023")
+    assert sorted(set(home.details())) == ["detail:M1"]
+    assert home.on_disk() == ["F1"]
+
+
+def test_a_pilot_opens_only_the_messages_its_newest_documents_need(home):
+    _five_years(home)
+    _pilot_of(home, 2)
+    home.run("--pilot")
+    assert sorted(set(home.details())) == ["detail:M0", "detail:M1"]
+    assert home.on_disk() == ["F0", "F1"]
+    # Not listed whole, so a full run lists the rest and saves them.
+    assert not home.listed_whole()
+    home.bank.asked = []
+    assert home.run_all()[0] == 0
+    assert sorted(set(home.details())) == ["detail:M2", "detail:M3", "detail:M4"]
+    assert home.on_disk() == ["F0", "F1", "F2", "F3", "F4"]
+    assert home.listed_whole()
+
+
+def test_a_pilot_whose_letters_are_newer_opens_no_message(home):
+    home.bank.rows = [letter("D1", day="2031-05-02")] + [
+        message("M%d" % n, day="2030-0%d-02" % (n + 1), attachments=[inline("F%d" % n)])
+        for n in range(3)]
+    _pilot_of(home, 1)
+    home.run("--pilot")
+    assert home.details() == []
+    assert home.on_disk() == ["D1"]
+
+
+def test_diagnose_opens_no_message(home):
+    """F3. Diagnose read every message's detail and wrote what it named."""
+    _five_years(home)
+    home.bank.rows.append(letter("D1"))
+    home.run("--diagnose")
+    assert home.details() == []
+    report = json.loads((home.out / "Diagnostics" / "diagnose-documents.json")
+                        .read_text(encoding="utf-8"))
+    assert report["messages_not_opened"] == 5
+    assert report["collected"] == 1

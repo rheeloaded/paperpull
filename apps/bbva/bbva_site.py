@@ -318,16 +318,35 @@ async (args) => {
     const allowed = url => url.origin === api && !url.username && !url.password && !url.hash &&
       (url.pathname === listPath ||
         (!url.search && /^\/(?:announcements\/V01\/[A-Za-z0-9_-]{1,160}\/(?:pdf\/)?|bankingVirtualMails\/V02\/[A-Za-z0-9_-]{1,160}\/bankingVirtualDocument\/)$/.test(url.pathname)));
-    const ask = async (url, isDownload = false) => {
+    // A 401 or a 403 on the list is a sign-out. On one message or one PDF
+    // it is that one's refusal, and Python reads the list again before it
+    // lets that one fail alone (bbva_site.download_document), so a session
+    // that ended shows there. Taken as a sign-out, a bank that refuses one
+    // document ended every run at it, and nothing older was ever saved.
+    const ask = async (url, isDownload = false, listing = false) => {
       if (!allowed(url)) fail("The Postfach request is outside the allowed endpoints");
       try {
         const answer = await client.aso.request({url: url.href, method: "GET", isDownload});
         if (answer?.xhr?.status !== 200) fail("The Postfach did not return the requested data");
         return answer.model;
       } catch (error) {
-        if ([401, 403].includes(error?.xhr?.status)) fail("SESSION_EXPIRED");
+        if ([401, 403].includes(error?.xhr?.status))
+          fail(listing ? "SESSION_EXPIRED" : "The Postfach refused this document");
         throw error;
       }
+    };
+    // Every customer the page's own list requests name. One sign-in may
+    // hold several, and only one has been seen, so more than one is refused
+    // rather than read the first alone.
+    const firstPage = () => {
+      const customers = new Set(assets.filter(url => allowed(url) && url.pathname === listPath &&
+        url.searchParams.has("customerId")).map(url => url.searchParams.get("customerId")));
+      if (!customers.size) fail("Open the BBVA Postfach and wait for the list");
+      if (customers.size > 1) fail("The sign-in shows more than one customer");
+      const first = new URL(listPath, api);
+      first.search = new URLSearchParams({customerId: [...customers][0],
+        paginationKey: "000000000-0", pageSize: String(pageSize)});
+      return first;
     };
     const readPdf = async model => {
       const blob = model instanceof Blob ? model : model?.tmpFile?.blob;
@@ -371,8 +390,22 @@ async (args) => {
       const state = window[stateKey];
       const id = segment(args.id);
       if (!state?.messages?.has(id)) fail("List the Postfach again before downloading");
-      const detail = await ask(new URL("/announcements/V01/" + id + "/", api));
-      if (!detail || typeof detail !== "object") fail("The Postfach did not return the attachments");
+      let detail;
+      try {
+        detail = await ask(new URL("/announcements/V01/" + id + "/", api));
+      } catch (error) {
+        if (ppRefused(error)) throw error;
+        // A 404, a 500, a refusal or an answer that is not the detail. That
+        // message is a row that fails, said, and asked for again next run,
+        // and Python reads the list again (op prove) before the rest goes
+        // on, so a session that ended shows as one.
+        state.items.set("message:" + id, {refused: true});
+        return {ok: true, refused: true, unanswered: true, attachments: []};
+      }
+      if (!detail || typeof detail !== "object") {
+        state.items.set("message:" + id, {refused: true});
+        return {ok: true, refused: true, unanswered: true, attachments: []};
+      }
       // No attachments key at all could be a renamed field as well as a
       // message without one, so that message is a row that fails, said.
       // A key the bank sends as null says there is none.
@@ -417,23 +450,23 @@ async (args) => {
       }
       return {ok: true, refused: false, attachments: out};
     }
+    if (args.op === "prove") {
+      // The list's first page, read to prove the session after one
+      // document or one message was refused. What the page holds of the
+      // list is left as it is.
+      const model = await ask(firstPage(), false, true);
+      if (!Array.isArray(model?.data)) fail("The Postfach did not return a complete list");
+      return {ok: true};
+    }
     if (args.op !== "collect") fail("Unknown Postfach operation");
-    // Every customer the page's own list requests name. One sign-in may
-    // hold several, and only one has been seen, so more than one is refused
-    // rather than read the first alone.
-    const customers = new Set(assets.filter(url => allowed(url) && url.pathname === listPath &&
-      url.searchParams.has("customerId")).map(url => url.searchParams.get("customerId")));
-    if (!customers.size) fail("Open the BBVA Postfach and wait for the list");
-    if (customers.size > 1) fail("The sign-in shows more than one customer");
-    const customer = [...customers][0];
-    let url = new URL(listPath, api);
-    url.search = new URLSearchParams({customerId: customer, paginationKey: "000000000-0", pageSize: String(pageSize)});
+    let url = firstPage();
+    const customer = url.searchParams.get("customerId");
     const seen = new Set();
     const messages = new Map();
     for (let n = 0; ; n++) {
       if (n >= 500 || seen.has(url.href)) fail("The Postfach did not return a complete list");
       seen.add(url.href);
-      const model = await ask(url);
+      const model = await ask(url, false, true);
       if (!Array.isArray(model?.data))
         fail("The Postfach did not return a complete list");
       for (const row of model.data) {
@@ -498,7 +531,7 @@ async (args) => {
       "The Postfach did not return the attachments", "A listed PDF has no download",
       "A listed PDF has an unexpected address", "The Postfach returned an unknown message type",
       "The Postfach named no PDF for this message", "The sign-in shows more than one customer",
-      "The Postfach did not say whether its list goes on"
+      "The Postfach did not say whether its list goes on", "The Postfach refused this document"
     ];
     return {ok: false, expired: message === "SESSION_EXPIRED",
       error: fixed.includes(message) ? message : "The BBVA Postfach request failed"};
@@ -705,9 +738,27 @@ def _pause(config) -> None:
     time.sleep(random.uniform(max(low, 0), max(high, low, 0)))
 
 
+_FILE_RE = re.compile(r"^(?:https://de-net\.bbva\.com)?/announcements/V01/[A-Za-z0-9_-]{1,160}/pdf/$")
+
+
+def _forget(ident) -> None:
+    """Forget what was kept of one message, so the next list asks for its
+    detail again. A download of it failed, and what was kept may be what
+    changed at the bank (a moved link, a renamed attachment)."""
+    data = getattr(_remembered, "data", None)
+    if not isinstance(data, dict) or ident not in data:
+        return
+    data.pop(ident, None)
+    save = getattr(_remembered, "save", None)
+    if callable(save):
+        save()
+
+
 def _specs(record):
     """The attachments a remembered message holds, or None when the record
-    is not one this app wrote."""
+    is not one this app wrote, a link among them included that is not the
+    shape a message's PDF has, so such a message is asked for again rather
+    than stop every list."""
     specs = (record or {}).get("attachments")
     if not isinstance(specs, list):
         return None
@@ -716,34 +767,77 @@ def _specs(record):
         if (not isinstance(spec, dict) or not isinstance(spec.get("index"), int)
                 or isinstance(spec.get("index"), bool) or not isinstance(spec.get("name"), str)
                 or spec.get("kind") not in ("pdf", "other")
-                or not isinstance(spec.get("file"), (str, type(None)))):
+                or not isinstance(spec.get("file"), (str, type(None)))
+                or (spec.get("file") is not None and not _FILE_RE.match(spec["file"]))):
             return None
         out.append({"index": spec["index"], "name": spec["name"], "kind": spec["kind"],
                     "file": spec.get("file")})
     return out
 
 
-def _message_rows(page, messages, known, config):
+# What a list read is for. keep, the years a run asks for. most, the number
+# of newest documents a Pilot takes. details, False where no detail may be
+# asked (Diagnose). day, the one day a download looks its document up on.
+FULL = {"keep": None, "most": None, "details": True, "day": None}
+_scope = dict(FULL)
+
+
+def _message_rows(page, messages, known, config, letters=(), scope=None):
     """The rows of the Postfach's messages, one per PDF attachment, and the
     counts of what was not a PDF. A message read before is taken from what
-    was kept of it. Any other has its detail asked for, one at a time with
-    a pause between, and is kept only when every attachment was read."""
+    was kept of it. Any other has its detail asked for, newest first, one at
+    a time with a pause between, and is kept only when every attachment was
+    read. A message the run does not need is not asked for, one outside the
+    years asked for or the day looked up, one older than a Pilot's newest
+    documents, and any at all under Diagnose. The kind of a message's PDF
+    is read from its attachment's name, which only the detail holds, so
+    kinds cannot narrow what is asked."""
+    scope = dict(FULL, **(scope or {}))
     rows = []
-    counts = {"text_only_messages": 0, "other_attachments": 0, "refused": 0}
-    asked = 0
+    counts = {"text_only_messages": 0, "other_attachments": 0, "refused": 0, "unasked": 0}
+    unasked_days = set()
+    wanted = set((config or {}).get("document_types") or storage_categories())
+    dated = []
     for message in messages:
         if not isinstance(message, dict) or not isinstance(message.get("id"), str):
             raise ListStopped("the document list could not be read")
+        day = parse_date(message.get("date"))
+        if not day or not message.get("title"):
+            raise ListStopped("a listed document has no readable date, title or identity")
+        if scope["keep"] is not None and not scope["keep"](day[:4]):
+            unasked_days.add(day)
+            continue
+        if scope["day"] is not None and day != scope["day"]:
+            unasked_days.add(day)
+            continue
+        dated.append((day, message))
+    dated.sort(key=lambda pair: pair[0], reverse=True)
+    # The days of the documents found so far that a run would take, the
+    # bank's own letters first, since they need no detail.
+    found = [parse_date(r.get("date")) for r in letters
+             if filed_category(r) in wanted
+             and (scope["keep"] is None or scope["keep"](parse_date(r.get("date"))[:4]))]
+    asked = 0
+    unanswered = False
+    for day, message in dated:
         ident = message["id"]
         specs = known.get(ident)
         if specs is None:
+            enough = (scope["most"] is not None
+                      and sum(1 for d in found if d > day) >= scope["most"])
+            if not scope["details"] or enough:
+                counts["unasked"] += 1
+                unasked_days.add(day)
+                continue
             if asked:
                 _pause(config)
             asked += 1
             detail = _execute(page, "detail", id=ident)
             if detail.get("refused"):
-                # No list of attachments at all. A row of its own that
-                # fails at download, said, and asked for again next run.
+                # No list of attachments, or no detail at all. A row of its
+                # own that fails at download, said, and asked for again
+                # next run.
+                unanswered = unanswered or bool(detail.get("unanswered"))
                 counts["refused"] += 1
                 rows.append({"item_id": "message:" + ident, "title": message.get("title"),
                              "date": message.get("date")})
@@ -767,22 +861,38 @@ def _message_rows(page, messages, known, config):
                 counts["refused"] += 1
             pdfs += 1
             name = spec.get("name") or "attachment %d" % (int(spec.get("index") or 0) + 1)
-            rows.append({"item_id": "message:%s:%s" % (ident, spec.get("index")),
-                         "title": "%s – %s" % (message.get("title") or "", name),
-                         "date": message.get("date")})
+            row = {"item_id": "message:%s:%s" % (ident, spec.get("index")),
+                   "title": "%s – %s" % (message.get("title") or "", name),
+                   "date": message.get("date")}
+            rows.append(row)
+            if filed_category(row) in wanted:
+                found.append(day)
         if not pdfs and not any(s.get("kind") == "other" for s in specs):
             counts["text_only_messages"] += 1
-    return rows, counts
+    if unanswered:
+        # A detail that did not answer may be a session that ended. The
+        # list's first page says, and a sign-out stops the run there.
+        _execute(page, "prove")
+    return rows, counts, unasked_days
 
 
-def listed_rows(page, config=None, fresh=False):
+def listed_rows(page, config=None, fresh=False, scope=None):
+    """The listed rows of the kinds the config keeps. `scope` says what the
+    list read is for (FULL by default), and a listing kept from a moment ago
+    is used again when it holds every message of the day asked for."""
     global _cache, _summary
+    scope = dict(FULL, **(scope or {}))
     try:
         present = page.evaluate("Boolean(window.__paperpullBBVAPostfachV1)")
     except Exception:
         present = False
-    if (fresh or not _cache or _cache[0] is not page or not present
-            or time.monotonic() - _cache[1] > 120):
+    stale = (fresh or not _cache or _cache[0] is not page or not present
+             or time.monotonic() - _cache[1] > 120)
+    if not stale and scope["day"] is not None and scope["day"] in _cache[3]:
+        stale = True
+    if not stale and scope["day"] is None and _cache[3]:
+        stale = True
+    if stale:
         known = {}
         for ident in list(getattr(_remembered, "data", {}) or {}):
             specs = _specs(_remembered.get(ident))
@@ -794,12 +904,13 @@ def listed_rows(page, config=None, fresh=False):
         raw, messages = result.get("rows"), result.get("messages")
         if not isinstance(raw, list) or not isinstance(messages, list):
             raise ListStopped("the document list could not be read")
-        more, counts = _message_rows(page, messages, known, config)
+        more, counts, unasked_days = _message_rows(page, messages, known, config,
+                                                   letters=raw, scope=scope)
         rows = [_normalize(row) for row in raw + more]
         if len({r["item_id"] for r in rows}) != len(rows):
             raise ListStopped("the document list repeats an identity")
         _summary = counts
-        _cache = (page, time.monotonic(), rows)
+        _cache = (page, time.monotonic(), rows, unasked_days)
     wanted = set((config or {}).get("document_types") or storage_categories())
     return [dict(row) for row in _cache[2] if row["category"] in wanted]
 
@@ -809,8 +920,12 @@ def storage_categories():
             "Contract Information", "Message", "Other Document"]
 
 
-def collect_documents(page, keep=None, config=None):
-    rows = listed_rows(page, config, fresh=True)
+def collect_documents(page, keep=None, config=None, most=None, details=True):
+    """The documents in scope, newest first. `most` is a Pilot's count, so
+    no message older than its newest documents has its detail asked for,
+    and `details` False asks none (Diagnose)."""
+    rows = listed_rows(page, config, fresh=True,
+                       scope={"keep": keep, "most": most, "details": details})
     return sorted((r for r in rows if keep is None or keep(r["date"][:4])),
                   key=lambda row: row["date"], reverse=True)
 
@@ -824,7 +939,7 @@ def resolve_item(page, title, date, account, occurrence=0, item_id="", *,
                  category, number_rows, twins=1, config=None):
     """DKB's identity matching, without falling back to an unlisted id,
     since the page holds a download's tokens only for the rows it listed."""
-    rows = listed_rows(page, config)
+    rows = listed_rows(page, config, scope={"day": date})
     numbers = number_rows(rows)
     alike = [i for i, row in enumerate(rows) if
              (row["title"], row["date"], row["account"], filed_category(row)) ==
@@ -851,6 +966,7 @@ def download_document(page, title, date, out_path, occurrence=0, item_hint="",
     is its own is resolve_item's to say. A signed-out answer raises
     SessionExpired and a list that cannot be read again ListStopped, since
     both hold for every document after it."""
+    global _cache
     row = resolve_item(page, title, date, account, occurrence, item_id=item_hint,
                        category=category, number_rows=number_rows, twins=twins, config=config)
     try:
@@ -869,7 +985,10 @@ def download_document(page, title, date, out_path, occurrence=0, item_hint="",
         # signed out (SessionExpired) or a list that stops (ListStopped) ends
         # the run with nothing recorded against this document. Only a list
         # that still answers makes this one document's failure.
-        listed_rows(page, config, fresh=True)
+        _cache = None
+        if row["item_id"].startswith("message:"):
+            _forget(row["item_id"].split(":")[1])
+        _execute(page, "prove")
         return ""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

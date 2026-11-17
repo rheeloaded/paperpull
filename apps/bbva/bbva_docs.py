@@ -18,8 +18,9 @@ portal client. PaperPull keeps its local document index and progress.
 
 READ-ONLY: this tool only sends GETs to the Postfach list, a message's
 detail and the PDF endpoints, and never calls the portal's mark-as-read
-action. A message's detail is asked for once, the first time it is listed,
-and again only to take a PDF not saved yet (bbva_site.listed_rows). Whether
+action. A message's detail is asked for only when a run needs it, once,
+and again only to take a PDF not saved yet or after a download of it
+failed (bbva_site._message_rows). Whether
 the bank marks a message read when its detail or its PDF is fetched has not
 been checked. Contributed by @MelleD (#209, #218).
 """
@@ -470,7 +471,7 @@ class App:
         # nth such pair is keyed with its number.
         try:
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
-                                         config=self.config)
+                                         config=self.config, most=getattr(self, "_most", None))
         except site.SessionExpired as e:
             log.info("the list answered as signed out (%s)", failure.error_kind(e))
             self.session_ended()
@@ -502,11 +503,18 @@ class App:
         for d, (occ, sure) in zip(raw, self._numbered(raw)):
             n_new += self._record_statement_doc(d, occ, sure)
         self.discovery.save()
-        # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
-        self.stats["discovered"] = len(self.discovery.data)
         counts = getattr(site, "_summary", {}) or {}
+        if counts.get("unasked"):
+            # A Pilot asked for no message older than its newest documents.
+            # Those are not listed yet, so the list is not called whole, and
+            # a Resume after it says to run All, which lists them.
+            print(f"{counts['unasked']} message(s) older than the Pilot's documents were not "
+                  "opened. A full run lists them.")
+        else:
+            # The whole list is in, and only now may a Resume that carries
+            # on from it call the run finished (paperpull_core.listing).
+            listing.read_whole(self)
+        self.stats["discovered"] = len(self.discovery.data)
         if counts.get("text_only_messages"):
             print(f"{counts['text_only_messages']} message(s) have no attachment, and a message's "
                   "own text is not saved.")
@@ -799,10 +807,15 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
         limit = self.config.get("pilot_count", 5)
         if self.args.max_docs and self.args.max_docs > 0:
             limit = min(limit, self.args.max_docs)
+        # Only as many messages are opened as the Pilot's newest documents
+        # need (bbva_site._message_rows). A --type narrows what the Pilot
+        # takes by a kind only a message's detail names, so then all are.
+        if not self.args.type:
+            self._most = limit
+        self.cmd_discover()
         docs = self._select(limit=limit)
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
@@ -1007,9 +1020,13 @@ class App:
                 # The kinds and years a run asks for, from the same config and
                 # command line, so a report lists what a run lists
                 # (test_every_diagnose_lists_as_its_discover_does).
+                # No message is opened. Diagnose describes the list's
+                # shape, the bank's own letters and the messages this
+                # install read before, and counts the rest.
                 docs = site.collect_documents(
                     page, keep=scope.period_filter(self.args, self.config),
-                    config=self.config)
+                    config=self.config, details=False)
+                info["messages_not_opened"] = (getattr(site, "_summary", {}) or {}).get("unasked", 0)
             except Exception as e:
                 # This read `except site.NotMapped`, a name no module in
                 # this repository defines. An except clause is evaluated
