@@ -807,3 +807,191 @@ def test_diagnose_opens_no_message(home):
                         .read_text(encoding="utf-8"))
     assert report["messages_not_opened"] == 5
     assert report["collected"] == 1
+
+
+# -- the review of the repairs (review-218-repairs.md) ------------------------------
+
+def _lists(home):
+    return sum(1 for a in home.bank.asked if a == "list")
+
+
+def _many_remembered(home, count=25):
+    """Messages on as many days, two list pages, each read once by a
+    Discover so every later list read needs no detail."""
+    home.bank.rows = [message("M%02d" % n, day="2031-%02d-%02d" % (12 - n // 28, 28 - n % 28),
+                              attachments=[linked("M%02d" % n, "Brief.pdf")])
+                      for n in range(count)]
+    assert home.run("--discover")[0] == 0
+    home.bank.asked = []
+
+
+def test_a_failed_download_reads_the_list_again_once_not_once_a_document(home):
+    """M1. A read for one day left every other day unasked, so after one
+    failed download each later document read the whole list again (51 list
+    requests where 4 do)."""
+    _many_remembered(home)
+    home.bank.refuse = {"fileM00": 500}
+    code, _said = home.run_all()
+    assert code == 1
+    assert len(home.on_disk()) == 24
+    # Two pages to list, the first page to prove the session after the
+    # failure, and two pages read again once.
+    assert _lists(home) <= 5
+
+
+def test_a_listing_past_two_minutes_is_read_again_once(home, monkeypatch):
+    """M1. The same once the listing ages past 120 seconds, as a long run
+    does."""
+    _many_remembered(home)
+    clock = [1000.0]
+    real = site.download_document
+
+    def aging(*a, **kw):
+        if clock[0] == 1000.0:
+            clock[0] += 130
+        return real(*a, **kw)
+
+    monkeypatch.setattr(site.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(site, "download_document", aging)
+    assert home.run_all()[0] == 0
+    assert len(home.on_disk()) == 25
+    assert _lists(home) <= 4
+
+
+def test_a_detail_refused_as_signed_out_stops_before_any_other_detail(home):
+    """M2. The list was proved only after every other detail was asked."""
+    home.bank.rows = [message("M%d" % n, day="2031-03-%02d" % (20 - n),
+                              attachments=[inline("F%d" % n)]) for n in range(10)]
+    home.bank.signs_out = "detail:M0"
+    # Every request the page sends, since the bank answers 401 to all of
+    # them once signed out, before it notes what was asked.
+    sent = []
+    home.page.on("request", lambda r: sent.append(r.url))
+    with pytest.raises(SystemExit):
+        home.run_all()
+    assert [u for u in sent if "/announcements/V01/" in u] == [API + "/announcements/V01/M0/"]
+    assert home.on_disk() == []
+
+
+def test_a_pilot_with_an_end_date_counts_only_what_it_would_take(home):
+    """m3, probe C. A newer message past the end date was counted, the one
+    in scope never opened, and the Pilot took nothing."""
+    home.bank.rows = [message("Mnew", day="2030-09-02", attachments=[inline("Fnew")]),
+                      message("Mold", day="2030-03-02", attachments=[inline("Fold")])]
+    _pilot_of(home, 1)
+    code, said = home.run("--pilot", "--end-date", "2030-06-30")
+    assert home.on_disk() == ["Fold"]
+    assert "No documents in scope to pilot" not in said
+
+
+def test_a_pilot_counts_no_letter_outside_its_years(home):
+    """m3, MU5. A newer letter outside --year counted toward the Pilot."""
+    home.bank.rows = [letter("D1", day="2031-05-02"),
+                      message("M1", day="2030-03-02", attachments=[inline("F1")])]
+    _pilot_of(home, 1)
+    home.run("--pilot", "--year", "2030")
+    assert home.on_disk() == ["F1"]
+
+
+def test_a_pilot_counts_no_kind_the_config_leaves_out(home):
+    """m3, MU8. A newer PDF of a kind the config does not keep counted."""
+    home.config["document_types"] = ["Statement"]
+    home.bank.rows = [message("M2", subject="Information", day="2031-05-02",
+                              attachments=[inline("F2", "Hinweis.pdf")]),
+                      message("M1", subject="Kontoauszug", day="2030-03-02",
+                              attachments=[inline("F1", "Kontoauszug.pdf")])]
+    _pilot_of(home, 1)
+    home.run("--pilot")
+    assert home.on_disk() == ["F1"]
+
+
+def test_a_pilot_of_one_type_takes_one_of_that_type(home):
+    """m3, MU7. A Pilot with --type counts only that type."""
+    home.bank.rows = [message("M2", subject="Kontoauszug", day="2031-05-02",
+                              attachments=[inline("F2", "Kontoauszug.pdf")]),
+                      message("M1", subject="Steuerbescheinigung", day="2030-03-02",
+                              attachments=[inline("F1", "Steuerbescheinigung.pdf")])]
+    _pilot_of(home, 1)
+    home.run("--pilot", "--type", "Tax Document")
+    assert home.on_disk() == ["F1"]
+
+
+def test_a_pilot_counts_no_title_the_rules_skip(home, monkeypatch):
+    """m3. A title the rules skip is never recorded, so it is not counted."""
+    real = docs.doc_types.should_skip
+    monkeypatch.setattr(docs.doc_types, "should_skip",
+                        lambda title, rules: "Werbung" in title or real(title, rules))
+    home.bank.rows = [message("M2", subject="Werbung", day="2031-05-02",
+                              attachments=[inline("F2", "Angebot.pdf")]),
+                      message("M1", subject="Kontoauszug", day="2030-03-02",
+                              attachments=[inline("F1", "Kontoauszug.pdf")])]
+    _pilot_of(home, 1)
+    home.run("--pilot")
+    assert home.on_disk() == ["F1"]
+
+
+def test_a_pilot_opens_its_last_day_whole(home):
+    """MU3. Two messages of the Pilot's one day are both opened, so a day
+    is never listed half."""
+    home.bank.rows = [message("M2", day="2031-05-02", attachments=[inline("F2")]),
+                      message("M1", day="2031-05-02", attachments=[inline("F1")]),
+                      message("M0", day="2030-05-02", attachments=[inline("F0")])]
+    _pilot_of(home, 1)
+    home.run("--pilot")
+    # Both listed by the Pilot's own Discover, the older day not at all.
+    listed = sorted(rec["item_id"] for rec in home.store("discovery.json").values())
+    assert listed == ["message:M1:0", "message:M2:0"]
+
+
+def test_a_message_not_kept_is_read_again_for_its_own_day_on_resume(home):
+    """MU1. A message with one attachment that cannot be read is not kept,
+    so a later read for another day leaves its day unread, and its PDF is
+    found by reading the list again for its own day."""
+    home.bank.rows = [letter("D1", day="2031-06-02"),
+                      message("M2", day="2031-05-02",
+                              attachments=[inline("F2"), dict(inline("X"), name="")])]
+    assert home.run("--discover")[0] == 0
+    home.run("--resume")
+    assert home.on_disk() == ["D1", "F2"]
+
+
+def test_a_list_out_of_order_is_opened_newest_first(home):
+    """m5, MU4. The bank listing oldest first."""
+    home.bank.rows = [message("M%d" % n, day="20%02d-03-02" % (26 + n),
+                              attachments=[inline("F%d" % n)]) for n in range(4)]
+    _pilot_of(home, 1)
+    home.run("--pilot")
+    assert sorted(set(home.details())) == ["detail:M3"]
+    assert home.on_disk() == ["F3"]
+
+
+@pytest.mark.parametrize("file,stops", [
+    ("/announcements/V01/M1/pdf/", False),
+    ("https://de-net.bbva.com/announcements/V01/M1/pdf/", False),
+    ("announcements/V01/M1/pdf/", True),
+    ("../announcements/V01/M1/pdf/", True),
+    ("/announcements/V01/M1/pdf/?x=1", True),
+])
+def test_the_page_and_python_take_the_same_links(home, file, stops):
+    """m4. A relative link the page took was one Python refused to keep,
+    so its message was asked for on every run. One rule now holds in both."""
+    home.bank.rows = [message("M1", attachments=[{"name": "Brief.pdf", "file": file}])]
+    if stops:
+        discover_stops(home)
+        assert "M1" not in home.store("message-attachments.json")
+        return
+    assert home.run_all()[0] == 0
+    assert "M1" in home.store("message-attachments.json")
+    home.bank.asked = []
+    assert home.run_all()[0] == 0
+    assert home.details() == []
+
+
+def test_a_download_refused_as_signed_out_forgets_nothing(home):
+    """N6, probe E. The record was dropped before the sign-out was known."""
+    home.bank.rows = [message("M1", attachments=[linked("M1", "Brief.pdf")])]
+    assert home.run("--discover")[0] == 0
+    home.bank.signs_out = "fileM1"
+    with pytest.raises(SystemExit):
+        home.run_all()
+    assert "M1" in home.store("message-attachments.json")

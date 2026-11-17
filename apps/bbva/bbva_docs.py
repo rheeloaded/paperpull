@@ -18,9 +18,11 @@ portal client. PaperPull keeps its local document index and progress.
 
 READ-ONLY: this tool only sends GETs to the Postfach list, a message's
 detail and the PDF endpoints, and never calls the portal's mark-as-read
-action. A message's detail is asked for only when a run needs it, once,
-and again only to take a PDF not saved yet or after a download of it
-failed (bbva_site._message_rows). Whether
+action. A message's detail is asked for only when a run needs it, and a
+message whose detail was read whole is kept and not asked for again to
+list it. It is asked again to take a PDF not saved yet, after a download
+of it failed, and on each list read while one of its attachments cannot
+be read (bbva_site._message_rows). Whether
 the bank marks a message read when its detail or its PDF is fetched has not
 been checked. Contributed by @MelleD (#209, #218).
 """
@@ -379,6 +381,19 @@ class App:
         return True
 
 
+    def _takes(self, title, day) -> bool:
+        """Whether this run would take a document of this title and day, as
+        _record_statement_doc records it and _in_scope selects it, so a
+        Pilot counts only those toward its number."""
+        title = tidy(title) or "Statement"
+        if not day or doc_types.should_skip(title, self.rules):
+            return False
+        category = row_category({}, title)
+        floor = self.args.start_date or self.config.get("default_start_date")
+        if floor and day < floor:
+            return False
+        return self._in_scope(Document(title=title, category=category, date=day))
+
     def _numbered(self, rows: List[dict]) -> list:
         """Each row's number among the documents sharing its kind, title,
         date and account, and whether that surely names it, as (number, sure).
@@ -471,7 +486,8 @@ class App:
         # nth such pair is keyed with its number.
         try:
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
-                                         config=self.config, most=getattr(self, "_most", None))
+                                         config=self.config, most=getattr(self, "_most", None),
+                                         takes=self._takes)
         except site.SessionExpired as e:
             log.info("the list answered as signed out (%s)", failure.error_kind(e))
             self.session_ended()
@@ -811,10 +827,9 @@ class App:
         if self.args.max_docs and self.args.max_docs > 0:
             limit = min(limit, self.args.max_docs)
         # Only as many messages are opened as the Pilot's newest documents
-        # need (bbva_site._message_rows). A --type narrows what the Pilot
-        # takes by a kind only a message's detail names, so then all are.
-        if not self.args.type:
-            self._most = limit
+        # need (bbva_site._message_rows), counting only documents this run
+        # would take (App._takes).
+        self._most = limit
         self.cmd_discover()
         docs = self._select(limit=limit)
         if not docs:

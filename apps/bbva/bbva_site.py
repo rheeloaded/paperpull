@@ -360,10 +360,15 @@ async (args) => {
       return btoa(binary);
     };
 
+    // A message PDF's link as the bank names it, a path from the root or
+    // the whole address on the API host, the same rule as Python's _FILE_RE,
+    // so what the page takes is what Python keeps.
+    const fileShape = /^(?:https:\/\/de-net\.bbva\.com)?\/announcements\/V01\/[A-Za-z0-9_-]{1,160}\/pdf\/$/;
     const link = file => {
-      const url = new URL(file, api);
-      if (!allowed(url) || !/^\/announcements\/V01\/[A-Za-z0-9_-]+\/pdf\/$/.test(url.pathname))
+      if (typeof file !== "string" || !fileShape.test(file))
         fail("A listed PDF has an unexpected address");
+      const url = new URL(file, api);
+      if (!allowed(url)) fail("A listed PDF has an unexpected address");
       return url.href;
     };
 
@@ -778,7 +783,9 @@ def _specs(record):
 # What a list read is for. keep, the years a run asks for. most, the number
 # of newest documents a Pilot takes. details, False where no detail may be
 # asked (Diagnose). day, the one day a download looks its document up on.
-FULL = {"keep": None, "most": None, "details": True, "day": None}
+# takes, whether a document of this title and day is one the run would
+# take, so a Pilot counts only those.
+FULL = {"keep": None, "most": None, "details": True, "day": None, "takes": None}
 _scope = dict(FULL)
 
 
@@ -807,18 +814,22 @@ def _message_rows(page, messages, known, config, letters=(), scope=None):
         if scope["keep"] is not None and not scope["keep"](day[:4]):
             unasked_days.add(day)
             continue
-        if scope["day"] is not None and day != scope["day"]:
+        if scope["day"] is not None and day != scope["day"] and message["id"] not in known:
+            # A read for one day asks no detail of another, but keeps every
+            # message already known, which needs none, so only a day with a
+            # message not known is one this read did not see whole.
             unasked_days.add(day)
             continue
         dated.append((day, message))
     dated.sort(key=lambda pair: pair[0], reverse=True)
     # The days of the documents found so far that a run would take, the
     # bank's own letters first, since they need no detail.
+    takes = scope["takes"] or (lambda title, day: (
+        filed_category({"title": title}) in wanted
+        and (scope["keep"] is None or scope["keep"](day[:4]))))
     found = [parse_date(r.get("date")) for r in letters
-             if filed_category(r) in wanted
-             and (scope["keep"] is None or scope["keep"](parse_date(r.get("date"))[:4]))]
+             if takes(r.get("title"), parse_date(r.get("date")))]
     asked = 0
-    unanswered = False
     for day, message in dated:
         ident = message["id"]
         specs = known.get(ident)
@@ -837,7 +848,11 @@ def _message_rows(page, messages, known, config, letters=(), scope=None):
                 # No list of attachments, or no detail at all. A row of its
                 # own that fails at download, said, and asked for again
                 # next run.
-                unanswered = unanswered or bool(detail.get("unanswered"))
+                if detail.get("unanswered"):
+                    # It may be a session that ended. The list's first page
+                    # says, before any other detail is asked, and a
+                    # sign-out stops the run there.
+                    _execute(page, "prove")
                 counts["refused"] += 1
                 rows.append({"item_id": "message:" + ident, "title": message.get("title"),
                              "date": message.get("date")})
@@ -865,14 +880,10 @@ def _message_rows(page, messages, known, config, letters=(), scope=None):
                    "title": "%s – %s" % (message.get("title") or "", name),
                    "date": message.get("date")}
             rows.append(row)
-            if filed_category(row) in wanted:
+            if takes(row["title"], day):
                 found.append(day)
         if not pdfs and not any(s.get("kind") == "other" for s in specs):
             counts["text_only_messages"] += 1
-    if unanswered:
-        # A detail that did not answer may be a session that ended. The
-        # list's first page says, and a sign-out stops the run there.
-        _execute(page, "prove")
     return rows, counts, unasked_days
 
 
@@ -923,12 +934,13 @@ def storage_categories():
             "Contract Information", "Message", "Other Document"]
 
 
-def collect_documents(page, keep=None, config=None, most=None, details=True):
+def collect_documents(page, keep=None, config=None, most=None, details=True, takes=None):
     """The documents in scope, newest first. `most` is a Pilot's count, so
     no message older than its newest documents has its detail asked for,
     and `details` False asks none (Diagnose)."""
     rows = listed_rows(page, config, fresh=True,
-                       scope={"keep": keep, "most": most, "details": details})
+                       scope={"keep": keep, "most": most, "details": details,
+                              "takes": takes})
     return sorted((r for r in rows if keep is None or keep(r["date"][:4])),
                   key=lambda row: row["date"], reverse=True)
 
@@ -989,9 +1001,9 @@ def download_document(page, title, date, out_path, occurrence=0, item_hint="",
         # the run with nothing recorded against this document. Only a list
         # that still answers makes this one document's failure.
         _cache = None
+        _execute(page, "prove")
         if row["item_id"].startswith("message:"):
             _forget(row["item_id"].split(":")[1])
-        _execute(page, "prove")
         return ""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

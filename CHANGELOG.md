@@ -19,10 +19,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   changed after that run, before merging, and the changed version has not
   been run against the bank yet. Every list read had asked for every
   message's attachments again, and now a message is asked for only when a
-  run needs it, once, newest first, one at a time with a pause between,
-  never for a year the run leaves out or past a Pilot's newest documents,
-  and never by Diagnose. It is asked again only to take a PDF not saved
-  yet, or after a download of it failed. Whether asking marks a message
+  run needs it, newest first, one at a time with a pause between, never
+  for a year the run leaves out or past a Pilot's newest documents, and
+  never by Diagnose. A message read whole is kept and not asked for again
+  to list it, only to take a PDF not saved yet or after a download of it
+  failed, and one with an attachment that cannot be read is asked for on
+  each list read until it reads. Whether asking marks a message
   read has not been checked. A 401 or a 403 for one PDF or one message
   fails that one alone once the list read again still answers, where it
   had ended every run as signed out, and a message whose details will not

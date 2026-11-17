@@ -36,11 +36,13 @@ documents already downloaded.
 PaperPull uses the signed-in portal client for GET requests to the Postfach
 list, message details and PDF endpoints. It leaves the portal's separate
 mark-as-read action alone. A message's details are asked for only when a
-run needs them, once, newest first, one at a time with a pause between,
-never for a year the run leaves out, never past a Pilot's newest documents,
-and never by Diagnose. They are asked again only to take a PDF not saved
-yet, or after a download of one of the message's PDFs failed. What they named is kept in
-`message-attachments.json` beside `progress.json`. Whether asking for a
+run needs them, newest first, one at a time with a pause between, never
+for a year the run leaves out, never past a Pilot's newest documents, and
+never by Diagnose. What they named is kept in `message-attachments.json`
+beside `progress.json`, and a message kept there is not asked for again to
+list it. A message is asked for again to take a PDF not saved yet, after a
+download of one of its PDFs failed, and on every list read while it holds
+an attachment that could not be read, since such a message is not kept. Whether asking for a
 message's details or its PDF marks it read at the bank has not been
 checked. Messages without attachments and attachments that are not PDFs
 are counted and said. An attachment that cannot be read is listed and fails
