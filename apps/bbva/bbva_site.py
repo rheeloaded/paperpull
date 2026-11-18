@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 from typing import Optional
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 
 from paperpull_core import shared_folder
@@ -18,6 +18,7 @@ from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.urls import is_safe_url as _host_allows
+from paperpull_core.urls import join as _join
 
 log = logging.getLogger("bbva_docs.site")
 
@@ -766,11 +767,15 @@ def canonical_file(file):
     None. Resolved against the API's origin, then checked, https on
     de-net.bbva.com in any case, its default port only, no user, query or
     fragment, the path whole (fullmatch, so a trailing newline is no
-    match). The page's canonical() is the same rule."""
+    match). Resolved through the core's join, which refuses a link a
+    browser could resolve to another host. The page's canonical() is the same rule."""
     if not isinstance(file, str) or not file or any(c in file for c in "\r\n\t"):
         return None
     try:
-        parts = urlsplit(urljoin("https://de-net.bbva.com/", file))
+        joined = _join("https://de-net.bbva.com/", file)
+        if not joined:
+            return None
+        parts = urlsplit(joined)
         port = parts.port
     except ValueError:
         return None
