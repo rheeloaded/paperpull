@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 
 from paperpull_core import shared_folder
@@ -360,17 +360,25 @@ async (args) => {
       return btoa(binary);
     };
 
-    // A message PDF's link as the bank names it, a path from the root or
-    // the whole address on the API host, the same rule as Python's _FILE_RE,
-    // so what the page takes is what Python keeps.
-    const fileShape = /^(?:https:\/\/de-net\.bbva\.com)?\/announcements\/V01\/[A-Za-z0-9_-]{1,160}\/pdf\/$/;
-    const link = file => {
-      if (typeof file !== "string" || !fileShape.test(file))
+    // A message PDF's link, resolved against the API's own origin the way
+    // the portal's client resolves it, then checked, https on
+    // de-net.bbva.com, its default port, no query or fragment, the path
+    // /announcements/V01/<id>/pdf/, and kept as that one path. Any spelling
+    // of that address is the same document, and any other stops the list.
+    // The same rule as Python's canonical_file, so what the page takes is
+    // what Python keeps.
+    const filePath = /^\/announcements\/V01\/[A-Za-z0-9_-]{1,160}\/pdf\/$/;
+    const canonical = file => {
+      if (typeof file !== "string" || !file) fail("A listed PDF has an unexpected address");
+      let url;
+      try { url = new URL(file, api + "/"); } catch (error) { fail("A listed PDF has an unexpected address"); }
+      if (url.protocol !== "https:" || url.hostname !== "de-net.bbva.com" || url.port !== "" ||
+          url.username || url.password || url.search || url.hash || !filePath.test(url.pathname) ||
+          !allowed(url))
         fail("A listed PDF has an unexpected address");
-      const url = new URL(file, api);
-      if (!allowed(url)) fail("A listed PDF has an unexpected address");
-      return url.href;
+      return url.pathname;
     };
+    const link = file => api + canonical(file);
 
     if (args.op === "download") {
       const item = window[stateKey]?.items?.get(args.id);
@@ -443,9 +451,9 @@ async (args) => {
         } else if (file) {
           // A PDF by its name, or a name that says no kind, taken by its
           // bytes at download, which must start %PDF.
-          const href = link(file);
-          state.items.set(key, {url: href});
-          out.push({index, name: attachment.name, kind: "pdf", file});
+          const path = canonical(file);
+          state.items.set(key, {url: api + path});
+          out.push({index, name: attachment.name, kind: "pdf", file: path});
         } else if (/\.pdf$/i.test(name)) {
           fail("A listed PDF has no download");
         } else {
@@ -641,6 +649,13 @@ def filed_category(row):
     return category
 
 
+def title_category(title):
+    """The category a listed title is recorded under, the title as the list
+    gives it. The record (_normalize) and a Pilot's count (bbva_docs
+    App._takes) both ask here, so the two never read one title two ways."""
+    return filed_category({"title": title})
+
+
 def _last_sunday(year: int, month: int) -> int:
     day = 31
     while datetime(year, month, day).weekday() != 6:
@@ -701,7 +716,7 @@ def _normalize(row):
     account = re.sub(r"\W", "", str(row.get("account") or ""))[-4:]
     return {"title": re.sub(r"\s+", " ", row["title"]).strip(), "date": date,
             "account": "Konto " + account if account else "",
-            "category": filed_category(row), "item_id": row["item_id"],
+            "category": title_category(row["title"]), "item_id": row["item_id"],
             "client_id": "", "href": URLS["documents"]}
 
 
@@ -743,7 +758,27 @@ def _pause(config) -> None:
     time.sleep(random.uniform(max(low, 0), max(high, low, 0)))
 
 
-_FILE_RE = re.compile(r"^(?:https://de-net\.bbva\.com)?/announcements/V01/[A-Za-z0-9_-]{1,160}/pdf/$")
+_FILE_PATH_RE = re.compile(r"/announcements/V01/[A-Za-z0-9_-]{1,160}/pdf/")
+
+
+def canonical_file(file):
+    """A message PDF's link as one path, /announcements/V01/<id>/pdf/, or
+    None. Resolved against the API's origin, then checked, https on
+    de-net.bbva.com in any case, its default port only, no user, query or
+    fragment, the path whole (fullmatch, so a trailing newline is no
+    match). The page's canonical() is the same rule."""
+    if not isinstance(file, str) or not file or any(c in file for c in "\r\n\t"):
+        return None
+    try:
+        parts = urlsplit(urljoin("https://de-net.bbva.com/", file))
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme != "https" or (parts.hostname or "") != "de-net.bbva.com"
+            or port not in (None, 443) or parts.username or parts.password
+            or parts.query or parts.fragment or not _FILE_PATH_RE.fullmatch(parts.path)):
+        return None
+    return parts.path
 
 
 def _forget(ident) -> None:
@@ -773,7 +808,8 @@ def _specs(record):
                 or isinstance(spec.get("index"), bool) or not isinstance(spec.get("name"), str)
                 or spec.get("kind") not in ("pdf", "other")
                 or not isinstance(spec.get("file"), (str, type(None)))
-                or (spec.get("file") is not None and not _FILE_RE.match(spec["file"]))):
+                or (spec.get("file") is not None
+                    and canonical_file(spec["file"]) != spec["file"])):
             return None
         out.append({"index": spec["index"], "name": spec["name"], "kind": spec["kind"],
                     "file": spec.get("file")})

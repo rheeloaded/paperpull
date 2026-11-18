@@ -736,14 +736,22 @@ def test_a_remembered_attachment_renamed_is_asked_for_again_after_it_fails(home)
     assert home.on_disk() == ["F1"]
 
 
-def test_a_remembered_link_of_another_shape_is_asked_for_again(home):
+@pytest.mark.parametrize("damaged", [
+    "/elsewhere/M1/pdf/",
+    # r1, a trailing newline passed Python's $ and stopped every list in
+    # the page.
+    "/announcements/V01/M1/pdf/\n",
+    # Not the one canonical path this app keeps, so read again.
+    "https://de-net.bbva.com/announcements/V01/M1/pdf/",
+])
+def test_a_remembered_link_of_another_shape_is_asked_for_again(home, damaged):
     """N6. A kept link that is not a message PDF's shape (a hand edit, a
     damaged file) stopped every list. It is asked for again instead."""
     home.bank.rows = [message("M1", attachments=[linked("M1", "Brief.pdf")])]
     assert home.run("--discover")[0] == 0
     path = home.out / "message-attachments.json"
     kept = json.loads(path.read_text(encoding="utf-8"))
-    kept["M1"]["attachments"][0]["file"] = "/elsewhere/M1/pdf/"
+    kept["M1"]["attachments"][0]["file"] = damaged
     path.write_text(json.dumps(kept), encoding="utf-8")
     home.bank.asked = []
     code, _said = home.run_all()
@@ -968,23 +976,64 @@ def test_a_list_out_of_order_is_opened_newest_first(home):
 @pytest.mark.parametrize("file,stops", [
     ("/announcements/V01/M1/pdf/", False),
     ("https://de-net.bbva.com/announcements/V01/M1/pdf/", False),
-    ("announcements/V01/M1/pdf/", True),
-    ("../announcements/V01/M1/pdf/", True),
+    # r2, spellings of the very same address, the reviewer's four.
+    ("//de-net.bbva.com/announcements/V01/M1/pdf/", False),
+    ("https://de-net.bbva.com:443/announcements/V01/M1/pdf/", False),
+    ("https://DE-NET.bbva.com/announcements/V01/M1/pdf/", False),
+    ("announcements/V01/M1/pdf/", False),
+    ("../announcements/V01/M1/pdf/", False),
+    # Another host, another path, another scheme, a port, a query.
+    ("https://evil.example/announcements/V01/M1/pdf/", True),
+    ("/announcements/V01/M1/other/", True),
+    ("http://de-net.bbva.com/announcements/V01/M1/pdf/", True),
+    ("https://de-net.bbva.com:8443/announcements/V01/M1/pdf/", True),
     ("/announcements/V01/M1/pdf/?x=1", True),
 ])
 def test_the_page_and_python_take_the_same_links(home, file, stops):
-    """m4. A relative link the page took was one Python refused to keep,
-    so its message was asked for on every run. One rule now holds in both."""
+    """m4 and r2. The page resolves the link, checks it, and keeps one
+    canonical path, which Python's canonical_file agrees with, so what is
+    kept is never asked for again, and any other address stops the list."""
+    assert (site.canonical_file(file) is None) is stops
     home.bank.rows = [message("M1", attachments=[{"name": "Brief.pdf", "file": file}])]
     if stops:
         discover_stops(home)
         assert "M1" not in home.store("message-attachments.json")
         return
     assert home.run_all()[0] == 0
-    assert "M1" in home.store("message-attachments.json")
+    kept = home.store("message-attachments.json")["M1"]["attachments"][0]["file"]
+    assert kept == site.canonical_file(file) == "/announcements/V01/M1/pdf/"
+    assert home.on_disk() == ["fileM1"]
     home.bank.asked = []
     assert home.run_all()[0] == 0
     assert home.details() == []
+
+
+def test_a_pilot_reads_a_title_as_its_record_does(home):
+    """r3. The record read the listed title, the Pilot's count read it
+    tidied, so "Credit  Card" was two kinds and the Pilot took nothing."""
+    home.bank.rows = [message("M2", subject="Credit  Card", day="2031-05-02",
+                              attachments=[inline("F2", "Brief.pdf")]),
+                      message("M1", subject="Kreditkarte", day="2030-03-02",
+                              attachments=[inline("F1", "Abrechnung.pdf")])]
+    _pilot_of(home, 1)
+    code, said = home.run("--pilot", "--type", "Credit Card Statement")
+    assert home.on_disk() == ["F1"]
+    assert "No documents in scope to pilot" not in said
+
+
+def test_a_sign_out_at_a_later_detail_stops_before_the_next(home):
+    """N2. The session ends at the third of ten details, and no fourth is
+    asked."""
+    home.bank.rows = [message("M%d" % n, day="2031-03-%02d" % (20 - n),
+                              attachments=[inline("F%d" % n)]) for n in range(10)]
+    home.bank.signs_out = "detail:M2"
+    sent = []
+    home.page.on("request", lambda r: sent.append(r.url))
+    with pytest.raises(SystemExit):
+        home.run_all()
+    assert [u for u in sent if "/announcements/V01/" in u] == [
+        API + "/announcements/V01/M%d/" % n for n in range(3)]
+    assert home.on_disk() == []
 
 
 def test_a_download_refused_as_signed_out_forgets_nothing(home):

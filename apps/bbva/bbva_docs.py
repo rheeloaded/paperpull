@@ -385,10 +385,11 @@ class App:
         """Whether this run would take a document of this title and day, as
         _record_statement_doc records it and _in_scope selects it, so a
         Pilot counts only those toward its number."""
+        listed = title
         title = tidy(title) or "Statement"
         if not day or doc_types.should_skip(title, self.rules):
             return False
-        category = row_category({}, title)
+        category = site.title_category(listed)
         floor = self.args.start_date or self.config.get("default_start_date")
         if floor and day < floor:
             return False
