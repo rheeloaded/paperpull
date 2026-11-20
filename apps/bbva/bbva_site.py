@@ -281,7 +281,7 @@ async (args) => {
   const stateKey = "__paperpullBBVAPostfachV1";
   // The page size asked for. A page with fewer rows than this and no next
   // page is the last, and a full page with no next page says nothing of
-  // whether the list goes on.
+  // whether the list goes on, so the list is read again 19 a page (collect).
   const pageSize = 20;
   // An attachment named as one of these is another kind of file, counted
   // and left in the Postfach. Any other name is taken by its bytes.
@@ -342,14 +342,14 @@ async (args) => {
     // Every customer the page's own list requests name. One sign-in may
     // hold several, and only one has been seen, so more than one is refused
     // rather than read the first alone.
-    const firstPage = () => {
+    const firstPage = (size = pageSize) => {
       const customers = new Set(assets.filter(url => allowed(url) && url.pathname === listPath &&
         url.searchParams.has("customerId")).map(url => url.searchParams.get("customerId")));
       if (!customers.size) fail("Open the BBVA Postfach and wait for the list");
       if (customers.size > 1) fail("The sign-in shows more than one customer");
       const first = new URL(listPath, api);
       first.search = new URLSearchParams({customerId: [...customers][0],
-        paginationKey: "000000000-0", pageSize: String(pageSize)});
+        paginationKey: "000000000-0", pageSize: String(size)});
       return first;
     };
     const readPdf = async model => {
@@ -476,34 +476,53 @@ async (args) => {
       return {ok: true};
     }
     if (args.op !== "collect") fail("Unknown Postfach operation");
-    let url = firstPage();
-    const customer = url.searchParams.get("customerId");
-    const seen = new Set();
-    const messages = new Map();
-    for (let n = 0; ; n++) {
-      if (n >= 500 || seen.has(url.href)) fail("The Postfach did not return a complete list");
-      seen.add(url.href);
-      const model = await ask(url, false, true);
-      if (!Array.isArray(model?.data))
-        fail("The Postfach did not return a complete list");
-      for (const row of model.data) {
-        const id = segment(row.id);
-        if (messages.has(id)) fail("The Postfach repeated a message");
-        messages.set(id, row);
-      }
-      const next = model.pagination?.nextPage;
-      if (!next) {
+    // The whole list read from its start, `size` messages a page, with
+    // whether it ended on a page as full as asked (true) or a short one.
+    const readList = async size => {
+      let url = firstPage(size);
+      const customer = url.searchParams.get("customerId");
+      const seen = new Set();
+      const found = new Map();
+      for (let n = 0; ; n++) {
+        if (n >= 500 || seen.has(url.href)) fail("The Postfach did not return a complete list");
+        seen.add(url.href);
+        const model = await ask(url, false, true);
+        if (!Array.isArray(model?.data))
+          fail("The Postfach did not return a complete list");
+        // A page longer than asked for is not a page of this read at all,
+        // so the bank did not page the way this read counts on.
+        if (model.data.length > size) fail("The Postfach did not say whether its list goes on");
+        for (const row of model.data) {
+          const id = segment(row.id);
+          if (found.has(id)) fail("The Postfach repeated a message");
+          found.set(id, row);
+        }
+        const next = model.pagination?.nextPage;
         // Only a short page is known to be the last. A full one with no
         // next page could be a renamed field as well as the end.
-        if (model.data.length >= pageSize) fail("The Postfach did not say whether its list goes on");
-        break;
+        if (!next) return {found, full: model.data.length === size};
+        url = new URL(next, api);
+        if (url.pathname !== listPath || !allowed(url) ||
+            url.searchParams.get("customerId") !== customer ||
+            !url.searchParams.get("paginationKey") ||
+            [...url.searchParams.keys()].some(key => !["customerId", "paginationKey", "pageSize"].includes(key)))
+          fail("The next Postfach page has an unexpected address");
       }
-      url = new URL(next, api);
-      if (url.pathname !== listPath || !allowed(url) ||
-          url.searchParams.get("customerId") !== customer ||
-          !url.searchParams.get("paginationKey") ||
-          [...url.searchParams.keys()].some(key => !["customerId", "paginationKey", "pageSize"].includes(key)))
-        fail("The next Postfach page has an unexpected address");
+    };
+    const first = await readList(pageSize);
+    const messages = first.found;
+    if (first.full) {
+      // A last page of exactly 20 with no next page. The list is read once
+      // more from its start, 19 a page, which ends on a short page unless
+      // the list holds a multiple of 380. That short page is the end, and
+      // only when the second read holds the very same messages. A bank
+      // that ignores 19 sends a page longer than asked, a renamed next
+      // field leaves a full page of 19 with no next, and a list that
+      // changed between the reads differs, and each stops as before.
+      const again = await readList(pageSize - 1);
+      if (again.full) fail("The Postfach did not say whether its list goes on");
+      if (again.found.size !== messages.size || [...messages.keys()].some(id => !again.found.has(id)))
+        fail("The Postfach list changed while it was read");
     }
     const items = new Map();
     const rows = [];
@@ -548,7 +567,8 @@ async (args) => {
       "The Postfach did not return the attachments", "A listed PDF has no download",
       "A listed PDF has an unexpected address", "The Postfach returned an unknown message type",
       "The Postfach named no PDF for this message", "The sign-in shows more than one customer",
-      "The Postfach did not say whether its list goes on", "The Postfach refused this document"
+      "The Postfach did not say whether its list goes on", "The Postfach refused this document",
+      "The Postfach list changed while it was read"
     ];
     return {ok: false, expired: message === "SESSION_EXPIRED",
       error: fixed.includes(message) ? message : "The BBVA Postfach request failed"};
@@ -587,8 +607,28 @@ def is_portal(url: str) -> bool:
             and urlsplit(url).path == "/index.html")
 
 
+_READY_MS = 12000
+
+# The browser keeps 250 resource timings by default, and the portal loads
+# more than that before its list request, so the list request (and the
+# page's own customerId in it) falls out of what the page can see. This
+# raises the buffer on the portal's own origin only, so a frame or a page of
+# another site in the same tab keeps the browser's default.
+_BUFFER_JS = ('if (location.origin === "https://web.bbva.de") '
+              'performance.setResourceTimingBufferSize(5000);')
+
+# The pages already reloaded once for the buffer, by identity. A portal
+# whose list still does not show is not reloaded again, by any later call.
+_reloaded = []
+
+
 def goto_documents(page):
-    """Use the signed-in BBVA tab. The list request proves the session."""
+    """Use the signed-in BBVA tab. The list request proves the session.
+
+    When the list request does not show among the page's resource timings
+    in time, and the tab is still the signed-in portal, that one tab is
+    reloaded once with a larger timing buffer (_BUFFER_JS). Never a tab of
+    another site, never a signed-out one, and never the same page twice."""
     try:
         if not is_portal(page.url) or looks_signed_out(page):
             return False
@@ -596,16 +636,15 @@ def goto_documents(page):
         if page.url.partition("#")[2] != "inbox/messages":
             page.goto(current + "#inbox/messages", wait_until="domcontentloaded", timeout=15000)
         try:
-            page.wait_for_function(_MAILBOX_READY, timeout=12000)
+            page.wait_for_function(_MAILBOX_READY, timeout=_READY_MS)
         except Exception:
-            # The portal loads more than the browser's default 250 resource
-            # timings before its list request. Preserve that request when
-            # reloading the same signed-in portal tab once.
-            if not is_portal(page.url) or looks_signed_out(page):
+            if (any(seen is page for seen in _reloaded)
+                    or not is_portal(page.url) or looks_signed_out(page)):
                 return False
-            page.add_init_script("performance.setResourceTimingBufferSize(5000);")
+            _reloaded.append(page)
+            page.add_init_script(_BUFFER_JS)
             page.reload(wait_until="domcontentloaded", timeout=15000)
-            page.wait_for_function(_MAILBOX_READY, timeout=12000)
+            page.wait_for_function(_MAILBOX_READY, timeout=_READY_MS)
         return not looks_signed_out(page)
     except Exception:
         return False

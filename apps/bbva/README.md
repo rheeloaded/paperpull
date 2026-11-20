@@ -49,20 +49,30 @@ are counted and said. An attachment that cannot be read is listed and fails
 with a note, and the next run asks for it again. The session and request
 headers stay in the browser.
 
-The list is read 20 messages a page. A page of 20 with no next page stops
-the listing rather than be taken as the last, so a Postfach of exactly 20,
-40 or 60 messages stops until the next message arrives. A sign-in that
-shows more than one customer stops the listing too, since only one has
-been seen.
+The list is read 20 messages a page, following the bank's next page to its
+end. A last page of exactly 20 with no next page does not say whether the
+list goes on, so the list is then read once more from its start, 19 a
+page. That read ends on a shorter page, and the list is taken as whole
+only when it holds the very same messages. A bank that does not page 19
+at a time, a list that changed between the two reads, or a second read
+that also ends on a full page stops the listing, and the next run tries
+again. A sign-in that shows more than one customer stops the listing too,
+since only one has been seen.
 
-Live validation on 2026-11-19 found 24 PDFs across two pages in one
-contributor's account. Discover completed without errors; the local catalogue
-still held 26 entries from earlier runs. The first pilot selected five
-PDFs, saved and verified two new files, and skipped three already saved.
-The second pilot saved no new files. Both pilots reported zero failures,
-validation failures, manual reviews and stopped runs.
+The portal's client is found among the `/js/icon-*.js` files the page
+loaded, and only when exactly one of them exports it. The portal loads more
+than the 250 files the browser keeps timings for before it asks for its
+list, so when the list request does not show, the signed-in BBVA tab is
+reloaded once with a larger timing buffer, raised on web.bbva.de only. A
+tab that is not the signed-in portal is never reloaded, and the same tab
+never twice.
 
-All 24 current PDFs were delivered inline. Message attachments delivered
-as links and standalone correspondence PDFs are covered by automated tests;
-the linked-message case still needs a live example. A full download,
-additional accounts and other product types have yet to be tested.
+The contributed version was run on the contributor's own account on
+2026-11-19. Discover found 24 PDFs on two pages with no errors, the first
+Pilot saved and verified two new PDFs and skipped three already saved, and
+the second saved nothing new, with no failures or stopped runs. All 24
+PDFs came inline. The version here, with the changes above, has not been
+run against the bank yet. Message attachments sent as links and the bank's
+own letters are covered by automated tests, and the linked case still
+needs a live example. A full download, other accounts and other product
+types have yet to be tested.

@@ -115,6 +115,13 @@ class Bank:
         self.paging = "next"
         self.customers = [CUSTOMER]
         self.modules = {"/js/icon-grT3st.js": CLIENT_JS}
+        # Files of the portal's own fetched before its list request, each a
+        # resource timing entry. Over 250 is the portal of 2026-11-19.
+        self.filler = 0
+        # What the second read of the list, 19 a page, meets (_list).
+        self.reread = None
+        self.loads = 0
+        self.sizes = []
         self.asked = []
         self.fetched = []
         self.elsewhere = []
@@ -122,16 +129,20 @@ class Bank:
     def page_html(self):
         scripts = "".join('<script type="module" src="%s"></script>' % path
                           for path in self.modules)
-        loads = "".join('fetch("%s%s?customerId=%s&paginationKey=000000000-0&pageSize=20");'
+        loads = "".join('await fetch("%s%s?customerId=%s&paginationKey=000000000-0&pageSize=20");'
                         % (API, LIST, c) for c in self.customers)
+        filler = ("await Promise.all(Array.from({length: %d}, (_, n) => "
+                  "fetch('/static/f' + n + '.png').catch(() => null)));" % self.filler)
         return ("<!doctype html><html><head><title>BBVA</title>%s</head><body><h1>Postfach</h1>"
-                "<script>%s</script></body></html>" % (scripts, loads))
+                "<script>(async () => { %s try { %s } catch (e) {} window.__listAsked = true; })();"
+                "</script></body></html>" % (scripts, filler, loads))
 
     def answer(self, route):
         request = route.request
         url = urlsplit(request.url)
         if url.hostname == "web.bbva.de":
             if url.path == "/index.html":
+                self.loads += 1
                 return route.fulfill(status=200, content_type="text/html", body=self.page_html())
             if url.path in self.modules:
                 return route.fulfill(status=200, content_type="text/javascript",
@@ -164,18 +175,39 @@ class Bank:
             return self._send(route, self.refuse["list"], "text/html", "no")
         key = query["paginationKey"][0]
         size = int(query["pageSize"][0])
+        self.sizes.append((size, key))
         start = 0 if key == "000000000-0" else int(key[1:])
+        # The second read, 19 a page, and what it meets. A refusal, a bank
+        # that pages 20 whatever is asked, a message whose id changed, a
+        # new message at the top, a later page longer than asked, and a
+        # next page on another host.
+        reread = self.reread if size == 19 else None
+        if reread in (401, 403, 500):
+            return self._send(route, reread, "text/html", "no")
+        if reread == "ignore_size":
+            size = 20
+        rows = self.rows
+        if reread == "changed":
+            rows = [dict(rows[0], id=rows[0]["id"] + "x")] + rows[1:]
+        if reread == "grown":
+            rows = [letter("NEW", "Kontoauszug neu")] + rows[:-1]
         if self.paging == "repeat":
             start = 0
         page = [{k: v for k, v in row.items() if k != "attachments"}
-                for row in self.rows[start:start + size]]
+                for row in rows[start:start + size]]
         if self.paging == "long":
-            page = [{k: v for k, v in row.items() if k != "attachments"} for row in self.rows]
+            page = [{k: v for k, v in row.items() if k != "attachments"} for row in rows]
+        if reread == "long2" and start:
+            page = page + [{k: v for k, v in r.items() if k != "attachments"} for r in rows[:2]]
         model = {"data": page}
-        follows = start + size < len(self.rows)
-        if self.paging == "repeat" and len(self.rows) > size:
+        follows = start + size < len(rows)
+        if self.paging == "repeat" and len(rows) > size:
             follows = True
-        if follows and self.paging in ("next", "repeat"):
+        if follows and reread == "foreign":
+            model["pagination"] = {"nextPage": "https://example.invalid%s?customerId=%s"
+                                   "&paginationKey=K%d&pageSize=%d"
+                                   % (LIST, query["customerId"][0], start + size, size)}
+        elif follows and self.paging in ("next", "repeat"):
             model["pagination"] = {"nextPage": "%s?customerId=%s&paginationKey=K%d&pageSize=%d"
                                    % (LIST, query["customerId"][0], start + size, size)}
         elif follows and self.paging == "foreign":
@@ -246,18 +278,26 @@ class Home:
         monkeypatch.setattr(site, "_cache", None)
         monkeypatch.setattr(site, "_summary", {})
         monkeypatch.setattr(site, "_remembered", site._Remembered())
+        # No page reloaded before, and a shorter wait for the list to show,
+        # so a portal that hides it does not take twelve seconds a run.
+        monkeypatch.setattr(site, "_reloaded", [], raising=False)
+        monkeypatch.setattr(site, "_READY_MS", 3000, raising=False)
 
     def open(self):
         """The person's tab on the portal, loaded afresh, so the chunks and
-        customers the bank serves now are the ones the page holds."""
+        customers the bank serves now are the ones the page holds. It waits
+        for the page to have asked for its list, not for the list to show
+        among its timings, which on the portal of 2026-11-19 it does not."""
         if self.context is not None:
             self.context.close()
         self.context = self.chromium.new_context()
         self.context.route("**/*", self.bank.answer)
         self.page = self.context.new_page()
         self.page.goto(PORTAL + "/index.html#inbox/messages")
-        self.page.wait_for_function(site._MAILBOX_READY, timeout=10000)
+        self.page.wait_for_function("window.__listAsked === true", timeout=10000)
         self.bank.asked = []
+        self.bank.sizes = []
+        self.bank.loads = 1
 
     def run(self, *flags):
         """The app's main and what it said, each run as a process of its own
@@ -1044,3 +1084,292 @@ def test_a_download_refused_as_signed_out_forgets_nothing(home):
     with pytest.raises(SystemExit):
         home.run_all()
     assert "M1" in home.store("message-attachments.json")
+
+
+# -- the portal of 2026-11-19 (21080352, round five) -------------------------------
+#
+# The contributor found the portal changed. Its client chunk is
+# /js/icon-<hash>.js, no longer icon-gr, its r is the client itself and is
+# filled only when i() runs, and it loads more than the browser's 250
+# resource timings before its list request.
+
+CURRENT_JS = """
+export let r;
+export const i = () => {
+  window.__clientSetUp = (window.__clientSetUp || 0) + 1;
+  r = {request: async ({url, method, isDownload}) => {
+    const answer = await fetch(url, {method});
+    if (answer.status !== 200) throw {xhr: {status: answer.status}};
+    const model = isDownload ? await answer.blob() : await answer.json();
+    return {xhr: {status: answer.status}, model};
+  }};
+};
+"""
+# Other icon chunks, short minified names as a build gives them.
+MENU_JS = "export const i = () => { window.__menuSetUp = (window.__menuSetUp || 0) + 1; };"
+ARROW_JS = "export const a = 1;"
+TWIN_JS = """
+export let r;
+export const i = () => {
+  window.__twinSetUp = (window.__twinSetUp || 0) + 1;
+  r = {request: async () => ({xhr: {status: 200}, model: {data: []}})};
+};
+"""
+TODAY = {"/js/icon-Qx9.js": CURRENT_JS, "/js/icon-menu.js": MENU_JS,
+         "/js/icon-arrow.js": ARROW_JS}
+
+
+def todays_portal(home, filler=260):
+    home.bank.modules = dict(TODAY)
+    home.bank.filler = filler
+    home.bank.rows = [letter("D2", "Kontoauszug 2", "2031-03-03"),
+                      message("M1", attachments=[inline("F1")]), letter("D1")]
+    home.open()
+
+
+def test_todays_portal_is_read_after_one_reload_of_its_tab(home):
+    """The fail-before fixture. fb82cbfa found no icon-gr chunk, and its
+    list request was past the 250 timings, so it stopped before any
+    request with "Could not reach the BBVA Postfach"."""
+    todays_portal(home)
+    # The fixture is the portal of 2026-11-19, the list request is not
+    # among the page's timings.
+    assert not home.page.evaluate(site._MAILBOX_READY)
+    code, said = home.run_all()
+    assert code == 0, said
+    assert home.on_disk() == ["D1", "D2", "F1"]
+    assert home.listed_whole()
+    # One reload, of this tab, and only the client chunk's set-up ran.
+    assert home.bank.loads == 2
+    assert home.page.evaluate("window.__clientSetUp") >= 1
+    assert home.page.evaluate("window.__menuSetUp") is None
+    assert home.bank.elsewhere == []
+
+
+def test_a_portal_whose_list_shows_is_never_reloaded(home):
+    home.bank.modules = dict(TODAY)
+    home.bank.rows = [letter("D1")]
+    home.open()
+    assert home.run("--login")[0] == 0
+    assert home.run("--discover")[0] == 0
+    assert home.run("--pilot")[0] == 0
+    assert home.bank.loads == 1
+
+
+@pytest.mark.parametrize("modules", [
+    # Two chunks that could each be the client, neither is called.
+    {"/js/icon-Qx9.js": CURRENT_JS, "/js/icon-Tw1n.js": TWIN_JS},
+    # i that is not a function, r renamed, i renamed.
+    {"/js/icon-Qx9.js": "export let r; export const i = {};"},
+    {"/js/icon-Qx9.js": "export let client; export const i = () => {};"},
+    {"/js/icon-Qx9.js": "export let r = {request: async () => ({})}; export const init = () => {};"},
+    # After i() there is no request, or an aso without one beside a request.
+    {"/js/icon-Qx9.js": "export let r; export const i = () => { r = {}; };"},
+    {"/js/icon-Qx9.js": "export let r; export const i = () => { r = {aso: {}, "
+                        "request: async () => ({xhr: {status: 200}, model: {data: []}})}; };"},
+    # A set-up that throws.
+    {"/js/icon-Qx9.js": "export let r; export const i = () => { throw new Error('no'); };"},
+    # Not a chunk of the client's name.
+    {"/js/sub/icon-Qx9.js": CURRENT_JS},
+    {"/js/icon-Qx9.mjs": CURRENT_JS},
+    {"/js/iconQx9.js": CURRENT_JS},
+])
+def test_a_current_client_chunk_not_the_one_mapped_stops_before_any_request(home, modules):
+    home.bank.modules = modules
+    home.bank.rows = [letter("D1")]
+    home.open()
+    said = discover_stops(home)
+    assert "client is unavailable" in said
+    assert "list" not in home.bank.asked
+    assert home.page.evaluate("window.__twinSetUp") is None
+
+
+def test_the_one_client_chunk_among_other_icon_chunks_is_used(home):
+    home.bank.modules = dict(TODAY)
+    home.bank.rows = [letter("D1")]
+    home.open()
+    assert home.run("--discover")[0] == 0
+    assert home.page.evaluate("[window.__clientSetUp, window.__menuSetUp]") == [1, None]
+
+
+def test_the_buffer_script_acts_on_the_portal_alone(home):
+    """The init script stays on the tab for its life, so a page of another
+    site in it keeps the browser's own buffer of 250."""
+    todays_portal(home)
+    assert site.goto_documents(home.page)
+    assert home.bank.loads == 2
+
+    def other(route):
+        path = urlsplit(route.request.url).path
+        if path == "/":
+            return route.fulfill(status=200, content_type="text/html", body=(
+                "<script>Promise.all(Array.from({length: 300}, (_, n) => fetch('/r' + n)"
+                ".catch(() => null))).then(() => { window.__done = true; });</script>"))
+        return route.fulfill(status=404, body="")
+    home.context.route("https://other.test/**", other)
+    home.page.goto("https://other.test/")
+    home.page.wait_for_function("window.__done === true", timeout=10000)
+    assert home.page.evaluate('performance.getEntriesByType("resource").length') == 250
+    # Back on the portal the buffer is raised again, with no second reload.
+    home.page.goto(PORTAL + "/index.html#inbox/messages")
+    home.page.wait_for_function(site._MAILBOX_READY, timeout=10000)
+    assert site.goto_documents(home.page)
+
+
+# -- the reload, as the contributor's tests had it (test_postfach.py) -----------------
+
+def _tab(monkeypatch, url="https://web.bbva.de/index.html#inbox/messages", signed_out=False):
+    from unittest.mock import Mock
+    page = Mock(url=url)
+    monkeypatch.setattr(site, "looks_signed_out", lambda _: signed_out)
+    monkeypatch.setattr(site, "_reloaded", [], raising=False)
+    return page
+
+
+def test_reloads_portal_once_with_larger_resource_timing_buffer(monkeypatch):
+    page = _tab(monkeypatch)
+    page.wait_for_function.side_effect = [TimeoutError(), None]
+    assert site.goto_documents(page)
+    page.add_init_script.assert_called_once_with(site._BUFFER_JS)
+    page.reload.assert_called_once_with(wait_until="domcontentloaded", timeout=15000)
+    assert page.wait_for_function.call_count == 2
+    # The script is in place before the reload loads the page.
+    names = [c[0] for c in page.mock_calls]
+    assert names.index("add_init_script") < names.index("reload")
+    assert "setResourceTimingBufferSize(5000)" in site._BUFFER_JS
+    assert 'location.origin === "https://web.bbva.de"' in site._BUFFER_JS
+
+
+def test_does_not_reload_if_tab_left_portal(monkeypatch):
+    page = _tab(monkeypatch)
+
+    def left_portal(*args, **kwargs):
+        page.url = "https://example.invalid/"
+        raise TimeoutError()
+    page.wait_for_function.side_effect = left_portal
+    assert not site.goto_documents(page)
+    page.reload.assert_not_called()
+    page.add_init_script.assert_not_called()
+
+
+def test_does_not_reload_a_signed_out_portal(monkeypatch):
+    page = _tab(monkeypatch)
+    signed_out = iter([False, True])
+    monkeypatch.setattr(site, "looks_signed_out", lambda _: next(signed_out))
+    page.wait_for_function.side_effect = TimeoutError()
+    assert not site.goto_documents(page)
+    page.reload.assert_not_called()
+    page.add_init_script.assert_not_called()
+
+
+def test_a_portal_whose_list_never_shows_is_reloaded_once_however_often_asked(monkeypatch):
+    page = _tab(monkeypatch)
+    page.wait_for_function.side_effect = TimeoutError()
+    assert not any(site.goto_documents(page) for _ in range(3))
+    assert page.reload.call_count == 1
+    assert page.add_init_script.call_count == 1
+    # Another page of the same process may still be reloaded once.
+    from unittest.mock import Mock
+    second = Mock(url=page.url)
+    second.wait_for_function.side_effect = [TimeoutError(), None]
+    assert site.goto_documents(second)
+    assert second.reload.call_count == 1
+
+
+def test_a_reload_that_fails_is_not_tried_again(monkeypatch):
+    page = _tab(monkeypatch)
+    page.wait_for_function.side_effect = TimeoutError()
+    page.reload.side_effect = TimeoutError()
+    assert not site.goto_documents(page)
+    assert not site.goto_documents(page)
+    assert page.reload.call_count == 1
+
+
+def test_a_list_that_shows_at_once_reloads_nothing(monkeypatch):
+    page = _tab(monkeypatch)
+    page.wait_for_function.return_value = None
+    assert site.goto_documents(page)
+    page.reload.assert_not_called()
+    page.add_init_script.assert_not_called()
+
+
+# -- a last page of exactly 20 (bbva-218-1119.md, section 2) -----------------------
+
+def _letters(home, count):
+    home.bank.rows = [letter("D%03d" % n, "Kontoauszug %d" % n) for n in range(count)]
+
+
+@pytest.mark.parametrize("count", [20, 40, 60])
+def test_a_list_of_exactly_full_pages_reads_whole_after_one_read_at_19(home, count):
+    _letters(home, count)
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert len(home.store("discovery.json")) == count
+    assert home.listed_whole()
+    sizes = [size for size, _key in home.bank.sizes]
+    assert sizes == [20] * (count // 20) + [19] * (count // 19 + 1)
+    # The second read starts from the start.
+    assert home.bank.sizes[count // 20] == (19, "000000000-0")
+
+
+@pytest.mark.parametrize("count", [0, 6, 26])
+def test_a_list_ending_on_a_short_page_is_read_once(home, count):
+    _letters(home, count)
+    assert home.run("--discover")[0] == 0
+    assert home.listed_whole()
+    assert all(size == 20 for size, _key in home.bank.sizes)
+
+
+@pytest.mark.parametrize("count,reread", [
+    # A multiple of 380 ends both reads on a full page.
+    (380, None),
+    # A bank that pages 20 whatever is asked.
+    (20, "ignore_size"), (40, "ignore_size"),
+    # A later page of the second read longer than asked.
+    (40, "long2"),
+    # A message whose id is not the same, and a new message at the top.
+    (20, "changed"), (40, "grown"),
+    # The second read's next page on another host, never asked.
+    (40, "foreign"),
+    # The second read refused with a 500.
+    (20, 500),
+])
+def test_a_second_read_that_does_not_end_the_list_stops(home, count, reread):
+    _letters(home, count)
+    home.bank.reread = reread
+    said = discover_stops(home)
+    assert "could not be read whole" in said
+    assert home.bank.elsewhere == []
+
+
+def test_a_renamed_next_field_on_a_full_page_still_stops(home):
+    """26 messages with the next page under another name, so the first page
+    of 20 ends the first read and the first page of 19 the second."""
+    _letters(home, 26)
+    home.bank.paging = "renamed"
+    said = discover_stops(home)
+    assert "could not be read whole" in said
+    assert [s for s, _k in home.bank.sizes] == [20, 19]
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_second_read_refused_as_signed_out_stops_as_signed_out(home, status):
+    _letters(home, 20)
+    home.bank.reread = status
+    with pytest.raises(SystemExit):
+        home.run("--discover")
+    said = " ".join(home.capsys.readouterr().out.split())
+    assert "answered the list as signed out" in said
+    assert not home.listed_whole()
+    assert home.store("discovery.json") == {}
+
+
+def test_the_second_read_opens_no_message(home):
+    home.bank.rows = [message("M%02d" % n, day="2031-03-%02d" % (n + 1),
+                              attachments=[inline("F%02d" % n)]) for n in range(20)]
+    assert home.run("--discover")[0] == 0
+    assert sorted(home.details()) == sorted("detail:M%02d" % n for n in range(20))
+    home.bank.asked = []
+    home.run("--diagnose")
+    assert home.details() == []
+    assert home.bank.asked.count("list") == 3
