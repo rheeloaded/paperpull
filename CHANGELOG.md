@@ -22,9 +22,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   exactly one of them exports it, and since the portal loads more files
   than the browser keeps timings for before its list, the signed-in BBVA
   tab is reloaded once with a larger timing buffer when the list does not
-  show, never a tab of another site and never the same tab twice. Every
-  list read had asked for every
-  message's attachments again, and now a message is asked for only when a
+  show, never a tab of another site or one showing a code prompt, and at
+  most once in a run. Every list read had asked for every message's
+  attachments again, and now a message is asked for only when a
   run needs it, newest first, one at a time with a pause between, never
   for a year the run leaves out or past a Pilot's newest documents, and
   never by Diagnose. A message read whole is kept and not asked for again
@@ -39,8 +39,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   list is read once more 19 a page, and taken as whole only when that read
   ends on a shorter page with the very same messages, so a Postfach of 20,
   40 or 60 messages reads to its end while a renamed next field still
-  stops. A sign-in that shows more than one customer stops the listing rather than
-  read the first alone, and a message whose attachments cannot be read,
+  stops. A sign-in that shows more than one customer stops the listing
+  rather than read the first alone, and a message whose attachments cannot be read,
   or an attachment with no name or one named a PDF whose bytes are not
   one, is listed and fails with a note where it had been left out. An
   attachment is a PDF by its bytes whatever its name says, and a photo or

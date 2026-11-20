@@ -617,8 +617,11 @@ _READY_MS = 12000
 _BUFFER_JS = ('if (location.origin === "https://web.bbva.de") '
               'performance.setResourceTimingBufferSize(5000);')
 
-# The pages already reloaded once for the buffer, by identity. A portal
-# whose list still does not show is not reloaded again, by any later call.
+# The pages already reloaded once for the buffer in this run, by identity.
+# A portal whose list still does not show is not reloaded again by any later
+# call of the run. The init script lasts while the run is connected, so a
+# later run on a tab the person reloaded or signed in again reloads it once
+# more.
 _reloaded = []
 
 
@@ -628,7 +631,8 @@ def goto_documents(page):
     When the list request does not show among the page's resource timings
     in time, and the tab is still the signed-in portal, that one tab is
     reloaded once with a larger timing buffer (_BUFFER_JS). Never a tab of
-    another site, never a signed-out one, and never the same page twice."""
+    another site, never a signed-out one, never one showing a code prompt
+    or throttling (detect_security_challenge), and at most once in a run."""
     try:
         if not is_portal(page.url) or looks_signed_out(page):
             return False
@@ -639,7 +643,8 @@ def goto_documents(page):
             page.wait_for_function(_MAILBOX_READY, timeout=_READY_MS)
         except Exception:
             if (any(seen is page for seen in _reloaded)
-                    or not is_portal(page.url) or looks_signed_out(page)):
+                    or not is_portal(page.url) or looks_signed_out(page)
+                    or detect_security_challenge(page)):
                 return False
             _reloaded.append(page)
             page.add_init_script(_BUFFER_JS)
@@ -657,6 +662,20 @@ _MAILBOX_READY = r"""
     url.pathname === "/notifications/v0/virtual-mails" && url.searchParams.has("customerId");
 })
 """
+
+
+def list_in_view(page) -> bool:
+    """Whether the page's own list request shows among its resource
+    timings, read without moving the page. Diagnose asks, since it never
+    reloads the tab, and a list past the browser's 250 timings is what a
+    Login or a Discover reloads the tab for."""
+    try:
+        # Nothing is read off a page of another site.
+        if not is_portal(page.url):
+            return False
+        return bool(page.evaluate(_MAILBOX_READY))
+    except Exception:
+        return False
 
 
 def ensure_statements(page):

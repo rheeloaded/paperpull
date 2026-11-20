@@ -120,6 +120,11 @@ class Bank:
         self.filler = 0
         # What the second read of the list, 19 a page, meets (_list).
         self.reread = None
+        # The first page of the first read one longer than asked, with a
+        # next page after it.
+        self.wide_first = False
+        # Chunks the portal serves at a path no page of it loads.
+        self.unlisted = {}
         self.loads = 0
         self.sizes = []
         self.asked = []
@@ -140,6 +145,10 @@ class Bank:
     def answer(self, route):
         request = route.request
         url = urlsplit(request.url)
+        if request.url in self.modules:
+            return route.fulfill(status=200, content_type="text/javascript",
+                                 body=self.modules[request.url],
+                                 headers={"Access-Control-Allow-Origin": PORTAL})
         if url.hostname == "web.bbva.de":
             if url.path == "/index.html":
                 self.loads += 1
@@ -147,6 +156,9 @@ class Bank:
             if url.path in self.modules:
                 return route.fulfill(status=200, content_type="text/javascript",
                                      body=self.modules[url.path])
+            if url.path in self.unlisted:
+                return route.fulfill(status=200, content_type="text/javascript",
+                                     body=self.unlisted[url.path])
             return route.fulfill(status=404, body="")
         if url.hostname != "de-net.bbva.com":
             self.elsewhere.append(request.url)
@@ -198,9 +210,14 @@ class Bank:
         if self.paging == "long":
             page = [{k: v for k, v in row.items() if k != "attachments"} for row in rows]
         if reread == "long2" and start:
-            page = page + [{k: v for k, v in r.items() if k != "attachments"} for r in rows[:2]]
+            # The second read's second page holds the rest of the list, 21
+            # of the very messages the first read held, with no next page,
+            # so only the length check can stop it.
+            page = [{k: v for k, v in r.items() if k != "attachments"} for r in rows[start:]]
+        if self.wide_first and size == 20 and start == 0:
+            page = page + [letter("W1", "Kontoauszug w")]
         model = {"data": page}
-        follows = start + size < len(rows)
+        follows = start + size < len(rows) and not (reread == "long2" and start)
         if self.paging == "repeat" and len(rows) > size:
             follows = True
         if follows and reread == "foreign":
@@ -1182,6 +1199,7 @@ def test_a_current_client_chunk_not_the_one_mapped_stops_before_any_request(home
     assert "client is unavailable" in said
     assert "list" not in home.bank.asked
     assert home.page.evaluate("window.__twinSetUp") is None
+    assert home.page.evaluate("window.__clientSetUp") is None
 
 
 def test_the_one_client_chunk_among_other_icon_chunks_is_used(home):
@@ -1193,8 +1211,8 @@ def test_the_one_client_chunk_among_other_icon_chunks_is_used(home):
 
 
 def test_the_buffer_script_acts_on_the_portal_alone(home):
-    """The init script stays on the tab for its life, so a page of another
-    site in it keeps the browser's own buffer of 250."""
+    """The init script stays on the tab while the run is connected, so a
+    page of another site in it keeps the browser's own buffer of 250."""
     todays_portal(home)
     assert site.goto_documents(home.page)
     assert home.bank.loads == 2
@@ -1222,6 +1240,7 @@ def _tab(monkeypatch, url="https://web.bbva.de/index.html#inbox/messages", signe
     from unittest.mock import Mock
     page = Mock(url=url)
     monkeypatch.setattr(site, "looks_signed_out", lambda _: signed_out)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda _: None)
     monkeypatch.setattr(site, "_reloaded", [], raising=False)
     return page
 
@@ -1373,3 +1392,73 @@ def test_the_second_read_opens_no_message(home):
     home.run("--diagnose")
     assert home.details() == []
     assert home.bank.asked.count("list") == 3
+
+
+# -- the review of d46f20f0 (review-218-1119.md) -----------------------------------
+
+def test_a_portal_showing_a_prompt_is_not_reloaded(monkeypatch):
+    """R5. A code prompt or throttling on the portal page, with no password
+    field, was reloaded like any other."""
+    page = _tab(monkeypatch)
+    monkeypatch.setattr(site, "detect_security_challenge",
+                        lambda _: "Security challenge detected: 'code eingeben'")
+    page.wait_for_function.side_effect = TimeoutError()
+    assert not site.goto_documents(page)
+    page.reload.assert_not_called()
+    page.add_init_script.assert_not_called()
+
+
+def test_diagnose_on_todays_portal_says_what_reloads_the_tab(home):
+    """R1. Diagnose never reloads, so on today's portal it listed nothing
+    and blamed the Postfach."""
+    todays_portal(home)
+    code, said = home.run("--diagnose")
+    assert code == 0
+    assert home.bank.loads == 1
+    assert "list" not in home.bank.asked
+    assert "Run Login or Discover first" in said
+    report = json.loads((home.out / "Diagnostics" / "diagnose-documents.json")
+                        .read_text(encoding="utf-8"))
+    assert report["list_in_view"] is False
+    # After a Discover reloaded the tab, Diagnose reads the list.
+    assert home.run("--discover")[0] == 0
+    assert home.bank.loads == 2
+    code, said = home.run("--diagnose")
+    assert "Run Login or Discover first" not in said
+    report = json.loads((home.out / "Diagnostics" / "diagnose-documents.json")
+                        .read_text(encoding="utf-8"))
+    assert report["list_in_view"] is True
+    assert report["collected"] == 3
+
+
+def test_a_tab_of_another_site_is_never_read_for_its_list(monkeypatch):
+    from unittest.mock import Mock
+    page = Mock(url="https://example.invalid/index.html")
+    assert site.list_in_view(page) is False
+    page.evaluate.assert_not_called()
+
+
+def test_a_first_read_page_longer_than_asked_stops(home):
+    """R3. The length check of every page, not the last alone."""
+    _letters(home, 26)
+    home.bank.wide_first = True
+    said = discover_stops(home)
+    assert "could not be read whole" in said
+
+
+@pytest.mark.parametrize("loaded", [
+    PORTAL + "/js/icon-Qx9.js?v=1",
+    "https://cdn.bbva.test/js/icon-Qx9.js",
+])
+def test_a_chunk_loaded_with_a_query_or_from_another_origin_is_never_imported(home, loaded):
+    """R4. The page imports a chunk by its path on the portal, so one the
+    page loaded with a query or from another origin would bring in whatever
+    the portal serves at that path, a file the page never ran."""
+    home.bank.modules = {loaded: CURRENT_JS}
+    home.bank.unlisted = {"/js/icon-Qx9.js": CURRENT_JS}
+    home.bank.rows = [letter("D1")]
+    home.open()
+    said = discover_stops(home)
+    assert "client is unavailable" in said
+    assert "list" not in home.bank.asked
+    assert home.page.evaluate("window.__clientSetUp") is None

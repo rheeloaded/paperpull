@@ -1027,6 +1027,11 @@ class App:
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
             info["mapped"] = not getattr(site, "NOT_MAPPED", "")
+            # Diagnose never reloads the tab. When the page's list request
+            # is past the browser's 250 timings (the portal of 2026-11-19),
+            # the list cannot be read here, and the report says so rather
+            # than blame the Postfach (site.goto_documents reloads for it).
+            info["list_in_view"] = site.list_in_view(page)
             # The survey stays, for the day the site changes. Read only,
             # web.bbva.de pages only, the only links it follows are the few whose
             # text is exactly a document word, account numbers
@@ -1075,6 +1080,10 @@ class App:
         print(f"Pages surveyed: {len(sv.get('pages', []))}   "
               f"JSON/PDF responses seen: {len(sv.get('responses', []))}")
         print(f"Rows collected: {shape_tree(info.get('collected', '?'), words)}")
+        if info.get("list_in_view") is False:
+            print("  The BBVA tab does not show its list request, which Diagnose needs.")
+            print("  Run Login or Discover first, which reloads that tab once so it")
+            print("  does, then run Diagnose again.")
         for s in info.get("samples", [])[:5]:
             print(shape_label(f"  [{s['category']}] {s['date']}  {s['summary']}  <- {s['title'][:50]}",
                               words, collapse=False))

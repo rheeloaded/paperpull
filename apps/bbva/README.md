@@ -64,8 +64,10 @@ loaded, and only when exactly one of them exports it. The portal loads more
 than the 250 files the browser keeps timings for before it asks for its
 list, so when the list request does not show, the signed-in BBVA tab is
 reloaded once with a larger timing buffer, raised on web.bbva.de only. A
-tab that is not the signed-in portal is never reloaded, and the same tab
-never twice.
+tab that is not the signed-in portal, or that shows a code prompt, is never
+reloaded, and a run reloads its tab at most once. Diagnose never reloads,
+and when the list request does not show it says to run Login or Discover
+first.
 
 The contributed version was run on the contributor's own account on
 2026-11-19. Discover found 24 PDFs on two pages with no errors, the first
