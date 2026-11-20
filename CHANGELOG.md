@@ -40,9 +40,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   ends on a shorter page with the very same messages, so a Postfach of 20,
   40 or 60 messages reads to its end while a renamed next field still
   stops. A sign-in that shows more than one customer stops the listing
-  rather than read the first alone, and a message whose attachments cannot be read,
-  or an attachment with no name or one named a PDF whose bytes are not
-  one, is listed and fails with a note where it had been left out. An
+  rather than read the first alone, and a message whose attachments
+  cannot be read, or an attachment with no name or one named a PDF whose
+  bytes are not one, is listed and fails with a note where it had been left out. An
   attachment is a PDF by its bytes whatever its name says, and a photo or
   a Word file is counted and said. Contributed by @MelleD.
 

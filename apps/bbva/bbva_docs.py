@@ -1080,7 +1080,9 @@ class App:
         print(f"Pages surveyed: {len(sv.get('pages', []))}   "
               f"JSON/PDF responses seen: {len(sv.get('responses', []))}")
         print(f"Rows collected: {shape_tree(info.get('collected', '?'), words)}")
-        if info.get("list_in_view") is False:
+        # Only on the signed-in portal. A signed-out tab or one of another
+        # site says so in its own fields, and the cause there is the sign-in.
+        if info.get("list_in_view") is False and info.get("signed_out") is False:
             print("  The BBVA tab does not show its list request, which Diagnose needs.")
             print("  Run Login or Discover first, which reloads that tab once so it")
             print("  does, then run Diagnose again.")

@@ -1462,3 +1462,20 @@ def test_a_chunk_loaded_with_a_query_or_from_another_origin_is_never_imported(ho
     assert "client is unavailable" in said
     assert "list" not in home.bank.asked
     assert home.page.evaluate("window.__clientSetUp") is None
+
+
+def test_diagnose_on_a_signed_out_tab_does_not_blame_the_timings(home, monkeypatch):
+    """R1-a. A signed-out tab has no list in view either, and the cause
+    there is the sign-in, which Diagnose's own fields say."""
+    todays_portal(home)
+    monkeypatch.setattr(site, "looks_signed_out", lambda _page: True)
+    # A Diagnose that read nothing ends as one (run_reporting.NOTHING_READ).
+    with pytest.raises(SystemExit):
+        home.run("--diagnose")
+    said = " ".join(home.capsys.readouterr().out.split())
+    assert "Rows collected" in said
+    assert "Run Login or Discover first" not in said
+    report = json.loads((home.out / "Diagnostics" / "diagnose-documents.json")
+                        .read_text(encoding="utf-8"))
+    assert report["signed_out"] is True
+    assert report["list_in_view"] is False
