@@ -296,25 +296,28 @@ async (args) => {
     if (location.origin !== portal || location.pathname !== "/index.html")
       fail("Open the signed-in BBVA portal");
     const assets = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
-    // The portal's own client is in a webpack chunk whose name carries a
-    // build hash, exported as r (the client) and i (its set-up, which the
-    // portal's own code calls before its first request). The chunk is
-    // found among the files the page loaded, and taken only when exactly
-    // one such chunk exports both, so a renamed export or a second chunk
-    // says the client is unavailable rather than call something else.
+    // The portal's own client is in a webpack chunk named /js/icon-<build
+    // hash>.js (icon-gr<hash> on older builds), which exports its set-up as
+    // i and the client as r. Current builds fill r only when i() runs, so a
+    // chunk cannot be told by r's value before its set-up. Short names like
+    // i and r are common in minified chunks, so the chunk is taken only
+    // when exactly one of the page's icon chunks exports i as a function
+    // and an export named r. A second one says the client is unavailable
+    // rather than call another chunk's i(). The client is r.aso on older
+    // builds and r itself on current ones.
     const candidates = [...new Set(assets.filter(url => url.origin === portal && !url.search &&
-      /^\/js\/icon-gr[A-Za-z0-9_-]+\.js$/.test(url.pathname)).map(url => url.pathname))];
+      /^\/js\/icon-[A-Za-z0-9_-]+\.js$/.test(url.pathname)).map(url => url.pathname))];
     const modules = [];
     for (const path of candidates) {
       let loaded = null;
       try { loaded = await import(path); } catch (error) { continue; }
-      if (typeof loaded?.i === "function" && loaded?.r && typeof loaded.r === "object")
-        modules.push(loaded);
+      if (typeof loaded?.i === "function" && "r" in loaded) modules.push(loaded);
     }
     if (modules.length !== 1) fail("The BBVA portal client is unavailable");
-    const {r: client, i: init} = modules[0];
-    init();
-    if (typeof client?.aso?.request !== "function") fail("The BBVA portal client is unavailable");
+    try { modules[0].i(); } catch (error) { fail("The BBVA portal client is unavailable"); }
+    const client = modules[0].r;
+    const requestClient = client?.aso ?? client;
+    if (typeof requestClient?.request !== "function") fail("The BBVA portal client is unavailable");
 
     const allowed = url => url.origin === api && !url.username && !url.password && !url.hash &&
       (url.pathname === listPath ||
@@ -327,7 +330,7 @@ async (args) => {
     const ask = async (url, isDownload = false, listing = false) => {
       if (!allowed(url)) fail("The Postfach request is outside the allowed endpoints");
       try {
-        const answer = await client.aso.request({url: url.href, method: "GET", isDownload});
+        const answer = await requestClient.request({url: url.href, method: "GET", isDownload});
         if (answer?.xhr?.status !== 200) fail("The Postfach did not return the requested data");
         return answer.model;
       } catch (error) {
@@ -592,7 +595,17 @@ def goto_documents(page):
         current = page.url.split("#", 1)[0]
         if page.url.partition("#")[2] != "inbox/messages":
             page.goto(current + "#inbox/messages", wait_until="domcontentloaded", timeout=15000)
-        page.wait_for_function(_MAILBOX_READY, timeout=12000)
+        try:
+            page.wait_for_function(_MAILBOX_READY, timeout=12000)
+        except Exception:
+            # The portal loads more than the browser's default 250 resource
+            # timings before its list request. Preserve that request when
+            # reloading the same signed-in portal tab once.
+            if not is_portal(page.url) or looks_signed_out(page):
+                return False
+            page.add_init_script("performance.setResourceTimingBufferSize(5000);")
+            page.reload(wait_until="domcontentloaded", timeout=15000)
+            page.wait_for_function(_MAILBOX_READY, timeout=12000)
         return not looks_signed_out(page)
     except Exception:
         return False
