@@ -44,7 +44,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   cannot be read, or an attachment with no name or one named a PDF whose
   bytes are not one, is listed and fails with a note where it had been left out. An
   attachment is a PDF by its bytes whatever its name says, and a photo or
-  a Word file is counted and said. Contributed by @MelleD.
+  a Word file is counted and said. A Postfach that will not open leaves a
+  failure file to attach before the run stops, as every other app does.
+  Contributed by @MelleD.
 
 ## [0.70.0] - 2026-11-20
 
