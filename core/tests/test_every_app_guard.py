@@ -415,9 +415,9 @@ _ALLOWLIST_NAMES = {"is_safe_control", "SAFE_DOC_CONTROL_RE", "SAFE_DOC_CONTROL_
 # third list. Amazon defines no guard, so it is not here, and Gap only its
 # document allowlist.
 CLICK_NOTHING = {
-    "affirm", "amazonvisa", "amexbanking", "anthem", "apple", "bbva", "cetera", "cibc", "citi", "consorsbank",
+    "affirm", "amazonvisa", "amexbanking", "anthem", "apple", "bbva", "cetera", "cibc", "citi", "cloudflare", "consorsbank",
     "direkt1822", "dkb", "ezpassva", "fedex", "fidelity", "gap", "github", "homedepot", "ing", "invest529",
-    "irs", "kroger", "lowes", "mbna", "myecp", "mypay", "netbenefits", "nwnatural", "optum",
+    "irs", "kroger", "lowes", "marinwater", "mbna", "myecp", "mypay", "netbenefits", "nwnatural", "optum",
     "paylocity", "portlandgeneral", "renaultbank", "scalable", "sdge", "stripe", "tsp", "tualatin", "uber",
     "ukg", "ups", "verizonmobile", "ziply",
 }
@@ -623,7 +623,7 @@ def test_a_guard_an_app_defines_is_asked_in_its_run(app):
 
 # Playwright's presses, the core's, and a press run inside the page.
 _PRESS_CALLS = {"click", "dblclick", "tap", "check", "set_checked", "select_option",
-                "dispatch_event", "press", "press_once"}
+                "dispatch_event", "press", "press_once", "click_when_clear"}
 
 
 def presses_in_a_run(app) -> list:

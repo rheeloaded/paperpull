@@ -46,9 +46,42 @@ _KEPT_WITH_RECORDS = {folder.attr for folder in INFRASTRUCTURE_FOLDERS}
 # _folder_key of that folder (#102). Paths reads it, so every app gets it
 # from the Paths it builds from its config's output_dir.
 _DOCUMENTS = {}
+# The output folders whose account files documents straight into its
+# documents folder, with no folder of their kind (#201), by _folder_key, as
+# load_config read "kind_folders": false in each one's config.
+_FLAT = set()
 # Each documents folder an account's documents were moved to, a JSON list
 # of full paths in its output folder (Paths.documents_roots).
 DOCUMENTS_FOLDERS = "documents-folders.json"
+# Each of those the Move filed documents in without a folder of their kind
+# (#201), so documents are looked for in it as a whole, and in no other.
+FLAT_DOCUMENTS_FOLDERS = "documents-folders-flat.json"
+# Each document the Move filed in such a folder, by its size and SHA-256,
+# never its name or path, so a file renamed there later is still known. A
+# file of such a folder is the account's only when it is one of these, so a
+# record naming some other file in a broad folder, Documents say, never has
+# Rename, the Move or a repair touch it (Paths.filed_here).
+FILED_FLAT = "documents-filed-flat.json"
+
+
+class FlatRoot(type(Path())):
+    """A documents folder filed without kind folders (#201), as
+    Paths.filing_folders lists it. A file in it, outside every other folder
+    listed, is held only when `holds` says PaperPull filed it there
+    (renaming.held_document). A path made from it, its children or where it
+    really is, is a plain Path, so nothing made from it is taken for it."""
+
+    holds = None
+
+    def with_segments(self, *segments):
+        return Path(*segments)
+
+
+def flat_root(path, holds) -> FlatRoot:
+    """`path` as a FlatRoot whose files are held as `holds` says."""
+    root = FlatRoot(path)
+    root.holds = holds
+    return root
 # The config file load_config last read, which Login asks about, since a
 # sign-in is opened on that config's port (ports.say_at_sign_in).
 _CONFIG_READ = None
@@ -67,6 +100,13 @@ def documents_dir_for(output_dir) -> str:
     return _DOCUMENTS.get(_folder_key(output_dir), "")
 
 
+def kind_folders_for(output_dir) -> bool:
+    """Whether documents of this output folder's account are filed in a
+    folder of their kind inside its documents folder, as they always were,
+    which is so unless its config said "kind_folders": false (#201)."""
+    return _folder_key(output_dir) not in _FLAT
+
+
 def bind(spec) -> None:
     """Attach this process's AppSpec. Called once by the app's storage shim."""
     global _SPEC, _CONFIG_READ, _CONFIG_GIVEN
@@ -74,6 +114,7 @@ def bind(spec) -> None:
     # A documents folder belongs to the config load_config reads next, and
     # so does the file a sign-in asks about.
     _DOCUMENTS.clear()
+    _FLAT.clear()
     _CONFIG_READ = _CONFIG_GIVEN = None
     from . import receipt_pdf
     receipt_pdf.bind(spec)
@@ -296,7 +337,8 @@ def load_config(path: Optional[Path] = None) -> dict:
         hold_to_the_server(cfg, path)
         refuse_links_out(cfg["output_dir"], path)
         if cfg.get("documents_dir"):
-            refuse_links_out(cfg["documents_dir"], path)
+            refuse_links_out(cfg["documents_dir"], path,
+                             every_folder=cfg.get("kind_folders", True) is False)
     cfg.setdefault("output_dir", str(Path.home() / "Downloads" / sp.provider))
     cfg.setdefault("min_pdf_bytes", 3000)
     cfg.setdefault("max_path_length", 240)
@@ -310,6 +352,10 @@ def load_config(path: Optional[Path] = None) -> dict:
     #             download a private copy only if there is none
     #   installed only one you already have, never download anything
     #   bundled   only this tool's own private copy, never touch yours
+    #   edge, chrome, brave, vivaldi or opera
+    #             only that brand as installed here, on a profile folder of
+    #             its own beside profile_dir, and never a download (#222)
+    # Any case is taken. Anything else is refused at sign-in with this list.
     # Whichever is used gets its OWN profile folder, so an everyday browser's
     # history, extensions and logins are never read or altered.
     cfg.setdefault("browser", "auto")
@@ -320,6 +366,9 @@ def load_config(path: Optional[Path] = None) -> dict:
     set_filename_patterns(cfg)
     # Where documents go (#102), read here for the same reason.
     set_documents_dir(cfg, path)
+    # Whether they go into a folder of their kind there (#201), which
+    # depends on both of the above.
+    set_kind_folders(cfg, path)
     global _CONFIG_READ, _CONFIG_GIVEN
     _CONFIG_READ, _CONFIG_GIVEN = path, given
     return cfg
@@ -422,7 +471,14 @@ def set_documents_dir(cfg: dict, path) -> str:
         docs = os.path.normpath(raw.strip())
         profile = str(cfg.get("profile_dir") or "")
         out = str(cfg["output_dir"])
-        if profile and (_inside(docs, profile) or _inside(profile, docs)):
+        # The profile and each folder beside it a fallback browser or a
+        # brand named in "browser" opens on, all of them signed in (#222).
+        from .browser import profile_folders
+        try:
+            profiles = profile_folders(profile) if profile else []
+        except (OSError, RuntimeError, ValueError):
+            profiles = [profile]
+        if any(_inside(docs, held) or _inside(held, docs) for held in profiles):
             why = ("it is the browser profile, inside it or around it, and documents are "
                    "never kept with a signed-in profile")
         elif _inside(out, docs) and not _inside(docs, out):
@@ -438,6 +494,171 @@ def set_documents_dir(cfg: dict, path) -> str:
     cfg["documents_dir"] = docs
     _DOCUMENTS[_folder_key(cfg["output_dir"])] = docs
     return docs
+
+
+def _kinds_filed() -> List[str]:
+    """The folders of a kind this app files documents in, by name: every
+    folder it declares but Manual Review, Logs, Diagnostics and Backups."""
+    return [f.name for f in spec().folders if f.attr not in _KEPT_WITH_RECORDS]
+
+
+def fields_telling_kinds_apart(app_spec=None) -> Optional[List[str]]:
+    """The fields a pattern needs so that documents of this app's kinds,
+    sharing one folder, never want one name (#201). Empty for an app that
+    files one kind. None when no field can, as for an app that files a
+    kind by name rather than by routing it, Anthem's ID cards and letters,
+    which no field of the record says.
+
+    A field tells kinds apart when the folder of a document's kind follows
+    from its value. A statements app routes a document by its category
+    (folder_for(doc.category)) and names it passing no kind, so {kind} is
+    that category. A receipts app routes by purchase type, {type}, and
+    files invoices apart by their document type, {kind}. The census
+    test_every_app_kind_folders.py holds every app to this."""
+    sp = app_spec or spec()
+    kinds = [f.attr for f in sp.folders if f.attr not in _KEPT_WITH_RECORDS]
+    if len(kinds) < 2:
+        return []
+    routed = set(sp.routes.values()) | ({sp.default_route} if sp.default_route else set())
+    if any(attr not in routed for attr in kinds):
+        return None
+    if sp.kind != RECEIPT:
+        return ["kind"]
+    invoices = sp.routes.get("invoices")
+    need = ["type"] if len([a for a in kinds if a != invoices]) > 1 else []
+    return need + (["kind"] if invoices in kinds else [])
+
+
+def pattern_shows(pattern: str, name: str) -> bool:
+    """Whether every name `pattern` builds carries the field `name`'s own
+    value (#201). A field that is one of several alternatives does not, as
+    {number|kind} is the number when there is one, and neither does one in
+    an optional section beside another field, which drops the section when
+    it is empty. The usual names never do, since under them {kind} is what
+    the app passed, which for a statements app is nothing."""
+    from . import naming
+    if pattern in (naming.DEFAULT_RECEIPTS, naming.DEFAULT_STATEMENTS):
+        return False
+
+    def shows(nodes) -> bool:
+        for node in nodes:
+            if isinstance(node, naming._Field) and node.names == [name]:
+                return True
+            if isinstance(node, naming._Optional):
+                alone = all(n.names == [name] for n in node.parts
+                            if isinstance(n, naming._Field))
+                if alone and shows(node.parts):
+                    return True
+        return False
+
+    try:
+        return shows(naming.parse(pattern))
+    except naming.PatternError:
+        return False
+
+
+def set_kind_folders(cfg: dict, path) -> bool:
+    """Take "kind_folders" from a config, for the Paths built from its
+    output_dir, and return it (#201).
+
+    true, or no setting, files each document in the folder of its kind in
+    the documents folder, as always. false files it straight into the
+    documents folder. That is refused, and the run stops before anything is
+    saved or moved, when the setting is not true or false, when there is no
+    documents folder of the account's own, since documents would then sit
+    loose beside the run's records, and when the app files more than one
+    kind and its names do not say which, since two kinds sharing a folder
+    could want one file name. A warning would scroll past.
+
+    A run that saves and moves no document, Login or a Support report
+    (_saves_nothing), is not stopped. It goes on with documents in the
+    folders of their kind, the setting not taken, and says so."""
+    raw = cfg.get("kind_folders", True)
+    key = _folder_key(cfg["output_dir"])
+    _FLAT.discard(key)
+    if raw is True:
+        return True
+    name = Path(path).name if path else "config.json"
+    if raw is not False:
+        return _refused(
+            "kind_folders in %s is %s, and it has to be true or false, so this run "
+            "stopped before saving or moving anything." % (name, json.dumps(raw)),
+            "kind_folders in %s is %s, and it has to be true or false" % (name, json.dumps(raw)))
+    docs = cfg.get("documents_dir") or ""
+    if not docs or _folder_key(docs) == key:
+        return _refused(
+            "kind_folders is false in %s, which files documents straight into the "
+            "documents folder, but documents_dir names no folder of its own, so they "
+            "would sit loose beside this run's records. This run stopped before saving "
+            "or moving anything. Set documents_dir to a full path, or take kind_folders "
+            "out, and run again." % name,
+            "kind_folders is false in %s, but documents_dir names no folder of its own" % name)
+    kinds = _kinds_filed()
+    need = fields_telling_kinds_apart()
+    if need is None:
+        return _refused(
+            "kind_folders is false in %s, but %s files %s, and some of them by name, "
+            "which no field of a file naming pattern says, not even {kind}, so they "
+            "would share one folder with nothing in a file's name to say which kind it "
+            "is. This run stopped before saving or moving anything. Take kind_folders "
+            "out, and run again." % (name, spec().provider, _listed_kinds(kinds)),
+            "kind_folders is false in %s, but %s files %s, and some of them by name, which "
+            "no field of a file naming pattern says" % (name, spec().provider, _listed_kinds(kinds)))
+    from . import naming
+    pattern = _FILENAME_PATTERN or (naming.DEFAULT_RECEIPTS if spec().kind == RECEIPT
+                                    else naming.DEFAULT_STATEMENTS)
+    missing = [f for f in need if not pattern_shows(pattern, f)]
+    if missing:
+        return _refused(
+            "kind_folders is false in %s, but %s files %s, which would then share one "
+            "folder with nothing in a file's name to say which kind it is, and two of "
+            "them could want the same name. This run stopped before saving or moving "
+            "anything. The file naming pattern needs %s, as a folder or in the name, "
+            "and not as one of a field's alternatives or in an optional section with "
+            "another field. The usual names do not carry it. Change the pattern, or "
+            "take kind_folders out, and run again."
+            % (name, spec().provider, _listed_kinds(kinds),
+               _listed_kinds(["{%s}" % f for f in need])),
+            "kind_folders is false in %s, but the file naming pattern does not carry %s, "
+            "which %s needs for its kinds to share one folder"
+            % (name, _listed_kinds(["{%s}" % f for f in need]), spec().provider))
+    _FLAT.add(key)
+    return False
+
+
+# The flags of a run that saves and moves no document, Login (--login, or
+# --open-browser where an app opens its own sign-in window) and a Support
+# report (--diagnose). --config, beside them, says whose account it is.
+_SAVES_NOTHING = ("--login", "--open-browser", "--diagnose")
+_BESIDE_THEM = ("--config",)
+
+
+def _saves_nothing(argv=None) -> bool:
+    """Whether this run, by the flags it was started with, only signs in
+    or writes a Support report. Every flag has to be one of those or
+    --config, given whole, so a flag beside them that could save or move a
+    document, a shortened one or one not known here, has the run taken as
+    one that does."""
+    args = sys.argv[1:] if argv is None else argv
+    flags = [a.split("=", 1)[0] for a in args if isinstance(a, str) and a.startswith("-")]
+    commands = [f for f in flags if f not in _BESIDE_THEM]
+    return bool(commands) and all(f in _SAVES_NOTHING for f in commands)
+
+
+def _refused(stopped: str, why: str) -> bool:
+    """Stop a run with `stopped`, a kind_folders setting refused, unless
+    the run saves and moves no document (_saves_nothing), which goes on
+    with documents in the folders of their kind and says `why` the
+    setting was not taken. Returns True, kind folders kept, for that run."""
+    if not _saves_nothing():
+        raise SystemExit(stopped)
+    print("%s, so it was not taken for this run, which saves and moves no document. "
+          "A run that saves or moves documents stops until it is changed." % why)
+    return True
+
+
+def _listed_kinds(kinds: List[str]) -> str:
+    return ", ".join(kinds[:-1]) + " and " + kinds[-1] if len(kinds) > 1 else kinds[0]
 
 
 # -- PaperPull Server ----------------------------------------------------------
@@ -596,7 +817,7 @@ def server_profile_dir(config_path) -> str:
     return str(Path(os.environ.get("PAPERPULL_PROFILES") or "/profiles") / folder)
 
 
-def refuse_links_out(output_dir: str, path: Path) -> None:
+def refuse_links_out(output_dir: str, path: Path, every_folder: bool = False) -> None:
     """On PaperPull Server, stop a run before it writes anything when the
     folder its documents go to holds a link, file or folder, that leads
     outside the data folder. Logs, Diagnostics, Backups, Manual Review, a
@@ -605,8 +826,13 @@ def refuse_links_out(output_dir: str, path: Path) -> None:
     browser profiles among the places it could reach. A folder that is a
     link staying in the data folder is looked through as well, and only
     the folders the app files into are walked below the first level, so a
-    virtual environment's link to the system's Python stops nothing."""
-    found = shared_folder.first_link_out(output_dir, [f.name for f in spec().folders])
+    virtual environment's link to the system's Python stops nothing.
+    `every_folder` walks every folder below the first level too, as for a
+    documents folder filed without kind folders (#201), whose first level
+    is a pattern's folders, all but a virtual environment, a cache and a
+    browser profile."""
+    found = shared_folder.first_link_out(
+        output_dir, None if every_folder else [f.name for f in spec().folders])
     if found is None:
         return
     raise SystemExit(
@@ -732,14 +958,29 @@ class Paths:
     path here is what it always was, documents_dir or not.
     """
 
-    def __init__(self, output_dir, app_spec=None, documents_dir=None):
+    def __init__(self, output_dir, app_spec=None, documents_dir=None, kind_folders=None):
         self._spec = app_spec or spec()
         self.root = Path(output_dir)
         if documents_dir is None:
             documents_dir = documents_dir_for(output_dir)
         self.documents = Path(documents_dir) if documents_dir else self.root
+        # Whether a document goes into the folder of its kind in the
+        # documents folder, or straight into it (#201). Always into the
+        # folder of its kind when the documents folder is the output
+        # folder, so no document sits loose beside the run's records.
+        if kind_folders is None:
+            kind_folders = kind_folders_for(output_dir)
+        self.kind_folders = bool(kind_folders) or (
+            _folder_key(self.documents) == _folder_key(self.root))
         # Each documents folder this account's documents were moved to.
         self.documents_folders_json = self.root / DOCUMENTS_FOLDERS
+        # Each of those filed without kind folders (#201).
+        self.flat_documents_json = self.root / FLAT_DOCUMENTS_FOLDERS
+        # What the Move filed in them (FILED_FLAT), read once when first asked.
+        self.filed_flat_json = self.root / FILED_FLAT
+        self._filed = None
+        self._to_read = False
+        self._digests = {}
         for folder in self._spec.folders:
             setattr(self, folder.attr, self.root / folder.name)
         for csv_spec in self._spec.csv_files:
@@ -831,12 +1072,26 @@ class Paths:
         held = [getattr(self, folder.attr) for folder in self._spec.folders
                 if folder.attr not in _RECORD_FOLDERS]
         seen = {_folder_key(f) for f in held}
-        for root in [self.documents] + self.documents_roots():
+        used = self.documents_roots()
+        for root in [self.documents] + used:
             for folder in self._routed():
                 path = Path(root) / folder.name
                 if _folder_key(path) not in seen:
                     seen.add(_folder_key(path))
                     held.append(path)
+        # Filed with no folder of its kind, a document is in the documents
+        # folder itself (#201), and so it may be in each documents folder
+        # the Move filed it in that way before, whatever kind_folders says
+        # now, so it is still found after the setting is taken out. Only
+        # those, so an account that never used the setting holds what it
+        # always held, and not every file anywhere in a folder it used.
+        flat = self.flat_documents_roots(used)
+        # Such a folder may be a broad one, Documents say, so a file in it is
+        # held only when the Move filed it there (filed_here).
+        for root in ([] if self.kind_folders else [self.documents]) + flat:
+            if _folder_key(root) not in seen:
+                seen.add(_folder_key(root))
+                held.append(flat_root(root, self.filed_here))
         return held
 
     def _routed(self):
@@ -844,29 +1099,45 @@ class Paths:
         beside the records."""
         return [f for f in self._spec.folders if f.attr not in _KEPT_WITH_RECORDS]
 
+    @staticmethod
+    def _listed(path: Path) -> List[str]:
+        """The full paths a list of documents folders names."""
+        try:
+            with shared_folder.open_to_read(path, "r", encoding="utf-8") as f:
+                listed = json.loads(f.read())
+        except (OSError, ValueError, SystemExit):
+            return []
+        return [item for item in (listed if isinstance(listed, list) else ())
+                if isinstance(item, str) and Path(item).is_absolute()]
+
     def documents_roots(self) -> List[Path]:
         """Each documents folder this account's documents were moved to, as
         the Move wrote them down in documents-folders.json, a full path
         each. On PaperPull Server, where anybody on the share can edit the
         file, only one inside the data folder holding no link out of it, in
         it or in a folder of a kind in it (shared_folder.first_link_out),
-        as the documents folder itself is held when a run starts."""
-        try:
-            with shared_folder.open_to_read(self.documents_folders_json, "r",
-                                            encoding="utf-8") as f:
-                listed = json.loads(f.read())
-        except (OSError, ValueError, SystemExit):
-            return []
+        as the documents folder itself is held when a run starts. One filed
+        without kind folders (#201) is walked whole, since its first level
+        is a pattern's folders."""
+        flat = {_folder_key(p) for p in self._listed(self.flat_documents_json)}
         roots = []
-        for item in listed if isinstance(listed, list) else ():
-            if not (isinstance(item, str) and Path(item).is_absolute()):
-                continue
+        for item in self._listed(self.documents_folders_json):
             if shared_folder.on_server() and (
                     not _in_data(os.path.realpath(item), shared_folder.data_folder())
-                    or shared_folder.first_link_out(item, [f.name for f in self._routed()])):
+                    or shared_folder.first_link_out(
+                        item, None if _folder_key(item) in flat
+                        else [f.name for f in self._routed()])):
                 continue
             roots.append(Path(item))
         return roots
+
+    def flat_documents_roots(self, roots: Optional[List[Path]] = None) -> List[Path]:
+        """Each documents folder of documents_roots the Move filed documents
+        in without kind folders (#201), as it wrote them down in
+        documents-folders-flat.json."""
+        flat = {_folder_key(p) for p in self._listed(self.flat_documents_json)}
+        return [r for r in (self.documents_roots() if roots is None else roots)
+                if _folder_key(r) in flat]
 
     def documents_moves(self) -> Dict[Path, Path]:
         """Each folder of a kind a document may be in that is not where it
@@ -875,15 +1146,229 @@ class Paths:
         folder and in each documents folder used before. With no documents
         folder set, it is each documents folder used before and the output
         folder, so a Move brings documents back. Empty when every document
-        is where it belongs."""
+        is where it belongs.
+
+        Without kind folders (#201) a document belongs in the documents
+        folder itself, so each folder of a kind in it moves there too."""
         here = self.documents
+        roots = [self.root] + self.documents_roots()
+        if not self.kind_folders:
+            roots.append(here)
         moves = {}
-        for root in [self.root] + self.documents_roots():
-            if _folder_key(root) == _folder_key(here):
-                continue
+        for root in roots:
             for folder in self._routed():
-                moves[Path(root) / folder.name] = here / folder.name
+                source = Path(root) / folder.name
+                target = here / folder.name if self.kind_folders else here
+                if _folder_key(source) != _folder_key(target):
+                    moves[source] = target
+        if not self.kind_folders:
+            # A documents folder used before that was filed without kind
+            # folders has none to bring documents from, so it moves as a
+            # whole, the folders of a pattern in it kept. Set back to kind
+            # folders, nothing says which kind such a document is, and it
+            # stays where it is, still found.
+            for root in self.flat_documents_roots():
+                if _folder_key(root) != _folder_key(here):
+                    moves[Path(root)] = here
         return moves
+
+    def drop_empty_kind_folders(self) -> None:
+        """Take away each folder of a kind left empty in the documents
+        folder, once a Move without kind folders (#201) has brought its
+        documents out. Only an empty one goes, since rmdir refuses any
+        other, so no file is ever removed.
+
+        A link or a junction at a kind folder's name stays, whatever it
+        leads to. Windows takes such a name away with rmdir without looking
+        inside where it leads, so one a person made to a folder full of
+        files would be gone."""
+        if self.kind_folders:
+            return
+        for folder in self._routed():
+            path = self.documents / folder.name
+            if shared_folder._a_link_at(path):
+                continue
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+
+    def _read_filed(self):
+        """(the (size, digest) pairs FILED_FLAT holds, whether the account's
+        own records are still to be read into it), (set(), True) when it is
+        not there, and None when it is there and cannot be read as written."""
+        try:
+            with shared_folder.open_to_read(self.filed_flat_json, "r", encoding="utf-8") as f:
+                listed = whole_json(json.loads(f.read()))
+        except FileNotFoundError:
+            return set(), True
+        except (OSError, ValueError, SystemExit):
+            return None
+        files = listed.get("files") if isinstance(listed, dict) else None
+        if not isinstance(files, list):
+            return None
+        pairs = {(item[0], item[1]) for item in files
+                 if isinstance(item, list) and len(item) == 2
+                 and isinstance(item[0], int) and not isinstance(item[0], bool)
+                 and isinstance(item[1], str) and re.fullmatch(r"[0-9a-f]{64}", item[1])}
+        return pairs, listed.get("records_to_read") is True
+
+    def _digest(self, path) -> Optional[tuple]:
+        """(size, SHA-256) of the plain file at `path`, or None."""
+        from . import intake
+        try:
+            st = os.stat(path)
+        except (OSError, ValueError):
+            return None
+        key = (_folder_key(path), st.st_size, st.st_mtime_ns)
+        if key not in self._digests:
+            digest = intake.sha256_of(path)
+            self._digests[key] = (st.st_size, digest) if digest else None
+        return self._digests[key]
+
+    def _filed_set(self) -> set:
+        """What the Move filed in a documents folder without kind folders,
+        read once a run. One that cannot be read holds nothing, so nothing
+        in such a folder is touched until it can be. With none written yet,
+        as for documents 0.69.0 filed so, the account's own records are read
+        into it (_from_records), and again on each run until every document
+        they name there could be read, a folder on a drive not plugged in
+        or a file synced on demand say, so none of them is left out for
+        good."""
+        if self._filed is not None:
+            return self._filed
+        read = self._read_filed()
+        if read is None:
+            self._filed = set()
+            return self._filed
+        filed, to_read = read
+        whole = True
+        if to_read:
+            found, whole = self._from_records()
+            if found - filed or whole or not os.path.lexists(self.filed_flat_json):
+                try:
+                    self._write_filed(filed | found, records_to_read=not whole)
+                except OSError:
+                    pass
+            filed = filed | found
+        self._to_read = to_read and not whole
+        self._filed = filed
+        return filed
+
+    def filed_unreadable(self) -> bool:
+        """Whether FILED_FLAT is there and cannot be read, so nothing in a
+        documents folder filed without kind folders is held."""
+        return os.path.lexists(self.filed_flat_json) and self._read_filed() is None
+
+    def _from_records(self):
+        """Each document the account's own records name, saved and checked,
+        in a documents folder filed without kind folders, as (size, digest)
+        pairs, and whether every one of them could be read. 0.69.0 filed
+        documents so without writing FILED_FLAT. A record an import brought
+        (imported_at) is not the account's own and is left out. The files
+        named are the ones the Move takes for a record, its pdf_path, each
+        invoice kept, and each other invoice its notes say was saved
+        (renaming._also_saved). A file named in a documents folder that is
+        not there, on a drive not plugged in say, a file that cannot be read
+        and records that cannot be read each leave it not whole. A file gone
+        from a folder that is there is gone, as one a person deleted is."""
+        from .renaming import _also_saved
+        roots = [Path(p) for p in self._listed(self.flat_documents_json)]
+        if not self.kind_folders:
+            roots.append(self.documents)
+        real, whole = [], True
+        for root in roots:
+            try:
+                real.append(Path(root).resolve())
+            except (OSError, RuntimeError, ValueError):
+                whole = False
+        if not real:
+            return set(), whole
+        try:
+            with shared_folder.open_to_read(self.progress_json, "r", encoding="utf-8") as f:
+                records = whole_json(json.loads(f.read()))
+        except FileNotFoundError:
+            records = {}
+        except (OSError, ValueError, SystemExit):
+            return set(), False
+        filed = set()
+        for rec in records.values() if isinstance(records, dict) else ():
+            if not isinstance(rec, dict) or "imported_at" in rec or not (
+                    rec.get("downloaded_ok") is True
+                    or rec.get("state") in ("Completed", "PDF Verified")):
+                continue
+            invoices = rec.get("invoices")
+            named = [rec.get("pdf_path")] + [
+                e.get("file") for e in (invoices if isinstance(invoices, list) else ())
+                if isinstance(e, dict) and e.get("kept", True)] + _also_saved(rec)
+            for text in named:
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                try:
+                    if os.path.islink(text.strip()) or shared_folder._a_link_at(text.strip()):
+                        continue
+                    where = Path(text.strip()).resolve()
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                if set(where.parents).isdisjoint(real):
+                    continue
+                try:
+                    there = where.is_file()
+                    # Gone, as a file a person deleted is, unless the whole
+                    # documents folder it is in is not there now, on a drive
+                    # not plugged in say, which is read again once it is.
+                    if not there and any(root in where.parents and not root.is_dir()
+                                         for root in real):
+                        whole = False
+                except OSError:
+                    # A folder this run may not search, asked again later.
+                    there, whole = False, False
+                if not there:
+                    continue
+                pair = self._digest(where)
+                if pair is None:
+                    whole = False
+                    continue
+                filed.add(pair)
+        return filed, whole
+
+    def _write_filed(self, filed: set, records_to_read: bool = False) -> None:
+        written = {"files": [list(pair) for pair in sorted(filed)]}
+        if records_to_read:
+            written["records_to_read"] = True
+        atomic_write_text(self.filed_flat_json, json.dumps(written, indent=1))
+
+    def filed_here(self, path) -> bool:
+        """Whether the file at `path` is one the Move filed in a documents
+        folder without kind folders, by its size and SHA-256 (FILED_FLAT)."""
+        filed = self._filed_set()
+        if not filed:
+            return False
+        pair = self._digest(path)
+        return pair is not None and pair in filed
+
+    def remember_filed(self, files) -> None:
+        """Write down each of `files` as one the Move files in a documents
+        folder without kind folders, before it moves them, so each is held
+        there after it moves, under any name. Raises OSError, and nothing
+        is to be moved, when one cannot be read or the list cannot be read
+        or written, since a file moved then would not be held there. The
+        account's records still to be read into it stay so."""
+        filed = self._filed_set()
+        read = self._read_filed()
+        if read is None:
+            raise OSError("%s could not be read" % self.filed_flat_json.name)
+        more = set()
+        for path in files:
+            pair = self._digest(path)
+            if pair is None:
+                raise OSError("%s could not be read" % Path(path).name)
+            more.add(pair)
+        # Measured against what is written, which is nothing when the file
+        # is not there, so a record that could not be written before is.
+        if more - read[0]:
+            self._write_filed(filed | more, records_to_read=self._to_read)
+            self._filed = filed | more
 
     def remember_documents(self) -> None:
         """Write down the documents folder in documents-folders.json, once
@@ -891,6 +1376,13 @@ class Paths:
         setting changes or is cleared."""
         if _folder_key(self.documents) == _folder_key(self.root):
             return
+        if not self.kind_folders:
+            # Filed without kind folders (#201), so it is looked in as a
+            # whole from now on.
+            flat = self._listed(self.flat_documents_json)
+            if not any(_folder_key(p) == _folder_key(self.documents) for p in flat):
+                atomic_write_text(self.flat_documents_json,
+                                  json.dumps(flat + [str(self.documents)], indent=1))
         known = [str(p) for p in self.documents_roots()]
         if any(_folder_key(p) == _folder_key(self.documents) for p in known):
             return

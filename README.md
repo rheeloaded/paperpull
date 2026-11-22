@@ -56,7 +56,7 @@ signed installer and automatic updates. Or download it free from the
 [Releases page](https://github.com/rheeloaded/paperpull/releases). Nothing
 is held back from the free build. See [Support](#support).
 
-Eighty-seven providers are supported today, all built on the same pattern.
+Eighty-nine providers are supported today, all built on the same pattern.
 Five more, SBA, Meijer, American Family, Stripe and FedEx, are built and
 waiting for someone with an account to
 test them ([#28](https://github.com/rheeloaded/paperpull/issues/28),
@@ -76,7 +76,7 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`adp`](apps/adp) | ADP Workforce Now | United States | Pay statements, W-2s | Statement services from inside the page, nothing clicked but the tax statements' View statement that starts ADP's identity check, real Edge/Chrome. Requested in [#46](https://github.com/rheeloaded/paperpull/issues/46) |
 | [`aafmaa`](apps/aafmaa) | AAFMAA (Armed Forces Mutual) | United States | Annual statements, policy docs | ASP.NET WebForms; one documented disclosure dialog |
 | [`ally`](apps/ally) | Ally Bank | United States | Account statements, tax forms | JSON API; same-dated statements named from the PDF |
-| [`alpaca`](apps/alpaca) | Alpaca | United States | Brokerage and crypto statements, trade confirmations | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 22 documents saved on a full run.** Each row's own Download pressed once, and only the download from the link the page hands that press is kept. A Paper account is never read |
+| [`alpaca`](apps/alpaca) | Alpaca | United States | Brokerage and crypto statements, trade confirmations | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 22 documents saved on a full run.** Each row's own Download pressed once, and only the download from the link the page hands that press is kept. A Paper account is never read |
 | [`amazon`](apps/amazon) | Amazon (any country's store, `marketplace` setting) | 14 countries | Order invoices (full history) | Per-year order pagination. Opens at most 200 orders a day to go easy on the account, so a long history takes days or weeks of daily runs |
 | [`amazonvisa`](apps/amazonvisa) | Amazon Visa (Openbank Pay) | Germany | Card statements, contracts and other portal PDFs | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#214](https://github.com/rheeloaded/paperpull/pull/214)). The portal's own client from inside the page, nothing clicked, for every card contract and document category it lists. Five PDFs were saved and passed verification, and a whole run has not been reported yet. Requested in [#171](https://github.com/rheeloaded/paperpull/issues/171) |
 | [`amfam`](apps/amfam) | American Family Insurance | United States | Billing statements and any tax form listed with them | **Untested, built without an account. Have one? [Help test it](apps/amfam/README.md#help-test-it-no-programming-needed)** Being tested by [@jpfieber](https://github.com/jpfieber). |
@@ -88,15 +88,16 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`applecard`](apps/applecard) | Apple Card and Apple Savings | United States | Apple Card statements, Savings statements, tax forms | **Confirmed by [@watling777](https://github.com/watling777)**, whose Pilot and full run saved every statement and the 1099-INT forms. Requested in [#52](https://github.com/rheeloaded/paperpull/issues/52) |
 | [`bbva`](apps/bbva) | BBVA Germany | Germany | Account statements and other Postfach PDFs | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#218](https://github.com/rheeloaded/paperpull/pull/218)). The web Postfach through the portal's own client from inside the page, nothing clicked. Each message's attachments are read only when a run needs them, and whether that marks it read has not been checked. The contributed version's Pilot saved three PDFs, and the version changed before merging has not been run against the bank yet. Requested in [#209](https://github.com/rheeloaded/paperpull/issues/209) |
 | [`bestbuy`](apps/bestbuy) | Best Buy | United States | Online, store-order and in-store receipts, and returns | **Built on the maintainer's own account, 35 purchases back to 2015.** The history through the page's own query a year at a time, each details page saved as the receipt, nothing clicked but the year menu, real Edge/Chrome, paced for Best Buy's bot protection |
-| [`bilt`](apps/bilt) | Bilt Card (serviced by Cardless) | United States | Card statements | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 8 statements saved on a full run.** Only the card's balance summary, View statements and a statement's own button are pressed, and the PDF is taken from the tab it opens |
+| [`bilt`](apps/bilt) | Bilt Card (serviced by Cardless) | United States | Card statements | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 8 statements saved on a full run.** Only the card's balance summary, View statements and a statement's own button are pressed, and the PDF is taken from the tab it opens |
 | [`bofa`](apps/bofa) | Bank of America | United States | Checking, savings and credit card statements | **Confirmed by [@appchamp](https://github.com/appchamp)** on a real account's checking and credit card statements ([#121](https://github.com/rheeloaded/paperpull/issues/121)). Savings statements are untested. Statements & Documents' own list and PDF links, read from inside the page, with its Statements heading opened, and when the links have no address, one pressed to learn the page's own call for a PDF. |
 | [`capitalone`](apps/capitalone) | Capital One | United States | Bank and card statements, tax forms, letters | Ported by [@davidrudnick](https://github.com/davidrudnick); fresh live pilot pending |
 | [`cetera`](apps/cetera) | Cetera (AdviceWorks) | United States | Brokerage account statements and quarterly performance reports, every account the client portal lists | **Built and run on a contributor's own account, 56 statements across four accounts and 5 reports listed.** The portal's own statement and report lists asked from inside the signed-in page, each PDF fetched the same way, nothing clicked |
 | [`chase`](apps/chase) | Chase (credit cards) | United States | Card statements | Real Edge/Chrome; per-card accordions + year picker |
-| [`chasebusiness`](apps/chasebusiness) | Chase Business (business document center) | United States | Business checking and business card statements, up to seven years | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 10 checking statements and the business card's first statement saved on full runs.** One profile so far, so a debit account's statements are untested. Seven kinds of control pressed through the guard, real Edge/Chrome |
+| [`chasebusiness`](apps/chasebusiness) | Chase Business (business document center) | United States | Business checking and business card statements, up to seven years | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 10 checking statements and the business card's first statement saved on full runs.** One profile so far, so a debit account's statements are untested. Seven kinds of control pressed through the guard, real Edge/Chrome |
 | [`cibc`](apps/cibc) | CIBC (Canadian Imperial Bank of Commerce) | Canada | Bank account, credit card and line of credit statements | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/cibc/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document, and a second recording for a credit card or line of credit whose statements open somewhere else. Requested in [#204](https://github.com/rheeloaded/paperpull/issues/204) |
 | [`citi`](apps/citi) | Citi (credit cards) | United States | Monthly card statements | Statements API from inside the page, nothing clicked; the site lists about two years online |
-| [`coinbase`](apps/coinbase) | Coinbase | United States, may work elsewhere | Monthly account statements, Coinbase One Card statements, tax forms, gain and loss reports | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 66 statements and 2 tax documents saved on a full run.** Each month's own PDF button on the Statements page pressed once and the download taken only from Coinbase's statements bucket, and tax PDFs from the list calls the Taxes page makes, nothing pressed. One Card statements from the Credit Card tab, each row's own PDF button pressed once, 13 saved on a full run on one account |
+| [`cloudflare`](apps/cloudflare) | Cloudflare | United States, may work elsewhere | Billing invoice PDFs | **Contributed by [@solkennedy](https://github.com/solkennedy), a full run saved the supported history on the contributor's account** ([#238](https://github.com/rheeloaded/paperpull/pull/238)). Reads the selected Dashboard account's paginated invoice history, nothing clicked. Checks the invoice number and date before filing each PDF. Invoices of Cloudflare's older billing system are counted, not saved |
+| [`coinbase`](apps/coinbase) | Coinbase | United States, may work elsewhere | Monthly account statements, Coinbase One Card statements, tax forms, gain and loss reports | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 66 statements and 2 tax documents saved on a full run.** Each month's own PDF button on the Statements page pressed once and the download taken only from Coinbase's statements bucket, and tax PDFs from the list calls the Taxes page makes, nothing pressed. One Card statements from the Credit Card tab, each row's own PDF button pressed once, 13 saved on a full run on one account |
 | [`consorsbank`](apps/consorsbank) | Consorsbank | Germany | Statements, securities documents, tax certificates | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/consorsbank/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document. Requested in [#178](https://github.com/rheeloaded/paperpull/issues/178) |
 | [`costco`](apps/costco) | Costco Wholesale | United States | Receipts, in-warehouse, gas, pharmacy and costco.com orders | **Written from a member's recording and run against their account, 34 purchases back to July 2024** ([#47](https://github.com/rheeloaded/paperpull/issues/47)). Each receipt names its part of Costco, Warehouse or Gas Station, for a file name pattern ([#60](https://github.com/rheeloaded/paperpull/issues/60)). One membership so far, so a second Pilot is welcome. Two tabs, quarters walked, the warehouse receipt is a dialog rendered with printToPDF, real Edge/Chrome |
 | [`direkt1822`](apps/direkt1822) | 1822direkt | Germany | Account and card statements, securities documents, tax certificates and other Postbox PDFs | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#213](https://github.com/rheeloaded/paperpull/pull/213)). The Postbox's own API from inside the page, nothing clicked. A conversation is never opened, since opening one marks it read at the bank, so a thread's further attachments are left out and counted. A Pilot saved five documents, and a whole run has not been reported yet. Requested in [#174](https://github.com/rheeloaded/paperpull/issues/174) |
@@ -114,13 +115,14 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`fedex`](apps/fedex) | FedEx Billing Online | United States | Shipping invoices | **Untested, built from a login not connected to Billing Online. Use it? [Help test it](apps/fedex/README.md#help-test-it-no-programming-needed)** Requested in [#54](https://github.com/rheeloaded/paperpull/issues/54) |
 | [`fidelity`](apps/fidelity) | Fidelity Investments | United States | Statements, trade confirmations, tax forms | Document Access Hub API from inside the page, nothing clicked; real Edge/Chrome |
 | [`invest529`](apps/invest529) | Invest529 (Virginia529 / Commonwealth Savers) | United States | Official quarterly statements for every beneficiary and 1099-Q tax forms | **Built and run on the maintainer's own account, 38 documents across three beneficiaries saved on a full run.** Each read through the account's own API, nothing clicked |
-| [`firsthorizon`](apps/firsthorizon) | First Horizon Bank | United States | Checking statements, about two years online | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 24 statements saved on a full run.** An account's panel and each statement's own Download PDF are the only presses. One checking account so far, so savings and card statements are untested |
+| [`firsthorizon`](apps/firsthorizon) | First Horizon Bank | United States | Checking statements, about two years online | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 24 statements saved on a full run.** An account's panel and each statement's own Download PDF are the only presses. One checking account so far, so savings and card statements are untested |
 | [`gap`](apps/gap) | Gap Inc. (Gap, Old Navy, Banana Republic, Athleta) | United States | Order receipts | Lazy-loading history; ~13-month limit |
-| [`irs`](apps/irs) | IRS (Individual Online Account) | United States | Account, return, wage and income, and record of account transcripts | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 26 transcripts saved on a full run, untested by others. Have an IRS Online Account? [Help test it](apps/irs/README.md#help-test-it-no-programming-needed)** Each transcript fetched by its own address, nothing clicked. Sign-in through ID.me is your own |
+| [`irs`](apps/irs) | IRS (Individual Online Account) | United States | Account, return, wage and income, and record of account transcripts | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 26 transcripts saved on a full run, untested by others. Have an IRS Online Account? [Help test it](apps/irs/README.md#help-test-it-no-programming-needed)** Each transcript fetched by its own address, nothing clicked. Sign-in through ID.me is your own |
 | [`kroger`](apps/kroger) | Kroger (Pick 'n Save, Metro Market, Fred Meyer, Ralphs and the rest) | United States | Receipts, in-store, fuel, pickup and delivery | **Confirmed by [@jpfieber](https://github.com/jpfieber) on [#41](https://github.com/rheeloaded/paperpull/issues/41).** Each receipt names its banner, Metro Market or Fred Meyer, for a file name pattern. Purchase-history API and receipt page, nothing clicked, real Edge/Chrome |
 | [`github`](apps/github) | GitHub | United States, may work elsewhere | Payment receipts (Pro, Copilot, Actions, Sponsors and the rest) | **Confirmed by [@jpfieber](https://github.com/jpfieber) on [#43](https://github.com/rheeloaded/paperpull/issues/43).** Receipt links fetched or printed, nothing clicked |
 | [`golden1`](apps/golden1) | Golden 1 Credit Union | United States | Statements, tax forms | **Confirmed by [@watling777](https://github.com/watling777)**, whose run saved every statement on both of his accounts, a credit card's named as one ([#35](https://github.com/rheeloaded/paperpull/issues/35)) |
 | [`ibkr`](apps/ibkr) | Interactive Brokers | United States, may work elsewhere | Monthly Activity Statements | **Contributed by [@tylerverry](https://github.com/tylerverry), 60 of 61 months saved on a full run.** The Statements page's own Activity Statement dialog, Monthly chosen and each month's own Download PDF button pressed once, and nothing else is clicked. Regional hosts `.com`, `.co.uk` and `.ie` |
+| [`marinwater`](apps/marinwater) | Marin Water (CA) | United States | Water bills | **Contributed by [@solkennedy](https://github.com/solkennedy), run on the contributor's own account** ([#233](https://github.com/rheeloaded/paperpull/pull/233)). Bill History read on Marin Water's Paymentus portal for a sign-in with one account, nothing clicked, and each bill's PDF fetched from its own View Bill link without the portal's cookies. Bills that share a date are told apart by their PDFs. Requested in [#231](https://github.com/rheeloaded/paperpull/issues/231) |
 | [`mbna`](apps/mbna) | MBNA (Canada, credit cards) | Canada | Credit card statements | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/mbna/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a statement. Requested in [#205](https://github.com/rheeloaded/paperpull/issues/205) |
 | [`meijer`](apps/meijer) | Meijer | United States | Order receipts, in-store digital receipts where mPerks lists them | **Untested, built without an account. Have one? [Help test it](apps/meijer/README.md#help-test-it-no-programming-needed)** Being tested by [@jpfieber](https://github.com/jpfieber). Nothing clicked but its two tabs and an in-store receipt's own icon |
 | [`myecp`](apps/myecp) | MILITARY STAR (Exchange Credit Program) | United States | Card statements | **Built on the maintainer's own account, 25 statements back to 2023.** The MyECP statements list and download from inside the page, nothing clicked |
@@ -130,7 +132,7 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`navyfederal`](apps/navyfederal) | Navy Federal CU | United States | Account statements | Per-account accordions; blob-tab PDFs |
 | [`nelnet`](apps/nelnet) | Nelnet | United States | Student loan statements, 1098-E, notices | **Contributed by [@tylerverry](https://github.com/tylerverry), 47 documents in one full run.** The inbox list, paged and read from the page, each statement taken from its own Download button. The 1098-E is the Tax Info page printed after its own year's button is pressed |
 | [`newrez`](apps/newrez) | Newrez | United States | Mortgage statements, escrow analysis, 1098 | **Confirmed by [@watling777](https://github.com/watling777)**, whose run saved every document, three years of statements through the statements page's year picker and the 1098s ([#38](https://github.com/rheeloaded/paperpull/issues/38)) |
-| [`optum`](apps/optum) | Optum Bank (HSA) | United States | HSA statements, 5498-SA and 1099-SA tax forms | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 21 statements and the 5498-SA saved on a full run.** Every document a plain link on the member site, fetched by its own address, nothing clicked. One HSA so far, so more than one product is untested |
+| [`optum`](apps/optum) | Optum Bank (HSA) | United States | HSA statements, 5498-SA and 1099-SA tax forms | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 21 statements and the 5498-SA saved on a full run.** Every document a plain link on the member site, fetched by its own address, nothing clicked. One HSA so far, so more than one product is untested |
 | [`paypal`](apps/paypal) | PayPal | United States, may work elsewhere | Monthly statements | **Built on the maintainer's own account, 25 statements.** The site's own statements list and download from inside the page, nothing clicked for a personal account, and three years are online |
 | [`nwnatural`](apps/nwnatural) | NW Natural (Oregon and Washington natural gas) | United States | Monthly bills, the whole history the payment portal keeps | **Built and run on a contributor's own account, 84 bills listed and the newest saved by a Pilot.** Read from the Paymentus portal's Bill History and each bill's View address, from inside the tab you signed in with, nothing clicked. One account at a time |
 | [`paylocity`](apps/paylocity) | Paylocity | United States | **Pay statements** | Escher JSON API, enqueue-poll-fetch PDF; nothing clicked |
@@ -142,17 +144,17 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`sba`](apps/sba) | SBA (MySBA Loan Portal) | United States | Loan statements, 1098 | **Untested, built without an account. Have an SBA loan? [Help test it](apps/sba/README.md#help-test-it-no-programming-needed)** |
 | [`scalable`](apps/scalable) | Scalable Capital | Germany | Statements, securities documents, tax certificates | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/scalable/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document, and a second recording that switches to a child's sub-account. Requested in [#170](https://github.com/rheeloaded/paperpull/issues/170) |
 | [`schwab`](apps/schwab) | Charles Schwab | United States | Statements, tax forms, letters, trade confirmations | Ported by [@davidrudnick](https://github.com/davidrudnick); fresh live pilot pending |
-| [`sdge`](apps/sdge) | SDG&E (San Diego Gas & Electric) | United States | Monthly bills, about two years online | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 8 bills saved on a full run.** Each bill fetched by its own address from Billing History, nothing clicked. One account per run, the one selected on the site |
-| [`shelbycounty`](apps/shelbycounty) | Shelby County Trustee (Memphis, TN) | United States | Property tax receipts, one per payment, and the current tax notice while a balance is due | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 17 receipts across 16 tax years saved on a full run.** A public lookup with no sign-in, the parcel ID goes in config.json. The page builds each PDF itself and the app keeps it, one guarded press per document |
-| [`simmons`](apps/simmons) | Simmons Bank (Banno online banking) | United States | Loan statements, notices, tax forms | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 27 documents saved on a full run.** Only a document row's own button is pressed, and the download taken only when it is that document's own. One loan so far, so a sign-in with a second account stops the list. A paid-off loan's documents stay online only until a date the bank names |
+| [`sdge`](apps/sdge) | SDG&E (San Diego Gas & Electric) | United States | Monthly bills, about two years online | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 8 bills saved on a full run.** Each bill fetched by its own address from Billing History, nothing clicked. One account per run, the one selected on the site |
+| [`shelbycounty`](apps/shelbycounty) | Shelby County Trustee (Memphis, TN) | United States | Property tax receipts, one per payment, and the current tax notice while a balance is due | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 17 receipts across 16 tax years saved on a full run.** A public lookup with no sign-in, the parcel ID goes in config.json. The page builds each PDF itself and the app keeps it, one guarded press per document |
+| [`simmons`](apps/simmons) | Simmons Bank (Banno online banking) | United States | Loan statements, notices, tax forms | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 27 documents saved on a full run.** Only a document row's own button is pressed, and the download taken only when it is that document's own. One loan so far, so a sign-in with a second account stops the list. A paid-off loan's documents stay online only until a date the bank names |
 | [`smud`](apps/smud) | SMUD (Sacramento Municipal Utility District) | United States | Monthly bills | **Confirmed by [@watling777](https://github.com/watling777)**, whose Pilot took the newest five and whose full run took the rest of the history ([#34](https://github.com/rheeloaded/paperpull/issues/34)) |
 | [`sparkassepc`](apps/sparkassepc) | Sparkasse Pforzheim Calw | Germany | Account statements and other Postfach PDFs | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#216](https://github.com/rheeloaded/paperpull/pull/216)). Posteingang, Gesendet and Papierkorb read page by page, pressing only the Postfach's own page buttons and each document's own direct download link. Messages with no direct PDF are counted and left in the Postfach. A Pilot saved two statements, and a whole run has not been reported yet. Requested in [#175](https://github.com/rheeloaded/paperpull/issues/175) |
-| [`spectrum`](apps/spectrum) | Spectrum (Internet and Mobile) | United States | Internet statements, about a year online, and Mobile statements printed from their pages | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 11 Internet statements saved on a full run.** Mobile statements listed live, a whole Mobile run still to come. Each statement chosen by its own row. Two statements of one date, after an account transfer, are left for you to save by hand |
+| [`spectrum`](apps/spectrum) | Spectrum (Internet and Mobile) | United States | Internet statements, about a year online, and Mobile statements printed from their pages | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 11 Internet statements saved on a full run.** Mobile statements listed live, a whole Mobile run still to come. Each statement chosen by its own row. Two statements of one date, after an account transfer, are left for you to save by hand |
 | [`stripe`](apps/stripe) | Stripe (merchant Dashboard) | United States, may work elsewhere | Fee invoices, tax forms such as the 1099-K | **Untested, built on an account with no documents yet. Have Stripe invoices or tax forms? [Help test it](apps/stripe/README.md#help-test-it-no-programming-needed)** Requested in [#53](https://github.com/rheeloaded/paperpull/issues/53) |
 | [`statefarm`](apps/statefarm) | State Farm | United States | Bills, renewal notices, ID cards, receipts, policy documents | **Confirmed by [@watling777](https://github.com/watling777)**, whose full run saved every document State Farm lists for his policies ([#37](https://github.com/rheeloaded/paperpull/issues/37)) |
 | [`target`](apps/target) | Target | United States | Receipts (Online + In-Store) | Print-capture |
 | [`tmobile`](apps/tmobile) | T-Mobile | United States | Bill statements | Bill-history page; detailed-bill download |
-| [`treasurydirect`](apps/treasurydirect) | TreasuryDirect (savings bonds and Treasuries) | United States | Current Holdings, Security and Payment History, saved from its pages, taxable years listed for you | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 3 documents saved on a full run, every PDF opened. 1099 pages unconfirmed. Have a taxable year? [Help test it](apps/treasurydirect/README.md#help-test-it-no-programming-needed)** Its own links pressed in your tab, pages rendered to PDF |
+| [`treasurydirect`](apps/treasurydirect) | TreasuryDirect (savings bonds and Treasuries) | United States | Current Holdings, Security and Payment History, saved from its pages, taxable years listed for you | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 3 documents saved on a full run, every PDF opened. 1099 pages unconfirmed. Have a taxable year? [Help test it](apps/treasurydirect/README.md#help-test-it-no-programming-needed)** Its own links pressed in your tab, pages rendered to PDF |
 | [`tsp`](apps/tsp) | Thrift Savings Plan | United States | Participant statements, 1099-R | Secure Mailbox API from inside the page, nothing clicked; downloading marks the message read |
 | [`tualatin`](apps/tualatin) | City of Tualatin, Oregon (water, sewer, stormwater) | United States | Monthly utility bills, the two years CivicPay Online lists | **Built and run on a contributor's own account, 24 bills listed and the newest saved by a Pilot.** Activity's Billing rows, each bill's print page drawn as a PDF with its scripts taken out, nothing clicked |
 | [`uber`](apps/uber) | Uber (rides and Uber Eats) | United States, may work elsewhere | Ride receipts and Uber Eats order receipts | **Built and run on the maintainer's own account, 24 receipts.** The trip list and the Uber Eats order list from inside each signed-in page, Uber's own receipt PDF for each paid purchase, checked for its receipt ID, nothing clicked, real Edge/Chrome |
@@ -161,7 +163,7 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`usaa`](apps/usaa) | USAA | United States | Statements | JSON-API enumeration |
 | [`usbank`](apps/usbank) | U.S. Bank | United States | Credit-card statements | Ported by [@davidrudnick](https://github.com/davidrudnick); fresh live pilot pending |
 | [`vanguard`](apps/vanguard) | Vanguard | United States | Account statements | **Contributed by [@tylerverry](https://github.com/tylerverry), 135 statements across five accounts.** The statements page's own list, read while its year picker is walked, then each statement's own download control, pressed through the guard |
-| [`venmo`](apps/venmo) | Venmo | United States | Monthly account statements, printed from the Statements page | **Contributed by [@JasperDale420](https://github.com/JasperDale420), 24 months saved on a full run.** Reads two years unless you set a From date, and says so when older months may hold more. Show more is the only press, and a month is printed only once every transaction is drawn |
+| [`venmo`](apps/venmo) | Venmo | United States | Monthly account statements, printed from the Statements page | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 24 months saved on a full run.** Reads two years unless you set a From date, and says so when older months may hold more. Show more is the only press, and a month is printed only once every transaction is drawn |
 | [`verizon`](apps/verizon) | Verizon (Fios) | United States | Bill statements | Real Edge (bot block); dropdown + CDP download |
 | [`verizonmobile`](apps/verizonmobile) | Verizon Mobile (wireless) | United States | Monthly bills, about two years online | **Confirmed on a contributor's own account, 24 bills ([#31](https://github.com/rheeloaded/paperpull/issues/31)).** Bill & payment history's own bill list, each bill's PDF asked from inside the signed-in page, nothing clicked |
 | [`walmart`](apps/walmart) | Walmart | United States | Receipts | Hardened against bot detection |
@@ -616,6 +618,14 @@ terminal uses it too, and from a terminal the move is a Rename run with
 folder has to be inside the data folder, see
 [SERVER.md](SERVER.md#paperless).
 
+Documents go into a folder of their kind, `Statements` or `Tax Documents`,
+inside the documents folder. `"kind_folders": false` in a config.json files
+them straight into the documents folder instead, once the file naming
+pattern says which kind each one is, see
+[file naming](docs/file-naming.md#without-a-folder-for-each-kind). Documents
+filed that way stay where they are once it is set back to kind folders, and
+are still found, but a Move no longer brings them to a new documents folder.
+
 ## Moving to another computer
 
 The simplest move brings everything. Copy your PaperPull folder to the new
@@ -834,6 +844,36 @@ fresh profile of its own, separate from your everyday browsing. If none is
 found, the panel says so. Run from a terminal, the sign-in step offers to
 download a private copy of Chromium instead, and asks first.
 
+### Can I choose the browser it signs in with?
+
+Yes, with the `"browser"` setting in each provider's `config.json`. To sign
+in with Google Chrome on a computer that also has Edge, put this line in it.
+
+```json
+"browser": "chrome"
+```
+
+It takes one of these, in any case.
+
+- `auto`, the usual one. A browser you already have, Edge first, and a
+  private copy of Chromium offered only when there is none.
+- `installed`, only a browser you already have, never a download.
+- `bundled`, only PaperPull's private copy of Chromium.
+- `edge`, `chrome`, `brave`, `vivaldi` or `opera`, only that brand as
+  installed on this computer. On Linux `chrome` also takes the distro's
+  Chromium.
+
+A brand you name opens on a profile folder of its own beside the usual
+one, so the first sign-in after you change it asks you to sign in once
+more. When that brand is not installed, the sign-in says so and opens
+nothing. Any other value is refused with this list. The setting chooses the
+sign-in browser, and Get new and Continue attach to that window as before.
+When a browser is already open on the provider's port, the sign-in uses it.
+Edge can be told from the others there, so with `"browser": "chrome"` and
+Edge on the port the sign-in asks you to close Edge, but Chrome, Brave,
+Vivaldi and Opera all answer alike and are not told apart. On PaperPull
+Server only Chrome is there, so `auto` and `chrome` open the same window.
+
 ### Will it download the same document twice?
 
 No. PaperPull remembers every document it saved by what it is, not by
@@ -928,9 +968,9 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 ## Status & roadmap
 
-- ✅ All **ninety-six** apps pass their tests, the eighty-seven that are
+- ✅ All **ninety-eight** apps pass their tests, the eighty-nine that are
   supported, the five still waiting for a tester and the Scalable Capital,
-  Consorsbank, CIBC and MBNA shells, 45,802 of them
+  Consorsbank, CIBC and MBNA shells, 47,569 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
@@ -1013,7 +1053,9 @@ found a bug and diagnosed it to the line.
   and run against five accounts back to 2020, the Nelnet app, run against
   a student loan account back to 2019, and the Interactive Brokers app,
   run against five years of monthly statements.
-- [@JasperDale420](https://github.com/JasperDale420), the Coinbase app,
+- [@solkennedy](https://github.com/solkennedy), the Marin Water app, built and run on their own account,
+  bills that share a date told apart by their PDFs.
+- [@JasperDale19](https://github.com/JasperDale19), the Coinbase app,
   run against a retail account's monthly statements and tax documents,
   the Optum Bank app, built and run against an HSA, the Shelby County
   Trustee app, run against a Memphis parcel's sixteen years of receipts,
@@ -1063,10 +1105,11 @@ which the control panel shows the first time it opens. They say what
 PaperPull does and does not promise and limit liability, and take away
 nothing the license gives you.
 
-**Name.** PaperPull is a trade name of TNE Enterprises LLC, which publishes
-this project. The name is not part of the license. A modified version needs
-its own name, so that anything called PaperPull is this project. What that
-allows and what it doesn't is in [TRADEMARK.md](TRADEMARK.md).
+**Name.** TNE Labs publishes this project. PaperPull and TNE Labs are trade
+names of TNE Enterprises LLC. The PaperPull name is not part of the
+license. A modified version needs its own name, so that anything called
+PaperPull is this project. What that allows and what it doesn't is in
+[TRADEMARK.md](TRADEMARK.md).
 
 Copyright (c) 2026 PaperPull, a trade name of TNE Enterprises LLC, and the
 PaperPull contributors.
