@@ -242,7 +242,12 @@ extensions and no saved logins. They are real browser profiles, though, so
 a password manager installed into one, from the extension store in the
 sign-in window, stays there for every later sign-in to that provider.
 It is one profile per provider, so the extension goes in once for each
-provider you set up, not once for all of them.
+provider you set up, not once for all of them. The risk is low. While the
+sign-in window is open, another program on the computer could reach it, so
+this matters only if malware already there is aimed at your password
+manager. If you'd rather leave nothing to chance, lock the password manager
+after you sign in, or let the browser save just that site's password
+instead.
 
 **Everything a provider knows lives in one file.** `provider_site.py` holds
 every selector, URL and download quirk for that site. The orchestrator around
