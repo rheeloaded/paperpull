@@ -45,8 +45,11 @@ FILTER_OPTIONS = {
     "visible": Version("1.51"),
 }
 
-# The folders an app keeps beside its own code that hold no code of its own.
-NOT_CODE = {"tests", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules"}
+# The folders an app keeps beside its own code that hold no code of its own,
+# and the copies a build or an install leaves beside it
+# (test_no_census_reads_a_copy_a_build_made).
+NOT_CODE = {"tests", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules",
+            "build", "dist", "site-packages"}
 
 
 def _key(req: Requirement):
