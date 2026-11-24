@@ -38,17 +38,20 @@ says which part runs the canary.
 
 WHICH INTERPRETER RUNS WHAT
 
-Each suite runs with the environment holding the newest Playwright that
-can import what the suite needs, pytest included, and of two holding the
-same, the earlier in the list, the panel's first. An environment is asked
-from the checkout's root with this checkout's core on its path, as its
-suite will have it, so one that has no core installed can still run an
-app suite. A run uses one environment wherever it can, as CI does, and
-any suite with nothing to run it is reported rather than skipped quietly,
-as is any environment that could not say what it holds.
+Each suite runs with an environment that can import what the suite needs,
+pytest included, and holds the Playwright release CI, the packaged apps
+and the server image install, the one packaging/requirements.in pins. Of
+several, the earlier in the list, the panel's first. When none that can
+run it holds that release, the earlier of those that can, and the run is
+refused. An environment is asked from the checkout's root with this
+checkout's core on its path, as its suite will have it, so one that has
+no core installed can still run an app suite. A run uses one environment
+wherever it can, as CI does, and any suite with nothing to run it is
+reported rather than skipped quietly, as is any environment that could
+not say what it holds.
 
 Until 2026-10-05 a suite ran in its app's own environment, or else the
-first that could run it. CI and the packaged app install the newest
+first that could run it. CI and the packaged app installed the newest
 Playwright, 1.63 then, and so did the panel's environment here, while the
 app environments held 1.62, so 60 of the 61 app suites ran on 1.62. The
 two differ in what a page hands over. When Chromium gave back an empty
@@ -56,19 +59,31 @@ body for an answer that had a length, 1.62 asked the address again
 whatever the answer was, and 1.63 does that only for fonts, images,
 scripts, stylesheets and the like, so a document, a fetch or an xhr now
 reads empty. AAFMAA's capture failed on CI because of it and passed
-here. So a suite that uses Playwright and still has to run on an older
-one than another such suite of the same run makes the run fail, and the
-summary names the version they ran on. The server's suite never starts
-a browser and is not held to it. Nor is the panel's, which starts
-Playwright's own Chromium only to drive the panel's own page
-(gui/tests/test_download_again_in_a_browser.py).
+here. So from then until 2026-11-24 each suite ran on the newest
+Playwright here, and a suite that used Playwright and still had to run on
+an older one than another such suite of the same run made the run fail.
+
+By 2026-11-24 CI, the packaged apps and the server image no longer
+installed the newest. They installed the release their locks pin, 1.64.1,
+while a setup made since November 9 could give an app's own environment
+1.65.2, which hands Python half of a character where 1.64.1 hands U+FFFD.
+Every app's environment carries pytest, so one holding 1.65.2 would have
+drawn every app suite onto it, and the refusal would have said to move the
+rest there too. So a run now holds every suite that uses Playwright to the
+pinned release, newer and older alike, and the summary names the release
+each one ran on. The server's suite never starts a browser and is not
+held to it. Nor is the panel's, which starts Playwright's own Chromium
+only to drive the panel's own page
+(gui/tests/test_download_again_in_a_browser.py). A run that holds a suite
+using Playwright and cannot read one exact release from
+packaging/requirements.in runs nothing and says why.
 
 Each Playwright is made for one Chromium build and downloads that one,
 while a test that starts Chromium itself, with a debugging port as
 login.bat does, takes the newest full build installed. On 2026-10-05 the
 newest Playwright's own build was not installed here, so those tests ran
 Chromium 151 while CI and the packaged app ran 153. A run now refuses to
-pass while the newest Playwright's own build is missing.
+pass while the pinned Playwright's own build is missing.
 
 WHICH CORE IT TESTS
 
@@ -172,13 +187,13 @@ would otherwise have its limit doubled for the next run, and one that
 broke at once would be started last. So does a suite that collected
 nothing or ran without a library it wanted, and one timed past its own
 limit, which only a clock moved or a machine asleep while it ran can give.
-A run refused for its canary, an older Playwright or a missing Chromium
-keeps no times at all, since its suites did not run as they do. A --quick
-run, a part and a run of another number of suites at a time than this
-machine's own write nothing there either, since a suite beside a few
-others is quicker than beside sixty, and a run inside a test neither
-reads nor writes the record, since it holds no lock. Nor is a time of
-more than a day ever read from either file.
+A run refused for its canary, another Playwright than the pinned one or a
+missing Chromium keeps no times at all, since its suites did not run as
+they do. A --quick run, a part and a run of another number of suites at a
+time than this machine's own write nothing there either, since a suite
+beside a few others is quicker than beside sixty, and a run inside a test
+neither reads nor writes the record, since it holds no lock. Nor is a
+time of more than a day ever read from either file.
 
 The file still matters. A machine with no record orders by it, and CI
 plans its parts by it alone. So the summary names each suite that took far
@@ -294,6 +309,11 @@ OUTPUT = REPO / "test-output"
 # How long each suite took on a full run. The longest start first, and the
 # parts on CI are balanced by it. A suite not listed counts as a middling one.
 TIMES = REPO / "tools" / "suite_times.json"
+# The Playwright release every suite that uses it runs on, in this file's
+# one exact line. CI installs packaging/requirements-windows-x64.txt, a lock
+# core/tests/test_desktop_package_python.py holds to this file, and the
+# packaged apps and the server image install the same release.
+PIN_FILE = REPO / "packaging" / "requirements.in"
 # How long each suite took on this machine's latest full run where it
 # passed, kept beside the run lock. See WHICH TIMES ORDER A RUN.
 RECORD = "suite-times.json"
@@ -455,11 +475,49 @@ def playwright_of(py: Path):
     return asked(py)["playwright"]
 
 
-def version_key(version) -> tuple:
-    """A version as numbers, so 1.100 comes after 1.63. Empty when there is
-    none to read."""
-    m = re.match(r"\d+(?:\.\d+)*", str(version or ""))
-    return tuple(int(n) for n in m.group(0).split(".")) if m else ()
+def same_release(version, pin) -> bool:
+    """Whether a Playwright an environment holds is the pinned release.
+    1.64 and 1.64.0 are one release, as pip reads them. 1.64.1rc1 and
+    1.64.1.post1 are not 1.64.1, nor is a version that could not be read."""
+    def numbers(v):
+        if v is None or not re.fullmatch(r"\d+(?:\.\d+)*", str(v)):
+            return None
+        out = [int(n) for n in str(v).split(".")]
+        while len(out) > 1 and out[-1] == 0:
+            out.pop()
+        return tuple(out)
+    return numbers(version) is not None and numbers(version) == numbers(pin)
+
+
+def pinned_playwright(path=None):
+    """The Playwright release CI, the packaged apps and the server image
+    install, from its one line in packaging/requirements.in, as (release,
+    None), or (None, why) when there is no one release to read there. A
+    line with a range, a wildcard or a marker names no one release, and two
+    lines do not either, even when they agree."""
+    path = Path(path or PIN_FILE)
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return None, "it is missing"
+    except (OSError, UnicodeDecodeError) as e:
+        return None, "it could not be read (%s)" % type(e).__name__
+    asks = []
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        name = re.match(r"[A-Za-z0-9][A-Za-z0-9_.-]*", line)
+        # The name as pip compares it, so PlayWright is Playwright and
+        # playwright-stealth is not.
+        if name and re.sub(r"[-_.]+", "-", name.group(0)).lower() == "playwright":
+            asks.append(line[name.end():].strip())
+    if len(asks) != 1:
+        return None, "it names Playwright in %d lines" % len(asks)
+    if not asks[0]:
+        return None, "its Playwright line names no release"
+    exact = re.fullmatch(r"(?:\[[^\]]*\]\s*)?==\s*(\d+(?:\.\d+)*)", asks[0])
+    if not exact:
+        return None, "its Playwright line asks for %s, not one release" % asks[0]
+    return exact.group(1), None
 
 
 def candidates() -> list:
@@ -486,12 +544,16 @@ def suites(quick: bool) -> list:
     return out
 
 
-def python_for(d: Path, kind: str, spares: list):
-    """The environment holding the newest Playwright that can import what
-    the suite needs, and of two holding the same, the earlier in the list.
-    The suite's own environment is one of them, with no turn of its own.
-    When none can, the one missing least. None when there is nothing here
-    at all."""
+def python_for(d: Path, kind: str, spares: list, pin=None):
+    """The environment that can import what the suite needs and holds pin,
+    the Playwright release CI and the packages install, and of several, the
+    earlier in the list. When none that can run it holds pin, the earlier of
+    those that can, so a run still keeps to one environment wherever it
+    can, and run() refuses it. Never the newest for being newest, since a
+    setup can give an app's own environment a release CI does not run. The
+    suite's own environment is one of them, with no turn of its own. When
+    none can, the one missing least, and of several, one holding pin before
+    the earlier. None when there is nothing here at all."""
     need = NEEDS[kind]
     pool = list(spares)
     own = venv_python(d)
@@ -499,29 +561,24 @@ def python_for(d: Path, kind: str, spares: list):
         pool.append(own)
     able = [py for py in pool if len(has(py, need)) == len(need)]
     if able:
-        # max keeps the first of several equal, the earlier in the list.
-        return max(able, key=lambda py: version_key(playwright_of(py))), []
+        return next((py for py in able if same_release(playwright_of(py), pin)), able[0]), []
     best, lack = None, None
     for py in pool:
         missing = sorted(set(need) - has(py, need))
-        if lack is None or len(missing) < len(lack):
+        if lack is None or len(missing) < len(lack) or (
+                len(missing) == len(lack) and same_release(playwright_of(py), pin)
+                and not same_release(playwright_of(best), pin)):
             best, lack = py, missing
     return best, (lack or [])
 
 
-def older_playwright(work: list):
-    """The newest Playwright among the environments the suites handed in
-    run in, and each of them run on another one, as (name, version,
-    interpreter). A suite whose environment holds no Playwright is not
-    counted here. One that needed it is named among those missing
-    something."""
-    held = [(name, playwright_of(py), py) for name, _d, py in work]
-    known = [v for _name, v, _py in held if version_key(v)]
-    if not known:
-        return None, []
-    newest = max(known, key=version_key)
-    return newest, [(name, v, py) for name, v, py in held
-                    if v is not None and version_key(v) != version_key(newest)]
+def off_the_pin(work: list, pin) -> list:
+    """Each suite handed in whose environment holds a Playwright other than
+    pin, newer or older, as (name, version, interpreter), by same_release.
+    A suite whose environment holds no Playwright is not counted here. One
+    that needed it is named among those missing something."""
+    return [(name, playwright_of(py), py) for name, _d, py in work
+            if playwright_of(py) is not None and not same_release(playwright_of(py), pin)]
 
 
 def from_env(name: str):
@@ -571,12 +628,12 @@ def chromium_builds(folder) -> list:
     return sorted(out, reverse=True)
 
 
-def own_chromium(newest, work: list):
-    """The Chromium build the newest Playwright of a run was made for, None
-    when no environment holding it could say."""
+def own_chromium(pin, work: list):
+    """The Chromium build the pinned Playwright was made for, None when no
+    environment of the run holding it could say."""
     for _name, _d, py in work:
         build = asked(py)["chromium"]
-        if newest and version_key(playwright_of(py)) == version_key(newest) and build and build.isdigit():
+        if same_release(playwright_of(py), pin) and build and build.isdigit():
             return build
     return None
 
@@ -996,12 +1053,14 @@ def canary_counts(records: list) -> dict:
     return counts
 
 
-def canary_refusal(folder, counts, skipped: bool) -> list:
+def canary_refusal(folder, counts, skipped: bool, pin=None) -> list:
     """What to print when a run that holds the canary's suite, whose folder
     is folder, did not see every test of the canary pass, or when a skip
     names the canary anywhere. folder is None when the run does not hold
     that suite. Nothing when neither is so. Counts and words of this file
-    only, since somebody may paste it into a public issue."""
+    only, since somebody may paste it into a public issue. A skip brings
+    the line saying what to install, the pinned Playwright release, pin,
+    since a bare pip install takes the newest, which CI does not run."""
     counts = counts or canary_counts([])
     ran = 0 < counts["passed"] == counts["tests"]
     if not skipped and (ran or folder is None):
@@ -1023,8 +1082,11 @@ def canary_refusal(folder, counts, skipped: bool) -> list:
             said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]))
     lines += ["It is the only test holding the promise that a failure file",
               "carries no page content, so this run proves nothing about it."]
-    if skipped:
-        lines.append("   pip install playwright && python -m playwright install chromium")
+    if skipped and pin:
+        lines.append("   python -m pip install playwright==%s && python -m playwright install chromium" % pin)
+    elif skipped:
+        lines.append("   install the Playwright release packaging/requirements.in pins, "
+                     "then python -m playwright install chromium")
     return lines
 
 
@@ -1336,6 +1398,17 @@ def run(args, lock=None) -> int:
         order = longest_first([name for name, _, _ in plan], times)
         plan = sorted(plan, key=lambda s: order.index(s[0]))
 
+    # Every suite that uses Playwright runs on the release CI and the
+    # packages install, so a run holding one cannot go on without knowing
+    # which that is. One holding only the panel's and the server's can.
+    pin, unread = pinned_playwright()
+    if unread and any("playwright" in NEEDS[kind] for _name, _d, kind in plan):
+        print("\nCANNOT TELL WHICH PLAYWRIGHT CI RUNS, SO NO SUITE RAN.")
+        print("Every suite that uses Playwright runs on the release CI, the packaged")
+        print("apps and the server image install, which packaging/requirements.in pins")
+        print("in one line, as playwright==X.Y.Z, and %s." % unread)
+        return 1
+
     spares = candidates()
     passed = failed = skipped = 0
     broken, under_equipped, skip_lines = [], [], []
@@ -1344,15 +1417,15 @@ def run(args, lock=None) -> int:
     t0 = time.time()
     clear_old_output()
 
-    # Every environment is asked before any suite is given one, since the
-    # newest Playwright is found by asking them all, and all at once, since
-    # each start of an interpreter here can take seconds.
+    # Every environment is asked before any suite is given one, since which
+    # of them hold the pinned Playwright is found by asking them all, and
+    # all at once, since each start of an interpreter here can take seconds.
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(asked, spares))
     unasked = [(py, asked(py)["failed"]) for py in spares if asked(py)["failed"]]
     work, counted = [], []
     for name, d, kind in plan:
-        py, lack = python_for(d, kind, spares)
+        py, lack = python_for(d, kind, spares, pin)
         if py is None:
             print("%-4s %-16s no interpreter at all" % ("FAIL", name))
             broken.append((name, "no interpreter"))
@@ -1360,13 +1433,13 @@ def run(args, lock=None) -> int:
         if lack:
             under_equipped.append((name, lack))
         work.append((name, d, py))
-        # Only a suite that needs Playwright is held to the newest one. The
-        # server's suite never starts a browser, and the panel's starts one
-        # only to drive its own page.
+        # Only a suite that needs Playwright is held to the pinned release.
+        # The server's suite never starts a browser, and the panel's starts
+        # one only to drive its own page.
         if "playwright" in NEEDS[kind]:
             counted.append((name, d, py))
-    newest, older = older_playwright(counted)
-    build = own_chromium(newest, counted)
+    off = off_the_pin(counted, pin)
+    build = own_chromium(pin, counted)
     builds, lacking, own_folders = [], [], False
     if build:
         # A suite's tests look where the Playwright it runs on keeps browsers,
@@ -1456,17 +1529,23 @@ def run(args, lock=None) -> int:
     print("\n" + "=" * 72)
     print("%d passed, %d failed, %d skipped, in %.0fs"
           % (passed, failed, skipped, time.time() - t0))
-    if newest:
+    if any(playwright_of(py) is not None for _name, _d, py in counted):
         without = sum(1 for _name, _d, py in counted if playwright_of(py) is None)
-        if older:
-            print("Playwright %s for %d of the suites that use it, an older one for %d, named below"
-                  % (newest, len(counted) - without - len(older), len(older)))
+        if off:
+            tail = "%d of the suites that use it, another release for %d, named below" % (
+                len(counted) - without - len(off), len(off))
         elif without:
-            print("Playwright %s for every suite that uses it, apart from %d whose environment has none"
-                  % (newest, without))
+            tail = "every suite that uses it, apart from %d whose environment has none" % without
         else:
-            print("Playwright %s for every suite that uses it" % newest)
-    if build and int(build) in builds:
+            tail = "every suite that uses it"
+        print("Playwright %s, the release CI and the packages pin, for %s" % (pin, tail))
+    if build and int(build) in builds and builds[0] > int(build):
+        # A test that starts Chromium itself takes the newest build there,
+        # as the core's browser module does, and a newer Playwright's setup
+        # leaves its own behind when the pin sends Playwright back.
+        print("and its own Chromium, build %s, is installed, but the tests that start one themselves "
+              "take build %d, the newest here, which CI does not run" % (build, builds[0]))
+    elif build and int(build) in builds:
         print("and its own Chromium, build %s, for the tests that start one themselves" % build)
     elif build:
         print("but its own Chromium, build %s, is not installed, so the tests that start one "
@@ -1487,9 +1566,9 @@ def run(args, lock=None) -> int:
         for name, lack in under_equipped:
             print("   %-16s %s" % (name, ", ".join("%s (%s)" % (m, WHY[m]) for m in lack)))
 
-    if older:
-        print("\nsuites run on an older Playwright than %s, the newest this run used" % newest)
-        for name, version, py in older:
+    if off:
+        print("\nsuites run on another Playwright than %s, the release CI and the packages pin" % pin)
+        for name, version, py in off:
             print("   %-16s %s, in %s" % (name, version, printable_place(py, REPO, [])))
 
     for name, summary in broken:
@@ -1501,24 +1580,27 @@ def run(args, lock=None) -> int:
     # deleted, renamed or deselected, or a core that collected nothing, has
     # no skip to show.
     canary_folder = next((d for name, d, _kind in plan if name == CANARY_SUITE), None)
-    told = canary_refusal(canary_folder, canary, any(CANARY in ln for ln in skip_lines))
+    told = canary_refusal(canary_folder, canary, any(CANARY in ln for ln in skip_lines), pin)
     if told:
         print("\n" + "\n".join(told))
         refused = True
-    if older:
-        print("\nNOT EVERY SUITE RAN ON PLAYWRIGHT %s." % newest)
-        print("CI and the packaged app install the newest Playwright, and two versions")
-        print("can differ in what a page hands over, so a pass on an older one says")
-        print("nothing about them. Upgrade Playwright in each environment named above,")
-        print("or give the one holding the newest what those suites need.")
+    if off:
+        print("\nNOT EVERY SUITE RAN ON PLAYWRIGHT %s." % pin)
+        print("CI, the packaged apps and the server image install Playwright %s, the" % pin)
+        print("release packaging/requirements.in pins, and two releases can differ in")
+        print("what a page hands over, so a pass on another says nothing about them.")
+        print("Install it in each environment named above with")
+        print("   python -m pip install playwright==%s" % pin)
+        print("   python -m playwright install chromium")
+        print("or give one that holds it what those suites need.")
         refused = True
     if build and int(build) not in builds:
-        print("\nPLAYWRIGHT %s'S OWN CHROMIUM, BUILD %s, IS NOT INSTALLED HERE." % (newest, build))
+        print("\nPLAYWRIGHT %s'S OWN CHROMIUM, BUILD %s, IS NOT INSTALLED HERE." % (pin, build))
         print("A test that starts Chromium itself takes the newest build installed,")
         print(("%d here" % builds[0] if builds else "and there is none here")
               + ", while CI and the packaged app run %s. Install it with" % build)
         print("   python -m playwright install chromium")
-        print("in an environment holding Playwright %s." % newest)
+        print("in an environment holding Playwright %s." % pin)
         if own_folders:
             print("With PLAYWRIGHT_BROWSERS_PATH set as it is, each suite looks in a folder of")
             print("its own, and these lack it. Run the install with each one's environment,")
@@ -1531,7 +1613,7 @@ def run(args, lock=None) -> int:
     # tests, exit code 0, with everything it wanted, within its limit, in a
     # run that was not refused. One stopped at its limit, broken at once,
     # that collected nothing, or that ran without a library or beside a
-    # canary that did not run or an older Playwright, says nothing about how
+    # canary that did not run or another Playwright, says nothing about how
     # long it takes. Nor does one that passed in more than its limit, which
     # only the clock moving or the machine sleeping can make it seem to.
     wanting = {name for name, _lack in under_equipped}

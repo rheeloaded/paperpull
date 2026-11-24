@@ -102,7 +102,13 @@ def fake_run(tmp_path, monkeypatch):
     monkeypatch.setattr(rat, "TIMES", tmp_path / "times.json")
     monkeypatch.setattr(rat, "LOCK_DIR", tmp_path / "lock")
     monkeypatch.setattr(rat, "candidates", lambda: [])
-    monkeypatch.setattr(rat, "python_for", lambda d, kind, spares: (Path(sys.executable), []))
+    monkeypatch.setattr(rat, "python_for", lambda d, kind, spares, pin=None: (Path(sys.executable), []))
+    # The release this interpreter holds, pinned, so a run here is not
+    # refused for whichever Playwright runs these tests. The posix job's
+    # holds none, and a trial of a new Playwright runs them on that one.
+    (tmp_path / "pins.in").write_text(
+        "playwright==%s\n" % (rat.asked(Path(sys.executable))["playwright"] or "1.64.1"), encoding="utf-8")
+    monkeypatch.setattr(rat, "PIN_FILE", tmp_path / "pins.in")
     # The Chromium build this interpreter's Playwright was made for, in a
     # browsers folder of the test's own, so the run's check of it does not
     # depend on what this machine has installed.
@@ -849,7 +855,7 @@ RUN = """
     here = Path(%(here)r)
     r.OUTPUT, r.TIMES, r.LOCK_DIR = here / "test-output", here / "times.json", here / "lock"
     r.candidates = lambda: []
-    r.python_for = lambda d, kind, spares: (Path(sys.executable), [])
+    r.python_for = lambda d, kind, spares, pin=None: (Path(sys.executable), [])
     r.suites = lambda quick: [(n, here / n, "app") for n in ("sleepy", "drowsy")]
     raise SystemExit(r.main(["--jobs", "2"]))
     """
@@ -1079,7 +1085,7 @@ def test_a_suite_that_ran_no_test_or_lacked_a_library_keeps_the_time_it_had(fake
     took = {"empty": 2, "lacking": 40, "full": 300}
     kept = {"empty": 400, "lacking": 600}
     fake_run({n: tmp_path / n for n in took}, dict(kept))
-    monkeypatch.setattr(rat, "python_for", lambda d, kind, spares: (
+    monkeypatch.setattr(rat, "python_for", lambda d, kind, spares, pin=None: (
         Path(sys.executable), ["openpyxl"] if d.name == "lacking" else []))
     record_of(tmp_path).parent.mkdir()
     record_of(tmp_path).write_text(json.dumps(kept), encoding="utf-8")
@@ -1107,6 +1113,29 @@ def test_a_run_refused_for_its_canary_keeps_no_times(fake_run, tmp_path, monkeyp
     timed_suites(monkeypatch, took, empty=("core",) if core_ran_nothing else (), canary_ran=False)
     assert rat.main(["--jobs", "2", "--write-times"]) == 1
     assert "THE PRIVACY CANARY DID NOT RUN." in capsys.readouterr().out
+    assert json.loads(record_of(tmp_path).read_text(encoding="utf-8")) == kept
+    assert json.loads((tmp_path / "times.json").read_text(encoding="utf-8")) == kept
+
+
+@pytest.mark.parametrize("pins, said", [
+    ("playwright==1.64.0\n", "NOT EVERY SUITE RAN ON PLAYWRIGHT 1.64.0."),
+    ("playwright>=1.51,<1.65\n", "CANNOT TELL WHICH PLAYWRIGHT CI RUNS, SO NO SUITE RAN."),
+], ids=["another release", "no one release pinned"])
+def test_a_run_refused_for_its_playwright_keeps_no_times(fake_run, tmp_path, monkeypatch, capsys, pins, said):
+    # The interpreter is heard as holding 1.63.0, whatever it holds, so the
+    # posix job's, which holds none, is held to a pin as well.
+    took, kept = {"app": 300}, {"app": 250}
+    fake_run({n: tmp_path / n for n in took}, dict(kept))
+    monkeypatch.setitem(rat._ASKED, str(Path(sys.executable)), {
+        "found": ["pytest", "paperpull_core", "pypdf", "playwright"], "playwright": "1.63.0",
+        "chromium": None, "package": None, "failed": None})
+    (tmp_path / "pins.in").write_text(pins, encoding="utf-8")
+    record_of(tmp_path).parent.mkdir()
+    record_of(tmp_path).write_text(json.dumps(kept), encoding="utf-8")
+    as_from_a_terminal(monkeypatch)
+    timed_suites(monkeypatch, took)
+    assert rat.main(["--jobs", "2", "--write-times"]) == 1
+    assert said in capsys.readouterr().out
     assert json.loads(record_of(tmp_path).read_text(encoding="utf-8")) == kept
     assert json.loads((tmp_path / "times.json").read_text(encoding="utf-8")) == kept
 

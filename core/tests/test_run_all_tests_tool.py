@@ -14,10 +14,11 @@ without the privacy canary. Not only a skipped canary. A run that holds
 the core suite passes only when every test of the canary ran and passed,
 and a part of a CI run without the core suite says which part runs it.
 
-They also check that every suite runs on the newest Playwright the
-machine holds, as CI and the packaged app do, and that a run where one
-could not is refused, and that a suite's counts come from pytest's own
-last line, whatever a test's thread printed after it.
+They also check that every suite runs on the Playwright release
+packaging/requirements.in pins, the one CI, the packaged apps and the
+server image install, that a run where one ran on another, newer or
+older, is refused, and that a suite's counts come from pytest's own last
+line, whatever a test's thread printed after it.
 
 And that the core's tests, run as three suites from one folder, run each
 file in exactly one of them, the canary in core, and that a core-censuses
@@ -496,6 +497,19 @@ def test_the_kept_output_is_never_committed():
 
 # -- the run as a whole --------------------------------------------------------
 
+def _pin(tmp_path: Path, monkeypatch, release) -> str:
+    """A packaging/requirements.in of the test's own pinning release, or the
+    Playwright this interpreter holds when release is None, so a run here
+    does not depend on which Playwright runs these tests. The posix job's
+    holds none, and a trial of a new Playwright runs them on that one."""
+    release = release or rat.asked(Path(sys.executable))["playwright"] or "1.64.1"
+    path = tmp_path / "pins" / "requirements.in"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# what CI installs\nfastapi==0.141.1\nplaywright==%s\n" % release, encoding="utf-8")
+    monkeypatch.setattr(rat, "PIN_FILE", path)
+    return release
+
+
 @pytest.fixture
 def one_suite(tmp_path, monkeypatch):
     """main() over a single suite of our making, the core, with its output
@@ -517,9 +531,10 @@ def one_suite(tmp_path, monkeypatch):
             (tmp_path / "times.json").write_text(json.dumps(times), encoding="utf-8")
             monkeypatch.setattr(rat, "TIMES", tmp_path / "times.json")
         monkeypatch.setattr(rat, "candidates", lambda: [])
-        monkeypatch.setattr(rat, "python_for", lambda d, kind, spares: (Path(sys.executable), []))
+        monkeypatch.setattr(rat, "python_for", lambda d, kind, spares, pin=None: (Path(sys.executable), []))
         monkeypatch.setattr(rat, "OUTPUT", tmp_path / "test-output")
         monkeypatch.setattr(sys, "argv", ["run_all_tests.py"])
+        _pin(tmp_path, monkeypatch, None)
         # On CI a failing suite's whole output goes into a log group instead
         # of a line naming its file, and the Tests job itself sets
         # GITHUB_ACTIONS, so these runs are made the way a person's machine
@@ -596,7 +611,9 @@ def test_a_run_holding_the_core_refuses_to_pass_unless_the_canary_ran(files, sai
 
 def test_a_canary_that_ran_only_in_part_refuses_and_counts_each_way_it_ended(one_suite, capsys):
     """Counts, never a test's name, since this may be pasted into a public
-    issue. The skip brings the line saying what to install."""
+    issue. The skip brings the line saying what to install, the pinned
+    release, since a bare pip install takes the newest, which CI does not
+    run, and on 2026-11-24 the newest broke what a page hands over."""
     one_suite({"tests/test_failure_canary.py": """
                    import pytest
 
@@ -617,7 +634,9 @@ def test_a_canary_that_ran_only_in_part_refuses_and_counts_each_way_it_ended(one
     out = capsys.readouterr().out
     assert ("\nTHE PRIVACY CANARY DID NOT PASS.\nOf the 4 tests in core/tests/test_failure_canary.py, "
             "1 passed, 1 failed, 1 was skipped and 1 never ran.\n") in out, out
-    assert "   pip install playwright && python -m playwright install chromium" in out, out
+    pin = rat.pinned_playwright()[0]
+    assert "   python -m pip install playwright==%s && python -m playwright install chromium\n" % pin in out, out
+    assert "pip install playwright &&" not in out, "a bare install takes the newest"
     assert "FAILING SUITE  core" in out
 
 
@@ -781,20 +800,25 @@ def test_with_no_line_of_pytests_the_last_line_is_the_summary():
 
 # -- which Playwright each suite runs on ----------------------------------------
 #
-# CI and the packaged app install the newest Playwright and the Chromium it
-# was made for. On the machine the whole suite runs on before every push,
-# the panel's environment held 1.63 and the app environments 1.62, and 60
-# of the 61 app suites ran on 1.62, in their own environment or one they
-# borrowed. 1.63 stopped asking an address again when Chromium gave back an
-# empty body for a document, a fetch or an xhr, and on 2026-10-05 AAFMAA's
-# capture failed on CI because of it while it passed there. These build
-# real environments whose packages are nothing but a name and a version, so
-# the runner asks real interpreters what they hold. They leave the core off
-# the path and work from a folder of their own, so only the runner can put
-# the core where a suite finds it.
+# CI, the packaged apps and the server image install the Playwright release
+# packaging/requirements.in pins and the Chromium it was made for. In
+# October 2026 they installed the newest, and on the machine the whole
+# suite runs on before every push the panel's environment held 1.63 and the
+# app environments 1.62, so 60 of the 61 app suites ran on 1.62. 1.63
+# stopped asking an address again when Chromium gave back an empty body for
+# a document, a fetch or an xhr, and on 2026-10-05 AAFMAA's capture failed
+# on CI because of it while it passed there. By 2026-11-24 they installed
+# the pin, 1.64.1, while a setup could give an app's own environment 1.65.2,
+# which the newest-first choice would have run every app suite on. These
+# build real environments whose packages are nothing but a name and a
+# version, so the runner asks real interpreters what they hold. They leave
+# the core off the path and work from a folder of their own, so only the
+# runner can put the core where a suite finds it.
 
 # The Chromium build each fake Playwright says it was made for.
-CHROMIUM_FOR = {"1.62.0": "1234", "1.63.0": "1243", "1.64.0": "1250"}
+CHROMIUM_FOR = {"1.62.0": "1234", "1.63.0": "1243", "1.63.0rc1": "1243", "1.64.0": "1250"}
+# The release the made-up pins name, the one the panel's holds.
+PIN = "1.63.0"
 
 
 @functools.lru_cache(maxsize=None)
@@ -828,14 +852,18 @@ def _environment(folder: Path, packages: dict) -> Path:
     return py
 
 
-# The panel's holds what CI and the packaged app hold. An app's own is a
-# version behind, and so is the only one that can read a workbook, and the
-# only one with what the panel's suite needs. One has a browser and nothing
-# to read a PDF with, one has the newest Playwright and no pytest, one has
-# everything the core suite needs but Playwright, and one has all of it.
+# The panel's holds what CI and the packaged app hold, the pinned release.
+# An app's own is a version behind, and so is the only one that can read a
+# workbook, and the only one with what the panel's suite needs. Another
+# app's own holds a release past the pin, as one a setup made could, with
+# what an app suite needs. One has a browser and nothing to read a PDF
+# with, one has a newer Playwright and no pytest, one has everything the
+# core suite needs but Playwright, and one has all of it.
 HOLDING = {
     "panel": {"pytest": "9.1.1", "playwright": "1.63.0", "pypdf": "6.19.0"},
     "app": {"pytest": "9.1.1", "playwright": "1.62.0", "pypdf": "6.16.1"},
+    "newer": {"pytest": "9.1.1", "playwright": "1.64.0", "pypdf": "6.20.0"},
+    "candidate": {"pytest": "9.1.1", "playwright": "1.63.0rc1", "pypdf": "6.19.0"},
     "spreadsheets": {"pytest": "9.1.1", "playwright": "1.62.0", "pypdf": "6.16.1",
                      "openpyxl": "3.1.5", "pdfplumber": "0.11.10"},
     "panel_ui": {"pytest": "9.1.1", "playwright": "1.62.0", "fastapi": "0.141.1"},
@@ -877,43 +905,179 @@ def _installed(folder: Path, *builds, unfinished=()) -> Path:
     return folder
 
 
-def test_a_suite_runs_on_the_newest_playwright_here_not_its_own_older_one(environments, asked_afresh):
+def test_a_suite_runs_on_the_pinned_playwright_not_its_own_older_one(environments, asked_afresh):
     """What hid AAFMAA's failure. An app suite went to its own environment
     first, and one without its own to another app's, because the panel's
     has no core installed and was asked without the core the runner gives
     every suite."""
     folder, own = environments["app"]
     _, panel = environments["panel"]
-    assert rat.python_for(folder, "app", [panel]) == (panel, [])
-    assert rat.python_for(folder, "app", [own, panel]) == (panel, []), "the earlier went first, not the newest"
+    assert rat.python_for(folder, "app", [panel], PIN) == (panel, [])
+    assert rat.python_for(folder, "app", [own, panel], PIN) == (panel, []), "the earlier went first, not the pinned"
+
+
+def test_a_suite_runs_on_the_pinned_playwright_not_a_newer_one(environments, asked_afresh):
+    """What review finding 1 of the 1.65 cap feared. A setup gave an app's
+    own environment a release past the pin, and it can run any app suite,
+    its own included, listed first or last."""
+    folder, newer = environments["newer"]
+    _, panel = environments["panel"]
+    assert rat.python_for(folder, "app", [newer, panel], PIN) == (panel, [])
+    assert rat.python_for(folder, "app", [panel], PIN) == (panel, []), "its own environment is one of them"
+    panel_folder, _ = environments["panel"]
+    assert rat.python_for(panel_folder, "app", [newer], PIN) == (panel, []), "its own holds the pin"
+
+
+def test_a_release_candidate_of_the_pin_is_not_the_pin(environments, asked_afresh, tmp_path):
+    """It reads as the same numbers, so a choice by numbers took it, listed
+    first, for the release itself. A pin written 1.63 is 1.63.0."""
+    _, candidate = environments["candidate"]
+    _, panel = environments["panel"]
+    _, own = environments["app"]
+    assert rat.python_for(tmp_path, "app", [candidate, panel], PIN) == (panel, [])
+    assert rat.python_for(tmp_path, "app", [own, panel], "1.63") == (panel, [])
+
+
+def test_when_none_can_run_it_whole_the_pinned_one_of_those_missing_least_runs_it(environments, asked_afresh,
+                                                                                tmp_path):
+    """Both miss what reads a workbook and a statement's transactions, and
+    one holds the pin. The earlier would have been refused for its release
+    although the pinned one could run the suite as well."""
+    _, newer = environments["newer"]
+    _, panel = environments["panel"]
+    for spares in ([newer, panel], [panel, newer]):
+        assert rat.python_for(tmp_path, "core", spares, PIN) == (panel, ["openpyxl", "pdfplumber"])
+    assert rat.python_for(tmp_path, "core", [newer, panel], None) == (newer, ["openpyxl", "pdfplumber"])
+
+
+def test_with_none_holding_the_pin_the_earlier_runs_it_whatever_its_release(environments, asked_afresh, tmp_path):
+    """Neither the newest nor the oldest, so a run still keeps to one
+    environment wherever it can, and is refused for the release."""
+    _, own = environments["app"]
+    _, newer = environments["newer"]
+    assert rat.python_for(tmp_path, "app", [newer, own], PIN) == (newer, [])
+    assert rat.python_for(tmp_path, "app", [own, newer], PIN) == (own, [])
+    assert rat.python_for(tmp_path, "app", [own, newer], None) == (own, []), "no pin, no preference"
 
 
 def test_of_two_with_the_same_playwright_the_earlier_runs_it(environments, asked_afresh, tmp_path):
     """So a run uses one environment wherever it can, as CI does."""
     _, panel = environments["panel"]
     _, browser_only = environments["browser_only"]
-    assert rat.python_for(tmp_path, "server", [panel, browser_only])[0] == panel
-    assert rat.python_for(tmp_path, "server", [browser_only, panel])[0] == browser_only
+    assert rat.python_for(tmp_path, "server", [panel, browser_only], PIN)[0] == panel
+    assert rat.python_for(tmp_path, "server", [browser_only, panel], PIN)[0] == browser_only
 
 
 def test_an_environment_without_pytest_runs_no_suite(environments, asked_afresh, tmp_path):
-    """However new its Playwright. Every suite is a pytest run, so in an
-    environment without pytest it fails before its first test."""
+    """Even one holding the pinned release. Every suite is a pytest run, so
+    in an environment without pytest it fails before its first test."""
     _, no_pytest = environments["no_pytest"]
     _, panel = environments["panel"]
     for kind in ("server", "app"):
-        assert rat.python_for(tmp_path, kind, [no_pytest, panel]) == (panel, []), kind
+        assert rat.python_for(tmp_path, kind, [no_pytest, panel], "1.64.0") == (panel, []), kind
 
 
-def test_a_newer_playwright_is_a_higher_number_not_a_later_string():
-    assert sorted(["1.100.0", "1.9.0", "1.63.1", "1.62.0", "1.63.0"], key=rat.version_key) == \
-        ["1.9.0", "1.62.0", "1.63.0", "1.63.1", "1.100.0"]
-    assert rat.version_key(None) == rat.version_key("unknown") == ()
+# What the runner reads as the pinned release. CI installs the lock
+# packaging/lock.py writes from packaging/requirements.in, so a file that
+# names no one release there leaves the runner nothing to hold a run to.
+
+@pytest.mark.parametrize("text, release, why", [
+    ("playwright==1.64.1\n", "1.64.1", None),
+    ("# playwright==1.0.0\nfastapi==0.141.1\nplaywright==1.64.1  # what CI runs\n", "1.64.1", None),
+    ("﻿playwright==1.64.1\r\n", "1.64.1", None),
+    ("PlayWright == 1.64.1\n", "1.64.1", None),
+    ("playwright[extra]==1.64.1\n", "1.64.1", None),
+    ("playwright-stealth==2.0.0\nplaywright==1.64.1\n", "1.64.1", None),
+    ("fastapi==0.141.1\n# playwright==1.64.1\n", None, "it names Playwright in 0 lines"),
+    ("playwright==1.64.1\nplaywright==1.64.1\n", None, "it names Playwright in 2 lines"),
+    ("playwright==1.64.1\nPlaywright==1.65.2\n", None, "it names Playwright in 2 lines"),
+    ("playwright>=1.51,<1.65\n", None, "its Playwright line asks for >=1.51,<1.65, not one release"),
+    ("playwright==1.64.*\n", None, "its Playwright line asks for ==1.64.*, not one release"),
+    ("playwright===1.64.1\n", None, "its Playwright line asks for ===1.64.1, not one release"),
+    ("playwright==1.64.1; sys_platform == 'win32'\n", None,
+     "its Playwright line asks for ==1.64.1; sys_platform == 'win32', not one release"),
+    ("playwright\n", None, "its Playwright line names no release"),
+    ("PLAYWRIGHT\t==1.64.1   \n", "1.64.1", None),
+    ("playwright [a,b] == 1.64.1\n", "1.64.1", None),
+    ("--index-url https://example.invalid/simple\n-r other.in\n-c constraints.txt\nplaywright==1.64.1\n",
+     "1.64.1", None),
+    ("pytest-playwright==0.7.1\nplaywright_stealth==2.0.0\n", None, "it names Playwright in 0 lines"),
+    ("playwright~=1.64.1\n", None, "its Playwright line asks for ~=1.64.1, not one release"),
+    ("playwright!=1.65.0\n", None, "its Playwright line asks for !=1.65.0, not one release"),
+    ("playwright @ https://example.invalid/p.whl\n", None,
+     "its Playwright line asks for @ https://example.invalid/p.whl, not one release"),
+    ("", None, "it names Playwright in 0 lines"),
+], ids=["one line", "comments and others", "a byte order mark", "a name as pip reads it", "an extra",
+        "a package of another name", "none", "two that agree", "two that do not", "a range",
+        "a wildcard", "arbitrary equality", "a marker", "no release", "case, a tab and spaces",
+        "extras with spaces", "pip's own lines", "names that only look alike", "compatible",
+        "excluding", "a link", "empty"])
+def test_the_pin_is_one_exact_release_in_one_line(text, release, why, tmp_path):
+    path = tmp_path / "requirements.in"
+    path.write_text(text, encoding="utf-8", newline="")
+    assert rat.pinned_playwright(path) == (release, why)
+
+
+def test_a_pin_file_that_is_missing_or_cannot_be_read_names_no_release(tmp_path):
+    """And says why in words of its own, never the error's text, which
+    names the file's place on the machine."""
+    assert rat.pinned_playwright(tmp_path / "requirements.in") == (None, "it is missing")
+    (tmp_path / "requirements.in").write_bytes(b"playwright==1.64.1\n# \xff\xfe\n")
+    assert rat.pinned_playwright(tmp_path / "requirements.in") == (
+        None, "it could not be read (UnicodeDecodeError)")
+    (tmp_path / "requirements.in").write_text("playwright==1.64.1\n", encoding="utf-16")
+    assert rat.pinned_playwright(tmp_path / "requirements.in") == (
+        None, "it could not be read (UnicodeDecodeError)")
+    (tmp_path / "folder.in").mkdir()
+    release, why = rat.pinned_playwright(tmp_path / "folder.in")
+    assert release is None and re.fullmatch(r"it could not be read \(\w+Error\)", why), why
+
+
+@pytest.mark.parametrize("version, pin, same", [
+    ("1.64.1", "1.64.1", True),
+    ("1.64.0", "1.64", True),
+    ("1.64", "1.64.0", True),
+    ("1.64.1", "1.64.10", False),
+    ("1.65.2", "1.64.1", False),
+    ("1.62.0", "1.64.1", False),
+    ("1.64.1rc1", "1.64.1", False),
+    ("1.64.1.post1", "1.64.1", False),
+    ("unknown", "1.64.1", False),
+    (None, "1.64.1", False),
+    ("1.64.1", None, False),
+])
+def test_a_release_is_the_pin_only_when_pip_would_read_it_as_one(version, pin, same):
+    assert rat.same_release(version, pin) is same
+
+
+def test_every_release_but_the_pin_is_off_it_and_no_playwright_is_not_counted(monkeypatch):
+    held = {"pinned": "1.63.0", "short": "1.63", "newer": "1.64.0", "older": "1.62.0",
+            "candidate": "1.63.0rc1", "unknown": "unknown", "none": None}
+    for name, version in held.items():
+        monkeypatch.setitem(rat._ASKED, name, {"found": [], "playwright": version, "chromium": None,
+                                               "package": None, "failed": None})
+    work = [(name, Path(name), name) for name in held]
+    assert [(name, version) for name, version, _py in rat.off_the_pin(work, PIN)] == [
+        ("newer", "1.64.0"), ("older", "1.62.0"), ("candidate", "1.63.0rc1"), ("unknown", "unknown")]
+
+
+def test_the_runners_pin_is_the_release_ci_installs():
+    """The runner reads packaging/requirements.in. CI's tests job installs
+    the Windows lock made from it, and the server image pins the same
+    release, so the three have to name one."""
+    release, why = rat.pinned_playwright()
+    assert rat.PIN_FILE == REPO / "packaging" / "requirements.in"
+    assert why is None, why
+    lock = (REPO / "packaging" / "requirements-windows-x64.txt").read_text(encoding="utf-8")
+    assert re.findall(r"(?mi)^playwright==(\S+) \\$", lock) == [release]
+    workflow = (REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    assert "-r packaging/requirements-windows-x64.txt" in workflow
+    assert rat.pinned_playwright(REPO / "server" / "requirements.in") == (release, None)
 
 
 # Where a test that starts Chromium itself finds it. The core's browser
 # module looks where Playwright keeps its browsers, by Playwright's own
-# rules, and the runner looks for the newest Playwright's own build in the
+# rules, and the runner looks for the pinned Playwright's own build in the
 # same place for each suite. Until 2026-10-05 both read neither
 # XDG_CACHE_HOME, INIT_CWD nor npm's names for a setting, and took
 # PLAYWRIGHT_BROWSERS_PATH=0 and =1 as no setting at all, so the runner
@@ -973,7 +1137,7 @@ def test_the_runner_looks_for_chromium_where_the_core_does(platform, settings, e
                                                           tmp_path, monkeypatch):
     """Two places that must agree, and with Playwright. A test that starts
     Chromium itself finds it through the core's browser module, and the
-    runner looks for the newest Playwright's own build where the Playwright
+    runner looks for the pinned Playwright's own build where the Playwright
     a suite runs on keeps it, asking that interpreter where its Playwright
     is. A Playwright package of the module's own stands in for this
     Python's and for the interpreter the runner asks."""
@@ -1006,10 +1170,11 @@ CANARY_PASSED = [{"outcome_of": "core/tests/test_failure_canary.py::test_it", "w
 def run_with(environments, asked_afresh, tmp_path, monkeypatch):
     """main() over suites of our making, each run in whichever of the
     environments named the runner picks, and each passing at once, the
-    core with its canary, with the Chromium builds named installed. Hands
-    back which interpreter ran each suite."""
-    def make(suites: dict, names: list, builds=("1234", "1243"), unfinished=()) -> dict:
+    core with its canary, with the Chromium builds named installed and the
+    release named pinned. Hands back which interpreter ran each suite."""
+    def make(suites: dict, names: list, builds=("1234", "1243"), unfinished=(), pin=PIN) -> dict:
         ran = {}
+        _pin(tmp_path, monkeypatch, pin)
 
         def run_suite(d, py, timeout=rat.SUITE_LIMIT_S, **_):
             ran[d.name] = py
@@ -1027,25 +1192,123 @@ def run_with(environments, asked_afresh, tmp_path, monkeypatch):
     return make
 
 
+PINNED_SAYS = "\nPlaywright 1.63.0, the release CI and the packages pin, for "
+INSTALL_THE_PIN = ("\nInstall it in each environment named above with\n"
+                   "   python -m pip install playwright==1.63.0\n"
+                   "   python -m playwright install chromium\n"
+                   "or give one that holds it what those suites need.\n")
+
+
 def test_a_run_where_a_suite_ran_on_an_older_playwright_fails_and_names_it(run_with, environments, capsys):
     # Only the environment a version behind can read a workbook, so the core
-    # suite runs there while the app suite runs on the newest.
+    # suite runs there while the app suite runs on the pinned release.
     ran = run_with({"core": "core", "aafmaa": "app"}, ["panel", "spreadsheets"])
     assert rat.main(["--jobs", "1"]) == 1
     out = capsys.readouterr().out
     assert ran == {"core": environments["spreadsheets"][1], "aafmaa": environments["panel"][1]}
-    assert "\nPlaywright 1.63.0 for 1 of the suites that use it, an older one for 1, named below\n" in out, out
+    assert PINNED_SAYS + "1 of the suites that use it, another release for 1, named below\n" in out, out
     assert re.search(r"\n   core +1\.62\.0, in <elsewhere>/python", out), out
     assert "\nNOT EVERY SUITE RAN ON PLAYWRIGHT 1.63.0.\n" in out, out
+    assert INSTALL_THE_PIN in out, out
     assert "all suites passed" not in out
 
 
-def test_a_run_on_the_newest_playwright_and_its_own_chromium_says_so_and_passes(run_with, environments, capsys):
+def test_a_newer_playwright_in_an_apps_own_environment_is_passed_over(run_with, environments, capsys):
+    """Review finding 1 of the 1.65 cap. A setup could give an app's own
+    environment 1.65.2, which carries pytest and can run every app suite.
+    The newest-first choice ran the app suites on it, kept the core's on the
+    panel's, then refused the run and said to move the panel's there too."""
+    ran = run_with({"core": "core", "aafmaa": "app"}, ["newer", "everything"])
+    assert rat.main(["--jobs", "1"]) == 0
+    out = capsys.readouterr().out
+    assert ran == {"core": environments["everything"][1], "aafmaa": environments["everything"][1]}
+    assert (PINNED_SAYS + "every suite that uses it\n"
+            "and its own Chromium, build 1243, for the tests that start one themselves\n") in out, out
+    assert out.rstrip().endswith("all suites passed, privacy canary included")
+
+
+def test_a_suite_that_ran_on_a_newer_playwright_than_the_pin_is_refused(run_with, environments, capsys):
+    # The environment holding the pin has nothing to read a PDF with, so only
+    # the newer one can run the app suite. Its own Chromium is installed, so
+    # the release is all that can refuse the run.
+    ran = run_with({"aafmaa": "app"}, ["browser_only", "newer"], builds=("1243", "1250"))
+    assert rat.main(["--jobs", "1"]) == 1
+    out = capsys.readouterr().out
+    assert ran == {"aafmaa": environments["newer"][1]}
+    assert PINNED_SAYS + "0 of the suites that use it, another release for 1, named below\n" in out, out
+    assert re.search(r"\n   aafmaa +1\.64\.0, in <elsewhere>/python", out), out
+    assert "\nNOT EVERY SUITE RAN ON PLAYWRIGHT 1.63.0.\n" in out, out
+    assert INSTALL_THE_PIN in out, out
+    assert "pgrade" not in out and "pip install playwright\n" not in out
+    assert "all suites passed" not in out
+
+
+def test_with_no_environment_holding_the_pin_the_run_keeps_to_one_and_is_refused(run_with, environments,
+                                                                                 capsys):
+    # Both can run both suites, and neither holds the pinned release.
+    ran = run_with({"server": "server", "aafmaa": "app"}, ["panel", "newer"], builds=("1243", "1250"),
+                   pin="1.64.1")
+    assert rat.main(["--jobs", "1"]) == 1
+    out = capsys.readouterr().out
+    assert ran == {"server": environments["panel"][1], "aafmaa": environments["panel"][1]}
+    assert re.search(r"\n   aafmaa +1\.63\.0, in <elsewhere>/python", out), out
+    assert not re.search(r"\n   server +", out), "the server's suite is not held to Playwright"
+    assert "\nNOT EVERY SUITE RAN ON PLAYWRIGHT 1.64.1.\n" in out, out
+    assert "   python -m pip install playwright==1.64.1\n" in out, out
+    assert "own Chromium" not in out and "OWN CHROMIUM" not in out, "no environment could say the pin's build"
+
+
+def test_the_pinned_playwrights_own_chromium_is_the_one_looked_for(run_with, environments, capsys):
+    """Not the newest one's. The newer environment's build is installed and
+    the pin's is not, and a test that starts Chromium itself would take the
+    newer build."""
+    ran = run_with({"aafmaa": "app"}, ["newer", "panel"], builds=("1250",))
+    assert rat.main(["--jobs", "1"]) == 1
+    out = capsys.readouterr().out
+    assert ran == {"aafmaa": environments["panel"][1]}
+    assert "\nPLAYWRIGHT 1.63.0'S OWN CHROMIUM, BUILD 1243, IS NOT INSTALLED HERE.\n" in out, out
+    assert "\n1250 here, while CI and the packaged app run 1243. Install it with\n" in out, out
+
+
+def test_a_newer_chromium_beside_the_pins_own_is_the_one_named_for_the_tests_that_start_one(run_with,
+                                                                                         environments, capsys):
+    """A test that starts Chromium itself takes the newest build installed,
+    as the core's browser module does, and a 1.65 setup left its own build
+    behind when the cap sent Playwright back. The run said those tests took
+    the pin's own build."""
+    run_with({"aafmaa": "app"}, ["panel"], builds=("1243", "1250"))
+    assert rat.main(["--jobs", "1"]) == 0
+    out = capsys.readouterr().out
+    assert (PINNED_SAYS + "every suite that uses it\nand its own Chromium, build 1243, is installed, but the "
+            "tests that start one themselves take build 1250, the newest here, which CI does not run\n") in out, out
+    assert "for the tests that start one themselves\n" not in out
+
+
+@pytest.mark.parametrize("suites, code, ran_names", [
+    ({"aafmaa": "app", "server": "server"}, 1, []),
+    ({"server": "server"}, 0, ["server"]),
+], ids=["holding a suite that uses Playwright", "holding none"])
+def test_a_run_that_cannot_read_the_pin_runs_no_suite_that_needs_it(suites, code, ran_names, run_with,
+                                                                    tmp_path, monkeypatch, capsys):
+    ran = run_with(suites, ["panel"])
+    (tmp_path / "pins" / "requirements.in").write_text("playwright>=1.51,<1.65\n", encoding="utf-8")
+    assert rat.main(["--jobs", "1"]) == code
+    out = capsys.readouterr().out
+    assert sorted(ran) == ran_names
+    said = ("\nCANNOT TELL WHICH PLAYWRIGHT CI RUNS, SO NO SUITE RAN.\n"
+            "Every suite that uses Playwright runs on the release CI, the packaged\n"
+            "apps and the server image install, which packaging/requirements.in pins\n"
+            "in one line, as playwright==X.Y.Z, and its Playwright line asks for >=1.51,<1.65, "
+            "not one release.\n")
+    assert (said in out) == bool(code), out
+
+
+def test_a_run_on_the_pinned_playwright_and_its_own_chromium_says_so_and_passes(run_with, environments, capsys):
     ran = run_with({"server": "server", "aafmaa": "app"}, ["app", "panel"])
     assert rat.main(["--jobs", "1"]) == 0
     out = capsys.readouterr().out
     assert ran == {"server": environments["panel"][1], "aafmaa": environments["panel"][1]}
-    assert ("\nPlaywright 1.63.0 for every suite that uses it\n"
+    assert (PINNED_SAYS + "every suite that uses it\n"
             "and its own Chromium, build 1243, for the tests that start one themselves\n") in out, out
     assert out.rstrip().endswith("all suites passed, and the privacy canary was not among them")
 
@@ -1057,7 +1320,7 @@ def test_a_suite_that_does_not_use_playwright_is_not_held_to_it(run_with, enviro
     assert rat.main(["--jobs", "1"]) == 0
     out = capsys.readouterr().out
     assert ran == {"gui": environments["panel_ui"][1], "aafmaa": environments["panel"][1]}
-    assert "\nPlaywright 1.63.0 for every suite that uses it\n" in out, out
+    assert PINNED_SAYS + "every suite that uses it\n" in out, out
     assert out.rstrip().endswith("all suites passed, and the privacy canary was not among them")
 
 
@@ -1068,7 +1331,7 @@ def test_a_suite_whose_environment_has_no_playwright_is_named_apart(run_with, en
     assert rat.main(["--jobs", "1"]) == 0
     out = capsys.readouterr().out
     assert ran == {"core": environments["no_browser"][1], "aafmaa": environments["panel"][1]}
-    assert "\nPlaywright 1.63.0 for every suite that uses it, apart from 1 whose environment has none\n" in out, out
+    assert PINNED_SAYS + "every suite that uses it, apart from 1 whose environment has none\n" in out, out
     assert re.search(r"\n   core +playwright \(", out), out
 
 
@@ -1077,8 +1340,8 @@ def test_a_suite_whose_environment_has_no_playwright_is_named_apart(run_with, en
     (("1234",), ("1243",), "take build 1234", "1234 here"),
     ((), (), "have none to take", "and there is none here"),
 ], ids=["an older one", "its own unfinished", "none"])
-def test_a_run_without_the_newest_playwrights_own_chromium_is_refused(run_with, capsys, builds, unfinished,
-                                                                    take, here):
+def test_a_run_without_the_pinned_playwrights_own_chromium_is_refused(run_with, capsys, builds, unfinished,
+                                                                     take, here):
     run_with({"server": "server", "aafmaa": "app"}, ["app", "panel"], builds=builds, unfinished=unfinished)
     assert rat.main(["--jobs", "1"]) == 1
     out = capsys.readouterr().out

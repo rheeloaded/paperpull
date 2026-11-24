@@ -131,9 +131,13 @@ either. A run that holds the core suite passes only when every test of
 the canary ran and passed, so a canary deleted, renamed or deselected
 stops it too.
 
-CI and the packaged app install the newest Playwright and the Chromium it
-was made for, and two versions can differ in what a page hands over. So
-`run_all_tests.py` runs each suite on the newest Playwright among the
-environments here that can run it, says which version that was, and
-refuses to report success when a suite that uses Playwright had to run on
-an older one, or when that Playwright's own Chromium is not installed.
+CI, the packaged apps and the server image install the Playwright release
+`packaging/requirements.in` pins and the Chromium it was made for, and two
+releases can differ in what a page hands over. So `run_all_tests.py` runs
+each suite that uses Playwright on an environment here holding that
+release, says which release it is, and refuses to report success when a
+suite had to run on another one, newer or older, or when that release's
+own Chromium is not installed. The refusal names each such suite and gives
+the `python -m pip install playwright==` line for the pinned release. The
+test extra above asks for the range every app's setup asks for, below the
+next minor release, so a later patch it installs is named the same way.

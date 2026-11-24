@@ -517,8 +517,8 @@ def test_the_installed_playwright_puts_chromium_where_it_is_looked_for(monkeypat
     """The table above is what Playwright has done. This asks the Playwright
     installed here what it does now, for every platform it names, so a folder
     it renames fails here as soon as that release is installed. CI installs
-    the newest Playwright on every run, so its first run after the release
-    catches it."""
+    the release packaging/requirements.in pins, so its first run after the
+    pin moves to that release catches it."""
     release, folders = _installed_chromium_folders()
     named = {prefix for key in folders for prefix, _p in _PLAYWRIGHT_PLATFORMS
              if key.startswith(prefix)}
