@@ -4,7 +4,9 @@
 # apps/*/requirements.txt ask for, at the highest floor any of them sets.
 # tests/test_uv_matches_requirements.py fails when the two disagree, and when
 # packaging/requirements.in or server/requirements.in pins none of these or a
-# version this does not accept.
+# version this does not accept. Playwright carries the apps' cap below the
+# next minor release after the pinned one, held there by
+# core/tests/test_every_app_asks_for_the_same_packages.py.
 [project]
 name = "paperpull-gui"
 version = "0.0.0"

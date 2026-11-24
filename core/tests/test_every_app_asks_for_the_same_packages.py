@@ -188,16 +188,19 @@ def _playwright_of(lines):
 
 
 def _pinned_playwright(path: Path) -> Version:
-    """The exact Playwright release a file of pins names."""
+    """The exact Playwright release a file of pins names, in its one line.
+    A second line, one for another platform say, would go unchecked."""
     rel = path.relative_to(REPO).as_posix()
+    found = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.split("#", 1)[0].strip()
         req = Requirement(line) if line else None
         if req is not None and canonicalize_name(req.name) == "playwright":
-            exact = [s.version for s in req.specifier if s.operator == "=="]
-            assert len(exact) == 1, "%s names Playwright without one exact version, %s" % (rel, req)
-            return Version(exact[0])
-    raise AssertionError("%s pins no Playwright" % rel)
+            found.append(req)
+    assert len(found) == 1, "%s should pin Playwright in one line, and has %d" % (rel, len(found))
+    exact = [s.version for s in found[0].specifier if s.operator == "=="]
+    assert len(exact) == 1, "%s names Playwright without one exact version, %s" % (rel, found[0])
+    return Version(exact[0])
 
 
 def test_the_gui_and_the_cores_test_extra_ask_for_the_playwright_the_apps_do():
@@ -230,11 +233,15 @@ def test_the_playwright_cap_admits_the_pinned_release_and_no_later_minor():
         rel = path.relative_to(REPO).as_posix()
         pin = _pinned_playwright(path)
         after = Version("%d.%d.0" % (pin.major, pin.minor + 1))
+        # A cap is an upper bound every later release stays above. One that
+        # only leaves releases out, !=1.65.* say, lets 1.66 and 2.0 in.
+        capped = any((s.operator == "<" and Version(s.version) <= after)
+                     or (s.operator == "<=" and Version(s.version) < after) for s in spec)
         if not spec.contains(pin, prereleases=True):
             wrong.append("playwright%s keeps out %s, the release %s pins" % (spec, pin, rel))
-        if spec.contains(after, prereleases=True):
-            wrong.append("playwright%s lets setup install %s, past the %d.%d that %s pins and CI tests"
-                         % (spec, after, pin.major, pin.minor, rel))
+        if not capped or spec.contains(after, prereleases=True):
+            wrong.append("playwright%s lets setup install %s or later, past the %d.%d that %s pins "
+                         "and CI tests" % (spec, after, pin.major, pin.minor, rel))
     assert not wrong, "\n".join(wrong)
 
 
