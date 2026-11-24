@@ -103,6 +103,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   tabs is still caught, and a password field is still a sign-out. The
   failure file of a list that stops now names the check that stopped it,
   in PaperPull's own words.
+- **Every app asks for the same packages, and AmFam for the Playwright it
+  needs.** Each app's requirements.txt, which its own setup installs from,
+  had drifted. AmFam uses a Playwright option added in 1.51 but asked for
+  1.44, so a setup that kept an older Playwright would stop there. Amex
+  Banking accepted a pypdf older than the security fixes need, and PG&E
+  named no pypdf at all. Every app now asks for Playwright 1.51, pypdf
+  6.21.4 and pytest 8.0 or newer, and a test keeps the 104 lists the same.
+  The packaged apps and the server image install from their own locks
+  and do not change.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

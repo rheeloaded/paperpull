@@ -80,7 +80,7 @@ def test_every_package_in_pyproject_is_asked_for_by_a_requirements_file():
 
 def test_pyproject_asks_for_at_least_the_highest_version_any_app_needs():
     """playwright>=1.44 in pyproject would let uv install a version older than
-    the >=1.51 three apps ask for."""
+    the >=1.51 every app asks for."""
     pyproject = _asked_by_pyproject()
     too_low = []
     for name, where in _asked_by_requirements().items():
