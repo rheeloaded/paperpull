@@ -817,20 +817,20 @@ def test_with_no_line_of_pytests_the_last_line_is_the_summary():
 # -- which Playwright each suite runs on ----------------------------------------
 #
 # CI, the packaged apps and the server image install the Playwright release
-# packaging/requirements.in pins and the Chromium it was made for. In
-# October 2026 CI and the packaged app installed the newest, and on the
-# machine the whole suite runs on before every push the panel's
-# environment held 1.63 and the app environments 1.62, so 60 of the 61 app
-# suites ran on 1.62. 1.63 stopped asking an address again when Chromium
-# gave back an empty body for a document, a fetch or an xhr, and on
-# 2026-10-05 AAFMAA's capture failed on CI because of it while it passed
-# there. By 2026-11-24 all three installed the pin, 1.64.1, while a setup
-# could give an app's own environment 1.65.2,
-# which the newest-first choice would have run every app suite on. These
-# build real environments whose packages are nothing but a name and a
-# version, so the runner asks real interpreters what they hold. They leave
-# the core off the path and work from a folder of their own, so only the
-# runner can put the core where a suite finds it.
+# packaging/requirements.in pins and the Chromium it was made for. Until
+# 2026-10-17 CI and the packaged app installed the newest, and on
+# 2026-10-05, on the machine the whole suite runs on before every push,
+# the panel's environment held 1.63 and the app environments 1.62, so 60
+# of the 61 app suites ran on 1.62. 1.63 stopped asking an address again
+# when Chromium gave back an empty body for a document, a fetch or an xhr,
+# and AAFMAA's capture failed on CI because of it while it passed there.
+# By 2026-11-24 all three installed the pin, 1.64.1, while a setup could
+# give an app's own environment 1.65.2, which the newest-first choice
+# would have run every app suite on. These build real environments whose
+# packages are nothing but a name and a version, so the runner asks real
+# interpreters what they hold. They leave the core off the path and work
+# from a folder of their own, so only the runner can put the core where a
+# suite finds it.
 
 # The Chromium build each fake Playwright says it was made for.
 CHROMIUM_FOR = {"1.62.0": "1234", "1.63.0": "1243", "1.63.0rc1": "1243", "1.64.0": "1250"}
@@ -1027,13 +1027,17 @@ def test_an_environment_without_pytest_runs_no_suite(environments, asked_afresh,
      "its Playwright line is not one exact release"),
     ("playwright==1.64.1; platform_node == 'somebodys-pc'\n", None,
      "its Playwright line is not one exact release"),
+    ("playwright==1.64.1 SOMEBODYSPC\n", None, "its Playwright line is not one exact release"),
+    ("playwright[somebody]>=1.64\n", None, "its Playwright line is not one exact release"),
+    ("playwright >= 1.51 , < 1.66.0rc1\n", None,
+     "its Playwright line asks for >= 1.51 , < 1.66.0rc1, not one release"),
     ("", None, "it names Playwright in 0 lines"),
 ], ids=["one line", "comments and others", "a byte order mark", "a name as pip reads it", "an extra",
         "a package of another name", "none", "two that agree", "two that do not", "a range",
         "a wildcard", "arbitrary equality", "a marker", "no release", "case, a tab and spaces",
         "extras with spaces", "pip's own lines", "names that only look alike", "compatible",
         "excluding", "a link", "a wheel in a home folder, never said back", "a marker naming the machine",
-        "empty"])
+        "a stray word", "a name in an extra", "a range with spaces and a candidate", "empty"])
 def test_the_pin_is_one_exact_release_in_one_line(text, release, why, tmp_path):
     path = tmp_path / "requirements.in"
     path.write_text(text, encoding="utf-8", newline="")

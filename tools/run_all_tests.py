@@ -493,6 +493,11 @@ def same_release(version, pin) -> bool:
     return numbers(version) is not None and numbers(version) == numbers(pin)
 
 
+# One comparison with a version, as a requirement writes it, ==1.64.*,
+# >=1.51 or <1.66.0rc1 say, and nothing else.
+_COMPARED = r"(?:===?|!=|~=|<=?|>=?)\s*\d+(?:\.(?:\d+|\*))*(?:(?:a|b|rc|\.post|\.dev)\d+)?"
+
+
 def pinned_playwright(path=None):
     """The Playwright release CI, the packaged apps and the server image
     install, from its one line in packaging/requirements.in, as (release,
@@ -521,10 +526,11 @@ def pinned_playwright(path=None):
     exact = re.fullmatch(r"(?:\[[^\]]*\]\s*)?==\s*(\d+(?:\.\d+)*)", asks[0])
     if exact:
         return exact.group(1), None
-    # The line is said back only when it is made of what a version range
-    # is made of. A link to a wheel on this machine names its folders, and
-    # a marker can name the machine, and this may be pasted into an issue.
-    if re.fullmatch(r"[A-Za-z0-9 \t<>=!~*.,\[\]]+", asks[0]):
+    # The line is said back only when it is nothing but comparisons with a
+    # version, a range such as >=1.51,<1.65. A link to a wheel on this
+    # machine names its folders, a marker or a stray word can name the
+    # machine or the person, and this may be pasted into an issue.
+    if re.fullmatch(r"\s*%s(?:\s*,\s*%s)*\s*" % (_COMPARED, _COMPARED), asks[0]):
         return None, "its Playwright line asks for %s, not one release" % asks[0]
     return None, "its Playwright line is not one exact release"
 
@@ -559,11 +565,11 @@ def python_for(d: Path, kind: str, spares: list, pin=None):
     earlier in the list. When none that can run it holds pin, the earlier of
     those that can, so a run still keeps to one environment wherever it
     can, and run() refuses it when the suite uses Playwright. Never the
-    newest for being newest, since a
-    setup can give an app's own environment a release CI does not run. The
-    suite's own environment is one of them, with no turn of its own. When
-    none can, the one missing least, and of several, one holding pin before
-    the earlier. None when there is nothing here at all."""
+    newest for being newest, since a setup can give an app's own
+    environment a release CI does not run. The suite's own environment is
+    one of them, with no turn of its own. When none can, the one missing
+    least, and of several, one holding pin before the earlier. None when
+    there is nothing here at all."""
     need = NEEDS[kind]
     pool = list(spares)
     own = venv_python(d)
