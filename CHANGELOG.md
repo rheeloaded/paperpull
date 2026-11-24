@@ -112,6 +112,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   6.21.4 and pytest 8.0 or newer, and a test keeps the 104 lists the same.
   The packaged apps and the server image install from their own locks
   and do not change.
+- **AmFam asks for the Playwright it needs.** AmFam uses a Playwright
+  option added in 1.51, but its requirements.txt, which its own setup
+  installs from, asked for 1.44. A setup that kept an older Playwright
+  could stop partway through AmFam's run. Every app's list now asks for
+  Playwright 1.51, pypdf 6.21.4 and pytest 8.0 or newer (six had drifted
+  from the rest), and a test keeps all 104 the same. The packaged apps and
+  the server image install from their own locks and do not change.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

@@ -1,25 +1,31 @@
-"""Every app asks pip for the same packages, at floors its code can run on.
+"""Every app asks pip for the same packages, and for a Playwright its code runs on.
 
 Each app keeps a requirements.txt of its own, because each can still be set
-up on its own, and its setup.bat and setup.command install from that file.
-The packaged apps and the server image never read it. They install from
-locks of exact versions, which test_uv_matches_requirements holds to
-gui/pyproject.toml.
+up on its own, and its setup.bat and setup.command install from that file
+before the shared core. The packaged apps and the server image never read
+it. They install from locks of exact versions, written from the pins in
+packaging/requirements.in and server/requirements.in.
 
-A hundred and four copies of three lines drifted apart. By November 2026
-six read differently. Amex Banking accepted any pypdf from 3.17, below the
-floor the pypdf security fixes set, and PG&E named no pypdf at all. Four
-asked for Playwright 1.51 while the other ninety-eight asked for 1.44, and
-AmFam, one of the ninety-eight, calls Locator.filter(visible=...), which
-Playwright added in 1.51. A setup that kept an older Playwright would have
-stopped in AmFam with a TypeError.
+A hundred and four copies drifted apart. By November 2026 ninety-eight
+asked for Playwright 1.44 and four for 1.51, the release that gave
+Locator.filter its visible option. AmFam passes that option too but was one
+of the ninety-eight, so a setup that kept an older Playwright would have
+stopped in AmFam's survey with a TypeError. Amex Banking accepted any pypdf
+from 3.17 and PG&E named none, which the core installed next covered with
+its own pypdf floor.
 
-So every app's list is exactly APP_REQUIREMENTS, and its Playwright floor is
-at least the version that the newest Locator option any app or the core
-uses needs. Raising a floor means changing APP_REQUIREMENTS and every app's
-file together, and the first test names each file still to change.
+So every app's list is exactly APP_REQUIREMENTS, and the Playwright floor
+there and in the core's test extra is at least what each option in
+FILTER_OPTIONS needs wherever an app or the core passes it to
+Locator.filter. Only those options are checked, not every newer Playwright
+call. Raising a floor means changing APP_REQUIREMENTS and every app's file
+together, and test_every_app_asks_for_the_same_packages names each file
+still to change.
 """
 import ast
+import functools
+import os
+import tomllib
 from pathlib import Path
 
 from packaging.requirements import Requirement
@@ -38,6 +44,9 @@ APP_REQUIREMENTS = (
 FILTER_OPTIONS = {
     "visible": Version("1.51"),
 }
+
+# The folders an app keeps beside its own code that hold no code of its own.
+NOT_CODE = {"tests", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules"}
 
 
 def _key(req: Requirement):
@@ -59,9 +68,9 @@ def _app_folders():
     return sorted(p for p in (REPO / "apps").iterdir() if p.is_dir() and not p.name.startswith((".", "_")))
 
 
-def _floor(name: str):
-    """The lowest version APP_REQUIREMENTS accepts for one package."""
-    for line in APP_REQUIREMENTS:
+def _floor_of(lines, name: str):
+    """The lowest version a list of requirement lines accepts for one package."""
+    for line in lines:
         req = Requirement(line)
         if canonicalize_name(req.name) == canonicalize_name(name):
             floors = [Version(s.version) for s in req.specifier if s.operator in (">=", "==", "~=")]
@@ -92,46 +101,68 @@ def test_every_app_asks_for_the_same_packages():
 
 
 def _sources():
-    for folder in _app_folders():
-        for path in sorted(folder.rglob("*.py")):
-            rel = path.relative_to(folder).parts
-            if "tests" in rel or any(part.startswith(".") for part in rel):
-                continue
-            yield path
-    yield from sorted((REPO / "core" / "paperpull_core").rglob("*.py"))
+    """Every Python file of the apps and the core, tests and environments left out."""
+    roots = [*_app_folders(), REPO / "core" / "paperpull_core"]
+    for root in roots:
+        for here, dirs, files in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if d not in NOT_CODE and not d.startswith("."))
+            for name in sorted(files):
+                if name.endswith(".py"):
+                    yield Path(here) / name
 
 
+@functools.lru_cache(maxsize=None)
 def _filter_options_used():
-    """{option: [file, ...]} for every x.filter(option=...) call in the apps
-    and the core. A bare filter() is Python's own and is left out."""
+    """{option: files} for each option in FILTER_OPTIONS that an app or the
+    core passes to a .filter(...) call. Python's own filter() is a bare name,
+    so it is never counted."""
     used = {}
     for path in _sources():
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        text = path.read_text(encoding="utf-8")
+        # Parsing every file is most of the time this census takes, and a
+        # file with no ".filter(" in its text can hold no such call.
+        if ".filter(" not in text:
+            continue
+        tree = ast.parse(text, filename=str(path))
         for node in ast.walk(tree):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "filter"):
                 for kw in node.keywords:
                     if kw.arg in FILTER_OPTIONS:
                         used.setdefault(kw.arg, set()).add(path.relative_to(REPO).as_posix())
-    return used
+    return {opt: tuple(sorted(files)) for opt, files in used.items()}
+
+
+def _too_old_for(floor, where):
+    return [
+        "%s: filter(%s=...) needs Playwright %s, used in %s"
+        % (where, opt, FILTER_OPTIONS[opt], ", ".join(files))
+        for opt, files in sorted(_filter_options_used().items())
+        if floor is None or FILTER_OPTIONS[opt] > floor
+    ]
 
 
 def test_the_playwright_floor_covers_every_filter_option_in_use():
-    floor = _floor("playwright")
+    floor = _floor_of(APP_REQUIREMENTS, "playwright")
     assert floor is not None, "APP_REQUIREMENTS names no Playwright floor"
-    too_new = [
-        "filter(%s=...) needs Playwright %s, used in %s" % (opt, FILTER_OPTIONS[opt], ", ".join(sorted(files)))
-        for opt, files in sorted(_filter_options_used().items())
-        if FILTER_OPTIONS[opt] > floor
-    ]
-    assert not too_new, ("APP_REQUIREMENTS asks for playwright>=%s, too old for:\n  %s"
-                         % (floor, "\n  ".join(too_new)))
+    too_old = _too_old_for(floor, "apps/*/requirements.txt asks for playwright>=%s" % floor)
+    assert not too_old, "\n".join(too_old)
+
+
+def test_the_cores_test_extra_asks_for_a_playwright_the_apps_run_on():
+    """The core's browser tests drive apps' own code, Wells Fargo's accounts
+    menu among them, so pip install -e "core[test]" needs the same floor."""
+    data = tomllib.loads((REPO / "core" / "pyproject.toml").read_text(encoding="utf-8"))
+    test_extra = data["project"]["optional-dependencies"]["test"]
+    floor = _floor_of(test_extra, "playwright")
+    too_old = _too_old_for(floor, "core/pyproject.toml's test extra asks for playwright>=%s" % floor)
+    assert not too_old, "\n".join(too_old)
 
 
 def test_the_scan_finds_the_filter_calls_it_is_meant_to():
-    """The floor test is only as good as the scan, so the scan must see the
+    """The floor tests are only as good as the scan, so the scan must see the
     calls that raised the floor in the first place."""
-    seen = _filter_options_used().get("visible", set())
+    seen = _filter_options_used().get("visible", ())
     for app in ("amfam", "wellsfargo"):
         assert any(f.startswith("apps/%s/" % app) for f in seen), (
             "the scan found no filter(visible=...) in apps/%s, which uses it" % app)
