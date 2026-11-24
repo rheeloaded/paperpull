@@ -501,7 +501,9 @@ def _pin(tmp_path: Path, monkeypatch, release) -> str:
     """A packaging/requirements.in of the test's own pinning release, or the
     Playwright this interpreter holds when release is None, so a run here
     does not depend on which Playwright runs these tests. The posix job's
-    holds none, and a trial of a new Playwright runs them on that one."""
+    holds none, and a trial of a newer release runs them on that one. A
+    pre-release would be read as no one release, and PyPI has none of
+    Playwright's."""
     release = release or rat.asked(Path(sys.executable))["playwright"] or "1.64.1"
     path = tmp_path / "pins" / "requirements.in"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -666,6 +668,20 @@ def test_each_way_a_canary_test_can_end_is_counted():
     assert rat.canary_refusal(None, None, False) == [], "a run without the core is not refused"
 
 
+@pytest.mark.parametrize("pin, line", [
+    ("1.64.1", "   python -m pip install playwright==1.64.1 && python -m playwright install chromium"),
+    (None, "   install the Playwright release packaging/requirements.in pins, "
+           "then python -m playwright install chromium"),
+], ids=["the pin read", "no pin read"])
+def test_a_skipped_canary_says_to_install_the_pinned_release_never_the_newest(pin, line):
+    """A run refuses before any suite when it cannot read the pin, so the
+    second never prints from a run. It is there so no caller can make the
+    line a bare pip install, which takes the newest."""
+    told = rat.canary_refusal(None, None, True, pin)
+    assert told[-1] == line
+    assert not any(re.search(r"pip install playwright(?!==)", t) for t in told), told
+
+
 def test_a_part_without_the_core_says_which_part_runs_the_canary(one_suite, capsys):
     """CI splits the suites into parts, and the job named tests passes when
     every part does. Each part used to end "privacy canary included",
@@ -802,13 +818,14 @@ def test_with_no_line_of_pytests_the_last_line_is_the_summary():
 #
 # CI, the packaged apps and the server image install the Playwright release
 # packaging/requirements.in pins and the Chromium it was made for. In
-# October 2026 they installed the newest, and on the machine the whole
-# suite runs on before every push the panel's environment held 1.63 and the
-# app environments 1.62, so 60 of the 61 app suites ran on 1.62. 1.63
-# stopped asking an address again when Chromium gave back an empty body for
-# a document, a fetch or an xhr, and on 2026-10-05 AAFMAA's capture failed
-# on CI because of it while it passed there. By 2026-11-24 they installed
-# the pin, 1.64.1, while a setup could give an app's own environment 1.65.2,
+# October 2026 CI and the packaged app installed the newest, and on the
+# machine the whole suite runs on before every push the panel's
+# environment held 1.63 and the app environments 1.62, so 60 of the 61 app
+# suites ran on 1.62. 1.63 stopped asking an address again when Chromium
+# gave back an empty body for a document, a fetch or an xhr, and on
+# 2026-10-05 AAFMAA's capture failed on CI because of it while it passed
+# there. By 2026-11-24 all three installed the pin, 1.64.1, while a setup
+# could give an app's own environment 1.65.2,
 # which the newest-first choice would have run every app suite on. These
 # build real environments whose packages are nothing but a name and a
 # version, so the runner asks real interpreters what they hold. They leave
@@ -984,7 +1001,7 @@ def test_an_environment_without_pytest_runs_no_suite(environments, asked_afresh,
 @pytest.mark.parametrize("text, release, why", [
     ("playwright==1.64.1\n", "1.64.1", None),
     ("# playwright==1.0.0\nfastapi==0.141.1\nplaywright==1.64.1  # what CI runs\n", "1.64.1", None),
-    ("﻿playwright==1.64.1\r\n", "1.64.1", None),
+    ("\ufeffplaywright==1.64.1\r\n", "1.64.1", None),
     ("PlayWright == 1.64.1\n", "1.64.1", None),
     ("playwright[extra]==1.64.1\n", "1.64.1", None),
     ("playwright-stealth==2.0.0\nplaywright==1.64.1\n", "1.64.1", None),
@@ -995,7 +1012,7 @@ def test_an_environment_without_pytest_runs_no_suite(environments, asked_afresh,
     ("playwright==1.64.*\n", None, "its Playwright line asks for ==1.64.*, not one release"),
     ("playwright===1.64.1\n", None, "its Playwright line asks for ===1.64.1, not one release"),
     ("playwright==1.64.1; sys_platform == 'win32'\n", None,
-     "its Playwright line asks for ==1.64.1; sys_platform == 'win32', not one release"),
+     "its Playwright line is not one exact release"),
     ("playwright\n", None, "its Playwright line names no release"),
     ("PLAYWRIGHT\t==1.64.1   \n", "1.64.1", None),
     ("playwright [a,b] == 1.64.1\n", "1.64.1", None),
@@ -1005,13 +1022,18 @@ def test_an_environment_without_pytest_runs_no_suite(environments, asked_afresh,
     ("playwright~=1.64.1\n", None, "its Playwright line asks for ~=1.64.1, not one release"),
     ("playwright!=1.65.0\n", None, "its Playwright line asks for !=1.65.0, not one release"),
     ("playwright @ https://example.invalid/p.whl\n", None,
-     "its Playwright line asks for @ https://example.invalid/p.whl, not one release"),
+     "its Playwright line is not one exact release"),
+    ("playwright @ file:///C:/Users/somebody/wheels/playwright-1.66.0-py3-none-win_amd64.whl\n", None,
+     "its Playwright line is not one exact release"),
+    ("playwright==1.64.1; platform_node == 'somebodys-pc'\n", None,
+     "its Playwright line is not one exact release"),
     ("", None, "it names Playwright in 0 lines"),
 ], ids=["one line", "comments and others", "a byte order mark", "a name as pip reads it", "an extra",
         "a package of another name", "none", "two that agree", "two that do not", "a range",
         "a wildcard", "arbitrary equality", "a marker", "no release", "case, a tab and spaces",
         "extras with spaces", "pip's own lines", "names that only look alike", "compatible",
-        "excluding", "a link", "empty"])
+        "excluding", "a link", "a wheel in a home folder, never said back", "a marker naming the machine",
+        "empty"])
 def test_the_pin_is_one_exact_release_in_one_line(text, release, why, tmp_path):
     path = tmp_path / "requirements.in"
     path.write_text(text, encoding="utf-8", newline="")

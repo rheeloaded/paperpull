@@ -43,12 +43,12 @@ pytest included, and holds the Playwright release CI, the packaged apps
 and the server image install, the one packaging/requirements.in pins. Of
 several, the earlier in the list, the panel's first. When none that can
 run it holds that release, the earlier of those that can, and the run is
-refused. An environment is asked from the checkout's root with this
-checkout's core on its path, as its suite will have it, so one that has
-no core installed can still run an app suite. A run uses one environment
-wherever it can, as CI does, and any suite with nothing to run it is
-reported rather than skipped quietly, as is any environment that could
-not say what it holds.
+refused when the suite uses Playwright (below). An environment is asked
+from the checkout's root with this checkout's core on its path, as its
+suite will have it, so one that has no core installed can still run an
+app suite. A run uses one environment wherever it can, as CI does, and
+any suite with nothing to run it is reported rather than skipped quietly,
+as is any environment that could not say what it holds.
 
 Until 2026-10-05 a suite ran in its app's own environment, or else the
 first that could run it. CI and the packaged app installed the newest
@@ -83,7 +83,11 @@ while a test that starts Chromium itself, with a debugging port as
 login.bat does, takes the newest full build installed. On 2026-10-05 the
 newest Playwright's own build was not installed here, so those tests ran
 Chromium 151 while CI and the packaged app ran 153. A run now refuses to
-pass while the pinned Playwright's own build is missing.
+pass while the pinned Playwright's own build is missing. When a newer
+build sits beside it, as one a newer Playwright's setup leaves behind,
+the summary says the tests that start Chromium themselves take that one,
+which CI does not run. With PLAYWRIGHT_BROWSERS_PATH giving each suite a
+folder of its own, that is said of the first folder only.
 
 WHICH CORE IT TESTS
 
@@ -515,9 +519,14 @@ def pinned_playwright(path=None):
     if not asks[0]:
         return None, "its Playwright line names no release"
     exact = re.fullmatch(r"(?:\[[^\]]*\]\s*)?==\s*(\d+(?:\.\d+)*)", asks[0])
-    if not exact:
+    if exact:
+        return exact.group(1), None
+    # The line is said back only when it is made of what a version range
+    # is made of. A link to a wheel on this machine names its folders, and
+    # a marker can name the machine, and this may be pasted into an issue.
+    if re.fullmatch(r"[A-Za-z0-9 \t<>=!~*.,\[\]]+", asks[0]):
         return None, "its Playwright line asks for %s, not one release" % asks[0]
-    return exact.group(1), None
+    return None, "its Playwright line is not one exact release"
 
 
 def candidates() -> list:
@@ -549,7 +558,8 @@ def python_for(d: Path, kind: str, spares: list, pin=None):
     the Playwright release CI and the packages install, and of several, the
     earlier in the list. When none that can run it holds pin, the earlier of
     those that can, so a run still keeps to one environment wherever it
-    can, and run() refuses it. Never the newest for being newest, since a
+    can, and run() refuses it when the suite uses Playwright. Never the
+    newest for being newest, since a
     setup can give an app's own environment a release CI does not run. The
     suite's own environment is one of them, with no turn of its own. When
     none can, the one missing least, and of several, one holding pin before
