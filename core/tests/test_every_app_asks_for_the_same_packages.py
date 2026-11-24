@@ -1,4 +1,4 @@
-"""Every app asks pip for the same packages, and for a Playwright its code runs on.
+"""Every app asks pip for the same packages, for a Playwright its code runs on, and for none newer than CI tests.
 
 Each app keeps a requirements.txt of its own, because each can still be set
 up on its own, and its setup.bat and setup.command install from that file
@@ -21,6 +21,19 @@ Locator.filter. Only those options are checked, not every newer Playwright
 call. Raising a floor means changing APP_REQUIREMENTS and every app's file
 together, and test_every_app_asks_for_the_same_packages names each file
 still to change.
+
+The Playwright line has a cap as well. Setup installs the newest release a
+list allows, and it never asks pip to upgrade, so a venv made after a new
+Playwright reached PyPI holds that release while CI, the packaged apps and
+the server image run the one the pins name. Playwright 1.65 reached PyPI
+on 2026-11-09 and setup took it, untested. On 1.65.2 a page's text hands
+Python half of a character where 1.64 gave U+FFFD, which characters.py
+relies on, so a printed line holding one stopped a run, and the core's
+test kit imports a module 1.65 moved. So the cap admits the release
+packaging/requirements.in and server/requirements.in pin and nothing from
+the minor release after it, gui/pyproject.toml and the core's test extra
+ask for exactly what the apps do, and moving the pins means moving the cap
+in the same change.
 """
 import ast
 import functools
@@ -35,10 +48,13 @@ from packaging.version import Version
 REPO = Path(__file__).resolve().parents[2]
 
 APP_REQUIREMENTS = (
-    "playwright>=1.51",
+    "playwright>=1.51,<1.65",
     "pypdf>=6.21.4",
     "pytest>=8.0",
 )
+
+# What CI, the packaged apps and the server image install, exact versions.
+PINNED = (REPO / "packaging" / "requirements.in", REPO / "server" / "requirements.in")
 
 # A keyword of Locator.filter and the Playwright release that added it.
 FILTER_OPTIONS = {
@@ -160,6 +176,66 @@ def test_the_cores_test_extra_asks_for_a_playwright_the_apps_run_on():
     floor = _floor_of(test_extra, "playwright")
     too_old = _too_old_for(floor, "core/pyproject.toml's test extra asks for playwright>=%s" % floor)
     assert not too_old, "\n".join(too_old)
+
+
+def _playwright_of(lines):
+    """The Playwright requirement among requirement lines, None when there is none."""
+    for line in lines:
+        req = Requirement(line)
+        if canonicalize_name(req.name) == "playwright":
+            return req
+    return None
+
+
+def _pinned_playwright(path: Path) -> Version:
+    """The exact Playwright release a file of pins names."""
+    rel = path.relative_to(REPO).as_posix()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        req = Requirement(line) if line else None
+        if req is not None and canonicalize_name(req.name) == "playwright":
+            exact = [s.version for s in req.specifier if s.operator == "=="]
+            assert len(exact) == 1, "%s names Playwright without one exact version, %s" % (rel, req)
+            return Version(exact[0])
+    raise AssertionError("%s pins no Playwright" % rel)
+
+
+def test_the_gui_and_the_cores_test_extra_ask_for_the_playwright_the_apps_do():
+    """gui/pyproject.toml, which uv builds gui/.venv from, and the core's test
+    extra ask for Playwright exactly as every app's list does, floor and cap
+    alike, so no way of setting up installs a Playwright the apps' lists keep
+    out."""
+    want = _playwright_of(APP_REQUIREMENTS).specifier
+    gui = tomllib.loads((REPO / "gui" / "pyproject.toml").read_text(encoding="utf-8"))
+    core = tomllib.loads((REPO / "core" / "pyproject.toml").read_text(encoding="utf-8"))
+    lists = {"gui/pyproject.toml": gui["project"]["dependencies"],
+             "core/pyproject.toml's test extra": core["project"]["optional-dependencies"]["test"]}
+    differ = []
+    for where, lines in lists.items():
+        req = _playwright_of(lines)
+        if req is None or req.specifier != want:
+            differ.append("%s asks for %s" % (where, req or "no Playwright"))
+    assert not differ, ("these should ask for playwright%s, as every app's list does:\n  %s"
+                        % (want, "\n  ".join(differ)))
+
+
+def test_the_playwright_cap_admits_the_pinned_release_and_no_later_minor():
+    """Setup installs the newest Playwright the lists allow, and CI, the
+    packaged apps and the server image run the release the pins name. So the
+    lists admit that release and nothing from the minor release after it, and
+    moving the pins means moving the cap with them."""
+    spec = _playwright_of(APP_REQUIREMENTS).specifier
+    wrong = []
+    for path in PINNED:
+        rel = path.relative_to(REPO).as_posix()
+        pin = _pinned_playwright(path)
+        after = Version("%d.%d.0" % (pin.major, pin.minor + 1))
+        if not spec.contains(pin, prereleases=True):
+            wrong.append("playwright%s keeps out %s, the release %s pins" % (spec, pin, rel))
+        if spec.contains(after, prereleases=True):
+            wrong.append("playwright%s lets setup install %s, past the %d.%d that %s pins and CI tests"
+                         % (spec, after, pin.major, pin.minor, rel))
+    assert not wrong, "\n".join(wrong)
 
 
 def test_the_scan_finds_the_filter_calls_it_is_meant_to():

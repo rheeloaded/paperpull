@@ -16,7 +16,7 @@ dependencies = [
     "openpyxl>=3.1",
     "pdfplumber>=0.11",
     # apps/*/requirements.txt
-    "playwright>=1.51",
+    "playwright>=1.51,<1.65",
     "pypdf>=6.21.4",
     "paperpull-core",
 ]

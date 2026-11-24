@@ -119,6 +119,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Playwright 1.51, pypdf 6.21.4 and pytest 8.0 or newer (six had drifted
   from the rest), and a test keeps all 104 the same. The packaged apps and
   the server image install from their own locks and do not change.
+- **Setting up installs the Playwright PaperPull is tested on.** An app's
+  own setup and setup-all installed the newest Playwright, 1.65 since
+  November 9, while every test, the packaged apps and the server image use
+  1.64. On 1.65 a provider's page whose text holds a broken emoji could
+  stop a run partway. Setup now installs Playwright 1.64, and a setup that
+  already has 1.65 goes back to 1.64 the next time it is run. A test keeps
+  this in step with the version the packaged apps are built with.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks
