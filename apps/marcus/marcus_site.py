@@ -25,16 +25,27 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from dataclasses import dataclass
+from datetime import date as _date
+from datetime import timedelta
 from typing import List, Optional, Tuple
 
+from paperpull_core import pressing
+from paperpull_core.controls import control_labels
 from paperpull_core.delivery import DOWNLOAD, DocumentRequest
 from paperpull_core.identity import Identity
 from paperpull_core.dates import last_day as _last_day
 from paperpull_core.dates import human_date as _human_date
 from paperpull_core.dates import checked as _checked_date
+from paperpull_core.words import words_for as _words_for
 
 log = logging.getLogger("marcus_docs.site")
+
+
+def _words():
+    """This app's own words for paperpull_core.words."""
+    return _words_for("Marcus", sys.modules[__name__])
 
 BASE = "https://www.marcus.com"
 DOCUMENTS_URL = f"{BASE}/us/en/documents"
@@ -52,8 +63,8 @@ LOGIN_URL_MARKERS = ["/login", "/logon", "/signin", "/sign-in",
 # ---------------------------------------------------------------------------
 # HARD SAFETY GUARD - never click anything matching this. Tuned for a savings
 # bank: never move money, link a bank, open or close an account, or change
-# the account. (The year picker is pressed by its own selectors and a 4-digit
-# label, not routed through this guard.)
+# the account. The year picker's words are read by this guard as well, and
+# then by is_safe_picker_control, which lets a year or "Date Range" through.
 # ---------------------------------------------------------------------------
 FORBIDDEN_CONTROL_RE = re.compile(
     r"(pay\b|payment|autopay|auto\s*pay|"
@@ -282,6 +293,25 @@ def is_safe_control(name: str) -> bool:
     return bool(SAFE_DOC_CONTROL_RE.search(name))
 
 
+# The year picker's controls carry no word of a document. Its opener is
+# named "Date Range" and each of its entries is a year and nothing else, so
+# those are the only words it may carry, and the blocklists are read first.
+PICKER_NAME_RE = re.compile(r"^\s*(date\s+range|20\d\d)\s*$", re.I)
+
+
+def is_safe_picker_control(name: str) -> bool:
+    name = (name or "").strip()
+    if not name or FORBIDDEN_CONTROL_RE.search(name):
+        return False
+    try:
+        from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
+        if SETTINGS_CONTROL_RE.search(name) or AUTH_CONTROL_RE.search(name):
+            return False
+    except Exception:
+        pass
+    return bool(PICKER_NAME_RE.match(name))
+
+
 # ---------------------------------------------------------------------------
 # Documents page
 # ---------------------------------------------------------------------------
@@ -352,6 +382,7 @@ class Row:
     label: str        # the link's own words
     href: str
     links: int        # download links in the row
+    cells: int = 3    # the row's cells, three for a statement row
 
 
 _ROWS_JS = """(sel) => [...document.querySelectorAll(sel.row)].map(tr => {
@@ -373,18 +404,57 @@ def _rows(page) -> List[Row]:
     out = []
     for i, r in enumerate(raw or []):
         cells = list(r.get("cells") or [])
-        if len(cells) < 3:
+        links = int(r.get("links") or 0)
+        if not cells and not links:
+            # A header row, which holds no cell of the kind a row does.
             continue
         label = (r.get("label") or "").strip()
-        out.append(Row(index=i, account=account_label(cells[0]),
-                       product=cells[1].strip(),
+        # A row of any other shape is kept, so the listing stops at it
+        # rather than leave it out (collect_download_docs).
+        out.append(Row(index=i, account=account_label(cells[0]) if cells else "",
+                       product=cells[1].strip() if len(cells) > 1 else "",
                        date=_iso_from_label(label) or "", label=label,
-                       href=r.get("href") or "", links=int(r.get("links") or 0)))
+                       href=r.get("href") or "", links=links, cells=len(cells)))
     return out
+
+
+def _readable(row: Row) -> bool:
+    """Whether a row is a statement row as this reads one, three cells and
+    one link that is a date and nothing else."""
+    return row.cells >= 3 and row.links == 1 and bool(row.date)
 
 
 def _row_dates(page) -> List[str]:
     return [r.date for r in _rows(page) if r.date]
+
+
+# How long a year's table is given to show, in polls of a quarter second.
+YEAR_POLLS = 48
+
+
+def _shows_year(page, year: str) -> bool:
+    """Whether the table shows `year` and has finished, its rows all dated
+    in it, or no row and the panel's notice that it has no documents. A
+    table still loading draws no row and says nothing."""
+    if _shown_year(page) != year:
+        return False
+    rows = _rows(page)
+    dates = [r.date for r in rows if r.date]
+    if dates:
+        return all(d.startswith(year) for d in dates)
+    return not rows and _says_empty(page)
+
+
+def _wait_for_year(page, year: str) -> bool:
+    """`_shows_year`, given the time a slow table takes."""
+    for _ in range(YEAR_POLLS):
+        if _shows_year(page, year):
+            return True
+        try:
+            page.wait_for_timeout(250)
+        except Exception:
+            pass
+    return _shows_year(page, year)
 
 
 # -- the year picker ---------------------------------------------------------
@@ -394,7 +464,8 @@ def _row_dates(page) -> List[str]:
 # listbox of the years there are, and pressing one reloads the table. The
 # <select> inside it is a helper that holds the chosen year and no other.
 YEAR_PICKER_SEL = "[data-testid='statements_selectStatementDate_drop_down']"
-YEAR_OPENER_SEL = f"{YEAR_PICKER_SEL} input[aria-controls='selectStatementDate-listbox']"
+YEAR_OPENER_CSS = "input[aria-controls='selectStatementDate-listbox']"
+YEAR_OPENER_SEL = f"{YEAR_PICKER_SEL} {YEAR_OPENER_CSS}"
 YEAR_OPTION_SEL = "#selectStatementDate-listbox [role='option']"
 YEAR_SHOWN_SEL = f"{YEAR_OPTION_SEL}[aria-selected='true']"
 
@@ -444,43 +515,113 @@ def _select_year(page, year: str) -> bool:
 
     The picker says the new year as soon as it is pressed, while the panel
     still holds what the year before it showed. So a notice of no documents
-    counts only once what the panel held before the press has gone, or the
-    notice has stayed for three seconds, which is one empty year after
-    another when the site keeps the notice it already drew."""
+    counts at once only when the panel changed after the press, what it
+    held then gone or a node of it added or taken away. A notice nothing
+    has touched since the press may be the year before's, which a site
+    that draws only what changed keeps for one empty year after another,
+    and it counts only once the whole wait is over with no row come.
+
+    The opener and the year are each pressed through pressing.click, and
+    only when every word they carry passes is_safe_picker_control. A
+    stop at either press ends the run (pressing.Stop)."""
     if not YEAR_ONLY_RE.match(year or ""):
         return False
     if _shown_year(page) == year:
-        return True
+        return _wait_for_year(page, year)
     try:
-        opener = page.locator(YEAR_OPENER_SEL).first
+        openers = page.locator(YEAR_OPENER_SEL)
+        if openers.count() != 1:
+            log.info("the year picker is not one control on the page")
+            return False
+        opener = openers.first
+        if not all(is_safe_picker_control(t) for t in control_labels(opener)):
+            log.error("refusing a year picker that carries other words")
+            return False
         opener.scroll_into_view_if_needed(timeout=3000)
-        opener.click(timeout=8000)
+        pressing.click(page, opener, css=YEAR_OPENER_CSS, what="the year picker",
+                       words=_words(), step="choose a year")
         option = page.locator(YEAR_OPTION_SEL).filter(
             has_text=re.compile(rf"^\s*{year}\s*$"))
         if option.count() != 1:
             log.info("the year picker does not offer %s once", year)
             page.keyboard.press("Escape")
             return False
+        labels = control_labels(option.first)
+        if year not in labels or not all(is_safe_picker_control(t) for t in labels):
+            log.error("refusing a year in the picker that carries other words")
+            page.keyboard.press("Escape")
+            return False
         before = page.query_selector(f"{PANEL_SEL} > *")
-        option.first.click(timeout=8000)
-        stayed = 0
-        for _ in range(48):                    # up to ~12s for the table to swap
-            page.wait_for_timeout(250)
-            if _shown_year(page) != year:
-                continue
-            dates = _row_dates(page)
-            if dates and all(d.startswith(year) for d in dates):
-                return True
-            if dates or not _says_empty(page):
-                stayed = 0
-                continue
-            stayed += 1
-            if _gone(before) or stayed >= 12:
-                return True
-        return False
+        watch = _watch_panel(page)
+        try:
+            pressing.click(page, option.first, css=YEAR_OPTION_SEL,
+                           what="a year in the year picker", words=_words(),
+                           step="choose a year")
+            for _ in range(YEAR_POLLS):        # up to ~12s for the table to swap
+                page.wait_for_timeout(250)
+                if _shown_year(page) != year:
+                    continue
+                rows = _rows(page)
+                dates = [r.date for r in rows if r.date]
+                if dates:
+                    if all(d.startswith(year) for d in dates):
+                        return True
+                    continue
+                if rows or not _says_empty(page):
+                    continue
+                if _gone(before) or _moved(watch):
+                    return True
+            # The notice stayed untouched for the whole wait and no row
+            # came, which is an empty year after an empty year.
+            return _shows_year(page, year)
+        finally:
+            _unwatch(watch)
+    except pressing.Stop:
+        raise
     except Exception as e:
         log.info("year %s could not be selected: %s", year, type(e).__name__)
         return False
+
+
+_WATCH_JS = """(sel) => {
+    const panel = document.querySelector(sel);
+    const seen = {moved: false, watch: null};
+    if (!panel) return seen;
+    seen.watch = new MutationObserver((changes) => {
+        if (changes.some(c => c.type === 'characterData'
+                || c.addedNodes.length || c.removedNodes.length)) seen.moved = true;
+    });
+    seen.watch.observe(panel, {childList: true, subtree: true, characterData: true});
+    return seen;
+}"""
+
+
+def _watch_panel(page):
+    """A note, kept in the page, of whether the panel changes from now on.
+    Nothing on the page is changed by it."""
+    try:
+        return page.evaluate_handle(_WATCH_JS, PANEL_SEL)
+    except Exception:
+        return None
+
+
+def _moved(watch) -> bool:
+    if watch is None:
+        return False
+    try:
+        return bool(watch.evaluate("s => s.moved"))
+    except Exception:
+        return False
+
+
+def _unwatch(watch) -> None:
+    if watch is None:
+        return
+    try:
+        watch.evaluate("s => { if (s.watch) s.watch.disconnect(); }")
+        watch.dispose()
+    except Exception:
+        pass
 
 
 def _gone(handle) -> bool:
@@ -537,8 +678,11 @@ def collect_download_docs(page, keep=None) -> List[RawDoc]:
 
     def harvest():
         for row in _rows(page):
-            if not row.date:
-                continue
+            if not _readable(row):
+                # A layout or a label that changed would otherwise leave the
+                # list short and still call it whole.
+                raise ListStopped("a row of the statements table is not one "
+                                  "this can read", docs)
             if not row.account:
                 # Two accounts' statements of one day differ by nothing else.
                 raise ListStopped("a statement's row names no account", docs)
@@ -547,13 +691,18 @@ def collect_download_docs(page, keep=None) -> List[RawDoc]:
             seen.add((row.date, row.account))
             docs.append(_raw(row))
 
-    harvest()                                  # the year on show costs nothing
     shown = _shown_year(page)
     offered = _year_options(page)
     if not shown or shown not in offered:
         # With no picker read, only the year on show would be listed, and
         # that is not the whole list.
         raise ListStopped("the year picker could not be read", docs)
+    # The year on show costs no press, and is read only once its table has
+    # finished, as every other year is (_shows_year). Read sooner, a slow
+    # table would list none of that year's statements.
+    if not _wait_for_year(page, shown):
+        raise ListStopped("the statements of the year on show did not show", docs)
+    harvest()
     years = [y for y in offered if y != shown]
     if keep is not None:
         wanted = [y for y in years if keep(y)]
@@ -569,15 +718,33 @@ def collect_download_docs(page, keep=None) -> List[RawDoc]:
     return docs
 
 
+def statement_identity(iso_date: str) -> Identity:
+    """What the statement of a row dated `iso_date` prints, the last day of
+    its period. A row is dated the day after that period (a row of 11/01
+    holds "Statement Period 10/01 to 10/31"), so the period ends the day
+    before the row. A row of the first of January holds December of the
+    year before.
+
+    The last day alone, one fact. Its first day says nothing more about
+    which statement it is, since both come from the row's one date, and two
+    facts would have to be checked against two kinds of rival apart
+    (core/tests/test_every_app_checks_each_kind_of_rival_apart.py).
+
+    A row dated on any other day is given no fact, since its period cannot
+    be told from it, and a statement with nothing to check is kept for
+    review rather than filed (marcus_docs.download_one)."""
+    try:
+        day = _date.fromisoformat(_checked_date(str(iso_date or "")[:10], "") or "")
+    except ValueError:
+        return Identity()
+    if day.day != 1:
+        return Identity()
+    return Identity(date=(day - timedelta(days=1)).isoformat(), kind="statement")
+
+
 def identity_for(doc) -> Identity:
-    """What a statement's row carries that its file can be checked
-    against, which is nothing. The row is dated the day after the period
-    the statement prints (a row of 11/01 holds "Statement Period 10/01 to
-    10/31"), so its date is nowhere in its own file and is in the next
-    month's, as that one's first day. Checking against it would refuse
-    every statement. An Identity with no fact says so and reads as
-    unchecked."""
-    return Identity()
+    """What a statement's row says its file prints (statement_identity)."""
+    return statement_identity(getattr(doc, "date", "") or "")
 
 
 def statement_request(page, iso_date: str, account: str = "") -> Optional[DocumentRequest]:
@@ -604,7 +771,7 @@ def statement_request(page, iso_date: str, account: str = "") -> Optional[Docume
             return None
 
     want = _account_digits(account)
-    found = [r for r in _rows(page) if r.date == iso_date
+    found = [r for r in _rows(page) if _readable(r) and r.date == iso_date
              and (not want or _account_digits(r.account) == want)]
     if len(found) != 1:
         log.info("%d rows for the statement of %s, where one was wanted",
@@ -619,7 +786,7 @@ def statement_request(page, iso_date: str, account: str = "") -> Optional[Docume
         log.error("refusing a row that holds %d download links", row.links)
         return None
     if not DATE_LABEL_RE.match(row.label) or not is_safe_control(row.label):
-        log.error("refusing a control labeled %r", row.label[:60])
+        log.error("refusing a statement link that is not a date alone")
         return None
     if not is_safe_url(row.href):
         log.error("refusing a statement link that leaves Marcus")
@@ -638,14 +805,16 @@ def statement_request(page, iso_date: str, account: str = "") -> Optional[Docume
         href = link.evaluate("e => e.href")
         if (now, account, href) != (row.label, row.account, row.href):
             raise RuntimeError("the row no longer holds this statement's link")
-        link.click(timeout=8000)
+        pressing.click(page, link, css=DOWNLOAD_LINK_SEL,
+                       what="a statement's date link", words=_words(),
+                       step="download a statement")
 
     try:
         link.scroll_into_view_if_needed(timeout=4000)
     except Exception:
         pass
     return DocumentRequest(trigger=press,
-                           expect=Identity(),
+                           expect=statement_identity(iso_date),
                            close_new_tabs=True,
                            hints=(DOWNLOAD,))
 

@@ -25,6 +25,7 @@ from paperpull_core import delivery
 from paperpull_core import identity
 from paperpull_core import failure
 from paperpull_core import listing
+from paperpull_core import pressing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import tabs
@@ -58,6 +59,14 @@ from storage import (PROJECT_DIR, CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore,
 log = logging.getLogger("marcus_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
+
+# Why a statement that arrived was kept for review, by what the check of
+# its period said (paperpull_core.identity).
+NOT_VERIFIED = {
+    identity.REFUSED: "its text names another statement's period better than its own",
+    identity.UNREADABLE: "it holds no text to check its period against",
+    "": "its period could not be checked in its own text",
+}
 
 
 def ask(prompt: str) -> str:
@@ -227,7 +236,8 @@ class App:
             # address also matches "provider.com.phish.example".
             live = [p for p in ctx.pages if not p.is_closed()]
             marcus = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = marcus[0] if marcus else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, marcus,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
@@ -653,6 +663,15 @@ class App:
             return
 
         doc.pdf_size, doc.pdf_pages = result.size_bytes, result.page_count
+        # Filed only once its text names the period its row says it holds
+        # (site.statement_identity). One that reads as another statement's,
+        # one with no text and one that could not be told apart from a
+        # neighbor are kept for a person to look at, never filed as checked.
+        told = got.verdict
+        outcome = told.outcome if told is not None else identity.UNCHECKED
+        if outcome != identity.VERIFIED:
+            self._to_review(doc, out_path, NOT_VERIFIED.get(outcome, NOT_VERIFIED[""]), told)
+            return
         doc.downloaded_ok = True   # done for good, even if the file is deleted later
         self._record(doc, State.COMPLETED)
         self.journal.checkpoint('a document is saved')
@@ -669,6 +688,43 @@ class App:
         else:
             self.stats["other"] += 1
         print(f"  Saved: {out_path.name}")
+
+    def _to_review(self, doc: Document, out_path: Path, why: str, verdict=None) -> None:
+        """Keep a statement for a person to look at, out of the archive.
+
+        Moved to Manual Review, and when it cannot be moved it is removed,
+        so it is never left under the name of the statement it was listed
+        as. Its record says which, and the next run asks for one that was
+        not kept."""
+        try:
+            Path(self.paths.manual_review).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        review = unique_path(self.paths.manual_review, out_path.name,
+                             self.config["max_path_length"])
+        try:
+            out_path.replace(review)
+            kept = review
+        except OSError as e:
+            log.info("could not move the statement to Manual Review: %s", type(e).__name__)
+            try:
+                out_path.unlink()
+                kept = None
+            except OSError as gone:
+                log.info("could not remove it either: %s", type(gone).__name__)
+                kept = out_path
+                why += ", and it is still where it was saved"
+        if kept is None:
+            doc.pdf_path = doc.pdf_filename = ""
+            why += ", and it could not be moved to Manual Review, so it was not kept"
+        else:
+            doc.pdf_path, doc.pdf_filename = str(kept), kept.name
+        self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
+        self._write_row(doc, "Not checked", "Needs Manual Review")
+        self.write_failure("check the saved statement", "the statement was not verified",
+                           postmortem={"identity": verdict.report()} if verdict else None)
+        self.stats["manual_review"] += 1
+        print(f"  !! Kept for review, since {why}.")
 
     # -- records -----------------------------------------------------------
 
@@ -831,8 +887,11 @@ class App:
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
-                      postmortem: dict = None) -> None:
+                      postmortem: dict = None, extra: dict = None) -> None:
         """What the page looked like when this went wrong, to a file.
+
+        `extra` holds only this program's own words, counts and yes or no,
+        such as the facts of a stop at a press (pressing.stop_run).
 
         Written without anybody having to know to ask for it, because a
         tester who has to be told to run a second command is a tester who
@@ -843,7 +902,10 @@ class App:
         is still sitting on the thing that broke."""
         if self.stats.get("failure_files"):
             return
-        extra = {"postmortem": postmortem} if postmortem else None
+        extra = dict(extra or {})
+        if postmortem:
+            extra["postmortem"] = postmortem
+        extra = extra or None
         # A checkpoint at the moment it gave up. It is also what makes the
         # journal when nothing had written to it yet, and every tester file
         # sent in on 2026-09-25 came back without one for that reason.
@@ -902,6 +964,7 @@ class App:
         words = words_for('Marcus', site)
         page = self.page()
         info = {"timestamp": now_iso()}
+        stopped = None
         try:
             found = site.goto_documents(page)
             info["documents_page_found"] = found
@@ -947,10 +1010,18 @@ class App:
                                          "safe": site.is_safe_control(t)})
             info["controls"] = controls
             shared_folder.write_bytes(str(self.paths.diagnostics / "diagnose-documents.png"), page.screenshot(full_page=True))
+        except pressing.Stop as stop:
+            # Something over the year picker ends the look there, and the
+            # file still says what was seen and why it stopped.
+            stopped = stop
+            info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
         except Exception as e:
             info["error"] = str(e)
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
+        if stopped is not None:
+            # The stop's own words, as a run says them.
+            pressing.say(stopped)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
@@ -1090,6 +1161,11 @@ def main(argv=None):
         else:
             build_parser().print_help()
             return 0
+    except pressing.Stop as stop:
+        # Something over the year picker or a statement's link, or a press
+        # that did not go through, stops the run here, with the reason said
+        # and the failure file written.
+        pressing.stop_run(app, stop)
     except KeyboardInterrupt:
         print("\nStopped by user. Progress saved.")
         return 130

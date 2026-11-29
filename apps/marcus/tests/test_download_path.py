@@ -7,6 +7,7 @@ page and the site layer stubbed and the capture replaced by
 paperpull_core.testkit, which holds every call to deliver's real
 signature. Every value here is invented.
 """
+import dataclasses
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -16,7 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import marcus_docs as app_mod
 import marcus_site as site
-from paperpull_core import delivery
+import pytest
+
+from paperpull_core import delivery, identity
 from paperpull_core.journal import Journal
 from paperpull_core.testkit import StrictDelivery
 
@@ -66,24 +69,38 @@ def _app(tmp_path, monkeypatch):
     return app, failures, asked
 
 
+def _told(monkeypatch, outcome):
+    """The capture stood in for answers with this check's `outcome`, as
+    the real one does once it has read the statement's text."""
+    stand_in = delivery.deliver
+
+    def deliver(*a, **kw):
+        got = stand_in(*a, **kw)
+        found = ("date",) if outcome == identity.VERIFIED else ()
+        return dataclasses.replace(
+            got, verdict=identity.Verdict(outcome, ("date", "start"), found, 400))
+    monkeypatch.setattr(delivery, "deliver", deliver)
+
+
 def _docs():
     return [app_mod.Document(title="Online Savings Statement",
                              category="Statement",
-                             summary="Online Savings Statement x4417",
-                             date=d, account="x4417")
-            for d in ("2026-08-31", "2026-07-31", "2026-06-30")]
+                             summary="Online Savings Statement x1111",
+                             date=d, account="x1111")
+            for d in ("2026-03-01", "2026-02-01", "2026-01-01")]
 
 
 def test_a_run_reaches_the_capture_with_arguments_it_accepts(
         tmp_path, monkeypatch):
     spy = StrictDelivery().install(monkeypatch)
+    _told(monkeypatch, identity.VERIFIED)
     app, failures, asked = _app(tmp_path, monkeypatch)
     app.process(_docs())
     assert [c.name for c in spy.calls] == ["deliver"] * 3
     assert app.stats["failed"] == 0, "a call the capture refused"
     assert len(app.stats["new_files"]) == 3 and not failures
-    assert asked == [("2026-08-31", "x4417"), ("2026-07-31", "x4417"),
-                     ("2026-06-30", "x4417")]
+    assert asked == [("2026-03-01", "x1111"), ("2026-02-01", "x1111"),
+                     ("2026-01-01", "x1111")]
     first = spy.calls[0].arguments
     assert first["rivals"], "the rows it could be confused with never arrived"
     assert first["strict"] is True
@@ -92,10 +109,11 @@ def test_a_run_reaches_the_capture_with_arguments_it_accepts(
 
 def test_a_saved_statement_is_named_for_its_account(tmp_path, monkeypatch):
     StrictDelivery().install(monkeypatch)
+    _told(monkeypatch, identity.VERIFIED)
     app, _, _ = _app(tmp_path, monkeypatch)
     app.process(_docs()[:1])
     assert [Path(p).name for p in app.stats["new_files"]] == [
-        "2026-08-31 Marcus Online Savings Statement X4417.pdf"]
+        "2026-03-01 Marcus Online Savings Statement X1111.pdf"]
 
 
 def test_nothing_arriving_is_a_capture_failure_and_is_not_pressed_again(
@@ -134,10 +152,34 @@ def test_a_row_recorded_from_the_page_keeps_its_account(tmp_path, monkeypatch):
     app.discovery = _Discovery()
     app.rules = app_mod.doc_types.load_rules()
     app.args = type("A", (), {"start_date": None})()
-    for account in ("x4417", "x0926"):
+    for account in ("x1111", "x2222"):
         raw = site.RawDoc(title="Online Savings Statement", account=account,
-                          date_text="2026-08-31", kind="statement")
+                          date_text="2026-01-01", kind="statement")
         assert app._record_rawdoc(raw, site.DOCUMENTS_URL) == 1
     assert len(kept) == 2
     assert sorted(r["summary"] for r in kept.values()) == [
-        "Online Savings Statement x0926", "Online Savings Statement x4417"]
+        "Online Savings Statement x1111", "Online Savings Statement x2222"]
+
+
+@pytest.mark.parametrize("outcome", [identity.UNREADABLE, identity.UNCHECKED,
+                                     identity.REFUSED, None])
+def test_a_statement_not_verified_is_kept_for_review_and_never_filed(
+        tmp_path, monkeypatch, outcome):
+    """A statement with no text to read, one that could not be told apart
+    from another and one that reads as another's are each kept in Manual
+    Review, never filed under the name of the statement it was listed as
+    and never counted as saved. The press is not made again."""
+    spy = StrictDelivery().install(monkeypatch)
+    if outcome is not None:
+        _told(monkeypatch, outcome)
+    app, failures, _ = _app(tmp_path, monkeypatch)
+    recorded = []
+    app._record = lambda doc, state, notes="": recorded.append(state)
+    app._write_row = lambda *a, **kw: None
+    app.process(_docs()[:1])
+    assert len(spy.calls) == 1
+    assert not app.stats["new_files"], "it was filed as checked"
+    assert app.stats["manual_review"] == 1 and failures
+    assert recorded[-1] == app_mod.State.NEEDS_MANUAL_REVIEW
+    assert not list(tmp_path.glob("*.pdf")), "a copy was left under its name"
+    assert len(list((tmp_path / "review").glob("*.pdf"))) == 1

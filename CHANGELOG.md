@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **Marcus by Goldman Sachs account statements (#254, #255).** Statement PDFs from the Account Statements tab of Marcus's
+  Documents page, every year its year picker offers, for each account the
+  table lists. Sign in with Open sign-in window, then Try the newest few
+  first and Get new documents. Each statement's date link is pressed once
+  and its download caught. A statement is filed only when its text names the
+  period its row stands for, the month before the row's date, and one that
+  does not is kept in Manual Review. A year whose table never finishes, or a
+  row it cannot read, stops the list rather than leave it short. Tax Forms
+  are not read yet. Port 9327. Contributed by @dertbv.
+
 ### Fixed
 - **Coinbase says plainly when its pages are not in English (#257, thanks
   @OberstK).** Coinbase is read by its own English words, so on a page in

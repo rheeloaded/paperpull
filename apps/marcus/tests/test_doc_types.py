@@ -80,16 +80,16 @@ def test_a_link_that_says_more_than_a_date_is_not_a_statement():
 # -- accounts -------------------------------------------------------------
 
 def test_a_masked_account_keeps_the_digits_that_tell_it_apart():
-    assert site.account_label("****4417") == "x4417"
-    assert site.account_label("•••• 0926") == "x0926"
+    assert site.account_label("****1111") == "x1111"
+    assert site.account_label("•••• 2222") == "x2222"
     assert site.account_label("") == ""
 
 
 # -- filenames ------------------------------------------------------------
 
 def test_statement_filename():
-    assert build_pdf_filename("2026-08-31", "Online Savings Statement x4417", "") == \
-        "2026-08-31 Marcus Online Savings Statement X4417.pdf"
+    assert build_pdf_filename("2026-08-31", "Online Savings Statement x1111", "") == \
+        "2026-08-31 Marcus Online Savings Statement X1111.pdf"
 
 
 # -- SAFETY: the read-only savings-account guard --------------------------
@@ -145,7 +145,7 @@ class _Page:
     url = site.DOCUMENTS_URL
 
 
-def _row(date, account="x4417", index=0):
+def _row(date, account="x1111", index=0):
     label = "%s/%s/%s" % (date[5:7], date[8:10], date[:4])
     return site.Row(index=index, account=account, product="Online Savings",
                     date=date, label=label,
@@ -156,8 +156,8 @@ def _row(date, account="x4417", index=0):
 def picker(monkeypatch):
     """A table of two years, the newer on show, with no browser."""
     state = {"year": "2026", "selected": [], "refuse": set()}
-    tables = {"2026": [_row("2026-08-31"), _row("2026-07-31", index=1)],
-              "2025": [_row("2025-12-31"), _row("2025-12-31", "x0926", 1)],
+    tables = {"2026": [_row("2026-02-01"), _row("2026-01-01", index=1)],
+              "2025": [_row("2025-12-01"), _row("2025-12-01", "x2222", 1)],
               "2024": []}
     monkeypatch.setattr(site, "_list_shows", lambda page: True)
     monkeypatch.setattr(site, "_rows", lambda page: tables[state["year"]])
@@ -179,8 +179,8 @@ def test_every_year_is_read_and_the_year_on_show_is_not_selected(picker):
     docs = site.collect_download_docs(_Page(), keep=None)
     assert picker["selected"] == ["2025", "2024"]
     assert [(d.date_text, d.account) for d in docs] == [
-        ("2026-08-31", "x4417"), ("2026-07-31", "x4417"),
-        ("2025-12-31", "x4417"), ("2025-12-31", "x0926")]
+        ("2026-02-01", "x1111"), ("2026-01-01", "x1111"),
+        ("2025-12-01", "x1111"), ("2025-12-01", "x2222")]
     assert {d.title for d in docs} == {"Online Savings Statement"}
     assert not any(d.href for d in docs), "an address was kept in the record"
 
@@ -192,8 +192,8 @@ def test_a_scoped_run_never_selects_a_year_it_will_throw_away(picker):
 
 def test_two_accounts_with_a_statement_of_one_day_are_two_documents(picker):
     docs = site.collect_download_docs(_Page(), keep=lambda y: y == "2025")
-    same_day = [d.account for d in docs if d.date_text == "2025-12-31"]
-    assert same_day == ["x4417", "x0926"]
+    same_day = [d.account for d in docs if d.date_text == "2025-12-01"]
+    assert same_day == ["x1111", "x2222"]
 
 
 def test_a_picker_that_could_not_be_read_stops_the_listing(picker, monkeypatch):
@@ -204,7 +204,7 @@ def test_a_picker_that_could_not_be_read_stops_the_listing(picker, monkeypatch):
 
 
 def test_a_row_that_names_no_account_stops_the_listing(picker, monkeypatch):
-    monkeypatch.setattr(site, "_rows", lambda page: [_row("2026-08-31", "")])
+    monkeypatch.setattr(site, "_rows", lambda page: [_row("2026-02-01", "")])
     with pytest.raises(site.ListStopped):
         site.collect_download_docs(_Page(), keep=None)
 
@@ -215,4 +215,64 @@ def test_a_year_the_table_would_not_show_stops_the_listing(picker):
     with pytest.raises(site.ListStopped) as stopped:
         site.collect_download_docs(_Page(), keep=None)
     kept = [d.date_text for d in stopped.value.docs]
-    assert kept == ["2026-08-31", "2026-07-31"], "what was read is kept"
+    assert kept == ["2026-02-01", "2026-01-01"], "what was read is kept"
+
+
+# -- a row of the table that is not a statement row stops the list ---------
+
+class _RawPage:
+    """A page whose table is `raw`, read the way the site layer reads it."""
+    url = site.DOCUMENTS_URL
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    def evaluate(self, js, arg=None):
+        return self.raw
+
+    def wait_for_timeout(self, ms):
+        pass
+
+
+def _raw_row(cells, label, links=1):
+    return {"cells": cells, "links": links, "label": label,
+            "href": site.BASE + "/api/invented/document/1"}
+
+
+GOOD = _raw_row(["****1111", "Online Savings", "02/01/2026"], "02/01/2026")
+
+
+@pytest.fixture
+def one_year(monkeypatch):
+    monkeypatch.setattr(site, "_list_shows", lambda page: True)
+    monkeypatch.setattr(site, "_shown_year", lambda page: "2026")
+    monkeypatch.setattr(site, "_year_options", lambda page: ["2026"])
+    monkeypatch.setattr(site, "_says_empty", lambda page: False)
+
+
+def test_a_header_row_with_no_cells_is_passed_over(one_year):
+    docs = site.collect_download_docs(_RawPage([_raw_row([], "", 0), GOOD]))
+    assert [d.date_text for d in docs] == ["2026-02-01"]
+
+
+@pytest.mark.parametrize("odd", [
+    _raw_row(["****1111", "01/01/2026"], "01/01/2026"),
+    _raw_row(["****1111", "Online Savings", "Statement"], "Statement 01/01/2026"),
+    _raw_row(["****1111", "Online Savings", "01/01/2026"], "", links=0),
+], ids=["short", "not-a-date", "no-link"])
+def test_a_row_this_cannot_read_stops_the_listing(one_year, odd):
+    """A layout or a label that changed would leave the list short, and a
+    short list is not called whole."""
+    with pytest.raises(site.ListStopped) as stopped:
+        site.collect_download_docs(_RawPage([GOOD, odd]))
+    assert [d.date_text for d in stopped.value.docs] == ["2026-02-01"]
+
+
+# -- the year picker's own guard -------------------------------------------
+
+def test_the_year_picker_is_safe_only_as_a_year_or_its_own_name():
+    assert site.is_safe_picker_control("2025")
+    assert site.is_safe_picker_control("Date Range")
+    for label in ["Transfer money", "2025 Transfer", "Close account",
+                  "Account settings", "", "Next"]:
+        assert not site.is_safe_picker_control(label), label

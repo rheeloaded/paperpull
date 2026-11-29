@@ -7,6 +7,7 @@ request for a statement in the same run. Every value here is invented.
 """
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,8 +19,8 @@ from paperpull_core import delivery
 
 
 class _Doc:
-    date = "2026-07-31"
-    account = "x4417"
+    date = "2026-01-01"
+    account = "x1111"
     category = "Statement"
 
 
@@ -65,7 +66,7 @@ def test_a_statement_is_asked_for_by_its_date_and_its_account(wiring):
     wiring(r)
     got = r._deliver_statement(None, _Doc(), Path("x.pdf"))
     assert got.outcome == delivery.SAVED
-    assert r.asked == [("2026-07-31", "x4417")]
+    assert r.asked == [("2026-01-01", "x1111")]
     assert r.delivered == 1
 
 
@@ -89,10 +90,19 @@ def test_no_row_at_all_delivers_nothing(wiring):
 
 # -- and the route itself ------------------------------------------------------
 
-def test_the_row_date_is_not_checked_against_the_file():
-    """A row is dated the day after the period its statement prints, so
-    the date is not in its own file and is in the next month's."""
-    assert not site.identity_for(_Doc()).is_checkable()
+def test_a_row_is_checked_against_the_period_its_statement_prints():
+    """A row is dated the day after the period its statement prints, so a
+    row of the first of January holds December of the year before."""
+    told = site.identity_for(_Doc())
+    assert (told.date, told.start) == ("2025-12-31", "")
+    assert told.is_checkable()
+
+
+@pytest.mark.parametrize("date", ["2026-01-15", "", "2026-02-30", "soon"])
+def test_a_row_not_dated_the_first_is_left_unchecked(date):
+    """Its period cannot be told, and an unchecked statement is kept for
+    review rather than filed."""
+    assert not site.identity_for(SimpleNamespace(date=date)).is_checkable()
 
 
 class _NoPage:
@@ -105,13 +115,13 @@ class _NoPage:
 
 
 def _refusal(monkeypatch, **changed):
-    row = dict(index=0, account="x4417", product="Online Savings",
-               date="2026-07-31", label="07/31/2026",
+    row = dict(index=0, account="x1111", product="Online Savings",
+               date="2026-01-01", label="01/01/2026",
                href=site.BASE + "/api/invented/document/7", links=1)
     row.update(changed)
     monkeypatch.setattr(site, "_list_shows", lambda page: True)
     monkeypatch.setattr(site, "_rows", lambda page: [site.Row(**row)])
-    return site.statement_request(_NoPage(), "2026-07-31", "x4417")
+    return site.statement_request(_NoPage(), "2026-01-01", "x1111")
 
 
 def test_a_row_with_nothing_wrong_is_reached_for(monkeypatch):
@@ -134,13 +144,13 @@ def test_a_row_with_two_links_is_refused(monkeypatch):
 
 
 def test_a_row_of_another_account_is_not_this_statement(monkeypatch):
-    assert _refusal(monkeypatch, account="x0926") is None
+    assert _refusal(monkeypatch, account="x2222") is None
 
 
 def test_the_same_statement_listed_twice_is_refused(monkeypatch):
-    twin = site.Row(index=0, account="x4417", product="Online Savings",
-                    date="2026-07-31", label="07/31/2026",
+    twin = site.Row(index=0, account="x1111", product="Online Savings",
+                    date="2026-01-01", label="01/01/2026",
                     href=site.BASE + "/api/invented/document/7", links=1)
     monkeypatch.setattr(site, "_list_shows", lambda page: True)
     monkeypatch.setattr(site, "_rows", lambda page: [twin, twin])
-    assert site.statement_request(_NoPage(), "2026-07-31", "x4417") is None
+    assert site.statement_request(_NoPage(), "2026-01-01", "x1111") is None
