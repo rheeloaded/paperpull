@@ -579,11 +579,26 @@ def is_english_lang(lang: str) -> bool:
     return bool(_ENGLISH_LANG_RE.match((lang or "").strip().lower()))
 
 
-def page_language(page) -> Tuple[bool, bool]:
+def _rows_read_as_english(rows: list) -> bool:
+    """Whether statement rows drawn on a page that names no language read
+    as English. A "Last 30 days" row does, and so does a list whose every
+    row reads as an English month, since an account with no recent
+    activity may draw no "Last 30 days" row."""
+    labels = [(r.get("label") or "") for r in rows]
+    if _ENGLISH_ROW in labels:
+        return True
+    return bool(labels) and all(month_to_iso(lab) for lab in labels)
+
+
+def page_language(page, rows_optional: bool = False) -> Tuple[bool, bool]:
     """(lang set, English) for the page as it stands, nothing pressed. A
     lang that is set decides, whatever the rows say. With none set, the
-    page is English only when a statement row reads "Last 30 days". A lang
-    that cannot be read raises ListStopped, never taken for English."""
+    rows decide (_rows_read_as_english), and a page that draws no statement
+    row at all raises ListStopped, since a list still drawing says nothing
+    about its language. With `rows_optional`, for a step that reads no
+    statement row, such a page is let through and the lang alone decides.
+    A lang that cannot be read raises ListStopped, never taken for
+    English."""
     try:
         lang = page.evaluate(_LANG_JS)
     except Exception as e:
@@ -592,13 +607,18 @@ def page_language(page) -> Tuple[bool, bool]:
         raise ListStopped("the page's language could not be read")
     if lang.strip():
         return True, is_english_lang(lang)
-    return False, any((r.get("label") or "") == _ENGLISH_ROW for r in _read_rows(page))
+    rows = _read_rows(page)
+    if not rows:
+        if rows_optional:
+            return False, True
+        raise ListStopped("the statements list did not show")
+    return False, _rows_read_as_english(rows)
 
 
-def ensure_english(page) -> None:
+def ensure_english(page, rows_optional: bool = False) -> None:
     """Raise NotEnglish unless the page reads as English (page_language).
     Called before anything is pressed or fetched on the statements page."""
-    lang_set, english = page_language(page)
+    lang_set, english = page_language(page, rows_optional)
     if not english:
         raise NotEnglish("the Coinbase page is not in English" if lang_set
                          else "the Coinbase page names no language and shows no English row")
@@ -1326,11 +1346,12 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     again, raises ListStopped, since every document after this one reads
     the same page."""
     out_path = Path(out_path)
-    # Before any press or fetch, on the page the caller opened (#257).
-    ensure_english(page)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     t = (title or "").strip()
     if _TAX_TITLE_RE.match(t):
+        # The tax list's own link reads no page words, so only a page that
+        # names another language stops it, not a list still drawing (#257).
+        ensure_english(page, rows_optional=True)
         return _fetch_tax_pdf(page, t, out_path, trace, document_id)
     c = _CARD_TITLE_RE.match(t)
     if c:
@@ -1342,6 +1363,10 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
             if looks_signed_out(page):
                 raise SessionExpired("the statements page answered as signed out")
             raise ListStopped("the statements page did not open")
+        # On the page loaded for it, before the Credit Card tab is pressed.
+        # It waits for the tab, not the Transactions rows, so rows are not
+        # needed, and the tab is found only by its English label (#257).
+        ensure_english(page, rows_optional=True)
         return _take_card_statement(page, c.group(1), iso_date, out_path, trace)
     m = _STATEMENT_TITLE_RE.match(t)
     if not m:
@@ -1356,6 +1381,8 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
         if looks_signed_out(page):
             raise SessionExpired("the statements page answered as signed out")
         raise ListStopped("the statements page did not open")
+    # On the page loaded for this press, before it (#257).
+    ensure_english(page)
     return _catch_statement(page, dl_dir, m.group(1), out_path, trace)
 
 

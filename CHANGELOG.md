@@ -18,8 +18,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   another language it stops and asks you to set Coinbase's language to
   English. Nothing is saved from that page, and the failure file gives this
   stop a reason of its own. A list that stops partway now counts its
-  statements and its tax documents apart, so a list of no statement says
-  so. The guard is unchanged.
+  statements and its tax documents apart, so a list with no statements
+  shows 0. The guard is unchanged.
 - **A shared file shapes an identifier whole (#254, thanks @dertbv).** A
   recording kept two real characters of an account id, the "be" of a
   GUID's group "be99", since "be" is a word of the list and the group was

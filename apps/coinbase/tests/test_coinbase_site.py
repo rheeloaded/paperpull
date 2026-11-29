@@ -2368,7 +2368,7 @@ class PageNotInEnglish(unittest.TestCase):
     def test_an_empty_lang_needs_the_english_row(self):
         site.ensure_english(LangPage("", MONTHS_SHOWN))
         site.ensure_english(LangPage("  ", MONTHS_SHOWN))
-        for rows in (GERMAN_ROWS, [row("", 0)], []):
+        for rows in (GERMAN_ROWS, [row("", 0)]):
             with self.assertRaises(NOT_ENGLISH):
                 site.ensure_english(LangPage("", rows))
 
@@ -2563,3 +2563,98 @@ class PageNotInEnglish(unittest.TestCase):
         reasons = re.findall(r"""write_failure\(\s*["'][^"']+["']\s*,\s*["']([^"']+)["']""", source)
         self.assertIn(LANGUAGE_REASON, reasons)
         self.assertEqual(len(reasons), len(set(reasons)), reasons)
+
+
+class EmptyLangOnTheDownloadPath(unittest.TestCase):
+    """A page that names no language is judged by the rows it draws, and a
+    list still drawing is not taken for a page in another language. The
+    review of #257 found a slow list read as German on the way to a
+    document."""
+
+    TAX = CardListLeft.TAX
+    CARD = "Coinbase One Card Statement September 2031"
+
+    def bill(self, page, title, iso):
+        with tempfile.TemporaryDirectory() as td:
+            return site.download_bill(page, Path(td), iso, Path(td) / "x.pdf", title=title,
+                                      trace=[], document_id="form-invented-0001")
+
+    def test_a_list_that_has_not_drawn_is_not_another_language(self):
+        with self.assertRaises(site.ListStopped) as stop:
+            site.ensure_english(LangPage("", []))
+        self.assertNotIsInstance(stop.exception, NOT_ENGLISH)
+        self.assertIn("the statements list did not show", str(stop.exception))
+        site.ensure_english(LangPage("", []), rows_optional=True)
+        with self.assertRaises(NOT_ENGLISH):
+            site.ensure_english(LangPage("de", []), rows_optional=True)
+
+    def test_english_months_without_the_last_30_days_row_are_english(self):
+        site.ensure_english(LangPage("", [row("September 2026", 0), row("August 2026", 1)]))
+        for rows in ([row("September 2026", 0), row("Oktober 2026", 1)],
+                     [row("", 0), row("September 2026", 1)]):
+            with self.assertRaises(NOT_ENGLISH):
+                site.ensure_english(LangPage("", rows))
+
+    def test_a_tax_document_is_fetched_while_the_list_is_still_drawing(self):
+        page = LangPage("", [], shows=False)
+        with mock.patch.object(site, "_fetch_tax_pdf", return_value=True) as fetch:
+            self.assertTrue(self.bill(page, self.TAX, "2025-12-31"))
+        self.assertEqual(fetch.call_count, 1)
+
+    def test_a_slow_list_stops_a_statement_as_a_page_that_did_not_open(self):
+        page = LangPage("", [], shows=False)
+        with mock.patch.object(site, "_catch_statement") as catch:
+            with self.assertRaises(site.ListStopped) as stop:
+                self.bill(page, "Monthly Statement September 2026", "2026-09-30")
+        self.assertNotIsInstance(stop.exception, NOT_ENGLISH)
+        self.assertIn("the statements page did not open", str(stop.exception))
+        self.assertEqual(catch.call_count, 0)
+
+    def test_a_slow_list_in_a_run_gives_no_language_message(self):
+        from contextlib import redirect_stdout
+        import io
+        app, failures = built_app(self)
+        app._delay = lambda *a, **k: None
+        page = LangPage("", [], shows=False)
+        app._on_its_site = lambda: page
+        doc = docs.Document(title="Monthly Statement September 2026", category="Statement",
+                            summary="Monthly Statement", date="2026-09-30")
+        with mock.patch.object(site, "_catch_statement") as catch, \
+                redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit):
+            app.process([doc])
+        self.assertNotIn("language", said.getvalue())
+        self.assertEqual(failures, [("read the documents list again", "the list changed or stopped")])
+        self.assertEqual(catch.call_count, 0)
+
+    def test_the_statement_check_reads_the_page_loaded_for_the_press(self):
+        """The page as reloaded decides. English rows are pressed, German
+        rows drawn on the reload stop before the press."""
+        for rows, pressed in ((MONTHS_SHOWN, 1), (GERMAN_ROWS, 0)):
+            page = LangPage("", [])
+            drawn = list(rows)
+
+            def goto(url, **kw):
+                page.loads.append(url)
+                page.rows = drawn
+            page.goto = goto
+            with mock.patch.object(site, "_catch_statement", return_value=True) as catch:
+                if pressed:
+                    self.assertTrue(self.bill(page, "Monthly Statement September 2026", "2026-09-30"))
+                else:
+                    with self.assertRaises(NOT_ENGLISH):
+                        self.bill(page, "Monthly Statement September 2026", "2026-09-30")
+            self.assertEqual(catch.call_count, pressed)
+            self.assertEqual(page.loads, [site.STATEMENTS_URL])
+
+    def test_a_card_statement_with_no_transactions_list_is_not_another_language(self):
+        page = LangPage("", [])
+        with mock.patch.object(site, "load_statements_for_card", return_value=True), \
+                mock.patch.object(site, "_take_card_statement", return_value=True) as take:
+            self.assertTrue(self.bill(page, self.CARD, "2031-09-04"))
+        self.assertEqual(take.call_count, 1)
+        page = LangPage("fr", [])
+        with mock.patch.object(site, "load_statements_for_card", return_value=True), \
+                mock.patch.object(site, "_take_card_statement") as take, \
+                self.assertRaises(NOT_ENGLISH):
+            self.bill(page, self.CARD, "2031-09-04")
+        self.assertEqual(take.call_count, 0)
