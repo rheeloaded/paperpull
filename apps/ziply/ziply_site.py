@@ -518,8 +518,10 @@ def _open(page, timeout_ms: Optional[int] = None) -> _Session:
     try:
         try:
             while not got and loads < BILLING_LOADS:
-                # A sign-in page is not loaded past, it is the answer.
-                if loads and looks_signed_out(page):
+                # A sign-in page is not loaded past, it is the answer, and
+                # neither is a security or throttling check, which loading
+                # again could only make worse.
+                if loads and (looks_signed_out(page) or detect_security_challenge(page)):
                     break
                 loads += 1
                 try:
@@ -561,13 +563,20 @@ def _open(page, timeout_ms: Optional[int] = None) -> _Session:
     _keep_private(accounts)
     if len(accounts) != 1:
         raise SeveralAccounts(len(accounts))
-    req = got[0]
-    try:
-        headers = {k: v for k, v in req.all_headers().items() if k.lower() in _CARRIED_HEADERS and v}
-    except Exception as e:
-        raise ListStopped(f"the page's own request could not be read ({type(e).__name__})", None,
-                          {"check": "the page account request could not be read",
-                           "error": type(e).__name__.lower()})
+    # The headers of the first account request heard that carries the
+    # authorization, since the page's billStatements may be heard before its
+    # billingDetails and need not carry it.
+    headers = {}
+    for req in got:
+        try:
+            carried = {k: v for k, v in req.all_headers().items() if k.lower() in _CARRIED_HEADERS and v}
+        except Exception as e:
+            raise ListStopped(f"the page's own request could not be read ({type(e).__name__})", None,
+                              {"check": "the page account request could not be read",
+                               "error": type(e).__name__.lower()})
+        if carried.get("authorization"):
+            headers = carried
+            break
     if not headers.get("authorization"):
         raise ListStopped("the page's own account request carried no authorization", None,
                           {"check": "the page account request carried no authorization"})

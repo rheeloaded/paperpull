@@ -28,7 +28,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   bills request names the account too, still one account only. Two loads
   that both stall stop with words of their own, Billing did not finish
   loading, and the failure file and Diagnose say how many times it was
-  loaded and how many account requests were seen. A sign-in page still
+  loaded and how many requests to the account API it made. A sign-in page still
   stops the run as signed out, and a page that stalls is never taken as
   signed in.
 - **A shared file shapes an identifier whole (#254, thanks @dertbv).** A

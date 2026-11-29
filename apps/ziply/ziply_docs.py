@@ -471,12 +471,14 @@ class App:
         # run's own before anything asks about the session, since that tab
         # starts blank, off the site, and the session check stops on a tab
         # off the site. A tab of another site is never used.
-        page = self._on_its_site()
         # Billing is then opened and its list read in one go by the site
         # layer, so a sign-out anywhere on the way reaches the boundary
         # below and stops the run, rather than a prompt to sign in again.
-        self.check_session(page)
+        # A Billing that did not finish loading in the tab opened for it
+        # stops there too, with no second opening (#251).
         try:
+            page = self._on_its_site()
+            self.check_session(page)
             docs = site.collect_download_docs(page)
         except site.SessionExpired:
             self.session_ended()
@@ -579,8 +581,17 @@ class App:
                                 self._open_documents)
 
     def _open_documents(self, page):
-        """Billing, opened by its address the way discovery opens it."""
-        if not site.goto_documents(page):
+        """Billing, opened by its address the way discovery opens it. It is
+        opened again only after the sign-in page, once check_session has
+        asked about it. A Billing that did not finish loading has been
+        loaded twice already, so it stops the run there rather than wait as
+        long again (#251)."""
+        if site.goto_documents(page):
+            return
+        stop = site.open_stop()
+        if isinstance(stop, site.BillingStalled):
+            raise stop
+        if isinstance(stop, site.SessionExpired):
             self.check_session(page)
             site.goto_documents(page)
 

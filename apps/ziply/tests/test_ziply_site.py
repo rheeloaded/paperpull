@@ -214,6 +214,9 @@ class StallsFor(Page):
     def reload(self, **k):
         self._load("reload")
 
+    def is_closed(self):
+        return False
+
     def locator(self, sel):
         signed_out = self.password or "login" in (self.url or "").lower()
         return Locator(1 if "password" in sel and signed_out else 0)
@@ -1094,6 +1097,62 @@ class BillingStalls(unittest.TestCase):
         self.assertIn(STALLED, written)
         for word in (canary, "zebulon", "zebulonQuery", "canary", "4417", "customerContact", "billStatements"):
             self.assertNotIn(word, everything, word)
+
+    # The review of 2a478a56
+
+    def test_the_headers_are_the_first_heard_with_the_authorization(self):
+        """billStatements heard first without the authorization stopped the
+        list, where billingDetails after it carried it."""
+        page = StallsFor(0, answer=[statements_req(headers={"content-type": "application/json"}), Req()])
+        self.assertEqual(len(site.collect_download_docs(page)), 3)
+        self.assertEqual(page.asked[0][1], {"authorization": FAKE_TOKEN, "requestid": "r-0"})
+
+    def _opening(self, page):
+        app = make_app(tempfile.mkdtemp(), "--discover")
+        app.page = lambda: page
+        app.asked = 0
+
+        def check(p):
+            app.asked += 1
+        app.check_session = check
+        return app
+
+    def test_a_billing_that_never_loads_is_opened_once_in_the_tab_opened_for_it(self):
+        """The tab opened for the run loaded Billing twice, the session was
+        checked, Billing was loaded twice more, and Discover loaded it twice
+        again, six loads of 45 s each."""
+        page = StallsFor(99)
+        app = self._opening(page)
+        with self.assertRaises(site.BillingStalled):
+            app._on_its_site()
+        self.assertEqual((page.loads, app.asked), (2, 0))
+        page = StallsFor(99)
+        app = self._opening(page)
+        with redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit) as ended:
+            app.cmd_discover()
+        self.assertEqual((ended.exception.code, page.loads), (1, 2))
+        self.assertIn("did not finish loading", said.getvalue())
+        files = list(app.paths.diagnostics.glob("failure-*.json"))
+        self.assertEqual(json.loads(files[0].read_text(encoding="utf-8"))["reason"], STALLED)
+
+    def test_the_sign_in_page_is_opened_again_once_the_session_was_checked(self):
+        page = StallsFor(0, lands={1: SIGN_IN})
+        app = self._opening(page)
+
+        def signed_in(p):
+            app.asked += 1
+            p.lands = {}
+        app.check_session = signed_in
+        self.assertIs(app._on_its_site(), page)
+        self.assertEqual((page.loads, app.asked), (2, 1))
+
+    def test_a_security_check_is_not_loaded_again(self):
+        class Throttled(StallsFor):
+            def title(self):
+                return "Too many requests"
+        page = Throttled(99)
+        self.stalled(page)
+        self.assertEqual(page.loads, 1)
 
     # Adjacent
 
