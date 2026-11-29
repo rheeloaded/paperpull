@@ -629,8 +629,12 @@ _SECTIONS = frozenset(w.casefold() for w in _SECTION_WORDS)
 # What a section's label may carry after its word that is not the word,
 # a badge count read with it, bracketed or not, or a word saying it is
 # selected. Taken off before the word is matched, never off an account.
-_SECTION_TAIL = re.compile(r"\s*(?:[(\[]\s*[^()\[\]]*[)\]]|\d+|ausgew(?:ä|ae)hlt|"
-                           r"selected|current|active|aktiv)\s*$", re.I)
+_SECTION_SAID = (r"(?:\d+(?:\s*(?:neue?n?|ungelesene?n?|new|unread))?|ausgew(?:ä|ae)hlt|"
+                 r"selected|current|active|aktiv)")
+# Brackets come off only when they hold a count or a selected word, so
+# "Postfach (Alex)" keeps its name and is never read as a section.
+_SECTION_TAIL = re.compile(r"\s*(?:[(\[]\s*%s\s*[)\]]|%s)\s*$" % (_SECTION_SAID, _SECTION_SAID),
+                           re.I)
 # Hyphens a page may draw in place of "-", and the soft hyphen, dropped.
 _HYPHENS = {0x2010: "-", 0x2011: "-", 0x2012: "-", 0x00AD: None}
 

@@ -878,3 +878,32 @@ def test_documents_0_71_0_listed_under_a_section_are_left_out_and_said_once(home
     assert home.bank.tab_gotos == [] and "Benachrichtigungen" not in "".join(home.files())
     assert list(home.files().values()) == ["O1"]
     assert any(k.startswith("@Benachrichtigungen:") for k in home.store("discovery.json"))
+
+
+@pytest.mark.parametrize("label", ["Postfach (Alex)", "Post-Box [Mia Muster]", "Archiv (Leo)",
+                                   "Nachrichten (Konto 2)"])
+def test_a_section_word_with_a_name_in_brackets_is_not_a_section(label):
+    assert not site.is_section(site.tab_label(label))
+
+
+@pytest.mark.parametrize("label", ["Benachrichtigungen (3)", "Benachrichtigungen [12 neue]",
+                                   "Post-Box (ausgewählt)", "Archiv (selected)"])
+def test_a_section_word_with_a_count_or_selected_word_in_brackets_is_a_section(label):
+    assert site.is_section(label) and site.is_section(site.tab_label(label))
+
+
+def test_a_row_of_section_words_each_naming_an_account_is_read_as_accounts(home):
+    first, second = "Postfach (Alex)", "Postfach (Mia)"
+    home.bank.accounts = [first, second]
+    home.bank.by_account = {first: {"postbox": [statement("O1", 1)], "archive": []},
+                            second: {"postbox": [statement("M1", 2)], "archive": []}}
+    home.bank.current = first
+    home.bank.lists = home.bank.by_account[first]
+    code, said = home.run_all()
+    assert code == 0, said
+    assert "Only the account" not in said
+    assert "ING shows 2 accounts as tabs" in said
+    files = home.files()
+    assert sorted(files.values()) == ["M1", "O1"]
+    assert [p for p, w in files.items() if w == "M1"][0].startswith(
+        "Kontoauszuege/%s/" % site.tab_folder(second))
