@@ -70,11 +70,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   drawn from it gave its Billing Date back with spaces inside the label,
   as "B I L L I N G  D AT E", so every bill was refused as a PDF that does
   not read as the bill. The drawn PDF's labels and Billing Date are now
-  also read with every space taken out. All three labels are still needed
-  and the date must still be the Activity row's. A PDF whose two readings
-  give different dates is refused, and the print page itself is checked as
-  before. The failure file now says, as yes or no, what the PDF holds when
-  read that way.
+  also read with every space taken out. All three labels are still needed,
+  and the date after the first Billing Date label must still be the
+  Activity row's. The print page itself is checked as before. The failure
+  file now says, as yes or no, what the PDF holds when read that way.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

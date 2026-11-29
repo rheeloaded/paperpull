@@ -298,8 +298,9 @@ PRINT_MARKERS = ("Bill Details", "Billing Date", "Total Amount Due")
 _BILLING_DATE_RE = re.compile(r"Billing Date\s*:?\s*([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})", re.I)
 # The PDF drawn from a print page can give a letter-spaced capital label
 # back with spaces inside it, "B I L L I N G  D AT E" (#250), so its text is
-# also read with every space taken out, the zero-width ones too.
-_SPACE_RE = re.compile(r"[\s\u200b\u200c\u200d\u2060\ufeff]+")
+# also read with every space taken out, the zero-width ones and the soft
+# hyphen too.
+_SPACE_RE = re.compile(r"[\s\u00ad\u200b\u200c\u200d\u2060\ufeff]+")
 _SQUEEZED_DATE_RE = re.compile(r"billingdate:?([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})")
 # The row types Activity holds. A bill is a document and a payment is not;
 # any other type stops the list, so an adjustment or a final bill under a
@@ -883,17 +884,12 @@ def _squeezed_date(text: str):
 
 def drawn_billing_date(drawn: str) -> Optional[str]:
     """The Billing Date a drawn PDF's text gives, as YYYY-MM-DD, or None.
-    It is read as written and with every space taken out. When the two
-    readings give different dates, or the label read without spaces comes
-    first with no date that is one, there is no Billing Date, since a bill
-    is never taken on the friendlier of two readings."""
-    plain = billing_date(drawn)
-    found, tight = _squeezed_date(drawn)
-    if found and tight is None:
-        return None
-    if plain and tight and plain != tight:
-        return None
-    return plain or tight
+    It is the date after the first Billing Date label in the text read with
+    every space taken out, the first label in the order the PDF gives it,
+    as the print page's own first label is. A later label of another date,
+    a previous bill's, never stands in for it, and a first label with no
+    date that is one gives None."""
+    return _squeezed_date(drawn)[1]
 
 
 def text_facts(said: str, iso_date: str) -> dict:

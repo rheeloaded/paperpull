@@ -672,15 +672,30 @@ class WhyRefused(unittest.TestCase):
             self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL, bad)
             self.assertIsNone(site.drawn_billing_date("B I L L I N G  D A T E " + bad + " Due"), bad)
 
+    def test_a_later_label_of_another_date_does_not_refuse_the_bill(self):
+        """The bill's own label drawn spaced with the row's date, then a
+        previous bill's label drawn plain with its own date. The first label
+        is the bill's, so it is kept."""
+        self.assert_kept(respaced(("Billing Date</p><p>8/31/2026",
+                                   "B I L L I N G  D A T E 8/31/2026</p><p>Previous Billing Date 7/31/2026")))
+        self.assertEqual(site.drawn_billing_date(
+            "B I L L I N G  D A T E 8/31/2026 Previous Billing Date 7/31/2026"), "2026-08-31")
+
+    def test_a_soft_hyphen_inside_a_drawn_label_is_the_bill(self):
+        text = "Bill Details Bill\u00ading Date 8/31/2026 Total Amount Due"
+        with mock.patch.object(site.pdf_reader, "page_texts", return_value=[text]):
+            self.assert_kept(drawn)
+
     def test_two_readings_of_different_dates_are_refused(self):
         """A spaced label of one date before a plain label of the row's date
-        is not taken as the row's bill. Identity takes no friendlier match."""
+        is not taken as the row's bill, since the first label is the bill's.
+        Identity takes no friendlier match."""
         render = respaced(("Bill Details", "Bill Details B I L L I N G  D A T E 7/31/2026"))
         got, _ = self.why(Page(), render=render)
         self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL)
         self.assertIs(got["two billing dates"], True)
-        self.assertIsNone(site.drawn_billing_date(
-            "B I L L I N G  D A T E 7/31/2026 Billing Date 8/31/2026"))
+        self.assertEqual(site.drawn_billing_date(
+            "B I L L I N G  D A T E 7/31/2026 Billing Date 8/31/2026"), "2026-07-31")
 
     def test_a_drawing_without_its_total_still_refuses_with_every_fact(self):
         def capitals_lost(page, html, out_path, base=None):
