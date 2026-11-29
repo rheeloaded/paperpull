@@ -96,7 +96,7 @@ class Page:
             return copy.deepcopy(seen)
         if isinstance(arg, dict) and "mark" in arg and js == site._TABS_JS:
             # A Postbox of one account shows no tab bar (#169).
-            return {"bars": 0, "loose": 0, "count": 0, "tabs": []}
+            return {"list": True, "loose": 0, "found": 0, "bars": []}
         if isinstance(arg, dict) and "url" in arg:
             assert "const ppLimit" in js          # read through intake, to its limit
             assert arg["host"] == "banking.ing.de"

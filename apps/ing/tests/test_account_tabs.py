@@ -61,6 +61,16 @@ class TabbedBank(Bank):
         self.loose = 0
         self.hrefs = {}            # label -> an href to show in place of the tab's own
         self.tab_gotos = []
+        # ING's section switch, rows of same-path links whose labels are its
+        # sections (OberstK, #169), drawn "before" or "after" the account
+        # tabs, on a followed tab's page too unless `sections_on_followed`
+        # is off. `tabs_on_followed` off shows a followed page without the
+        # account tabs. `answer` stands in for the whole answer.
+        self.sections = []
+        self.section_place = "before"
+        self.sections_on_followed = True
+        self.tabs_on_followed = True
+        self.answer = None
 
     def goto(self, url, **kw):
         m = TAB_HREF.search(urlsplit(url).query) if urlsplit(url).query else None
@@ -91,26 +101,39 @@ class TabbedBank(Bank):
         return super().evaluate(js, arg)
 
     def _tabs(self):
+        """What _TABS_JS answers, every box of same-path links above the
+        list, the section switch among them."""
+        if self.answer is not None:
+            return self.answer
         area = site._list_area(self.url)
-        if area is None or self.password or len(self.accounts) < 2:
-            return {"bars": 0, "loose": self.loose, "count": 0, "tabs": []}
-        labels = list(self.accounts)
+        if area is None or self.password:
+            return {"list": False, "loose": 0, "found": 0, "bars": []}
         followed = "shown" in urlsplit(self.url).query
-        if followed and self.order_after_follow:
-            labels = list(self.order_after_follow)
-        if self.labels_shown:
-            labels = list(self.labels_shown)
-        tabs = []
-        for label in labels:
-            name = site.tab_label(label)
-            i = self.accounts.index(name) if name in self.accounts else 0
-            selected = name == self.current
-            href = self.hrefs.get(label, "%s?x=tab%d-%d" % (LISTS[area], self.version, i))
-            marked = (self.mark in ("class", "aria-selected", "aria-current") and selected) \
-                or self.mark == "two" and labels.index(label) < 2
-            classes = ["pill"] + (["pill-on"] if self.mark == "superset" and selected else [])
-            tabs.append({"label": label, "href": href, "marked": marked, "classes": classes})
-        return {"bars": self.bars, "loose": self.loose, "count": len(tabs), "tabs": tabs}
+        bars = []
+        if len(self.accounts) >= 2 and (self.tabs_on_followed or not followed):
+            labels = list(self.accounts)
+            if followed and self.order_after_follow:
+                labels = list(self.order_after_follow)
+            if self.labels_shown:
+                labels = list(self.labels_shown)
+            tabs = []
+            for label in labels:
+                name = site.tab_label(label)
+                i = self.accounts.index(name) if name in self.accounts else 0
+                selected = name == self.current
+                href = self.hrefs.get(label, "%s?x=tab%d-%d" % (LISTS[area], self.version, i))
+                marked = (self.mark in ("class", "aria-selected", "aria-current") and selected)                     or self.mark == "two" and labels.index(label) < 2
+                classes = ["pill"] + (["pill-on"] if self.mark == "superset" and selected else [])
+                tabs.append({"label": label, "href": href, "marked": marked, "classes": classes})
+            bars = [{"count": len(tabs), "tabs": tabs[:site._MAX_TABS + 1]}
+                    for _ in range(self.bars)]
+        if self.sections and (self.sections_on_followed or not followed):
+            switch = [{"count": len(words), "tabs": [
+                {"label": w, "href": "%s?x=sec%d-%d" % (LISTS[area], self.version, n),
+                 "marked": n == 0, "classes": ["btn"] + (["btn--active"] if n == 0 else [])}
+                for n, w in enumerate(words)]} for words in self.sections]
+            bars = switch + bars if self.section_place == "before" else bars + switch
+        return {"list": True, "loose": self.loose, "found": len(bars), "bars": bars}
 
 
 class TabHome(Home):
@@ -566,3 +589,212 @@ def test_a_childs_document_whose_folder_leaves_no_room_is_not_saved_with_the_hom
     assert "M1" not in home.files().values()
     assert any("account's folder could not be used" in n for n in home.failed())
     assert "O1" in home.files().values()
+
+
+# -- ING's section switch is not a row of account tabs (OberstK, #169) ------------------
+
+SWITCH = ["Post-Box", "Benachrichtigungen"]
+
+
+def no_section_followed(home):
+    assert all("x=sec" not in u for u in home.bank.gotos + home.bank.tab_gotos)
+
+
+def failure_file(home) -> dict:
+    found = sorted((home.out / "Diagnostics").glob("failure-*.json"))
+    assert found
+    return json.loads(found[-1].read_text(encoding="utf-8"))
+
+
+def test_a_run_beside_a_section_switch_files_every_account_in_its_own_folder(home):
+    three_accounts(home)
+    home.bank.sections = [SWITCH]
+    code, said = home.run_all()
+    assert code == 0 and home.stopped is None, said
+    files = home.files()
+    assert {w for p, w in files.items() if p.startswith("Kontoauszuege/Mia Muster/")} == \
+        {"M1", "M2"}
+    assert {w for p, w in files.items() if p.startswith("Kontoauszuege/Leo Muster/")} == \
+        {"L1", "L2"}
+    assert sorted(files.values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+    assert "ING shows 3 accounts as tabs" in said
+    assert "Only the account the Postbox opens on was read" not in said
+    no_section_followed(home)
+
+
+def test_a_postbox_of_one_account_with_a_section_switch_files_nothing_under_a_section(home):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.sections = [SWITCH]
+    code, said = home.run_all()
+    assert code == 0, said
+    assert home.files() and all("Benachrichtigungen" not in p and "Post-Box" not in p
+                                for p in home.files())
+    assert not any(p.is_dir() and p.name in SWITCH for p in home.out.rglob("*"))
+    assert not (home.out / docs.ACCOUNTS_FILE).exists()
+    assert "accounts as tabs" not in said and "Only the account" not in said
+    no_section_followed(home)
+
+
+@pytest.mark.parametrize("child", ["Archivald Muster", "Postbote Muster"])
+def test_a_child_named_with_a_section_word_inside_is_still_an_account(home, child):
+    home.bank.accounts = [OWN, child]
+    home.bank.by_account = {OWN: {"postbox": [statement("O1", 1)], "archive": []},
+                            child: {"postbox": [statement("C1", 2)], "archive": []}}
+    home.bank.sections = [SWITCH]
+    code, said = home.run_all()
+    assert code == 0, said
+    assert [p for p, w in home.files().items() if w == "C1"][0].startswith(
+        "Kontoauszuege/%s/" % child)
+
+
+def test_a_section_switch_alone_after_tabs_were_read_stops_as_no_tabs_do(home):
+    three_accounts(home)
+    assert home.run("--discover")[0] == 0
+    known = home.store("discovery.json")
+    home.bank.accounts = [OWN]
+    home.bank.sections = [SWITCH]
+    code, said = home.run_all()
+    assert code == 1 and home.store("discovery.json") == known
+    assert "the Postbox showed no account tabs where it showed them before" in said
+    assert home.bank.fetched == [] and home.files() == {}
+    no_section_followed(home)
+
+
+def test_resume_beside_a_section_switch_fetches_nothing_twice_and_keeps_the_true_home(home):
+    three_accounts(home)
+    home.bank.sections = [SWITCH]
+    home.bank.answer_with["M1"] = "failed"
+    home.run_all()
+    del home.bank.answer_with["M1"]
+    before = home.files()
+    assert "M1" not in before.values()
+    code, said = home.run("--resume")
+    assert code == 0, said
+    after = home.files()
+    assert {p: w for p, w in after.items() if p in before} == before
+    assert sorted(after.values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+    assert home.bank.fetched == ["M1"]
+    remembered = json.loads((home.out / docs.ACCOUNTS_FILE).read_text(encoding="utf-8"))
+    assert remembered["home"] == site.tab_digest(OWN, remembered["salt"])
+    assert all(remembered["home"] != site.tab_digest(w, remembered["salt"]) for w in SWITCH)
+    no_section_followed(home)
+
+
+def test_signed_out_beside_a_section_switch_is_never_read_as_no_tabs(home):
+    three_accounts(home)
+    home.bank.sections = [SWITCH]
+    home.bank.signs_out_at = ARCHIVE
+    code, said = home.run("--discover")
+    assert isinstance(home.stopped, SystemExit) and code == 0
+    assert "!! ING answered the list as signed out, so this run stops here." in said
+    assert home.store("discovery.json") == {}
+
+
+@pytest.mark.parametrize("word", ["Post-Box", "Benachrichtigungen", "POSTBOX"])
+def test_a_home_remembered_as_a_section_word_by_0_71_0_is_replaced_not_stopped_on(home, word):
+    """0.71.0 read a one-account page's section switch as its tabs and may
+    have remembered a section word as the home account."""
+    salt = "ab" * 16
+    home.out.mkdir(parents=True, exist_ok=True)
+    (home.out / docs.ACCOUNTS_FILE).write_text(
+        json.dumps({"home": site.tab_digest(word, salt), "salt": salt}) + "\n", encoding="utf-8")
+    old = home.out / "Kontoauszuege" / "Benachrichtigungen"
+    old.mkdir(parents=True)
+    (old / "kept.pdf").write_bytes(b"%PDF-1.4 kept")
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.sections = [SWITCH]
+    code, said = home.run_all()
+    assert code == 0 and home.stopped is None, said
+    assert home.bank.fetched == ["O1"]
+    assert "where it showed them before" not in said and "Only the account" not in said
+    assert (old / "kept.pdf").read_bytes() == b"%PDF-1.4 kept"
+    # The children's tabs show up later, and the true home replaces the word.
+    home.bank.accounts = [OWN, MIA, LEO]
+    home.bank.by_account[MIA]["postbox"] = [statement("M1", 2)]
+    code, said = home.run_all()
+    assert code == 0, said
+    remembered = json.loads((home.out / docs.ACCOUNTS_FILE).read_text(encoding="utf-8"))
+    assert remembered == {"home": site.tab_digest(OWN, salt), "salt": salt}
+    assert (old / "kept.pdf").read_bytes() == b"%PDF-1.4 kept"
+
+
+def test_a_home_remembered_as_another_name_still_stops(home):
+    salt = "cd" * 16
+    home.out.mkdir(parents=True, exist_ok=True)
+    (home.out / docs.ACCOUNTS_FILE).write_text(
+        json.dumps({"home": site.tab_digest("Post Office Muster", salt), "salt": salt}) + "\n",
+        encoding="utf-8")
+    three_accounts(home)
+    home.bank.sections = [SWITCH]
+    code, said = home.run_all()
+    assert code == 1 and home.bank.fetched == []
+    assert "opens on another account than it did before" in said
+
+
+@pytest.mark.parametrize("setup,why,code", [
+    (lambda b: setattr(b, "bars", 2), "more than one row of account tabs",
+     "two rows of account tabs"),
+    (lambda b: setattr(b, "labels_shown", [OWN] + ["Kind %d" % n for n in range(20)]),
+     "more account tabs than this app reads", "more tabs than read"),
+    (lambda b: setattr(b, "labels_shown", [OWN, "Konto hinzufügen"]),
+     "a link that is not an account's", "a tab not an account"),
+    (lambda b: setattr(b, "labels_shown", [OWN, ""]), "carries no name", "a tab with no name"),
+    (lambda b: setattr(b, "labels_shown", [OWN, "..."]), "leaves no folder name",
+     "a tab with no folder name"),
+    (lambda b: setattr(b, "labels_shown", [OWN, MIA, MIA]), "carry the same name",
+     "two tabs with one name"),
+    (lambda b: setattr(b, "mark", "none"), "selected cannot be told", "selected tab not known"),
+    (lambda b: setattr(b, "answer", {"list": True, "loose": 0, "found": "1", "bars": []}),
+     "a shape this app does not read", "answer of another shape"),
+])
+def test_the_failure_file_of_a_tab_stop_says_which_and_counts_the_bars(home, setup, why, code):
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.sections = [SWITCH]
+    setup(home.bank)
+    ran, said = home.run("--discover")
+    assert ran == 0 and why in said, said
+    report = failure_file(home)
+    assert report["step"] == "read the account tabs"
+    assert report["reason"] == "the account tabs could not be read"
+    tabs = report["extra"]["tabs"]
+    assert tabs["why"] == code
+    if code != "answer of another shape":
+        assert tabs["section_rows"] == 1
+        assert isinstance(tabs["rows"], int) and tabs["rows"] >= 1
+        assert all(isinstance(n, int) for n in tabs["links_per_row"] + tabs["marked_per_row"])
+        assert len(tabs["links_per_row"]) == len(tabs["marked_per_row"]) == tabs["rows"]
+    text = json.dumps(report)
+    assert names_said(text) == [] and "Post-Box" not in text and "x=sec" not in text
+
+
+def test_the_failure_file_of_a_stopped_list_carries_the_tab_why(home):
+    three_accounts(home)
+    assert home.run("--discover")[0] == 0
+    home.bank.accounts = [OWN]
+    home.bank.sections = [SWITCH]
+    code, said = home.run("--discover")
+    assert code == 1
+    report = failure_file(home)
+    assert report["reason"] == "the list stopped partway"
+    assert report["extra"]["tabs"]["why"] == "tabs gone"
+    assert report["extra"]["tabs"]["section_rows"] == 1
+    assert report["extra"]["tabs"]["rows"] == 0
+
+
+def test_no_tab_name_reaches_any_file_beside_a_section_switch(home):
+    three_accounts(home)
+    home.bank.sections = [SWITCH]
+    assert home.run_all()[0] == 0
+    home.bank.lands = {LEO: MIA}
+    site._listing.clear()
+    code, said = home.run("--discover")
+    assert code == 1 and names_said(said) == []
+    records = ("discovery.json", "progress.json", "new-this-run.txt")
+    leaks = [p.name for p in home.out.rglob("*")
+             if p.is_file() and p.suffix in (".log", ".txt", ".json")
+             and p.name not in records and "Backups" not in p.parts
+             and names_said(p.read_text(encoding="utf-8", errors="replace"))]
+    assert leaks == []
+    assert failure_file(home)["extra"]["tabs"]["why"] == "another account shown"

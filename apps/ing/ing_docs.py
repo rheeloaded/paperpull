@@ -273,8 +273,9 @@ class App:
         time one is seen."""
         seen = site.home_seen()
         # One remembered already is kept. A listing that saw another home
-        # stopped before it got here (ing_site._check_home).
-        if not seen or self._home_remembered()[0]:
+        # stopped before it got here (ing_site._check_home). A section word
+        # 0.71.0 remembered as the home is replaced (#169).
+        if not seen or (self._home_remembered()[0] and not site.home_was_section()):
             return
         atomic_write_text(self.accounts_json,
                           json.dumps({"home": seen, "salt": self._home_salt}) + "\n")
@@ -562,7 +563,8 @@ class App:
             print(f"\n!! The ING list could not be read whole, since {stop}.")
             print("   Nothing from this listing is recorded, and this run stops rather than")
             print("   call the list read. Look at the browser window, then run it again.")
-            self.write_failure("read the documents list", "the list stopped partway")
+            self.write_failure("read the documents list", "the list stopped partway",
+                               tabs=site.tab_stop_facts(stop))
             raise SystemExit(1)
         log.info("ING: %d document(s) in the Postbox", len(raw))
         # A document with no date the app can read has no key, so it is
@@ -610,7 +612,10 @@ class App:
             print("   Any other account behind a tab was not read this run. Run Diagnose with")
             print("   the Postbox open and attach its support report to the ING issue.")
         if site.tabs_not_read():
-            self.write_failure("read the account tabs", "the account tabs could not be read")
+            # The step and reason stay words the failure file keeps, and
+            # which why it was goes beside them as a fixed code (#169).
+            self.write_failure("read the account tabs", "the account tabs could not be read",
+                               tabs=site.tab_stop_facts(site.tabs_not_read()[0]))
 
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -1030,7 +1035,7 @@ class App:
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
-                      postmortem: dict = None) -> None:
+                      postmortem: dict = None, tabs: dict = None) -> None:
         """What the page looked like when this went wrong, to a file.
 
         Written without anybody having to know to ask for it, because a
@@ -1042,7 +1047,13 @@ class App:
         is still sitting on the thing that broke."""
         if self.stats.get("failure_files"):
             return
-        extra = {"postmortem": postmortem} if postmortem else None
+        extra = {}
+        if postmortem:
+            extra["postmortem"] = postmortem
+        if tabs:
+            # Why the account tabs were not read, a code and counts (#169).
+            extra["tabs"] = tabs
+        extra = extra or None
         # A checkpoint at the moment it gave up. It is also what makes the
         # journal when nothing had written to it yet, and every tester file
         # sent in on 2026-09-25 came back without one for that reason.

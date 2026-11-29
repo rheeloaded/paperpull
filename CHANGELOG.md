@@ -31,6 +31,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Ally and 83 other apps choose this way, Kaiser for a tab showing its
   sign-in too. When every Ally tab looks signed out and nobody is
   at a console, the stop now writes a failure file like Ally's other stops.
+- **ING reads every account beside its section switch (#169, thanks
+  @OberstK).** ING draws "Post-Box | Benachrichtigungen" as a row of links
+  like the account tabs, so a Postbox with a child's account showed two
+  rows and only your own account was read. On a Postbox of one account the
+  switch was read as two accounts, and Benachrichtigungen was followed and
+  filed as one. A row with a section word as a whole label is now never a
+  row of accounts. A home account that 0.71.0 remembered as a section word
+  is set aside rather than stopping the run, and files it filed under such
+  a folder stay where they are. Diagnose counts the section rows, and the
+  failure file says which reason kept the tabs unread.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

@@ -29,7 +29,7 @@ ACCOUNTS = ["Alex Muster", "Mia Muster", "Leo Muster"]
 DOCS = {0: [("Kontoauszug", "Kontoauszug 01/2031", "31.01.2031")],
         1: [("Kontoauszug", "Kontoauszug 02/2031", "28.02.2031"),
             ("Steuerbescheinigung", "Jahressteuerbescheinigung 2030", "15.02.2031")],
-        2: []}
+        2: [], 3: []}
 
 
 def pdf_of(name: str) -> bytes:
@@ -49,9 +49,23 @@ class Site:
         self.mark = "class"
         self.bar = "links"
         self.requests = []
+        self.accounts = list(ACCOUNTS)
+        # ING's section switch drawn as same-path links (OberstK, #169),
+        # "before" or "after" the account tabs, and how many such boxes.
+        self.sections = None
+        self.section_labels = ["Post-Box", "Benachrichtigungen"]
+        self.section_boxes = 1
+        self.sections_on_child = True
+        self.pills_on_child = True
+
+    def switch(self, version):
+        links = "".join('<a class="btn%s" href="/app/postbox/postbox?x=s%d-%d">%s</a>' % (
+            " btn--active" if n == 0 else "", n + 1, version, label)
+            for n, label in enumerate(self.section_labels))
+        return '<div class="sub">%s</div>' % links * self.section_boxes
 
     def tab(self, i, selected, version):
-        label = ACCOUNTS[i]
+        label = self.accounts[i]
         href = "/app/postbox/postbox?x=t%d-%d" % (version, i)
         if self.mark == "class":
             return '<a class="pill%s" href="%s">%s</a>' % (
@@ -68,8 +82,10 @@ class Site:
         return '<a class="pill" href="%s">%s</a>' % (href, label)
 
     def page(self, account, version):
-        tabs = "".join(self.tab(i, i == account, version) for i in range(len(ACCOUNTS)))
-        if self.bar == "links":
+        tabs = "".join(self.tab(i, i == account, version) for i in range(len(self.accounts)))
+        if account and not self.pills_on_child:
+            bar = ""
+        elif self.bar == "links":
             bar = '<div class="box" id="b1"><div class="pills">%s</div></div>' % tabs
         elif self.bar == "two":
             bar = ('<div class="box"><div class="pills">%s</div></div>'
@@ -78,6 +94,9 @@ class Site:
             bar = '<div class="box"><div class="pills">%s<button>+</button></div></div>' % tabs
         else:
             bar = ""
+        if self.sections and (self.sections_on_child or not account):
+            bar = (self.switch(version) + bar if self.sections == "before"
+                   else bar + self.switch(version))
         rows = "".join(
             '<div class="ibbr-table-row"><div class="postbox-grid-left"><span>%s</span></div>'
             '<div class="postbox-grid-description">%s</div>'
@@ -112,9 +131,12 @@ def bank(monkeypatch):
                 route.fulfill(content_type="application/pdf",
                               body=pdf_of("acct%ddoc%d" % (account, n)))
             elif url.path == "/app/postbox/postbox":
-                account = int(x.split("-")[1]) if x.startswith("t") else 0
+                # A section link followed opens a fourth, empty list.
+                account = (int(x.split("-")[1]) if x.startswith("t")
+                           else 3 if x.startswith("s") else 0)
                 state["version"] += 1
-                route.fulfill(content_type="text/html", body=made.page(account, state["version"]))
+                route.fulfill(content_type="text/html; charset=utf-8",
+                              body=made.page(account, state["version"]))
             else:
                 route.fulfill(status=404, content_type="text/plain", body="not found")
 
@@ -208,3 +230,157 @@ def test_diagnose_counts_the_tabs_by_number_only(bank):
     assert census["account_tab_bars"] == 1 and census["account_tabs"] == 3
     assert census["account_tabs_marked"] == 1 and census["account_tab_selected_told"] is True
     assert not any(name.split()[0] in str(census) for name in ACCOUNTS)
+
+
+# -- ING's section switch is not a row of account tabs (OberstK, #169) ----------------
+
+def section_followed(bank) -> bool:
+    return any("x=s" in url for _m, url in bank.requests)
+
+
+def every_account_read(bank):
+    rows = listing(bank)
+    assert {r["tab"] for r in rows} == {"", "Mia Muster"}
+    assert site.accounts_read() == [1, 2, 0]
+    assert site.tabs_not_read() == []
+    assert not section_followed(bank)
+    assert bank.tab_page.evaluate("window.clicked") is False
+    assert all(method == "GET" for method, _url in bank.requests)
+
+
+@pytest.mark.parametrize("place", ["before", "after"])
+def test_a_section_switch_beside_the_account_tabs_leaves_every_account_read(bank, place):
+    bank.sections = place
+    every_account_read(bank)
+
+
+def test_a_switch_of_three_sections_beside_the_account_tabs_leaves_every_account_read(bank):
+    bank.sections = "before"
+    bank.section_labels = ["Post-Box", "Benachrichtigungen", "Archiv"]
+    every_account_read(bank)
+
+
+def test_a_postbox_of_one_account_with_a_section_switch_reads_only_that_account(bank):
+    bank.accounts = ["Alex Muster"]
+    bank.sections = "before"
+    rows = listing(bank)
+    assert [(r["title"], r["tab"], r["account_folder"]) for r in rows] == \
+        [("Kontoauszug 01/2031", "", "")]
+    assert site.accounts_read() == [1]
+    assert site.tabs_not_read() == []
+    assert not section_followed(bank)
+
+
+@pytest.mark.parametrize("word", ["post-box", "POSTBOX", "Postfach", "Nachrichten", "Archiv",
+                                  "benachrichtigungen", "Benachrichtigungen (3)"])
+def test_each_section_word_matched_whole_in_any_case_drops_its_row(bank, word):
+    bank.sections = "before"
+    bank.section_labels = ["Übersicht", word]
+    every_account_read(bank)
+
+
+def test_a_row_of_a_name_and_a_section_word_is_no_account_bar(bank):
+    bank.bar = "none"
+    bank.sections = "before"
+    bank.section_labels = ["Alex Muster", "Archiv"]
+    rows = listing(bank)
+    assert [(r["tab"], r["account_folder"]) for r in rows] == [("", "")]
+    assert site.tabs_not_read() == []
+    assert not section_followed(bank)
+
+
+def test_two_account_bars_beside_a_section_switch_still_leave_only_home_read(bank):
+    bank.bar = "two"
+    bank.sections = "before"
+    assert {r["tab"] for r in listing(bank)} == {""}
+    assert site.tabs_not_read() == ["the Postbox shows more than one row of account tabs"]
+    assert not any("x=t" in url for _m, url in bank.requests) and not section_followed(bank)
+
+
+def test_unmarked_tabs_beside_a_section_switch_say_the_selected_one_is_not_told(bank):
+    bank.mark = "none"
+    bank.sections = "before"
+    assert {r["tab"] for r in listing(bank)} == {""}
+    assert site.tabs_not_read() == ["which account tab is selected cannot be told"]
+
+
+def test_a_link_to_add_an_account_beside_a_section_switch_is_refused(bank):
+    bank.accounts = ACCOUNTS + ["Konto hinzufügen"]
+    bank.sections = "before"
+    assert {r["tab"] for r in listing(bank)} == {""}
+    assert site.tabs_not_read() == ["the account tabs hold a link that is not an account's"]
+
+
+def test_tabs_with_a_button_beside_a_section_switch_are_not_read_as_tabs(bank):
+    bank.bar = "with-a-button"
+    bank.sections = "before"
+    assert {r["tab"] for r in listing(bank)} == {""}
+    census = site.postbox_census(bank.tab_page)
+    assert census["account_tab_bars"] == 0 and census["account_tab_boxes_not_read"] == 1
+    assert census["account_tab_section_bars"] == 1
+
+
+def test_a_section_switch_on_the_home_page_only_does_not_stop_a_childs_list(bank):
+    bank.sections = "before"
+    bank.sections_on_child = False
+    every_account_read(bank)
+
+
+def test_a_childs_page_with_the_switch_and_no_account_tabs_stops_that_list(bank):
+    bank.sections = "before"
+    bank.pills_on_child = False
+    with pytest.raises(site.ListStopped, match="no longer shows the account tabs"):
+        listing(bank)
+    assert not section_followed(bank)
+
+
+def test_a_childs_document_is_fetched_from_its_tab_beside_a_section_switch(bank, tmp_path):
+    bank.sections = "before"
+    listing(bank)
+    out = tmp_path / "doc.pdf"
+
+    def numbered(listed):
+        seen, numbers = {}, []
+        for r in listed:
+            k = (r["title"], r["date"], r["account"], r["tab"], site.filed_category(r))
+            numbers.append((seen.get(k, 0), True))
+            seen[k] = seen.get(k, 0) + 1
+        return numbers
+
+    saved = site.download_document(bank.tab_page, "Kontoauszug 02/2031", "2031-02-28", out,
+                                   category=site.ACCOUNT, number_rows=numbered,
+                                   config={"read_archive": False}, tab="Mia Muster")
+    assert saved and b"document acct1doc0" in out.read_bytes()
+    assert not section_followed(bank)
+    assert bank.tab_page.evaluate("window.clicked") is False
+    assert all(method == "GET" for method, _url in bank.requests)
+
+
+def test_diagnose_counts_the_section_switch_by_number_only(bank):
+    bank.sections = "before"
+    bank.tab_page.goto(site.URLS["documents"])
+    census = site.postbox_census(bank.tab_page)
+    assert census["account_tab_bars"] == 1 and census["account_tab_section_bars"] == 1
+    assert census["account_tab_links_per_bar"] == [3]
+    assert census["account_tab_marked_per_bar"] == [1]
+    assert census["account_tabs"] == 3 and census["account_tab_selected_told"] is True
+    text = str(census)
+    for word in ACCOUNTS + ["Post-Box", "Benachrichtigungen", "Muster", "x=s", "x=t", "/app"]:
+        assert word not in text
+
+
+def test_thirty_section_boxes_are_counted_within_the_census_limit(bank):
+    bank.sections = "before"
+    bank.section_boxes = 30
+    bank.tab_page.goto(site.URLS["documents"])
+    census = site.postbox_census(bank.tab_page)
+    assert census["account_tab_bars"] == 1
+    assert 0 < census["account_tab_section_bars"] <= site._CENSUS_LIMIT
+    assert {r["tab"] for r in listing(bank)} == {"", "Mia Muster"}
+
+
+def test_the_nav_archive_link_is_never_a_bar_or_a_section(bank):
+    census = site.postbox_census(bank.tab_page)
+    assert census["account_tab_bars"] == 1
+    assert census.get("account_tab_section_bars", 0) == 0
+    assert census["account_tab_boxes_not_read"] == 0

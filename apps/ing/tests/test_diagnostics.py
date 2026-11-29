@@ -285,3 +285,63 @@ def test_postbox_census_does_not_export_unexpected_page_values():
     assert census["area"] == "archive"
     assert "customer" not in census and "href" not in census
     assert "May Price" not in str(census) and "private-account-id" not in str(census)
+
+
+# -- the account tabs answer, read only in the shape this app reads (#169) -------------
+
+def _tab(label, marked=False):
+    return {"label": label, "href": POSTBOX + "?x=t1", "marked": marked, "classes": ["pill"]}
+
+
+def _bar(*labels, count=None):
+    tabs = [_tab(label, n == 0) for n, label in enumerate(labels)]
+    return {"count": len(tabs) if count is None else count, "tabs": tabs}
+
+
+class TabsPage:
+    url = POSTBOX
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def evaluate(self, js, arg=None):
+        assert js == site._TABS_JS
+        return self.answer
+
+
+def _good():
+    return {"list": True, "loose": 0, "found": 2,
+            "bars": [_bar("Post-Box", "Benachrichtigungen"), _bar("Ana Beispiel", "Ben Beispiel")]}
+
+
+def test_a_well_shaped_answer_is_read_with_its_section_dropped():
+    bar, why = site._tabs_or_why(TabsPage(_good()))
+    assert why == "" and bar["labels"] == ["Ana Beispiel", "Ben Beispiel"]
+    census = site._tab_census(TabsPage(_good()))
+    assert census["account_tabs_read"] is True and census["account_tab_section_bars"] == 1
+
+
+def _broken(change):
+    answer = _good()
+    change(answer)
+    return answer
+
+
+@pytest.mark.parametrize("change", [
+    lambda a: a.update(found="2"),
+    lambda a: a.update(found=-1),
+    lambda a: a.update(found=True),
+    lambda a: a.update(loose="0"),
+    lambda a: a.update(loose=-3),
+    lambda a: a.update(found=1),                       # fewer than it answered
+    lambda a: a.update(bars=["Post-Box", "Benachrichtigungen"]),
+    lambda a: a["bars"][1].update(count="2"),
+    lambda a: a["bars"][1].update(count=True),
+    lambda a: a["bars"][1].update(count=-2),
+    lambda a: a["bars"][1].update(count=5),            # more tabs than it answered
+    lambda a: a["bars"][0].update(tabs=["Post-Box", "Benachrichtigungen"]),
+    lambda a: a["bars"][1]["tabs"][0].update(marked="true"),
+])
+def test_a_tabs_answer_of_another_shape_is_never_partly_trusted(change):
+    assert site._tabs_or_why(TabsPage(_broken(change))) == (None, site._STRANGE)
+    assert site._tab_census(TabsPage(_broken(change))) == {"account_tabs_read": False}

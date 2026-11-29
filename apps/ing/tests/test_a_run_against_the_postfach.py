@@ -76,7 +76,7 @@ def tax(document, year=2025):
 
 
 # What the account tabs read answers on a Postbox of one account (#169).
-NO_TABS = {"bars": 0, "loose": 0, "count": 0, "tabs": []}
+NO_TABS = {"list": True, "loose": 0, "found": 0, "bars": []}
 
 
 class _Locator:

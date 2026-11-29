@@ -552,15 +552,21 @@ _STRANGE = "the Postbox answered in a shape this app does not read"
 # was not recorded. A mark in aria or a class word (_TAB_MARK) is read
 # first, and with none, the one tab whose classes are the others' and more,
 # the others all alike. Anything else is not told, and stops the list.
+#
+# ING draws its section switch, "Post-Box | Benachrichtigungen", the same
+# way (OberstK, #169). So the script answers every such box, and a box with
+# a label that is a section word (_SECTION_WORDS) is no account bar.
 
 _MAX_TABS = 20
+# The boxes of tab links read at most. More is read as more than one bar.
+_MAX_BARS = 40
 _TAB_MARK = (r"(?:^|[-_])(?:is-?)?(?:active|selected|current|checked|aktiv)(?:$|[-_])|"
              r"[a-z](?:Active|Selected|Current)$")
 _TABS_JS = r"""(a) => {
   const flat = (s) => String(s || "").replace(/\s+/g, " ").trim();
   const shown = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const list = document.querySelector(a.wrapper);
-  if (!list) return {bars: 0, loose: 0, count: 0, tabs: [], list: false};
+  if (!list) return {list: false, loose: 0, found: 0, bars: []};
   const pathOf = (p) => String(p || "").split(";")[0].replace(/\/+$/, "");
   const here = pathOf(location.pathname);
   const sameList = (link) => {
@@ -579,31 +585,59 @@ _TABS_JS = r"""(a) => {
       boxes.add(link.parentElement);
     }
   }
+  const tabOf = (k) => {
+    const current = (k.getAttribute("aria-current") || "").toLowerCase();
+    return {
+      label: flat(k.innerText || k.textContent).slice(0, 300),
+      href: String(k.href || ""),
+      marked: (current !== "" && current !== "false") ||
+              k.getAttribute("aria-selected") === "true" ||
+              k.getAttribute("aria-pressed") === "true" ||
+              Array.from(k.classList).some(c => mark.test(c)),
+      classes: Array.from(k.classList).slice(0, 40).map(c => String(c).slice(0, 100)),
+    };
+  };
   const bars = [];
-  let loose = 0;
+  let loose = 0, found = 0;
   for (const box of boxes) {
     const kids = Array.from(box.children);
     const links = kids.filter(k => k.tagName === "A" && k.hasAttribute("href") && sameList(k));
     if (links.length < 2) continue;
-    if (links.length === kids.length && kids.every(k => shown(k))) bars.push(box);
-    else loose += 1;
+    if (links.length === kids.length && kids.every(k => shown(k))) {
+      found += 1;
+      if (bars.length < a.maxBars) {
+        bars.push({count: kids.length, tabs: kids.slice(0, a.maxTabs + 1).map(tabOf)});
+      }
+    } else {
+      loose += 1;
+    }
   }
-  const tabs = bars.length !== 1 ? [] : Array.from(bars[0].children).slice(0, a.maxTabs + 1)
-    .map(k => {
-      const current = (k.getAttribute("aria-current") || "").toLowerCase();
-      return {
-        label: flat(k.innerText || k.textContent).slice(0, 300),
-        href: String(k.href || ""),
-        marked: (current !== "" && current !== "false") ||
-                k.getAttribute("aria-selected") === "true" ||
-                k.getAttribute("aria-pressed") === "true" ||
-                Array.from(k.classList).some(c => mark.test(c)),
-        classes: Array.from(k.classList).slice(0, 40).map(c => String(c).slice(0, 100)),
-      };
-    });
-  return {bars: bars.length, loose, count: bars.length === 1 ? bars[0].children.length : 0, tabs,
-          list: true};
+  return {list: true, loose, found, bars};
 }"""
+
+# The words of ING's sections, which it draws as a row of links like the
+# account tabs (OberstK, #169). A row with one of them as a whole label,
+# in any case, is the section switch and never a row of accounts. Only a
+# whole label, so a child named "Archivald" is still an account.
+_SECTION_WORDS = ("Post-Box", "Postbox", "Post Box", "Postfach", "Posteingang",
+                  "Postausgang", "Benachrichtigungen", "Mitteilungen", "Nachrichten",
+                  "Archiv", "Dokumente", "Inbox", "Notifications", "Messages", "Archive",
+                  "Documents")
+_SECTIONS = frozenset(w.casefold() for w in _SECTION_WORDS)
+
+
+def is_section(label: str) -> bool:
+    """Whether a tab's label (tab_label) is one of ING's section words."""
+    return _flat(label).casefold() in _SECTIONS
+
+
+def _section_digests(salt: str) -> set:
+    """The digest of each section word as a page may spell it, as 0.71.0
+    may have remembered one for the home account (_home_bar)."""
+    spellings = {v for w in _SECTION_WORDS
+                 for v in (w, w.lower(), w.upper(), w.title(), w.capitalize())}
+    return {tab_digest(v, salt) for v in spellings}
+
 
 # Words of a tab that offers to add or open an account, which is not one.
 _TAB_REFUSED = re.compile(r"hinzuf(ue|ü)g|er(oe|ö)ffn|\bneu(es|en)?\b|\bnew\b|\badd\b|^\s*\+|"
@@ -640,18 +674,29 @@ def tab_digest(label: str, salt: str = "") -> str:
 
 # The home account's tab, as remembered from an earlier run ("stored") and
 # as first seen in this one ("seen"), by tab_digest with "salt".
-_home: dict = {"stored": "", "seen": "", "salt": ""}
+_home: dict = {"stored": "", "seen": "", "salt": "", "section": False}
 # What kept this listing to the home account although tabs were shown.
 _tabs_note: List[str] = []
+# The tab bars the last read found, as counts (_bar_facts), and the counts
+# each why was noted with, for the failure file (tab_stop_facts).
+_last_facts: dict = {}
+_why_facts: Dict[str, dict] = {}
 
 
 def remember_home(digest: str, salt: str = "") -> None:
     """The home account's tab a run starts from, as an earlier run saw it,
     or "" when none has been seen, and the install's salt for it."""
-    _home["stored"] = digest or ""
-    _home["seen"] = ""
     _home["salt"] = salt or ""
+    # 0.71.0 read a one-account page's section switch as its tabs, so it
+    # may have remembered a section word as the home account (#169). A
+    # section word is never an account, so that digest, and only one that
+    # is provably a section word's, counts as none and is replaced.
+    _home["section"] = bool(digest) and digest in _section_digests(_home["salt"])
+    _home["stored"] = "" if _home["section"] else (digest or "")
+    _home["seen"] = ""
     del _tabs_note[:]
+    _last_facts.clear()
+    _why_facts.clear()
 
 
 def tabs_not_read() -> List[str]:
@@ -663,6 +708,59 @@ def tabs_not_read() -> List[str]:
 def home_seen() -> str:
     """The home account's tab as this run saw it, or ""."""
     return _home["seen"]
+
+
+def home_was_section() -> bool:
+    """Whether the home remembered was a section word's digest, set aside
+    by remember_home, so the next home seen replaces it."""
+    return _home["section"]
+
+
+# Why the account tabs were not read, as a fixed code a failure file keeps
+# (paperpull_core.failure keeps only lower case words and spaces, and
+# only words on the word list, as the keys of _bar_facts are).
+_TABS_GONE = ("the Postbox showed no account tabs where it showed them before. "
+              "When no account but your own is left in ING, take "
+              "ing-accounts.json out of the output folder")
+_HOME_MOVED = ("the Postbox opens on another account than it did before, so no "
+               "account is read as the first. If you renamed that account in ING, "
+               "take ing-accounts.json out of the output folder and run this again")
+_NOT_TOLD = "which account tab is selected cannot be told"
+_TAB_WHY = {
+    "the account tabs could not be read": "tabs not read",
+    _STRANGE: "answer of another shape",
+    "the Postbox shows more than one row of account tabs": "two rows of account tabs",
+    "the Postbox shows more account tabs than this app reads": "more tabs than read",
+    "an account tab carries no name this app reads": "a tab with no name",
+    "the account tabs hold a link that is not an account's": "a tab not an account",
+    "an account tab's name leaves no folder name": "a tab with no folder name",
+    "two account tabs carry the same name": "two tabs with one name",
+    _NOT_TOLD: "selected tab not known",
+    _TABS_GONE: "tabs gone",
+    _HOME_MOVED: "home account changed",
+    "the Postbox no longer shows the account tabs": "tabs gone on a tab",
+    "the Postbox no longer shows that account's tab": "tab gone",
+    "an account tab links to an address this app does not follow": "tab link not followed",
+    "an account tab did not open": "tab did not open",
+    "an account tab opened another page": "tab opened another page",
+    "the account shown is not the one whose tab was followed": "another account shown",
+}
+
+
+def tab_stop_facts(why) -> dict:
+    """What a failure file keeps of why the account tabs were not read, a
+    fixed code and the bars counted, numbers only, or {} for a why that is
+    not the tabs'. Names no tab."""
+    code = _TAB_WHY.get(str(why))
+    if not code:
+        return {}
+    return {"why": code, **_why_facts.get(str(why), _last_facts)}
+
+
+def _noted(why: str) -> str:
+    """`why`, with the bars counted when it was found kept for it."""
+    _why_facts.setdefault(why, dict(_last_facts))
+    return why
 
 
 def _selected_of(tabs: list) -> Optional[int]:
@@ -686,54 +784,97 @@ def tab_folder(label: str) -> str:
     return account_folder_name(label)
 
 
+def _whole(n) -> bool:
+    return type(n) is int and n >= 0
+
+
+def _read_bars(seen) -> Optional[dict]:
+    """_TABS_JS's answer checked for shape, every bar's tabs labelled by
+    tab_label and each bar told section switch or not, or None for an
+    answer of any other shape, which is never partly trusted."""
+    if (not isinstance(seen, dict) or not _whole(seen.get("found"))
+            or not _whole(seen.get("loose")) or not isinstance(seen.get("bars"), list)
+            or len(seen["bars"]) != min(seen["found"], _MAX_BARS)):
+        return None
+    bars = []
+    for b in seen["bars"]:
+        if (not isinstance(b, dict) or not _whole(b.get("count")) or b["count"] < 2
+                or not isinstance(b.get("tabs"), list)
+                or len(b["tabs"]) != min(b["count"], _MAX_TABS + 1)):
+            return None
+        tabs = []
+        for t in b["tabs"]:
+            if (not isinstance(t, dict) or type(t.get("label")) is not str
+                    or type(t.get("href")) is not str or type(t.get("marked")) is not bool
+                    or not isinstance(t.get("classes"), list)
+                    or any(type(c) is not str for c in t["classes"])):
+                return None
+            tabs.append({"label": tab_label(t["label"]), "href": t["href"],
+                         "marked": t["marked"], "classes": list(t["classes"])})
+        bars.append({"count": b["count"], "tabs": tabs,
+                     "section": any(is_section(t["label"]) for t in tabs)})
+    accounts = [b for b in bars if not b["section"]]
+    return {"list": seen.get("list") is not False, "loose": seen["loose"],
+            "sections": len(bars) - len(accounts), "accounts": accounts,
+            # Bars past _MAX_BARS, not read, so maybe accounts.
+            "bars": len(accounts) + seen["found"] - len(bars)}
+
+
+def _bar_facts(read: dict) -> dict:
+    """The bars of a read as counts only, for Diagnose and a failure file."""
+    shown = read["accounts"][:20]
+    return {"section_rows": min(read["sections"], _CENSUS_LIMIT),
+            "rows": min(read["bars"], _CENSUS_LIMIT),
+            "links_per_row": [min(b["count"], _CENSUS_LIMIT) for b in shown],
+            "marked_per_row": [sum(1 for t in b["tabs"] if t["marked"]) for b in shown]}
+
+
+def _evaluate_tabs(page):
+    return page.evaluate(_TABS_JS, dict(wrapper=_PARTS["wrapper"], rows=_PARTS["rowSelectors"],
+                                        header=_PARTS["header"], mark=_TAB_MARK,
+                                        maxTabs=_MAX_TABS, maxBars=_MAX_BARS))
+
+
 def _tabs_or_why(page) -> tuple:
     """The account tabs above the list on screen, as ({"labels", "hrefs",
     "selected", "list"}, ""), with no labels when the list shows no tab bar,
-    or (None, why) for anything not read as one tab bar of accounts. The
-    why names no tab, since a tab's label is a person's name. A tab that
-    ING answers as signed out raises SessionExpired."""
+    or (None, why) for anything not read as one tab bar of accounts. ING's
+    section switch is no tab bar (is_section). The why names no tab, since
+    a tab's label is a person's name. A tab that ING answers as signed out
+    raises SessionExpired."""
+    _last_facts.clear()
     try:
-        seen = page.evaluate(_TABS_JS, dict(wrapper=_PARTS["wrapper"],
-                                            rows=_PARTS["rowSelectors"],
-                                            header=_PARTS["header"], mark=_TAB_MARK,
-                                            maxTabs=_MAX_TABS))
+        seen = _evaluate_tabs(page)
     except Exception as e:
         log.info("the account tabs could not be read: %s", type(e).__name__)
         if looks_signed_out(page):
             raise SessionExpired("ING shows its sign-in page") from None
-        return None, "the account tabs could not be read"
-    if (not isinstance(seen, dict) or type(seen.get("bars")) is not int
-            or type(seen.get("count")) is not int or not isinstance(seen.get("tabs"), list)):
-        return None, _STRANGE
-    if seen["bars"] == 0:
-        return {"labels": [], "hrefs": [], "selected": None,
-                "list": seen.get("list") is not False}, ""
-    if seen["bars"] > 1:
-        return None, "the Postbox shows more than one row of account tabs"
-    if seen["count"] > _MAX_TABS:
-        return None, "the Postbox shows more account tabs than this app reads"
-    tabs = []
-    for t in seen["tabs"]:
-        if (not isinstance(t, dict) or type(t.get("label")) is not str
-                or type(t.get("href")) is not str or type(t.get("marked")) is not bool
-                or not isinstance(t.get("classes"), list)
-                or any(type(c) is not str for c in t["classes"])):
-            return None, _STRANGE
-        tabs.append({"label": tab_label(t["label"]), "href": t["href"], "marked": t["marked"],
-                     "classes": list(t["classes"])})
+        return None, _noted("the account tabs could not be read")
+    read = _read_bars(seen)
+    if read is None:
+        return None, _noted(_STRANGE)
+    _last_facts.update(_bar_facts(read))
+    if read["bars"] == 0:
+        return {"labels": [], "hrefs": [], "selected": None, "list": read["list"]}, ""
+    if read["bars"] > 1:
+        return None, _noted("the Postbox shows more than one row of account tabs")
+    bar = read["accounts"][0]
+    if bar["count"] > _MAX_TABS:
+        return None, _noted("the Postbox shows more account tabs than this app reads")
+    tabs = bar["tabs"]
     labels = [t["label"] for t in tabs]
     if any(not label or len(label) > 120 for label in labels):
-        return None, "an account tab carries no name this app reads"
+        return None, _noted("an account tab carries no name this app reads")
     if any(_TAB_REFUSED.search(label) for label in labels):
-        return None, "the account tabs hold a link that is not an account's"
+        return None, _noted("the account tabs hold a link that is not an account's")
     folders = [tab_folder(label) for label in labels]
     # A folder the core takes as it stands, so a record keeps it for good
     # (storage._account_folder_of reads it again by the same rule).
     if any(not f or tab_folder(f) != f for f in folders):
-        return None, "an account tab's name leaves no folder name"
+        return None, _noted("an account tab's name leaves no folder name")
     if (len({label.casefold() for label in labels}) != len(labels)
             or len({f.casefold() for f in folders}) != len(folders)):
-        return None, "two account tabs carry the same name"
+        return None, _noted("two account tabs carry the same name")
     return {"list": True, "labels": labels, "hrefs": [t["href"] for t in tabs],
             "selected": _selected_of(tabs)}, ""
 
@@ -754,9 +895,7 @@ def _check_home(label: str) -> None:
     mine = tab_digest(label)
     expected = _home["stored"] or _home["seen"]
     if expected and mine != expected:
-        raise ListStopped("the Postbox opens on another account than it did before, so no "
-                          "account is read as the first. If you renamed that account in ING, "
-                          "take ing-accounts.json out of the output folder and run this again")
+        raise ListStopped(_HOME_MOVED)
     _home["seen"] = _home["seen"] or mine
 
 
@@ -796,13 +935,11 @@ def _home_bar(page) -> Optional[dict]:
     if not bar["labels"]:
         if not known:
             return bar
-        raise ListStopped("the Postbox showed no account tabs where it showed them before. "
-                          "When no account but your own is left in ING, take "
-                          "ing-accounts.json out of the output folder")
+        raise ListStopped(_TABS_GONE)
     if bar["selected"] is None:
         if known:
-            raise ListStopped("which account tab is selected cannot be told")
-        _tabs_note.append("which account tab is selected cannot be told")
+            raise ListStopped(_noted(_NOT_TOLD))
+        _tabs_note.append(_noted(_NOT_TOLD))
         return None
     _check_home(bar["labels"][bar["selected"]])
     return bar
@@ -845,6 +982,8 @@ def _enter_account(page, source: str, tab: str) -> list:
     if _list_area(page.url or "") != source:
         raise ListStopped("an account tab opened another page")
     now = account_tabs(page)
+    if not now["labels"]:
+        raise ListStopped("the Postbox no longer shows the account tabs")
     if now["labels"] != bar["labels"] or now["selected"] != mine[0]:
         raise ListStopped("the account shown is not the one whose tab was followed")
     return bar["labels"]
@@ -1626,33 +1765,29 @@ def _tab_census(page) -> dict:
     """How many account tab bars, tabs and tabs marked selected the page
     shows, and whether the selected one can be told, numbers only (#169).
     A box of links that looks like a tab bar but is not read as one is
-    counted too (account_tab_boxes_not_read), so a page whose tabs this
-    app misses can be mapped."""
+    counted too (account_tab_boxes_not_read), and so is ING's section
+    switch (account_tab_section_bars), so a page whose tabs this app misses
+    can be mapped."""
     try:
-        seen = page.evaluate(_TABS_JS, dict(wrapper=_PARTS["wrapper"],
-                                            rows=_PARTS["rowSelectors"],
-                                            header=_PARTS["header"], mark=_TAB_MARK,
-                                            maxTabs=_MAX_TABS))
+        read = _read_bars(_evaluate_tabs(page))
     except Exception:
         return {Fixed("account_tabs_read"): False}
-    if (not isinstance(seen, dict) or any(type(seen.get(k)) is not int
-                                          for k in ("bars", "loose", "count"))
-            or not isinstance(seen.get("tabs"), list)):
+    if read is None:
         return {Fixed("account_tabs_read"): False}
-    tabs = [t for t in seen["tabs"] if isinstance(t, dict)]
+    facts = _bar_facts(read)
+    one = read["accounts"][0] if read["bars"] == 1 else None
     told = None
-    if seen["bars"] == 1 and len(tabs) == seen["count"]:
-        try:
-            told = _selected_of([{"marked": t.get("marked") is True,
-                                  "classes": [c for c in (t.get("classes") or [])
-                                              if type(c) is str]} for t in tabs]) is not None
-        except Exception:
-            told = None
+    if one is not None and len(one["tabs"]) == one["count"]:
+        told = _selected_of(one["tabs"]) is not None
     return {Fixed("account_tabs_read"): True,
-            Fixed("account_tab_bars"): min(seen["bars"], _CENSUS_LIMIT),
-            Fixed("account_tab_boxes_not_read"): min(seen["loose"], _CENSUS_LIMIT),
-            Fixed("account_tabs"): min(seen["count"], _CENSUS_LIMIT),
-            Fixed("account_tabs_marked"): sum(1 for t in tabs if t.get("marked") is True),
+            Fixed("account_tab_bars"): facts["rows"],
+            Fixed("account_tab_section_bars"): facts["section_rows"],
+            Fixed("account_tab_boxes_not_read"): min(read["loose"], _CENSUS_LIMIT),
+            Fixed("account_tab_links_per_bar"): facts["links_per_row"],
+            Fixed("account_tab_marked_per_bar"): facts["marked_per_row"],
+            Fixed("account_tabs"): min(one["count"], _CENSUS_LIMIT) if one else 0,
+            Fixed("account_tabs_marked"): (sum(1 for t in one["tabs"] if t["marked"])
+                                           if one else 0),
             Fixed("account_tab_selected_told"): told}
 
 
