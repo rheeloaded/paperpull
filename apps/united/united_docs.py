@@ -531,11 +531,12 @@ class App:
         # record takes the day only once the PDF has passed its checks
         # (site.checks_out, which takes any day the list gives) and been
         # saved. Until then it keeps its own.
+        # The file is named from this record, the one written down, by the
+        # listed day, the day the record takes once the PDF is saved.
         listed = site.listed_date(doc.account, doc.document_id)
-        moved = None
-        if listed and listed != doc.date:
-            moved = Document.from_dict({**doc.to_dict(), "date": listed})
-            filename = build_pdf_filename(moved.date, moved.summary, "", record=moved)
+        moved = listed if listed and listed != doc.date else ""
+        if moved:
+            filename = build_pdf_filename(moved, doc.summary, "", record=doc)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
         # Two documents on one day used to differ by " (2)", which says
@@ -547,7 +548,7 @@ class App:
             self.stats["duplicate_filenames"] += 1
 
         try:
-            saved = site.download_bill(page, moved.date if moved else doc.date, out_path,
+            saved = site.download_bill(page, moved or doc.date, out_path,
                                        account=doc.account, document_id=doc.document_id)
         except site.SessionExpired:
             # Stop the whole run. Continuing would file every remaining
@@ -575,10 +576,10 @@ class App:
             self.stats["failed"] += 1
             print(f"  {note}. Nothing was saved, and the next run tries it again.")
             return
-        if moved is not None:
+        if moved:
             log.info("United lists this receipt under a later day now, and it is filed under that day")
-            print(f"  United now lists this receipt under {moved.date}, so it is filed under that day.")
-            doc.date = moved.date
+            print(f"  United now lists this receipt under {moved}, so it is filed under that day.")
+            doc.date = moved
 
         # Some tax forms arrive as a ZIP holding the PDF. One PDF and nothing
         # else is the document. Anything more is kept whole for a person to
