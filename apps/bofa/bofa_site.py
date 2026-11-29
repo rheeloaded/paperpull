@@ -1803,7 +1803,8 @@ def _still_the_one_account(call: Call, answer: dict) -> None:
     k = call.account_key
     found = answer.get("accountList")
     if not (isinstance(found, list) and len(found) == 1 and isinstance(found[0], dict)
-            and found[0].get("selected") is True and found[0].get(k) in call.sent):
+            and found[0].get("selected") is True and isinstance(found[0].get(k), str)
+            and found[0].get(k) in call.sent):
         raise ListCut("a list answer named another account than the page's own")
 
 

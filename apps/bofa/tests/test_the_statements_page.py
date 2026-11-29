@@ -998,6 +998,8 @@ NOT_THE_ONE = {
     "another value": lambda one: [dict(one, **{sb.KEY: "K-OTHER-7777"})],
     "the sent value": lambda one: [dict(one, **{sb.KEY: sb.SENT})],
     "none": lambda one: [],
+    "a list for its value": lambda one: [dict(one, **{sb.KEY: ["K-ALPHA-0001"]})],
+    "a record for its value": lambda one: [dict(one, **{sb.KEY: {"v": "K-ALPHA-0001"}})],
 }
 
 

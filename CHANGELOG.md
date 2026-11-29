@@ -62,9 +62,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   asked with the page's own value, the account keeps the value the list
   names it by, and a statement row may carry either value exactly. Every
   later answer has to list that one account again, shown as current, or the
-  list stops. Two or more accounts that do not match still stop as before. The failure file and
-  Diagnose also say, as yes or no and counts, how the two values differ and
-  which one the rows carry.
+  list stops. Two or more accounts that do not match still stop as before.
+  The failure file and Diagnose also say, as yes or no and counts, how the
+  two values differ and which one the rows carry.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks
