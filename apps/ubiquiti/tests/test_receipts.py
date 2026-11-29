@@ -79,6 +79,7 @@ class Page:
         self.posted = []
         self.fetched = []
         self.responses = []
+        self.rows_at = None   # a stand-in for which rows a page of the list holds
 
     def wait_for_timeout(self, ms):
         assert ms > 0
@@ -100,7 +101,8 @@ class Page:
             else:
                 start = variables["input"]["offset"]
                 size = min(variables["input"]["limit"], self.page_size)
-                rows = self.orders[start:start + size]
+                rows = (self.rows_at(start, size) if self.rows_at
+                        else self.orders[start:start + size])
                 total = len(self.orders) if self.total is None else self.total
                 answer = {"data": {"storefrontOrders": {
                     "pagination": {"limit": size, "offset": start, "total": total},
@@ -160,6 +162,24 @@ def test_walks_every_page_of_orders():
     docs = site.collect_download_docs(page)
     assert len(docs) == 3
     assert _orders_asked(page) == [0, 2]
+
+
+def test_a_store_that_hands_back_the_first_page_again_stops_the_list():
+    """The offset is echoed back but the same orders come again, so the
+    count is reached with half the orders never seen."""
+    page = Page()
+    page.page_size = 2
+    page.rows_at = lambda start, size: page.orders[:size]
+    with pytest.raises(site.ListStopped):
+        site.collect_download_docs(page)
+
+
+def test_pages_that_overlap_stop_the_list_rather_than_lose_an_order():
+    page = Page()
+    page.page_size = 2
+    page.rows_at = lambda start, size: page.orders[max(start - 1, 0):max(start - 1, 0) + size]
+    with pytest.raises(site.ListStopped):
+        site.collect_download_docs(page)
 
 
 def test_a_list_that_ends_before_its_count_is_a_list_stop():
@@ -375,7 +395,7 @@ def test_another_customers_records_are_not_resumed(tmp_path, monkeypatch):
     ("2032-11-07T06:30:00.000Z", "2032-11-07"),   # 01:30 EST, just after
 ])
 def test_an_orders_day_is_the_us_eastern_day(created, local):
-    assert site._dates(created, "us") == (local, created[:10])
+    assert site._dates(created) == (local, created[:10])
 
 
 def test_the_date_needs_no_zone_database():
@@ -388,3 +408,11 @@ def test_the_date_needs_no_zone_database():
 def test_a_sign_in_address_on_the_store_reads_as_signed_out():
     assert site.looks_signed_out(SimpleNamespace(url="https://store.ui.com/login"))
     assert site.looks_signed_out(SimpleNamespace(url="https://account.ui.com/"))
+
+
+def test_the_sign_in_window_opens_on_the_apps_own_port():
+    here = Path(app_mod.__file__).resolve().parent
+    config = json.loads((here / "config.example.json").read_text(encoding="utf-8"))
+    assert config["cdp_url"] == "http://127.0.0.1:9330"
+    assert '"9330"' in (here / "ubiquiti_docs.py").read_text(encoding="utf-8")
+    assert "port 9330" in (here / "login.bat").read_text(encoding="utf-8")

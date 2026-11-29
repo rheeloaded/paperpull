@@ -72,10 +72,13 @@ STORE_ID = re.compile(r"^[a-z]{2}$")
 # The store's own words for a paid order. Anything else (Cancelled, a
 # payment still pending, a failed one) has no receipt to save.
 PAID = "Completed"
-# The store prints its invoice date in US Eastern time (Toronto keeps the
-# same clock for the Canadian store). Worked out here rather than from the
-# zone database, which Windows' Python does not carry. The check of the
-# PDF also takes the UTC day, so an hour wrong never refuses a receipt.
+# The store is taken to print its invoice date in US Eastern time (Toronto
+# keeps the same clock for the Canadian store). That rests on one order so
+# far, which Central and Pacific time fit as well, and is open with the
+# contributor. Worked out here rather than from the zone database, which
+# Windows' Python does not carry. The check of the PDF also takes the UTC
+# day, so an hour wrong never refuses a receipt. A Pacific clock would
+# refuse an order made late in the Pacific evening, never misdate one.
 PAGE_SIZE = 50
 MAX_PAGES = 100
 LIST_BYTES = 2_000_000
@@ -299,8 +302,12 @@ def _eastern(moment: datetime) -> datetime:
     return moment + timedelta(hours=-4 if starts <= moment < ends else -5)
 
 
-def _dates(created: str, store: str) -> tuple[str, str]:
-    """(local, utc) dates of an order's creation time."""
+def _dates(created: str) -> tuple[str, str]:
+    """(local, utc) dates of an order's creation time. The local day is the
+    US Eastern day for every store, Canada's too. That rests on one order
+    alone, made at 00:04 UTC and printed the day before, which Eastern,
+    Central and Pacific time all fit. An order whose receipt prints another
+    day is refused as not its own, never saved under a wrong date."""
     moment = datetime.fromisoformat(created.replace("Z", "+00:00"))
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
@@ -334,6 +341,7 @@ def _orders(page) -> tuple[str, dict[str, Order], list]:
             total = total_now
         elif total_now != total:
             raise ListStopped("The Ubiquiti Store's order count changed while it was being read")
+        seen_before = len(orders)
         for item in items:
             if not isinstance(item, dict):
                 raise ListStopped("The Ubiquiti Store returned an unrecognized order")
@@ -346,7 +354,7 @@ def _orders(page) -> tuple[str, dict[str, Order], list]:
                     or not STORE_ID.fullmatch(store) or not isinstance(payment, str)):
                 raise ListStopped("The Ubiquiti Store returned an unrecognized order")
             try:
-                date, utc_date = _dates(created, store)
+                date, utc_date = _dates(created)
             except (ValueError, KeyError):
                 raise ListStopped("The Ubiquiti Store returned an unrecognized order date") from None
             key = _tag(f"{tag}:{order_id.lower()}")
@@ -363,12 +371,16 @@ def _orders(page) -> tuple[str, dict[str, Order], list]:
             title = f"Ubiquiti Store Receipt {number}" + (f": {summary}" if summary else "")
             docs.append(RawDoc(title, date, tag, key, number))
         offset += len(items)
+        # A page that brings no order not already seen is the store handing
+        # back a page it gave before, whatever offset it echoes.
+        if items and len(orders) == seen_before:
+            raise ListStopped("The Ubiquiti Store returned the same page of orders again")
         if not items or offset >= total:
             break
         page.wait_for_timeout(350)
     else:
         raise ListStopped("The Ubiquiti Store's order list exceeded the page limit")
-    if offset < total:
+    if offset < total or len(orders) < total:
         raise ListStopped("The Ubiquiti Store's order list ended before its count")
     if _customer_tag(page) != tag:
         raise ListStopped("The signed-in Ubiquiti account changed.")

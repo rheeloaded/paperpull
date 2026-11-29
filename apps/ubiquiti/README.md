@@ -20,6 +20,14 @@ for them. Orders from every regional store on the account (US, Canada) are
 listed together. Orders of the store's earlier system, if the account has any,
 are counted but not saved.
 
+The date check reads an order's day on the US Eastern clock, for the Canadian
+store too, or as the UTC day. That rests on a single order so far, one placed
+just after midnight UTC whose receipt printed the day before, and Eastern,
+Central and Pacific time all fit it. If the store prints Pacific dates, an order
+placed late in the evening Pacific time is refused as not matching and is never
+saved. It is never saved under a wrong date. A question for the contributor, then.
+Which clock do your receipts print, and does a late evening order save?
+
 The store limits how quickly receipts may be fetched, so downloads are spaced
 a few seconds apart. If it still says "too many requests", the run stops with
 what it saved; wait a few minutes and Resume.
