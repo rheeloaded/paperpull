@@ -346,3 +346,20 @@ def test_another_accounts_statement_of_the_same_day_is_refused(
     monkeypatch.setitem(PDFS, "4", PDFS["3"])          # x1111's, for x2222's row
     got = _two_accounts_of_one_day(marcus, tmp_path, "x2222")
     assert got.verdict.outcome == identity.REFUSED
+
+
+def test_a_statement_link_turned_off_is_left_and_the_run_goes_on(
+        marcus, tmp_path, monkeypatch):
+    """Nothing is pressed, nothing is asked for, and the statement is left
+    for the next run rather than stop every run at it."""
+    monkeypatch.setattr(pressing, "PRESS_MS", 500)
+    marcus.page.evaluate(
+        "() => document.querySelector(\"a[data-testid='download_1']\")"
+        ".setAttribute('aria-disabled', 'true')")
+    request = site.statement_request(marcus.page, "2026-02-01", "x1111")
+    got = delivery.deliver(marcus.page, request, tmp_path / "x.pdf",
+                           is_safe_url=site.is_safe_url, settle_ms=2000,
+                           strict=False)
+    assert got.outcome == delivery.NOTHING
+    assert not marcus.asked
+    assert not (tmp_path / "x.pdf").exists()
