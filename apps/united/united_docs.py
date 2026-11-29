@@ -7,6 +7,7 @@ from paperpull_core import pressing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import tabs
+from paperpull_core.closing_tabs import close_tab
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
@@ -212,7 +213,7 @@ class App:
             # whole browser in front of whatever the person is doing, once
             # for every receipt. Opened behind, it and its popups stay
             # behind (measured 2026-11-26 on macOS, Edge).
-            self._work_page = site.background_tab(ctx)
+            self._work_page = tabs.new_tab(ctx, background=True)
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
@@ -221,12 +222,12 @@ class App:
     def close(self):
         try:
             if self._cdp_mode:
-                # Never close the user's own signed-in tab; just detach. The
-                # run's own tab is closed, unless it is somehow the last.
+                # Never close the user's own signed-in tab, only detach. The
+                # run's own tab is closed through the core, which leaves it
+                # open when it is the last (closing_tabs, #221).
                 own = self._work_page
-                if (own is not None and tabs.is_own(own) and not own.is_closed()
-                        and len([t for t in own.context.pages if not t.is_closed()]) > 1):
-                    own.close()
+                if own is not None and tabs.is_own(own):
+                    close_tab(own)
             elif self._context:
                 self._context.close()
         except Exception:
@@ -501,6 +502,10 @@ class App:
     _REFUSED = {
         "gone": ("The receipt is no longer listed as it was",
                  "find the receipt in the list", "the receipt is no longer listed"),
+        "moved": ("United lists this receipt under another day than the run asked for",
+                  "find the receipt in the list", "the receipt is listed under another day"),
+        "not shown": ("The receipt is listed, and its row did not show on the receipts page",
+                      "show the receipt's row", "the receipt's row did not show"),
         "refused": ("United refused this receipt",
                     "fetch the receipt", "the receipt was refused"),
         "turned off": ("United turned off this receipt's View receipt button, so nothing was pressed",
@@ -519,6 +524,17 @@ class App:
         """Save one statement. The site layer asks for the PDF from
         inside the signed-in page and hands back the bytes."""
         self.check_session(page)
+        # A reservation exchanged since it was recorded can be listed by its
+        # reissued ticket alone, and so by a later day. The key is the
+        # member tag and United's receipt id, so the list's day is this
+        # receipt's. It is asked for by that day and named by it, and the
+        # record takes the day only once the PDF has shown it
+        # (site.checks_out) and been saved. Until then it keeps its own.
+        listed = site.listed_date(doc.account, doc.document_id)
+        moved = None
+        if listed and listed != doc.date:
+            moved = Document.from_dict({**doc.to_dict(), "date": listed})
+            filename = build_pdf_filename(moved.date, moved.summary, "", record=moved)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
         # Two documents on one day used to differ by " (2)", which says
@@ -530,8 +546,8 @@ class App:
             self.stats["duplicate_filenames"] += 1
 
         try:
-            saved = site.download_bill(page, doc.date, out_path, account=doc.account,
-                                       document_id=doc.document_id)
+            saved = site.download_bill(page, moved.date if moved else doc.date, out_path,
+                                       account=doc.account, document_id=doc.document_id)
         except site.SessionExpired:
             # Stop the whole run. Continuing would file every remaining
             # statement as "manual review" and finish looking successful
@@ -558,6 +574,10 @@ class App:
             self.stats["failed"] += 1
             print(f"  {note}. Nothing was saved, and the next run tries it again.")
             return
+        if moved is not None:
+            log.info("United lists this receipt under a later day now, and it is filed under that day")
+            print(f"  United now lists this receipt under {moved.date}, so it is filed under that day.")
+            doc.date = moved.date
 
         # Some tax forms arrive as a ZIP holding the PDF. One PDF and nothing
         # else is the document. Anything more is kept whole for a person to
@@ -626,7 +646,9 @@ class App:
         if saved_copy.holds(self, doc.key, rec):
             return
         self.progress.update(doc.key, rec)
-        self.discovery.update(doc.key, {"state": state.value})
+        # The date too, which moves when United lists the receipt under
+        # another day and its PDF shows that day (download_one).
+        self.discovery.update(doc.key, {"state": state.value, "date": doc.date})
 
     def _write_row(self, doc: Document, status: str, processing: str):
         notes = "; ".join(x for x in (doc.notes, status) if x)

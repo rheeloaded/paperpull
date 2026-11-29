@@ -8,8 +8,8 @@ from paperpull_core.spec import (AppSpec, CsvSpec, DOCUMENT, Folder,
                                  INFRASTRUCTURE_FOLDERS)
 
 # One row per downloaded United document. Deliberately records NO account
-# numbers, SSN, balances, or other sensitive values from inside the documents
-#, only what is needed to find and verify a file locally.
+# numbers, SSN, balances, or other sensitive values from inside the documents,
+# only what is needed to find and verify a file locally.
 DOCUMENT_INDEX_COLUMNS = [
     "Account Holder",
     "Document Date", "Category", "Document Summary", "Document Title",

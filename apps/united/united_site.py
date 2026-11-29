@@ -54,13 +54,13 @@ from __future__ import annotations
 
 import json
 import re
-import time
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from paperpull_core import identity, intake, pdf_reader, pressing, receipt_pdf, refused, shared_folder, tabs
+from paperpull_core import (closing_tabs, identity, intake, pdf_reader, pressing, receipt_pdf, refused,
+                            shared_folder, tabs)
 from paperpull_core.characters import whole_json
 from paperpull_core.controls import AUTH_CONTROL_RE, SETTINGS_CONTROL_RE
 from paperpull_core.urls import is_safe_url as _host_allows
@@ -92,7 +92,9 @@ LIST_WAIT_MS = 30000
 RECEIPT_WAIT_MS = 30000
 POLL_MS = 250
 POPUP_WAIT_MS = 5000
-MAX_LOAD_MORE = 40
+MAX_LOAD_MORE = 200
+# How long a Load more press is given to draw its rows.
+LOAD_MORE_WAIT_MS = 5000
 MAX_TRAVELERS = 12
 
 # The two tables, each by the label of the cell that holds its key.
@@ -102,6 +104,8 @@ VIEW_LABEL = "View receipt, opens in a new tab"
 VIEW_CSS = f"button[aria-label='{VIEW_LABEL}']"
 LOAD_MORE_CSS = "button"
 LOAD_MORE_TEXT = "Load more results"
+# Signed out, the receipts page shows its search form, pressed with this.
+SEARCH_FORM_TEXT = "Find receipt"
 
 FORBIDDEN_CONTROL_RE = re.compile(
     r"\b(?:e-?mail(?:s|ed|ing)?|send|share|print\s+boarding|boarding\s+pass|check[\s-]?in|"
@@ -309,11 +313,15 @@ def _open_list(page) -> tuple[str, dict]:
             page.wait_for_timeout(POLL_MS)
             waited += POLL_MS
         if not heard.got:
-            if looks_signed_out(page) or not _on_search(page.url):
+            if looks_signed_out(page) or (not _on_search(page.url) and _shows_search_form(page)):
                 # Signed out, the receipts page shows its search form and
                 # asks for nothing.
                 raise SessionExpired()
-            raise ListStopped("united.com did not send the receipt list")
+            # A page still on its way, or one that never asked, is a stall.
+            # Nothing on it says no one is signed in, so it is not said as
+            # a sign-out, and the words cover one all the same.
+            raise ListStopped("united.com did not send the receipt list within 30 seconds. "
+                              "If United signed you out, sign in again in the browser, then Resume.")
         page.wait_for_timeout(POLL_MS * 4)
         answers = list(heard.got)
     if len(answers) != 1:
@@ -328,6 +336,16 @@ def _open_list(page) -> tuple[str, dict]:
         raise SessionExpired() if data.get("Errors") else ListStopped(
             "united.com did not return a readable receipt list")
     return _tag(member), block
+
+
+def _shows_search_form(page) -> bool:
+    """Whether the receipts page shows the search form it shows signed out,
+    by its Find receipt button, which is never pressed. Not when it cannot
+    be read."""
+    try:
+        return page.locator("button").filter(has_text=SEARCH_FORM_TEXT).count() > 0
+    except Exception:
+        return False
 
 
 def _iso(value) -> str:
@@ -498,7 +516,9 @@ def _section(page, kind: str):
 
 def _row(page, receipt: Receipt):
     """The table row of a receipt, pressing "Load more results" in its
-    section until it shows. None when it never shows."""
+    section until it shows. None when every row is shown and it is not
+    among them. A Load more that draws no more rows, or MAX_LOAD_MORE
+    presses, leaves the receipt not shown (_NotShown), never gone."""
     section = _section(page, receipt.kind)
     waited = 0
     while section.count() == 0 and waited < LIST_WAIT_MS:
@@ -506,7 +526,8 @@ def _row(page, receipt: Receipt):
         page.wait_for_timeout(POLL_MS)
         waited += POLL_MS
     key_cell = f"td[data-label='{KEY_LABEL[receipt.kind]}']"
-    for _ in range(MAX_LOAD_MORE):
+    presses = 0
+    while True:
         if section.count() != 1:
             return None
         rows = section.locator("tbody tr")
@@ -525,10 +546,20 @@ def _row(page, receipt: Receipt):
         label = " ".join((more.inner_text() or "").split())
         if not is_safe_control(label):
             raise ListStopped("The receipts page's Load more control is not the one expected")
+        if presses >= MAX_LOAD_MORE:
+            raise _NotShown()
+        shown = rows.count()
         pressing.click(page, more, css=LOAD_MORE_CSS, words=words(), step="show more receipts",
                        what=f"the Load more results button of {TABLE_NAME[receipt.kind]}")
-        page.wait_for_timeout(POLL_MS * 2)
-    return None
+        presses += 1
+        waited = 0
+        while True:
+            page.wait_for_timeout(POLL_MS * 2)
+            waited += POLL_MS * 2
+            if section.locator("tbody tr").count() > shown:
+                break
+            if waited >= LOAD_MORE_WAIT_MS:
+                raise _NotShown()
 
 
 def _view_button(row):
@@ -559,8 +590,6 @@ def _take_receipt(page, receipt: Receipt, what: str) -> list[str]:
     button = _view_button(row)
     if button is None:
         raise _Gone()
-    context = page.context
-    before = set(context.pages)
     popups: list = []
 
     def opened(tab):
@@ -587,13 +616,10 @@ def _take_receipt(page, receipt: Receipt, what: str) -> list[str]:
             page.remove_listener("popup", opened)
         except Exception:
             pass
-        for tab in popups + [t for t in context.pages if t not in before]:
-            if tab is not page:
-                try:
-                    if not tab.is_closed():
-                        tab.close()
-                except Exception:
-                    pass
+        # Only the tabs the work page itself opened, never another tab that
+        # opened meanwhile, which may be the person's. Closed through the
+        # core, which never waits on the browser for good (#221).
+        closing_tabs.close_tabs([tab for tab in popups if tab is not page])
     if not answers:
         raise ListStopped("View receipt was pressed and united.com sent no receipt")
     if len(answers) != 1:
@@ -633,6 +659,10 @@ class _Gone(Exception):
     pass
 
 
+class _NotShown(Exception):
+    """The receipt is listed and its row was not drawn on the page."""
+
+
 class ReceiptLeft(Exception):
     """A receipt's own View receipt button was turned off and was not pressed."""
 
@@ -643,61 +673,6 @@ class _Refused(Exception):
 
 class _Unavailable(Exception):
     pass
-
-
-def background_tab(context):
-    """A blank tab of the run's own, opened behind the person's tab so the
-    browser does not come to the front of their screen. Chromium makes one
-    over the DevTools protocol (Target.createTarget, background); Playwright's
-    new_page always brings it forward. Falls back to tabs.new_tab when the
-    browser will not."""
-    browser = getattr(context, "browser", None)
-    try:
-        if browser is None or len(browser.contexts) != 1 or browser.contexts[0] is not context:
-            raise LookupError()
-        session = browser.new_browser_cdp_session()
-        try:
-            made = session.send("Target.createTarget", {"url": "about:blank", "background": True})
-            target = made.get("targetId")
-            tab = None
-            for _ in range(40):
-                tab = next((t for t in context.pages if _target_of(t) == target), None)
-                if tab is not None:
-                    break
-                time.sleep(0.1)
-            if tab is None:
-                try:
-                    session.send("Target.closeTarget", {"targetId": target})
-                except Exception:
-                    pass
-                raise LookupError()
-        finally:
-            try:
-                session.detach()
-            except Exception:
-                pass
-        # Known from then on as a tab of the run's own, as tabs.new_tab's
-        # are, which may be loaded anywhere the run needs it.
-        tabs._OWN.add(tab)
-        return tab
-    except Exception:
-        return tabs.new_tab(context)
-
-
-def _target_of(tab) -> str:
-    """The DevTools target id of a tab, "" when it cannot be read."""
-    session = None
-    try:
-        session = tab.context.new_cdp_session(tab)
-        return session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
-    except Exception:
-        return ""
-    finally:
-        if session is not None:
-            try:
-                session.detach()
-            except Exception:
-                pass
 
 
 def _printed(page, html: str) -> bytes:
@@ -757,7 +732,8 @@ def names_every_ticket(text: str, receipt: Receipt) -> bool:
 
 
 # Why the last download_bill saved nothing, one of REFUSALS.
-REFUSALS = ("gone", "refused", "turned off", "unavailable", "unreadable", "wrong")
+REFUSALS = ("gone", "moved", "not shown", "refused", "turned off", "unavailable", "unreadable",
+            "wrong")
 _REFUSAL = {"why": ""}
 
 
@@ -770,6 +746,18 @@ def _refuse(why: str) -> bool:
     return False
 
 
+def listed_date(account: str, document_id: str) -> str:
+    """The day the list read this run files a receipt under, "" when that
+    list is not this member's or does not hold it. The key is a hash of the
+    member tag and United's receipt id, so a day found here is the same
+    receipt's. A reservation exchanged since it was recorded can be listed
+    by its reissued ticket alone, and so by a later day."""
+    if not account or _RUN.get("account") != account:
+        return ""
+    receipt = (_RUN.get("receipts") or {}).get(document_id)
+    return receipt.date if receipt is not None else ""
+
+
 def download_bill(page, date: str, out_path: Path, *, account: str, document_id: str) -> bool:
     _REFUSAL["why"] = ""
     if not account:
@@ -780,14 +768,21 @@ def download_bill(page, date: str, out_path: Path, *, account: str, document_id:
     if _RUN.get("account") != account:
         raise ListStopped("Sign in to the MileagePlus account these receipts belong to.")
     receipt = _RUN["receipts"].get(document_id)
-    if receipt is None or receipt.date != date:
+    if receipt is None:
         return _refuse("gone")
+    if receipt.date != date:
+        # Listed now under another day (listed_date). Nothing is pressed
+        # for a day the list does not give, and the app asks again by the
+        # day it does.
+        return _refuse("moved")
     noun = "flight reservation" if receipt.kind == TRAVEL else "purchase"
     what = f"the View receipt button of the {noun} of {receipt.date}"
     try:
         pages = _take_receipt(page, receipt, what)
     except _Gone:
         return _refuse("gone")
+    except _NotShown:
+        return _refuse("not shown")
     except _Unavailable:
         return _refuse("unavailable")
     except ReceiptLeft:

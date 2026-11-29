@@ -256,6 +256,7 @@ class Page:
         self.loads = 0
         self.pressed = []
         self.dom = None
+        self.load_more_adds = True
 
     def is_closed(self):
         return False
@@ -285,7 +286,10 @@ class Page:
         assert url == site.RECEIPTS_URL
         self.loads += 1
         if self.signed_out:
+            # Signed out, the page stays on its search form and asks for nothing.
             self.url = "https://www.united.com/en/us/receipts"
+            self.dom = El("html", children=[El("body", children=[El("main", children=[
+                El("form", children=[El("button", {}, "Find receipt")])])])])
             return
         self.url = SEARCH_URL
         self.dom = build_dom(self.reservations, self.options)
@@ -308,6 +312,8 @@ class Page:
         assert site.is_safe_control(label), label
         self.pressed.append(label)
         if el.inner_text() == "Load more results":
+            if not self.load_more_adds:
+                return
             section = el.parent.parent
             for tr in [c for c in section.children[1].children[0].children]:
                 tr.hidden = False
@@ -721,3 +727,184 @@ def test_a_turned_off_view_receipt_leaves_only_that_receipt(tmp_path, monkeypatc
                                   account=doc.account, document_id=doc.document_id)
     assert site.last_refusal() == "turned off" and not target.exists()
     assert "turned off" in app_mod.App._REFUSED
+
+
+# -- finishing PR #265 ------------------------------------------------------------
+
+LONG_DATE["2032-04-10"] = "Sat, Apr 10, 2032"
+
+
+def test_a_receipt_popup_is_closed_through_the_core(tmp_path, monkeypatch):
+    """#221. A popup close that never answers held a Wells Fargo run after
+    its PDF was written, so the receipt's tab is closed by closing_tabs."""
+    handed = []
+
+    def close_tabs(tabs_, seconds=5.0):
+        handed.append(list(tabs_))
+        for tab in tabs_:
+            tab.close()
+        return []
+    monkeypatch.setattr("united_site.closing_tabs.close_tabs", close_tabs)
+    page = Page()
+    doc = site.collect_download_docs(page)[0]
+    assert site.download_bill(page, doc.date_text, tmp_path / "r.pdf",
+                              account=doc.account, document_id=doc.document_id)
+    assert len(handed) == 1 and len(handed[0]) == 1 and handed[0][0] is not page
+    assert page.context.pages == [page]
+
+
+def test_a_tab_the_person_opens_during_a_press_is_left_open(tmp_path):
+    """Only the popup the work page opened is closed, never a tab of the
+    person's that opened while the run waited for the receipt."""
+    page = Page()
+    theirs = Tab(page.context)
+    real_press = page.press
+
+    def press(locator, css):
+        page.context.pages.append(theirs)
+        real_press(locator, css)
+    page.press = press
+    doc = site.collect_download_docs(page)[0]
+    assert site.download_bill(page, doc.date_text, tmp_path / "r.pdf",
+                              account=doc.account, document_id=doc.document_id)
+    assert not theirs.closed and page.context.pages == [page, theirs]
+
+
+def test_the_run_works_in_a_background_tab_the_core_makes(tmp_path, monkeypatch):
+    """The background tab is the core's tabs.new_tab(background=True), never
+    a write to the core's private set of tabs."""
+    app = _app(tmp_path, monkeypatch)
+    made = []
+    tab = Tab(SimpleNamespace(pages=[]))
+    monkeypatch.setattr(site.tabs, "new_tab", lambda context, **kw: made.append(kw) or tab)
+    app._context, app._cdp_mode, app._requests = SimpleNamespace(pages=[]), True, object()
+    assert app.page() is tab
+    assert made == [{"background": True}]
+    assert "_OWN" not in Path(site.__file__).read_text(encoding="utf-8")
+
+
+def _moved(page, day="2032-04-10"):
+    """United now lists the exchanged reservation by a ticket issued later,
+    and its receipt prints that day as its date of purchase."""
+    page.reservations[1]["issued"] = day + "T09:00:00"
+    page.answers["QXC3D4"] = [{"PaxNm": "X", "Html": receipt_html("QXC3D4", day, ["0169990000021"])}]
+
+
+def test_a_stale_date_is_refused_as_moved_and_nothing_is_pressed(tmp_path):
+    page = Page()
+    doc = site.collect_download_docs(page)[1]
+    reopened = Page()
+    _moved(reopened)
+    assert not site.download_bill(reopened, doc.date_text, tmp_path / "r.pdf",
+                                  account=doc.account, document_id=doc.document_id)
+    assert site.last_refusal() == "moved" and reopened.pressed == []
+
+
+def test_a_receipt_whose_date_moved_is_filed_under_its_new_day(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    page = Page()
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    app.cmd_discover(quiet=True)
+    _moved(page)
+    app.cmd_discover(quiet=True)
+    app.process(app._select())
+    names = sorted(Path(rec["pdf_path"]).name for rec in app.progress.data.values())
+    assert "2032-04-10 United Flight Receipt QXC3D4.pdf" in names
+    rec = next(r for r in app.progress.data.values() if r["order_number"] == "QXC3D4")
+    assert rec["date"] == "2032-04-10" and rec["downloaded_ok"]
+    assert app.discovery.get(next(k for k, v in app.progress.data.items()
+                                  if v["order_number"] == "QXC3D4"))["date"] == "2032-04-10"
+    assert app._select(pending_only=True) == []
+
+
+def test_a_moved_receipt_that_prints_another_day_is_refused_and_keeps_its_date(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    page = Page()
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    app.cmd_discover(quiet=True)
+    _moved(page)
+    page.answers["QXC3D4"] = [{"PaxNm": "X", "Html": receipt_html("QXC3D4", "2031-11-20",
+                                                                   ["0169990000021"])}]
+    app.process(app._select())
+    rec = next(r for r in app.progress.data.values() if r["order_number"] == "QXC3D4")
+    assert rec["state"] == app_mod.State.FAILED.value and rec["date"] == "2032-03-01" and not rec.get("downloaded_ok")
+    assert not list((tmp_path / "Receipts").glob("*QXC3D4*"))
+
+
+def _stalled(page):
+    """A receipts page that never asks for the list and shows no search form."""
+    def goto(url, wait_until=None, timeout=None):
+        page.loads += 1
+        page.url = site.RECEIPTS_URL
+    page.goto = goto
+
+
+def test_a_list_never_heard_off_the_search_page_is_a_stall_not_a_sign_out():
+    page = Page()
+    _stalled(page)
+    with pytest.raises(site.ListStopped, match="did not send the receipt list") as stop:
+        site.collect_download_docs(page)
+    assert "sign in" in str(stop.value)
+    assert site.invoice_list_look(page) == (False, "stopped")
+
+
+def test_the_signed_out_search_form_still_reads_as_signed_out():
+    page = Page()
+    page.signed_out = True
+    with pytest.raises(site.SessionExpired):
+        site.collect_download_docs(page)
+
+
+def test_a_list_never_heard_on_the_search_page_is_a_list_stop():
+    page = Page()
+
+    def goto(url, wait_until=None, timeout=None):
+        page.loads += 1
+        page.url = SEARCH_URL
+    page.goto = goto
+    with pytest.raises(site.ListStopped, match="did not send the receipt list"):
+        site.collect_download_docs(page)
+
+
+def test_a_list_sent_twice_is_a_list_stop():
+    page = Page()
+    real_goto = page.goto
+
+    def goto(url, wait_until=None, timeout=None):
+        real_goto(url)
+        real_goto(url)
+    page.goto = goto
+    with pytest.raises(site.ListStopped, match="more than once"):
+        site.collect_download_docs(page)
+
+
+def test_a_load_more_that_shows_no_rows_leaves_the_receipt_as_not_shown(tmp_path):
+    page = Page()
+    page.load_more_adds = False
+    doc = site.collect_download_docs(page)[2]
+    assert not site.download_bill(page, doc.date_text, tmp_path / "r.pdf",
+                                  account=doc.account, document_id=doc.document_id)
+    assert site.last_refusal() == "not shown"
+    assert page.pressed == ["Load more results"]
+    assert "not shown" in app_mod.App._REFUSED
+
+
+def test_the_load_more_limit_leaves_the_receipt_as_not_shown(tmp_path, monkeypatch):
+    monkeypatch.setattr(site, "MAX_LOAD_MORE", 0)
+    page = Page()
+    doc = site.collect_download_docs(page)[2]
+    assert not site.download_bill(page, doc.date_text, tmp_path / "r.pdf",
+                                  account=doc.account, document_id=doc.document_id)
+    assert site.last_refusal() == "not shown" and page.pressed == []
+
+
+def test_an_interrupted_run_returns_130(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": "Synthetic Owner", "output_dir": str(tmp_path),
+                                  "min_pdf_bytes": 100}), encoding="utf-8")
+    monkeypatch.setattr(app_mod.App, "_setup_logging", lambda self: None)
+
+    def interrupted(self):
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(app_mod.App, "cmd_pilot", interrupted)
+    assert app_mod.main(["--config", str(config), "--pilot"]) == 130
