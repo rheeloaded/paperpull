@@ -222,7 +222,12 @@ def test_the_dialog_opens_on_the_name_saved_now_and_saves_for_that_account(page)
     page.click("[data-do=on-go]")
     page.wait_for_function("() => !$('dlg-owner').open")
     assert page.asked == [{"app": APP, "account": "primary", "owner": "Sam Example"}]
-    assert page.inner_text("#noticetext") == "The name on Chase is now Sam Example."
+    # The dialog closes before the accounts are read again and the notice is
+    # written, so the notice is waited for. Read at once on a slow machine it
+    # still held the page's first notice (tests part 10 on CI, #267 and #255).
+    page.wait_for_function(
+        "() => $('noticetext').textContent === 'The name on Chase is now Sam Example.'",
+        timeout=10000)
 
 
 def test_a_refusal_is_said_in_the_dialog(page):
