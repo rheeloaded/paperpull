@@ -50,6 +50,7 @@ NOT_A_TAB_HERE = {
     ("apps/alpaca/alpaca_site.py", "_open(page, run or Run())"): (1, "Alpaca's opened list, its listener let go"),
     ("apps/alpaca/alpaca_site.py", "opened"): (2, "Alpaca's opened list, its listener let go"),
     ("apps/pge/pge_docs.py", "self._browser"): (1, "PG&E's browser of its own, in its launch mode"),
+    ("apps/poppins/poppins_site.py", "r"): (1, "an HTMLParser, not a browser tab"),
     ("apps/sonic/sonic_site.py", "parser"): (1, "an HTML parser"),
     ("apps/treasurydirect/treasurydirect_site.py", "p"): (1, "an HTMLParser, not a browser tab"),
     ("core/paperpull_core/browser.py", "os"): (3, "file descriptors"),
