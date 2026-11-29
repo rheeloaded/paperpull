@@ -109,10 +109,13 @@ def test_invalid_account_documents_dirs_entries_fall_back(tmp_path, capsys):
         }
     }))
     err = capsys.readouterr().out
-    assert "The documents folder for 'Rel Acc'" in err
-    assert "The documents folder for 'Prof Acc'" in err
-    assert "The documents folder for 'Out Acc'" in err
-    assert "Good Acc" not in err
+    # Each refused entry is said by its place in the map, never by name.
+    assert "Entry 1 of account_documents_dirs" in err
+    assert "Entry 2 of account_documents_dirs" in err
+    assert "Entry 3 of account_documents_dirs" in err
+    assert "Entry 4 of account_documents_dirs" in err
+    assert "Entry 5 of account_documents_dirs" not in err
+    assert "Acc" not in err
 
     assert cfg["account_documents_dirs"] == {
         "Good Acc": str(tmp_path / "Good")
@@ -143,7 +146,8 @@ def test_server_account_documents_dirs_checks_data_folder(tmp_path, monkeypatch)
            "account_documents_dirs": {"Outside": str(outside)}}
     with pytest.raises(SystemExit) as stopped:
         storage.hold_to_the_server(cfg, install / "config.json")
-    assert "'Outside' documents" in str(stopped.value)
+    assert "Entry 1 of account_documents_dirs" in str(stopped.value)
+    assert "Outside" not in str(stopped.value)
     assert "outside" in str(stopped.value)
 
 
@@ -286,7 +290,9 @@ def test_move_flat_carries_each_account_to_its_folder_without_kind(tmp_path, mon
 # Diagnostic: Warning when account map entry matched no listed accounts
 # ---------------------------------------------------------------------------
 
-def test_unmatched_account_warning(tmp_path):
+def test_unmatched_account_warning(tmp_path, capsys):
+    """Said by the listing every app reads its list whole through."""
+    from paperpull_core import listing
     out = tmp_path / "out"
     storage.load_config(write_cfg(tmp_path / "app", {
         "output_dir": str(out),
@@ -296,14 +302,20 @@ def test_unmatched_account_warning(tmp_path):
             "Old Loan ...9999": str(tmp_path / "Loan"),
         }
     }))
-    paths = Paths(out)
 
-    listed_accounts = ["Credit Card ...1111", "Checking ...2222"]
-
-    lines = []
-    storage.check_account_documents_dirs_matched(paths, listed_accounts, say=lines.append)
-    assert len(lines) == 1
-    assert lines[0] == "The account documents folder setting for 'Old Loan ...9999' matched no listed account."
+    class App:
+        paths = Paths(out)
+        discovery = storage.JsonStore(out / "discovery.json")
+        args = None
+    App.paths.ensure()
+    App.discovery.load()
+    for n, account in enumerate(["Credit Card ...1111", "Checking ...2222"]):
+        App.discovery.update("k%d" % n, {"account": account}, save=False)
+    listing.read_whole(App)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "1 of the 2 folders in account_documents_dirs name no account Testco has listed" \
+        in said, said
+    assert "Old Loan" not in said
 
 
 # ---------------------------------------------------------------------------
@@ -393,8 +405,8 @@ def test_multiple_accounts_share_same_account_documents_dir(tmp_path, monkeypatc
     )
     office.paths.ensure()
 
-    first_file = office.saved(ACCOUNTS[0])
-    second_file = office.saved(ACCOUNTS[1])
+    office.saved(ACCOUNTS[0])
+    office.saved(ACCOUNTS[1])
 
     moving(monkeypatch)
     code, said = office.rename()
@@ -429,3 +441,336 @@ def test_account_documents_dirs_whitespace_trimmed(tmp_path):
     paths = Paths(out)
     assert paths.documents_for("Card 1234") == docs_card
 
+
+
+
+# ---------------------------------------------------------------------------
+# Finished on our side (review of #261)
+# ---------------------------------------------------------------------------
+# With no account_documents_dirs the Move does what it did before the map
+# existed, for every app. Each layout below is what the Move of the release
+# before #261 left, measured on that code.
+
+NO_MAP = {
+    "kind_A": ([("A", True, (0, 1))],
+               ["A/Statements/" + SECOND, "A/Statements/" + FIRST]),
+    "flat_A": ([("A", False, (0, 1))], ["A/" + SECOND, "A/" + FIRST]),
+    "flat_A_cleared": ([("A", False, (0,)), ("", True, ())], ["A/" + FIRST]),
+    "flat_A_kind_B": ([("A", False, (0,)), ("B", True, ())], ["A/" + FIRST]),
+    "kind_A_flat_B": ([("A", True, (0,)), ("B", False, (1,))], ["B/" + SECOND, "B/" + FIRST]),
+    "kind_A_cleared": ([("A", True, (0, 1)), ("", True, ())],
+                       ["out/Statements/" + SECOND, "out/Statements/" + FIRST]),
+    "flat_A_flat_B": ([("A", False, (0,)), ("B", False, (1,))], ["B/" + SECOND, "B/" + FIRST]),
+    "kind_A_kind_B_cleared": ([("A", True, (0,)), ("B", True, (1,)), ("", True, ())],
+                              ["out/Statements/" + SECOND, "out/Statements/" + FIRST]),
+    "flat_A_twice": ([("A", False, (0,)), ("A", False, (1,))], ["A/" + SECOND, "A/" + FIRST]),
+    "flat_A_kind_A": ([("A", False, (0, 1)), ("A", True, ())], ["A/" + SECOND, "A/" + FIRST]),
+    "kind_A_flat_A": ([("A", True, (0,)), ("A", False, (1,))], ["A/" + SECOND, "A/" + FIRST]),
+    "out_then_flat_A": ([("", True, (0,)), ("A", False, (1,))], ["A/" + SECOND, "A/" + FIRST]),
+}
+
+
+def _steps(tmp_path, monkeypatch, steps, plans=None):
+    """Each step sets the documents folder ("" for none) and kind_folders,
+    saves statements of the accounts named, and runs the Move. `plans`
+    gathers the move plan each Move hands renaming.plan."""
+    office = Office(tmp_path)
+    moving(monkeypatch)
+    if plans is not None:
+        real = renaming.plan
+
+        def plan(*a, **kw):
+            # The plan before, and the folders asked of it, as they are when
+            # the Move plans, before it writes down where it moved anything.
+            paths = office.paths
+            homes = [Path(f) for f in paths.filing_folders()] + [
+                paths.root, paths.documents, *paths.documents_roots(),
+                tmp_path / "Elsewhere" / "Statements"]
+            plans.append((kw.get("moved_to"), _plan_before(paths), homes))
+            return real(*a, **kw)
+        monkeypatch.setattr(renaming, "plan", plan)
+    for n, (docs, kind, saves) in enumerate(steps):
+        office.paths = Paths(office.out, documents_dir=str(tmp_path / docs) if docs else "",
+                             kind_folders=kind)
+        office.paths.ensure()
+        for i in saves:
+            office.saved(ACCOUNTS[i] + (" %d" % n if n else ""))
+        code, said = office.rename()
+        assert code == 0, said
+    return office
+
+
+@pytest.mark.parametrize("name", sorted(NO_MAP))
+def test_with_no_map_the_move_leaves_each_document_where_it_did_before(
+        tmp_path, monkeypatch, name):
+    steps, layout = NO_MAP[name]
+    office = _steps(tmp_path, monkeypatch, steps)
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.pdf")) \
+        == sorted(layout)
+    rows = office.index_csv.read_all()
+    assert sorted(Path(r["PDF Full Path"]).relative_to(tmp_path).as_posix() for r in rows) \
+        == sorted(layout)
+
+
+def _plan_before(paths):
+    """The move plan of the release before #261, a folder's place by
+    documents_moves alone, whoever's document it holds."""
+    earlier = {Path(old).resolve(): Path(new) for old, new in paths.documents_moves().items()}
+    return lambda home: earlier.get(Path(home).resolve())
+
+
+@pytest.mark.parametrize("name", sorted(NO_MAP))
+def test_with_no_map_the_move_plan_is_the_one_before_for_every_folder_and_account(
+        tmp_path, monkeypatch, name):
+    plans = []
+    _steps(tmp_path, monkeypatch, NO_MAP[name][0], plans=plans)
+    rows = [{"Account": a, "PDF Full Path": ""} for a in ("", *ACCOUNTS, "Unknown 0000")]
+    assert plans
+    for moved_to, before, homes in plans:
+        assert moved_to is not None
+        for home in homes:
+            for row in rows:
+                assert moved_to(home, row) == before(home), (home, row)
+
+
+def test_a_folder_named_like_a_kind_folder_elsewhere_is_not_moved(tmp_path, monkeypatch):
+    """A folder is matched by where it is, never by its name alone."""
+    plans = []
+    office = Office(tmp_path)
+    office.paths = Paths(office.out, documents_dir=str(office.docs),
+                         account_documents_dirs={ACCOUNTS[0]: str(tmp_path / "Card")})
+    office.paths.ensure()
+    office.saved(ACCOUNTS[0])
+    moving(monkeypatch)
+    real = renaming.plan
+
+    def plan(*a, **kw):
+        plans.append(kw.get("moved_to"))
+        return real(*a, **kw)
+    monkeypatch.setattr(renaming, "plan", plan)
+    office.rename()
+    stray = tmp_path / "Elsewhere" / "Statements"
+    assert plans[0](stray, {"Account": ACCOUNTS[0]}) is None
+
+
+def test_a_type_error_inside_the_move_plan_is_not_hidden(tmp_path):
+    calls = []
+
+    def moved_to(home, row=None):
+        calls.append(row)
+        raise TypeError("a fault inside the plan")
+    rows = [{"PDF Full Path": str(tmp_path / "x.pdf"), "PDF Filename": "x.pdf"}]
+    (tmp_path / "x.pdf").write_bytes(b"%PDF")
+    with pytest.raises(TypeError):
+        renaming.plan(rows, lambda r: "y.pdf", folders=[tmp_path], moved_to=moved_to)
+    assert len(calls) == 1
+
+
+def test_taking_an_entry_out_brings_its_documents_back(tmp_path, monkeypatch):
+    office = Office(tmp_path)
+    card = tmp_path / "Card"
+    office.paths = Paths(office.out, documents_dir=str(office.docs),
+                         account_documents_dirs={ACCOUNTS[0]: str(card)})
+    office.paths.ensure()
+    office.saved(ACCOUNTS[0])
+    moving(monkeypatch)
+    code, said = office.rename()
+    assert (card / "Statements" / FIRST).is_file(), said
+    office.paths = Paths(office.out, documents_dir=str(office.docs), account_documents_dirs={})
+    code, said = office.rename()
+    assert (office.docs / "Statements" / FIRST).is_file(), said
+    office.follows()
+
+
+def test_a_second_move_with_a_map_moves_nothing(tmp_path, monkeypatch):
+    office = Office(tmp_path)
+    office.paths = Paths(office.out, documents_dir=str(office.docs),
+                         account_documents_dirs={ACCOUNTS[0]: str(tmp_path / "Card")})
+    office.paths.ensure()
+    for account in ACCOUNTS:
+        office.saved(account)
+    moving(monkeypatch)
+    code, said = office.rename()
+    assert "Moved 2 file(s)" in said
+    code, said = office.rename()
+    assert code == 0 and "Moved" not in said, said
+    office.follows()
+
+
+def test_the_move_of_new_documents_takes_each_to_its_accounts_folder(tmp_path, monkeypatch):
+    office = Office(tmp_path)
+    card = tmp_path / "Card"
+    office.paths = Paths(office.out, documents_dir=str(office.docs),
+                         account_documents_dirs={ACCOUNTS[0]: str(card)})
+    office.paths.ensure()
+    old = office.saved(ACCOUNTS[1])
+    new = office.saved(ACCOUNTS[0])
+    (office.out / "new-this-run.txt").write_text(str(new) + "\n", encoding="utf-8")
+    monkeypatch.setenv(renaming.MOVE_DOCUMENTS_ENV, "new")
+    code, said = office.rename()
+    assert code == 0, said
+    assert (card / "Statements" / new.name).is_file(), said
+    assert old.is_file(), "only what the run saved moves"
+
+
+def test_a_map_with_no_documents_folder_is_not_used_and_says_so(tmp_path, capsys):
+    out = tmp_path / "out"
+    cfg = storage.load_config(write_cfg(tmp_path / "app", {
+        "output_dir": str(out),
+        "account_documents_dirs": {"Card 1234": str(tmp_path / "Card")}}))
+    said = capsys.readouterr().out
+    assert "account_documents_dirs" in said and "documents_dir" in said, said
+    assert "Card 1234" not in said
+    assert not cfg.get("account_documents_dirs")
+    assert Paths(out).documents_for("Card 1234") == out
+
+
+@pytest.mark.parametrize("where", ["inside the documents folder", "around the documents folder",
+                                   "inside another entry", "the output folder unfiled"])
+def test_an_entry_in_or_around_another_documents_folder_is_not_used(tmp_path, capsys, where):
+    out = tmp_path / "out"
+    docs = tmp_path / "Docs"
+    settings = {"output_dir": str(out), "documents_dir": str(docs)}
+    entries = {"inside the documents folder": {"Card 1234": str(docs / "Cards")},
+               # Around the documents folder, not the output folder.
+               "around the documents folder": {"Card 1234": str(tmp_path / "Watched")},
+               "inside another entry": {"Card 1234": str(tmp_path / "Cards"),
+                                        "Loan 5678": str(tmp_path / "Cards" / "Loans")},
+               "the output folder unfiled": {"Card 1234": str(out)}}[where]
+    if where == "the output folder unfiled":
+        settings.update(kind_folders=False, filename_pattern="{date} {summary} {kind}")
+    if where == "around the documents folder":
+        settings["documents_dir"] = str(tmp_path / "Watched" / "Docs")
+    cfg = storage.load_config(write_cfg(tmp_path / "app", dict(settings,
+                                                               account_documents_dirs=entries)))
+    said = capsys.readouterr().out
+    assert "is not used" in said, said
+    assert "Card 1234" not in said and "Loan 5678" not in said
+    kept = cfg["account_documents_dirs"]
+    if where == "inside another entry":
+        assert kept == {"Card 1234": str(tmp_path / "Cards")}
+    else:
+        assert kept == {}
+
+
+def test_two_accounts_may_share_one_entry_folder(tmp_path, capsys):
+    out = tmp_path / "out"
+    cards = tmp_path / "Cards"
+    cfg = storage.load_config(write_cfg(tmp_path / "app", {
+        "output_dir": str(out), "documents_dir": str(tmp_path / "Docs"),
+        "account_documents_dirs": {"Card 1234": str(cards), "Card 5678": str(cards)}}))
+    assert capsys.readouterr().out == ""
+    assert cfg["account_documents_dirs"] == {"Card 1234": str(cards), "Card 5678": str(cards)}
+
+
+def test_a_refused_entry_is_named_by_its_place_not_by_the_account(tmp_path, capsys):
+    out = tmp_path / "out"
+    storage.load_config(write_cfg(tmp_path / "app", {
+        "output_dir": str(out), "documents_dir": str(tmp_path / "Docs"),
+        "account_documents_dirs": {"Good 1111": str(tmp_path / "Good"),
+                                   "Blue Card 2222": "relative/path"}}))
+    said = capsys.readouterr().out
+    assert "Blue Card" not in said and "2222" not in said, said
+    assert "Entry 2 of account_documents_dirs" in said, said
+
+
+def test_on_the_server_a_refused_entry_is_named_by_its_place(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    install = data / "app"
+    install.mkdir(parents=True)
+    monkeypatch.setenv("PAPERPULL_SERVER", "1")
+    monkeypatch.setenv("APPS_ROOT", str(data))
+    monkeypatch.setenv("PAPERPULL_PROFILES", str(tmp_path / "profiles"))
+    monkeypatch.chdir(install)
+    cfg = {"output_dir": str(data / "out"), "documents_dir": str(data / "Docs"),
+           "account_documents_dirs": {"Blue Card 2222": str(tmp_path / "outside")}}
+    with pytest.raises(SystemExit) as stopped:
+        storage.hold_to_the_server(cfg, install / "config.json")
+    assert "Blue Card" not in str(stopped.value)
+    assert "Entry 1 of account_documents_dirs" in str(stopped.value)
+
+
+def test_an_entry_that_is_a_link_around_the_output_folder_is_not_used(tmp_path, capsys):
+    out = tmp_path / "out"
+    out.mkdir()
+    link = tmp_path / "Link"
+    try:
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(str(tmp_path), str(link))
+        else:
+            os.symlink(str(tmp_path), str(link), target_is_directory=True)
+    except (OSError, NotImplementedError, AttributeError):
+        pytest.skip("this computer makes no folder links for a test")
+    cfg = storage.load_config(write_cfg(tmp_path / "app", {
+        "output_dir": str(out), "documents_dir": str(tmp_path / "Docs"),
+        "account_documents_dirs": {"Card 1234": str(link)}}))
+    assert "is not used" in capsys.readouterr().out
+    assert cfg["account_documents_dirs"] == {}
+
+
+# -- the notice that an entry matched no account --------------------------------------
+
+class _Listed:
+    """Enough of an app for listing.read_whole, its folders the core's own
+    Paths and its discovery a real file."""
+
+    def __init__(self, tmp_path, accounts, mapped):
+        self.paths = Paths(tmp_path / "out", documents_dir=str(tmp_path / "Docs"),
+                           account_documents_dirs={a: str(tmp_path / "Card") for a in mapped})
+        self.paths.ensure()
+        self.discovery = storage.JsonStore(self.paths.discovery_json)
+        self.discovery.load()
+        for n, account in enumerate(accounts):
+            self.discovery.update("k%d" % n, {"account": account, "date": DATE}, save=False)
+        self.args = None
+
+
+def test_a_listing_read_whole_says_when_an_entry_matched_no_account(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234", "Old Loan 9999"])
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "1 of the 2 folders in account_documents_dirs" in said, said
+    assert "renamed" in said
+    assert "Old Loan" not in said and "9999" not in said
+
+
+@pytest.mark.parametrize("mapped", [[], ["Card 1234"]])
+def test_a_listing_says_nothing_when_every_entry_matched_or_there_is_no_map(
+        tmp_path, capsys, mapped):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], mapped)
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in capsys.readouterr().out
+
+
+# -- what travels and what a second person gets ------------------------------------------
+
+def _tool(name: str):
+    import importlib.util
+    path = Path(__file__).resolve().parents[2] / "tools" / ("%s.py" % name)
+    spec = importlib.util.spec_from_file_location("tool_" + name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_account_map_never_travels_to_another_computer(tmp_path):
+    migrate = _tool("migrate")
+    install = tmp_path / "Testco Statements"
+    write_cfg(install, {"account_documents_dirs": {}, "owner": ""}, "config.example.json")
+    assert "account_documents_dirs" not in migrate.settings_allowed(install)
+    assert migrate.settings_to_apply(
+        install, {}, {"account_documents_dirs": {"Card 1234": str(tmp_path / "x")}}) == {}
+
+
+def test_a_second_person_starts_with_no_account_map(tmp_path):
+    add_account = _tool("add_account")
+    install = tmp_path / "Testco Statements"
+    write_cfg(install, {"output_dir": ".", "documents_dir": str(tmp_path / "First Docs"),
+                        "account_documents_dirs": {"Card 1234": str(tmp_path / "First Cards")},
+                        "owner": "First"})
+    made = add_account.make_config(install, "spouse")
+    cfg = json.loads(made.read_text(encoding="utf-8"))
+    assert "account_documents_dirs" not in cfg

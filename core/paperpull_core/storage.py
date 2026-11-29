@@ -18,7 +18,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path, PurePath
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from . import shared_folder
 from .characters import json_escaped, whole_characters, whole_json
@@ -529,62 +529,96 @@ def set_documents_dir(cfg: dict, path) -> str:
 
 def set_account_documents_dirs(cfg: dict, path) -> Dict[str, str]:
     """Take the account documents folders a config names (#201), for the
-    Paths built from its output_dir, and return them as a dict.
+    Paths built from its output_dir, and return them by account name.
 
-    Each folder is held to the same rules as documents_dir (an absolute
-    path, not the browser profile, not around the output folder, not in
-    kept folders). An entry that fails validation is reported and dropped,
-    so documents of that account fall back to documents_dir as before."""
+    Each folder is held to documents_dir's own rules, a full path that is
+    no browser profile, holds no output folder and is in none of its kept
+    folders. It may not sit inside the documents folder or another entry's
+    folder, or hold one, since a file there would be in two accounts'
+    folders at once. Several accounts may name one folder. Without kind
+    folders it may not be the output folder itself either, where its
+    documents would sit loose beside the run's records. The map is used
+    only beside a documents folder of the account's own, which is where
+    every account it leaves out goes. An entry not used is said by its
+    place in the map and never by the account's name, which is the
+    person's own, and its account's documents go to the documents folder
+    as before."""
     raw = cfg.get("account_documents_dirs")
     key = _folder_key(cfg["output_dir"])
-    if not isinstance(raw, dict):
-        if raw is not None:
-            name = Path(path).name if path else "config.json"
-            print("The account documents folders in %s are not used, since they are not a "
-                  "mapping of account names to folders." % name, flush=True)
-            cfg.pop("account_documents_dirs", None)
-        _ACCOUNT_DOCUMENTS[key] = {}
-        return {}
+    _ACCOUNT_DOCUMENTS[key] = {}
     name = Path(path).name if path else "config.json"
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        print("The account documents folders in %s are not used, since they are not a "
+              "mapping of account names to folders." % name, flush=True)
+        cfg.pop("account_documents_dirs", None)
+        return {}
+    if not raw:
+        return {}
+    docs_dir = _DOCUMENTS.get(key, "")
+    if not docs_dir:
+        print("The %d folder(s) in account_documents_dirs in %s are not used, since "
+              "documents_dir names no documents folder of this account's own, so every "
+              "document goes where it went before. Set documents_dir as well, for the "
+              "accounts the map leaves out." % (len(raw), name), flush=True)
+        cfg["account_documents_dirs"] = {}
+        return {}
     profile = str(cfg.get("profile_dir") or "")
     out = str(cfg["output_dir"])
+    flat = cfg.get("kind_folders", True) is False
     from .browser import profile_folders
     try:
         profiles = profile_folders(profile) if profile else []
     except (OSError, RuntimeError, ValueError):
         profiles = [profile]
     cleaned: Dict[str, str] = {}
-    for acc, folder in raw.items():
+    for n, (acc, folder) in enumerate(raw.items(), 1):
+        why = ""
         if not isinstance(acc, str) or not acc.strip():
-            continue
-        acc_key = acc.strip()
-        folder_expanded = with_home(folder) if isinstance(folder, str) else folder
-        docs, why = _check_candidate_folder(folder_expanded, profiles, out)
+            why = "it names no account"
+        else:
+            docs, why = _check_candidate_folder(
+                with_home(folder) if isinstance(folder, str) else folder, profiles, out)
+        if not why and _folder_key(docs) != _folder_key(docs_dir) and (
+                _inside(docs, docs_dir) or _inside(docs_dir, docs)):
+            why = ("it is inside the documents folder or holds it, and a document there "
+                   "would be in two accounts' folders at once")
+        if not why:
+            for kept in cleaned.values():
+                if _folder_key(docs) != _folder_key(kept) and (
+                        _inside(docs, kept) or _inside(kept, docs)):
+                    why = ("it is inside the folder of an entry before it or holds it, and "
+                           "a document there would be in two accounts' folders at once")
+                    break
+        if not why and flat and _folder_key(docs) == key:
+            why = ("it is the output folder, and with kind_folders false its documents "
+                   "would sit loose beside this run's records")
         if why:
-            print("The documents folder for '%s' in %s is not used, since %s, so documents "
-                  "for this account fall back as before." % (acc_key, name, why), flush=True)
+            print("Entry %d of account_documents_dirs in %s is not used, since %s, so that "
+                  "account's documents go to the documents folder as before."
+                  % (n, name, why), flush=True)
             continue
-        cleaned[acc_key] = docs
+        cleaned[acc.strip()] = docs
     cfg["account_documents_dirs"] = cleaned
     _ACCOUNT_DOCUMENTS[key] = cleaned
     return cleaned
 
 
-def check_account_documents_dirs_matched(cfg_or_paths, listed_accounts: Iterable[str], say=print) -> None:
-    """Warn when a map entry in account_documents_dirs matched none of the
-    accounts listed (#201), indicating the provider site renamed an account."""
-    if hasattr(cfg_or_paths, "account_documents"):
-        configured = getattr(cfg_or_paths, "account_documents", {})
-    elif isinstance(cfg_or_paths, dict):
-        configured = cfg_or_paths.get("account_documents_dirs") or {}
-    else:
-        return
-    if not configured:
-        return
-    known = set(listed_accounts or ())
-    for acc in configured:
-        if acc not in known:
-            say("The account documents folder setting for '%s' matched no listed account." % acc)
+def unmatched_account_folders(paths, records) -> Tuple[int, int]:
+    """How many entries of the account map (#201) name no account among
+    `records`, the records an app's listing keeps, and how many entries
+    there are. An entry matching none is most often an account the site
+    has renamed, whose documents would quietly go to the documents folder
+    again."""
+    mapped = getattr(paths, "account_documents", None) or {}
+    if not mapped:
+        return 0, 0
+    listed = set()
+    for record in records:
+        if isinstance(record, dict) and isinstance(record.get("account"), str):
+            listed.add(record["account"].strip())
+    return sum(1 for account in mapped if account not in listed), len(mapped)
 
 
 def _kinds_filed() -> List[str]:
@@ -880,22 +914,25 @@ def hold_to_the_server(cfg: dict, path: Path) -> None:
     # Each account documents folder (#201) is held to the same rules.
     acc_dirs = cfg.get("account_documents_dirs")
     if isinstance(acc_dirs, dict):
-        for acc, acc_docs in acc_dirs.items():
+        # Named by its place in the map, never by the account's name.
+        for n, acc_docs in enumerate(acc_dirs.values(), 1):
             if isinstance(acc_docs, str):
                 acc_docs = acc_docs.strip()
             if not acc_docs:
                 continue
             if not (isinstance(acc_docs, str) and Path(acc_docs).is_absolute()):
-                raise SystemExit("account_documents_dirs for '%s' in %s is not a full path, so this run stopped before "
-                                 "saving anything. Set it to a folder inside %s, or take it out."
-                                 % (acc, name, data))
+                raise SystemExit(
+                    "Entry %d of account_documents_dirs in %s is not a full path, so this run "
+                    "stopped before saving anything. Set it to a folder inside %s, or take it "
+                    "out." % (n, name, data))
             where = os.path.realpath(acc_docs)
             if not _in_data(where, data):
                 raise SystemExit(
-                    "%s sends '%s' documents to %s, which is outside %s, the data folder, "
-                    "once its links are followed. On PaperPull Server documents are kept only "
-                    "inside it, so this run stopped before saving anything. Set its documents folder to a "
-                    "folder inside %s, or take it out." % (name, acc, where, data, data))
+                    "Entry %d of account_documents_dirs in %s sends documents to %s, which is "
+                    "outside %s, the data folder, once its links are followed. On PaperPull "
+                    "Server documents are kept only inside it, so this run stopped before "
+                    "saving anything. Set it to a folder inside %s, or take it out."
+                    % (n, name, where, data, data))
 
 
 def _in_data(where: str, data: str) -> bool:
@@ -1075,11 +1112,16 @@ class Paths:
         if documents_dir is None:
             documents_dir = documents_dir_for(output_dir)
         self.documents = Path(documents_dir) if documents_dir else self.root
+        # A documents folder of its own for each account the config's
+        # account_documents_dirs names (#201), used only beside a documents
+        # folder of the account's own, as load_config takes it. Empty, as
+        # it is for every account that never set the map, every path and
+        # every Move here is what it was before the map existed.
         if account_documents_dirs is None:
             account_documents_dirs = account_documents_dirs_for(output_dir)
         self.account_documents = {
             acc: Path(p) for acc, p in (account_documents_dirs or {}).items() if p
-        }
+        } if _folder_key(self.documents) != _folder_key(self.root) else {}
         # Whether a document goes into the folder of its kind in the
         # documents folder, or straight into it (#201). Always into the
         # folder of its kind when the documents folder is the output
@@ -1111,6 +1153,7 @@ class Paths:
     def documents_for(self, account: Optional[str] = None) -> Path:
         """The documents folder for `account` (#201), or the general
         documents folder when the account is not mapped or None."""
+        account = account.strip() if isinstance(account, str) else ""
         if account and account in self.account_documents:
             return self.account_documents[account]
         return self.documents
@@ -1264,7 +1307,7 @@ class Paths:
         return [r for r in (self.documents_roots() if roots is None else roots)
                 if _folder_key(r) in flat]
 
-    def documents_moves(self) -> Dict[Path, Path]:
+    def documents_moves(self, account: Optional[str] = None) -> Dict[Path, Path]:
         """Each folder of a kind a document may be in that is not where it
         belongs now, with the folder it belongs in, the same folder of its
         kind in the documents folder. That is the folders in the output
@@ -1274,8 +1317,12 @@ class Paths:
         is where it belongs.
 
         Without kind folders (#201) a document belongs in the documents
-        folder itself, so each folder of a kind in it moves there too."""
-        here = self.documents
+        folder itself, so each folder of a kind in it moves there too.
+
+        Given an account the map names (#201), the documents folder is that
+        account's own (documents_for). Every other account, or no account,
+        gets what it always got."""
+        here = self.documents_for(account)
         roots = [self.root] + self.documents_roots()
         if not self.kind_folders:
             roots.append(here)
