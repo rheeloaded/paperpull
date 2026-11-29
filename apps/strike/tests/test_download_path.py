@@ -131,7 +131,7 @@ def test_csvs_turned_off_saves_the_pdf_alone(tmp_path, monkeypatch):
 def test_a_csv_of_another_month_is_not_saved_and_only_it_is_asked_again(
         tmp_path, monkeypatch):
     StrictDelivery().install(monkeypatch)
-    app, failures, asked = _app(tmp_path, monkeypatch, csv=_csv("Sep 30 2026 12:00:00"))
+    app, failures, asked = _app(tmp_path, monkeypatch, csv=_csv("Sep 15 2026 12:00:00"))
     doc = _months((2026, 10))[0]
     app.process([doc])
     rec = app.progress.get(doc.key)

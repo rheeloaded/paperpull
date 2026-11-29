@@ -173,10 +173,47 @@ def test_a_pdfs_name_becomes_its_csvs_name_as_text():
 # -- the CSV check --------------------------------------------------------------
 
 def test_a_months_csv_is_accepted_only_for_that_month():
-    data = _csv("Oct 01 2026 09:15:00", "Oct 31 2026 23:59:59")
+    data = _csv("Oct 01 2026 09:15:00", "Oct 15 2026 12:00:00", "Oct 31 2026 23:59:59")
     assert site.csv_problem(data, 2026, 10) == ""
     assert site.csv_problem(data, 2026, 9) == "a row is dated in another month"
-    assert site.csv_problem(data, 2025, 10) == "a row is dated in another year"
+    assert site.csv_problem(data, 2025, 10) == "a row is dated in another month"
+
+
+# A row's time is UTC. If Strike cuts its months in the person's own time, an
+# evening on the last day in the US is the next day in UTC, so a day's margin
+# is allowed at each edge, and no more.
+@pytest.mark.parametrize("when", [
+    "Sep 30 2026 00:00:00",     # a full day before the month, the earliest allowed
+    "Sep 30 2026 21:00:00",     # an evening in Asia on the 1st
+    "Nov 01 2026 03:30:00",     # an evening in the US on the 31st
+    "Nov 01 2026 23:59:59",     # the latest allowed
+])
+def test_a_row_within_a_day_of_its_month_is_accepted(when):
+    assert site.csv_problem(_csv("Oct 15 2026 12:00:00", when), 2026, 10) == ""
+
+
+@pytest.mark.parametrize("when", [
+    "Sep 29 2026 23:59:59",     # just past the margin before the month
+    "Nov 02 2026 00:00:00",     # just past the margin after it
+    "Sep 15 2026 12:00:00",
+    "Oct 15 2025 12:00:00",     # the same month of another year
+])
+def test_a_row_past_the_margin_is_refused(when):
+    assert site.csv_problem(_csv("Oct 15 2026 12:00:00", when), 2026, 10) == (
+        "a row is dated in another month")
+
+
+def test_the_margin_crosses_a_year_at_both_ends_of_december_and_january():
+    assert site.csv_problem(_csv("Jan 01 2027 05:00:00"), 2026, 12) == ""
+    assert site.csv_problem(_csv("Jan 02 2027 00:00:00"), 2026, 12) != ""
+    assert site.csv_problem(_csv("Dec 31 2025 20:00:00"), 2026, 1) == ""
+    assert site.csv_problem(_csv("Dec 30 2025 23:59:59"), 2026, 1) != ""
+
+
+def test_a_years_csv_has_the_same_margin_at_each_end():
+    assert site.csv_problem(_csv("Dec 31 2024 00:00:00", "Jan 01 2026 23:59:59"), 2025) == ""
+    assert site.csv_problem(_csv("Dec 30 2024 23:59:59"), 2025) == "a row is dated in another year"
+    assert site.csv_problem(_csv("Jan 02 2026 00:00:00"), 2025) == "a row is dated in another year"
 
 
 def test_a_month_with_no_transactions_is_a_header_alone():
@@ -236,3 +273,11 @@ def test_json_bodies_are_recorded_as_shape_not_values():
     shape = site._shape({"balance": 123456.78, "items": [{"year": 2026, "type": "Month"}]})
     assert shape == {"balance": "number",
                      "items": ["1 item(s)", {"year": "number", "type": "string"}]}
+
+
+@pytest.mark.parametrize("count", ["13 statements for Sample Person", "13", True, 1.5])
+def test_a_count_that_is_not_a_number_stops_the_list_in_the_apps_own_words(count):
+    with pytest.raises(site.ListStopped) as stop:
+        site.statements_from({"items": [{"type": "Month", "year": 2026, "month": 10}],
+                              "count": count})
+    assert "Sample" not in str(stop.value) and "13" not in str(stop.value)

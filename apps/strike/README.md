@@ -3,7 +3,8 @@
 Downloads your own **monthly account statements**, as a PDF with Strike's
 CSV of the same month beside it, each year's **annual transactions** CSV,
 and any **tax forms** Strike issues, for your records. Read-only,
-delete-safe, and part of [PaperPull](../../README.md).
+delete-safe, and part of [PaperPull](../../README.md). Contributed by
+[@davidrudnick](https://github.com/davidrudnick) in #271.
 
 Mapped on 2026-11-27 against a real personal account, where Discover
 listed all 13 statements, twelve months and one year. Tax forms are read
@@ -26,15 +27,25 @@ Nothing on the page is clicked, and nothing is asked of any other host.
   ("October 31 2026"). One that names another month is destroyed, not filed.
 - A statement **CSV** must have Strike's twelve-column header, and every row
   must be dated within that month. A month with no transactions is a header
-  alone, which is accepted.
+  alone, which is accepted. Each row is dated in UTC, so a row up to one day
+  before the month's first day or after its last is accepted too, for a
+  month Strike may close in your own time zone. Two days out is refused.
 - The **annual transactions** entry is saved as its CSV only, with every row
-  dated within that year. Strike's own page disables Export as PDF for it,
-  and the PDF the server returns anyway did not add up, so the app never
-  asks for it.
+  dated within that year, give or take the same day at each end. Strike's
+  own page disables Export as PDF for it, and the PDF the server returns
+  anyway did not add up, so the app never asks for it.
 
 When a PDF saved and its CSV did not, the PDF is kept and the next run asks
 for the CSV alone. Set `"save_statement_csv": false` in `config.json` to
 save the PDFs only.
+
+## One account a login
+
+The statements list names no account, so the app takes one Strike login to
+hold one account, and keys each statement by its month alone. If your login
+switches between two accounts inside one dashboard, a personal and a
+business account say, the second account's months would be taken for the
+first's and skipped. Please say so on #258 if yours does, before running it.
 
 ## What it will never do
 
@@ -51,7 +62,7 @@ word. Tests pin each of those.
 
 ```bat
 setup.bat                         REM one-time: create the venv + install Playwright
-login.bat                         REM opens a browser on port 9327, sign in yourself
+login.bat                         REM opens a browser on port 9332, sign in yourself
 paperpull strike diagnose         REM read-only survey, downloads nothing
 paperpull strike pilot            REM download the newest 5 as a test
 paperpull strike all              REM download every statement in scope

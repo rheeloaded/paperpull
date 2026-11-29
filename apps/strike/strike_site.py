@@ -63,7 +63,7 @@ import csv
 import io
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional
 from urllib.parse import urlsplit
 
@@ -242,8 +242,17 @@ def goto_documents(page) -> bool:
         if not on_dashboard(page):
             return False
     try:
-        return _api(page, STATEMENTS_API, "json").get("status") == 200
+        res = _api(page, STATEMENTS_API, "json")
+        if res.get("status") != 200:
+            return False
+        # A 200 alone proves nothing. A sign-in page or an empty body can
+        # answer 200, so the answer must read as the statements list.
+        statements_from(res.get("json"))
+        return True
     except SessionExpired:
+        return False
+    except ListStopped:
+        log.info("the statements list answered in a shape this app does not read")
         return False
     except Exception as e:
         log.info("the statements list did not answer: %s", type(e).__name__)
@@ -323,6 +332,9 @@ def _items(body, what: str) -> list:
         raise ListStopped("the %s list came back in a shape this app does not read" % what)
     items = body["items"]
     count = body.get("count")
+    if count is not None and (not isinstance(count, int) or isinstance(count, bool)):
+        # Only a number this app counted itself reaches a failure file.
+        raise ListStopped("the %s list counts in a way this app does not read" % what)
     if count is not None and count != len(items):
         raise ListStopped("the %s list holds %d of the %s it counts"
                              % (what, len(items), count))
@@ -440,7 +452,8 @@ def csv_problem(data: bytes, year: Optional[int] = None,
                 month: Optional[int] = None) -> str:
     """Why these bytes are not the statement CSV asked for, or '' when they
     are. The header must be Strike's, every row as wide as it, and every
-    row dated within the month, or the year for the annual entry. A month
+    row dated within the month, or the year for the annual entry, give or
+    take a day for time zones (CSV_MARGIN). A month
     with no transactions is a header alone, and is a statement all the
     same."""
     try:
@@ -460,11 +473,30 @@ def csv_problem(data: bytes, year: Optional[int] = None,
             day = datetime.strptime(row[when].strip(), _CSV_DATE_FORMAT)
         except ValueError:
             return "a row's date cannot be read"
-        if year is not None and day.year != year:
-            return "a row is dated in another year"
-        if month is not None and day.month != month:
-            return "a row is dated in another month"
+        if year is None:
+            continue
+        first, after = statement_span(year, month)
+        if not first - CSV_MARGIN <= day < after + CSV_MARGIN:
+            return ("a row is dated in another month" if month is not None
+                    else "a row is dated in another year")
     return ""
+
+
+# How far past each edge of its month (or year) a row's UTC time may fall.
+# The CSV dates each row in UTC, and if Strike cuts its months in the
+# person's own time, an evening on the 31st in the US is the 1st in UTC.
+# One day covers every time zone and no more, so a neighboring month's
+# export is still refused.
+CSV_MARGIN = timedelta(days=1)
+
+
+def statement_span(year: int, month: Optional[int]):
+    """The first moment of a statement's month, or of its year for the
+    annual entry, and the first moment after it."""
+    if month is None:
+        return datetime(year, 1, 1), datetime(year + 1, 1, 1)
+    after = datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)
+    return datetime(year, month, 1), after
 
 
 def identity_for(doc) -> Identity:

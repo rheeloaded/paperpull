@@ -152,6 +152,12 @@ WALKS_DECIDE_NOTHING = {
             "asked on the run that would make its record",
     },
     "chase": {"chase_docs.migrate_legacy_keys": CUT_KEY},
+    "strike": {
+        "strike_docs.App._csv_of":
+            "finds where a monthly statement's CSV is now, for Verify and the Pilot's "
+            "report, which download nothing. Without the moved fields Verify checks the "
+            "CSV named from its PDF, as it did before",
+    },
     "meijer": {
         "meijer_receipts.adopt_old_layout":
             "moves a record kept from Meijer's earlier orders page to the key the current "

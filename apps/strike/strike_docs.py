@@ -51,7 +51,7 @@ from paperpull_core import doc_types, intake, receipt_pdf, shared_folder
 from paperpull_core import browser as browser_launcher
 import strike_site as site
 from paperpull_core.models import State
-from paperpull_core.keys import stable_occurrences as _stable_occurrences
+from paperpull_core.keys import told_apart as _told_apart
 from paperpull_core.words import shape_label, shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
@@ -113,7 +113,7 @@ class Document:
         self.kind = kind                # "Month", "Year" or "Tax"
         self.year = year
         self.month = month
-        self.tax_id = tax_id            # a hint only, looked up again by name and year
+        self.tax_id = tax_id            # Strike's id, kept with this key for good
         self.file_name = file_name      # the name Strike gives a tax form
         self.occurrence = occurrence    # nth tax form with this name and year
         # Sticky "was successfully downloaded at least once" marker. Once set,
@@ -148,6 +148,14 @@ class Document:
     @classmethod
     def from_dict(cls, d: dict) -> "Document":
         return cls(**d)
+
+
+def tax_key(row: dict) -> str:
+    """The key of the tax form a listed row names, before it is numbered.
+    A history moved to another computer carries no discovery.json, and
+    told_apart finds each saved number by this key then."""
+    return Document(title=row.get("title") or "", category=doc_types.TAX,
+                    date=row.get("date") or "").key
 
 
 class App:
@@ -240,13 +248,15 @@ class App:
         if self._work_page is not None and not self._work_page.is_closed():
             return self._work_page
         if self._cdp_mode:
-            # The person's own dashboard tab, matched by parsed host. With
-            # none open, a tab of this run's own is opened, never a tab of
-            # another site. Strike's session is a cookie, so that tab can
-            # open the Documents page by its address (tabs.on_its_site).
+            # The person's own dashboard tab, matched by parsed host, and of
+            # several the one tabs.pick chooses, signed in and most recently
+            # used. With none open, a tab of this run's own is opened, never
+            # a tab of another site. Strike's session is a cookie, so that
+            # tab can open the Documents page by its address (tabs.on_its_site).
             live = [p for p in ctx.pages if not p.is_closed()]
             mine = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = mine[0] if mine else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, mine, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
@@ -294,7 +304,7 @@ class App:
 
     def cmd_open_browser(self):
         """Open a sign-in window on THIS config's own port and profile."""
-        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9327")
+        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9332")
         profile = self.config["profile_dir"]
         url = site.URLS.get("login") or site.URLS.get("documents") or site.URLS["home"]
         name = browser_launcher.open_signin_browser(profile, port, url,
@@ -341,8 +351,12 @@ class App:
             return False
         return True
 
-    def _record_doc(self, doc: Document) -> int:
-        """Record one listed document. Returns 1 if new."""
+    def _record_doc(self, doc: Document, sure: bool = True) -> int:
+        """Record one listed document. Returns 1 if new. A tax form that
+        cannot be told apart from one saved keeps no id (keys.told_apart),
+        so nothing is downloaded in its place."""
+        if not sure:
+            doc.tax_id = ""
         if doc_types.should_skip(doc.title, self.rules):
             self.stats["skipped_out_of_scope"] += 1
             return 0
@@ -365,7 +379,11 @@ class App:
             rec["state"] = State.DISCOVERED.value
             self.discovery.update(doc.key, rec, save=False)
             return 1
-        if doc.tax_id and existing.get("tax_id") != doc.tax_id:
+        # A record never saved may take the id told_apart surely gave it, as
+        # when Strike gives a form a new id. A saved record keeps the id it
+        # was saved under, so another form is never filed under its name.
+        saved = (self.progress.get(doc.key) or {}).get("downloaded_ok")
+        if sure and doc.tax_id and existing.get("tax_id") != doc.tax_id and not saved:
             self.discovery.update(doc.key, {"tax_id": doc.tax_id}, save=False)
         return 0
 
@@ -415,12 +433,17 @@ class App:
         n_new = 0
         for entry in statements:
             n_new += self._record_doc(self.statement_doc(entry))
-        # Two tax forms can share a name and a year (a corrected form, say),
-        # so the nth such pair is keyed with its position, a number that
-        # stays with the form it was first given to.
-        rows = [{"title": t["file_name"], "date": "%04d-12-31" % t["year"]} for t in taxes]
-        for t, occ in zip(taxes, _stable_occurrences(rows, self.discovery.data)):
-            n_new += self._record_doc(self.tax_doc(t, occ))
+        # Two tax forms can share a name and a year (a corrected form, say).
+        # A number given stays with the form it was given to, found by
+        # Strike's id first wherever the form now stands in the list, and a
+        # form that cannot be told apart from one saved is not taken for it
+        # (paperpull_core.keys.told_apart).
+        rows = [{"title": t["file_name"], "date": "%04d-12-31" % t["year"],
+                 "tax_id": t["id"]} for t in taxes]
+        for t, (occ, sure) in zip(taxes, _told_apart(
+                rows, self.discovery.data, id_field="tax_id",
+                saved=self.progress.data, key_of=tax_key)):
+            n_new += self._record_doc(self.tax_doc(t, occ), sure)
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
@@ -530,7 +553,10 @@ class App:
                     self, "Strike's documents list could not be read whole again. "
                           "Everything downloaded so far is saved.")
             except Exception as e:
-                log.warning("Failed on %s: %s", doc.key, failure.error_kind(e))
+                # The kind and date only. A tax form's key holds the name
+                # Strike gives it, which stays out of the log.
+                log.warning("Failed on a %s dated %s: %s", doc.category or "document",
+                            doc.date or "(no date)", failure.error_kind(e))
                 self._record(doc, State.FAILED, notes=failure.error_kind(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -634,15 +660,16 @@ class App:
         return True
 
     def _tax_id(self, page, doc: Document) -> str:
-        """The tax form's id in a fresh list, found by its name and year."""
-        n = 0
-        for t in site.list_tax_documents(page):
-            if t["file_name"] == doc.file_name and t["year"] == doc.year:
-                if n == doc.occurrence:
-                    return t["id"]
-                n += 1
-        if doc.tax_id:
-            log.info("a tax form is not in the fresh list, trying the stored id")
+        """The tax form's stored id, once a fresh list shows it is still
+        there, wherever the form now stands.
+
+        Never a form found by its place among forms of the same name and
+        year. Nothing checks a tax form's PDF against its record, so a form
+        taken by place would be filed under another's name unseen. A form
+        whose id is gone is asked for again once Discover has listed it."""
+        if not doc.tax_id:
+            raise RuntimeError("the tax form cannot be told apart from one saved")
+        if any(t["id"] == doc.tax_id for t in site.list_tax_documents(page)):
             return doc.tax_id
         raise RuntimeError("the tax form is no longer listed")
 
@@ -777,8 +804,8 @@ class App:
             print(f"    State:  {state}   [{rec.get('confidence', '')}]")
             print(f"    File:   {rec.get('pdf_filename', '(none)')}"
                   f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?') or '-'} pages)")
-            if rec.get("kind") == "Month" and rec.get("csv_path"):
-                print(f"    CSV:    {Path(rec['csv_path']).name}")
+            if rec.get("kind") == "Month" and self._csv_of(rec):
+                print(f"    CSV:    {Path(self._csv_of(rec)).name}")
             if saved_copy.tried(self, d.key):
                 problems.append(f"{d.key}: {saved_copy.tried(self, d.key)}")
             if state != State.COMPLETED.value:
@@ -825,6 +852,13 @@ class App:
             print("Document index is empty - nothing to verify.")
             return
         bad = 0
+        # Where each statement's CSV really is, as its record says, since a
+        # CSV saved under another name is not the PDF's name with .csv.
+        beside_of = {}
+        for rec in self.progress.data.values():
+            if (isinstance(rec, dict) and rec.get("kind") == "Month"
+                    and rec.get("pdf_path") and self._csv_of(rec)):
+                beside_of[str(rec["pdf_path"])] = self._csv_of(rec)
         for row in rows:
             p = row.get("PDF Full Path", "")
             if not p:
@@ -843,7 +877,7 @@ class App:
                 print(f"  BAD {row.get('PDF Filename', '')}: {r.reason}")
             else:
                 row["Verified At"] = now_iso()
-            beside = Path(as_csv(p))
+            beside = Path(beside_of.get(p) or as_csv(p))
             try:
                 there = beside.is_file()
             except OSError:
@@ -855,6 +889,18 @@ class App:
                     print(f"  BAD {beside.name}: {problem}")
         self.index_csv.rewrite(rows)
         print(f"\nVerified {len(rows)} index rows; {bad} problem(s).")
+
+    @staticmethod
+    def _csv_of(rec: dict) -> str:
+        """Where a monthly statement's CSV is now. A Rename or a Move follows
+        the record's list of files and not csv_path, so the list is read
+        first."""
+        for e in rec.get("invoices") or ():
+            f = e.get("file") if isinstance(e, dict) else ""
+            if isinstance(f, str) and f.lower().endswith(".csv"):
+                return f
+        f = rec.get("csv_path")
+        return f if isinstance(f, str) else ""
 
     @staticmethod
     def _csv_file_problem(path: Path) -> str:
