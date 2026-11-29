@@ -771,27 +771,29 @@ def bills_of(answer, account: str) -> List[RawDoc]:
     return docs
 
 
-# Why Billing last did not open by goto_documents, for Diagnose.
-_LAST_OPEN: dict = {}
+# Why Billing last did not open by goto_documents, the stop itself, kept
+# for open_stop and never written to any file.
+_last_open_stop = None
 
 
 def goto_documents(page) -> bool:
     """Open Billing and take its account. False when it showed the sign-in
     page, settled elsewhere, or never asked. Why it did not open is kept for
     open_stop."""
-    _LAST_OPEN.clear()
+    global _last_open_stop
+    _last_open_stop = None
     try:
         _open(page)
         return True
     except (SessionExpired, ListStopped) as e:
-        _LAST_OPEN["stop"] = e
+        _last_open_stop = e
         log.info("Billing did not open: %s", e)
         return False
 
 
 def open_stop():
     """The stop the last goto_documents ended on, or None."""
-    return _LAST_OPEN.get("stop")
+    return _last_open_stop
 
 
 def bill_list_opens(page) -> bool:
