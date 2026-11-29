@@ -342,6 +342,9 @@ NOT_A_LIST = {
     ("alpaca", "NotLive"):
         "the Paper account or another page than the documents page, which the account "
         "holder changes",
+    ("coinbase", "NotEnglish"):
+        "Coinbase shown in another language, which the account holder sets to English "
+        "before Continue (#257)",
     ("treasurydirect", "NotLive"):
         "a tab that is not a signed-in page with its top tabs, which the account holder "
         "changes",
@@ -973,9 +976,9 @@ def two_documents(mod, config: dict) -> list:
 
 def a_stop(cls):
     """One of the stop class, built with one word, with two (a stop that names
-    two things, such as the account a bill wants and the one shown), or with
-    none."""
-    for args in (("the list answered 500",), ("0012", "0034"), ()):
+    two things, such as the account a bill wants and the one shown), with
+    counts and yes or no (Ziply's BillingStalled, #251), or with none."""
+    for args in (("the list answered 500",), ("0012", "0034"), (2, 16, False, False), ()):
         try:
             return cls(*args)
         except TypeError:
