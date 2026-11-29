@@ -22,7 +22,7 @@ signed-in US account with 27 orders reaching back to 2020:
   for that API (one from 2020 answered no data) has no receipt.
 * "Download invoice" lists the seller's US sales-tax papers through
   ``getInvoiceInfoListByType`` (``invoiceType: INVOICE``): an Invoice, and
-  for a cancelled or expired order a Credit note too, each with
+  for a canceled or expired order a Credit note too, each with
   ``invoiceId``, ``invoiceNo`` and ``invoiceStatus``. One whose status is
   ``GENERATED_SUCCESS`` is fetched with ``getInvoiceFileContent``, which
   answers the PDF as base64 (``content``) and a ``fileName`` naming the
@@ -82,10 +82,24 @@ MAX_LIST_PAGES = 200
 LIST_WAIT_MS = 20000
 
 RECEIPT = "receipt"
-SIGNED_OUT_RET = re.compile(r"SESSION_EXPIRED|TOKEN_EMPTY|TOKEN_EXOIRED|TOKEN_EXPIRED|NOT_LOGIN|LOGIN", re.I)
-CHALLENGE_RET = re.compile(r"USER_VALIDATE|RGV587|ANTI|DENIED|PUNISH", re.I)
-# Throttling, in an mtop answer's ret or a page's title.
-RATE_LIMIT_MARKERS = re.compile(r"FLOW_LIMIT|TOO_MANY|SERVICE_BUSY|LIMIT|too many requests|rate limit", re.I)
+# An mtop answer's ret is a list of "CODE::message". Only the code is read,
+# and each marker must be whole words of it, the code's own underscores
+# counting as the gaps between words. A bare LOGIN, ANTI or LIMIT matched
+# inside codes like LOGINNAME, QUANTITY or UNLIMITED, and inside the message.
+_WORD = r"(?<![A-Z0-9])(?:{})(?![A-Z0-9])"
+SIGNED_OUT_RET = re.compile(_WORD.format(
+    r"SESSION_EXPIRED|TOKEN_EMPTY|TOKEN_EXOIRED|TOKEN_EXPIRED|NOT_LOGIN|NEED_LOGIN"))
+CHALLENGE_RET = re.compile(_WORD.format(r"USER_VALIDATE|RGV587|RGV587_ERROR|ACCESS_DENIED|PUNISH(?:ED)?"))
+RATE_LIMIT_RET = re.compile(_WORD.format(r"FLOW_LIMIT|TOO_MANY_REQUESTS|TOO_MANY|SERVICE_BUSY|TRAFFIC_LIMIT"))
+# Throttling, in a page's title.
+RATE_LIMIT_MARKERS = re.compile(r"\b(?:too many requests|rate limit(?:ed|ing)?)\b", re.I)
+CHALLENGE_TITLE = re.compile(
+    r"\b(?:captcha|verify|verification|slide to verify|security check|access denied|unusual traffic)\b", re.I)
+# A receipt page is drawn once it shows its order id and a total, the same
+# word the printed PDF is checked for, so a "SubTotal" alone is not it.
+TOTAL_WORD = r"\btotal\b"
+_RECEIPT_DRAWN_JS = ("a => { const t = document.body && document.body.innerText || '';"
+                     " return t.includes(a.id) && new RegExp(a.total, 'i').test(t); }")
 
 FORBIDDEN_CONTROL_RE = re.compile(
     r"\b(?:pay(?:\s+now)?|buy|add\s+to\s+cart|cart|confirm(?:\s+received)?|delete|remove|"
@@ -237,7 +251,7 @@ def detect_security_challenge(page):
         title = page.title()
         if RATE_LIMIT_MARKERS.search(title):
             return "AliExpress is limiting requests. Try again later."
-        if re.search(r"captcha|verify|slide to|security check|access denied|unusual traffic", title, re.I):
+        if CHALLENGE_TITLE.search(title):
             return "AliExpress is asking for a check in the browser."
     except Exception:
         pass
@@ -245,15 +259,18 @@ def detect_security_challenge(page):
 
 
 def _ret_problem(ret) -> None:
-    """Raise for an mtop answer that is not a success."""
-    words = " ".join(str(r) for r in ret) if isinstance(ret, list) else str(ret or "")
-    if not words or words.upper().startswith("SUCCESS"):
+    """Raise for an mtop answer that is not a success. Only the codes of the
+    answer's ret are read, never its message."""
+    items = [str(r) for r in ret] if isinstance(ret, list) else [str(ret or "")]
+    codes = [item.split("::", 1)[0].strip().upper() for item in items if item.strip()]
+    if not codes or codes[0].startswith("SUCCESS"):
         return
+    words = " ".join(codes)
     if SIGNED_OUT_RET.search(words):
         raise SessionExpired()
     if CHALLENGE_RET.search(words):
         raise SecurityCheck("AliExpress asked for a check. Clear it in the browser, then Resume.")
-    if RATE_LIMIT_MARKERS.search(words):
+    if RATE_LIMIT_RET.search(words):
         raise ListStopped("AliExpress is limiting requests. Wait a few minutes, then Resume.")
     raise ListStopped("AliExpress did not answer a request for an order's papers")
 
@@ -443,14 +460,14 @@ def _papers(page) -> tuple[str, dict, list]:
     tag = account_tag(page)
     if not tag:
         raise SessionExpired()
-    for stale in ("page", "account", "papers", "no_receipt", "pending_invoices"):
+    for stale in ("page", "account", "papers", "no_receipt", "pending_invoices", "other_kinds"):
         _RUN.pop(stale, None)
     rows = _list_orders(page)
     if account_tag(page) != tag:
         raise ListStopped("The signed-in AliExpress account changed.")
     papers: dict = {}
     docs: list = []
-    no_receipt = pending = 0
+    no_receipt = pending = other_kinds = 0
     if rows:
         _open_tax_page(page, str(rows[0]["orderId"]))
     for row in rows:
@@ -459,8 +476,7 @@ def _papers(page) -> tuple[str, dict, list]:
         status = str(row.get("statusText") or "").strip()
         about = _summary_of(row)
         receipt = _mtop(page, RECEIPT_API, order_id)
-        info = receipt.get("data") if receipt.get("succeeded") is True else None
-        if isinstance(info, dict) and str(info.get("orderId") or "") == order_id:
+        if _receipt_info(receipt, order_id) is not None:
             key = _tag(f"{tag}:{order_id}:{RECEIPT}")
             papers[key] = Paper(order_id, RECEIPT, date)
             note = f" ({status})" if status and status.lower() not in ("completed", "awaiting delivery") else ""
@@ -469,16 +485,15 @@ def _papers(page) -> tuple[str, dict, list]:
         else:
             no_receipt += 1
         listed = _mtop(page, INVOICE_LIST_API, order_id, {"invoiceType": "INVOICE"})
-        entries = ((listed.get("data") or {}).get("invoiceInfoDTOList")
-                   if isinstance(listed.get("data"), dict) else None) or []
-        if not isinstance(entries, list):
-            raise ListStopped("AliExpress returned an unrecognized invoice list")
-        for entry in entries:
-            if not isinstance(entry, dict):
+        for entry in _invoice_entries(listed):
+            if str(entry.get("orderId") or order_id) != order_id:
                 raise ListStopped("AliExpress returned an unrecognized invoice list")
             kind = INVOICE_KINDS.get(str(entry.get("invoiceType") or "").strip().lower())
             invoice_id, invoice_no = str(entry.get("invoiceId") or ""), str(entry.get("invoiceNo") or "")
-            if kind is None or str(entry.get("orderId") or order_id) != order_id:
+            if kind is None:
+                # A kind of paper this app does not know (a corrected
+                # invoice, say) is counted and said, never dropped quietly.
+                other_kinds += 1
                 continue
             if entry.get("invoiceStatus") != GENERATED or not invoice_id or not invoice_no:
                 pending += 1
@@ -489,8 +504,34 @@ def _papers(page) -> tuple[str, dict, list]:
                                date, tag, key, order_id))
         page.wait_for_timeout(400)
     _RUN.update(page=page, account=tag, papers=papers, no_receipt=no_receipt,
-                pending_invoices=pending)
+                pending_invoices=pending, other_kinds=other_kinds)
     return tag, papers, docs
+
+
+def _receipt_info(receipt: dict, order_id: str):
+    """The receipt's data, or None for the one answer known to mean the
+    order has no receipt, which succeeds with its data null (an order from
+    2020, on the contributor's account). Any other answer, one that did not
+    succeed or names another order, is not read as "no receipt", since that
+    would mark the list whole with receipts missing from it."""
+    if receipt.get("succeeded") is True and "data" in receipt:
+        info = receipt["data"]
+        if info is None:
+            return None
+        if isinstance(info, dict) and str(info.get("orderId") or "") == order_id:
+            return info
+    raise ListStopped("AliExpress returned an unrecognized receipt answer")
+
+
+def _invoice_entries(listed: dict) -> list:
+    """The invoice list's entries. An order with no papers answers a list
+    that is empty. An answer that did not succeed, or holds no list, is not
+    read as no papers."""
+    data = listed.get("data") if listed.get("succeeded") is True else None
+    entries = data.get("invoiceInfoDTOList") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise ListStopped("AliExpress returned an unrecognized invoice list")
+    return entries
 
 
 def collect_download_docs(page) -> list[RawDoc]:
@@ -507,6 +548,10 @@ def listing_notes() -> list[str]:
     n = int(_RUN.get("pending_invoices", 0))
     if n:
         notes.append(f"{n} seller invoice{'s' if n != 1 else ''} not yet issued "
+                     f"{'are' if n != 1 else 'is'} listed but not saved.")
+    n = int(_RUN.get("other_kinds", 0))
+    if n:
+        notes.append(f"{n} seller paper{'s' if n != 1 else ''} of a kind PaperPull does not know "
                      f"{'are' if n != 1 else 'is'} listed but not saved.")
     return notes
 
@@ -525,9 +570,8 @@ def _receipt_pdf(page, paper: Paper, out_path: Path) -> bool:
     if looks_signed_out(page):
         raise SessionExpired()
     try:
-        page.wait_for_function(
-            "id => (document.body && document.body.innerText || '').includes(id)"
-            " && /Total/.test(document.body.innerText)", arg=paper.order_id, timeout=30000)
+        page.wait_for_function(_RECEIPT_DRAWN_JS, arg={"id": paper.order_id, "total": TOTAL_WORD},
+                               timeout=30000)
         page.wait_for_load_state("networkidle", timeout=15000)
     except Exception:
         if detect_security_challenge(page):
@@ -540,7 +584,7 @@ def _receipt_pdf(page, paper: Paper, out_path: Path) -> bool:
         out_path.unlink(missing_ok=True)
         return _refuse("unreadable")
     if not (re.search(r"order\s+id", text, re.I) and _printed(text, paper.order_id)
-            and _printed_date(text, paper.date) and re.search(r"\btotal\b", text, re.I)):
+            and _printed_date(text, paper.date) and re.search(TOTAL_WORD, text, re.I)):
         out_path.unlink(missing_ok=True)
         return _refuse("wrong")
     return True

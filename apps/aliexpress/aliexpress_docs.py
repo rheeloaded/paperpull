@@ -6,6 +6,7 @@ from paperpull_core import listing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import tabs
+from paperpull_core.closing_tabs import close_tab
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
@@ -216,8 +217,12 @@ class App:
     def close(self):
         try:
             if self._cdp_mode:
-                # Never close the user's own signed-in tab; just detach.
-                pass
+                # The run's own tab is closed, so a run leaves no tab behind
+                # in the person's browser. A tab of the person's is never
+                # closed, only let go of.
+                tab = self._work_page
+                if tab is not None and tabs.is_own(tab) and not tab.is_closed():
+                    close_tab(tab)
             elif self._context:
                 self._context.close()
         except Exception:

@@ -5,6 +5,7 @@ numbers, products, sellers and dates are made up.
 """
 import base64
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,11 +22,11 @@ from paperpull_core.testkit import text_pdf
 MEMBER = "1000000001"
 OTHER_MEMBER = "1000000002"
 PAID = "9000000000000001"
-CANCELLED = "9000000000000002"
+CANCELED = "9000000000000002"
 OLD = "9000000000000003"
 SAME_DAY = "9000000000000004"
-DATES = {PAID: "Mar 2, 2032", CANCELLED: "Mar 5, 2032", OLD: "Apr 6, 2020", SAME_DAY: "Mar 2, 2032"}
-STATUS = {PAID: "Completed", CANCELLED: "Canceled ", OLD: "Completed", SAME_DAY: "Completed"}
+DATES = {PAID: "Mar 2, 2032", CANCELED: "Mar 5, 2032", OLD: "Apr 6, 2020", SAME_DAY: "Mar 2, 2032"}
+STATUS = {PAID: "Completed", CANCELED: "Canceled ", OLD: "Completed", SAME_DAY: "Completed"}
 
 
 def order_row(order_id, **changes):
@@ -48,7 +49,7 @@ def invoices_for(order_id):
         return []
     out = [{"invoiceType": "Invoice", "invoiceStatus": "GENERATED_SUCCESS", "orderId": order_id,
             "invoiceId": f"inv-{order_id}", "invoiceNo": f"T{order_id[-6:]}INV"}]
-    if order_id == CANCELLED:
+    if order_id == CANCELED:
         out.append({"invoiceType": "Credit note", "invoiceStatus": "GENERATED_SUCCESS", "orderId": order_id,
                     "invoiceId": f"crn-{order_id}", "invoiceNo": f"T{order_id[-6:]}CRN"})
     return out
@@ -96,7 +97,7 @@ class Page:
         self.url = url
         self.member = member
         self.context = SimpleNamespace(cookies=self.cookies)
-        self.list_pages = [[order_row(PAID), order_row(CANCELLED)], [order_row(OLD), order_row(SAME_DAY)]]
+        self.list_pages = [[order_row(PAID), order_row(CANCELED)], [order_row(OLD), order_row(SAME_DAY)]]
         self.list_index = 0
         self.more = True
         self.more_label = "View orders"
@@ -105,7 +106,7 @@ class Page:
         self.signed_out = False
         self.ret = None
         self.invoice_files = {}
-        for oid in (PAID, CANCELLED, SAME_DAY):
+        for oid in (PAID, CANCELED, SAME_DAY):
             for inv in invoices_for(oid):
                 heading = "Credit Memo" if inv["invoiceType"] == "Credit note" else "Invoice"
                 self.invoice_files[inv["invoiceId"]] = {
@@ -113,9 +114,12 @@ class Page:
                                                           "Total amount in CNY 88.00"])).decode(),
                     "fileName": f"Invoice20320302{oid}.pdf"}
         self.receipt_text = {oid: ["Summary", f"Order ID: {oid}", f"Order time: {DATES[oid]}",
-                                   "Total: $12.34"] for oid in (PAID, CANCELLED, SAME_DAY)}
+                                   "Total: $12.34"] for oid in (PAID, CANCELED, SAME_DAY)}
         self.calls = []
         self.printed = []
+        # Answers put in place of the usual one, by order id.
+        self.receipt_answer = {}
+        self.invoice_answer = {}
 
     # -- the browser's side ---------------------------------------------
     def cookies(self, urls):
@@ -165,8 +169,15 @@ class Page:
             assert "/p/tax-ui/" in self.url
             return True
         order_id = parse_qs(urlsplit(self.url).query)["orderId"][0]
-        assert arg == order_id
-        if order_id not in self.receipt_text:
+        drawn = " ".join(self.receipt_text.get(order_id, []))
+        if isinstance(arg, dict):
+            assert arg["id"] == order_id
+            total = re.search(arg["total"], drawn, re.I)
+        else:
+            # The wait as it was, the order id and a case-sensitive /Total/.
+            assert arg == order_id
+            total = re.search("Total", drawn)
+        if order_id not in self.receipt_text or not total:
             raise TimeoutError("nothing drawn")
         return True
 
@@ -183,6 +194,10 @@ class Page:
         if self.ret:
             return {"ret": [self.ret]}
         order_id = data["orderId"]
+        if api == site.RECEIPT_API and order_id in self.receipt_answer:
+            return {"ret": ["SUCCESS::ok"], "data": self.receipt_answer[order_id]}
+        if api == site.INVOICE_LIST_API and order_id in self.invoice_answer:
+            return {"ret": ["SUCCESS::ok"], "data": self.invoice_answer[order_id]}
         if api == site.RECEIPT_API:
             info = {"orderId": order_id, "orderTotal": "$12.34"} if order_id in self.receipt_text else None
             return {"ret": ["SUCCESS::ok"], "data": {"succeeded": True, "data": info}}
@@ -215,11 +230,11 @@ def test_lists_every_page_of_orders_and_each_orders_papers():
     docs = site.collect_download_docs(page)
     assert page.clicks == 1
     grouped = by_number(docs)
-    assert set(grouped) == {PAID, CANCELLED, SAME_DAY}
-    kinds = sorted(d.title.split(" " + CANCELLED)[0] for d in grouped[CANCELLED])
+    assert set(grouped) == {PAID, CANCELED, SAME_DAY}
+    kinds = sorted(d.title.split(" " + CANCELED)[0] for d in grouped[CANCELED])
     assert kinds == ["AliExpress Receipt", "AliExpress Seller Tax Credit Note", "AliExpress Seller Tax Invoice"]
     assert {d.date_text for d in grouped[PAID]} == {"2032-03-02"}
-    assert "(Canceled)" in next(d.title for d in grouped[CANCELLED] if "Receipt" in d.title)
+    assert "(Canceled)" in next(d.title for d in grouped[CANCELED] if "Receipt" in d.title)
     assert len({d.document_id for d in docs}) == len(docs) == 7
     assert site.listing_notes() == ["1 order too old for AliExpress's receipt has no receipt to save."]
 
@@ -232,7 +247,7 @@ def test_saves_receipts_invoices_and_credit_notes(tmp_path):
         assert site.download_bill(page, doc.date_text, target, account=doc.account,
                                   document_id=doc.document_id), doc.title
         assert target.read_bytes().startswith(b"%PDF-")
-    assert sorted(page.printed) == sorted([PAID, CANCELLED, SAME_DAY])
+    assert sorted(page.printed) == sorted([PAID, CANCELED, SAME_DAY])
 
 
 def test_never_asks_a_seller_for_an_invoice():
@@ -335,7 +350,7 @@ def test_a_list_answer_the_browser_no_longer_holds_is_passed_over():
 def test_a_list_that_says_more_with_no_button_stops():
     page = Page()
     page.list_pages[0] = [order_row(PAID)]
-    page.list_pages.append([order_row(CANCELLED)])
+    page.list_pages.append([order_row(CANCELED)])
     original = Button.count
     Button.count = lambda self: 0
     try:
@@ -415,11 +430,11 @@ def test_app_files_receipts_and_tax_papers_apart_and_resumes_cleanly(tmp_path, m
     assert saved == sorted([
         ("Receipts", f"2032-03-02 AliExpress Receipt {PAID}.pdf"),
         ("Receipts", f"2032-03-02 AliExpress Receipt {SAME_DAY}.pdf"),
-        ("Receipts", f"2032-03-05 AliExpress Receipt {CANCELLED}.pdf"),
+        ("Receipts", f"2032-03-05 AliExpress Receipt {CANCELED}.pdf"),
         ("Seller Tax Invoices", f"2032-03-02 AliExpress Seller Tax Invoice {PAID}.pdf"),
         ("Seller Tax Invoices", f"2032-03-02 AliExpress Seller Tax Invoice {SAME_DAY}.pdf"),
-        ("Seller Tax Invoices", f"2032-03-05 AliExpress Seller Tax Invoice {CANCELLED}.pdf"),
-        ("Seller Tax Invoices", f"2032-03-05 AliExpress Credit Note {CANCELLED}.pdf"),
+        ("Seller Tax Invoices", f"2032-03-05 AliExpress Seller Tax Invoice {CANCELED}.pdf"),
+        ("Seller Tax Invoices", f"2032-03-05 AliExpress Credit Note {CANCELED}.pdf"),
     ])
     assert all(r["order_number"] for r in app.progress.data.values())
     printed = list(page.printed)
@@ -471,4 +486,177 @@ def test_an_answer_for_another_page_of_the_list_is_passed_over():
         docs = site.collect_download_docs(page)
     finally:
         Button.click = real_click
-    assert set(by_number(docs)) == {PAID, CANCELLED, SAME_DAY}
+    assert set(by_number(docs)) == {PAID, CANCELED, SAME_DAY}
+
+
+# -- the review of PR #263 ---------------------------------------------------
+
+def test_the_old_orders_no_data_answer_is_still_read_as_no_receipt():
+    """The one "no data" shape the fixtures show, a receipt answer that
+    succeeded with no data and an invoice list that is an empty list."""
+    page = Page()
+    page.receipt_answer[OLD] = {"succeeded": True, "data": None}
+    page.invoice_answer[OLD] = {"succeeded": True, "data": {"invoiceInfoDTOList": []}}
+    docs = site.collect_download_docs(page)
+    assert OLD not in by_number(docs)
+    assert site.listing_notes() == ["1 order too old for AliExpress's receipt has no receipt to save."]
+
+
+@pytest.mark.parametrize("answer", [
+    {"succeeded": False, "data": None},
+    {"succeeded": False, "errorCode": "SYSTEM_BUSY"},
+    {"data": None},
+    {"succeeded": True},
+    {"succeeded": True, "data": "none"},
+    {"succeeded": True, "data": {"orderId": SAME_DAY}},
+], ids=["failed", "failed-no-data", "no-succeeded", "no-data-key", "data-a-word", "another-order"])
+def test_a_receipt_answer_that_is_not_a_known_no_data_stops_the_list(answer):
+    page = Page()
+    page.receipt_answer[OLD] = answer
+    with pytest.raises(site.ListStopped, match="receipt"):
+        site.collect_download_docs(page)
+    assert "no_receipt" not in site._RUN
+
+
+@pytest.mark.parametrize("answer", [
+    {"succeeded": True},
+    {"succeeded": True, "data": None},
+    {"succeeded": True, "data": {}},
+    {"succeeded": True, "data": {"invoiceInfoDTOList": None}},
+    {"succeeded": False, "data": {"invoiceInfoDTOList": []}},
+    {"data": {"invoiceInfoDTOList": []}},
+], ids=["no-data", "data-none", "no-list", "list-none", "failed", "no-succeeded"])
+def test_an_invoice_list_that_is_not_a_known_empty_list_stops_the_list(answer):
+    page = Page()
+    page.invoice_answer[OLD] = answer
+    with pytest.raises(site.ListStopped, match="invoice list"):
+        site.collect_download_docs(page)
+
+
+def test_an_invoice_list_naming_another_order_stops_the_list():
+    page = Page()
+    entry = dict(invoices_for(PAID)[0], orderId=SAME_DAY)
+    page.invoice_answer[PAID] = {"succeeded": True, "data": {"invoiceInfoDTOList": [entry]}}
+    with pytest.raises(site.ListStopped, match="invoice list"):
+        site.collect_download_docs(page)
+
+
+def test_a_seller_paper_of_a_kind_it_does_not_know_is_counted_and_said():
+    page = Page()
+    corrected = {"invoiceType": "Corrected invoice", "invoiceStatus": "GENERATED_SUCCESS",
+                 "orderId": PAID, "invoiceId": f"cor-{PAID}", "invoiceNo": f"T{PAID[-6:]}COR"}
+    page.invoice_answer[PAID] = {"succeeded": True, "data": {
+        "invoiceInfoDTOList": invoices_for(PAID) + [corrected]}}
+    docs = site.collect_download_docs(page)
+    assert len(docs) == 7
+    assert ("1 seller paper of a kind PaperPull does not know is listed but not saved."
+            in site.listing_notes())
+
+
+@pytest.mark.parametrize("ret, error", [
+    ("FAIL_SYS_SESSION_EXPIRED::expired", site.SessionExpired),
+    ("FAIL_SYS_TOKEN_EXOIRED::token", site.SessionExpired),
+    ("FAIL_SYS_TOKEN_EMPTY::token", site.SessionExpired),
+    ("FAIL_SYS_USER_VALIDATE::check", site.SecurityCheck),
+    ("RGV587_ERROR::SM::check", site.SecurityCheck),
+    ("FAIL_SYS_ACCESS_DENIED::no", site.SecurityCheck),
+    ("FAIL_SYS_FLOW_LIMIT::busy", site.ListStopped),
+])
+def test_the_mtop_codes_are_read_by_their_own_words(ret, error):
+    with pytest.raises(error):
+        site._ret_problem([ret])
+
+
+@pytest.mark.parametrize("ret", [
+    "FAIL_BIZ_QUANTITY_MISMATCH::the quantity changed",
+    "FAIL_BIZ_LOGINNAME_INVALID::bad name",
+    "FAIL_BIZ_UNLIMITED_RETURNS::returns",
+    "FAIL_BIZ_PARAM::Please login again or check your limit",
+])
+def test_a_code_holding_a_marker_inside_another_word_is_no_sign_out_check_or_limit(ret):
+    with pytest.raises(site.ListStopped) as caught:
+        site._ret_problem([ret])
+    assert type(caught.value) is site.ListStopped
+    assert "limiting" not in str(caught.value)
+
+
+def test_a_title_with_limited_in_it_is_not_a_rate_limit():
+    page = SimpleNamespace(url="https://www.aliexpress.com/p/order/index.html",
+                           title=lambda: "Limited Time Deals - AliExpress")
+    assert site.detect_security_challenge(page) is None
+    page.title = lambda: "Too Many Requests"
+    assert "limiting" in site.detect_security_challenge(page)
+
+
+def test_a_receipt_drawn_with_only_a_subtotal_is_not_waited_out_as_drawn(tmp_path):
+    page = Page()
+    doc = next(d for d in site.collect_download_docs(page) if d.number == PAID and "Receipt" in d.title)
+    page.receipt_text[PAID] = ["Summary", f"Order ID: {PAID}", "Order time: Mar 2, 2032", "SubTotal: $12.34"]
+    assert not site.download_bill(page, doc.date_text, tmp_path / "x.pdf",
+                                  account=doc.account, document_id=doc.document_id)
+    assert site.last_refusal() == "refused"
+    assert page.printed == []
+
+
+class OwnTab:
+    def __init__(self):
+        self.closed = False
+
+    def is_closed(self):
+        return self.closed
+
+
+def test_the_runs_own_tab_is_closed_when_it_ends(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    tab = app_mod.tabs.new_tab(SimpleNamespace(new_page=OwnTab))
+    closed = []
+    monkeypatch.setattr(app_mod, "close_tab", lambda t: closed.append(t) or True, raising=False)
+    app._cdp_mode, app._work_page = True, tab
+    app.close()
+    assert closed == [tab]
+
+
+def test_a_tab_of_the_persons_is_never_closed(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    closed = []
+    monkeypatch.setattr(app_mod, "close_tab", lambda t: closed.append(t) or True, raising=False)
+    app._cdp_mode, app._work_page = True, OwnTab()
+    app.close()
+    assert closed == []
+
+
+def test_the_storage_default_pilot_count_is_the_example_configs():
+    example = json.loads((Path(app_mod.__file__).parent / "config.example.json").read_text(encoding="utf-8"))
+    import storage
+    assert storage.SPEC.config_defaults["pilot_count"] == example["pilot_count"]
+
+
+def _main_config(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": "Synthetic Owner", "output_dir": str(tmp_path),
+                                  "min_pdf_bytes": 100}), encoding="utf-8")
+    return config
+
+
+def test_an_interrupt_returns_130_and_still_writes_the_run_summary(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod.App, "_setup_logging", lambda self: None)
+
+    def interrupted(self):
+        self.stats["mode"] = "pilot"
+        raise KeyboardInterrupt
+    monkeypatch.setattr(app_mod.App, "cmd_pilot", interrupted)
+    assert app_mod.main(["--config", str(_main_config(tmp_path)), "--pilot"]) == 130
+    assert (tmp_path / "new-this-run.txt").read_text(encoding="utf-8").startswith("# 0 file(s)")
+
+
+def test_a_run_that_saves_nothing_writes_an_empty_new_this_run_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod.App, "_setup_logging", lambda self: None)
+    (tmp_path / "new-this-run.txt").write_text("# 3 file(s) from an earlier run\n", encoding="utf-8")
+
+    def saved_nothing(self):
+        self.stats["mode"] = "pilot"
+    monkeypatch.setattr(app_mod.App, "cmd_pilot", saved_nothing)
+    assert app_mod.main(["--config", str(_main_config(tmp_path)), "--pilot"]) == 0
+    listed = (tmp_path / "new-this-run.txt").read_text(encoding="utf-8")
+    assert listed.startswith("# 0 file(s)")
+    assert not [line for line in listed.splitlines() if line.endswith(".pdf")]
