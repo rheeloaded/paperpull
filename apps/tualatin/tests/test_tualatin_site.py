@@ -182,6 +182,34 @@ def drawn(page, html, out_path, base=None):
     Path(out_path).write_bytes(testkit.text_pdf(textwrap.wrap(words, 80) or [""], min_bytes=2000))
 
 
+def respaced(*swaps):
+    """A render like `drawn` whose PDF carries the page's words rewritten,
+    as a letter-spaced capital label comes back from pypdf (#250)."""
+    def render(page, html, out_path, base=None):
+        for old, new in swaps:
+            html = html.replace(old, new)
+        drawn(page, html, out_path, base)
+    return render
+
+
+# "Billing Date" as the Server's fonts drew it, its letters spaced apart.
+SPACED_LABEL = respaced(("Billing Date", "B I L L I N G  D AT E"))
+
+
+class BillPage(Page):
+    """A print page for each listed bill, of its own Billing Date."""
+
+    def evaluate(self, js, arg=None):
+        if arg is None:
+            return super().evaluate(js, arg)
+        number = next(n for n in PRINTED_DAYS if arg[0] == site.print_url(n))
+        day = PRINTED_DAYS[number]
+        self.asked.append(arg[0])
+        return {"status": 200, "type": "text/html; charset=utf-8",
+                "html": self.printed.replace("8/31/2026", day), "said": self.said.replace("8/31/2026", day),
+                "password": False, "dropped": [], "inlined": {"css": 1, "img": 0}}
+
+
 class Hosts(unittest.TestCase):
     def test_only_the_portal_host_over_https(self):
         self.assertTrue(site.is_safe_url("https://tualatin.merchanttransact.com/secure/Activity"))
@@ -561,6 +589,140 @@ class WhyRefused(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIsNone(site.refusal(trace))
 
+    def kept(self, render, page=None, date="2026-08-31"):
+        trace = []
+        with mock.patch("paperpull_core.receipt_pdf.print_html_inert_to_pdf", side_effect=render):
+            ok = site.download_bill(page or Page(), None, date, self.out, href="/secure/MyBill/10000002",
+                                    document_id="10000002", trace=trace)
+        return ok, trace
+
+    def assert_kept(self, render, page=None):
+        ok, trace = self.kept(render, page)
+        self.assertTrue(ok, site.refusal(trace))
+        self.assertTrue(self.out.is_file())
+        self.assertIsNone(site.refusal(trace))
+        self.assertEqual(list(self.out.parent.glob("*.drawing")), [])
+
+    def test_a_drawn_label_read_letter_spaced_is_the_bill(self):
+        """#250. The print page read as the bill and the PDF drawn from it
+        gave its Billing Date with its letters spaced apart."""
+        self.assert_kept(SPACED_LABEL)
+
+    def test_a_drawn_label_and_date_read_letter_spaced_is_the_bill(self):
+        self.assert_kept(respaced(("Billing Date</p><p>8/31/2026",
+                                   "B I L L I N G  D A T E  8 / 3 1 / 2 0 2 6")))
+
+    def test_every_drawn_marker_read_letter_spaced_is_the_bill(self):
+        self.assert_kept(respaced(("Bill Details", "B I L L  D E T A I L S"),
+                                  ("Billing Date", "B I L L I N G  D A T E"),
+                                  ("Total Amount Due", "T O T A L  A M O U N T  D U E")))
+
+    def test_any_whitespace_inside_a_drawn_label_is_the_bill(self):
+        text = "Bill\u00a0Details Bil\tling\nDa\u2009te 8/31/2026 Total Amount Due"
+        with mock.patch.object(site.pdf_reader, "page_texts", return_value=[text]):
+            self.assert_kept(drawn)
+
+    def test_a_drawn_label_split_across_pages_is_the_bill(self):
+        with mock.patch.object(site.pdf_reader, "page_texts",
+                               return_value=["Bill Details BILL", "ING DATE 8/31/2026 Total Amount Due"]):
+            self.assert_kept(drawn)
+
+    def test_the_squeezed_reading_is_its_own_yes_or_no(self):
+        facts = site.text_facts("Bill Details B I L L I N G  D AT E 8/31/2026 Total Amount Due",
+                                "2026-08-31")
+        self.assertIs(facts["has billing date"], False)
+        self.assertIs(facts["billing date found"], False)
+        self.assertIs(facts["has billing date closed up"], True)
+        self.assertIs(facts["billing date found closed up"], True)
+        self.assertIs(facts["same billing date closed up"], True)
+        self.assertTrue(all(isinstance(v, bool) for v in facts.values()), facts)
+
+    def test_a_drawn_pdf_with_no_billing_date_is_refused(self):
+        got, _ = self.why(Page(), render=respaced(("<p>Billing Date</p>", "")))
+        self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL)
+        self.assertIs(got["same billing date"], False)
+        self.assertIs(got["same billing date closed up"], False)
+        self.assertIs(got["has billing date closed up"], False)
+
+    def test_a_drawn_spaced_label_of_another_date_is_refused(self):
+        got, _ = self.why(Page(), render=respaced(("Billing Date</p><p>8/31/2026",
+                                                   "B I L L I N G  D A T E 7/31/2026")))
+        self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL)
+        self.assertIs(got["billing date found closed up"], True)
+        self.assertIs(got["same billing date closed up"], False)
+        self.assertIs(got["same billing date"], False)
+
+    def test_a_drawn_spaced_label_never_takes_the_due_date(self):
+        render = respaced(("Billing Date</p><p>8/31/2026</p><p>Due Date",
+                           "B I L L I N G  D A T E</p><p>Due Date 9/15/2026"))
+        got, _ = self.why(Page(), render=render)
+        self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL)
+        self.assertIsNone(site.drawn_billing_date(
+            "Bill Details B I L L I N G  D A T E Due Date 9/15/2026 Total Amount Due"))
+
+    def test_squeezing_makes_no_marker_of_other_words(self):
+        for other in ("Billing Due Date", "Billing Data"):
+            got, _ = self.why(Page(), render=respaced(("Billing Date", other)))
+            self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL, other)
+
+    def test_a_malformed_date_after_a_spaced_label_is_refused(self):
+        for bad in ("13/45/2026", "8/31/26", "8//2026"):
+            got, _ = self.why(Page(), render=respaced(("Billing Date</p><p>8/31/2026",
+                                                       "B I L L I N G  D A T E " + bad)))
+            self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL, bad)
+            self.assertIsNone(site.drawn_billing_date("B I L L I N G  D A T E " + bad + " Due"), bad)
+
+    def test_two_readings_of_different_dates_are_refused(self):
+        """A spaced label of one date before a plain label of the row's date
+        is not taken as the row's bill. Identity takes no friendlier match."""
+        render = respaced(("Bill Details", "Bill Details B I L L I N G  D A T E 7/31/2026"))
+        got, _ = self.why(Page(), render=render)
+        self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL)
+        self.assertIs(got["two billing dates"], True)
+        self.assertIsNone(site.drawn_billing_date(
+            "B I L L I N G  D A T E 7/31/2026 Billing Date 8/31/2026"))
+
+    def test_a_drawing_without_its_total_still_refuses_with_every_fact(self):
+        def capitals_lost(page, html, out_path, base=None):
+            drawn(page, html.replace("Total Amount Due", "Total"), out_path, base)
+        got, _ = self.why(Page(), render=capitals_lost)
+        self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL)
+        self.assertTrue(set(site.text_facts("", "2026-08-31")) <= set(got))
+        self.assertIs(got["has total amount due closed up"], False)
+
+    def test_an_empty_or_unreadable_drawing_has_every_fact_false(self):
+        for patch in ({"side_effect": ValueError("unreadable")}, {"return_value": [""]}):
+            with mock.patch.object(site.pdf_reader, "page_texts", **patch):
+                got, _ = self.why(Page())
+            self.assertEqual(got["why"], site.DRAWN_NOT_THE_BILL)
+            for key in site.text_facts("", "2026-08-31"):
+                self.assertIs(got[key], False, key)
+
+    def test_a_spaced_label_on_the_fetched_page_is_still_not_a_bill(self):
+        said = SAID.replace("Billing Date", "B I L L I N G  D A T E")
+        with mock.patch("paperpull_core.receipt_pdf.print_html_inert_to_pdf") as draw:
+            ok = site.download_bill(Page(said=said), None, "2026-08-31", self.out,
+                                    href="/secure/MyBill/10000002", document_id="10000002", trace=[])
+        self.assertFalse(ok)
+        draw.assert_not_called()
+        got, _ = self.why(Page(said=said))
+        self.assertEqual(got["why"], site.NOT_A_BILL)
+
+    def test_the_fetched_page_is_read_as_before(self):
+        self.assertTrue(site.is_printed_bill(SAID))
+        self.assertTrue(site.is_printed_bill(SAID.upper()))
+        self.assertTrue(site.is_printed_bill(SAID.replace(" ", "  ")))
+        self.assertFalse(site.is_printed_bill(SAID.replace("Billing Date", "B I L L I N G D A T E")))
+        for said in (SAID, SAID.upper(), SAID.replace(" ", "  ")):
+            self.assertEqual(site.billing_date(said), "2026-08-31", said)
+        self.assertIsNone(site.billing_date(SAID.replace("Billing Date", "B I L L I N G D A T E")))
+
+    def test_the_new_facts_are_in_every_refusal(self):
+        keys = set(site.text_facts("", "2026-08-31"))
+        self.assertTrue({"has bill details closed up", "has billing date closed up",
+                         "has total amount due closed up", "billing date found closed up",
+                         "same billing date closed up", "two billing dates"} <= keys, keys)
+
     def test_every_fact_comes_back_whole(self):
         """A failure file writes any word not on its list as its shape, so
         every key a refusal can carry is sent through a real one."""
@@ -570,16 +732,24 @@ class WhyRefused(unittest.TestCase):
         keys |= set(site.left_out_facts([{"kind": "stylesheet", "why": "timed out"}]))
         keys |= {"error", "status", "html type", "pdf written", "matches", "sign in page"}
         whys = sorted(site._LEFT_OUT_WHYS | {"other"})
-        tmp = Path(tempfile.mkdtemp())
-        with redirect_stdout(io.StringIO()):
-            path = failure.write_failure(tmp, command="all", step="capture the document",
-                                         reason=site.DRAWN_NOT_THE_BILL, provider="Tualatin Water",
-                                         extra={"refused": {k: True for k in sorted(keys)},
-                                                "words": {f"w{i}": w for i, w in enumerate(whys)}})
-        got = json.loads(Path(path).read_text(encoding="utf-8"))
-        self.assertEqual(got["reason"], site.DRAWN_NOT_THE_BILL)
-        self.assertEqual(set(got["extra"]["refused"]), {k.replace(" ", "_") for k in keys})
-        self.assertEqual(sorted(got["extra"]["words"].values()), whys)
+        # A failure file keeps twenty keys of a table, and the most one
+        # refusal carries is the text's facts and what was left out.
+        most = len(site.text_facts("", "2026-08-31")) + max(
+            len(site.left_out_facts([{"kind": "stylesheet", "why": why}, {"kind": "image"}]))
+            for why in ("answered 404", "timed out"))
+        self.assertLessEqual(most, 20)
+        keys = sorted(keys)
+        for part in (keys[:20], keys[20:]):
+            tmp = Path(tempfile.mkdtemp())
+            with redirect_stdout(io.StringIO()):
+                path = failure.write_failure(tmp, command="all", step="capture the document",
+                                             reason=site.DRAWN_NOT_THE_BILL, provider="Tualatin Water",
+                                             extra={"refused": {k: True for k in part},
+                                                    "words": {f"w{i}": w for i, w in enumerate(whys)}})
+            got = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertEqual(got["reason"], site.DRAWN_NOT_THE_BILL)
+            self.assertEqual(set(got["extra"]["refused"]), {k.replace(" ", "_") for k in part})
+            self.assertEqual(sorted(got["extra"]["words"].values()), whys)
 
     def test_every_why_is_words_a_failure_file_keeps(self):
         from paperpull_core import failure
@@ -625,6 +795,92 @@ class WhyRefused(unittest.TestCase):
         self.assertIs(refusal[0]["has total amount due"], False)
         for word in ("Zebulon", "Canary", "4417", "10000003", "8/31/2026"):
             self.assertNotIn(word, written + said.getvalue(), word)
+
+
+class SpacedOnTheServer(unittest.TestCase):
+    """A Run All whose drawn PDFs give the Billing Date letter-spaced, as
+    the Server's fonts drew it (#250)."""
+
+    def run_app(self, app, page, render):
+        with redirect_stdout(io.StringIO()) as said, \
+                mock.patch("paperpull_core.receipt_pdf.print_html_inert_to_pdf", side_effect=render):
+            app.process(app._select(limit=1))
+        return said.getvalue()
+
+    def app_for(self, page):
+        app = make_app(tempfile.mkdtemp(), "--all")
+        for r in site.bills_of(HEADS, ROWS):
+            app._record_rawdoc(r, site.BILLING_URL)
+        app.check_session = lambda p: None
+        app._on_its_site = lambda: page
+        app._delay = lambda *a, **k: None
+        return app
+
+    def test_the_bill_is_saved_under_its_own_date(self):
+        page = BillPage()
+        app = self.app_for(page)
+        said = self.run_app(app, page, SPACED_LABEL)
+        pdfs = list(app.paths.root.rglob("*.pdf"))
+        self.assertEqual(len(pdfs), 1, said)
+        self.assertIn("2026-09-30", pdfs[0].name)
+        self.assertEqual(app.progress.get("id:10000003")["state"], "Completed")
+        self.assertEqual(list(app.paths.diagnostics.glob("failure-*.json")), [])
+        self.assertNotIn("Why:", said)
+
+    def test_a_bill_refused_before_is_saved_once_when_it_reads(self):
+        def capitals_lost(page, html, out_path, base=None):
+            drawn(page, html.replace("Total Amount Due", "Total"), out_path, base)
+        page = BillPage()
+        app = self.app_for(page)
+        self.run_app(app, page, capitals_lost)
+        self.assertEqual(list(app.paths.root.rglob("*.pdf")), [])
+        self.assertNotEqual((app.progress.get("id:10000003") or {}).get("state"), "Completed")
+        asked = len(page.asked)
+        said = self.run_app(app, page, SPACED_LABEL)
+        pdfs = list(app.paths.root.rglob("*.pdf"))
+        self.assertEqual(len(pdfs), 1, said)
+        self.assertEqual(len(page.asked), asked + 1)
+        self.assertEqual(app.progress.get("id:10000003")["state"], "Completed")
+
+    def test_a_spaced_refusal_keeps_nothing_of_the_page(self):
+        canary = "Z E B U L O N 4 4 1 7"
+        render = respaced(("Billing Date</p><p>9/30/2026", "B I L L I N G  D A T E 7/31/2026 " + canary))
+        page = BillPage()
+        app = self.app_for(page)
+        seen = io.StringIO()
+        handler = logging.StreamHandler(seen)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        old = root.level
+        root.setLevel(logging.DEBUG)
+        try:
+            said = self.run_app(app, page, render)
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(old)
+        files = list(app.paths.diagnostics.glob("failure-*.json"))
+        self.assertEqual(len(files), 1, said)
+        report = json.loads(files[0].read_text(encoding="utf-8"))
+        self.assertEqual(report["reason"], site.DRAWN_NOT_THE_BILL)
+        refused = report["extra"]["refused"]
+        for key in ("has_billing_date_closed_up", "billing_date_found_closed_up",
+                    "same_billing_date_closed_up", "two_billing_dates"):
+            self.assertIsInstance(refused[key], bool, key)
+        self.assertIs(refused["same_billing_date_closed_up"], False)
+        written = "".join(p.read_text(errors="ignore") for p in app.paths.diagnostics.rglob("*")
+                          if p.is_file())
+        for word in ("Z E B U L O N", "ZEBULON", "zebulon", "4 4 1 7", "4417", "7/31", "9/30",
+                     "10000003", "B I L L I N G"):
+            self.assertNotIn(word, written + said + seen.getvalue(), word)
+        self.assertNotIn(FAKE_ACCOUNT, written + said + seen.getvalue())
+
+    def test_the_account_stays_out_with_a_spaced_drawing(self):
+        page = BillPage()
+        app = self.app_for(page)
+        said = self.run_app(app, page, SPACED_LABEL)
+        written = "".join(p.read_text(errors="ignore") for p in app.paths.root.rglob("*")
+                          if p.is_file() and p.suffix in (".json", ".csv", ".txt", ".log"))
+        self.assertNotIn(FAKE_ACCOUNT, said + written)
 
 
 def make_app(tmp, *args):

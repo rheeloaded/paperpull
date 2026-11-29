@@ -65,6 +65,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
   list stops. Two or more accounts that do not match still stop as before.
   The failure file and Diagnose also say, as yes or no and counts, how the
   two values differ and which one the rows carry.
+- **Tualatin Water keeps a bill whose PDF spaces out its labels (#250,
+  thanks @crazyhorse90210).** The print page read as the bill, but the PDF
+  drawn from it gave its Billing Date back with spaces inside the label,
+  as "B I L L I N G  D AT E", so every bill was refused as a PDF that does
+  not read as the bill. The drawn PDF's labels and Billing Date are now
+  also read with every space taken out. All three labels are still needed
+  and the date must still be the Activity row's. A PDF whose two readings
+  give different dates is refused, and the print page itself is checked as
+  before. The failure file now says, as yes or no, what the PDF holds when
+  read that way.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

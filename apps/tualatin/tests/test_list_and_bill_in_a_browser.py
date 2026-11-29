@@ -177,6 +177,10 @@ class _Handler(BaseHTTPRequestHandler):
                                    b' @i\\6dport url("/css/imported.css"); @imp@import;ort url("/css/imported.css");'
                                    b' @imp@x\\;ort url("/css/imported.css");'
                                    b' p { margin: 0 } </style><h1>BROKE OUT</h1><style>', "text/css")
+        if path == "/css/spaced.css":
+            # Labels in capitals with their letters spaced apart, as the
+            # Server's fonts drew the Billing Date (#250).
+            return self._send(200, b"p { text-transform: uppercase; letter-spacing: 2px }", "text/css")
         if path in ("/css/screen.css", "/css/print.css"):
             return self._send(200, SHORT_BOX, "text/css")
         if path.startswith("/img/silent"):
@@ -564,6 +568,23 @@ def test_a_screen_stylesheet_never_shapes_the_printed_bill(attached, server, tmp
         assert '<style media="screen">' in html, html[:600]
     for pdf in pdfs:
         assert "TOTAL AMOUNT DUE" in text_of(pdf), text_of(pdf)
+
+
+def test_a_letter_spaced_billing_date_is_still_the_bill(attached, server, tmp_path, capsys):
+    """A print stylesheet that draws the labels in capitals, letter-spaced.
+    Every bill is saved and reads as the bill (#250)."""
+    SITE.extra_links = '<link rel="stylesheet" media="print" href="/css/spaced.css">'
+    their_tab(attached, server)
+
+    ended, out = run(tmp_path, attached, capsys, "--all", "--yes")
+
+    pdfs = saved(tmp_path)
+    assert len(pdfs) == len(BILLS), folded(out)
+    for pdf in pdfs:
+        text = text_of(pdf)
+        assert site.is_drawn_bill(text), text
+        assert site.drawn_billing_date(text), text
+    assert not list((tmp_path / "out").rglob("*.drawing"))
 
 
 def test_a_pdf_that_does_not_read_as_the_bill_is_not_kept(attached, server, tmp_path, capsys):

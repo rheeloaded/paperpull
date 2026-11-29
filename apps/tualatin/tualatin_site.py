@@ -296,6 +296,11 @@ _ROW_DATE_RE = re.compile(r"([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})")
 # anything is written into it, and again off the PDF drawn from it.
 PRINT_MARKERS = ("Bill Details", "Billing Date", "Total Amount Due")
 _BILLING_DATE_RE = re.compile(r"Billing Date\s*:?\s*([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})", re.I)
+# The PDF drawn from a print page can give a letter-spaced capital label
+# back with spaces inside it, "B I L L I N G  D AT E" (#250), so its text is
+# also read with every space taken out, the zero-width ones too.
+_SPACE_RE = re.compile(r"[\s\u200b\u200c\u200d\u2060\ufeff]+")
+_SQUEEZED_DATE_RE = re.compile(r"billingdate:?([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})")
 # The row types Activity holds. A bill is a document and a payment is not;
 # any other type stops the list, so an adjustment or a final bill under a
 # type of its own is named where the run prints why it stopped, through the
@@ -851,19 +856,68 @@ def billing_date(said: str) -> Optional[str]:
         return None
 
 
+def squeezed(text: str) -> str:
+    """Text in lowercase with every space taken out."""
+    return _SPACE_RE.sub("", text or "").lower()
+
+
+def is_drawn_bill(drawn: str) -> bool:
+    """Whether a drawn PDF's text is a bill, with every one of PRINT_MARKERS
+    in it when every space is taken out of both."""
+    text = squeezed(drawn)
+    return all(squeezed(m) in text for m in PRINT_MARKERS)
+
+
+def _squeezed_date(text: str):
+    """Whether the text with every space taken out has a Billing Date
+    label followed by a date, and that date as YYYY-MM-DD or None when it
+    is not one."""
+    m = _SQUEEZED_DATE_RE.search(squeezed(text))
+    if not m:
+        return False, None
+    try:
+        return True, _date(int(m.group(3)), int(m.group(1)), int(m.group(2))).isoformat()
+    except ValueError:
+        return True, None
+
+
+def drawn_billing_date(drawn: str) -> Optional[str]:
+    """The Billing Date a drawn PDF's text gives, as YYYY-MM-DD, or None.
+    It is read as written and with every space taken out. When the two
+    readings give different dates, or the label read without spaces comes
+    first with no date that is one, there is no Billing Date, since a bill
+    is never taken on the friendlier of two readings."""
+    plain = billing_date(drawn)
+    found, tight = _squeezed_date(drawn)
+    if found and tight is None:
+        return None
+    if plain and tight and plain != tight:
+        return None
+    return plain or tight
+
+
 def text_facts(said: str, iso_date: str) -> dict:
     """What a print page's or a drawn PDF's text holds of a bill, as yes or
     no only, never the text. Whether any text was read, which of
     PRINT_MARKERS are in it, and whether it gives a Billing Date and that
-    it is the Activity row's."""
+    it is the Activity row's, read as written and again with every space
+    taken out, as the drawn PDF is checked."""
     text = re.sub(r"\s+", " ", said or "").strip()
     low = text.lower()
+    tight = squeezed(text)
     facts = {"text read": bool(text)}
     for marker in PRINT_MARKERS:
         facts["has " + marker.lower()] = marker.lower() in low
+    for marker in PRINT_MARKERS:
+        facts["has " + marker.lower() + " closed up"] = squeezed(marker) in tight
     day = billing_date(text)
     facts["billing date found"] = day is not None
     facts["same billing date"] = bool(day) and day == iso_date
+    found, other = _squeezed_date(text)
+    drawn_day = drawn_billing_date(text)
+    facts["billing date found closed up"] = found
+    facts["same billing date closed up"] = bool(drawn_day) and drawn_day == iso_date
+    facts["two billing dates"] = bool(day) and bool(other) and day != other
     return facts
 
 
@@ -989,9 +1043,11 @@ def _fetch(page, number: str, iso_date: str, out_path: Path, trace: Optional[lis
         if not (tmp.is_file() and tmp.read_bytes()[:5] == b"%PDF-"):
             return _refuse(trace, DRAW_FAILED, {"pdf written": tmp.is_file()})
         # The stylesheets went in after the page's text was read, so the
-        # PDF they shaped is read too, for the same words and Billing Date.
+        # PDF they shaped is read too, for the same words and Billing Date,
+        # with every space taken out, since a letter-spaced label can come
+        # back from the PDF with spaces inside it (#250).
         drawn = drawn_text(tmp)
-        if not is_printed_bill(drawn) or billing_date(drawn) != iso_date:
+        if not is_drawn_bill(drawn) or drawn_billing_date(drawn) != iso_date:
             log.info("the PDF drawn for the bill dated %s does not read as that bill", iso_date)
             if trace is not None:
                 trace.append({"note": "drawn pdf is not the bill"})
