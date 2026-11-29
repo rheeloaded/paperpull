@@ -131,7 +131,8 @@ def test_a_tab_that_closes_normally_is_gone_and_costs_no_wait(context, site, att
     left = closing_tabs.close_tabs([tab])
     took = time.monotonic() - started
     assert left == []
-    assert took < 2.0, "a tab that closed at once cost %.1f s" % took
+    # Less than the wait, so a tab that went at once never paid it.
+    assert took < closing_tabs.WAIT_S, "a tab that closed at once cost %.1f s" % took
     assert not listed(attached, site.url("/tab?a1"))
     assert "still open" not in caplog.text
     assert not run_tab.is_closed()
@@ -191,39 +192,23 @@ def test_a_tab_already_closed_is_passed_over(context, site, run_tab, caplog):
     assert caplog.text == ""
 
 
-class Raising:
-    """A tab whose close cannot be asked, as a tab of a connection that broke
-    answers. It decides nothing closing_tabs is meant to decide."""
+def test_a_tab_that_cannot_be_asked_is_left_open_and_said_without_its_address(
+        context, site, run_tab, monkeypatch, caplog):
+    """A real tab whose session cannot be opened, as a context whose
+    connection broke answers, with an address in the error's words."""
+    tab = opened(context, site, "/tab?ask")
 
-    def __init__(self, context):
-        self.context = context
-
-    def is_closed(self):
-        return False
-
-    def wait_for_timeout(self, ms):
-        raise RuntimeError("Target page, context or browser has been closed at https://secure.example/acct/1234")
-
-
-class RaisingContext:
-    pages = ()
-
-    def __init__(self, real):
-        self._real = real
-        self.pages = list(real.pages)
-
-    def new_cdp_session(self, tab):
+    def refuse(self, page):
         raise RuntimeError("could not attach to https://secure.example/acct/1234")
 
-
-def test_a_tab_that_cannot_be_asked_is_passed_over(context, run_tab, caplog):
-    fake_ctx = RaisingContext(context)
-    fake = Raising(fake_ctx)
-    fake_ctx.pages = list(context.pages) + [fake]
+    monkeypatch.setattr(type(context), "new_cdp_session", refuse)
     caplog.set_level("INFO")
-    assert closing_tabs.close_tabs([fake]) == []
-    assert "could not be asked to close: RuntimeError" in caplog.text
+    assert closing_tabs.close_tabs([tab]) == [tab]
+    assert not closing_tabs.close_tab(tab)
+    assert "could not be asked to close (RuntimeError)" in caplog.text
     assert "secure.example" not in caplog.text and "1234" not in caplog.text
+    monkeypatch.undo()
+    tab.close()
 
 
 def test_a_beforeunload_handler_is_not_run_as_playwright_does_not(context, site, attached, run_tab):
@@ -236,21 +221,29 @@ def test_a_beforeunload_handler_is_not_run_as_playwright_does_not(context, site,
 
     control, control_dialogs = armed("/leave?control")
     control.close()
+    # A beacon the handler sent would arrive after the close, so wait a beat.
+    run_tab.wait_for_timeout(1000)
     heard_by_control = "/beacon/beforeunload" in site.heard
     site.heard.clear()
 
     tab, dialogs = armed("/leave?helper")
     assert closing_tabs.close_tabs([tab]) == []
+    run_tab.wait_for_timeout(1000)
     assert not listed(attached, site.url("/leave?helper"))
     assert dialogs == control_dialogs == []
     assert ("/beacon/beforeunload" in site.heard) == heard_by_control
 
 
-def test_the_browsers_only_tab_is_never_closed(context, run_tab, caplog, monkeypatch):
-    others = [t for t in context.pages if t is not run_tab]
-    monkeypatch.setattr(type(context), "pages", property(lambda self: [run_tab]))
-    caplog.set_level("INFO")
-    assert closing_tabs.close_tabs([run_tab]) == []
-    assert not run_tab.is_closed()
-    assert "only tab was left open" in caplog.text
-    assert others is not None
+def test_a_contexts_only_tab_is_never_closed(context, site, caplog):
+    """A context of its own with one tab, a real one, as the window the
+    person was told to keep open is."""
+    other = context.browser.new_context()
+    try:
+        only = other.new_page()
+        only.goto(site.url("/tab?only"))
+        caplog.set_level("INFO")
+        assert closing_tabs.close_tabs([only]) == [only]
+        assert not only.is_closed()
+        assert "only open tab was left open" in caplog.text
+    finally:
+        other.close()

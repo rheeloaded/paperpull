@@ -745,8 +745,8 @@ def _close_old_vendor_tabs(page) -> int:
             if p.is_closed() or on_bank_host(p.url or ""):
                 continue
             if _on_vendor_host(p.url or "") or any(p is a for a in _ADOPTED_TABS):
-                close_tab(p)
-                closed += 1
+                if close_tab(p):
+                    closed += 1
         except Exception:
             continue
     if closed:

@@ -15,7 +15,7 @@ goes by is never let through for every file, only for the one file where it
 is not a tab. Besides calls, a close handed on uncalled, getattr(x,
 "close"), contextlib.closing, and a script or a debugging address that
 closes a tab (window.close, Target.closeTarget, Page.close, /json/close)
-are flagged too, outside closing_tabs itself.
+are flagged too, outside closing_tabs itself and testkit, the tests' own.
 """
 import ast
 import os
@@ -35,30 +35,35 @@ NOT_CODE = {"tests", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modu
 # own and closes the tabs it opened through the browser's debugging address.
 OWN = {"core/paperpull_core/closing_tabs.py", "core/paperpull_core/testkit.py"}
 
-# Receivers that are never a tab, in any file, and why.
+# Receivers that are never a tab, in any file, and why. Each app has them.
 NEVER_A_TAB = {
     "self": "an app or a helper closing itself, at the end of a run",
     "app": "the app, closed at the end of main()",
     "self._context": "the persistent context of a browser the app launched itself, "
                      "a context and not a tab, out of #221's scope",
-    "ctx": "receipt_pdf's fresh inert context, a context and not a tab",
-    "browser": "receipt_pdf's browser of its own, launched for a drawing",
-    "self._browser": "PG&E's browser of its own, launched in its launch mode",
-    "os": "a file descriptor",
-    "f": "a file",
-    "tmp": "a temporary file",
-    "stream": "a file stream pypdf read",
-    "s": "a socket the launcher probed a port with",
-    "said": "the file a browser's start-up words go to",
-    "parser": "Sonic's HTML parser",
-    "self.run": "Alpaca's run object",
-    "opened": "Alpaca's opened documents list, which closes its own listener",
-    "_open(page, run or Run())": "Alpaca's opened documents list, as `opened`",
 }
-# Names a tab goes by, let through only in the one file named, and why.
+# Every other close that is not of a tab, by file and name, how many there
+# are, and why. A name a tab goes by (p, page) is let through only here, in
+# the one file where it is not a tab.
 NOT_A_TAB_HERE = {
-    ("core/paperpull_core/pdf_reader.py", "page"): "a pdfplumber page, not a browser tab",
-    ("apps/treasurydirect/treasurydirect_site.py", "p"): "an HTMLParser, not a browser tab",
+    ("apps/alpaca/alpaca_docs.py", "self.run"): (1, "Alpaca's run object"),
+    ("apps/alpaca/alpaca_site.py", "_open(page, run or Run())"): (1, "Alpaca's opened list, its listener let go"),
+    ("apps/alpaca/alpaca_site.py", "opened"): (2, "Alpaca's opened list, its listener let go"),
+    ("apps/pge/pge_docs.py", "self._browser"): (1, "PG&E's browser of its own, in its launch mode"),
+    ("apps/sonic/sonic_site.py", "parser"): (1, "an HTML parser"),
+    ("apps/treasurydirect/treasurydirect_site.py", "p"): (1, "an HTMLParser, not a browser tab"),
+    ("core/paperpull_core/browser.py", "os"): (3, "file descriptors"),
+    ("core/paperpull_core/browser.py", "s"): (1, "a socket the launcher probed a port with"),
+    ("core/paperpull_core/browser.py", "said"): (1, "the file a browser's start-up words go to"),
+    ("core/paperpull_core/pdf_reader.py", "os"): (1, "a file descriptor"),
+    ("core/paperpull_core/pdf_reader.py", "page"): (1, "a pdfplumber page, not a browser tab"),
+    ("core/paperpull_core/pdf_reader.py", "stream"): (1, "a file stream pypdf read"),
+    ("core/paperpull_core/receipt_pdf.py", "browser"): (1, "a browser of its own, launched for a drawing"),
+    ("core/paperpull_core/receipt_pdf.py", "ctx"): (2, "the fresh inert context, a context and not a tab, "
+                                                       "out of #221's scope"),
+    ("core/paperpull_core/receipt_pdf.py", "f"): (1, "a file"),
+    ("core/paperpull_core/shared_folder.py", "os"): (4, "file descriptors"),
+    ("core/paperpull_core/storage.py", "os"): (1, "a file descriptor"),
 }
 TAB_NAMES = {"page", "p", "tab", "tabs", "extra", "pop", "popup", "obj", "self._work_page", "work_page"}
 
@@ -120,16 +125,17 @@ def _docstrings(tree) -> set:
 
 
 def census():
-    """(unexplained, files read, closes seen, helper calls, entries used)."""
-    bad, files, seen, helped, used = [], 0, 0, 0, set()
+    """(unexplained, files read, closes seen, helper calls outside closing_tabs
+    and testkit, times each entry was met)."""
+    bad, files, seen, helped, used = [], 0, 0, 0, {}
     for path in sources():
         rel = path.relative_to(REPO).as_posix()
         text = path.read_text(encoding="utf-8-sig")
         files += 1
         found, h = findings_in(rel, text)
-        helped += h
         if rel in OWN:
             continue
+        helped += h
         docs = _docstrings(ast.parse(text))
         for line, what, recv in found:
             if what == "string" and line in docs:
@@ -137,10 +143,10 @@ def census():
             seen += 1
             if what in ("call", "handed on", "getattr close") and recv in NEVER_A_TAB \
                     and recv not in TAB_NAMES:
-                used.add(recv)
+                used[recv] = used.get(recv, 0) + 1
                 continue
             if (rel, recv) in NOT_A_TAB_HERE:
-                used.add((rel, recv))
+                used[(rel, recv)] = used.get((rel, recv), 0) + 1
                 continue
             bad.append("%s:%d %s %s" % (rel, line, what, recv))
     return bad, files, seen, helped, used
@@ -150,17 +156,20 @@ def test_every_tab_is_closed_through_closing_tabs():
     bad, files, seen, helped, used = census()
     assert files >= 300, "read only %d files, so the walk no longer finds the apps" % files
     assert seen >= 350, "saw only %d closes, so the reader no longer finds them" % seen
-    assert helped >= 68, "only %d calls of closing_tabs, the 68 tab closes moved there" % helped
+    assert helped >= 65, "only %d calls of closing_tabs, where the tab closes moved" % helped
     assert not bad, ("these close a tab, or something that may be one, without "
                      "closing_tabs, which never waits on it for good (#221). Use "
                      "closing_tabs.close_tab or close_tabs, or name it here as not a tab "
-                     "with the reason:\n  " + "\n  ".join(bad))
+                     "with the reason.\n  " + "\n  ".join(bad))
 
 
-def test_every_name_let_through_is_still_used():
+def test_every_name_let_through_is_met_as_often_as_it_says():
     _, _, _, _, used = census()
-    stale = sorted(set(NEVER_A_TAB) - used) + sorted(str(k) for k in set(NOT_A_TAB_HERE) - used)
-    assert not stale, "names no longer met, take them out so they hide nothing: %s" % stale
+    stale = sorted(k for k in NEVER_A_TAB if not used.get(k))
+    off = sorted("%s met %d times, said %d" % (k, used.get(k, 0), n)
+                 for k, (n, _) in NOT_A_TAB_HERE.items() if used.get(k, 0) != n)
+    assert not stale and not off, ("take out or correct these, so an entry hides no "
+                                   "tab close that came later. %s %s" % (stale, off))
 
 
 def test_no_name_a_tab_goes_by_is_let_through_everywhere():
@@ -188,7 +197,7 @@ def test_the_reader_finds_every_way_to_close_a_tab():
                             "string", "closing()"]), kinds
 
 
-def test_the_census_names_a_bare_close_put_back(tmp_path, monkeypatch):
+def test_the_census_names_a_bare_close_put_back():
     """Wells Fargo's capture as it was, put back into a copy of the tree,
     fails the census naming it."""
     src = (REPO / "apps" / "wellsfargo" / "wellsfargo_site.py").read_text(encoding="utf-8-sig")

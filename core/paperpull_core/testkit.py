@@ -290,19 +290,22 @@ class ClosesThatNeverFinish:
     finished closing.
 
     No way is known to make Chromium itself keep a close waiting, so this
-    holds the message that would close the chosen tab inside Playwright's own
-    connection and never sends it on: Page.close() and its runBeforeUnload,
-    and a CDP Target.closeTarget naming that tab. The browser never hears it,
-    so the tab really stays open, in the browser's own list of tabs as well
-    as Playwright's, and the caller waits as it would on a browser that never
-    answers. Nothing about the tab is faked, no close is answered, no close
-    event raised, and no timeout raised.
+    keeps the chosen tab's close from ever reaching the browser, inside
+    Playwright's own connection. Page.close() and its runBeforeUnload are
+    held, never sent on, so Playwright waits for the tab to go as it waits on
+    a browser whose tab never goes. A CDP Target.closeTarget naming the tab is
+    never sent on either, and is answered at once with success, as Chromium
+    answers it as soon as it has asked the tab to close (0.05 s measured,
+    before the tab has gone). Either way the tab really stays open, in the
+    browser's own list of tabs as well as Playwright's. No close event and no
+    timeout are raised.
 
     `held` counts what it held, so a test that finds none knows the double no
     longer covers the close its code makes, rather than passing without it.
-    Everything held is let through `release_after` seconds after the first
-    hold, so code that waits without end finishes a test late and fails its
-    time check rather than hanging the suite, and at release() in teardown.
+    Every Page close held is let through `release_after` seconds after the
+    first hold of any kind, so code that waits without end finishes a test
+    late and fails its time check rather than hanging the suite, and at
+    release() in teardown. A Target.closeTarget answered is never sent on.
 
     It replaces a private part of Playwright, Connection's sending, for the
     test that installs it."""
@@ -322,6 +325,8 @@ class ClosesThatNeverFinish:
             if not double.released and double._holds(obj, method, params):
                 double.held += 1
                 holder = ProtocolCallback(conn._loop, "held-%d" % double.held)
+                if double.held == 1:
+                    conn._loop.call_later(double.release_after, double.release)
                 if method == "send":
                     # Chromium answers Target.closeTarget as soon as it has
                     # asked the tab to close, before the tab has gone (0.05 s
@@ -331,8 +336,6 @@ class ClosesThatNeverFinish:
                     holder.future.set_result({"result": {"success": True}})
                     return holder
                 double._pending.append((conn, obj, method, params, timeout, no_reply, holder))
-                if double.held == 1:
-                    conn._loop.call_later(double.release_after, double.release)
                 return holder
             return double._real(conn, obj, method, params, timeout, no_reply)
 
@@ -381,12 +384,18 @@ class ClosesThatNeverFinish:
         self.released = True
         while self._pending:
             conn, obj, method, params, timeout, no_reply, holder = self._pending.pop(0)
+            zone = None
             try:
+                if conn._api_zone.get() is None:
+                    zone = conn._api_zone.set({"frames": [], "apiName": "", "title": None})
                 real = self._real(conn, obj, method, params, timeout, no_reply)
             except Exception as e:
                 if not holder.future.done():
                     holder.future.set_exception(e)
                 continue
+            finally:
+                if zone is not None:
+                    conn._api_zone.reset(zone)
 
             def settle(done, holder=holder):
                 if holder.future.done():

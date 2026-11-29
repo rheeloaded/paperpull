@@ -370,10 +370,7 @@ def print_html_to_pdf(page, html: str, out_path: Path) -> None:
         tmp.wait_for_timeout(1500)
         print_page_to_pdf(tmp, out_path)
     finally:
-        try:
-            tmp.close()
-        except Exception:
-            pass
+        close_tab(tmp)
 
 
 _ACTIVE_NAMES = r"script|iframe|frame|frameset|object|embed|applet|form|base|link|meta"

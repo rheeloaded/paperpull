@@ -28,7 +28,7 @@ import time
 from typing import Optional, Tuple
 
 from . import intake
-from .closing_tabs import close_tab
+from .closing_tabs import close_tabs
 
 log = logging.getLogger(__name__)
 
@@ -232,8 +232,4 @@ def close_new_tabs(page, before, armed_at=None, wait_ms: int = 5000) -> None:
     except Exception as e:
         log.info("could not tell which tabs a press opened: %s", e)
         return
-    for extra in opened:
-        try:
-            close_tab(extra)
-        except Exception:
-            pass
+    close_tabs(opened)

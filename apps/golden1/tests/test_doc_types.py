@@ -138,7 +138,7 @@ def test_the_vendor_button_matches_with_an_icons_word_after_it():
 
 def test_the_survey_presses_the_vendor_button_and_reads_the_tab_on_any_host():
     src = inspect.getsource(site._survey_vendor_button)
-    assert "off_host" in src and "row_counts" in src and "extra.close()" in src
+    assert "off_host" in src and "row_counts" in src and "close_tab(extra)" in src
     assert ".screenshot(" not in src
     assert "_survey_vendor_button(page, report" in inspect.getsource(site.survey)
 

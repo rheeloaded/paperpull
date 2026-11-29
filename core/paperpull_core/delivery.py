@@ -70,7 +70,7 @@ from typing import Callable, Optional
 
 from . import capture, intake, shared_folder
 from .identity import Identity, REFUSED, UNCHECKED, Verdict, distinguish
-from .closing_tabs import close_tab
+from .closing_tabs import close_tabs
 
 log = logging.getLogger("paperpull.delivery")
 
@@ -259,11 +259,7 @@ class _Armed:
 
     def __exit__(self, *exc):
         if self.close_new:
-            for extra in self.new_pages:
-                try:
-                    close_tab(extra)
-                except Exception:
-                    pass
+            close_tabs(self.new_pages)
         try:
             self.page.remove_listener("download", self._on_download)
         except Exception:
