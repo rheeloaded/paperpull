@@ -1118,9 +1118,9 @@ class BillingStalls(unittest.TestCase):
         return app
 
     def test_a_billing_that_never_loads_is_opened_once_in_the_tab_opened_for_it(self):
-        """The tab opened for the run loaded Billing twice, the session was
-        checked, Billing was loaded twice more, and Discover loaded it twice
-        again, six loads of 45 s each."""
+        """A Billing that never loads, opened in the tab opened for the run,
+        takes its two loads and stops the run there, with no session check
+        and no further opening by the tab or by Discover."""
         page = StallsFor(99)
         app = self._opening(page)
         with self.assertRaises(site.BillingStalled):
