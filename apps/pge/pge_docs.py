@@ -219,7 +219,8 @@ class App:
             pge_tabs = [p for p in live if site.is_safe_url(p.url or "")]
             portal_tabs = [p for p in pge_tabs if "bill-and-payment-history" in (p.url or "")]
             chosen = portal_tabs or pge_tabs
-            self._work_page = chosen[0] if chosen else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, chosen,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

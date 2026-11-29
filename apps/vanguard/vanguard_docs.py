@@ -269,15 +269,16 @@ class App:
             ready = [p for p in vanguard if site.on_documents_page(p)]
             # A workplace tab should not take over a brokerage run when
             # both portals are open in the same PaperPull browser.
-            brokerage = next((p for p in ready if not site.is_workplace_page(p)), None)
-            if brokerage is None and len(ready) > 1:
+            brokerage = [p for p in ready if not site.is_workplace_page(p)]
+            if not brokerage and len(ready) > 1:
                 raise SystemExit("Leave only the desired Vanguard workplace plan's Statements tab open.")
             # A workplace tab with no plan open is not a tab a brokerage
             # run can open its statements in.
             others = [p for p in vanguard if not site.is_workplace_page(p)]
-            self._work_page = brokerage or next(iter(ready or others), None)
-            if self._work_page is None:
-                self._work_page = tabs.new_tab(ctx)
+            # Of several, one that does not look signed out, then the
+            # newest (tabs.pick, #272).
+            self._work_page = tabs.pick(ctx, brokerage or ready or others, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         # A file in the download folder that is an exact copy of a document

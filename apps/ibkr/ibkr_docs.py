@@ -220,7 +220,8 @@ class App:
             # matches "provider.com.phish.example".
             live = [p for p in ctx.pages if not p.is_closed()]
             ibkr = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = ibkr[0] if ibkr else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, ibkr,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         # A file in the download folder that is an exact copy of a document

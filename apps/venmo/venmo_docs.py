@@ -313,16 +313,20 @@ class App:
             # In a shared window with many tabs, a tab already on Statements
             # is preferred to another Venmo tab, and a tab whose address
             # cannot be read (closing, or mid-navigation) is passed over.
-            self._work_page = self._venmo_tab(ctx) or tabs.new_tab(ctx)
+            # Of several, one that does not look signed out, then the
+            # newest (tabs.pick, #272).
+            self._work_page = tabs.pick(ctx, self._venmo_tabs(ctx), site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
         return self._work_page
 
     @staticmethod
-    def _venmo_tab(ctx):
-        """The person's tab on Venmo, one on Statements first, or None."""
-        found = []
+    def _venmo_tabs(ctx):
+        """The person's tabs on Venmo, the ones on Statements when there are
+        any, for tabs.pick to choose among."""
+        statements, others = [], []
         for p in list(ctx.pages):
             try:
                 if p.is_closed():
@@ -333,8 +337,8 @@ class App:
             if site.is_safe_url(url):
                 on_statements = site.statement_query(url) is not None \
                     or url.split("?", 1)[0].rstrip("/").endswith(site.DOCUMENTS_PATH)
-                found.append((0 if on_statements else 1, len(found), p))
-        return min(found, key=lambda f: f[:2])[2] if found else None
+                (statements if on_statements else others).append(p)
+        return statements or others
 
     def close(self):
         try:

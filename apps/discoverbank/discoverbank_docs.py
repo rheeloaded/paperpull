@@ -243,7 +243,8 @@ class App:
             live = [p for p in ctx.pages if not p.is_closed()]
             discoverbank = [p for p in live if site.is_safe_url(p.url or "")]
             doc_pages = [p for p in discoverbank if "documents" in (p.url or "").lower()]
-            self._work_page = doc_pages[0] if doc_pages else (discoverbank[0] if discoverbank else tabs.new_tab(ctx))
+            self._work_page = tabs.pick(ctx, doc_pages or discoverbank,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

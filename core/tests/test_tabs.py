@@ -205,3 +205,233 @@ def test_an_address_that_cannot_be_read_is_not_on_the_site(url):
     tab.url = ON_SITE
     tab.closed = True
     assert not tabs.on_site(tab, on_its_host), "a closed tab is on no site"
+
+
+# -- which of the person's tabs, when several are on the site (#272) ----------
+#
+# On PaperPull Server the browser brings back the tab of an old session
+# first, dead and showing the sign-in, and each Open sign-in window opens
+# another tab after it. The person signs in in the newest. A run that took
+# the oldest said the provider had signed them out every time.
+
+class Watched(Tab):
+    """A tab that also notes a press, a reload and being brought forward,
+    and whose address can be made to fail when read."""
+
+    def __init__(self, url, context, signed_out=False, unreadable=False):
+        super().__init__(url, context)
+        self.signed_out = signed_out
+        self.unreadable = unreadable
+
+    def __getattribute__(self, name):
+        if name == "url" and object.__getattribute__(self, "unreadable"):
+            raise RuntimeError("the address could not be read")
+        return object.__getattribute__(self, name)
+
+    def click(self, *_a, **_kw):
+        self.done.append("click")
+
+    def reload(self, *_a, **_kw):
+        self.done.append("reload")
+
+    def bring_to_front(self):
+        self.done.append("bring_to_front")
+
+
+def watched(*specs):
+    """A context holding a tab for each (url, signed_out) given, oldest
+    first, the order the browser lists them in."""
+    context = Context()
+    for url, signed_out in specs:
+        context.pages.append(Watched(url, context, signed_out=signed_out))
+    return context
+
+
+def checked(asked):
+    """A signed-out check that notes every tab it is asked about."""
+    def looks_signed_out(tab):
+        asked.append(tab)
+        return tab.signed_out
+    return looks_signed_out
+
+
+def on_the_site(context):
+    return [t for t in context.pages if tabs.on_site(t, on_its_host)]
+
+
+def test_of_three_tabs_the_newest_that_is_not_signed_out_is_taken():
+    context = watched((ON_SITE, True), (ON_SITE, False), (ON_SITE, False))
+    assert tabs.pick(context, on_the_site(context), checked([])) is context.pages[2]
+
+
+def test_the_restored_dead_tab_first_is_passed_over_for_the_one_signed_in():
+    """The tester's browser on Server, the dead tab first."""
+    context = watched((ON_SITE, True), (ON_SITE, False))
+    assert tabs.pick(context, on_the_site(context), checked([])) is context.pages[1]
+
+
+def test_with_every_tab_signed_out_the_newest_is_taken_not_a_new_tab():
+    """The newest is where the person signs in again."""
+    context = watched((ON_SITE, True), (ON_SITE, True))
+    got = tabs.pick(context, on_the_site(context), checked([]))
+    assert got is context.pages[1] and not tabs.is_own(got)
+    assert len(context.pages) == 2
+
+
+def test_an_older_tab_signed_in_is_taken_over_a_newer_sign_in_left_open():
+    context = watched((ON_SITE, False), (ON_SITE, True))
+    assert tabs.pick(context, on_the_site(context), checked([])) is context.pages[0]
+
+
+def test_with_no_tab_on_the_site_a_tab_of_the_runs_own_is_opened():
+    context = watched((ELSEWHERE, False))
+    elsewhere = context.pages[0]
+    asked = []
+    got = tabs.pick(context, on_the_site(context), checked(asked))
+    assert tabs.is_own(got) and got is not elsewhere
+    assert asked == [] and elsewhere.done == []
+
+
+def test_only_the_tabs_the_apps_own_check_let_through_are_asked_about():
+    context = watched((ON_SITE, False), ("https://%s.phish.example/" % SITE_HOST, False))
+    asked = []
+    got = tabs.pick(context, on_the_site(context), checked(asked))
+    assert got is context.pages[0]
+    assert context.pages[1] not in asked
+
+
+def test_a_tab_that_cannot_be_read_or_checked_never_stops_the_pick():
+    context = Context()
+    healthy = Watched(ON_SITE, context)
+    gone = Watched(ON_SITE, context)
+    unreadable = Watched(ON_SITE, context)
+    refuses = Watched(ON_SITE, context)
+    context.pages[:] = [healthy, gone, unreadable, refuses]
+    theirs = list(context.pages)
+    gone.closed = True
+    unreadable.unreadable = True
+
+    def looks_signed_out(tab):
+        if tab is refuses:
+            raise RuntimeError("the page would not answer")
+        return False
+
+    assert tabs.pick(context, theirs, looks_signed_out) is healthy
+
+
+def test_a_check_that_cannot_answer_is_never_taken_for_signed_in():
+    context = watched((ON_SITE, False), (ON_SITE, False))
+    newer = context.pages[1]
+
+    def looks_signed_out(tab):
+        if tab is newer:
+            raise RuntimeError("the page would not answer")
+        return False
+
+    assert tabs.pick(context, on_the_site(context), looks_signed_out) is context.pages[0]
+
+
+def test_nothing_is_done_to_any_tab_while_choosing():
+    context = watched((ON_SITE, True), (ON_SITE, False), (ELSEWHERE, False))
+    before = list(context.pages)
+    tabs.pick(context, on_the_site(context), checked([]))
+    assert context.pages == before
+    assert all(t.done == [] for t in context.pages)
+
+
+def test_with_no_check_the_newest_tab_on_the_site_is_taken():
+    context = watched((ON_SITE, True), (ON_SITE, True), (ELSEWHERE, False))
+    assert tabs.pick(context, on_the_site(context)) is context.pages[1]
+
+
+def test_one_tab_is_taken_without_anything_read_from_it():
+    context = watched((ON_SITE, True))
+    asked = []
+    assert tabs.pick(context, on_the_site(context), checked(asked)) is context.pages[0]
+    assert asked == []
+
+
+def test_without_the_browsers_own_list_newest_is_last_as_the_tabs_were_given():
+    context = watched((ON_SITE, False), (ON_SITE, False), (ON_SITE, False))
+    assert tabs.pick(context, on_the_site(context), checked([])) is context.pages[-1]
+    assert tabs.pick(context, on_the_site(context), checked([]),
+                     "http://127.0.0.1:9") is context.pages[-1],         "a debugging address that does not answer leaves the order as given"
+
+
+class Session:
+    def __init__(self, tab):
+        self.tab = tab
+
+    def send(self, method, params=None):
+        assert method == "Target.getTargetInfo"
+        return {"targetInfo": {"targetId": self.tab.target}}
+
+    def detach(self):
+        pass
+
+
+class Answer:
+    def __init__(self, listed):
+        self.body = __import__("json").dumps(
+            [{"id": i, "type": "page"} for i in listed]).encode("utf-8")
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+
+def test_newest_is_the_browsers_own_word_not_the_order_an_attach_gives(monkeypatch):
+    """An attach lists tabs in no order at all, measured over a real attach,
+    and the debugging address lists them the most recent first. Ally's
+    real-browser test holds this over an attach
+    (test_a_run_takes_the_tab_signed_in.py)."""
+    from paperpull_core import browser
+    context = watched((ON_SITE, False), (ON_SITE, False), (ON_SITE, False))
+    for n, tab in enumerate(context.pages):
+        tab.target = "T%d" % n
+    context.new_cdp_session = Session
+    asked = []
+
+    def listed(request, timeout):
+        asked.append(request)
+        return Answer(["T1", "T2", "T0"])
+
+    monkeypatch.setattr(browser, "open_local", listed)
+    got = tabs.pick(context, on_the_site(context), checked([]), "http://127.0.0.1:9333")
+    assert got is context.pages[1]
+    assert asked == ["http://127.0.0.1:9333/json/list"]
+    assert all(t.done == [] for t in context.pages)
+
+
+def test_a_tab_the_browsers_list_does_not_name_leaves_the_order_as_given(monkeypatch):
+    from paperpull_core import browser
+    context = watched((ON_SITE, False), (ON_SITE, False))
+    for n, tab in enumerate(context.pages):
+        tab.target = "T%d" % n
+    context.new_cdp_session = Session
+    monkeypatch.setattr(browser, "open_local", lambda request, timeout: Answer(["T0"]))
+    assert tabs.pick(context, on_the_site(context), None, "http://127.0.0.1:9333")         is context.pages[1]
+
+
+class PickingRun(Run):
+    def page(self):
+        if self._work_page is not None and not self._work_page.is_closed():
+            return self._work_page
+        self._work_page = tabs.pick(self.context, on_the_site(self.context), checked([]))
+        return self._work_page
+
+
+def test_a_tab_moved_off_the_site_mid_run_is_let_go_for_the_other_of_theirs():
+    context = watched((ON_SITE, False), (ON_SITE, False))
+    older, newer = context.pages
+    run = PickingRun(context)
+    assert run.page() is newer
+    newer.url = ELSEWHERE
+    got = tabs.on_its_site(run, on_its_host, "Provider")
+    assert got is older and got is not newer
+    assert newer.done == []

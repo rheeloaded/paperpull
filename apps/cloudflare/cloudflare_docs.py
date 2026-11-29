@@ -213,7 +213,8 @@ class App:
             invoice_tabs = [(p, site.account_tag(p)) for p in dom if site.is_invoice_page_url(p.url)]
             if len({account for _, account in invoice_tabs}) > 1:
                 raise SystemExit("Leave only the desired Cloudflare account's Invoices tab open.")
-            self._work_page = invoice_tabs[0][0] if invoice_tabs else (dom[0] if dom else tabs.new_tab(ctx))
+            self._work_page = tabs.pick(ctx, [p for p, _ in invoice_tabs] or dom,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

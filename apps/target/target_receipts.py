@@ -294,7 +294,7 @@ class App:
                 return kept
             live = [p for p in ctx.pages if not p.is_closed()]
             mine = [p for p in live if site.is_safe_url(p.url or "")]
-            page = mine[0] if mine else tabs.new_tab(ctx)
+            page = tabs.pick(ctx, mine, site.looks_signed_out, self.config.get("cdp_url"))
         else:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
         # Remembered, so the diagnostics have something to look at and

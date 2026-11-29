@@ -195,7 +195,8 @@ class App:
             history_tabs = [p for p in dom if site.is_history_page_url(p.url)]
             if len(history_tabs) > 1:
                 raise SystemExit("Leave only one Sonic Bills tab open.")
-            self._work_page = (history_tabs or dom or [tabs.new_tab(ctx)])[0]
+            self._work_page = tabs.pick(ctx, history_tabs or dom,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

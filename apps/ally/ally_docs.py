@@ -248,9 +248,14 @@ class App:
             # With no tab of the person's on the site, a tab of this run's own
             # is opened, never a tab of another site, and the first document
             # stops the run and says so (tabs.on_its_site).
+            # Of several Ally tabs, one that does not look signed out, then
+            # the newest. On PaperPull Server the first tab is the one the
+            # browser brought back from an old session, showing the sign-in,
+            # and the person signs in in a newer one (tabs.pick, #272).
             live = [p for p in ctx.pages if not p.is_closed()]
             ally = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = ally[0] if ally else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, ally, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
@@ -296,6 +301,7 @@ class App:
             if browser_launcher.ask_or_none(
                     "Press Enter after you are signed in... ") is None:
                 print("Then press Resume here to carry on from where this stopped.")
+                self.write_failure("check the session", "the ally tab looked signed out")
                 raise SystemExit(0)
             site.goto_documents(page)
 

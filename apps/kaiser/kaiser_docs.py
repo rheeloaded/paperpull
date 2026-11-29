@@ -247,7 +247,8 @@ class App:
                 raise TimeoutError("Kaiser Permanente's document list did not finish loading. "
                                    + site.OPEN_BILL_LIST)
             if remaining <= 0 or (not billing_tabs and not announced and not self._recovering_sign_in):
-                return (billing_tabs or provider_tabs or [tabs.new_tab(ctx)])[0]
+                return tabs.pick(ctx, billing_tabs or provider_tabs,
+                                 site.looks_signed_out, self.config.get("cdp_url"))
             if not announced:
                 print("Waiting for Kaiser Permanente's My Documents page. " + site.OPEN_BILL_LIST, flush=True)
                 announced = True

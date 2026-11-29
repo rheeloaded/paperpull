@@ -301,7 +301,8 @@ class App:
             live = [p for p in ctx.pages if not p.is_closed()]
             dom = sorted((p for p in live if site.is_safe_url(p.url or "")),
                          key=lambda p: 0 if site.on_portal(p) else 1)
-            self._work_page = dom[0] if dom else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, dom,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

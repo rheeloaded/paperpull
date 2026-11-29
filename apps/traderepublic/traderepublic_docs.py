@@ -218,7 +218,8 @@ class App:
             live = [p for p in ctx.pages if not p.is_closed()]
             ready = [p for p in live if site.is_ready_url(p.url or "")]
             dom = [p for p in live if site.is_app_url(p.url or "")]
-            self._work_page = ready[0] if ready else (dom[0] if dom else tabs.new_tab(ctx))
+            self._work_page = tabs.pick(ctx, ready or dom,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

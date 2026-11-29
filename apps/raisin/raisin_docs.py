@@ -229,7 +229,8 @@ class App:
             dashboards = [(p, site.customer_tag(p)) for p in dom if site.is_dashboard_url(p.url)]
             if len({customer for _, customer in dashboards}) > 1:
                 raise SystemExit("Leave only one Raisin customer's dashboard open.")
-            self._work_page = dashboards[0][0] if dashboards else (dom[0] if dom else tabs.new_tab(ctx))
+            self._work_page = tabs.pick(ctx, [p for p, _ in dashboards] or dom,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

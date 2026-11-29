@@ -195,7 +195,8 @@ class App:
             statement_tabs = [p for p in dom if site.is_statement_page_url(p.url)]
             if len(statement_tabs) > 1:
                 raise SystemExit("Leave only one Mercury Statements tab open.")
-            self._work_page = (statement_tabs or dom or [tabs.new_tab(ctx)])[0]
+            self._work_page = tabs.pick(ctx, statement_tabs or dom,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

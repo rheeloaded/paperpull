@@ -1250,11 +1250,11 @@ class Orchestrator(WithPrinter):
         statements = Tab(statement_url())
         ctx = Ctx()
         ctx.pages = [mail, Tab(f"https://{HOST}/x", dead=True), home, Tab(statement_url(), closed=True), statements]
-        self.assertIs(docs.App._venmo_tab(ctx), statements)
+        self.assertEqual(docs.App._venmo_tabs(ctx), [statements])
         ctx.pages = [mail, home]
-        self.assertIs(docs.App._venmo_tab(ctx), home)
+        self.assertEqual(docs.App._venmo_tabs(ctx), [home])
         ctx.pages = [mail, Tab("https://account.venmo.com.evil.test/statement")]
-        self.assertIsNone(docs.App._venmo_tab(ctx))
+        self.assertEqual(docs.App._venmo_tabs(ctx), [])
 
     def test_pilot_gate(self):
         from paperpull_core.models import State

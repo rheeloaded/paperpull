@@ -19,6 +19,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   digit inside a longer token (be12Payment) are now shaped whole in every
   recording, Diagnose file and failure file. A month written against its
   year, Dec2031, now reads aaa9999 in those files.
+- **A run takes the tab you signed in with, not the oldest (#272, thanks
+  @jpfieber).** On PaperPull Server the browser brings back the tabs of
+  its last session, so the first Ally tab was an old one showing Ally's
+  sign-in, and each Open sign-in window opened another tab after it. The
+  run read that first tab and said Ally had signed you out every time,
+  though you had signed in in the newest. Of several tabs on a provider's
+  site a run now takes one that does not look signed out, the most recent
+  such, then the most recent of all, by the browser's own list of its
+  tabs, and it never closes or loads one while choosing. Ally and 83 other
+  apps choose this way. When every Ally tab looks signed out and nobody is
+  at a console, the stop now writes a failure file like Ally's other stops.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

@@ -232,7 +232,8 @@ class App:
             # address also matches "provider.com.phish.example".
             live = [p for p in ctx.pages if not p.is_closed()]
             redcard = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = redcard[0] if redcard else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, redcard,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

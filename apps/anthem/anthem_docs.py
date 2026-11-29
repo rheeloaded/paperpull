@@ -323,12 +323,10 @@ class App:
             live = [p for p in ctx.pages if not p.is_closed()]
             member = [p for p in live if site.is_safe_url(p.url or "")]
             owned = [p for p in live if site.is_anthem_owned(p.url or "")]
-            if member:
-                self._work_page = member[0]
-            elif owned:
-                self._work_page = owned[0]
-            else:
-                self._work_page = tabs.new_tab(ctx)
+            # Of several, one that does not look signed out, then the
+            # newest (tabs.pick, #272).
+            self._work_page = tabs.pick(ctx, member or owned, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

@@ -128,10 +128,11 @@ class Document:
         return cls(**d)
 
 
-def work_tab(tabs):
-    """The tab a run works in, among the open ones, or None when none of them
-    is on the bank's site or the vendor's, never a tab of another site. The
-    bank's own tab comes first. The vendor's tab is on an
+def work_tabs(tabs):
+    """The tabs a run may work in, among the open ones, for tabs.pick to
+    choose among, or none when none of them is on the bank's site or the
+    vendor's, never a tab of another site. The bank's own tabs come first.
+    The vendor's tab is on an
     allowed host too, and one an earlier run left open still shows a
     list its ended session can no longer fetch, so it is never taken
     over a tab of the bank's (#35). Matched on the parsed host, not a
@@ -139,10 +140,10 @@ def work_tab(tabs):
     "provider.com.phish.example"."""
     tabs = list(tabs)
     for wanted in (site.on_bank_host, site.is_safe_url):
-        for p in tabs:
-            if wanted(p.url or ""):
-                return p
-    return None
+        found = [p for p in tabs if wanted(p.url or "")]
+        if found:
+            return found
+    return []
 
 
 def migrate_legacy_keys(records: dict) -> int:
@@ -252,11 +253,14 @@ class App:
             return self._work_page
         if self._cdp_mode:
             # Reuse the user's already-signed-in Golden 1 tab, the bank's
-            # own before the vendor's (see work_tab). With neither open, a
-            # tab of this run's own is opened, never a tab of another site,
-            # and the documents page is opened in it (tabs.new_tab).
+            # own before the vendor's (see work_tabs), and of several, one
+            # that does not look signed out, then the newest (tabs.pick,
+            # #272). With neither open, a tab of this run's own is opened,
+            # never a tab of another site, and the documents page is opened
+            # in it (tabs.new_tab).
             live = [p for p in ctx.pages if not p.is_closed()]
-            self._work_page = work_tab(live) or tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, work_tabs(live), site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         # A real Edge or Chrome attached over CDP saves a download itself,

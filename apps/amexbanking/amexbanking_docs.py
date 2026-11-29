@@ -237,7 +237,8 @@ class App:
             live = [p for p in ctx.pages if not p.is_closed()]
             amex_pages = [p for p in live if site.is_safe_url(p.url or "")]
             doc_pages = [p for p in amex_pages if site.on_documents_page(p)]
-            self._work_page = doc_pages[0] if doc_pages else (amex_pages[0] if amex_pages else tabs.new_tab(ctx))
+            self._work_page = tabs.pick(ctx, doc_pages or amex_pages,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

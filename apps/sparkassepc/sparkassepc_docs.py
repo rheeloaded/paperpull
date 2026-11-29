@@ -270,7 +270,8 @@ class App:
             postfach = [p for p in folders if p not in signed_out]
             not_login = [p for p in mine if p not in signed_out and not any(
                 m in (p.url or "").lower() for m in site.LOGIN_URL_MARKERS)]
-            self._work_page = (postfach or not_login or mine)[0] if mine else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, postfach or not_login or mine,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

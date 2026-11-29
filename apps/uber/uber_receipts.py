@@ -35,6 +35,7 @@ from paperpull_core import listing
 from paperpull_core import not_shown
 from paperpull_core import renaming
 from paperpull_core import saved_copy
+from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
@@ -226,7 +227,9 @@ class App:
         if self._cdp_mode:
             found = [p for p in ctx.pages if not p.is_closed() and on_site(p)]
         if found:
-            return found[0]
+            # Of several, one that does not look signed out, then the
+            # newest (tabs.pick, #272).
+            return tabs.pick(ctx, found, site.looks_signed_out, self.config.get("cdp_url"))
         if self._cdp_mode:
             tab = ctx.new_page()
             self._opened.append(tab)
