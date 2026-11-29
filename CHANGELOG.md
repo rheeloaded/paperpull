@@ -9,6 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **Poppins Payroll for household employers (#269).** A new app,
+  contributed by @davidrudnick, saves the pay stubs of every completed
+  payroll, the W-2, W-3, Schedule H, overtime premium report and setup
+  forms from Documents, and a PDF of the federal and state tax Payment
+  History tables, the only record Poppins keeps of its quarterly
+  withdrawals. It presses nothing. Every list and document is asked for by
+  its own address with your session, and a payroll's own page, the form
+  that edits hours and pay, is refused. A session that ends partway stops
+  the run and asks you to sign in again, and a Complete payroll whose pay
+  stub link cannot be read stops the list rather than pass it by. It signs
+  in on port 9331.
+
 ### Fixed
 - **Coinbase says plainly when its pages are not in English (#257, thanks
   @OberstK).** Coinbase is read by its own English words, so on a page in

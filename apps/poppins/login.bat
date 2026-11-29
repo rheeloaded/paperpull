@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-rem  login.bat          -> your account (config.json, port 9327)
+rem  login.bat          -> your account (config.json, port 9331)
 rem  login.bat spouse   -> config.spouse.json (own folders, profile, port)
 if "%~1"=="" (set "CFG=") else (set "CFG=--config config.%~1.json")
 echo ============================================================
@@ -9,8 +9,7 @@ echo ============================================================
 if not "%~1"=="" echo Account: %~1
 echo.
 echo A normal browser window opens at Poppins Payroll's sign-in page. Then:
-echo   1. Sign in as the household employer. This tool never sees your
-echo      password and never touches the sign-in itself.
+echo   1. Sign in as the household employer. This tool never sees your password.
 echo   2. Complete any verification code prompt yourself.
 echo   3. Open Payroll and confirm you can see your payroll history.
 echo   4. LEAVE THAT BROWSER WINDOW OPEN - do not close it.

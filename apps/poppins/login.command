@@ -27,9 +27,9 @@ echo '============================================================'
 echo 'Poppins Payroll documents - sign in'
 echo '============================================================'
 echo 'A normal browser window opens at Poppins Payroll'\''s sign-in page. Then:'
-echo '1. Sign in as the household employer. This tool never sees your'
-echo 'password and never touches the sign-in itself'
+echo '1. Sign in as the household employer. This tool never sees your password'
 echo '2. Complete any verification code prompt yourself'
 echo '3. Open Payroll and confirm you can see your payroll history'
+echo '4. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
 
 "$PY" poppins_docs.py --open-browser $CFG
