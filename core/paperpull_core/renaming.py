@@ -71,9 +71,9 @@ from typing import Callable, Iterable, List, Optional
 from . import shared_folder
 from .characters import whole_json
 from .models import State
-from .storage import (FileName, FlatRoot, build_pdf_filename, filing_folder, fitted_name,
-                      flat_root, free_to_write, name_length, path_length, remove_empty,
-                      sanitize_component, title_case, unique_path)
+from .storage import (FileName, FlatRoot, account_name, build_pdf_filename, filing_folder,
+                      fitted_name, flat_root, free_to_write, name_length, path_length,
+                      remove_empty, sanitize_component, title_case, unique_path)
 
 
 @dataclass
@@ -353,7 +353,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
          name_key: str = "PDF Filename",
          max_path_length: int = 240,
          flat: Iterable[Path] = (),
-         moved_to: Optional[Callable[[Path], Optional[Path]]] = None) -> List[Change]:
+         moved_to: Optional[Callable[[Path, dict], Optional[Path]]] = None) -> List[Change]:
     """What every file would be called, without touching anything.
 
     `build_name` is handed a ledger row and returns the name that row
@@ -439,7 +439,9 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
         # in there, a pattern's folders or that folder itself.
         home, whole = homes.placed(old_path, new_name)
         if moved_to is not None:
-            home = moved_to(home) or home
+            # Asked with the row, since with an account map (#201) where a
+            # folder's documents go depends on whose each document is.
+            home = moved_to(home, row) or home
         # The name cut to fit max_path_length in the file's folder, as a
         # download cuts it. Taken whole, a file whose download had cut its
         # name was offered the whole name back, a path longer than the
@@ -1546,22 +1548,36 @@ def run_for(app, apply_changes: bool = False, say=print,
     # download run has ended.
     mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
     documents = mode in ("1", "new")
-    earlier = {}
-    only = None
-    if documents:
-        for old, new in (getattr(app.paths, "documents_moves", dict)() or {}).items():
+    # Each account the config's account_documents_dirs names (#201), with a
+    # documents folder of its own. None for every account that never set
+    # the map, and then the Move is exactly what it was before the map.
+    mapped = dict(getattr(app.paths, "account_documents", None) or {}) if documents else {}
+
+    def _resolved(moves) -> dict:
+        out = {}
+        for old, new in (moves or {}).items():
             try:
-                earlier[Path(old).resolve()] = Path(new)
+                out[Path(old).resolve()] = Path(new)
             except (OSError, RuntimeError, ValueError):
                 continue
-        if not earlier:
+        return out
+
+    earlier = {}
+    by_account = {}
+    only = None
+    if documents:
+        earlier = _resolved(getattr(app.paths, "documents_moves", dict)())
+        by_account = {account: _resolved(app.paths.documents_moves(account))
+                      for account in mapped}
+        if not earlier and not any(by_account.values()):
             say("Every document of this account is in its documents folder already, so "
                 "there are none to move.")
             return Result()
         if mode == "new":
             only = _listed_this_run(app)
         say("Moving %s into %s." % ("the documents this run saved" if mode == "new"
-                                    else "the documents saved before", app.paths.documents))
+                                    else "the documents saved before",
+                                    _into(app.paths, mapped)))
 
     flat_here = documents and getattr(app.paths, "kind_folders", True) is False
 
@@ -1574,9 +1590,28 @@ def run_for(app, apply_changes: bool = False, say=print,
         except (OSError, RuntimeError, ValueError):
             return False
 
-    def moved_to(home) -> Optional[Path]:
+    def _account_of(row) -> str:
+        """Whose document a row's file is, as the account map names it."""
+        account = _text(row.get("Account")) or _text(
+            (current.record_for(row, saved=True) or {}).get("account"))
+        return account_name(account)
+
+    def _documents_of(row) -> Path:
+        """The documents folder a row's file belongs in."""
+        if not mapped:
+            return app.paths.documents
+        return app.paths.documents_for(_account_of(row))
+
+    def moved_to(home, row) -> Optional[Path]:
+        """Where the folder `home` of a row's file goes, or None for where
+        it is. A folder is known by where it is, never by its name."""
+        table = earlier
+        if mapped:
+            account = _account_of(row)
+            if account in by_account:
+                table = by_account[account]
         try:
-            return earlier.get(Path(home).resolve())
+            return table.get(Path(home).resolve())
         except (OSError, RuntimeError, ValueError):
             return None
 
@@ -1610,7 +1645,8 @@ def run_for(app, apply_changes: bool = False, say=print,
             inside = Path(raw).resolve().relative_to(Path(home).resolve())
         except (OSError, RuntimeError, ValueError):
             return ""
-        if flat_here and _one_folder_of(moved_to(home), app.paths.documents):
+        row_doc_dir = _documents_of(row)
+        if flat_here and _one_folder_of(moved_to(home, row), row_doc_dir):
             # Without kind folders (#201) a folder of the documents folder
             # named like a kind folder may be one a pattern made, {type}
             # Online or an {account} of any name. A document already where
@@ -1618,7 +1654,7 @@ def run_for(app, apply_changes: bool = False, say=print,
             # and every Rename put it back.
             planned = build_name(row)
             if planned and _one_folder_of(
-                    filing_folder(Path(app.paths.documents), planned, limit), Path(raw).parent):
+                    filing_folder(Path(row_doc_dir), planned, limit), Path(raw).parent):
                 return ""
         return FileName(Path(raw).name, "/".join(inside.parts[:-1]))
 
@@ -1699,8 +1735,9 @@ def run_for(app, apply_changes: bool = False, say=print,
         # Written down before anything moves, so each document filed in the
         # documents folder without kind folders is held there afterwards,
         # and nothing else in it ever is (storage.Paths.filed_here).
+        doc_roots = [app.paths.documents] + list(mapped.values())
         into = [c.old_path for c in changes if c.renaming and c.new_path
-                and _inside(c.new_path, app.paths.documents)]
+                and any(_inside(c.new_path, d) for d in doc_roots)]
         remember = getattr(app.paths, "remember_filed", None)
         if into and remember is not None:
             try:
@@ -1711,7 +1748,7 @@ def run_for(app, apply_changes: bool = False, say=print,
                     "down (%s), and a document it moved there would not be found again. "
                     "If %s in %s cannot be read, take it out, and the next Move writes it "
                     "again from this account's records."
-                    % (app.paths.documents, e, storage_filed_name(app.paths),
+                    % (_into(app.paths, mapped), e, storage_filed_name(app.paths),
                        Path(app.paths.root).name))
                 raise SystemExit(1)
     result = apply(changes, say=say)
@@ -1746,7 +1783,7 @@ def run_for(app, apply_changes: bool = False, say=print,
                 % (storage_name(app.paths), type(e).__name__))
         say("")
         say("Moved %d file(s) to %s. The index and the run state now point at them."
-            % (result.renamed, app.paths.documents))
+            % (result.renamed, _into(app.paths, mapped)))
     elif result.renamed:
         say("")
         say("Renamed %d file(s). The index and the run state now point at them."
@@ -1756,6 +1793,16 @@ def run_for(app, apply_changes: bool = False, say=print,
             % (result.failed - len(result.stranded)))
     _say_stranded(result, say)
     return result
+
+
+def _into(paths, mapped) -> str:
+    """The documents folder a Move takes documents to, as it says so. With
+    an account map (#201) each account it names has a folder of its own,
+    and the account's name, the person's own, is not said."""
+    if not mapped:
+        return str(paths.documents)
+    return "%s and the %d folder(s) of account_documents_dirs" % (
+        paths.documents, len({str(p) for p in mapped.values()}))
 
 
 def storage_name(paths) -> str:

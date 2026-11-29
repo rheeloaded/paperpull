@@ -58,7 +58,7 @@ import logging
 import textwrap
 
 from .run_reporting import ListNotRead, under_panel
-from .storage import atomic_write_json, now_iso, spec
+from .storage import atomic_write_json, now_iso, spec, unmatched_account_folders
 
 COMPLETE = "complete"
 STOPPED = "stopped"
@@ -175,6 +175,7 @@ def read_whole(app) -> None:
     scoped run everything in its part of the history. That part says
     nothing about the rest, so a scoped listing puts back what the note
     said before it began, and no note when there was none."""
+    _say_unmatched_folders(app)
     if not scoped(app):
         at = now_iso()
         _write(app, {"complete": True, "at": at, WHOLE_AT: at})
@@ -190,6 +191,28 @@ def read_whole(app) -> None:
         app.paths.last_listing.unlink(missing_ok=True)
     except OSError as e:
         log.info("could not take away the note of a scoped listing: %s", e)
+
+
+def _say_unmatched_folders(app) -> None:
+    """Say when an entry of the account map (#201) names no account the
+    app has listed, the sign of an account the site renamed, whose
+    documents would otherwise go quietly to the documents folder again.
+    Said by count, never by the account's name. Every app reads its list
+    whole through here, so every app says it, and nothing here is ever the
+    reason a listing fails."""
+    try:
+        records = getattr(getattr(app, "discovery", None), "data", None) or {}
+        unmatched, entries = unmatched_account_folders(app.paths, records.values())
+    except Exception as e:
+        log.info("could not compare the account map with the list: %s", e)
+        return
+    if unmatched:
+        which = ("The folder in account_documents_dirs names" if entries == 1 else
+                 "%d of the %d folders in account_documents_dirs name" % (unmatched, entries))
+        _say("%s no account %s has listed, so the documents of such an account go to the "
+             "documents folder. A site that renamed an account is the most likely reason. "
+             "Write each name in the map as the Account column of the document index has it."
+             % (which, spec().provider))
 
 
 def last(app) -> str:

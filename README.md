@@ -661,6 +661,10 @@ pattern says which kind each one is, see
 [file naming](docs/file-naming.md#without-a-folder-for-each-kind). Documents
 filed that way stay where they are once it is set back to kind folders, and
 are still found, but a Move no longer brings them to a new documents folder.
+`"account_documents_dirs"` beside `"documents_dir"` gives each account at
+one sign-in a documents folder of its own, credit cards apart from
+checking say, see
+[file naming](docs/file-naming.md#a-documents-folder-for-each-account).
 
 ## Moving to another computer
 
