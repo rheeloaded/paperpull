@@ -61,10 +61,17 @@ class TheBugItself(Pressing):
     def test_a_notice_on_the_welcome_page_is_no_challenge(self):
         self.assertIsNone(site.detect_security_challenge(notice_tab()))
 
-    def test_no_marker_on_a_signed_in_page_is_a_challenge(self):
-        for m in MARKERS:
+    def test_no_notice_word_on_a_signed_in_page_is_a_challenge(self):
+        self.assertTrue(site.NOTICE_MARKERS <= set(MARKERS), "each notice word is a marker")
+        for m in sorted(site.NOTICE_MARKERS):
             with self.subTest(marker=m):
                 self.assertIsNone(site.detect_security_challenge(notice_tab("Please note, %s." % m)))
+
+    def test_identity_and_maintenance_banners_on_a_signed_in_page(self):
+        for notice in ("Please verify your identity before your next purchase.",
+                       "Scheduled maintenance. Some services are temporarily unavailable, try again later."):
+            with self.subTest(notice=notice):
+                self.assertIsNone(site.detect_security_challenge(notice_tab(notice)))
 
     def test_the_notice_on_every_tab_page(self):
         for h in ("ch.DisplayCurrentHoldings", "hist.DisplayHistory", "md.DisplayManageDirect"):
@@ -153,6 +160,29 @@ class AChallengeIsStillCaught(Pressing):
             f'<a href="{href("misc.DisplayExit")}">My Account</a>')
         self.assertIsNotNone(site.detect_security_challenge(Page(html=html, url=WELCOME)))
         self._discover_stops(html)
+
+    def test_a_plain_marker_is_counted_on_a_signed_in_page(self):
+        plain = [m for m in MARKERS if m not in site.NOTICE_MARKERS]
+        self.assertEqual(set(plain), {"captcha", "are you a robot", "too many requests",
+                                      "http error 429", "unusual traffic"})
+        for m in plain:
+            with self.subTest(marker=m):
+                self.assertIsNotNone(site.detect_security_challenge(notice_tab("Please note, %s." % m)))
+
+    def test_a_throttle_drawn_inside_the_tabs_stops_the_run(self):
+        # The review's case. Every page keeps its tab bar and says it is
+        # throttled, and the run stops as before, with nothing pressed.
+        throttle = "Too many requests. Please try again later."
+        self.assertIn("rate limiting", site.detect_security_challenge(notice_tab(throttle)))
+        app = make_app(tempfile.mkdtemp(), "--discover")
+        tab = notice_tab(throttle)
+        app.page = lambda: tab
+        with redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            app.cmd_discover()
+        self.assertIn("passcode", out.getvalue())
+        self.assertNotIn("Discovery complete", out.getvalue())
+        self.assertEqual(tab.pressed, [])
+        self.assertEqual(app.discovery.data, {})
 
     def test_the_passcode_answers_are_unchanged(self):
         self.assertTrue(site.html_asks_for_code(OTP))
@@ -302,6 +332,25 @@ class TheFailureFileReason(Pressing):
         self.assertNotIn(FAKE_NAME, written)
         self.assertNotIn("ended", written)
 
+    def test_a_list_that_changes_while_saving_names_its_check(self):
+        app = make_app(tempfile.mkdtemp(), "--all")
+        tab = Page()
+        app._work_page = tab
+        stop = site.ListStopped("the page names more than one account",
+                                [site._snapshot(site.HOLDINGS, "2026-10-13")])
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            app.list_changed(stop)
+        files = failure_files(app)
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0]["reason"], "the list changed or stopped")
+        self.assertEqual(files[0]["extra"]["list_stop"],
+                         {"check": "the page names more than one account", "listed_before_it_stopped": 1})
+        app = make_app(tempfile.mkdtemp(), "--all")
+        app._work_page = tab
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            app.list_changed(RuntimeError("%s's page" % FAKE_NAME))
+        self.assertEqual(failure_files(app)[0]["extra"]["list_stop"]["check"], site.UNNAMED_STOP)
+
     def test_the_console_line_is_unchanged(self):
         _, out, code, _ = self._stopped_file()
         self.assertIn("The TreasuryDirect list stopped partway", out)
@@ -330,9 +379,14 @@ class ProviderName(Pressing):
         app._work_page = tab
         with redirect_stdout(io.StringIO()):
             app.cmd_diagnose()
+            # What --diagnose runs after it (main), the survey a tester sends.
+            app.write_survey()
+        detailed = (app.paths.diagnostics / "diagnose-documents.json").read_text(encoding="utf-8")
+        self.assertIn("TreasuryDirect", detailed)
+        self.assertNotIn("aaaaaaaaDirect", detailed)
         surveys = [json.loads(p.read_text(encoding="utf-8")) for p in app.paths.diagnostics.rglob("survey-*.json")]
-        for s in surveys:
-            self.assertEqual(s["provider"], "TreasuryDirect")
+        self.assertEqual(len(surveys), 1, "the survey was written")
+        self.assertEqual(surveys[0]["provider"], "TreasuryDirect")
 
 
 TheFailureFileReason._stopped_file.__test__ = False

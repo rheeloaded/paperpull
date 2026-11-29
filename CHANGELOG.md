@@ -90,8 +90,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   passcode message, since a notice of the site's own, words like
   "temporarily unavailable", was read as a challenge. A page on the
   signed-in address that draws the account's tabs, with no password field,
-  is no longer read for those words. A page without the tabs is still
-  caught, and a password field is still a sign-out. The failure file of a
+  is no longer read for a notice's words. A CAPTCHA, a robot check or
+  "too many requests" still stops the run on any page, a page without the
+  tabs is still caught, and a password field is still a sign-out. The failure file of a
   list that stops now names the check that stopped it, in PaperPull's own
   words.
 

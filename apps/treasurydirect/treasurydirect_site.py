@@ -240,6 +240,13 @@ SECURITY_CHALLENGE_MARKERS = ["captcha", "are you a robot", "verify your identit
                               "confirm your identity", "access denied"]
 RATE_LIMIT_MARKERS = ["too many requests", "rate limit", "try again later",
                       "temporarily unavailable", "http error 429", "unusual traffic"]
+# The markers a notice of the site's own uses, on a signed-in page with its
+# tabs (#266), "Some services are temporarily unavailable" or "verify your
+# identity before your next purchase" say. Only these are passed over there.
+# The plain ones, a CAPTCHA, a robot check, "too many requests", HTTP 429 and
+# unusual traffic, are counted on every page.
+NOTICE_MARKERS = frozenset(("temporarily unavailable", "try again later", "rate limit",
+                            "verify your identity", "confirm your identity", "access denied"))
 
 # Fallback selectors (used by --diagnose and the journal).
 FALLBACK = {
@@ -574,24 +581,25 @@ def detect_security_challenge(page) -> Optional[str]:
     """Names the passcode, CAPTCHA or throttling prompt on screen, or None.
 
     A page on the signed-in address that draws the signed-in tabs, with no
-    password field, is the account's own page, and its words are not read
-    for a challenge. The Welcome page can carry a notice of the site's own,
-    "Some services are temporarily unavailable" say, which stopped a
-    signed-in run as throttling (#266). A challenge page draws no tabs, so
-    it is still caught. This never says a tab is signed in, which only
-    goto_documents and the list do."""
+    password field, is the account's own page, and the words of a site
+    notice (NOTICE_MARKERS) are not read there. The Welcome page can carry
+    one, "Some services are temporarily unavailable" say, which stopped a
+    signed-in run as throttling (#266). The plain markers are counted on
+    every page, and a challenge page draws no tabs, so it is still caught.
+    This never says a tab is signed in, which only goto_documents and the
+    list do."""
     html = _content(page)
     if html_asks_for_code(html):
         return "Security challenge detected: a passcode or security question"
     read = read_page(html)
-    if is_signed_in_url(_url(page)) and _has_tabs(read) and not read.password_field:
-        return None
+    own_page = is_signed_in_url(_url(page)) and _has_tabs(read) and not read.password_field
+    skip = NOTICE_MARKERS if own_page else frozenset()
     text = _text_of(read)[:3000]
     for m in SECURITY_CHALLENGE_MARKERS:
-        if m in text:
+        if m in text and m not in skip:
             return f"Security challenge detected: '{m}'"
     for m in RATE_LIMIT_MARKERS:
-        if m in text:
+        if m in text and m not in skip:
             return f"Possible rate limiting detected: '{m}'"
     return None
 
