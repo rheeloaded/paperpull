@@ -528,8 +528,9 @@ class App:
         # reissued ticket alone, and so by a later day. The key is the
         # member tag and United's receipt id, so the list's day is this
         # receipt's. It is asked for by that day and named by it, and the
-        # record takes the day only once the PDF has shown it
-        # (site.checks_out) and been saved. Until then it keeps its own.
+        # record takes the day only once the PDF has passed its checks
+        # (site.checks_out, which takes any day the list gives) and been
+        # saved. Until then it keeps its own.
         listed = site.listed_date(doc.account, doc.document_id)
         moved = None
         if listed and listed != doc.date:

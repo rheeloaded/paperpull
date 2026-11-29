@@ -76,6 +76,7 @@ def _behind(context):
         session = browser.new_browser_cdp_session()
     except Exception:
         return None
+    target = None
     try:
         made = session.send("Target.createTarget", {"url": "about:blank", "background": True})
         target = made.get("targetId") if isinstance(made, dict) else None
@@ -91,6 +92,9 @@ def _behind(context):
         close_target(session, target)
         return None
     except Exception:
+        # A tab made before the error is closed, so none is left behind.
+        if target:
+            close_target(session, target)
         return None
     finally:
         try:

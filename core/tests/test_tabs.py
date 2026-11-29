@@ -534,3 +534,17 @@ def test_a_background_tab_that_cannot_be_made_is_a_new_page(why):
     tab = tabs.new_tab(context, background=True)
     assert context.new_pages == 1 and tabs.is_own(tab)
     assert all(m != "Target.createTarget" for m, _ in browser.sent)
+
+
+def test_a_background_tab_made_before_an_error_is_closed(monkeypatch):
+    """Something that raises after the tab is made, here reading the
+    context's tabs, leaves no blank tab behind."""
+    browser = _Browser(shows=False)
+    context = _AttachedContext(browser)
+
+    class Pages(list):
+        def __iter__(self):
+            raise RuntimeError("the browser went away")
+    monkeypatch.setattr(context, "pages", Pages(context.pages))
+    assert tabs._behind(context) is None
+    assert ("Target.closeTarget", {"targetId": "target-1"}) in browser.sent
