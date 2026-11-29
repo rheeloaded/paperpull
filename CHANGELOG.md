@@ -32,6 +32,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
   and date. Cancelled orders have only an unpaid invoice, so they are
   counted and not saved. A list that hands back a page it gave before stops
   the run rather than calling itself whole. Port 9330.
+- **AliExpress, a new app (#263, thanks @davidrudnick).** It saves every
+  order's receipt, the page AliExpress shows under Receipt, printed to
+  PDF, and the seller's sales-tax invoice and, for a canceled or expired
+  order, the credit note that reverses it. Each PDF is checked for its
+  order or invoice number before it is filed, and the only button pressed
+  is View orders. PaperPull never asks a seller for an invoice. An invoice
+  not issued yet, an order too old for a receipt and a paper of a kind
+  PaperPull does not know are each counted and said. An answer from
+  AliExpress that PaperPull cannot read stops the list rather than being
+  read as no papers, and the run closes the tab it opened when it ends.
+  Built and run on the contributor's own account, where a full run saved
+  54 papers for 27 orders.
 
 ### Fixed
 - **A documents folder that is a link to the provider's own folder is not
