@@ -591,7 +591,7 @@ def set_account_documents_dirs(cfg: dict, path) -> Dict[str, str]:
                     why = ("it is inside the folder of an entry before it or holds it, and "
                            "a document there would be in two accounts' folders at once")
                     break
-        if not why and flat and _folder_key(docs) == key:
+        if not why and flat and _same_folder(docs, cfg["output_dir"]):
             why = ("it is the output folder, and with kind_folders false its documents "
                    "would sit loose beside this run's records")
         if why:
@@ -599,7 +599,7 @@ def set_account_documents_dirs(cfg: dict, path) -> Dict[str, str]:
                   "account's documents go to the documents folder as before."
                   % (n, name, why), flush=True)
             continue
-        cleaned[acc.strip()] = docs
+        cleaned[account_name(acc)] = docs
     cfg["account_documents_dirs"] = cleaned
     _ACCOUNT_DOCUMENTS[key] = cleaned
     return cleaned
@@ -617,7 +617,7 @@ def unmatched_account_folders(paths, records) -> Tuple[int, int]:
     listed = set()
     for record in records:
         if isinstance(record, dict) and isinstance(record.get("account"), str):
-            listed.add(record["account"].strip())
+            listed.add(account_name(record["account"]))
     return sum(1 for account in mapped if account not in listed), len(mapped)
 
 
@@ -710,7 +710,9 @@ def set_kind_folders(cfg: dict, path) -> bool:
             "stopped before saving or moving anything." % (name, json.dumps(raw)),
             "kind_folders in %s is %s, and it has to be true or false" % (name, json.dumps(raw)))
     docs = cfg.get("documents_dir") or ""
-    if not docs or _folder_key(docs) == key:
+    # The output folder by any spelling, a link or junction to it as well,
+    # where documents would sit loose beside the records all the same.
+    if not docs or _folder_key(docs) == key or _same_folder(docs, cfg["output_dir"]):
         return _refused(
             "kind_folders is false in %s, which files documents straight into the "
             "documents folder, but documents_dir names no folder of its own, so they "
@@ -1120,7 +1122,7 @@ class Paths:
         if account_documents_dirs is None:
             account_documents_dirs = account_documents_dirs_for(output_dir)
         self.account_documents = {
-            acc: Path(p) for acc, p in (account_documents_dirs or {}).items() if p
+            account_name(acc): Path(p) for acc, p in (account_documents_dirs or {}).items() if p
         } if _folder_key(self.documents) != _folder_key(self.root) else {}
         # Whether a document goes into the folder of its kind in the
         # documents folder, or straight into it (#201). Always into the
@@ -1153,7 +1155,7 @@ class Paths:
     def documents_for(self, account: Optional[str] = None) -> Path:
         """The documents folder for `account` (#201), or the general
         documents folder when the account is not mapped or None."""
-        account = account.strip() if isinstance(account, str) else ""
+        account = account_name(account)
         if account and account in self.account_documents:
             return self.account_documents[account]
         return self.documents
@@ -1811,6 +1813,22 @@ def _put_aside_in(directory: Path) -> bool:
         except KeyError:
             pass
     return Path(directory).name == name
+
+
+def _same_folder(a, b) -> bool:
+    """Whether two paths are one folder once the links on the way to each
+    are followed, a junction to a folder and the folder say."""
+    return _inside(a, b) and _inside(b, a)
+
+
+def account_name(name) -> str:
+    """An account's name as the account map compares it (#201), without
+    the spaces around it and in one Unicode form, so a name typed with a
+    composed or a decomposed accent is one name."""
+    if not isinstance(name, str):
+        return ""
+    import unicodedata
+    return unicodedata.normalize("NFC", name.strip())
 
 
 def _inside(path, folder) -> bool:

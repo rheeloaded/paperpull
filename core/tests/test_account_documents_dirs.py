@@ -774,3 +774,88 @@ def test_a_second_person_starts_with_no_account_map(tmp_path):
     made = add_account.make_config(install, "spouse")
     cfg = json.loads(made.read_text(encoding="utf-8"))
     assert "account_documents_dirs" not in cfg
+
+
+# -- a link to the output folder, and one name typed two ways (recheck of #261) ------
+
+def _link(link: Path, target: Path, kind: str) -> None:
+    """A junction on Windows or a symlink, or a skip where this computer
+    makes neither for a test."""
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        if kind == "junction":
+            if sys.platform != "win32":
+                pytest.skip("a junction is a Windows folder link")
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            os.symlink(str(target), str(link), target_is_directory=True)
+    except (OSError, NotImplementedError, AttributeError):
+        pytest.skip("this computer makes no %s for a test" % kind)
+
+
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+def test_an_entry_linked_to_the_output_folder_without_kind_folders_is_not_used(
+        tmp_path, capsys, kind):
+    out = tmp_path / "out"
+    link = tmp_path / "Link"
+    _link(link, out, kind)
+    cfg = storage.load_config(write_cfg(tmp_path / "app", {
+        "output_dir": str(out), "documents_dir": str(tmp_path / "Docs"),
+        "kind_folders": False, "filename_pattern": "{date} {summary} {kind}",
+        "account_documents_dirs": {"Card 1234": str(link)}}))
+    said = capsys.readouterr().out
+    assert "is not used" in said and "output folder" in said, said
+    assert cfg["account_documents_dirs"] == {}
+
+
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+def test_a_documents_folder_linked_to_the_output_folder_without_kind_folders_stops(
+        tmp_path, kind):
+    out = tmp_path / "out"
+    link = tmp_path / "Link"
+    _link(link, out, kind)
+    with pytest.raises(SystemExit) as stopped:
+        storage.load_config(write_cfg(tmp_path / "app", {
+            "output_dir": str(out), "documents_dir": str(link), "kind_folders": False,
+            "filename_pattern": "{date} {summary} {kind}"}))
+    assert "names no folder of its own" in str(stopped.value)
+
+
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+def test_a_documents_folder_linked_elsewhere_without_kind_folders_is_still_taken(
+        tmp_path, kind):
+    """The control. A link to a folder of its own is a documents folder of
+    its own, as before."""
+    out = tmp_path / "out"
+    link = tmp_path / "Link"
+    _link(link, tmp_path / "Elsewhere", kind)
+    cfg = storage.load_config(write_cfg(tmp_path / "app", {
+        "output_dir": str(out), "documents_dir": str(link), "kind_folders": False,
+        "filename_pattern": "{date} {summary} {kind}"}))
+    assert cfg["documents_dir"] == str(link)
+
+
+def test_one_account_name_typed_two_ways_is_one_entry(tmp_path, monkeypatch, capsys):
+    import unicodedata
+    composed = unicodedata.normalize("NFC", "Café Card 1234")
+    decomposed = unicodedata.normalize("NFD", composed)
+    assert composed != decomposed
+    out = tmp_path / "out"
+    cfg = storage.load_config(write_cfg(tmp_path / "app", {
+        "output_dir": str(out), "documents_dir": str(tmp_path / "Docs"),
+        "account_documents_dirs": {decomposed: str(tmp_path / "Cards")}}))
+    assert list(cfg["account_documents_dirs"]) == [composed]
+    paths = Paths(out)
+    assert paths.documents_for(composed) == tmp_path / "Cards"
+    assert paths.documents_for(decomposed) == tmp_path / "Cards"
+    # The listing and the Move read the name either way too.
+    assert storage.unmatched_account_folders(paths, [{"account": composed}]) == (0, 1)
+    office = Office(tmp_path)
+    office.paths = Paths(office.out, documents_dir=str(office.docs),
+                         account_documents_dirs={decomposed: str(tmp_path / "Cards")})
+    office.paths.ensure()
+    office.saved(composed)
+    moving(monkeypatch)
+    code, said = office.rename()
+    assert (tmp_path / "Cards" / "Statements" / FIRST).is_file(), said

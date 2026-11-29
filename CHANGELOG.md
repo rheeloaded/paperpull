@@ -26,6 +26,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   moves documents exactly as before.
 
 ### Fixed
+- **A documents folder that is a link to the provider's own folder is not
+  one of its own.** With `"kind_folders": false`, a `documents_dir` that
+  was a junction or a link to the provider's own folder was taken, and a
+  Move would have filed documents loose beside the records. The run now
+  stops before saving anything, as it does for that folder by its own
+  path.
 - **Coinbase says plainly when its pages are not in English (#257, thanks
   @OberstK).** Coinbase is read by its own English words, so on a page in
   German its Load more button "Mehr laden" was refused by the guard and the

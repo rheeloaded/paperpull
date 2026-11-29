@@ -1390,3 +1390,22 @@ def test_the_count_left_to_move_sees_each_accounts_folder(apps, tmp_path):
     assert app_module._documents_left(
         {"name": "Chase Statements", "dir": str(chase), "accounts": ["primary"]},
         "primary") == 2
+
+
+def test_the_count_reads_one_account_name_typed_two_ways_as_one(apps, tmp_path):
+    import unicodedata
+    composed = unicodedata.normalize("NFC", "Café Card 1234")
+    chase = apps["Chase Statements"]
+    docs, cards = tmp_path / "Chase Docs", tmp_path / "Cards"
+    _mapped(chase, docs, {unicodedata.normalize("NFD", composed): str(cards)})
+    path = cards / "Statements" / "2026-01-31 Card.pdf"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"%PDF-1.4 invented\n%%EOF\n")
+    (chase / "documents-folders.json").write_text(json.dumps([str(docs), str(cards)]),
+                                                  encoding="utf-8")
+    (chase / "progress.json").write_text(json.dumps({"k": {
+        "account": composed, "state": "Completed", "downloaded_ok": True,
+        "pdf_path": str(path)}}), encoding="utf-8")
+    assert app_module._documents_left(
+        {"name": "Chase Statements", "dir": str(chase), "accounts": ["primary"]},
+        "primary") == 0

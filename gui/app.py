@@ -5936,8 +5936,16 @@ def _map_folders(meta: dict, account: str) -> list:
             out.append((None, ""))
             continue
         folder = server_mode.with_home(folder.strip())
-        out.append((name.strip(), os.path.normpath(folder) if Path(folder).is_absolute() else ""))
+        out.append((_account_name(name),
+                    os.path.normpath(folder) if Path(folder).is_absolute() else ""))
     return out
+
+
+def _account_name(name: str) -> str:
+    """An account's name as a run compares it with the map (core storage
+    account_name), one Unicode form, no spaces around it."""
+    import unicodedata
+    return unicodedata.normalize("NFC", name.strip())
 
 
 def _map_problem(apps: dict, app_name: str, account: str, folder: str):
@@ -6565,7 +6573,7 @@ def _documents_left(meta: dict, account: str) -> int:
             if not plain:
                 continue
             owner = rec.get("account")
-            belongs = mapped.get(owner.strip(), here) if isinstance(owner, str) else here
+            belongs = mapped.get(_account_name(owner), here) if isinstance(owner, str) else here
             if belongs in where.parents:
                 parts = where.relative_to(belongs).parts
                 if len(parts) >= 2 and os.path.normcase(parts[0]) in kinds:

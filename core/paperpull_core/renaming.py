@@ -71,9 +71,9 @@ from typing import Callable, Iterable, List, Optional
 from . import shared_folder
 from .characters import whole_json
 from .models import State
-from .storage import (FileName, FlatRoot, build_pdf_filename, filing_folder, fitted_name,
-                      flat_root, free_to_write, name_length, path_length, remove_empty,
-                      sanitize_component, title_case, unique_path)
+from .storage import (FileName, FlatRoot, account_name, build_pdf_filename, filing_folder,
+                      fitted_name, flat_root, free_to_write, name_length, path_length,
+                      remove_empty, sanitize_component, title_case, unique_path)
 
 
 @dataclass
@@ -1594,7 +1594,7 @@ def run_for(app, apply_changes: bool = False, say=print,
         """Whose document a row's file is, as the account map names it."""
         account = _text(row.get("Account")) or _text(
             (current.record_for(row, saved=True) or {}).get("account"))
-        return account.strip()
+        return account_name(account)
 
     def _documents_of(row) -> Path:
         """The documents folder a row's file belongs in."""

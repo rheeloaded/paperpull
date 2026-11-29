@@ -149,7 +149,7 @@ cards at one bank say. An account with a documents folder of its own
 (`documents_dir`) can send each of them to a folder of its own with
 `"account_documents_dirs"` in its config.json (#201), each account named
 as the site shows it, the way the Account column of the document index
-has it.
+has it. A name typed with a composed or a decomposed accent is one name.
 
 ```json
 {
@@ -170,7 +170,8 @@ has it.
   inside the documents folder or another entry's folder, or hold one,
   since a document there would be in two accounts' folders at once.
   Several accounts may name the same folder. With `"kind_folders": false`
-  it may not be the provider's own folder either. An entry that breaks a
+  it may not be the provider's own folder either, nor a link or junction
+  to it, and neither may `documents_dir`. An entry that breaks a
   rule is said by its place in the map, entry 2 say, and never by the
   account's name, and that account's documents go to `documents_dir`.
   On PaperPull Server each folder has to be inside the data folder.
