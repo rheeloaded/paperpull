@@ -1287,3 +1287,106 @@ def test_on_a_mac_a_folder_in_other_letter_case_is_judged_by_the_disk(tmp_path, 
     assert app_module._within(tmp_path / "target receipts" / "Chase", tmp_path / "Target Receipts") is one
     assert app_module._within(tmp_path / "TARGET RECEIPTS", tmp_path / "Target Receipts") is one
     assert not app_module._within(tmp_path / "target receiptsx", tmp_path / "Target Receipts")
+
+
+# -- a documents folder per account, account_documents_dirs (#201) ---------------------
+# The map is written by hand in an account's config. The panel reads it, so
+# no folder it saves for another is one the map names, a run of an account
+# whose map names a folder no documents folder may be does not start, and
+# the count of documents left to move sees where each account's go.
+
+def _mapped(d: Path, docs: Path, entries: dict, name="config.json"):
+    cfg = config(d, name)
+    cfg.update(documents_dir=str(docs), account_documents_dirs=entries)
+    (d / name).write_text(json.dumps(cfg), encoding="utf-8")
+
+
+def test_a_folder_another_accounts_map_names_is_refused(apps, tmp_path):
+    cards = tmp_path / "Cards"
+    _mapped(apps["Chase Statements"], tmp_path / "Chase Docs", {"Card 1234": str(cards)})
+    for folder in (cards, cards / "Inside", tmp_path):
+        with pytest.raises(HTTPException) as e:
+            save({"app": "Target Receipts", "folder": str(folder)})
+        assert e.value.status_code == 400, e.value.detail
+        assert "Card 1234" not in e.value.detail
+    assert "documents_dir" not in config(apps["Target Receipts"])
+    # A folder beside it still saves.
+    assert save({"app": "Target Receipts", "folder": str(tmp_path / "Target Docs")})["written"]
+
+
+@pytest.mark.parametrize("where", ["another's documents folder", "inside another's records",
+                                   "another's map folder", "holds an install"])
+def test_a_map_entry_no_documents_folder_may_be_is_a_problem(apps, tmp_path, where):
+    target, chase = apps["Target Receipts"], apps["Chase Statements"]
+    save({"app": "Target Receipts", "folder": str(tmp_path / "Target Docs")})
+    _mapped(chase, tmp_path / "Spouse Docs", {"Loan 9999": str(tmp_path / "Loans")},
+            "config.spouse.json")
+    entry = {"another's documents folder": tmp_path / "Target Docs",
+             "inside another's records": target / "Cards",
+             "another's map folder": tmp_path / "Loans" / "Mine",
+             "holds an install": tmp_path / "PaperPull"}[where]
+    _mapped(chase, tmp_path / "Chase Docs", {"Good 1111": str(tmp_path / "Good"),
+                                              "Card 1234": str(entry)})
+    found = app_module.discover_apps()
+    problem = app_module._account_map_problem(found, "Chase Statements", "primary")
+    assert problem and "Entry 2 of account_documents_dirs" in problem, problem
+    assert "Card 1234" not in problem and "Good 1111" not in problem
+
+
+def test_a_map_of_folders_of_their_own_is_no_problem(apps, tmp_path):
+    _mapped(apps["Chase Statements"], tmp_path / "Chase Docs",
+            {"Card 1234": str(tmp_path / "Cards"), "Card 5678": str(tmp_path / "Cards")})
+    assert app_module._account_map_problem(app_module.discover_apps(),
+                                           "Chase Statements", "primary") == ""
+    # With no documents folder a run does not use the map, so it is no problem.
+    cfg = config(apps["Chase Statements"])
+    cfg.pop("documents_dir")
+    cfg["account_documents_dirs"] = {"Card 1234": str(apps["Target Receipts"])}
+    (apps["Chase Statements"] / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    assert app_module._account_map_problem(app_module.discover_apps(),
+                                           "Chase Statements", "primary") == ""
+
+
+@pytest.mark.parametrize("action", ["all", "move_documents_apply"])
+def test_a_run_whose_map_names_a_folder_that_holds_an_install_does_not_start(
+        started, tmp_path, action):
+    (tmp_path / "config.json").write_text(json.dumps({
+        "output_dir": ".", "documents_dir": str(tmp_path / "Docs"),
+        "account_documents_dirs": {"Card 1234": str(tmp_path.parent)}}), encoding="utf-8")
+    out = ran(action)
+    assert "Entry 1 of account_documents_dirs" in out, out
+    assert "refused" in out
+    assert started == []
+
+
+def test_the_count_left_to_move_sees_each_accounts_folder(apps, tmp_path):
+    chase = apps["Chase Statements"]
+    docs, cards = tmp_path / "Chase Docs", tmp_path / "Cards"
+    _mapped(chase, docs, {"Card 1234": str(cards)})
+    files = {"Card 1234": cards / "Statements" / "2026-01-31 Card.pdf",
+             "Checking 5678": docs / "Statements" / "2026-01-31 Checking.pdf"}
+    for path in files.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"%PDF-1.4 invented\n%%EOF\n")
+    (chase / "documents-folders.json").write_text(json.dumps([str(docs), str(cards)]),
+                                                  encoding="utf-8")
+
+    def progress(where):
+        (chase / "progress.json").write_text(json.dumps({
+            account: {"account": account, "state": "Completed", "downloaded_ok": True,
+                      "pdf_path": str(path)} for account, path in where.items()}),
+            encoding="utf-8")
+    progress(files)
+    assert app_module._documents_left(
+        {"name": "Chase Statements", "dir": str(chase), "accounts": ["primary"]},
+        "primary") == 0
+    # The card's statement in the documents folder, where it went before the
+    # map, and the checking statement in the card's folder, are both left.
+    swapped = {"Card 1234": docs / "Statements" / "2026-02-28 Card.pdf",
+               "Checking 5678": cards / "Statements" / "2026-02-28 Checking.pdf"}
+    for path in swapped.values():
+        path.write_bytes(b"%PDF-1.4 invented\n%%EOF\n")
+    progress(swapped)
+    assert app_module._documents_left(
+        {"name": "Chase Statements", "dir": str(chase), "accounts": ["primary"]},
+        "primary") == 2

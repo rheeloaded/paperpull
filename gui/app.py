@@ -1437,6 +1437,8 @@ _RUNS: dict = {}
 # partway. A Login, a Discover or a Verify that stops leaves nothing to
 # continue, so it never makes a row say Continue.
 DOWNLOAD_ACTIONS = ("pilot", "all", "resume")
+# The runs that move documents to the documents folder.
+MOVE_ACTIONS = ("move_documents", "move_documents_apply")
 # The files a row lists as the newest it saved.
 LATEST_SHOWN = 4
 
@@ -5219,6 +5221,15 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
                                           "X-Accel-Buffering": "no"})
 
     blocked = setup_needed(meta)
+    if not blocked and review is None and action in DOWNLOAD_ACTIONS + MOVE_ACTIONS:
+        # A run that saves or moves documents, for an account whose map
+        # names a folder no documents folder may be (#201). The run itself
+        # holds each entry to core's rules, and only the panel knows every
+        # other account.
+        try:
+            blocked = _account_map_problem(apps, app, account)
+        except Exception:
+            blocked = ""
     cmd = (_review_cmd(meta, account) if review is not None
            else _build_cmd(meta, account, action, scope_flags, redownload))
     # The account's folder inside the one documents folder, for a provider or
@@ -5902,6 +5913,87 @@ def _documents_of(meta: dict, account: str) -> str:
     return server_mode.with_home(value) if isinstance(value, str) else ""
 
 
+# A documents folder for each of an account's accounts at one sign-in, by
+# the account's name, written by hand in its config (core storage
+# set_account_documents_dirs, #201).
+ACCOUNT_DOCUMENTS_KEY = "account_documents_dirs"
+
+
+def _map_folders(meta: dict, account: str) -> list:
+    """The folders an account's account_documents_dirs names, as (the
+    account's name, its folder) in the order the config has them, each a
+    full path with "~" read as the home folder, as a run reads them. None
+    when its config names no documents folder, since a run then uses no
+    map. An entry that is no full path names no folder here either."""
+    cfg = _config_of(meta, account)
+    docs = cfg.get(DOCUMENTS_KEY)
+    raw = cfg.get(ACCOUNT_DOCUMENTS_KEY)
+    if not (isinstance(docs, str) and docs.strip()) or not isinstance(raw, dict):
+        return []
+    out = []
+    for name, folder in raw.items():
+        if not (isinstance(name, str) and name.strip() and isinstance(folder, str)):
+            out.append((None, ""))
+            continue
+        folder = server_mode.with_home(folder.strip())
+        out.append((name.strip(), os.path.normpath(folder) if Path(folder).is_absolute() else ""))
+    return out
+
+
+def _map_problem(apps: dict, app_name: str, account: str, folder: str):
+    """Why a folder cannot be an account's documents folder because another
+    account's account_documents_dirs names it, a folder inside it or one
+    around it, or None. No two providers or people share one, and the
+    account's own name in the map is never said."""
+    for name, meta in apps.items():
+        for other in meta.get("accounts", ()):
+            if (name, other) == (app_name, account):
+                continue
+            for _, theirs in _map_folders(meta, other):
+                if theirs and (_within(folder, theirs) or _within(theirs, folder)):
+                    return ("That folder is a folder %s's account_documents_dirs names, is "
+                            "inside one or holds one, and no two providers or people share "
+                            "one. Choose a folder of their own." % _who(name, other))
+    return None
+
+
+def _account_map_problem(apps: dict, app_name: str, account: str) -> str:
+    """Why a run of an account cannot start because its own
+    account_documents_dirs names a folder no documents folder may be, or
+    "". Each entry is judged as a folder saved on the page would be
+    (_documents_problem), and may be no other provider's or person's
+    documents folder, nor inside or around one, nor a folder another's map
+    names. The entry is said by its place in the map, never by the
+    account's name."""
+    meta = apps.get(app_name)
+    if meta is None:
+        return ""
+    for n, (name, folder) in enumerate(_map_folders(meta, account), 1):
+        if name is None or not folder:
+            # The run says why it does not use it (core storage).
+            continue
+        problem = _documents_problem(apps, app_name, account, folder)
+        if not problem:
+            for other_name, other in apps.items():
+                for other_account in other.get("accounts", ()):
+                    if (other_name, other_account) == (app_name, account):
+                        continue
+                    theirs = _documents_of(other, other_account)
+                    if theirs and Path(theirs).is_absolute() and (
+                            _within(folder, theirs) or _within(theirs, folder)):
+                        problem = ("It is %s's documents folder, is inside it or holds it, "
+                                   "and no two providers or people share one."
+                                   % _who(other_name, other_account))
+                        break
+                if problem:
+                    break
+        if problem:
+            return ("Entry %d of account_documents_dirs in the config of %s names a folder "
+                    "that cannot hold its documents. %s Change it in the config, or take it "
+                    "out, and run again." % (n, _who(app_name, account), problem))
+    return ""
+
+
 def _within(path, folder) -> bool:
     """Whether path is folder or inside it, where the links on the way to
     each lead."""
@@ -6001,6 +6093,13 @@ def _documents_problem(apps: dict, app_name: str, account: str, folder: str):
             return ("That folder is a browser profile, is inside one or holds one, and "
                     "documents are never kept with a signed-in browser. Choose a folder "
                     "of their own.")
+    if app_name:
+        # One account's folder, never one another's map names (#201). The
+        # one documents folder holds every account's folder, and each of
+        # those is judged on its own (_in_root_problem).
+        problem = _map_problem(apps, app_name, account, str(target))
+        if problem:
+            return problem
     for name, meta in apps.items():
         if _within(meta["dir"], target):
             return ("That folder holds %s's own folder, with its settings and download history. "
@@ -6426,6 +6525,15 @@ def _documents_left(meta: dict, account: str) -> int:
                     pass
     data = _read_json(root / "progress.json")
     indexed = _indexed_files(root)
+    # Where each account the map names goes (#201), the documents folder
+    # for every other one, as the Move takes them.
+    mapped = {}
+    for account_name, folder in _map_folders(meta, account):
+        if account_name and folder:
+            try:
+                mapped[account_name] = Path(folder).resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
     seen = set()
     for rec in data.values() if isinstance(data, dict) else ():
         if not isinstance(rec, dict) or not (
@@ -6456,8 +6564,10 @@ def _documents_left(meta: dict, account: str) -> int:
                 continue
             if not plain:
                 continue
-            if here in where.parents:
-                parts = where.relative_to(here).parts
+            owner = rec.get("account")
+            belongs = mapped.get(owner.strip(), here) if isinstance(owner, str) else here
+            if belongs in where.parents:
+                parts = where.relative_to(belongs).parts
                 if len(parts) >= 2 and os.path.normcase(parts[0]) in kinds:
                     # Not one a pattern's folder of that name holds, where
                     # the Move leaves it (core renaming, review of #217).
@@ -6467,7 +6577,7 @@ def _documents_left(meta: dict, account: str) -> int:
                         seen.add(os.path.normcase(str(where)))
                 continue
             for top in roots:
-                if top == here or top not in where.parents:
+                if top == belongs or top not in where.parents:
                     continue
                 parts = where.relative_to(top).parts
                 # An earlier documents folder filed without kind folders
