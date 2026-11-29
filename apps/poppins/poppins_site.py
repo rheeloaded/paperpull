@@ -459,10 +459,12 @@ def paystubs_of(read: Read) -> List[RawDoc]:
     link is a paystub address. The open payroll has none and is passed by.
 
     The page draws its table once per screen width, so a row can be read
-    more than once, and a narrower copy may carry no link. A Complete row
-    whose pay day and employee no stub on the page has stops the list, so a
-    pay stub whose link this app cannot read is never passed by as if the
-    list had ended. So does one payroll listed for two employees, which an
+    more than once, each copy with its own link, and a copy is known as one
+    by its payroll id. A Complete row with no link this app can read stops
+    the list, whatever other stubs share its day, since without an id it
+    cannot be known as a copy, and an off-cycle payroll to the same
+    employee on the same day would otherwise be passed by as if the list
+    had ended. So does one payroll listed for two employees, which an
     account with one employee never showed, since the one link could hand
     over one PDF under both names."""
     docs: List[RawDoc] = []
@@ -494,11 +496,9 @@ def paystubs_of(read: Read) -> List[RawDoc]:
             date_text=pay_day, href=stub, kind=PAYSTUB,
             document_id=f"paystub-{payroll_id}", account=employee,
             period=period))
-    for pay_day, employee in unread:
-        if not any(d.date_text == pay_day and (not employee or d.account == employee)
-                   for d in docs):
-            raise ListStopped("a Complete payroll row has no pay stub link this app can read",
-                              docs)
+    if unread:
+        raise ListStopped("a Complete payroll row has no pay stub link this app can read",
+                          docs)
     return docs
 
 

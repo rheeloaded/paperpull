@@ -155,6 +155,35 @@ def test_a_complete_row_with_no_readable_stub_link_stops_the_list():
         site.paystubs_of(site.read_html(page))
 
 
+def test_an_unreadable_row_beside_a_stub_of_the_same_day_and_employee_stops_the_list():
+    # An off-cycle payroll paid the same employee on the same pay day. Its
+    # link cannot be read, and the other stub of that day is no reason to
+    # pass it by.
+    page = _payroll_page(
+        _payroll_row("Alex Sample", "March 7-13, 2026", "Mar 20, 2026", "Complete",
+                     "/v2/payroll/1000002/paystub", "Download")
+        + _payroll_row("Alex Sample", "Bonus", "Mar 20, 2026", "Complete",
+                       "/v2/payroll/1000004/stub.pdf", "Download"))
+    with pytest.raises(site.ListStopped):
+        site.paystubs_of(site.read_html(page))
+
+
+def test_a_row_with_no_employee_beside_a_stub_of_the_same_day_stops_the_list():
+    page = _payroll_page(
+        _payroll_row("Alex Sample", "March 7-13, 2026", "Mar 20, 2026", "Complete",
+                     "/v2/payroll/1000002/paystub", "Download")
+        + _payroll_row(" ", "", "Mar 20, 2026", "Complete", "", "Download"))
+    with pytest.raises(site.ListStopped):
+        site.paystubs_of(site.read_html(page))
+
+
+def test_the_same_payroll_drawn_twice_is_still_one_stub():
+    docs = site.paystubs_of(site.read_html(_payroll_page(_payroll_row(
+        "Alex Sample", "March 7-13, 2026", "Mar 20, 2026", "Complete",
+        "/v2/payroll/1000002/paystub", "Download"))))
+    assert {d.document_id for d in docs} == {"paystub-1000002"}
+
+
 @pytest.mark.parametrize("href", [
     B + "/v2/payroll/1000002/paystub",
     "/v2/payroll/1000002/paystub?employee_id=44",
