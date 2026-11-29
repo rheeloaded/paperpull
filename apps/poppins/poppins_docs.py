@@ -403,8 +403,9 @@ class App:
                 self.write_failure("open the payroll list",
                                    "the payroll history did not appear")
                 print("\n!! " + LIST_DID_NOT_LOAD[0])
-                for line in LIST_DID_NOT_LOAD[1:]:
-                    print("   " + line)
+                print("   " + LIST_DID_NOT_LOAD[1])
+                print("   " + LIST_DID_NOT_LOAD[2])
+                print("   " + LIST_DID_NOT_LOAD[3])
                 raise SystemExit(0)
         self.check_session(page)
         try:

@@ -115,6 +115,37 @@ def test_other_failures_stay_one_documents_failure(tmp_path, answer):
     assert site.download_pdf(page, "/v2/payroll/1000002/paystub", tmp_path / "a.pdf") is False
 
 
+# A refused document is weighed against the payroll list (refused.list_again).
+
+LIST = _payroll_page(_payroll_row("Alex Sample", "March 7-13, 2026", "Mar 20, 2026",
+                                  "Complete", "/v2/payroll/1000002/paystub", "Download"))
+
+
+def _stub_doc():
+    return site.RawDoc(title="Pay Stub", date_text="2026-03-20",
+                       href="/v2/payroll/1000002/paystub", kind=site.PAYSTUB,
+                       document_id="paystub-1000002")
+
+
+def test_a_refused_document_with_a_list_that_reads_fails_alone(tmp_path):
+    page = Page({STUB: Resp(403), B + "/v2/payroll": Resp(200, LIST.encode())})
+    assert site.download_document(page, _stub_doc(), tmp_path / "a.pdf") is False
+
+
+@pytest.mark.parametrize("answer", [Resp(302, headers={"location": "/login"}), Resp(401)])
+def test_a_refused_document_with_the_list_refused_too_is_a_session_that_ended(tmp_path, answer):
+    page = Page({STUB: Resp(403), B + "/v2/payroll": answer})
+    with pytest.raises(site.SessionExpired):
+        site.download_document(page, _stub_doc(), tmp_path / "a.pdf")
+
+
+@pytest.mark.parametrize("answer", [Resp(500), Resp(200, b"<html><body></body></html>")])
+def test_a_refused_document_with_a_list_that_says_neither_stops_unread(tmp_path, answer):
+    page = Page({STUB: Resp(403), B + "/v2/payroll": answer})
+    with pytest.raises(site.ListStopped):
+        site.download_document(page, _stub_doc(), tmp_path / "a.pdf")
+
+
 # --- should-fix 3, a Complete row whose link cannot be read ----------------
 
 def test_a_complete_row_with_no_readable_stub_link_stops_the_list():

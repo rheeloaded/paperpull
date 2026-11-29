@@ -82,6 +82,7 @@ from urllib.parse import urlsplit, parse_qs
 
 from paperpull_core import intake
 from paperpull_core import redirects
+from paperpull_core import refused
 from paperpull_core import shared_folder
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.urls import join as _join
@@ -817,6 +818,22 @@ def download_payments(page, document_id: str, out_path, today: Optional[str] = N
 
 
 def download_document(page, doc, out_path) -> bool:
+    """Save one document.
+
+    A pay stub or form refused as if signed out is weighed against the
+    payroll list, read again by its address. A session that has ended is
+    refused the list too, and its SessionExpired stops the run. A list that
+    does not answer, or holds nothing, stops it with the list unread
+    (ListStopped), since that says neither. A list that still reads leaves
+    the refusal this document's own, so it fails alone and the run goes on,
+    rather than stop every run at one document Poppins will not give
+    (refused.list_again)."""
     if doc.document_id.split("-", 1)[0] in PAYMENT_KINDS:
         return download_payments(page, doc.document_id, out_path)
-    return download_pdf(page, doc.href, out_path)
+    try:
+        return download_pdf(page, doc.href, out_path)
+    except SessionExpired:
+        refused.list_again(lambda: fetch_page(page, URLS["payroll"]).rows,
+                           SessionExpired, ListStopped)
+        log.warning("one document was refused while the payroll list still reads")
+        return False
