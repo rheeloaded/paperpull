@@ -55,7 +55,7 @@ ALLOWED = {
 # The apps whose every tab picker opens a tab of the run's own and never
 # takes one of the person's, so the run below has nothing of theirs to
 # hand them and says so.
-OWN_TABS_ONLY = {"amazon", "bestbuy", "costco", "ebay", "gap", "github", "homedepot", "kroger",
+OWN_TABS_ONLY = {"aliexpress", "amazon", "bestbuy", "costco", "ebay", "gap", "github", "homedepot", "kroger",
                  "lowes", "meijer", "robinhood", "usaa", "walmart", "wealthfront"}
 
 # What is done to a tab that changes it, which choosing a tab never does.
