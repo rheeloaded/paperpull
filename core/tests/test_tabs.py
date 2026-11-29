@@ -438,3 +438,99 @@ def test_a_tab_moved_off_the_site_mid_run_is_let_go_for_the_other_of_theirs():
     got = tabs.on_its_site(run, on_its_host, "Provider")
     assert got is older and got is not newer
     assert newer.done == []
+
+
+# -- a tab of the run's own opened behind the person's (new_tab background) ----
+
+class _Session:
+    """A DevTools session on the stand-in browser, which notes what it is sent."""
+
+    def __init__(self, browser, tab=None):
+        self.browser, self.tab = browser, tab
+
+    def send(self, method, params=None):
+        self.browser.sent.append((method, dict(params or {})))
+        if method == "Target.getTargetInfo":
+            return {"targetInfo": {"targetId": self.tab.target_id}}
+        if method == "Target.createTarget":
+            self.browser.made += 1
+            target = "target-%d" % self.browser.made
+            if self.browser.shows:
+                tab = Tab("about:blank", self.browser.contexts[0])
+                tab.target_id = target
+                self.browser.contexts[0].pages.append(tab)
+            return {"targetId": target}
+        return {}
+
+    def detach(self):
+        self.browser.sent.append(("detach", {}))
+
+
+class _Browser:
+    def __init__(self, shows=True):
+        self.contexts, self.sent, self.made, self.shows = [], [], 0, shows
+
+    def new_browser_cdp_session(self):
+        return _Session(self)
+
+
+class _AttachedContext(Context):
+    def __init__(self, browser):
+        super().__init__()
+        self.browser, self.new_pages = browser, 0
+        browser.contexts.append(self)
+        theirs = Tab(ON_SITE, self)
+        theirs.target_id = "theirs"
+        self.pages.append(theirs)
+
+    def new_page(self):
+        self.new_pages += 1
+        return super().new_page()
+
+    def new_cdp_session(self, tab):
+        return _Session(self.browser, tab)
+
+
+def test_a_new_tab_by_default_is_a_new_page_and_asks_the_browser_nothing():
+    browser = _Browser()
+    context = _AttachedContext(browser)
+    tab = tabs.new_tab(context)
+    assert context.new_pages == 1 and browser.sent == []
+    assert tabs.is_own(tab) and tab in context.pages
+
+
+def test_a_background_tab_is_made_behind_and_is_the_runs_own():
+    browser = _Browser()
+    context = _AttachedContext(browser)
+    tab = tabs.new_tab(context, background=True)
+    assert context.new_pages == 0
+    assert ("Target.createTarget", {"url": "about:blank", "background": True}) in browser.sent
+    assert tab.target_id == "target-1" and tabs.is_own(tab)
+    assert not tabs.is_own(context.pages[0])
+    assert all(m != "Target.closeTarget" for m, _ in browser.sent)
+
+
+def test_a_background_tab_the_context_never_shows_is_closed_and_a_new_page_used(monkeypatch):
+    monkeypatch.setattr(tabs.time, "sleep", lambda s: None)
+    browser = _Browser(shows=False)
+    context = _AttachedContext(browser)
+    tab = tabs.new_tab(context, background=True)
+    assert ("Target.closeTarget", {"targetId": "target-1"}) in browser.sent
+    assert context.new_pages == 1 and tabs.is_own(tab)
+
+
+@pytest.mark.parametrize("why", ["several contexts", "no browser", "refused"])
+def test_a_background_tab_that_cannot_be_made_is_a_new_page(why):
+    browser = _Browser()
+    context = _AttachedContext(browser)
+    if why == "several contexts":
+        _AttachedContext(browser)
+    elif why == "no browser":
+        context.browser = None
+    else:
+        def refused():
+            raise RuntimeError("not Chromium")
+        browser.new_browser_cdp_session = refused
+    tab = tabs.new_tab(context, background=True)
+    assert context.new_pages == 1 and tabs.is_own(tab)
+    assert all(m != "Target.createTarget" for m, _ in browser.sent)
