@@ -27,10 +27,12 @@ the run, as it would hold any other request.
 
 A tab is never closed when it is the only open tab of its context, since
 closing it can close the window the person was told to keep open (as
-tabs._close_if_blank). A tab already closed is passed over. A context that
-cannot open a CDP session, a browser that is not Chromium, has the tab
-closed the old way, with Playwright's own close. Nothing on any page is
-read, pressed, typed or loaded.
+tabs._close_if_blank). A tab already closed is passed over. A tab the
+browser will not let this ask to close (a session that cannot be opened, a
+browser that is not Chromium) is left open and said in the log, never closed
+with Playwright's own close, whose wait has no end. The close was measured
+in Playwright's own Chromium only, not in Edge or Chrome. Nothing on any
+page is read, pressed, typed or loaded.
 """
 from __future__ import annotations
 
@@ -125,10 +127,6 @@ def close_tabs(tabs, seconds: float = WAIT_S) -> list:
             log.info("the only open tab was left open rather than closed")
             continue
         try:
-            if not hasattr(tab.context, "new_cdp_session"):
-                # Not Chromium, so no CDP session, and closed the old way.
-                tab.close()
-                continue
             _ask_to_close(tab)
             asked.append(tab)
         except Exception as e:
