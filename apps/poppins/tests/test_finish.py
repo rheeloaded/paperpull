@@ -79,6 +79,7 @@ STUB = B + "/v2/payroll/1000002/paystub"
 @pytest.mark.parametrize("answer", [
     Resp(302, headers={"location": "/login"}),
     Resp(302, headers={"location": B + "/login?next=/v2/payroll"}),
+    Resp(302, headers={"location": "https://example.test/x.pdf"}),
     Resp(401),
     Resp(403),
     Resp(200, b"<html><form><input type='email'><input type='password'></form></html>",
@@ -108,7 +109,6 @@ def test_a_form_follows_its_redirect_to_the_stored_pdf(tmp_path):
     Resp(500),
     Resp(404),
     Resp(200, b"<html><p>Something went wrong</p></html>"),
-    Resp(302, headers={"location": "https://example.test/x.pdf"}),
 ])
 def test_other_failures_stay_one_documents_failure(tmp_path, answer):
     page = Page({STUB: answer})
@@ -127,9 +127,15 @@ def _stub_doc():
                        document_id="paystub-1000002")
 
 
-def test_a_refused_document_with_a_list_that_reads_fails_alone(tmp_path):
-    page = Page({STUB: Resp(403), B + "/v2/payroll": Resp(200, LIST.encode())})
+@pytest.mark.parametrize("answer", [
+    Resp(403),
+    # A redirect off the allowlist, which the core helper hands back unasked.
+    Resp(302, headers={"location": "https://example.test/x.pdf"}),
+])
+def test_a_refused_document_with_a_list_that_reads_fails_alone(tmp_path, answer):
+    page = Page({STUB: answer, B + "/v2/payroll": Resp(200, LIST.encode())})
     assert site.download_document(page, _stub_doc(), tmp_path / "a.pdf") is False
+    assert page.context.request.asked == [STUB, B + "/v2/payroll"]
 
 
 @pytest.mark.parametrize("answer", [Resp(302, headers={"location": "/login"}), Resp(401)])

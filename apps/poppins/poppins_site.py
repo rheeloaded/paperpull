@@ -761,19 +761,20 @@ def download_pdf(page, href: str, out_path) -> bool:
 
 
 def signed_out(resp, url: str) -> None:
-    """Raise SessionExpired when a document's answer is Poppins refusing the
-    session, a 401 or a 403, or a redirect is_safe_url refused that leads to
-    the sign-in page or says nowhere. Without this a session that lapsed
-    partway through a run failed every document left one by one and never
-    said to sign in. A refused redirect to anywhere else is one document's
-    failure, as before."""
+    """Raise SessionExpired when a document's answer may be Poppins refusing
+    the session, a 401, a 403, or a redirect is_safe_url refused, which
+    paperpull_core.redirects hands back as the answer. Where that redirect
+    points is read by the core helper alone, so it is not told apart here,
+    as fetch_page does not tell it apart for a list. download_document
+    weighs each of them against the payroll list read again, so a session
+    that has ended stops the run and asks to sign in, and a refusal of this
+    one document while the list still reads fails it alone. Without this a
+    session that lapsed partway through a run failed every document left
+    one by one and never said to sign in."""
     if resp.status in (401, 403):
         raise SessionExpired(f"Poppins refused the session ({resp.status})")
     if resp.status in redirects.REDIRECTS:
-        where = (resp.headers.get("location") or "").strip() if resp.headers else ""
-        onward = _join(resp.url or url, where) if where else ""
-        if not where or looks_like_login_url(onward or where):
-            raise SessionExpired(f"Poppins sent a document to its sign-in page ({resp.status})")
+        raise SessionExpired(f"Poppins sent a document elsewhere ({resp.status})")
 
 
 def payments_html(title: str, payments: List[Payment], made_on: str) -> str:
