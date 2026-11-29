@@ -201,6 +201,7 @@ def test_record_and_diagnose_choose_a_banking_tab_over_a_login_tab(monkeypatch):
     app._work_page = None
     app._cdp_mode = True
     app._requests = object()
+    app.config = {}
     monkeypatch.setattr(app, "browser", lambda: SimpleNamespace(
         pages=[login, old_banking, current_banking]))
 

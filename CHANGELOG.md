@@ -49,7 +49,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   site a run now takes one that does not look signed out, the most
   recently used such, then the most recently used of all, by the browser's
   own list of its tabs, and it never closes or loads one while choosing.
-  Ally and 83 other apps choose this way, Kaiser for a tab showing its
+  Ally and 89 other apps choose this way, Kaiser for a tab showing its
   sign-in too. When every Ally tab looks signed out and nobody is
   at a console, the stop now writes a failure file like Ally's other stops.
 - **ING reads every account beside its section switch (#169, thanks
