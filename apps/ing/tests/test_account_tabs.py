@@ -866,7 +866,7 @@ def test_documents_0_71_0_listed_under_a_section_are_left_out_and_said_once(home
     known = home.store("discovery.json")
     (key, rec), = known.items()
     old = dict(rec, tab="Benachrichtigungen", account_folder="Benachrichtigungen",
-               title="Kontoauszug 09/2025", date="2025-09-28")
+               title="Kontoauszug Monatsende", date="2025-09-28")
     known["@Benachrichtigungen:" + key.replace("2026-01-28", "2025-09-28")] = old
     (home.out / "discovery.json").write_text(json.dumps(known), encoding="utf-8")
     for flags in (("--resume",), ("--all", "--yes")):

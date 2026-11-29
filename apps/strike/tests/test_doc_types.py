@@ -85,10 +85,10 @@ def test_a_statements_list_it_cannot_read_whole_stops_the_listing(body):
 
 
 def test_the_tax_list_reads_id_year_and_name():
-    body = [{"id": "f-1", "year": 2025, "fileName": "  2025  1099-B.pdf "},
+    body = [{"id": "f-1", "year": 2025, "fileName": "  Strike  Form-B.pdf "},
             {"id": 7, "year": "2024", "fileName": "1099-MISC"}]
     assert site.tax_documents_from(body, this_year=2026) == [
-        {"id": "f-1", "year": 2025, "file_name": "2025 1099-B.pdf"},
+        {"id": "f-1", "year": 2025, "file_name": "Strike Form-B.pdf"},
         {"id": "7", "year": 2024, "file_name": "1099-MISC"}]
     assert site.tax_documents_from({"items": [], "count": 0}) == []
 
