@@ -176,39 +176,97 @@ def test_the_identity_is_the_receipt_id_when_there_is_one():
     assert not by_facts.number and by_facts.date == p.purchase_date and by_facts.total == "$27.35"
 
 
-def test_a_ride_receipt_that_prints_no_id_is_filed_by_its_date_or_total():
+def _no_id_ride(date="2026-06-15", total="$12.34"):
+    return Purchase(purchase_type=site.RIDES, order_number=TRIP_A, purchase_date=date,
+                    total=total, store_info="Uber", fulfillment="Ride")
+
+
+def _no_id_layout(day="Jun 15, 2026", total="$12.34", fare="$10.00", fee="$2.34",
+                  charged="6/16/26 8:08 AM"):
+    """A ride PDF laid out as the one RECORDED 2026-11-26 that printed no
+    Receipt ID, with every value invented."""
+    return ("%s\n11:11 PM\nThanks for riding, Dana\nTotal %s\n"
+            "Trip fare %s\nBooking Fee \n %s\nPayments\n"
+            "Visa 0000 %s\n%s\nTrip details\nUberX\n"
+            "4.56 miles, 9 minutes\n1 Example St\n2 Example Ave\n"
+            % (day, total, fare, fee, total, charged))
+
+
+def test_a_ride_receipt_that_prints_no_id_is_filed_by_its_date_and_total():
     """A ride PDF printed no Receipt ID, RECORDED 2026-11-26, and every ride
-    of fourteen was refused and destroyed for it. Laid out as that one was,
-    with every value invented. Another trip's receipt is still refused."""
-    from paperpull_core.identity import verify
-    p = Purchase(purchase_type=site.RIDES, order_number=TRIP_A, purchase_date="2026-06-15",
-                 total="$15.97", store_info="Uber", fulfillment="Ride")
-    text = ("Jun 15, 2026\n10:22 PM\nThanks for riding, Dana\nTotal $15.97\n"
-            "Trip fare $13.07\nBooking Fee \n $2.90\nPayments\n"
-            "Visa ••••1234 $15.97\n6/16/26 9:22 AM\nTrip details\nUberX\n"
-            "1.83 miles, 7 minutes\n1 Example St\n2 Example Ave\n")
+    of fourteen was refused and destroyed for it. One that shows its own
+    day and its own total is filed."""
+    from paperpull_core.identity import VERIFIED, verify
+    p = _no_id_ride()
+    text = _no_id_layout()
+    got = site.no_id_ride_verdict(p, text)
+    assert got.outcome == VERIFIED and sorted(got.matched) == ["date", "total"]
     assert verify(None, site.identity_for(p, TRIP_A, prints_an_id=False), text=text).ok
     assert verify(None, site.identity_for(p, "", prints_an_id=False), text=text).ok
-    other = text.replace("Jun 15", "Jun 3").replace("15.97", "41.20")
-    assert not verify(None, site.identity_for(p, TRIP_A, prints_an_id=False), text=other).ok
+
+
+def test_a_ride_receipt_that_prints_no_id_needs_both_its_date_and_its_total():
+    """Either fact alone is shared by another trip too often to file on."""
+    from paperpull_core.identity import REFUSED
+    cases = {
+        "another ride the same day": (_no_id_ride(), _no_id_layout(
+            total="$45.67", fare="$43.33")),
+        "the next day, by the line the card was charged on": (
+            _no_id_ride(date="2026-06-16"), _no_id_layout(total="$45.67", fare="$43.33")),
+        "the same total on another day": (_no_id_ride(), _no_id_layout(
+            day="Mar 3, 2026", charged="3/4/26 8:08 AM")),
+        "a total that is another receipt's fare line": (
+            _no_id_ride(date="2026-06-20", total="$2.34"),
+            _no_id_layout(total="$45.67", fare="$43.33")),
+        "neither": (_no_id_ride(), _no_id_layout(
+            day="Mar 3, 2026", total="$45.67", fare="$43.33", charged="3/4/26 8:08 AM")),
+    }
+    for name, (purchase, text) in cases.items():
+        got = site.no_id_ride_verdict(purchase, text)
+        assert got.outcome == REFUSED, name
+        assert len(got.matched) < 2, name
+
+
+def test_a_ride_with_no_date_or_total_on_the_list_is_not_filed_on_one_fact():
+    from paperpull_core.identity import REFUSED
+    text = _no_id_layout()
+    assert site.no_id_ride_verdict(_no_id_ride(total=""), text).outcome == REFUSED
+    assert site.no_id_ride_verdict(_no_id_ride(date=""), text).outcome == REFUSED
+
+
+def test_a_ride_pdf_with_no_text_is_unreadable_rather_than_refused():
+    from paperpull_core.identity import UNREADABLE
+    assert site.no_id_ride_verdict(_no_id_ride(), "").outcome == UNREADABLE
 
 
 def test_a_ride_pdf_that_prints_another_trips_id_is_held_to_this_ones():
     from paperpull_core.identity import verify
     other_trip = "9f8e7d6c-5555-4666-8777-888899990000"
-    p = Purchase(purchase_type=site.RIDES, order_number=TRIP_A, purchase_date="2026-06-15",
-                 total="$15.97", store_info="Uber", fulfillment="Ride")
-    text = "Jun 15, 2026\nThanks for riding, Dana\nTotal $15.97\nReceipt ID # %s\n" % other_trip
-    expect = site.identity_for(p, TRIP_A, prints_an_id=True)
+    text = _no_id_layout() + "Receipt ID # %s\n" % other_trip
+    expect = site.identity_for(_no_id_ride(), TRIP_A, prints_an_id=True)
     assert expect.number == TRIP_A and not expect.date and not expect.total
     assert not verify(None, expect, text=text).ok
 
 
 def test_whether_a_ride_pdf_prints_an_id_is_read_from_the_pdf():
     from paperpull_core.testkit import text_pdf
-    assert site.ride_pdf_prints_an_id(text_pdf(["Total $15.97", "Receipt ID # %s" % TRIP_A]))
-    assert not site.ride_pdf_prints_an_id(text_pdf(["Jun 15, 2026", "Total $15.97"]))
+    assert site.ride_pdf_prints_an_id(text_pdf(["Total $12.34", "Receipt ID # %s" % TRIP_A]))
+    assert not site.ride_pdf_prints_an_id(text_pdf(["Jun 15, 2026", "Total $12.34"]))
     assert not site.ride_pdf_prints_an_id(b"not a pdf")
+
+
+def test_a_receipt_id_written_with_a_colon_is_read_too():
+    """`Receipt ID: <uuid>` is an id printed all the same, so a PDF that
+    prints another trip's that way is held to the id and refused, rather
+    than filed on a day and an amount the two trips share."""
+    from paperpull_core.identity import verify
+    from paperpull_core.testkit import text_pdf
+    assert site.receipt_id_in("Receipt ID: %s" % TRIP_B) == TRIP_B
+    assert site.receipt_id_in("Receipt ID:%s" % TRIP_B.upper()) == TRIP_B
+    assert site.ride_pdf_prints_an_id(text_pdf(["Total $12.34", "Receipt ID: %s" % TRIP_B]))
+    text = _no_id_layout() + "Receipt ID: %s\n" % TRIP_B
+    expect = site.identity_for(_no_id_ride(), TRIP_A, prints_an_id=True)
+    assert not verify(None, expect, text=text).ok
 
 
 # -- what is refused before it is sent ----------------------------------------------

@@ -221,7 +221,7 @@ UUID_RE = re.compile(
 RIDE_STAMP_RE = re.compile(r"^\d{10,14}\Z")
 EATS_STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\Z")
 _RECEIPT_ID_RE = re.compile(
-    r"Receipt\s+ID\s*#?\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
+    r"Receipt\s+ID\s*[#:]?\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
     re.I)
 
 # At least this long between two list calls, whatever a caller asks for.
@@ -1084,11 +1084,21 @@ def eats_pdf_path(uuid: str, stamp: str) -> str:
 
 def receipt_id_in(receipt_html: str) -> str:
     """The Receipt ID a receipt prints, read from the receipt Uber answered,
-    or "". Every ride receipt prints one, and so do Eats receipts from
-    December 2025 on, RECORDED."""
+    or "". Most ride receipts print one, though not every ride PDF does
+    (see identity_for), and so do Eats receipts from December 2025 on,
+    RECORDED. It is written after a # or a colon, or neither."""
     text = clean(_html.unescape(re.sub(r"<[^>]+>", " ", str(receipt_html or ""))))
     m = _RECEIPT_ID_RE.search(text)
     return m.group(1).lower() if m else ""
+
+
+def ride_pdf_text(data: bytes) -> str:
+    """The text of a ride receipt's PDF, read within pdf_reader's limits as
+    the identity check reads it, or "" when it cannot be read."""
+    from paperpull_core import pdf_reader
+    from paperpull_core.characters import whole_characters
+    got = pdf_reader.read(data or b"", text_pages=5)
+    return whole_characters("\n".join(got.texts)) if got.opened else ""
 
 
 def ride_pdf_prints_an_id(data: bytes) -> bool:
@@ -1096,9 +1106,33 @@ def ride_pdf_prints_an_id(data: bytes) -> bool:
     every one does, RECORDED (see identity_for). A PDF that cannot be read
     answers False, and the check that follows then finds no text and
     concludes nothing."""
-    from paperpull_core import pdf_reader
-    got = pdf_reader.read(data or b"", text_pages=5)
-    return bool(got.opened and receipt_id_in("\n".join(got.texts)))
+    return bool(receipt_id_in(ride_pdf_text(data)))
+
+
+def no_id_ride_verdict(purchase, text: str):
+    """Whether a ride PDF that prints no Receipt ID shows its own trip.
+
+    Only when it shows both the trip's date and its total. Either alone is
+    shared with another trip too often to file on. A second ride the same
+    day shares the date, a receipt of the day before prints the charge
+    time under Payments as the next day's date, and another day's ride or
+    a fare line can carry the same amount. A ride the list gave no date or
+    total cannot show both, so it is refused. Text too short to read is
+    UNREADABLE, as identity.verify answers it, and concludes nothing. Its
+    neighbors are never counted against it, as for an older Eats receipt
+    (see identity_for)."""
+    from paperpull_core.identity import (MIN_TEXT, REFUSED, UNREADABLE, VERIFIED,
+                                         Verdict, amount_variants, contains,
+                                         date_variants)
+    facts = {"date": date_variants(getattr(purchase, "purchase_date", "") or ""),
+             "total": amount_variants(getattr(purchase, "total", "") or "")}
+    checked = ("date", "total")
+    chars = len(text or "")
+    if chars < MIN_TEXT:
+        return Verdict(UNREADABLE, checked, (), chars)
+    matched = tuple(name for name, variants in facts.items()
+                    if variants and contains(text, variants, fact=name))
+    return Verdict(VERIFIED if len(matched) == 2 else REFUSED, checked, matched, chars)
 
 
 def fetch_pdf(page, path: str, side: str = RIDES) -> dict:
@@ -1174,12 +1208,12 @@ def identity_for(purchase, receipt_id: str = "", prints_an_id: bool = True) -> I
     for another day and amount altogether.
 
     A ride PDF that prints no Receipt ID at all is held to its trip's id,
-    its date and its total, and filed when it carries any of them. One
-    printed none, RECORDED 2026-11-26 on a second account, where every
-    ride of fourteen was refused and destroyed for it, each the right
-    receipt. It is fetched by the trip's own uuid, so the date and the
-    total are what catch a receipt for another trip, as they are for an
-    older Eats one. A ride PDF that does print an id is held to that id
+    its date and its total, and the app files it only when it shows both
+    the date and the total (no_id_ride_verdict), since one alone is often
+    another trip's too. One printed none, RECORDED 2026-11-26 on a second
+    account, where every ride of fourteen was refused and destroyed for
+    it, each the right receipt. A ride PDF that does print an id is held
+    to that id
     alone, so one printing another trip's is still refused, whatever day
     and amount the two share. `prints_an_id` is what ride_pdf_prints_an_id
     found in the PDF itself."""
