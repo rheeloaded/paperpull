@@ -567,6 +567,20 @@ def test_the_mtop_codes_are_read_by_their_own_words(ret, error):
         site._ret_problem([ret])
 
 
+@pytest.mark.parametrize("ret, error", [
+    (["SUCCESS::ok", "FAIL_SYS_SESSION_EXPIRED::expired"], site.SessionExpired),
+    (["SUCCESS::ok", "FAIL_SYS_USER_VALIDATE::check"], site.SecurityCheck),
+    (["SUCCESS::ok", "FAIL_BIZ_PARAM::bad"], site.ListStopped),
+])
+def test_a_success_first_does_not_hide_a_failure_after_it(ret, error):
+    with pytest.raises(error):
+        site._ret_problem(ret)
+
+
+def test_every_code_a_success_is_a_success():
+    assert site._ret_problem(["SUCCESS::ok", "SUCCESS::again"]) is None
+
+
 @pytest.mark.parametrize("ret", [
     "FAIL_BIZ_QUANTITY_MISMATCH::the quantity changed",
     "FAIL_BIZ_LOGINNAME_INVALID::bad name",

@@ -263,9 +263,11 @@ def _ret_problem(ret) -> None:
     answer's ret are read, never its message."""
     items = [str(r) for r in ret] if isinstance(ret, list) else [str(ret or "")]
     codes = [item.split("::", 1)[0].strip().upper() for item in items if item.strip()]
-    if not codes or codes[0].startswith("SUCCESS"):
+    # Every code is read, so a success first never hides a failure after it.
+    failing = [c for c in codes if not c.startswith("SUCCESS")]
+    if not failing:
         return
-    words = " ".join(codes)
+    words = " ".join(failing)
     if SIGNED_OUT_RET.search(words):
         raise SessionExpired()
     if CHALLENGE_RET.search(words):
