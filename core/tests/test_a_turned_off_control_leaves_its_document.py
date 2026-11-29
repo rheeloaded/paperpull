@@ -93,6 +93,10 @@ STOPS = {
     ("bofa", "_press_and_hear", "click", "download a statement"): (1,
         "presses one statement's Download PDF link, once a run, to learn the call every "
         "statement's PDF is asked with, so a turned off link would leave every statement"),
+    ("marcus", "_select_year", "click", "choose a year"): (2,
+        "the year picker and a year in it, which reach the table of every statement of "
+        "that year, so a turned off one would leave each of them, and the list stops "
+        "rather than be called whole"),
     ("chasebusiness", "_press", "click", ""): (1,
         "one press site serves the four controls that reach a list, an account in the "
         "menu, Statements, the year picker and a year in it, so a turned off one "
@@ -192,7 +196,8 @@ LEAVES = {
     ("simmons", "_catch_document"), ("simplisafe", "_invoice_html"), ("smud", "_catch_pdf"), ("sparkassepc", "_press_link"),
     ("statefarm", "_catch_pdf"),
     ("vanguard", "download_document"),
-    ("venmo", "show_all"), ("wellsfargo", "_catch_pdf"), ("kaiser", "press_document")}
+    ("venmo", "show_all"), ("wellsfargo", "_catch_pdf"), ("kaiser", "press_document"),
+    ("marcus", "_press_link")}
 
 
 # ---------------------------------------------------------------------------
@@ -863,6 +868,16 @@ def _simplisafe_link(off: bool) -> str:
             % (' aria-disabled="true"' if off else "", SIMPLISAFE_ID))
 
 
+def _marcus(site, page, out, staging, trace):
+    return site._press_link(page, page.locator("#get"))
+
+
+def _marcus_link(off: bool) -> str:
+    return ('<a id="get" class="ctl" data-testid="download_7" href="#"%s '
+            'onclick="window.presses++; fetch(\'/statement.pdf\'); return false;">06/30/2026</a>'
+            % (' aria-disabled="true"' if off else ""))
+
+
 def _how(app: str, function: str, monkeypatch):
     """The app's own press path, the page that shows its control, and the
     row it sits in, for each press that leaves its document."""
@@ -908,6 +923,8 @@ def _how(app: str, function: str, monkeypatch):
         return "simplisafe_site", _simplisafe(monkeypatch), _simplisafe_link, "06/30/26"
     if (app, function) == ("sparkassepc", "_press_link"):
         return "sparkassepc_site", _sparkassepc, _sparkassepc_link, "30.06.2026"
+    if (app, function) == ("marcus", "_press_link"):
+        return "marcus_site", _marcus, _marcus_link, "****0000</td><td>Online Savings"
     if (app, function) == ("kaiser", "press_document"):
         return "kaiser_site", _kaiser, _kaiser_link, "Jun 30, 2026"
     return None

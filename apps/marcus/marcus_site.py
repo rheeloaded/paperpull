@@ -790,6 +790,26 @@ def identity_for(doc) -> Identity:
                               getattr(doc, "account", "") or "")
 
 
+def _press_link(page, link) -> bool:
+    """Press a statement's date link once, through pressing.click. False,
+    with nothing pressed, when the page has turned the link off, so its
+    statement is left for the next run and the run goes on
+    (pressing.TurnedOff). Anything over the link, or a press that cannot be
+    told to have gone through, stops the run as every other stop at a press
+    does.
+
+    Named for pressing by its tag, never by part of its test id, which a
+    wrapper or a part inside it can share (#226)."""
+    try:
+        pressing.click(page, link, css=pressing.LINKS,
+                       what="a statement's date link", words=_words(),
+                       step="download a statement")
+    except pressing.TurnedOff:
+        log.info("a statement's link is turned off on the page, so nothing was pressed")
+        return False
+    return True
+
+
 def statement_request(page, iso_date: str, account: str = "") -> Optional[DocumentRequest]:
     """Everything up to the click, for the statement of `account` dated
     `iso_date`.
@@ -848,9 +868,11 @@ def statement_request(page, iso_date: str, account: str = "") -> Optional[Docume
         href = link.evaluate("e => e.href")
         if (now, account, href) != (row.label, row.account, row.href):
             raise RuntimeError("the row no longer holds this statement's link")
-        pressing.click(page, link, css=DOWNLOAD_LINK_SEL,
-                       what="a statement's date link", words=_words(),
-                       step="download a statement")
+        if not _press_link(page, link):
+            # Nothing was pressed, so nothing for it can come. delivery
+            # notes a request that could not be made, and the statement is
+            # left for the next run while the run goes on.
+            raise RuntimeError("the statement's link is turned off on the page")
 
     try:
         link.scroll_into_view_if_needed(timeout=4000)
