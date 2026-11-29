@@ -209,10 +209,12 @@ class App:
             # cookie a new tab shares (tabs.new_tab). Matched on the parsed
             # host, never a substring, since "provider.com" in an address also
             # matches "provider.com.phish.example".
-            # Every store tab shares one session, so any of them will do.
+            # Every store tab shares one session, so tabs.pick takes one that
+            # does not look signed out, the most recently used first.
             live = [p for p in ctx.pages if not p.is_closed()]
             dom = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = dom[0] if dom else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, dom, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
@@ -270,7 +272,7 @@ class App:
         saved session - so nothing is duplicated in the launcher scripts. You
         sign in; the tool attaches afterwards.
         """
-        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9327")
+        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9330")
         profile = self.config["profile_dir"]
         url = site.URLS.get("login") or site.URLS.get("documents") or site.URLS["home"]
         # The account holder signs in using the dedicated Chrome or Edge profile.
