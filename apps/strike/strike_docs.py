@@ -435,9 +435,12 @@ class App:
         # Strike's id first wherever the form now stands in the list, and a
         # form that cannot be told apart from one saved is not taken for it
         # (paperpull_core.keys.told_apart).
-        rows = [{"title": t["file_name"], "date": "%04d-12-31" % t["year"],
-                 "tax_id": t["id"]} for t in taxes]
-        numbered = _told_apart(rows, self.discovery.data, id_field="tax_id",
+        # Numbered by the whole key, the category with it, as every app's
+        # census asks (test_a_document_told_apart_by_its_place).
+        alike = ("category", "title", "date")
+        rows = [{"category": doc_types.TAX, "title": t["file_name"],
+                 "date": "%04d-12-31" % t["year"], "tax_id": t["id"]} for t in taxes]
+        numbered = _told_apart(rows, self.discovery.data, fields=alike, id_field="tax_id",
                                saved=self.progress.data, key_of=tax_key)
         held = 0
         for t, occ, sure in self._apart_from_saved(taxes, numbered):
