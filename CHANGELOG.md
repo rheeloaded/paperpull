@@ -10,6 +10,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ## [Unreleased]
 
 ### Fixed
+- **Coinbase says plainly when its pages are not in English (#257, thanks
+  @OberstK).** Coinbase is read by its own English words, so on a page in
+  German its Load more button "Mehr laden" was refused by the guard and the
+  run stopped as a list that stopped partway. Now the run reads the page's
+  language first, before anything is pressed or fetched, and on a page in
+  another language it stops and asks you to set Coinbase's language to
+  English. Nothing is saved from that page, and the failure file gives this
+  stop a reason of its own. A list that stops partway now counts its
+  statements and its tax documents apart, so a list of no statement says
+  so. The guard is unchanged.
 - **A shared file shapes an identifier whole (#254, thanks @dertbv).** A
   recording kept two real characters of an account id, the "be" of a
   GUID's group "be99", since "be" is a word of the list and the group was

@@ -467,6 +467,15 @@ class CardListUnread(Exception):
         self.docs = list(docs or [])
 
 
+class NotEnglish(Exception):
+    """The Coinbase page is shown in a language other than English. This app
+    reads Coinbase's own English words (its Load more button, its row
+    labels, its titles), so on such a page nothing is pressed, nothing is
+    fetched and nothing is saved, and the run stops for the account holder
+    to set Coinbase's language to English (#257). Not a ListStopped, so a
+    listing that meets it goes no further than the statements page."""
+
+
 class SessionExpired(Exception):
     """Coinbase showed its sign-in page, by its address or a password field,
     where a page of its own was expected. The run stops for the account
@@ -550,6 +559,49 @@ def statement_identity(title: str):
     before = (year - 1, 12) if month == 1 else (year, month - 1)
     after = (year + 1, 1) if month == 12 else (year, month + 1)
     return of(year, month), (of(*before), of(*after))
+
+
+# The page's own language, as its html element names it, "" for none.
+_LANG_JS = r"""() => {
+  const h = document.documentElement;
+  return h ? (h.getAttribute('lang') || '') : '';
+}"""
+# "en" alone or with subtags, "en-US", "en-GB". Matched whole, so "eng",
+# "enx", "english" and "en_US" are not English.
+_ENGLISH_LANG_RE = re.compile(r"^en(?:-[a-z0-9]{1,8})*$")
+# The row every English statements list starts with.
+_ENGLISH_ROW = "Last 30 days"
+
+
+def is_english_lang(lang: str) -> bool:
+    """Whether a lang attribute's value names English. Trimmed and read
+    without case, and matched whole."""
+    return bool(_ENGLISH_LANG_RE.match((lang or "").strip().lower()))
+
+
+def page_language(page) -> Tuple[bool, bool]:
+    """(lang set, English) for the page as it stands, nothing pressed. A
+    lang that is set decides, whatever the rows say. With none set, the
+    page is English only when a statement row reads "Last 30 days". A lang
+    that cannot be read raises ListStopped, never taken for English."""
+    try:
+        lang = page.evaluate(_LANG_JS)
+    except Exception as e:
+        raise ListStopped("the page's language could not be read (%s)" % type(e).__name__)
+    if not isinstance(lang, str):
+        raise ListStopped("the page's language could not be read")
+    if lang.strip():
+        return True, is_english_lang(lang)
+    return False, any((r.get("label") or "") == _ENGLISH_ROW for r in _read_rows(page))
+
+
+def ensure_english(page) -> None:
+    """Raise NotEnglish unless the page reads as English (page_language).
+    Called before anything is pressed or fetched on the statements page."""
+    lang_set, english = page_language(page)
+    if not english:
+        raise NotEnglish("the Coinbase page is not in English" if lang_set
+                         else "the Coinbase page names no language and shows no English row")
 
 
 def _read_rows(page) -> list:
@@ -977,6 +1029,9 @@ def collect_download_docs(page) -> List[RawDoc]:
     unread = None
     if not goto_documents(page):
         raise ListStopped("the statements page did not open")
+    # Before anything is read or pressed, since every word this reads is
+    # Coinbase's English (#257).
+    ensure_english(page)
     first = _first_transaction(page)
     try:
         docs.extend(_collect_statements(page, first))
@@ -1271,6 +1326,8 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     again, raises ListStopped, since every document after this one reads
     the same page."""
     out_path = Path(out_path)
+    # Before any press or fetch, on the page the caller opened (#257).
+    ensure_english(page)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     t = (title or "").strip()
     if _TAX_TITLE_RE.match(t):

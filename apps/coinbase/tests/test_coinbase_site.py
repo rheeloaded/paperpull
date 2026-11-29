@@ -91,6 +91,14 @@ class Rows(unittest.TestCase):
         self.assertEqual(site.month_to_iso(m.group(1)), d.date_text)
 
 
+# The script that reads the page's language (#257). The fakes answer it as an
+# English page, the way Coinbase's own names its html.
+LANG_JS = getattr(site, "_LANG_JS", object())
+# The language stop, or on code without it a class nothing raises, so a
+# test run there fails on what the page did rather than on a missing name.
+NOT_ENGLISH = getattr(site, "NotEnglish", type("NotEnglishMissing", (Exception,), {}))
+
+
 def row(label, i):
     return {"label": label, "button": "PDF", "i": i}
 
@@ -732,6 +740,8 @@ class StatementsPageAfresh(unittest.TestCase):
             def goto(self, url, **kw): self.loads.append(url)
             def locator(self, sel): return Loc()
             def wait_for_selector(self, sel, **kw): return True
+            # An English page, as Coinbase's own names its html (#257).
+            def evaluate(self, js, *a): return "en" if js == LANG_JS else []
         return Page()
 
     def test_reload_statements_loads_the_page_it_is_on(self):
@@ -1131,6 +1141,8 @@ class CardPage:
 
     # -- what the tab shows --------------------------------------------
     def evaluate(self, js, *a):
+        if js == LANG_JS:
+            return "en"   # an English page, as Coinbase's own names its html (#257)
         if js == site._CARD_ROWS_JS:
             if site._no_fragment(self.url) != site.CARD_LIST_URL:
                 return []
@@ -2161,3 +2173,393 @@ def test_the_get_that_only_misses_the_hash_is_not_an_answer():
         site.GRAPHQL_URL + "?operationName=Q&variables=%7B%22statementId%22%3A%22a%22%2C%22statementId%22%3A%22b%22%7D") is None
     assert site._sent_in_address(site.GRAPHQL_URL + "?operationName=Q&variables=%5B1%5D") == {
         "operationName": "Q", "variables": {}}
+
+
+# -- a page not in English (#257) --------------------------------------------
+# Coinbase reads its own English words, its Load more button, its row labels
+# and its titles. A page in another language stops the run before anything
+# is pressed or fetched, with a reason of its own. Every value is invented.
+
+LANGUAGE_REASON = "the page shows another language"
+MONTHS_SHOWN = [row("Last 30 days", 0), row("September 2026", 1), row("August 2026", 2)]
+GERMAN_ROWS = [row("", 0), row("Oktober 2026", 1)]
+# The document allowlist as it was on 3bdc8ed3, before #257, copied here so
+# a change to it is seen.
+BASE_SAFE_DOC_PATTERN = (
+    r"(\bdownload\b|\bview\b|\bopen\b|\bprint\b|\bpdf\b|\bstatements?\b|\bdocuments?\b|"
+    r"\btax\b|\b1099\b|\bgain\b|\bloss\b|\breport\b|\bhistory\b|"
+    r"see\s+(more|all|older)|show\s+(more|all|older)|load\s+more|"
+    r"(next|previous|first|last)\s+page|go\s+to\s+(first|last)\s+page)")
+
+
+class LangPage:
+    """A statements page whose html names `lang`, with these rows and a Load
+    more reading `more` (None for none). `lang_raises` makes reading the
+    language fail. `shows` False is a page whose list never draws. A page at
+    a sign-in address with a password field stays there when loaded."""
+
+    def __init__(self, lang, rows=MONTHS_SHOWN, more=None, url=site.STATEMENTS_URL,
+                 password=False, lang_raises=False, shows=True):
+        self.lang, self.rows, self.more, self.url = lang, list(rows), more, url
+        self.password, self.lang_raises, self.shows = password, lang_raises, shows
+        self.presses, self.loads, self.lang_reads = 0, [], 0
+
+    def title(self): return "Statements"
+
+    def evaluate(self, js, *a):
+        if js == LANG_JS:
+            self.lang_reads += 1
+            if self.lang_raises:
+                raise RuntimeError("invented failure to read")
+            return self.lang
+        return list(self.rows)
+
+    def locator(self, sel):
+        page = self
+        if sel == site._LOAD_MORE:
+            class LM:
+                def count(s): return 1 if page.more is not None else 0
+                def is_visible(s): return page.more is not None
+                def is_enabled(s, **kw): return page.more is not None
+                @property
+                def first(s): return s
+                def inner_text(s, **kw): return page.more or ""
+                def get_attribute(s, a): return None
+                def click(s, **kw): page.presses += 1
+            return LM()
+
+        class Loc:
+            def count(s):
+                if "password" in sel:
+                    return 1 if page.password else 0
+                return len(page.rows) if sel == site._PDF_BTN else 0
+            @property
+            def first(s): return s
+        return Loc()
+
+    def wait_for_selector(self, sel, **kw):
+        if not self.shows:
+            raise TimeoutError("invented wait that ends")
+        return True
+
+    def wait_for_timeout(self, ms): pass
+
+    def goto(self, url, **kw):
+        self.loads.append(url)
+        if not self.password:
+            self.url = url
+
+
+def answers_for_tax(page, url):
+    if url.startswith(site.TAX_OWNER_API):
+        return {"first_transaction_date": "2026-08-03"}
+    if url.startswith(site.TAX_FORMS_API):
+        return {"data": [], "next_cursor": ""}
+    return {"data": []}
+
+
+class PageNotInEnglish(unittest.TestCase):
+    """A Coinbase page not in English is refused plainly, before anything is
+    pressed or fetched, and an English page reads as it always did (#257)."""
+
+    MONTHLY = CardListLeft.MONTHLY
+    TAX = CardListLeft.TAX
+    run_with = CardListLeft.run_with
+
+    def run_app(self, page, mode="discover", app=None):
+        """The app over `page`, with every press, fetch and capture spied on.
+        Returns the run, its exit code, what it printed, its failures and
+        the spies."""
+        from contextlib import redirect_stdout
+        import io
+        if app is None:
+            app, failures = built_app(self)
+            app.args.yes = True
+            app._delay = lambda *a, **k: None
+            app._failures = failures
+        app.page = lambda: page
+        app._on_its_site = lambda: page
+        spies = {name: mock.MagicMock(return_value=False) for name in
+                 ("_fetch_tax_pdf", "_catch_statement", "_take_card_statement")}
+        code = None
+        with mock.patch.object(site, "_get_json", answers_for_tax), \
+                mock.patch.object(site, "_collect_card", mock.MagicMock(return_value=[])) as card, \
+                mock.patch.object(site, "expand_all", mock.MagicMock(wraps=site.expand_all)) as expand, \
+                mock.patch.object(site.pressing, "click") as click, \
+                mock.patch.object(site.pressing, "press_once") as press_once, \
+                mock.patch.object(site, "_fetch_tax_pdf", spies["_fetch_tax_pdf"]), \
+                mock.patch.object(site, "_catch_statement", spies["_catch_statement"]), \
+                mock.patch.object(site, "_take_card_statement", spies["_take_card_statement"]), \
+                redirect_stdout(io.StringIO()) as said:
+            try:
+                getattr(app, {"discover": "cmd_discover", "pilot": "cmd_pilot",
+                              "resume": "cmd_resume", "diagnose": "cmd_diagnose"}.get(mode, "cmd_discover"))() \
+                    if mode != "all" else app.cmd_run("all")
+            except SystemExit as stop:
+                code = stop.code
+        spies.update(card=card, expand=expand, click=click, press_once=press_once)
+        return app, code, said.getvalue(), app._failures, spies
+
+    def assert_nothing_pressed_or_fetched(self, page, spies):
+        self.assertEqual(page.presses, 0)
+        for name in ("click", "press_once", "card", "expand", "_fetch_tax_pdf",
+                     "_catch_statement", "_take_card_statement"):
+            self.assertEqual(spies[name].call_count, 0, name)
+
+    # -- the bug itself -------------------------------------------------
+    def test_discover_on_a_german_page_stops_with_the_language_reason(self):
+        from paperpull_core import listing
+        page = LangPage("de", GERMAN_ROWS, more="Mehr laden")
+        app, code, said, failures, spies = self.run_app(page)
+        self.assertEqual(code, 1)
+        self.assertIn("language other than English", said)
+        self.assertIn("language to English", said)
+        self.assertNotIn("refused its Load more", said)
+        self.assertEqual(failures, [("check the page language", LANGUAGE_REASON)])
+        self.assertEqual(app.discovery.data, {})
+        self.assertEqual(listing.last(app), listing.STOPPED)
+        self.assert_nothing_pressed_or_fetched(page, spies)
+
+    def test_a_run_and_a_pilot_on_a_german_page_take_nothing(self):
+        for mode in ("all", "pilot"):
+            page = LangPage("de", GERMAN_ROWS, more="Mehr laden")
+            app, code, said, failures, spies = self.run_app(page, mode=mode)
+            self.assertEqual(code, 1, mode)
+            self.assertEqual((app.stats["statements"], app.stats["tax_documents"]), (0, 0), mode)
+            self.assertEqual(failures, [("check the page language", LANGUAGE_REASON)], mode)
+            self.assertEqual(app.progress.data, {}, mode)
+            self.assert_nothing_pressed_or_fetched(page, spies)
+
+    def test_the_language_is_read_before_load_more_and_the_card_tab(self):
+        page = LangPage("de-DE", MONTHS_SHOWN, more="Load more")
+        with mock.patch.object(site, "_get_json", answers_for_tax), \
+                mock.patch.object(site, "_collect_card") as card, \
+                mock.patch.object(site, "_first_transaction") as first, \
+                mock.patch.object(site.pressing, "click") as click, \
+                mock.patch.object(site.pressing, "press_once") as press_once:
+            with self.assertRaises(NOT_ENGLISH) as stop:
+                site.collect_download_docs(page)
+        self.assertNotIsInstance(stop.exception, site.ListStopped)
+        self.assertEqual((click.call_count, press_once.call_count, card.call_count,
+                          first.call_count, page.presses), (0, 0, 0, 0, 0))
+
+    # -- which pages count as English -----------------------------------
+    REFUSED = ("de", "de-DE", "DE", "fr", "es-419", "nl-BE",
+               "english", "eng", "enx", "en_US", "e n", "zz-QZXK")
+    ACCEPTED = ("en", "en-US", "en-GB", "EN-us", " en ")
+
+    def test_the_rule(self):
+        for lang in self.REFUSED:
+            self.assertFalse(site.is_english_lang(lang), lang)
+            with self.assertRaises(NOT_ENGLISH, msg=lang):
+                site.ensure_english(LangPage(lang, MONTHS_SHOWN))
+        for lang in self.ACCEPTED:
+            self.assertTrue(site.is_english_lang(lang), lang)
+            site.ensure_english(LangPage(lang, MONTHS_SHOWN))
+
+    def test_an_english_page_lists_as_today(self):
+        for lang in self.ACCEPTED + ("",):
+            page = LangPage(lang, MONTHS_SHOWN)
+            with mock.patch.object(site, "_get_json", answers_for_tax), \
+                    mock.patch.object(site, "_collect_card", lambda p: []):
+                found = site.collect_download_docs(page)
+            self.assertEqual([d.date_text for d in found], ["2026-09-30", "2026-08-31"], lang)
+
+    def test_an_empty_lang_needs_the_english_row(self):
+        site.ensure_english(LangPage("", MONTHS_SHOWN))
+        site.ensure_english(LangPage("  ", MONTHS_SHOWN))
+        for rows in (GERMAN_ROWS, [row("", 0)], []):
+            with self.assertRaises(NOT_ENGLISH):
+                site.ensure_english(LangPage("", rows))
+
+    def test_a_language_that_cannot_be_read_is_not_english_and_presses_nothing(self):
+        """Chosen, a ListStopped that presses nothing, since the page may be
+        English and the language message would then be wrong."""
+        page = LangPage("en", MONTHS_SHOWN, more="Load more", lang_raises=True)
+        with self.assertRaises(site.ListStopped) as stop:
+            site.ensure_english(page)
+        self.assertIn("language could not be read", str(stop.exception))
+        app, code, said, failures, spies = self.run_app(page)
+        self.assertEqual(code, 1)
+        self.assertEqual(failures, [("read the list", "the list stopped partway")])
+        self.assertEqual(app.discovery.data, {})
+        self.assert_nothing_pressed_or_fetched(page, spies)
+        # A non-string answer is not taken for English either.
+        weird = LangPage(None, MONTHS_SHOWN)
+        with self.assertRaises(site.ListStopped):
+            site.ensure_english(weird)
+
+    def test_a_set_lang_wins_over_an_english_row(self):
+        with self.assertRaises(NOT_ENGLISH):
+            site.ensure_english(LangPage("de", MONTHS_SHOWN))
+
+    # -- signed out, empty, stalled -------------------------------------
+    def test_a_german_sign_in_page_asks_for_a_sign_in(self):
+        page = LangPage("de", [], url="https://login.coinbase.com/signin", password=True)
+        app, failures = built_app(self)
+        app._failures = failures
+        del app.check_session
+        with mock.patch.object(docs.browser_launcher, "ask_or_none", lambda *a, **k: None):
+            app, code, said, failures, spies = self.run_app(page, app=app)
+        self.assertEqual(code, 0)
+        self.assertIn("signed you out", said)
+        self.assertNotIn("language", said)
+        self.assertEqual(failures, [])
+        self.assertEqual(page.lang_reads, 0)
+
+    def test_a_list_that_never_shows_is_still_the_page_that_did_not_open(self):
+        page = LangPage("", [], shows=False)
+        app, code, said, failures, spies = self.run_app(page)
+        self.assertEqual(code, 1)
+        self.assertIn("the statements page did not open", said)
+        self.assertEqual(failures, [("read the list", "the list stopped partway")])
+        self.assertEqual(page.lang_reads, 0)
+
+    # -- interrupted and retried ----------------------------------------
+    def test_stopped_then_resumed_then_english_again(self):
+        from paperpull_core import listing
+        page = LangPage("en", MONTHS_SHOWN)
+        app, code, said, failures, spies = self.run_app(page)
+        self.assertIsNone(code)
+        self.assertEqual(len(app.discovery.data), 2, "two months known from an English run")
+        self.assertEqual(listing.last(app), listing.COMPLETE)
+
+        # The page is now German. A run lists first, and stops there.
+        page.lang = "de"
+        app, code, said, failures, spies = self.run_app(page, mode="all", app=app)
+        self.assertEqual(code, 1)
+        self.assertEqual(listing.last(app), listing.STOPPED)
+        self.assert_nothing_pressed_or_fetched(page, spies)
+        self.assertEqual(app.progress.data, {})
+
+        # A Resume carries on with the two months it knows, and stops at the
+        # first, before any press or fetch, with the same reason.
+        failures.clear()
+        app, code, said, failures, spies = self.run_app(page, mode="resume", app=app)
+        self.assertEqual(code, 1)
+        self.assertNotIn("everything in scope is complete", said)
+        self.assertIn("language other than English", said)
+        self.assertEqual(failures, [("check the page language", LANGUAGE_REASON)])
+        self.assert_nothing_pressed_or_fetched(page, spies)
+        self.assertEqual(app.progress.data, {})
+
+        # English again, and the listing is whole once more.
+        page.lang = "en-US"
+        failures.clear()
+        app, code, said, failures, spies = self.run_app(page, app=app)
+        self.assertIsNone(code)
+        self.assertEqual(failures, [])
+        self.assertEqual(listing.last(app), listing.COMPLETE)
+        self.assertEqual(len(app.discovery.data), 2)
+
+    def test_a_resume_after_a_language_stop_with_nothing_known_is_not_finished(self):
+        page = LangPage("de", GERMAN_ROWS)
+        app, code, said, failures, spies = self.run_app(page)
+        self.assertEqual(code, 1)
+        app, code, said, failures, spies = self.run_app(page, mode="resume", app=app)
+        self.assertNotIn("everything in scope is complete", said)
+        self.assertIn("list to its end", said)
+        self.assert_nothing_pressed_or_fetched(page, spies)
+        self.assertEqual(app.progress.data, {})
+
+    def test_a_tax_document_known_before_is_not_fetched_on_a_german_page(self):
+        page = LangPage("fr", GERMAN_ROWS)
+        with mock.patch.object(site, "_fetch_tax_pdf") as fetch, \
+                self.assertRaises(NOT_ENGLISH):
+            with tempfile.TemporaryDirectory() as td:
+                site.download_bill(page, Path(td), "2025-12-31", Path(td) / "x.pdf",
+                                   title=self.TAX, document_id="form-invented-0001")
+        self.assertEqual(fetch.call_count, 0)
+
+    # -- the stop message counts apart ----------------------------------
+    def stopped_list(self, statements, taxes, more="Load more now subscribe"):
+        page = LangPage("en", MONTHS_SHOWN, more=more)
+        tax = [site.RawDoc(title="1099-DA Tax Year %d" % (2025 - i), date_text="%d-12-31" % (2025 - i),
+                           kind="tax", document_id="form-invented-%04d" % i) for i in range(taxes)]
+        patches = [mock.patch.object(site, "_collect_tax", lambda p, f: list(tax))]
+        if statements:
+            monthly = [site.RawDoc(title="Monthly Statement %s 2026" % m, date_text=d, kind="statement")
+                       for m, d in (("September", "2026-09-30"), ("August", "2026-08-31"))][:statements]
+
+            def cut(p, f, today=None):
+                raise site.ListStopped("the guard refused its Load more button", list(monthly))
+            patches.append(mock.patch.object(site, "_collect_statements", cut))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return self.run_app(page)
+
+    def test_a_stop_counts_no_statement_and_one_tax_document_apart(self):
+        app, code, said, failures, spies = self.stopped_list(0, 1)
+        self.assertEqual(code, 1)
+        self.assertIn("refused its Load more", said)
+        self.assertIn("The 0 statement(s) and 1 tax document(s) listed", said)
+        self.assertNotIn("document(s) listed before it stopped", said.replace("tax document(s)", ""))
+        self.assertEqual(failures, [("read the list", "the list stopped partway")])
+
+    def test_a_stop_counts_two_statements_and_three_tax_documents_apart(self):
+        app, code, said, failures, spies = self.stopped_list(2, 3)
+        self.assertEqual(code, 1)
+        self.assertIn("The 2 statement(s) and 3 tax document(s) listed", said)
+        self.assertEqual(failures, [("read the list", "the list stopped partway")])
+
+    def test_the_card_list_message_counts_apart_too(self):
+        app, asked, said, code, failures = self.run_with(answers=[])
+        self.assertIn("The 1 account statement(s) and 1 tax document(s) listed are", said)
+        self.assertIn("kept and taken as usual", said)
+
+    # -- the guard is not widened, English unchanged --------------------
+    def test_the_guard_is_as_it_was(self):
+        self.assertFalse(site.is_safe_control("Mehr laden"))
+        self.assertTrue(site.is_safe_control("Load more"))
+        self.assertEqual(site.SAFE_DOC_CONTROL_RE.pattern, BASE_SAFE_DOC_PATTERN)
+
+    def test_an_english_page_with_a_german_load_more_stops_on_the_guard(self):
+        page = LangPage("en", MONTHS_SHOWN, more="Mehr laden")
+        with mock.patch.object(site, "_get_json", answers_for_tax), \
+                mock.patch.object(site, "_collect_card", lambda p: []), \
+                mock.patch.object(site.pressing, "click") as click:
+            with self.assertRaises(site.ListStopped) as stop:
+                site.collect_download_docs(page)
+        self.assertNotIsInstance(stop.exception, NOT_ENGLISH)
+        self.assertIn("the guard refused its Load more button", str(stop.exception))
+        self.assertEqual(click.call_count, 0)
+
+    # -- privacy ----------------------------------------------------------
+    def test_the_real_failure_file_holds_the_reason_and_never_the_language(self):
+        page = LangPage("zz-QZXK", GERMAN_ROWS)
+        app, failures = built_app(self)
+        app._failures = failures
+        del app.write_failure
+        app, code, said, failures, spies = self.run_app(page, app=app)
+        self.assertEqual(code, 1)
+        files = list(app.paths.diagnostics.glob("*.json"))
+        self.assertEqual(len(files), 1, files)
+        text = files[0].read_text(encoding="utf-8")
+        report = json.loads(text)
+        self.assertEqual(report["reason"], LANGUAGE_REASON)
+        self.assertEqual(report["step"], "check the page language")
+        self.assertIs(report["extra"]["page_shows_another_language"], True)
+        self.assertNotIn("qzxk", text.lower())
+        from paperpull_core import failure
+        self.assertNotIn("qzxk", " ".join(failure.summarize(report)).lower())
+        self.assertNotIn("qzxk", said.lower())
+
+    def test_diagnose_on_a_german_page_presses_nothing_and_says_yes_or_no(self):
+        self.addCleanup(site.set_private_words, [])
+        page = LangPage("de", GERMAN_ROWS, more="Mehr laden")
+        with mock.patch.object(site, "survey", lambda page: {}):
+            app, code, said, failures, spies = self.run_app(page, mode="diagnose")
+        self.assertIsNone(code)
+        self.assertEqual((spies["click"].call_count, spies["press_once"].call_count, page.presses),
+                         (0, 0, 0))
+        info = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
+        self.assertNotIn("error", info)
+        self.assertIs(info["page_shows_another_language"], True)
+
+    # -- census -------------------------------------------------------------
+    def test_every_failure_reason_is_its_own(self):
+        source = (HERE / "coinbase_docs.py").read_text(encoding="utf-8")
+        reasons = re.findall(r"""write_failure\(\s*["'][^"']+["']\s*,\s*["']([^"']+)["']""", source)
+        self.assertIn(LANGUAGE_REASON, reasons)
+        self.assertEqual(len(reasons), len(set(reasons)), reasons)

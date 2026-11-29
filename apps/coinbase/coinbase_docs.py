@@ -88,6 +88,13 @@ def persistable(url: str) -> str:
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 
 
+def _counts(found) -> tuple:
+    """(statements, tax documents) among the RawDocs a listing read, so a
+    message says each apart and 0 statements shows."""
+    taxes = sum(1 for r in found if getattr(r, "kind", "") == "tax")
+    return len(found) - taxes, taxes
+
+
 def ask(prompt: str) -> str:
     try:
         return input(prompt)
@@ -489,6 +496,10 @@ class App:
             docs = site.collect_download_docs(page)
         except site.SessionExpired:
             self.session_ended()
+        except site.NotEnglish as other:
+            # Nothing was pressed, read or recorded, and the listing stays
+            # noted as one that stopped, so a Resume does not call it whole.
+            self.not_english(other)
         except site.CardListUnread as unread:
             # The card statements could not be read whole. The monthly
             # statements and tax documents listed are kept and taken on this
@@ -499,7 +510,8 @@ class App:
             docs, card_unread = unread.docs, True
             print(f"\n!! The Coinbase One Card statements could not be read, since {unread}.")
             print("   None of them is listed on this run, and they are left for the next one.")
-            print(f"   The {len(unread.docs)} account statement(s) and tax document(s) listed are")
+            statements, taxes = _counts(unread.docs)
+            print(f"   The {statements} account statement(s) and {taxes} tax document(s) listed are")
             print("   kept and taken as usual, and the run then stops as one that did not finish.")
             self.write_failure("read the card statements list", "the card list could not be read")
         except site.ListStopped as stop:
@@ -509,7 +521,9 @@ class App:
                 self._record_rawdoc(r, site.BILLING_URL)
             self.discovery.save()
             print(f"\n!! The list of statements and tax documents stopped partway, since {stop}.")
-            print(f"   The {len(stop.docs)} document(s) listed before it stopped are kept,")
+            statements, taxes = _counts(stop.docs)
+            print(f"   The {statements} statement(s) and {taxes} tax document(s) listed before")
+            print("   it stopped are kept,")
             print("   and this run stops rather than call the list read. Run it again.")
             self.write_failure("read the list", "the list stopped partway")
             raise SystemExit(1)
@@ -560,6 +574,21 @@ class App:
         print("\n!! The Coinbase One Card statements could not be read on this run, so")
         print("   none of them was listed or taken, and this run stops as one that did")
         print("   not finish. Run it again later to take them.")
+        raise SystemExit(1)
+
+    def not_english(self, stop) -> None:
+        """Stop the run because Coinbase shows its pages in a language other
+        than English, which this app cannot read (#257). It stops before
+        anything is pressed or fetched on that page, and nothing from it is
+        saved. The failure file says so in its own words, with yes or no
+        facts only and never the language the page named."""
+        log.info("the page is not in English: %s", stop)
+        print("\n!! Coinbase is showing its pages in a language other than English, so this")
+        print("   run stops here. PaperPull reads Coinbase in English only. Set Coinbase's")
+        print("   language to English in your Coinbase settings, then run this again.")
+        print("   Nothing was pressed on that page, and nothing from it was saved.")
+        self.write_failure("check the page language", "the page shows another language",
+                           extra={"page_shows_another_language": True})
         raise SystemExit(1)
 
     def session_ended(self) -> None:
@@ -661,6 +690,10 @@ class App:
                 # Signed out on the way to a card statement, which the
                 # account holder answers by signing in again.
                 self.session_ended()
+            except site.NotEnglish as other:
+                # The page turned to another language. Every document after
+                # this one reads the same page, so the run stops here.
+                self.not_english(other)
             except site.ListStopped as stop:
                 # The statements page or the tax list could not be read
                 # again for this document. Every document after it reads the
@@ -1076,6 +1109,11 @@ class App:
             info["landed_on"] = site.redact(page.url)
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
+            # Yes or no only, never the language the page names (#257).
+            try:
+                info["page_shows_another_language"] = not site.page_language(page)[1]
+            except site.ListStopped:
+                info["page_shows_another_language"] = None
             site.set_private_words([self.config.get("owner", "")])
             info["survey"] = site.survey(page)
             if found:

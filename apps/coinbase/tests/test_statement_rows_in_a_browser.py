@@ -100,3 +100,82 @@ def test_a_card_row_that_does_not_start_with_its_month_reads_nothing(page):
 def test_the_transactions_pdf_buttons_are_not_card_rows(page):
     page.set_content(statements("<span>September 2031</span>"))
     assert site._card_rows(page) == []
+
+
+# -- a page not in English (#257) ---------------------------------------------
+# The statements page as drawn in another language, with its Load more. The
+# language is read from the html element as the page names it. Invented.
+
+# The language stop, or on code without it a class nothing raises, so a
+# test run there fails on what the page did rather than on a missing name.
+NOT_ENGLISH = getattr(site, "NotEnglish", type("NotEnglishMissing", (Exception,), {}))
+
+
+def statements_in(lang, *rows: str, more: str = "") -> str:
+    """The statements page with `lang` on its html element (None for no lang
+    attribute at all) and, when `more` is given, a Load more reading it."""
+    attr = "" if lang is None else " lang='%s'" % lang
+    button = ("<button type='button' data-testid='load-more'>%s</button>" % more) if more else ""
+    return ("<!doctype html><html%s><body><main><div class='list'>%s</div>%s</main></body></html>"
+            % (attr, "".join("<div class='row'>%s%s</div>" % (r, BUTTONS) for r in rows), button))
+
+
+@pytest.fixture()
+def nothing_fetched(monkeypatch):
+    """The statements page taken as open, and every fetch and press refused
+    loudly, so a test sees that the language stop comes first."""
+    def refused(*a, **kw):
+        raise AssertionError("asked for something on a page that is not in English")
+    monkeypatch.setattr(site, "goto_documents", lambda p: True)
+    monkeypatch.setattr(site, "_get_json", refused)
+    monkeypatch.setattr(site, "_collect_card", refused)
+    monkeypatch.setattr(site.pressing, "click", refused)
+    monkeypatch.setattr(site.pressing, "press_once", refused)
+    monkeypatch.setattr(site, "LOAD_MORE_LOOK_AGAIN_MS", 10)
+
+
+def test_a_german_page_is_refused_before_its_load_more(page, nothing_fetched):
+    page.set_content(statements_in("de", "<span>Letzte 30 Tage</span>", "<span>Oktober 2026</span>",
+                                   more="Mehr laden"))
+    with pytest.raises(NOT_ENGLISH):
+        site.collect_download_docs(page)
+
+
+def test_a_german_page_whose_months_read_as_english_is_refused(page, nothing_fetched):
+    page.set_content(statements_in("de", "<span>November 2026</span>", "<span>September 2026</span>",
+                                   "<span>August 2026</span>", more="Mehr laden"))
+    with pytest.raises(NOT_ENGLISH) as stop:
+        site.collect_download_docs(page)
+    assert not isinstance(stop.value, site.ListStopped)
+
+
+@pytest.mark.parametrize("lang", ["de", "de-DE", "DE", "fr", "es-419", "nl-BE",
+                                  "english", "eng", "enx", "en_US", "zz-QZXK"])
+def test_a_page_in_another_language_is_refused(page, lang):
+    page.set_content(statements_in(lang, "<span>Last 30 days</span>", "<span>September 2026</span>"))
+    with pytest.raises(NOT_ENGLISH):
+        site.ensure_english(page)
+
+
+@pytest.mark.parametrize("lang", ["en", "en-US", "en-GB", "EN-us", " en "])
+def test_an_english_page_reads_as_today(page, lang):
+    page.set_content(statements_in(lang, "<span>Last 30 days</span>", "<span>September 2026</span>",
+                                   "<span>August 2026</span>"))
+    site.ensure_english(page)
+    docs = site._collect_statements(page, "2026-08-03", date(2026, 10, 11))
+    assert [d.date_text for d in docs] == ["2026-09-30", "2026-08-31"]
+
+
+@pytest.mark.parametrize("lang", ["", None])
+def test_no_language_with_the_english_row_is_english(page, lang):
+    page.set_content(statements_in(lang, "<span>Last 30 days</span>", "<span>September 2026</span>",
+                                   "<span>August 2026</span>"))
+    assert site.page_language(page) == (False, True)
+    site.ensure_english(page)
+
+
+@pytest.mark.parametrize("lang", ["", None])
+def test_no_language_without_the_english_row_is_refused(page, nothing_fetched, lang):
+    page.set_content(statements_in(lang, "<span>Letzte 30 Tage</span>", "<span>Oktober 2026</span>"))
+    with pytest.raises(NOT_ENGLISH):
+        site.collect_download_docs(page)
