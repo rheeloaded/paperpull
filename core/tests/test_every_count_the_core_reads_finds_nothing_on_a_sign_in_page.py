@@ -108,6 +108,8 @@ PAGES = {"sign-in page": SIGN_IN, "security check": CHECK, "sign-in page with da
 # as an error and no count.
 REFUSALS = frozenset({"SessionExpired", "ListStopped", "NotBuilt", "RuntimeError",
                       "Error", "TimeoutError"})
+# The refusals whose subclasses an app makes for a stop of its own.
+REFUSED_BY_KIND = frozenset({"SessionExpired", "ListStopped"})
 
 # The readers the core reads the work of that are handed something this
 # cannot make, with what each reads and what was measured. They are not run.
@@ -341,7 +343,11 @@ def _found(fn, browser, html, kws=()):
         try:
             got = fn(pg, **dict(kws))
         except Exception as e:
-            if type(e).__name__ not in REFUSALS:
+            # A stop an app makes of ListStopped or SessionExpired, such as
+            # Ziply's BillingStalled (#251), refuses as they do. No wider
+            # family counts, so RuntimeError's own kinds still say they raised.
+            kinds = {c.__name__ for c in type(e).__mro__}
+            if type(e).__name__ not in REFUSALS and not kinds & REFUSED_BY_KIND:
                 return "raised %s" % type(e).__name__
             # Three apps write what a stopped list carries into the list
             # the core reads.
