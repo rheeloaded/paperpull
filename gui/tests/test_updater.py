@@ -296,16 +296,19 @@ def test_the_log_names_both_versions_and_that_the_new_app_opened(tmp_path):
     parent, old, new, work, log = _swap(tmp_path, _gone_pid())
     lines = log.read_text().splitlines()
     assert "from 0.64.0 to 0.66.0" in lines
-    assert "replaced, %s is now 0.66.0" % old in lines
+    assert "replaced, the app is now 0.66.0" in lines
     assert "asked macOS to open 0.66.0" in lines
+    # A log someone attaches to an issue names no folder of theirs.
+    assert str(tmp_path) not in log.read_text()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the swap script is for the Mac")
 def test_the_log_says_when_macos_will_not_open_the_new_app(tmp_path):
     parent, old, new, work, log = _swap(tmp_path, _gone_pid(), open_fails=True)
     lines = log.read_text().splitlines()
-    assert "replaced, %s is now 0.66.0" % old in lines
-    assert "macOS would not open %s, open it from Applications" % old in lines
+    assert "replaced, the app is now 0.66.0" in lines
+    assert "macOS would not open the app, open it from Applications" in lines
+    assert str(tmp_path) not in log.read_text()
     assert not any(line.startswith("asked macOS to open") for line in lines)
 
 

@@ -41,7 +41,7 @@ Tualatin Water, Ziply Fiber, TreasuryDirect and Uber each get a repair.
   and Canadian store orders alike, each named by its order number. It reads
   the store's own Order History list from inside the signed-in browser and
   clicks nothing. A receipt is saved only when it prints its order number
-  and date. Cancelled orders have only an unpaid invoice, so they are
+  and date. Canceled orders have only an unpaid invoice, so they are
   counted and not saved. A list that hands back a page it gave before stops
   the run rather than calling itself whole. Port 9330.
 - **AliExpress, a new app (#263, thanks @davidrudnick).** It saves every

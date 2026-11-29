@@ -74,7 +74,7 @@ signed installer and automatic updates. Or download it free from the
 [Releases page](https://github.com/rheeloaded/paperpull/releases). Nothing
 is held back from the free build. See [Support](#support).
 
-Ninety-four providers are supported today, all built on the same pattern.
+One hundred providers are supported today, all built on the same pattern.
 Six more, SBA, American Family, Stripe, FedEx, Trade Republic and Raisin, are built and
 waiting for someone with an account to
 test them ([#28](https://github.com/rheeloaded/paperpull/issues/28),
@@ -188,7 +188,7 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`tsp`](apps/tsp) | Thrift Savings Plan | United States | Participant statements, 1099-R | Secure Mailbox API from inside the page, nothing clicked; downloading marks the message read |
 | [`tualatin`](apps/tualatin) | City of Tualatin, Oregon (water, sewer, stormwater) | United States | Monthly utility bills, the two years CivicPay Online lists | **Built and run on a contributor's own account, 24 bills listed and the newest saved by a Pilot.** Activity's Billing rows, each bill's print page drawn as a PDF with its scripts taken out, nothing clicked |
 | [`uber`](apps/uber) | Uber (rides and Uber Eats) | United States, may work elsewhere | Ride receipts and Uber Eats order receipts | **Built and run on the maintainer's own account, 24 receipts.** The trip list and the Uber Eats order list from inside each signed-in page, Uber's own receipt PDF for each paid purchase, checked for its receipt ID, nothing clicked, real Edge/Chrome |
-| [`ubiquiti`](apps/ubiquiti) | Ubiquiti Store | United States, may work elsewhere | Order receipts | **Built on the contributor's own account, a full run saved all 14 receipts.** The store's own order list and each paid order's receipt PDF, fetched from inside the signed-in browser, checked for its order number and date, nothing clicked. Cancelled orders are counted, not saved |
+| [`ubiquiti`](apps/ubiquiti) | Ubiquiti Store | United States, may work elsewhere | Order receipts | **Built on the contributor's own account, a full run saved all 14 receipts.** The store's own order list and each paid order's receipt PDF, fetched from inside the signed-in browser, checked for its order number and date, nothing clicked. Canceled orders are counted, not saved |
 | [`ukg`](apps/ukg) | UKG Pro / UltiPro | United States | **Pay statements** | Per-employer tenant; JSON-API, nothing clicked |
 | [`united`](apps/united) | United Airlines | United States, may work elsewhere | Flight and purchase receipts | **Built on the contributor's own account, a full run saved 19 of 20 receipts.** Printed from the receipts page's own receipt for each reservation (every traveler in one PDF) and each seat or bag purchase, checked for its number, date and tickets. Presses only "View receipt" and "Load more results", in a background tab |
 | [`ups`](apps/ups) | UPS Billing Center | United States | Shipping invoices | **Built on the maintainer's own account.** The Billing Center's own invoice list and download from inside the page, nothing clicked |

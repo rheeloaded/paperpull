@@ -533,13 +533,13 @@ rm -rf "$BAK"
 if mv "$OLD" "$BAK"; then
   if mv "$NEW" "$OLD"; then
     rm -rf "$BAK"
-    echo "replaced, $OLD is now $(version_of "$OLD")"
+    echo "replaced, the app is now $(version_of "$OLD")"
   else
     rm -rf "$NEW"
     if mv "$BAK" "$OLD"; then
       echo "could not put the new app in place, the old one is back"
     else
-      echo "could not put the new app in place, and the old one could not be put back, it is at $BAK"
+      echo "could not put the new app in place, and the old one could not be put back, it is beside it as $(basename "$BAK")"
     fi
   fi
 else
@@ -550,7 +550,7 @@ if [ -d "$OLD" ]; then
   if open "$OLD"; then  # macOS took the request, which is all open can say
     echo "asked macOS to open $(version_of "$OLD")"
   else
-    echo "macOS would not open $OLD, open it from Applications"
+    echo "macOS would not open the app, open it from Applications"
   fi
 fi
 [ -n "$HERE" ] && rm -rf "$HERE"
