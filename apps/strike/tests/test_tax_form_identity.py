@@ -39,7 +39,8 @@ def make_app(tmp_path, monkeypatch, forms):
     app.page = lambda: object()
     app._on_its_site = lambda: object()
     app.check_session = lambda page: None
-    app.write_failure = lambda *a, **kw: None
+    app.failures = []
+    app.write_failure = lambda *a, **kw: app.failures.append(a)
     monkeypatch.setattr(site, "ensure_statements", lambda page: True)
     monkeypatch.setattr(site, "list_statements", lambda page: [])
     monkeypatch.setattr(site, "list_tax_documents", lambda page: [dict(f) for f in forms])
@@ -143,3 +144,75 @@ def test_a_corrected_form_listed_in_place_of_a_saved_one_is_fetched_beside_it(
     asked.clear()
     run(app)
     assert set(tax_records(app)) == {saved_key, new_key} and asked == []
+
+
+SECOND = {"id": "corr-333", "year": 2025, "file_name": NAME}
+
+
+def test_a_second_correction_in_place_of_the_first_is_fetched_beside_both(
+        tmp_path, monkeypatch):
+    StrictDelivery().install(monkeypatch)
+    forms = [ORIGINAL]
+    app, asked = make_app(tmp_path, monkeypatch, forms)
+    run(app)
+    forms[:] = [CORRECTED]
+    run(app)
+    before = {k: Path(app.progress.get(k)["pdf_path"]).read_bytes() for k in tax_records(app)}
+    assert len(before) == 2
+
+    # A second correction replaces the first, under an id of its own.
+    forms[:] = [SECOND]
+    asked.clear()
+    run(app)
+    records = tax_records(app)
+    (new_key,) = set(records) - set(before)
+    assert records[new_key]["tax_id"] == "corr-333"
+    assert asked == ["corr-333"], "the second correction was never fetched"
+    assert app.progress.get(new_key)["downloaded_ok"]
+    for key, body in before.items():
+        assert Path(app.progress.get(key)["pdf_path"]).read_bytes() == body
+    assert {records[k]["tax_id"] for k in before} == {"orig-111", "corr-222"}
+
+    # The first correction comes back beside it, and keeps its own record.
+    forms[:] = [SECOND, CORRECTED]
+    asked.clear()
+    run(app)
+    assert set(tax_records(app)) == set(before) | {new_key} and asked == []
+
+
+def test_a_form_that_cannot_be_told_apart_is_held_and_said(tmp_path, monkeypatch):
+    StrictDelivery().install(monkeypatch)
+    forms = [ORIGINAL]
+    app, asked = make_app(tmp_path, monkeypatch, forms)
+    run(app)
+    forms[:] = [CORRECTED]
+    run(app)
+    known = set(tax_records(app))
+
+    # A row with no id at all, where two saved forms share its name and year.
+    forms[:] = [dict(SECOND, id="")]
+    asked.clear()
+    app.failures.clear()
+    app.stats["manual_review"] = 0
+    run(app)
+    assert asked == [] and set(tax_records(app)) == known
+    assert app.stats["manual_review"] == 1, "the form was passed over without a word"
+    assert app.failures, "no failure file was written"
+    assert all("QZX" not in str(part) for call in app.failures for part in call)
+
+
+def test_a_history_moved_without_its_ids_does_not_fetch_a_saved_form_again(
+        tmp_path, monkeypatch):
+    StrictDelivery().install(monkeypatch)
+    app, asked = make_app(tmp_path, monkeypatch, [ORIGINAL])
+    run(app)
+    (key,) = tax_records(app)
+    # As --minimal moves it, the saved record without Strike's id and no
+    # discovery at all.
+    rec = dict(app.progress.get(key))
+    rec.pop("tax_id")
+    app.progress.data = {key: rec}
+    app.discovery.data = {}
+    asked.clear()
+    run(app)
+    assert asked == [], "a form saved before was fetched again"

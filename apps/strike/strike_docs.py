@@ -442,8 +442,21 @@ class App:
                  "tax_id": t["id"]} for t in taxes]
         numbered = _told_apart(rows, self.discovery.data, id_field="tax_id",
                                saved=self.progress.data, key_of=tax_key)
+        held = 0
         for t, occ, sure in self._apart_from_saved(taxes, numbered):
+            if occ is None:
+                held += 1
+                continue
             n_new += self._record_doc(self.tax_doc(t, occ), sure)
+        if held:
+            # Never passed over without a word. Nothing is saved for it, and
+            # the run ends as one that needs looking at.
+            self.stats["manual_review"] += held
+            self.write_failure("tell the tax forms apart",
+                               "a tax form came with no id and could not be told apart "
+                               "from one saved")
+            print(f"  !! {held} tax form(s) came with no id and could not be told apart")
+            print("     from one already saved, so nothing was taken for them.")
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
@@ -477,35 +490,63 @@ class App:
         doc.category = doc_types.TAX
         return doc.key
 
+    def _tax_records_by_id(self) -> dict:
+        """Each tax form id a record holds, with the record's key and number,
+        a saved record's first. A saved record is known by the id it was
+        saved under."""
+        out = {}
+        for store, saved_only in ((self.progress, True), (self.discovery, False)):
+            for key, rec in store.data.items():
+                if not isinstance(rec, dict) or rec.get("kind") != "Tax":
+                    continue
+                if saved_only and not rec.get("downloaded_ok"):
+                    continue
+                tax_id = str(rec.get("tax_id") or "")
+                if tax_id and tax_id not in out:
+                    out[tax_id] = (key, int(rec.get("occurrence", 0) or 0))
+        return out
+
     def _saved_tax_id(self, key: str) -> str:
         """The id a saved tax form was saved under, or '' when that key
-        holds no saved form."""
+        holds no saved form or the id is not known, as in a history moved
+        with --minimal."""
         rec = self.progress.get(key) or {}
         if not rec.get("downloaded_ok"):
             return ""
         return str(rec.get("tax_id") or (self.discovery.get(key) or {}).get("tax_id") or "")
 
     def _apart_from_saved(self, taxes: List[dict], numbered) -> list:
-        """Each listed tax form with its number and whether it is sure,
-        with a sure form whose id is not the id of the saved form at its
-        key moved to a key of its own.
+        """Each listed tax form with its number and whether it is sure, the
+        number None for a form held back.
 
-        told_apart takes a form listed in place of a saved one, with no
-        form alike beside it, for the saved one. When Strike drops a saved
-        1099 and lists a corrected one under a new id, that form would be
-        skipped as downloaded and never fetched. Its id says it is another
-        form, so it takes the lowest number no record of its name and year
-        holds, and is saved beside the old one."""
+        A form is known by Strike's id, whatever told_apart says of it. A
+        form whose id a record holds keeps that record. One whose id no
+        record holds is new. It keeps the number told_apart gave it unless a
+        form saved under another id holds that number, and otherwise takes the lowest number
+        no record of its name and year holds, so it is fetched and saved
+        beside the others, never over them. told_apart alone takes a
+        correction listed in place of a saved form for the saved one, and
+        is unsure of a second correction listed in place of the first, and
+        either way the new form was never fetched.
+
+        A form with no id that told_apart is unsure of is held, never taken
+        for a saved one and never passed over without a word."""
+        by_id = self._tax_records_by_id()
         taken = set(self.discovery.data) | set(self.progress.data)
         out = []
         for t, (occ, sure) in zip(taxes, numbered):
-            saved_id = self._saved_tax_id(self._tax_key(t, occ))
-            if sure and saved_id and saved_id != t["id"]:
+            tax_id = str(t.get("id") or "")
+            if not tax_id:
+                out.append((t, occ if sure else None, sure))
+                continue
+            if tax_id in by_id:
+                occ = by_id[tax_id][1]
+            elif self._saved_tax_id(self._tax_key(t, occ)) not in ("", tax_id):
                 occ = 0
                 while self._tax_key(t, occ) in taken:
                     occ += 1
             taken.add(self._tax_key(t, occ))
-            out.append((t, occ, sure))
+            out.append((t, occ, True))
         return out
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
