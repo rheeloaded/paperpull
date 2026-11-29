@@ -508,6 +508,15 @@ class Call:
         # What the page's own answer said of itself, which every other
         # answer has to say too (_post_list).
         self.status = answer.get("status")
+        # The value the page's own call sent for an account, by the value
+        # the list names it by, when the two differ (#248). The listed value
+        # stays the account's identity and the sent one is only ever sent.
+        self.sent = {}
+
+    def sent_for(self, account: dict) -> str:
+        """What the page's own call sends for this account when the list
+        names it another way, or ""."""
+        return self.sent.get(account.get(self.account_key), "")
 
     @property
     def accounts(self) -> list:
@@ -577,10 +586,56 @@ def account_key_of(body: dict, answer: dict) -> str:
     return k
 
 
+def sent_key_of(body, answer) -> Tuple[str, str]:
+    """The name the body gives the account by and the value it sends, when
+    account_key_of cannot tell but the list names one account only, shown
+    as current, under that name in other text (#248). With one account
+    there is no other the value could be, so the field is the key, the
+    sent value is what a list body sends, and the listed value stays the
+    account's identity. ("", "") otherwise, and always for two or more
+    accounts."""
+    if not isinstance(body, dict) or not isinstance(answer, dict):
+        return "", ""
+    others = [k for k in body if k not in BODY_NAMES]
+    if len(others) != 1:
+        return "", ""
+    k = others[0]
+    accounts = answer.get("accountList")
+    if not isinstance(accounts, list) or len(accounts) != 1 or not isinstance(accounts[0], dict):
+        return "", ""
+    account = accounts[0]
+    if account.get("selected") is not True:
+        return "", ""
+    sent, listed = body.get(k), account.get(k)
+    if not (isinstance(sent, str) and sent.strip() and isinstance(listed, str) and listed.strip()):
+        return "", ""
+    return k, sent
+
+
+def sent_and_listed_facts(sent: str, listed: str, rows, k: str) -> dict:
+    """How the value the body sent and the value the list names the current
+    account by differ, and how many of the first answer's rows carry the
+    field, the listed value and the sent value (the same text), as yes or
+    no and counts and never a value (#248). The number of letters counts
+    every character."""
+    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    return {
+        "field_text_same_but_for_ends": sent.strip() == listed.strip(),
+        "field_text_same_but_for_letter_kind": sent.casefold() == listed.casefold(),
+        "field_text_either_inside_the_other": sent in listed or listed in sent,
+        "field_text_same_number_of_letters": len(sent) == len(listed),
+        "rows_with_the_account_field": sum(1 for r in rows if k in r),
+        "rows_with_the_current_account_text": sum(1 for r in rows if r.get(k) == listed),
+        "rows_with_the_same_text": sum(1 for r in rows if r.get(k) == sent)}
+
+
 def account_key_facts(body, answer) -> dict:
     """Which of account_key_of's four ways left it without a name, as
-    counts and yes or no, for the failure file and Diagnose (#248). No
-    name or value from the body or the list is kept. Never raises."""
+    counts and yes or no, for the failure file and Diagnose (#248). When
+    the field is text in the body and in the current account, also how the
+    two differ (sent_and_listed_facts), and a Call sent_key_of let through
+    carries the same facts. No name or value from the body or the list is
+    kept. Never raises."""
     body = body if isinstance(body, dict) else {}
     accounts = answer.get("accountList") if isinstance(answer, dict) else None
     accounts = [a for a in accounts if isinstance(a, dict)] if isinstance(accounts, list) else []
@@ -601,6 +656,10 @@ def account_key_facts(body, answer) -> dict:
         facts["current_account_has_that_field"] = len(selected) == 1 and k in selected[0]
         facts["current_account_has_the_same_text"] = (len(selected) == 1 and text
                                                     and selected[0].get(k) == value)
+        listed = selected[0].get(k) if len(selected) == 1 else None
+        if text and isinstance(listed, str) and listed:
+            facts.update(sent_and_listed_facts(
+                value, listed, answer.get("documentList") if isinstance(answer, dict) else None, k))
     else:
         facts["other_fields_also_in_an_account"] = sum(
             1 for k in others if any(k in a for a in accounts))
@@ -1427,7 +1486,11 @@ def learn(page, wait_ms: int = 25000, form: bool = True, press_link: bool = True
             raise NotLearned("the statements page made no list call this app knows")
         if not got.get("body"):
             raise NotLearned("the list call's body was not one this app can read")
-        key = account_key_of(got["body"], got["answer"])
+        key, sent = account_key_of(got["body"], got["answer"]), ""
+        if not key:
+            # One account only, named one way in the list and sent another
+            # by the page's own call (#248).
+            key, sent = sent_key_of(got["body"], got["answer"])
         if not key:
             # Which of the four ways it was, in counts, so the failure file
             # and Diagnose say what the next round needs (#248).
@@ -1477,6 +1540,11 @@ def learn(page, wait_ms: int = 25000, form: bool = True, press_link: bool = True
                  links_with_no_row=len(links) - matched, **pressed)
     call = Call(got["url"], got["headers"], got["body"], key, got["answer"], template, len(links),
                 link_host=hosts.pop() if len(hosts) == 1 else "", facts=facts)
+    if sent:
+        listed = call.accounts[0][key]
+        call.sent = {listed: sent}
+        call.facts.update(account_key_facts(got["body"], got["answer"]),
+                          account_field_read_with_another_text=True)
     if call.template is not None and not call.link_host:
         call.template = None
     if form and call.template is None and _all_by_script(facts):
@@ -1683,18 +1751,21 @@ def _post_list(page, call: Call, body: dict) -> dict:
     return answer
 
 
-def statement_row(row, account: dict, key: str, category_id: str, year: str = "") -> Optional[dict]:
+def statement_row(row, account: dict, key: str, category_id: str, year: str = "",
+                  sent: str = "") -> Optional[dict]:
     """One statement of the list, or None for a row of another category or
     another account. Raises ValueError for a statement row it cannot read,
     so the list is never taken as whole without it. `year` is the year the
-    list was asked for, which is where its download looks for it again."""
+    list was asked for, which is where its download looks for it again.
+    `sent` is what the page's own call sends for the account when the list
+    names it another way (#248). A row may carry either value, exactly."""
     if not isinstance(row, dict):
         raise ValueError("a row that is not a record")
     if not str(row.get("docCategoryId") or ""):
         raise ValueError("a row that names no category")
     if str(row.get("docCategoryId")) != category_id:
         return None
-    if key in row and row.get(key) != account.get(key):
+    if key in row and row.get(key) != account.get(key) and not (sent and row.get(key) == sent):
         # A statement of another account in this account's answer, or the
         # account written another way. Neither is taken as this one's.
         raise ValueError("a statement under another account's key")
@@ -1712,7 +1783,9 @@ def statement_row(row, account: dict, key: str, category_id: str, year: str = ""
 
 def _body_for(call: Call, account: dict, year: str) -> dict:
     body = dict(call.body)
-    body[call.account_key] = account[call.account_key]
+    # The page's own value for the account, which is the listed one unless
+    # the page sends it another way (#248).
+    body[call.account_key] = call.sent_for(account) or account[call.account_key]
     body["docCategoryId"] = call.statements_category
     body["year"] = year
     return body
@@ -1725,7 +1798,8 @@ def list_account_year(page, call: Call, account: dict, year: str) -> Tuple[List[
     rows, unread = [], 0
     for row in answer.get("documentList") or []:
         try:
-            got = statement_row(row, account, call.account_key, call.statements_category, year)
+            got = statement_row(row, account, call.account_key, call.statements_category, year,
+                                sent=call.sent_for(account))
         except ValueError:
             unread += 1
             continue
@@ -1784,7 +1858,8 @@ def fresh_row(page, call: Call, account_ref: str, year: str, document_id: str) -
             if isinstance(row, dict) and row.get("docId") == document_id:
                 try:
                     ok = statement_row(row, account, call.account_key,
-                                       call.statements_category, year)
+                                       call.statements_category, year,
+                                       sent=call.sent_for(account))
                 except ValueError:
                     return None
                 return row if ok is not None else None

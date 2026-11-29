@@ -939,3 +939,52 @@ def test_the_survey_of_another_page_reads_no_list():
     page = sb.Bank(url="https://secure.bankofamerica.com/myaccounts/overview/")
     report = site.survey(page, dwell_ms=0)
     assert report["list"]["stopped"] == "NotThere" and page.reloads == 0
+
+
+# -- One account whose sent value differs from its listed value (#248) ---------
+
+def test_a_statement_refused_on_one_account_sent_another_way_fails_alone():
+    page = sb.sent_another_way(sb.Bank())
+    site.learned(page, form=True)
+    page.pdf_status = 401
+    assert take_january(page) == (b"", "")
+    assert [u[len(sb.LINK_BASE):] for u in page.pdfs] == ["DOC000000000101"]
+    assert [(c["body"][sb.KEY], c["body"]["year"]) for c in page.lists] == [
+        (sb.SENT, "2026"), (sb.SENT, "2026")]
+
+
+def test_a_statement_and_then_the_list_refused_on_one_account_sent_another_way_is_a_sign_out():
+    page = sb.sent_another_way(SignsOutAtTheStatement())
+    site.learned(page, form=True)
+    page.ends = True
+    page.pdf_status = 401
+    with pytest.raises(site.SessionExpired):
+        take_january(page)
+    assert len(page.lists) == 2
+
+
+def test_the_sent_value_is_never_an_accounts_identity():
+    page = sb.sent_another_way(sb.Bank())
+    call = site.learned(page, form=True)
+    before = len(page.lists)
+    assert site.fresh_row(page, call, sb.SENT, "2026", "DOC000000000101") is None
+    assert len(page.lists) == before
+    assert site.document_bytes(page, account_ref=sb.SENT, date="2026-01-15",
+                               document_id="DOC000000000101", year="2026") == (None, "")
+    assert not page.pdfs
+
+
+def test_learned_again_the_account_keeps_its_listed_value():
+    page = sb.sent_another_way(sb.Bank(), carry="K-ALPHA-0001")
+    first = [r["account_ref"] for r in site.collect_documents(page)]
+    site.forget()
+    again = [r["account_ref"] for r in site.collect_documents(page)]
+    assert first == again == ["K-ALPHA-0001"] * 3
+    site.forget()
+    # The page sends the listed value itself now.
+    page.first_body = dict(page.first_body, **{sb.KEY: "K-ALPHA-0001"})
+    rows = page.listed["documentList"]
+    page.answer_list = lambda body: [r for r in rows if r["date"][:4] == body.get("year")]
+    now = [r["account_ref"] for r in site.collect_documents(page)]
+    assert now == ["K-ALPHA-0001"] * 3
+    assert site.learn(page).facts.get("account_field_read_with_another_text") is None

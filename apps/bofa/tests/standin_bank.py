@@ -228,6 +228,38 @@ def script_links(rows):
              "href": PAGE_URL + "#", "raw": "#", "data": []} for r in rows]
 
 
+# What the page #248 met sends for its one account, where the list names
+# that account K-ALPHA-0001.
+SENT = "S-SENT-ALPHA-01"
+
+
+def sent_another_way(page, carry=SENT, extra=None):
+    """The page crazyhorse90210's run met (#248). The list names one
+    account, selected, as K-ALPHA-0001, while the page's own call sends
+    SENT for it. The list answers that account's statements only to SENT,
+    and none to K-ALPHA-0001, so a body that still sends the listed value
+    reads as an empty account. Each row's field holds `carry`, or no field
+    at all for None. `extra` maps a year to rows added to its answer."""
+    one = dict(ACCOUNTS[0], selected=True)
+
+    def rows_of(year):
+        out = []
+        for r in STATEMENTS[("K-ALPHA-0001", year)]:
+            r = dict(r)
+            if carry is None:
+                r.pop(KEY)
+            else:
+                r[KEY] = carry
+            out.append(r)
+        return out + list((extra or {}).get(year, []))
+
+    page.listed = answer(rows_of("2026") + rows_of("2025"), [one])
+    page.first_body = {KEY: SENT, "docCategoryId": "CAT-STMT", "lang": "en", "year": "2026"}
+    page.opened_body = dict(page.first_body)
+    page.answer_list = lambda body: rows_of(body.get("year")) if body.get(KEY) == SENT else []
+    return page
+
+
 PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "set_checked", "fill", "type",
            "press", "select_option", "dispatch_event", "set_input_files"}
 

@@ -194,3 +194,206 @@ def test_diagnose_says_the_same_facts(tmp_path, monkeypatch, capsys):
         assert listed[k] == v, k
     for value in SECRETS:
         assert value not in written, value
+
+
+# -- One account whose sent value differs from its listed value (#248) ---------
+# The 0.71.0 run of #248. The list named one account, selected, and the
+# body's one other field was text on both sides, but not the same text.
+
+SENT = sb.SENT
+NEW_FACTS = ("field_text_same_but_for_ends", "field_text_same_but_for_letter_kind",
+             "field_text_either_inside_the_other", "field_text_same_number_of_letters", "rows_with_the_account_field",
+             "rows_with_the_current_account_text", "rows_with_the_same_text")
+SENT_SECRETS = SECRETS + (SENT, "S-OTHER-9999")
+
+
+def one(carry=SENT, extra=None):
+    return sb.sent_another_way(sb.Bank(), carry, extra)
+
+
+def assert_kept_whole(facts):
+    assert all(isinstance(v, (int, bool)) for v in facts.values()), facts
+    # A failure file keeps a key of forty characters at most.
+    assert all(len(k) <= 40 for k in facts), facts
+    assert shape_tree(facts) == facts
+    assert all(shape_tree(k) == k for k in facts)
+    text = json.dumps(facts)
+    for value in SENT_SECRETS:
+        assert value not in text, value
+
+
+def test_one_account_sent_another_way_is_learned():
+    page = one()
+    call = site.learn(page)
+    assert call.account_key == KEY
+    assert [a[KEY] for a in call.accounts] == ["K-ALPHA-0001"]
+
+
+@pytest.mark.parametrize("carry", [SENT, "K-ALPHA-0001", None])
+def test_its_statements_are_listed_under_the_listed_value_asked_with_the_sent(carry):
+    page = one(carry)
+    rows = site.collect_documents(page)
+    assert len(rows) == 3
+    assert {r["account_ref"] for r in rows} == {"K-ALPHA-0001"}
+    assert page.lists and all(c["body"][KEY] == SENT for c in page.lists)
+
+
+def test_rows_of_either_form_in_one_answer_are_both_taken():
+    mixed = dict(sb.STATEMENTS[("K-ALPHA-0001", "2026")][0], docId="DOC000000000109",
+                 date="2026-03-15", **{KEY: "K-ALPHA-0001"})
+    page = one(SENT, extra={"2026": [mixed]})
+    rows = site.collect_documents(page)
+    assert len(rows) == 4 and {r["account_ref"] for r in rows} == {"K-ALPHA-0001"}
+
+
+@pytest.mark.parametrize("stray", ["S-OTHER-9999", "K-BRAVO-0002", SENT + " ", "s-sent-alpha-01",
+                                   " " + SENT, "K-ALPHA-0001 ", "k-alpha-0001"])
+def test_a_row_under_any_other_value_still_stops_the_list(stray):
+    bad = dict(sb.STATEMENTS[("K-ALPHA-0001", "2026")][0], docId="DOC000000000108",
+               **{KEY: stray})
+    page = one(SENT, extra={"2026": [bad]})
+    with pytest.raises(site.ListCut) as e:
+        site.collect_documents(page)
+    assert "could not be read" in str(e.value)
+
+
+def test_the_facts_of_the_accepted_way_are_counts():
+    page = one()
+    call = site.learn(page)
+    facts = call.facts
+    assert facts["account_field_read_with_another_text"] is True
+    for k in NEW_FACTS:
+        assert k in facts, k
+    assert facts["rows_with_the_account_field"] == 3
+    assert facts["rows_with_the_current_account_text"] == 0
+    assert facts["rows_with_the_same_text"] == 3
+    assert facts["field_text_same_but_for_ends"] is False
+    assert facts["field_text_same_but_for_letter_kind"] is False
+    assert facts["field_text_either_inside_the_other"] is False
+    assert facts["field_text_same_number_of_letters"] is (len(SENT) == len("K-ALPHA-0001"))
+    assert_kept_whole({k: facts[k] for k in NEW_FACTS + ("account_field_read_with_another_text",)})
+    assert shape_tree(facts) == facts
+    for value in SENT_SECRETS:
+        assert value not in json.dumps(facts), value
+
+
+def test_diagnose_says_the_accepted_ways_facts(tmp_path, monkeypatch, capsys):
+    page = one()
+    _attach(monkeypatch, page)
+    app_mod.main(["--diagnose", "--config", str(_config(tmp_path))])
+    capsys.readouterr()
+    written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(encoding="utf-8")
+    listed = json.loads(written)["survey"]["list"]
+    assert "stopped" not in listed and listed["accounts"] == 1
+    assert listed["account_field_read_with_another_text"] is True and listed["rows_with_the_same_text"] == 3
+    for value in SENT_SECRETS:
+        assert value not in written, value
+
+
+@pytest.mark.parametrize("sent,strip,case,inside,length", [
+    ("k-alpha-0001", False, True, False, True),
+    ("K-ALPHA-0001 ", True, False, True, False),
+    ("XK-ALPHA-0001X", False, False, True, False),
+    ("K-ALPHA-0009", False, False, False, True),
+])
+def test_how_near_the_sent_value_is_said_in_yes_or_no(sent, strip, case, inside, length):
+    page = one()
+    page.first_body = dict(page.first_body, **{KEY: sent})
+    facts = site.learn(page).facts
+    assert facts["field_text_same_but_for_ends"] is strip
+    assert facts["field_text_same_but_for_letter_kind"] is case
+    assert facts["field_text_either_inside_the_other"] is inside
+    assert facts["field_text_same_number_of_letters"] is length
+
+
+@pytest.mark.parametrize("selected", [False, None, "true", 1, "missing"])
+def test_one_account_not_shown_as_current_still_stops(selected):
+    page = one()
+    a = dict(page.listed["accountList"][0])
+    if selected == "missing":
+        a.pop("selected")
+    else:
+        a["selected"] = selected
+    page.listed["accountList"] = [a]
+    e = stopped(page)
+    assert e.reason == "the list gives its account in a form this cannot read"
+    assert e.facts["accounts_shown_as_current"] == 0
+    assert not page.lists
+    assert_kept_whole(e.facts)
+
+
+@pytest.mark.parametrize("value", [12345678, ["x"], None, "", "   ", "\t"])
+def test_one_account_and_a_body_value_that_is_not_text_still_stops(value):
+    page = one()
+    page.first_body = dict(page.first_body, **{KEY: value})
+    stopped(page)
+    assert not page.lists
+
+
+@pytest.mark.parametrize("value", ["missing", None, 7, "", "  "])
+def test_one_account_whose_field_is_not_text_still_stops(value):
+    page = one()
+    a = dict(page.listed["accountList"][0])
+    if value == "missing":
+        a.pop(KEY)
+    else:
+        a[KEY] = value
+    page.listed["accountList"] = [a]
+    with pytest.raises(site.NotLearned):
+        site.learn(page)
+    assert not page.lists
+
+
+def test_two_accounts_and_a_body_value_of_neither_still_stop():
+    page = one()
+    page.listed["accountList"] = accounts(True, False)
+    e = stopped(page)
+    assert e.facts["accounts_in_the_list"] == 2
+    for k in NEW_FACTS:
+        assert k in e.facts, k
+    assert e.facts["rows_with_the_same_text"] == 3
+    assert_kept_whole(e.facts)
+
+
+def test_two_accounts_and_the_body_naming_the_one_not_current_still_stop():
+    page = bank(body=dict(GOOD_BODY, **{KEY: "K-BRAVO-0002"}))
+    stopped(page)
+    assert not page.lists
+
+
+def test_one_account_and_a_second_body_field_still_stops():
+    page = one()
+    page.first_body = dict(page.first_body, zqxHandle="ZZ-INVENTED-9")
+    e = stopped(page)
+    assert e.facts["other_list_fields"] == 2
+
+
+def test_a_run_on_two_accounts_and_a_mismatch_writes_the_new_counts(tmp_path, monkeypatch, capsys):
+    page = one()
+    page.listed["accountList"] = accounts(True, False)
+    _attach(monkeypatch, page)
+    try:
+        app_mod.main(["--pilot", "--config", str(_config(tmp_path))])
+    except SystemExit:
+        pass
+    out = capsys.readouterr().out
+    (written,) = list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
+    report = json.loads(written.read_text(encoding="utf-8"))
+    assert report["reason"] == "the list gives its account in a form this cannot read"
+    said = report["extra"]["postmortem"]
+    assert said["rows_with_the_same_text"] == 3 and said["field_text_same_number_of_letters"] is False
+    text = written.read_text(encoding="utf-8")
+    for value in SENT_SECRETS:
+        assert value not in text and value not in out, value
+
+
+@pytest.mark.parametrize("body,answer", [
+    (dict(GOOD_BODY, **{KEY: SENT}), {"accountList": ["K-ALPHA-0001"]}),
+    (dict(GOOD_BODY, **{KEY: "x" * 10240}), sb.answer([], [dict(sb.ACCOUNTS[0])])),
+    (dict(GOOD_BODY, **{KEY: SENT}), {"accountList": [dict(sb.ACCOUNTS[0])], "documentList": "abc"}),
+    (dict(GOOD_BODY, **{KEY: SENT}), {"accountList": [dict(sb.ACCOUNTS[0])],
+                                      "documentList": [None, 5, {KEY: 7}]}),
+])
+def test_the_new_facts_never_raise_either(body, answer):
+    facts = site.account_key_facts(body, answer)
+    assert isinstance(facts, dict) and shape_tree(facts) == facts

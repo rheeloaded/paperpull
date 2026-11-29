@@ -54,6 +54,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
   listed under a section are left out of later runs with a line that says
   so. Diagnose counts the section rows, and the failure file says which
   reason kept the tabs unread.
+- **Bank of America reads one account the page sends another way (#248,
+  thanks @crazyhorse90210).** A page that lists one account, shown as the
+  current one, and whose own list call sends a different value for it
+  stopped with "the list gives its account in a form this cannot read". With
+  one account there is no other the value could be, so every list is now
+  asked with the page's own value, the account keeps the value the list
+  names it by, and a statement row may carry either value exactly. Two or
+  more accounts that do not match still stop as before. The failure file and
+  Diagnose also say, as yes or no and counts, how the two values differ and
+  which one the rows carry.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

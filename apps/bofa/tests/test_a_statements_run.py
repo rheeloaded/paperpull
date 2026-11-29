@@ -735,3 +735,127 @@ def test_a_run_with_two_statements_tabs_stops_and_says_so(tmp_path, monkeypatch,
     assert report["reason"] == "several tabs are on the statements page"
     for tab in (first, second):
         assert tab.reloads == 0 and not tab.lists and not tab.pdfs and not tab.asked
+
+
+# -- One account whose sent value differs from its listed value (#248) ---------
+
+ONE_SAVED = ["2025-12-15 Bank of America Statement - Everyday Checking.pdf",
+             "2026-01-15 Bank of America Statement - Everyday Checking.pdf",
+             "2026-02-15 Bank of America Statement - Everyday Checking.pdf"]
+
+
+def nothing_says_the_sent_value(tmp_path, out):
+    assert sb.SENT not in out
+    for path in (tmp_path / "out").rglob("*"):
+        if path.is_file() and path.suffix in (".json", ".txt", ".log", ".csv"):
+            assert sb.SENT not in path.read_text(encoding="utf-8", errors="replace"), path
+
+
+def test_discover_on_one_account_sent_another_way_lists_it_under_its_listed_value(
+        tmp_path, bank, capsys):
+    sb.sent_another_way(bank)
+    assert run(tmp_path, "--discover") == 0
+    out = capsys.readouterr().out
+    known = records(tmp_path, "discovery.json")
+    assert len(known) == 3 and {r["account_ref"] for r in known.values()} == {"K-ALPHA-0001"}
+    note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
+    assert note["complete"] is True and result(out)["stopped"] == 0
+    assert bank.lists and all(c["body"][sb.KEY] == sb.SENT for c in bank.lists)
+    no_presses(bank)
+    nothing_says_the_sent_value(tmp_path, out)
+
+
+def test_pilot_on_one_account_sent_another_way_files_every_statement(tmp_path, bank, capsys):
+    sb.sent_another_way(bank)
+    assert run(tmp_path, "--pilot") == 0
+    out = capsys.readouterr().out
+    saved = sorted(p.name for p in (tmp_path / "out" / "Statements").glob("*.pdf"))
+    assert saved == ONE_SAVED and result(out)["new_files"] == 3
+    assert sorted(bank.pdfs) == sorted(sb.LINK_BASE + d for d in (
+        "DOC000000000091", "DOC000000000101", "DOC000000000102"))
+    assert all(c["body"][sb.KEY] == sb.SENT for c in bank.lists)
+    assert {r["account_ref"] for r in records(tmp_path).values()} == {"K-ALPHA-0001"}
+    no_presses(bank)
+    nothing_says_the_sent_value(tmp_path, out)
+
+
+def test_pilot_on_one_account_sent_another_way_by_script_links_files_them(tmp_path, bank, capsys):
+    sb.sent_another_way(bank)
+    bank.heading = bank.heading_on_reload = "shut"
+    bank.links = sb.script_links(bank.listed["documentList"])
+    assert run(tmp_path, "--pilot") == 0
+    out = capsys.readouterr().out
+    saved = sorted(p.name for p in (tmp_path / "out").rglob("*.pdf"))
+    assert saved == ONE_SAVED and result(out)["new_files"] == 3
+    assert [a for a in bank.asked if a[0] in sb.PRESSES] == [
+        ("click", "the Statements heading"), ("click", "a statement's Download PDF link")]
+    assert not [a for a in bank.asked if a[0] == "goto"]
+    assert all(c["body"][sb.KEY] == sb.SENT for c in bank.lists)
+    nothing_says_the_sent_value(tmp_path, out)
+
+
+def test_a_bank_that_starts_sending_the_listed_value_files_nothing_twice(tmp_path, bank, capsys):
+    sb.sent_another_way(bank)
+    assert run(tmp_path, "--pilot") == 0
+    keys = sorted(records(tmp_path))
+    asked = len(bank.pdfs)
+    site.forget()
+    # The bank fixed itself, and its call sends the listed value now.
+    bank.first_body = dict(bank.first_body, **{sb.KEY: "K-ALPHA-0001"})
+    bank.opened_body = dict(bank.first_body)
+    rows = [dict(r, **{sb.KEY: "K-ALPHA-0001"}) for r in bank.listed["documentList"]]
+    bank.listed["documentList"] = rows
+    bank.answer_list = lambda body: [r for r in rows if r["date"][:4] == body.get("year")]
+    capsys.readouterr()
+    assert run(tmp_path, "--pilot") == 0
+    assert result(capsys.readouterr().out)["new_files"] == 0
+    assert len(bank.pdfs) == asked and sorted(records(tmp_path)) == keys
+
+
+def test_a_history_of_a_matching_run_is_kept_by_a_run_sent_another_way(tmp_path, bank, capsys):
+    sb.sent_another_way(bank, carry="K-ALPHA-0001")
+    rows = bank.listed["documentList"]
+    sent_answer = bank.answer_list
+    bank.first_body = dict(bank.first_body, **{sb.KEY: "K-ALPHA-0001"})
+    bank.opened_body = dict(bank.first_body)
+    bank.answer_list = lambda body: [r for r in rows if r["date"][:4] == body.get("year")]
+    assert run(tmp_path, "--pilot") == 0
+    keys = sorted(records(tmp_path))
+    asked = len(bank.pdfs)
+    assert asked == 3
+    site.forget()
+    bank.first_body = dict(bank.first_body, **{sb.KEY: sb.SENT})
+    bank.opened_body = dict(bank.first_body)
+    bank.answer_list = sent_answer
+    capsys.readouterr()
+    assert run(tmp_path, "--pilot") == 0
+    assert result(capsys.readouterr().out)["new_files"] == 0
+    assert len(bank.pdfs) == asked and sorted(records(tmp_path)) == keys
+
+
+def test_a_session_that_ends_after_the_first_list_is_a_sign_out(tmp_path, bank, capsys):
+    sb.sent_another_way(bank)
+    real = bank.evaluate
+
+    def ends(js, arg=None):
+        got = real(js, arg)
+        if "method: 'POST'" in js:
+            bank.list_status = 401
+        return got
+    bank.evaluate = ends
+    run(tmp_path, "--discover")
+    out = capsys.readouterr().out
+    assert "the session has ended" in " ".join(out.split()) and result(out)["stopped"] == 1
+    note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
+    assert note["complete"] is not True
+
+
+def test_one_account_sent_another_way_with_no_statements_is_an_empty_account(tmp_path, bank, capsys):
+    sb.sent_another_way(bank)
+    bank.listed["documentList"] = []
+    bank.answer_list = lambda body: []
+    assert run(tmp_path, "--discover") == 0
+    out = capsys.readouterr().out
+    assert result(out)["stopped"] == 0 and "session has expired" not in out
+    assert records(tmp_path, "discovery.json") == {}
+    assert bank.lists and all(c["body"][sb.KEY] == sb.SENT for c in bank.lists)
