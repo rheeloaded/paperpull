@@ -6534,9 +6534,11 @@ def _documents_left(meta: dict, account: str) -> int:
     data = _read_json(root / "progress.json")
     indexed = _indexed_files(root)
     # Where each account the map names goes (#201), the documents folder
-    # for every other one, as the Move takes them.
+    # for every other one, as the Move takes them. Read from the config
+    # only for an install the panel knows by its folder, as the kind
+    # folders above are, so a count asked with no folder counts as before.
     mapped = {}
-    for account_name, folder in _map_folders(meta, account):
+    for account_name, folder in (_map_folders(meta, account) if meta.get("dir") else ()):
         if account_name and folder:
             try:
                 mapped[account_name] = Path(folder).resolve()
