@@ -75,6 +75,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   does not is kept in Manual Review. A year whose table never finishes, or a
   row it cannot read, stops the list rather than leave it short. Tax Forms
   are not read yet. Port 9327. Contributed by @dertbv.
+- **Strike (#271, thanks @davidrudnick).** A new app for Strike
+  (strike.me) saves each monthly account statement as a PDF with Strike's
+  CSV of the same month beside it, each year's transactions as a CSV, and
+  any tax forms Strike issues. It reads the Documents page's own API from
+  inside your signed-in dashboard and presses nothing. Each PDF is checked
+  to print its month's closing day, and each CSV to hold only that month's
+  transactions, give or take a day for time zones. Tax forms are untested,
+  since the account it was built on had none. Requested in #258.
 
 ### Fixed
 - **A documents folder that is a link to the provider's own folder is not

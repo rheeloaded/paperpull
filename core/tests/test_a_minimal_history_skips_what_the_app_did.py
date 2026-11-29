@@ -152,6 +152,12 @@ WALKS_DECIDE_NOTHING = {
             "asked on the run that would make its record",
     },
     "chase": {"chase_docs.migrate_legacy_keys": CUT_KEY},
+    "strike": {
+        "strike_docs.App._csv_of":
+            "finds where a monthly statement's CSV is now, for Verify and the Pilot's "
+            "report, which download nothing. Without the moved fields Verify checks the "
+            "CSV named from its PDF, as it did before",
+    },
     "meijer": {
         "meijer_receipts.adopt_old_layout":
             "moves a record kept from Meijer's earlier orders page to the key the current "
@@ -1198,6 +1204,7 @@ def test_another_app_does_not_carry_a_providers_own_fields():
                occurrence=1, covers=["cd" * 32], plan="ef" * 32,
                account_token="tok-invented-0001", account_digits="4321",
                adopted_from="pinvented01", row_prints_time=True, held="invented reason",
+               kind="Month", pdf_ok=True, csv_ok=False,
                invoices=[{"file": "Invoices/2026-05-14 Invented Invoice (1 of 1).pdf",
                           "part": "1 of 1", "number": "10000000000000001", "kept": True,
                           "names": True, "size": 4096, "pages": 1}])
