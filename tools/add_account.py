@@ -192,6 +192,8 @@ def make_config(app_dir: Path, name: str, port_offset: int | None = None,
     # documents would go into the first person's folder, so the new account
     # starts with its documents in its own folder and gets its own setting.
     cfg.pop("documents_dir", None)
+    # So is a folder for each of that person's accounts (#201).
+    cfg.pop("account_documents_dirs", None)
     cfg["profile_dir"] = str(Path(cfg["output_dir"]) /
                              Path(cfg.get("profile_dir") or "browser-profile").name)
     base = _port_of(cfg.get("cdp_url"))
