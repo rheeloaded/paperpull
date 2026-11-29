@@ -52,6 +52,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Move would have filed documents loose beside the records. The run now
   stops before saving anything, as it does for that folder by its own
   path.
+- **Uber keeps a ride receipt that prints no Receipt ID (#264, thanks
+  @davidrudnick).** Uber's ride PDF can print no Receipt ID at all, and on
+  such an account every ride receipt was refused as the wrong document and
+  nothing was saved. A ride PDF with no Receipt ID is now kept when it
+  shows both the ride's own date and its own total. One that shows only
+  one of them is still refused, since another ride the same day or another
+  day's ride with the same amount shares it. A ride PDF that prints a
+  Receipt ID is still held to that id alone. The rides refused before are
+  asked for again on the next run.
 - **Coinbase says plainly when its pages are not in English (#257, thanks
   @OberstK).** Coinbase is read by its own English words, so on a page in
   German its Load more button "Mehr laden" was refused by the guard and the

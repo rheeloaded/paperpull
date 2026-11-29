@@ -31,6 +31,7 @@ from __future__ import annotations
 from paperpull_core import shared_folder
 from paperpull_core import delivery
 from paperpull_core import failure
+from paperpull_core import identity
 from paperpull_core import listing
 from paperpull_core import not_shown
 from paperpull_core import renaming
@@ -902,14 +903,27 @@ class App:
                         pdf["status"] or "no answer")
             return None
         self.journal.checkpoint("the receipt is in hand")
-        # A ride receipt prints the trip's own uuid as its Receipt ID,
-        # RECORDED, and an Eats one prints the id the receipt call named, or,
-        # before December 2025, none.
+        # A ride receipt prints the trip's own uuid as its Receipt ID, or no
+        # id at all, RECORDED, and an Eats one prints the id the receipt call
+        # named, or, before December 2025, none.
         receipt_id = info["receipt_id"] or (uuid if side == RIDES else "")
-        # An older Eats receipt, with no ID, is held to its own date and
-        # total and never counted against its neighbors, which refused a
-        # correct one in a review (see site.identity_for).
-        expect = site.identity_for(purchase, receipt_id)
+        # An older Eats receipt, and a ride PDF with no ID, are held to their
+        # own date and total and never counted against their neighbors,
+        # which refused a correct one in a review (see site.identity_for).
+        # A ride PDF with no ID must show both, since one alone is often
+        # another trip's too (site.no_id_ride_verdict).
+        text = site.ride_pdf_text(pdf["data"]) if side == RIDES else ""
+        prints = side != RIDES or bool(site.receipt_id_in(text))
+        if not prints and self._strict():
+            verdict = site.no_id_ride_verdict(purchase, text)
+            if verdict.outcome == identity.REFUSED:
+                # Nothing was staged, so there is nothing to destroy.
+                self.journal.op("verify", "place", outcome=verdict.outcome,
+                                mechanism=delivery.ASK, checked=len(verdict.checked),
+                                matched=len(verdict.matched))
+                return delivery.Delivery(delivery.WRONG, delivery.ASK, verdict,
+                                         (delivery.ASK,), len(pdf["data"]))
+        expect = site.identity_for(purchase, receipt_id, prints_an_id=prints)
         return delivery.place(pdf["data"], out_path, expect=expect,
                               journal=self.journal, strict=self._strict())
 

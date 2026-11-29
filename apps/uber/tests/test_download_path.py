@@ -188,11 +188,13 @@ def test_each_kind_files_into_its_own_folder_under_the_name_uber_gave_it(tmp_pat
 
 
 def test_a_ride_receipt_that_names_no_id_is_held_to_the_trips_own(tmp_path, monkeypatch):
-    """Every ride receipt prints the trip's uuid as its Receipt ID, RECORDED,
-    so a receipt answer that did not show it still expects that one."""
+    """A receipt answer that did not show an id still expects the trip's,
+    and the trip's date and total beside it, since a ride PDF can print no
+    Receipt ID at all, RECORDED."""
     receipts = {TRIP_A: answered("1781563527104", receipt_id="")}
     app, spy, _f, _a, _p = _run(tmp_path, monkeypatch, [ride()], receipts=receipts)
-    assert spy.calls[0].arguments["expect"].number == TRIP_A
+    expect = spy.calls[0].arguments["expect"]
+    assert expect.number == TRIP_A and expect.date and expect.total
     assert spy.calls[0].arguments["rivals"] == ()
 
 
@@ -387,3 +389,68 @@ def test_a_trip_whose_details_do_not_answer_is_not_recorded_from_its_subtitle(
     assert trips == [TRIP_A] and app.discovery.data == {}
     assert failures and failures[0][1] == "a trip's details were not answered"
     assert "did not answer with their details" in capsys.readouterr().out
+
+
+def _ride_pdf(day="Jun 15, 2026", total="$12.34", fare="$10.00", charged="6/16/26 8:08 AM",
+              receipt_id=""):
+    """A ride PDF laid out as the one RECORDED 2026-11-26, every value
+    invented, with a Receipt ID line only when one is asked for."""
+    lines = [day, "11:11 PM", "Thanks for riding, Dana", "Total %s" % total,
+             "Trip fare %s" % fare, "Booking Fee", "$2.34", "Payments",
+             "Visa 0000 %s" % total, charged, "Trip details", "UberX",
+             "4.56 miles, 9 minutes", "1 Example St", "2 Example Ave"]
+    if receipt_id:
+        lines.append("Receipt ID # %s" % receipt_id)
+    return {"kind": site.ANSWERED, "status": 200, "data": text_pdf(lines)}
+
+
+def test_a_ride_pdf_with_no_id_and_its_own_date_and_total_is_filed(tmp_path, monkeypatch):
+    app, spy, failures, _a, _p = _run(tmp_path, monkeypatch, [ride(total="$12.34")],
+                                      pdfs={TRIP_A: _ride_pdf()})
+    assert [c.name for c in spy.calls] == ["place"] and not failures
+    expect = spy.calls[0].arguments["expect"]
+    assert (expect.number, expect.date, expect.total) == (TRIP_A, "2026-06-15", "$12.34")
+    assert app.progress.get("Rides:" + TRIP_A)["state"] == State.COMPLETED.value
+
+
+_ANOTHER_RIDES_PDF = {
+    "another ride the same day": (
+        dict(), dict(total="$45.67", fare="$43.33")),
+    "the next day, by the line the card was charged on": (
+        dict(date="2026-06-16"), dict(total="$45.67", fare="$43.33")),
+    "the same total on another day": (
+        dict(), dict(day="Mar 3, 2026", charged="3/4/26 8:08 AM")),
+    "a total that is another receipt's fare line": (
+        dict(date="2026-06-20", total="$2.34"), dict(total="$45.67", fare="$43.33")),
+}
+
+
+def test_a_ride_pdf_with_no_id_that_shares_only_one_fact_is_refused(tmp_path, monkeypatch):
+    """A ride PDF that prints no Receipt ID is filed only on its own date
+    and its own total together. Another trip's receipt shares one of them
+    often, and each is destroyed rather than filed under this ride."""
+    for name, (row, pdf) in _ANOTHER_RIDES_PDF.items():
+        folder = tmp_path / ("case%d" % len(list(tmp_path.iterdir())))
+        folder.mkdir()
+        row = dict(dict(total="$12.34"), **row)
+        app, spy, failures, _a, _p = _run(folder, monkeypatch, [ride(**row)],
+                                          pdfs={TRIP_A: _ride_pdf(**pdf)})
+        assert spy.calls == [], name
+        done = app.progress.get("Rides:" + TRIP_A)
+        assert done["state"] == State.NEEDS_MANUAL_REVIEW.value, name
+        assert app.stats["wrong_document"] == 1 and not app.stats["new_files"], name
+        assert failures, name
+
+
+def test_a_ride_pdf_with_no_id_is_kept_when_wrong_documents_are_not_refused(tmp_path, monkeypatch):
+    app, spy, _f, _a, _p = _run(tmp_path, monkeypatch, [ride(total="$12.34")], strict=False,
+                                pdfs={TRIP_A: _ride_pdf(total="$45.67", fare="$43.33")})
+    assert [c.name for c in spy.calls] == ["place"]
+    assert spy.calls[0].arguments["strict"] is False
+
+
+def test_a_ride_pdf_that_prints_the_trips_own_id_is_held_to_the_id_alone(tmp_path, monkeypatch):
+    app, spy, _f, _a, _p = _run(tmp_path, monkeypatch, [ride(total="$12.34")],
+                                pdfs={TRIP_A: _ride_pdf(receipt_id=TRIP_A)})
+    expect = spy.calls[0].arguments["expect"]
+    assert expect.number == TRIP_A and not expect.date and not expect.total
