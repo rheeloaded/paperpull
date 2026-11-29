@@ -440,9 +440,9 @@ class App:
         # (paperpull_core.keys.told_apart).
         rows = [{"title": t["file_name"], "date": "%04d-12-31" % t["year"],
                  "tax_id": t["id"]} for t in taxes]
-        for t, (occ, sure) in zip(taxes, _told_apart(
-                rows, self.discovery.data, id_field="tax_id",
-                saved=self.progress.data, key_of=tax_key)):
+        numbered = _told_apart(rows, self.discovery.data, id_field="tax_id",
+                               saved=self.progress.data, key_of=tax_key)
+        for t, occ, sure in self._apart_from_saved(taxes, numbered):
             n_new += self._record_doc(self.tax_doc(t, occ), sure)
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
@@ -469,6 +469,44 @@ class App:
             if self.stats["skipped_out_of_scope"]:
                 print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
         return n_new
+
+    def _tax_key(self, t: dict, occ: int) -> str:
+        """The key a listed tax form takes with this number, as recorded,
+        with its category, which tax_doc leaves to _record_doc."""
+        doc = self.tax_doc(t, occ)
+        doc.category = doc_types.TAX
+        return doc.key
+
+    def _saved_tax_id(self, key: str) -> str:
+        """The id a saved tax form was saved under, or '' when that key
+        holds no saved form."""
+        rec = self.progress.get(key) or {}
+        if not rec.get("downloaded_ok"):
+            return ""
+        return str(rec.get("tax_id") or (self.discovery.get(key) or {}).get("tax_id") or "")
+
+    def _apart_from_saved(self, taxes: List[dict], numbered) -> list:
+        """Each listed tax form with its number and whether it is sure,
+        with a sure form whose id is not the id of the saved form at its
+        key moved to a key of its own.
+
+        told_apart takes a form listed in place of a saved one, with no
+        form alike beside it, for the saved one. When Strike drops a saved
+        1099 and lists a corrected one under a new id, that form would be
+        skipped as downloaded and never fetched. Its id says it is another
+        form, so it takes the lowest number no record of its name and year
+        holds, and is saved beside the old one."""
+        taken = set(self.discovery.data) | set(self.progress.data)
+        out = []
+        for t, (occ, sure) in zip(taxes, numbered):
+            saved_id = self._saved_tax_id(self._tax_key(t, occ))
+            if sure and saved_id and saved_id != t["id"]:
+                occ = 0
+                while self._tax_key(t, occ) in taken:
+                    occ += 1
+            taken.add(self._tax_key(t, occ))
+            out.append((t, occ, sure))
+        return out
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]

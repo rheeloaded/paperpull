@@ -113,3 +113,33 @@ def test_a_tax_forms_name_stays_out_of_the_log_when_it_fails(tmp_path, monkeypat
         app.process(app._select())
     assert app.stats["failed"] == 1
     assert "QZX" not in caplog.text, "the form's name reached the log"
+
+
+def test_a_corrected_form_listed_in_place_of_a_saved_one_is_fetched_beside_it(
+        tmp_path, monkeypatch):
+    StrictDelivery().install(monkeypatch)
+    forms = [ORIGINAL]
+    app, asked = make_app(tmp_path, monkeypatch, forms)
+    run(app)
+    (saved_key,) = tax_records(app)
+    saved_file = Path(app.progress.get(saved_key)["pdf_path"])
+    saved_bytes = saved_file.read_bytes()
+
+    # Strike drops the saved form and lists a corrected one of the same name
+    # and year under a new id.
+    forms[:] = [CORRECTED]
+    asked.clear()
+    run(app)
+    records = tax_records(app)
+    assert records[saved_key]["tax_id"] == "orig-111"
+    (new_key,) = set(records) - {saved_key}
+    assert records[new_key]["tax_id"] == "corr-222"
+    assert asked == ["corr-222"], "the corrected form was taken as already downloaded"
+    new_file = Path(app.progress.get(new_key)["pdf_path"])
+    assert new_file != saved_file and new_file.is_file()
+    assert saved_file.read_bytes() == saved_bytes, "the saved form was written over"
+
+    # And the run after that changes nothing.
+    asked.clear()
+    run(app)
+    assert set(tax_records(app)) == {saved_key, new_key} and asked == []
