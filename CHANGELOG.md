@@ -191,7 +191,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   1.44, so a setup that kept an older Playwright would stop there. Amex
   Banking accepted a pypdf older than the security fixes need, and PG&E
   named no pypdf at all. Every app now asks for Playwright 1.51, pypdf
-  6.21.4 and pytest 8.0 or newer, and a test keeps the 104 lists the same.
+  6.21.4 and pytest 8.0 or newer, and a test keeps every app's list the same.
   The packaged apps and the server image install from their own locks
   and do not change.
 - **AmFam asks for the Playwright it needs.** AmFam uses a Playwright
