@@ -9,6 +9,20 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **AliExpress, a new app (#263, thanks @davidrudnick).** It saves every
+  order's receipt, the page AliExpress shows under Receipt, printed to
+  PDF, and the seller's sales-tax invoice and, for a canceled or expired
+  order, the credit note that reverses it. Each PDF is checked for its
+  order or invoice number before it is filed, and the only button pressed
+  is View orders. PaperPull never asks a seller for an invoice. An invoice
+  not issued yet, an order too old for a receipt and a paper of a kind
+  PaperPull does not know are each counted and said. An answer from
+  AliExpress that PaperPull cannot read stops the list rather than being
+  read as no papers, and the run closes the tab it opened when it ends.
+  Built and run on the contributor's own account, where a full run saved
+  54 papers for 27 orders.
+
 ### Fixed
 - **Coinbase says plainly when its pages are not in English (#257, thanks
   @OberstK).** Coinbase is read by its own English words, so on a page in
