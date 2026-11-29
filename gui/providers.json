@@ -104,6 +104,7 @@
     "uber": {"gets": "Ride and Uber Eats receipts", "group": "shopping"},
     "ubiquiti": {"gets": "Receipts for Ubiquiti Store (UniFi) equipment orders", "group": "shopping", "note": "Run on one account so far"},
     "ukg": {"gets": "Pay statements", "group": "pay"},
+    "united": {"gets": "Flight and seat or bag purchase receipts, printed from united.com", "group": "shopping"},
     "ups": {"gets": "Shipping invoices from the Billing Center", "group": "bills"},
     "usaa": {"gets": "Statements", "group": "banks"},
     "usbank": {"gets": "Credit card statements", "group": "banks"},

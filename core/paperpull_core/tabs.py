@@ -32,23 +32,92 @@ So every app answers two questions the same way, here.
 from __future__ import annotations
 
 import json
+import time
 import weakref
-from .closing_tabs import close_tab
+from .closing_tabs import close_tab, close_target
 
 # The tabs this run opened. Only these may be loaded somewhere new when they
 # are not on the provider's site. Weak, so a closed tab is not kept alive.
 _OWN = weakref.WeakSet()
 
+# How many times, a tenth of a second apart, a tab made behind is looked for
+# among the context's tabs before it is closed and a new page used instead.
+_BEHIND_LOOKS = 40
 
-def new_tab(context):
+
+def new_tab(context, background=False):
     """A new tab in the signed-in context, known from then on as one this
-    run opened rather than one of the person's."""
-    tab = context.new_page()
+    run opened rather than one of the person's.
+
+    With `background` the tab is made behind the person's tab, so the
+    browser does not come to the front of their screen, which Playwright's
+    new_page always does. Chromium makes it over the DevTools protocol
+    (Target.createTarget with background), asked only of an attached browser
+    whose one context is this one. A browser that will not make it, or a tab
+    that never shows among the context's tabs, gives a new page as without
+    `background`, the tab it made closed first. Without `background` nothing
+    is asked of the browser but new_page, as before."""
+    tab = _behind(context) if background else None
+    if tab is None:
+        tab = context.new_page()
     try:
         _OWN.add(tab)
     except TypeError:
         pass
     return tab
+
+
+def _behind(context):
+    """A blank tab made behind the person's, or None when it cannot be."""
+    try:
+        browser = getattr(context, "browser", None)
+        if browser is None or len(browser.contexts) != 1 or browser.contexts[0] is not context:
+            return None
+        session = browser.new_browser_cdp_session()
+    except Exception:
+        return None
+    target = None
+    try:
+        made = session.send("Target.createTarget", {"url": "about:blank", "background": True})
+        target = made.get("targetId") if isinstance(made, dict) else None
+        if not target:
+            return None
+        for _ in range(_BEHIND_LOOKS):
+            # Reading each tab's id is a request to the browser, which also
+            # lets Playwright hear of the new tab.
+            tab = next((t for t in list(context.pages) if _target_id(context, t) == target), None)
+            if tab is not None:
+                return tab
+            time.sleep(0.1)
+        close_target(session, target)
+        return None
+    except Exception:
+        # A tab made before the error is closed, so none is left behind.
+        if target:
+            close_target(session, target)
+        return None
+    finally:
+        try:
+            session.detach()
+        except Exception:
+            pass
+
+
+def _target_id(context, tab) -> str:
+    """The browser's id of a tab, "" when it cannot be read. Reads nothing
+    of the tab's page."""
+    session = None
+    try:
+        session = context.new_cdp_session(tab)
+        return session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+    except Exception:
+        return ""
+    finally:
+        if session is not None:
+            try:
+                session.detach()
+            except Exception:
+                pass
 
 
 def pick(context, theirs, looks_signed_out=None, cdp_url=None):

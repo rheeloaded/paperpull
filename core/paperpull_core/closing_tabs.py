@@ -86,6 +86,17 @@ def _ask_to_close(tab) -> None:
             pass
 
 
+def close_target(session, target_id: str) -> None:
+    """Ask the browser, over a session already open on it, to close the tab
+    it knows as `target_id`, one that has no Playwright tab to hand here
+    (tabs.new_tab made it behind and the context never showed it). Waits for
+    nothing and never raises."""
+    try:
+        session.send("Target.closeTarget", {"targetId": target_id})
+    except Exception as e:
+        log.info("a tab could not be asked to close (%s)", type(e).__name__)
+
+
 def _pause(tabs, ms: int) -> None:
     """A short pause that lets Playwright hear what the browser said, taken on
     an open tab (a timer of the browser's, which reads and presses nothing),

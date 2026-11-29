@@ -44,6 +44,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   read as no papers, and the run closes the tab it opened when it ends.
   Built and run on the contributor's own account, where a full run saved
   54 papers for 27 orders.
+- **United Airlines receipts (#265, thanks @davidrudnick).** A new app saves
+  the receipts on a MileagePlus account at united.com as PDFs, one for each
+  flight reservation, named by its confirmation number, with every
+  traveler's receipt filed together, and one for each seat, bag or upgrade
+  bought on its own, named by its receipt number. Each is printed from the
+  receipt the receipts page itself fetches, since united.com has no PDF,
+  and is saved only when it shows its number, its date of purchase and
+  every traveler's ticket. Only "View receipt" and "Load more results" are
+  pressed, in a tab of the run's own opened behind yours. A receipt an
+  exchange moves to a later day is filed under that day once the receipt
+  shows it.
 
 ### Fixed
 - **A documents folder that is a link to the provider's own folder is not

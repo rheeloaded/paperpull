@@ -342,7 +342,7 @@ def test_resume_after_a_run_that_listed_nothing_is_not_clean(home):
     home.run_all_stopped()
     said, result, _ended = home.run(*RESUME)
     assert COMPLETE not in said, said[-1500:]
-    if home.app.name in ("aliexpress", "cloudflare", "kaiser", "mercury", "simplisafe", "sonic", "starlink", "ubiquiti"):
+    if home.app.name in ("aliexpress", "cloudflare", "kaiser", "mercury", "simplisafe", "sonic", "starlink", "ubiquiti", "united"):
         # Cloudflare rechecks the account that is open before interpreting
         # listing state, since the previous run may have used another account.
         # SimpliSafe and Starlink do the same for their signed-in account, and
@@ -352,7 +352,8 @@ def test_resume_after_a_run_that_listed_nothing_is_not_clean(home):
         # list again before a Resume consults what an earlier run noted.
         # Ubiquiti rechecks the signed-in customer and its orders, and
         # AliExpress the signed-in member and its orders, as
-        # Cloudflare does. So their Resume lists once more and still stops.
+        # Cloudflare does. United checks the open MileagePlus account the
+        # same way. So their Resume lists once more and still stops.
         assert home.listings == 2
         assert "Resume reads it before anything else" in said and stopped(result), said[-1500:]
         assert not told_to_list(said, result), said[-1500:]
@@ -373,7 +374,7 @@ def test_resume_after_a_run_that_stopped_listing_is_not_clean(home):
         "the Run All that stopped left the earlier listing noted as whole")
     said, result, _ended = home.run(*RESUME)
     assert COMPLETE not in said, said[-1500:]
-    if home.app.name in ("aliexpress", "cloudflare", "kaiser", "mercury", "simplisafe", "sonic", "starlink", "ubiquiti"):
+    if home.app.name in ("aliexpress", "cloudflare", "kaiser", "mercury", "simplisafe", "sonic", "starlink", "ubiquiti", "united"):
         assert home.listings == 2
         assert "Resume reads it before anything else" in said and stopped(result), said[-1500:]
         assert not told_to_list(said, result), said[-1500:]
