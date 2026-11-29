@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **Strike (#271, thanks @davidrudnick).** A new app for Strike
+  (strike.me) saves each monthly account statement as a PDF with Strike's
+  CSV of the same month beside it, each year's transactions as a CSV, and
+  any tax forms Strike issues. It reads the Documents page's own API from
+  inside your signed-in dashboard and presses nothing. Each PDF is checked
+  to print its month's closing day, and each CSV to hold only that month's
+  transactions, give or take a day for time zones. Tax forms are untested,
+  since the account it was built on had none. Requested in #258.
+
 ### Fixed
 - **Coinbase says plainly when its pages are not in English (#257, thanks
   @OberstK).** Coinbase is read by its own English words, so on a page in
