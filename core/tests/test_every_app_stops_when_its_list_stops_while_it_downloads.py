@@ -201,6 +201,10 @@ ITS_OWN = {
         "or a list that stops shows there and reaches the run, and a list that still "
         "reads leaves the refusal that bill's alone, so one bill Ziply will not give "
         "never stops every later run at it",
+    ("poppins", "download_document", ("download_pdf",)):
+        "a refusal of one pay stub's or form's PDF, after which the payroll list is read "
+        "again by its address. A sign-out or a list that stops shows there and reaches "
+        "the run, and a list that still reads leaves the refusal that document's alone",
     ("sonic", "download_bill", ("_fetch_pdf",)):
         "a PDF refusal checked against Sonic's refreshed bill history. A sign-out "
         "or unreadable list still stops the run",

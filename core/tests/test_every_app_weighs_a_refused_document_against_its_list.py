@@ -120,6 +120,7 @@ MENDED = {
     ("mercury", "download_bill"): "_fetch_pdf",
     ("mypay", "download_document"): "_fetch",
     ("nwnatural", "download_bill"): "_fetch",
+    ("poppins", "download_document"): "signed_out",
     ("portlandgeneral", "download_bill"): "_fetch",
     ("sdge", "download_bill"): "_fetch",
     ("simmons", "download_document"): "_fetch_asked",
