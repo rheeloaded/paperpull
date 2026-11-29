@@ -85,6 +85,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   and the date after the first Billing Date label must still be the
   Activity row's. The print page itself is checked as before. The failure
   file now says, as yes or no, what the PDF holds when read that way.
+- **TreasuryDirect reads a signed-in page with a notice on it (#266, thanks
+  @jbwaclawski).** A run signed in on My Account stopped at once with the
+  passcode message, since a notice of the site's own, words like
+  "temporarily unavailable", was read as a challenge. A page on the
+  signed-in address that draws the account's tabs, with no password field,
+  is no longer read for those words. A page without the tabs is still
+  caught, and a password field is still a sign-out. The failure file of a
+  list that stops now names the check that stopped it, in PaperPull's own
+  words.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

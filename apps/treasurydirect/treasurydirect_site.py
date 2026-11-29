@@ -272,13 +272,41 @@ class NotLive(Exception):
     go."""
 
 
+# Which check stopped a list, in this app's own words, for the failure file
+# (#266). Each message the source raises ListStopped with, a count written
+# as %d, has words of its own here, lowercase and on the shared word list.
+# A message that is not one of these, which this app never raises, is the
+# generic UNNAMED_STOP, and its text is never written.
+STOP_CHECKS = {
+    "the page names more than one account": "the page names more than one account",
+    "the sign-in holds several accounts and the page names none of them":
+        "the sign in holds several accounts and the page names none",
+    "%d links on the page match the one this app presses": "none or several links match the one to press",
+    "a link this app does not press": "a link this app does not press",
+    "a link that leads off the signed-in pages": "a link that goes off the signed in pages",
+    "the link to press is not one on the page": "the link to press is not one on the page",
+    "the page did not change after a press": "the page did not change after a press",
+    "a press landed somewhere other than the page meant": "a press landed on another page than the one asked",
+    "ManageDirect shows no Manage My Taxes section": "managedirect shows no manage my taxes section",
+    "Manage My Taxes lists no tax year": "manage my taxes lists no tax year",
+    "a Manage My Taxes item does not read as a tax year": "a manage my taxes item does not read as a tax year",
+    "a tax year link opens a page this app does not know": "a tax year link opens a page this app has not seen",
+    "one tax year is listed twice": "one tax year is listed twice",
+    "ManageDirect is of another account than the page the list began on":
+        "managedirect is of another account than the first page",
+}
+UNNAMED_STOP = "a stop this app did not name"
+
+
 class ListStopped(Exception):
     """The list has a part this could not read, so what was read is not all
-    of it. `docs` holds what was read before it stopped."""
+    of it. `docs` holds what was read before it stopped, and `check` which
+    check stopped it, in this app's own words (STOP_CHECKS)."""
 
     def __init__(self, why: str, docs=None):
         super().__init__(why)
         self.docs = list(docs or [])
+        self.check = STOP_CHECKS.get(re.sub(r"[0-9]+", "%d", str(why or "")), UNNAMED_STOP)
 
 
 class OtherAccount(Exception):
@@ -543,11 +571,22 @@ def looks_signed_out(page) -> bool:
 
 
 def detect_security_challenge(page) -> Optional[str]:
-    """Names the passcode, CAPTCHA or throttling prompt on screen, or None."""
+    """Names the passcode, CAPTCHA or throttling prompt on screen, or None.
+
+    A page on the signed-in address that draws the signed-in tabs, with no
+    password field, is the account's own page, and its words are not read
+    for a challenge. The Welcome page can carry a notice of the site's own,
+    "Some services are temporarily unavailable" say, which stopped a
+    signed-in run as throttling (#266). A challenge page draws no tabs, so
+    it is still caught. This never says a tab is signed in, which only
+    goto_documents and the list do."""
     html = _content(page)
     if html_asks_for_code(html):
         return "Security challenge detected: a passcode or security question"
-    text = _text_of(read_page(html))[:3000]
+    read = read_page(html)
+    if is_signed_in_url(_url(page)) and _has_tabs(read) and not read.password_field:
+        return None
+    text = _text_of(read)[:3000]
     for m in SECURITY_CHALLENGE_MARKERS:
         if m in text:
             return f"Security challenge detected: '{m}'"

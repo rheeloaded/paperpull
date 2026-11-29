@@ -492,7 +492,8 @@ class App:
             print("   and this run stops rather than call the list read. Open the page it")
             print("   stopped on in the browser, run Diagnose and attach the file it writes")
             print("   to the TreasuryDirect issue.")
-            self.write_failure("read the documents list", "the list stopped partway")
+            self.write_failure("read the documents list", "the list stopped partway",
+                               extra=self._stop_facts(stop))
             raise SystemExit(1)
         for r in docs:
             n_new += self._record_rawdoc(r, where)
@@ -674,13 +675,25 @@ class App:
             "open, and run this again.",
         ])
 
+    @staticmethod
+    def _stop_facts(stop) -> dict:
+        """Which check stopped the list, in this app's own words, and how
+        many documents were listed before it, for the failure file (#266).
+        Only a check of STOP_CHECKS is written, never the stop's text."""
+        check = getattr(stop, "check", "")
+        if check not in site.STOP_CHECKS.values():
+            check = site.UNNAMED_STOP
+        return {"list stop": {Fixed("check"): Fixed(check),
+                              Fixed("listed before it stopped"): len(getattr(stop, "docs", None) or [])}}
+
     def list_changed(self, stop) -> None:
         """Stop the run because the list could not be read again while a
         document was sought. Nothing is recorded against the document, and
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
         log.info("the list could not be read again: %s", stop)
-        self.write_failure("read the documents list again", "the list changed or stopped")
+        self.write_failure("read the documents list again", "the list changed or stopped",
+                           extra=self._stop_facts(stop))
         listing.read_again_stopped(self, (
             "The TreasuryDirect account page could not be read again, so "
             "this run stops here."))
