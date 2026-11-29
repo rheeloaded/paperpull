@@ -987,4 +987,62 @@ def test_learned_again_the_account_keeps_its_listed_value():
     page.answer_list = lambda body: [r for r in rows if r["date"][:4] == body.get("year")]
     now = [r["account_ref"] for r in site.collect_documents(page)]
     assert now == ["K-ALPHA-0001"] * 3
-    assert site.learn(page).facts.get("account_field_read_with_another_text") is None
+    assert site.learn(page).facts.get("account_field") is None
+
+
+# What a later answer can list that is not the one account the first
+# answer named, shown as current (#248 review).
+NOT_THE_ONE = {
+    "two accounts": lambda one: [one, dict(sb.ACCOUNTS[1])],
+    "not current": lambda one: [dict(one, selected=False)],
+    "another value": lambda one: [dict(one, **{sb.KEY: "K-OTHER-7777"})],
+    "the sent value": lambda one: [dict(one, **{sb.KEY: sb.SENT})],
+    "none": lambda one: [],
+}
+
+
+@pytest.mark.parametrize("how", sorted(NOT_THE_ONE))
+def test_a_later_answer_naming_another_account_stops_the_list(how):
+    page = sb.sent_another_way(sb.Bank())
+    page.later_accounts = NOT_THE_ONE[how](page.listed["accountList"][0])
+    with pytest.raises(site.ListCut):
+        site.collect_documents(page)
+
+
+@pytest.mark.parametrize("how", sorted(NOT_THE_ONE))
+def test_a_later_answer_naming_another_account_leaves_a_statement_unread(how):
+    page = sb.sent_another_way(sb.Bank())
+    site.learned(page, form=True)
+    page.later_accounts = NOT_THE_ONE[how](page.listed["accountList"][0])
+    with pytest.raises(site.ListUnread):
+        take_january(page)
+    assert not page.pdfs
+
+
+def test_the_matching_page_is_not_held_to_one_account():
+    """The page that sends what it lists is read as before, its later
+    answers naming both accounts."""
+    page = sb.Bank()
+    assert len(site.collect_documents(page)) == 4
+
+
+def test_each_rows_pdf_is_asked_with_the_value_that_row_carries():
+    """Rows of both forms in one answer. The PDF call learned from a press
+    is filled from each row's own fields, so a row carrying the listed
+    value asks with it and one carrying the sent value asks with that."""
+    mixed = dict(sb.STATEMENTS[("K-ALPHA-0001", "2026")][1], **{sb.KEY: "K-ALPHA-0001"})
+    page = sb.sent_another_way(sb.Bank())
+    rows = [r for r in page.listed["documentList"] if r["docId"] != mixed["docId"]] + [mixed]
+    page.listed["documentList"] = rows
+    page.answer_list = lambda body: ([r for r in rows if r["date"][:4] == body.get("year")]
+                                     if body.get(sb.KEY) == sb.SENT else [])
+    page.links = sb.script_links(rows)
+    call = site.learned(page, form=True)
+    assert call.pdf is not None
+    for r in rows:
+        data, _ = site.document_bytes(page, account_ref="K-ALPHA-0001", date=r["date"],
+                                      document_id=r["docId"], year=r["date"][:4])
+        assert data
+    asked = {json.loads(c["body"])["docId"]: json.loads(c["body"])[sb.KEY] for c in page.pdf_calls[1:]}
+    assert asked == {r["docId"]: r[sb.KEY] for r in rows}
+    assert asked[mixed["docId"]] == "K-ALPHA-0001"

@@ -260,8 +260,10 @@ def test_a_row_under_any_other_value_still_stops_the_list(stray):
 def test_the_facts_of_the_accepted_way_are_counts():
     page = one()
     call = site.learn(page)
-    facts = call.facts
-    assert facts["account_field_read_with_another_text"] is True
+    # Under one name, so a failure file's twenty entries keep the rest (#248).
+    assert not [k for k in call.facts if k in NEW_FACTS]
+    facts = call.facts["account_field"]
+    assert facts["read_with_another_text"] is True
     for k in NEW_FACTS:
         assert k in facts, k
     assert facts["rows_with_the_account_field"] == 3
@@ -271,10 +273,10 @@ def test_the_facts_of_the_accepted_way_are_counts():
     assert facts["field_text_same_but_for_letter_kind"] is False
     assert facts["field_text_either_inside_the_other"] is False
     assert facts["field_text_same_number_of_letters"] is (len(SENT) == len("K-ALPHA-0001"))
-    assert_kept_whole({k: facts[k] for k in NEW_FACTS + ("account_field_read_with_another_text",)})
-    assert shape_tree(facts) == facts
+    assert_kept_whole(facts)
+    assert shape_tree(call.facts) == call.facts
     for value in SENT_SECRETS:
-        assert value not in json.dumps(facts), value
+        assert value not in json.dumps(call.facts), value
 
 
 def test_diagnose_says_the_accepted_ways_facts(tmp_path, monkeypatch, capsys):
@@ -285,7 +287,8 @@ def test_diagnose_says_the_accepted_ways_facts(tmp_path, monkeypatch, capsys):
     written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(encoding="utf-8")
     listed = json.loads(written)["survey"]["list"]
     assert "stopped" not in listed and listed["accounts"] == 1
-    assert listed["account_field_read_with_another_text"] is True and listed["rows_with_the_same_text"] == 3
+    said = listed["account_field"]
+    assert said["read_with_another_text"] is True and said["rows_with_the_same_text"] == 3
     for value in SENT_SECRETS:
         assert value not in written, value
 
@@ -299,7 +302,7 @@ def test_diagnose_says_the_accepted_ways_facts(tmp_path, monkeypatch, capsys):
 def test_how_near_the_sent_value_is_said_in_yes_or_no(sent, strip, case, inside, length):
     page = one()
     page.first_body = dict(page.first_body, **{KEY: sent})
-    facts = site.learn(page).facts
+    facts = site.learn(page).facts["account_field"]
     assert facts["field_text_same_but_for_ends"] is strip
     assert facts["field_text_same_but_for_letter_kind"] is case
     assert facts["field_text_either_inside_the_other"] is inside

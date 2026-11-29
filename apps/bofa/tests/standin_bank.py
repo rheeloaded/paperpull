@@ -254,6 +254,7 @@ def sent_another_way(page, carry=SENT, extra=None):
         return out + list((extra or {}).get(year, []))
 
     page.listed = answer(rows_of("2026") + rows_of("2025"), [one])
+    page.later_accounts = [dict(one)]
     page.first_body = {KEY: SENT, "docCategoryId": "CAT-STMT", "lang": "en", "year": "2026"}
     page.opened_body = dict(page.first_body)
     page.answer_list = lambda body: rows_of(body.get("year")) if body.get(KEY) == SENT else []
@@ -403,6 +404,8 @@ class Bank:
         # Given, the PDF each statement's address answers with, from its row.
         self.pdf_maker = None
         self.list_status = 200
+        # Given, the accountList an asked-for answer names, else ACCOUNTS.
+        self.later_accounts = None
         # Given, what an asked-for answer says of itself, from its body.
         self.years_for = None        # -> its yearList
         self.status_for = None       # -> its status
@@ -564,7 +567,7 @@ class Bank:
                 raise self.list_raises
             if self.list_status != 200:
                 return {"status": self.list_status, "url": url, "json": None}
-            got = answer(self.answer_list(body))
+            got = answer(self.answer_list(body), self.later_accounts)
             if self.years_for:
                 got["yearList"] = self.years_for(body)
             if self.status_for:

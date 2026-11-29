@@ -60,8 +60,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   stopped with "the list gives its account in a form this cannot read". With
   one account there is no other the value could be, so every list is now
   asked with the page's own value, the account keeps the value the list
-  names it by, and a statement row may carry either value exactly. Two or
-  more accounts that do not match still stop as before. The failure file and
+  names it by, and a statement row may carry either value exactly. Every
+  later answer has to list that one account again, shown as current, or the
+  list stops. Two or more accounts that do not match still stop as before. The failure file and
   Diagnose also say, as yes or no and counts, how the two values differ and
   which one the rows carry.
 

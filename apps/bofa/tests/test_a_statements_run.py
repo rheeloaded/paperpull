@@ -859,3 +859,28 @@ def test_one_account_sent_another_way_with_no_statements_is_an_empty_account(tmp
     assert result(out)["stopped"] == 0 and "session has expired" not in out
     assert records(tmp_path, "discovery.json") == {}
     assert bank.lists and all(c["body"][sb.KEY] == sb.SENT for c in bank.lists)
+
+
+def test_a_pdf_form_stop_on_one_account_sent_another_way_keeps_every_fact(tmp_path, bank, capsys):
+    """A failure file keeps twenty entries of a dict. The facts of the
+    account read another way are kept under one name, so the PDF's own
+    facts and these both reach the file (#248 review)."""
+    sb.sent_another_way(bank)
+    bank.heading = bank.heading_on_reload = "shut"
+    bank.links = [{"name": "Download PDF for January Statement for Everyday Checking",
+                   "href": "javascript:void(0)", "raw": "javascript:void(0)",
+                   "data": ["DOC000000000101"]}]
+    bank.press_calls = lambda row: [dict(sb.json_call(row)[0], answer="application/json")]
+    assert run(tmp_path, "--pilot", "--max-docs", "1") == ("exit", 0)
+    out = capsys.readouterr().out
+    (written,) = list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
+    report = json.loads(written.read_text(encoding="utf-8"))
+    assert report["reason"] == "no pdf url after the link was pressed"
+    said = report["extra"]["postmortem"]
+    assert "pdf_urls" in said and "pdf_link" in said, sorted(said)
+    assert (said["pdf_link"], said["pdf_urls"], said["pdf_files_read"]) == ("pressed", 0, 0)
+    # Beside the stop's own facts, which fill the twenty entries a file keeps.
+    field = report["extra"]["account_field"]
+    assert field["read_with_another_text"] is True and field["rows_with_the_same_text"] == 3
+    assert field["field_text_same_number_of_letters"] is False
+    nothing_says_the_sent_value(tmp_path, out)

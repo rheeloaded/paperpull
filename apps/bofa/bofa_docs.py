@@ -1003,6 +1003,13 @@ class App:
             return
         extra = dict(extra or {})
         if postmortem:
+            postmortem = dict(postmortem)
+            # How the account was read when the page sends it another way
+            # (#248), beside the stop's own facts and not among them, since
+            # the file keeps twenty entries of a dict and a PDF's stop fills
+            # them on its own.
+            if isinstance(postmortem.get("account_field"), dict):
+                extra["account_field"] = postmortem.pop("account_field")
             extra["postmortem"] = postmortem
         extra = extra or None
         try:

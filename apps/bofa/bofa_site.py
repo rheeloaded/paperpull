@@ -1541,10 +1541,7 @@ def learn(page, wait_ms: int = 25000, form: bool = True, press_link: bool = True
     call = Call(got["url"], got["headers"], got["body"], key, got["answer"], template, len(links),
                 link_host=hosts.pop() if len(hosts) == 1 else "", facts=facts)
     if sent:
-        listed = call.accounts[0][key]
-        call.sent = {listed: sent}
-        call.facts.update(account_key_facts(got["body"], got["answer"]),
-                          account_field_read_with_another_text=True)
+        call.sent = {call.accounts[0][key]: sent}
     if call.template is not None and not call.link_host:
         call.template = None
     if form and call.template is None and _all_by_script(facts):
@@ -1553,6 +1550,11 @@ def learn(page, wait_ms: int = 25000, form: bool = True, press_link: bool = True
             call.facts.update(pressed_facts)
         else:
             call.facts["pdf_link"] = "not pressed"
+    if sent:
+        # Under one name and after the PDF's facts, so a failure file, which
+        # keeps twenty entries of a dict, keeps those and these alike (#248).
+        call.facts["account_field"] = dict(account_key_facts(got["body"], got["answer"]),
+                                           read_with_another_text=True)
     # Asked once a run that downloads needs it, unless this one found it.
     call.form_tried = form or call.template is not None
     _learned.update(at=time.monotonic(), call=call)
@@ -1791,10 +1793,25 @@ def _body_for(call: Call, account: dict, year: str) -> dict:
     return body
 
 
+def _still_the_one_account(call: Call, answer: dict) -> None:
+    """When the page sends its one account another way than the list names
+    it (#248), the first answer was the only sign that the one value means
+    the other. Every later answer has to list that one account again, shown
+    as current, or the list is not taken (ListCut)."""
+    if not call.sent:
+        return
+    k = call.account_key
+    found = answer.get("accountList")
+    if not (isinstance(found, list) and len(found) == 1 and isinstance(found[0], dict)
+            and found[0].get("selected") is True and found[0].get(k) in call.sent):
+        raise ListCut("a list answer named another account than the page's own")
+
+
 def list_account_year(page, call: Call, account: dict, year: str) -> Tuple[List[dict], list]:
     """One account's statements of one year, read whole or ListCut, and the
     years that answer names, which can be the account's own."""
     answer = _post_list(page, call, _body_for(call, account, year))
+    _still_the_one_account(call, answer)
     rows, unread = [], 0
     for row in answer.get("documentList") or []:
         try:
@@ -1854,6 +1871,7 @@ def fresh_row(page, call: Call, account_ref: str, year: str, document_id: str) -
         if account.get(call.account_key) != account_ref:
             continue
         answer = _post_list(page, call, _body_for(call, account, year))
+        _still_the_one_account(call, answer)
         for row in answer.get("documentList") or []:
             if isinstance(row, dict) and row.get("docId") == document_id:
                 try:
