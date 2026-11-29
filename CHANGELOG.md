@@ -24,6 +24,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   how many and never by name. The map is used only beside
   `documents_dir`, and a run that has none says so. An account with no map
   moves documents exactly as before.
+- **Ubiquiti Store order receipts (#262, thanks @davidrudnick).**
+  `ubiquiti` saves the receipt PDF of every paid order on store.ui.com, US
+  and Canadian store orders alike, each named by its order number. It reads
+  the store's own Order History list from inside the signed-in browser and
+  clicks nothing. A receipt is saved only when it prints its order number
+  and date. Cancelled orders have only an unpaid invoice, so they are
+  counted and not saved. A list that hands back a page it gave before stops
+  the run rather than calling itself whole. Port 9330.
 
 ### Fixed
 - **A documents folder that is a link to the provider's own folder is not
