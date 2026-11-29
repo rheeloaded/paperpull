@@ -9,6 +9,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **Each account at one sign-in can have a documents folder of its own
+  (#261, part of #201, thanks @appchamp).** A bank that shows checking and
+  credit cards behind one sign-in can now file the cards somewhere else.
+  `"account_documents_dirs"` in a config.json names a folder for each
+  account by the name the site shows, and every account it leaves out goes
+  to `documents_dir` as before. Each folder is held to the rules
+  `documents_dir` is, and may not sit inside the documents folder, another
+  entry's folder or another person's, or hold one. Several accounts may
+  share one folder. The Move takes each account's documents, index rows
+  and records to its own folder, and taking an entry out brings them back.
+  A run says when an entry names no account the provider has listed, by
+  how many and never by name. The map is used only beside
+  `documents_dir`, and a run that has none says so. An account with no map
+  moves documents exactly as before.
+
 ### Fixed
 - **Coinbase says plainly when its pages are not in English (#257, thanks
   @OberstK).** Coinbase is read by its own English words, so on a page in

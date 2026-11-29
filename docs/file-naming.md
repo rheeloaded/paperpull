@@ -142,6 +142,55 @@ becomes
   the documents folder it needs is not carried to the new computer. Set
   a documents folder there first, then set it again.
 
+### A documents folder for each account
+
+One sign-in often holds accounts of different kinds, checking and credit
+cards at one bank say. An account with a documents folder of its own
+(`documents_dir`) can send each of them to a folder of its own with
+`"account_documents_dirs"` in its config.json (#201), each account named
+as the site shows it, the way the Account column of the document index
+has it.
+
+```json
+{
+  "documents_dir": "D:/Documents/Banking/Testbank",
+  "account_documents_dirs": {
+    "Blue Card 1111": "D:/Documents/Credit Cards/Testbank",
+    "Green Card 2222": "D:/Documents/Credit Cards/Testbank"
+  }
+}
+```
+
+* **Every account the map leaves out goes to `documents_dir`,** and so
+  does every document whose account cannot be told. Without
+  `documents_dir` the map is not used, and the run says so.
+* **Each folder is held to the rules `documents_dir` is.** A full path,
+  no browser profile, no folder holding the provider's own folder, and
+  none of its Manual Review, Logs, Diagnostics or Backups. It may not sit
+  inside the documents folder or another entry's folder, or hold one,
+  since a document there would be in two accounts' folders at once.
+  Several accounts may name the same folder. With `"kind_folders": false`
+  it may not be the provider's own folder either. An entry that breaks a
+  rule is said by its place in the map, entry 2 say, and never by the
+  account's name, and that account's documents go to `documents_dir`.
+  On PaperPull Server each folder has to be inside the data folder.
+* **The control panel sees the map.** It refuses a folder for another
+  provider or person that an entry names, sits inside or holds, and a
+  download run or a Move of an account whose map names such a folder, or
+  another one's documents folder, does not start and says which entry.
+  The count of documents left to move sees where each account's go.
+* **The Move takes each account's documents to its folder,** with the
+  folders of its kind unless `"kind_folders": false`, and the index and
+  the run state follow. Taking an entry out brings its documents back to
+  `documents_dir` on the next Move.
+* **A run says when an entry names no account the provider has listed,**
+  by how many and never by name. A site that renamed an account is the
+  most likely reason, and that account's documents go to `documents_dir`
+  until the name in the map is changed. An entry for an account whose old
+  name is still in the provider's records is not caught this way.
+* The map stays on the computer it was written on. Import history leaves
+  it out, and a person added with Add a person starts without it.
+
 **Rename** moves files into the folders a pattern names and back out of
 them, the same way a download would file them now. Changing back to a
 pattern with no `/` moves every file back to the folder of its kind. The
