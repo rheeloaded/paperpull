@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **Ubiquiti Store order receipts (#262, thanks @davidrudnick).**
+  `ubiquiti` saves the receipt PDF of every paid order on store.ui.com, US
+  and Canadian store orders alike, each named by its order number. It reads
+  the store's own Order History list from inside the signed-in browser and
+  clicks nothing. A receipt is saved only when it prints its order number
+  and date. Cancelled orders have only an unpaid invoice, so they are
+  counted and not saved. A list that hands back a page it gave before stops
+  the run rather than calling itself whole. Port 9330.
+
 ### Fixed
 - **Coinbase says plainly when its pages are not in English (#257, thanks
   @OberstK).** Coinbase is read by its own English words, so on a page in
