@@ -1,6 +1,7 @@
 """Poppins Payroll: the guards that matter on a payroll site, and the three
 lists read from pages shaped like Poppins' own. Every name, amount and id
 here is invented."""
+import re
 import sys
 from pathlib import Path
 
@@ -224,7 +225,8 @@ def test_payments_are_read_once_from_the_wide_table():
 
 def test_a_payment_history_is_known_by_its_newest_payment_and_count():
     doc = site.payments_doc("federal", site.payments_of(site.read_html(FEDERAL)))
-    assert doc.document_id == "federal-payments-2026-06-17-2"
+    # The newest date, the count, and a digest of the rows (test_finish.py).
+    assert re.fullmatch(r"federal-payments-2026-06-17-2-[0-9a-f]{8}", doc.document_id)
     assert doc.date_text == "2026-06-17"
     assert doc.title == "Federal Tax Payment History 2026-06-17"
     assert doc.href == "/v2/taxes/federal"

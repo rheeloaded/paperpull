@@ -3,7 +3,7 @@
 Usage:
     python poppins_docs.py --login       verify connection to your browser
     python poppins_docs.py --discover    list available documents
-    python poppins_docs.py --pilot       download the 5 newest, then stop
+    python poppins_docs.py --pilot       download the 3 newest, then stop
     python poppins_docs.py --all         download everything in scope
     python poppins_docs.py --resume      continue an interrupted run
     python poppins_docs.py --verify      re-validate every saved PDF
@@ -16,8 +16,8 @@ Filters: --year YYYY  --start-date YYYY-MM-DD  --end-date YYYY-MM-DD
 READ-ONLY: this tool only reads the Payroll, Documents and Taxes lists and
 downloads PDFs that Poppins already generated, plus a PDF of its own of the
 tax payment history Poppins shows. It never runs or edits a payroll, moves
-money, or changes any account setting. Everything stays on this machine; nothing is
-sent to any external service.
+money, or changes any account setting. Everything stays on this machine, and
+nothing is sent to any external service.
 """
 from __future__ import annotations
 
@@ -57,6 +57,16 @@ from storage import ensure_owner, PROJECT_DIR, set_filename_owner
 log = logging.getLogger("poppins_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
+
+# What a run says when the payroll list never shows a row with a pay day.
+# A new employer account that has never run a payroll shows no such row
+# either, and nothing surveyed tells the two apart, so both are said.
+LIST_DID_NOT_LOAD = (
+    "The Poppins payroll list did not load, so this cannot say whether you are",
+    "signed in. Sign in in the browser window and open Payroll, then run this again.",
+    "An account that has never run a payroll reads this way too, since its",
+    "payroll list has no pay day to show yet. Run this again after its first payroll.",
+)
 
 
 def ask(prompt: str) -> str:
@@ -232,12 +242,15 @@ class App:
             # host, never a substring, since "provider.com" in an address also
             # matches "provider.com.phish.example".
             live = [p for p in ctx.pages if not p.is_closed()]
+            # Of several of the person's tabs there, one that does not look
+            # signed out and then the most recently used (tabs.pick).
             dom = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = dom[0] if dom else tabs.new_tab(ctx)
+            self._work_page = tabs.pick(ctx, dom,
+                                        site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        # Poppins fires ordinary download events that Playwright's
-        # expect_download captures directly - no CDP download-dir plumbing.
+        # Every document is a GET with the session's cookie, so no download
+        # folder is set up for the browser.
         self._dl_dir = None
         self.requests
         return self._work_page
@@ -293,7 +306,7 @@ class App:
         saved session - so nothing is duplicated in the launcher scripts. You
         sign in; the tool attaches afterwards.
         """
-        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9327")
+        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9331")
         profile = self.config["profile_dir"]
         name = browser_launcher.open_signin_browser(profile, port, site.URLS["login"],
             prefer_real=False,
@@ -315,13 +328,13 @@ class App:
             print("Connected, but Poppins shows a signed-out page.")
             print("Sign in in the open browser window (keep it OPEN), then re-run --login.")
         elif ok:
-            print("Success: connected and the Documents page is visible.")
+            print("Success. Connected, and the Payroll list is visible.")
             print("Keep that browser window OPEN, then run the diagnostics or pilot.")
         else:
-            print("Connected, but the Documents list did not load, so this cannot say")
-            print("whether you are signed in. Look at the browser window and answer")
-            print("anything Poppins asks there yourself. If it shows your account, open your")
-            print("Documents/Statements page in it, then run --diagnose.")
+            print("Connected, but the " + LIST_DID_NOT_LOAD[0][len("The "):])
+            for line in LIST_DID_NOT_LOAD[1:]:
+                print(line)
+            print("Answer anything Poppins asks in the browser window yourself.")
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:
@@ -332,8 +345,8 @@ class App:
             return False
         if a.year and not (doc.date or "").startswith(str(a.year)):
             return False
-        # Hard floor: never process documents before the configured start date
-        # (You already has Poppins documents from 2023 and earlier).
+        # Hard floor. Nothing dated before the configured start date is taken,
+        # for someone who already keeps the older documents elsewhere.
         floor = a.start_date or self.config.get("default_start_date")
         if floor and (not doc.date or doc.date < floor):
             return False
@@ -389,8 +402,9 @@ class App:
             if not site.goto_documents(page):
                 self.write_failure("open the payroll list",
                                    "the payroll history did not appear")
-                print("\n!! The Poppins payroll list did not load. Sign in in the browser")
-                print("   window, open Payroll, then run this again.")
+                print("\n!! " + LIST_DID_NOT_LOAD[0])
+                for line in LIST_DID_NOT_LOAD[1:]:
+                    print("   " + line)
                 raise SystemExit(0)
         self.check_session(page)
         try:
@@ -567,13 +581,14 @@ class App:
         try:
             saved = site.download_document(page, doc, out_path)
         except site.Superseded:
-            # A newer payment came in after this history was listed, so it
-            # will never be drawn as listed. The newer history is a document
-            # of its own and is taken once a Discover lists it.
+            # A payment came in, or one changed its status, after this
+            # history was listed, so it will never be drawn as listed. The
+            # history as it is now is a document of its own and is taken
+            # once a Discover lists it.
             self._record(doc, State.NO_LONGER_LISTED,
                          notes="Superseded by a newer payment history")
-            print("  A newer payment has come in since this was listed; the newer "
-                  "history is taken instead on the next run.")
+            print("  The payment history has changed since it was listed, so the "
+                  "history as it is now is taken on the next run instead.")
             return
         if not saved:
             self._record(doc, State.FAILED,
@@ -680,7 +695,7 @@ class App:
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
         self.cmd_discover()
-        docs = self._select(limit=self.config.get("pilot_count", 5))
+        docs = self._select(limit=self.config.get("pilot_count", 3))
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
@@ -878,13 +893,10 @@ class App:
             info["title"] = page.title()
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
-            # Poppins reads a JSON API and clicks nothing, so it has no
-            # selectors, no expand_all and no scroll_full_page. Those three
-            # came in with a diagnose copied from an app that scrapes a
-            # page, and the first of them raised AttributeError, which
-            # ended the survey five fields in. Everything below this point
-            # has never appeared in a Poppins diagnose file.
-            info["row_counts"] = {"note": Fixed("Poppins is read through its API, not the page")}
+            # Poppins is read from its server pages, each asked for by its
+            # address, and nothing is clicked, so it has no selectors, no
+            # expand_all and no scroll_full_page for a diagnose to count.
+            info["row_counts"] = {"note": Fixed("Poppins is read from its pages by address, nothing clicked")}
             docs = site.collect_documents(page)
             info["collected"] = len(docs)
             info["samples"] = []
@@ -987,12 +999,12 @@ def build_parser() -> argparse.ArgumentParser:
     for name, help_text in [
             ("login", "verify connection to your signed-in browser"),
             ("discover", "list available documents; writes discovery.json"),
-            ("pilot", "download the 5 newest in-scope documents, then stop"),
+            ("pilot", "download the 3 newest in-scope documents, then stop"),
             ("all", "download everything in scope (asks for confirmation)"),
             ("resume", "continue an interrupted run"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
-            ("diagnose", "dump the Documents page structure (no downloads)"),
+            ("diagnose", "dump the Payroll list structure (no downloads)"),
             ("record", "record your own path to a document, so this app can be repaired (downloads nothing)"),
             ]:
         ap.add_argument(f"--{name}", action="store_true", help=help_text)

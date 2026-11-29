@@ -41,8 +41,9 @@ HOW THE PORTAL IS BUILT (surveyed 2026-11-27 on a signed-in employer account)
   in a "Payment History" table (id="payment-history"): "Period / Year",
   "Type", "Date", "Amount", "Status". This app saves those rows as a PDF
   of its own, headed as transcribed from Poppins on the day it was made,
-  one per set of payments: a new one is made only when a new payment
-  appears.
+  one per set of payments. A new one is made when a new payment appears
+  or a payment's status changes. Only the year the page shows by default
+  was surveyed, and whether it shows earlier years is not known.
 
 SAFETY (a site that can run payroll, move money and change bank accounts)
 -------------------------------------------------------------------------
@@ -59,17 +60,21 @@ the three kinds of document address above, so:
     document), Refer & Earn and sign-out are refused.
 
 A row is taken only when its own link has the exact shape of a document
-address, and a pay stub only when its row says Complete.
+address, and a pay stub only when its row says Complete. A Complete row
+whose link cannot be read stops the list rather than pass the stub by.
+A document answered with a 401, a 403 or the sign-in page stops the run
+as a session that ended.
 FORBIDDEN_CONTROL_RE refuses every control that runs, edits, approves or
 pays, although nothing here presses one.
 """
 from __future__ import annotations
 
+import hashlib
 import html as _html
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import date as _date, datetime
+from datetime import date as _date
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -425,15 +430,45 @@ class ListStopped(Exception):
         self.docs = list(docs or [])
 
 
+def document_link(href: str, path_re) -> str:
+    """A row's link as the address it is fetched from, when it is one of
+    this app's document addresses of the kind `path_re` names, or ''.
+
+    A relative path, a whole address on Poppins' own host, a trailing slash
+    and a query of list keys alone (employee_id, say) are all the same
+    address. Anything is_safe_url refuses, a link to another site above
+    all, is ''. What comes back is the path, with its query when it has
+    one."""
+    url = _absolute(href)
+    if not url or not is_safe_url(url):
+        return ""
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/")
+    if not path_re.fullmatch(path):
+        return ""
+    return path + ("?" + parts.query if parts.query else "")
+
+
+def _stub_of(row: Row) -> str:
+    return next((s for s in (document_link(h, PAYSTUB_HREF_RE) for h in row.links) if s), "")
+
+
 def paystubs_of(read: Read) -> List[RawDoc]:
     """The pay stubs one payroll list page offers: a Complete row whose own
-    link is a paystub address. The open payroll has none and is passed by."""
-    docs = []
+    link is a paystub address. The open payroll has none and is passed by.
+
+    The page draws its table once per screen width, so a row can be read
+    more than once, and a narrower copy may carry no link. A Complete row
+    whose pay day and employee no stub on the page has stops the list, so a
+    pay stub whose link this app cannot read is never passed by as if the
+    list had ended. So does one payroll listed for two employees, which an
+    account with one employee never showed, since the one link could hand
+    over one PDF under both names."""
+    docs: List[RawDoc] = []
+    unread: List[Tuple[str, str]] = []
+    who_of: Dict[str, str] = {}
     for row in read.rows:
         if "Pay day" not in row.cells:
-            continue
-        stub = next((h for h in row.links if PAYSTUB_HREF_RE.fullmatch(h)), "")
-        if not stub:
             continue
         if row.cell("Status").text.strip().lower() != "complete":
             continue
@@ -443,12 +478,26 @@ def paystubs_of(read: Read) -> List[RawDoc]:
         who = row.cell("Employee and pay period")
         employee = who.part("pp-table__cell--title")
         period = who.part("pp-table__cell--description")
-        payroll_id = PAYSTUB_HREF_RE.fullmatch(stub).group(1)
+        stub = _stub_of(row)
+        if not stub:
+            unread.append((pay_day, employee))
+            continue
+        payroll_id = PAYSTUB_HREF_RE.fullmatch(urlsplit(stub).path).group(1)
+        before = who_of.setdefault(payroll_id, employee)
+        if employee and before and employee != before:
+            # Neither employee's stub is kept, since which is whose is not known.
+            raise ListStopped("one payroll is listed for more than one employee",
+                              [d for d in docs if d.document_id != f"paystub-{payroll_id}"])
         docs.append(RawDoc(
             title=f"Pay Stub {period}".strip(),
             date_text=pay_day, href=stub, kind=PAYSTUB,
             document_id=f"paystub-{payroll_id}", account=employee,
             period=period))
+    for pay_day, employee in unread:
+        if not any(d.date_text == pay_day and (not employee or d.account == employee)
+                   for d in docs):
+            raise ListStopped("a Complete payroll row has no pay stub link this app can read",
+                              docs)
     return docs
 
 
@@ -476,8 +525,9 @@ def forms_of(read: Read) -> List[RawDoc]:
     for row in read.rows:
         if "Document" not in row.cells or "Year" not in row.cells:
             continue
-        link = next((h for h in row.links
-                     if FORM_HREF_RE.fullmatch(h) or OVERTIME_HREF_RE.fullmatch(h)), "")
+        link = next((s for h in row.links
+                     for s in (document_link(h, FORM_HREF_RE), document_link(h, OVERTIME_HREF_RE))
+                     if s), "")
         if not link:
             continue
         cell = row.cell("Document")
@@ -488,9 +538,10 @@ def forms_of(read: Read) -> List[RawDoc]:
             raise ListStopped("a document row has no year this app can read")
         made = parse_day(row.cell("Status").text)
         day = f"{year}-12-31" if YEAR_END_FORM_RE.search(name) or not made else made
-        m = FORM_HREF_RE.fullmatch(link)
+        path = urlsplit(link).path
+        m = FORM_HREF_RE.fullmatch(path)
         doc_id = f"form-{m.group(1)}" if m else \
-            "overtime-%s-%s" % OVERTIME_HREF_RE.fullmatch(link).groups()
+            "overtime-%s-%s" % OVERTIME_HREF_RE.fullmatch(path).groups()
         docs.append(RawDoc(
             title=f"{name} {year}", date_text=day, href=link, kind=FORM,
             document_id=doc_id, account=employee, period=f"Tax Year {year}"))
@@ -534,16 +585,24 @@ def payments_of(read: Read) -> List[Payment]:
 
 
 def payments_doc(kind: str, payments: List[Payment]) -> Optional[RawDoc]:
-    """The payment history document for these rows: dated by the newest
-    payment and known by it and the count, so the same rows make the same
-    document and a new payment makes a new one."""
+    """The payment history document for these rows, dated by the newest
+    payment. It is known by that date, the count and a short digest of
+    every row as shown, its status too, so the same rows make the same
+    document, and a new payment or a payment whose status moves (pending
+    to withdrawn, say) makes a new one. Counting the rows alone kept a PDF
+    of a pending payment for good. The digest stays in this app's own
+    records and is never written to a log or a failure file."""
     if not payments:
         return None
     newest = max(p.day for p in payments)
     title, url_key = PAYMENT_KINDS[kind]
+    rows = "\n".join("\t".join((p.period, p.type, p.day, p.amount, p.status))
+                     for p in sorted(payments, key=lambda p: (p.day, p.period, p.type,
+                                                              p.amount, p.status)))
+    digest = hashlib.sha256(rows.encode("utf-8")).hexdigest()[:8]
     return RawDoc(title=f"{title} {newest}", date_text=newest,
                   href=urlsplit(URLS[url_key]).path, kind=PAYMENTS,
-                  document_id=f"{kind}-payments-{newest}-{len(payments)}",
+                  document_id=f"{kind}-payments-{newest}-{len(payments)}-{digest}",
                   period=f"Payments through {newest}")
 
 
@@ -601,13 +660,23 @@ def collect_paystubs(page) -> List[RawDoc]:
     docs: List[RawDoc] = []
     for year in years:
         url = f"{URLS['payroll']}?year={year}"
+        asked = set()
         for _ in range(60):  # no account has sixty pages of one year
+            asked.add(url)
             read = fetch_page(page, url)
-            docs += paystubs_of(read)
+            try:
+                docs += paystubs_of(read)
+            except ListStopped as stop:
+                raise ListStopped(str(stop), docs + stop.docs)
             nxt = older_page_link(read)
             if not nxt:
                 break
             url = _absolute(nxt, url)
+            if url in asked:
+                # A next page that leads back to a page already read would
+                # be read again and again, so the list stops here.
+                raise ListStopped(f"the {year} payroll list led back to a page it had read",
+                                  docs)
         else:
             raise ListStopped(f"the {year} payroll list did not end", docs)
     return docs
@@ -638,11 +707,16 @@ def collect_documents(page) -> List[RawDoc]:
         docs += collect_payment_histories(page)
     except ListStopped as stop:
         raise ListStopped(str(stop), docs + stop.docs)
-    seen, unique = set(), []
+    seen, unique = {}, []
     for d in docs:
-        if d.document_id not in seen:
-            seen.add(d.document_id)
+        before = seen.get(d.document_id)
+        if before is None:
+            seen[d.document_id] = d
             unique.append(d)
+        elif d.account and before.account and d.account != before.account:
+            # One payroll on two pages for two employees (paystubs_of).
+            raise ListStopped("one payroll is listed for more than one employee",
+                              [u for u in unique if u.document_id != d.document_id])
     unique.sort(key=lambda d: (d.date_text, d.document_id), reverse=True)
     return unique
 
@@ -671,6 +745,7 @@ def download_pdf(page, href: str, out_path) -> bool:
         log.error("refusing to fetch an address that is not a document's")
         return False
     resp = _get(page, url)
+    signed_out(resp, url)
     if not resp.ok:
         log.warning("the document answered %s", resp.status)
         return False
@@ -678,7 +753,26 @@ def download_pdf(page, href: str, out_path) -> bool:
         body = intake.body(resp)
     except intake.TooLarge:
         return False
+    if not body.startswith(b"%PDF") and read_html(
+            body.decode("utf-8", "replace")).has_password_field:
+        raise SessionExpired("Poppins answered a document with a sign-in page")
     return _save_pdf(body, out_path)
+
+
+def signed_out(resp, url: str) -> None:
+    """Raise SessionExpired when a document's answer is Poppins refusing the
+    session, a 401 or a 403, or a redirect is_safe_url refused that leads to
+    the sign-in page or says nowhere. Without this a session that lapsed
+    partway through a run failed every document left one by one and never
+    said to sign in. A refused redirect to anywhere else is one document's
+    failure, as before."""
+    if resp.status in (401, 403):
+        raise SessionExpired(f"Poppins refused the session ({resp.status})")
+    if resp.status in redirects.REDIRECTS:
+        where = (resp.headers.get("location") or "").strip() if resp.headers else ""
+        onward = _join(resp.url or url, where) if where else ""
+        if not where or looks_like_login_url(onward or where):
+            raise SessionExpired(f"Poppins sent a document to its sign-in page ({resp.status})")
 
 
 def payments_html(title: str, payments: List[Payment], made_on: str) -> str:
