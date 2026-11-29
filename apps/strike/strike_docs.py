@@ -379,12 +379,9 @@ class App:
             rec["state"] = State.DISCOVERED.value
             self.discovery.update(doc.key, rec, save=False)
             return 1
-        # A record never saved may take the id told_apart surely gave it, as
-        # when Strike gives a form a new id. A saved record keeps the id it
-        # was saved under, so another form is never filed under its name.
-        saved = (self.progress.get(doc.key) or {}).get("downloaded_ok")
-        if sure and doc.tax_id and existing.get("tax_id") != doc.tax_id and not saved:
-            self.discovery.update(doc.key, {"tax_id": doc.tax_id}, save=False)
+        # A record's tax form id is never rewritten. _apart_from_saved gives
+        # a form of another id a key of its own, so it is fetched beside
+        # this one and never in its place.
         return 0
 
     @staticmethod
@@ -506,25 +503,16 @@ class App:
                     out[tax_id] = (key, int(rec.get("occurrence", 0) or 0))
         return out
 
-    def _saved_tax_id(self, key: str) -> str:
-        """The id a saved tax form was saved under, or '' when that key
-        holds no saved form or the id is not known, as in a history moved
-        with --minimal."""
-        rec = self.progress.get(key) or {}
-        if not rec.get("downloaded_ok"):
-            return ""
-        return str(rec.get("tax_id") or (self.discovery.get(key) or {}).get("tax_id") or "")
-
     def _apart_from_saved(self, taxes: List[dict], numbered) -> list:
         """Each listed tax form with its number and whether it is sure, the
         number None for a form held back.
 
         A form is known by Strike's id, whatever told_apart says of it. A
         form whose id a record holds keeps that record. One whose id no
-        record holds is new. It keeps the number told_apart gave it unless a
-        form saved under another id holds that number, and otherwise takes the lowest number
-        no record of its name and year holds, so it is fetched and saved
-        beside the others, never over them. told_apart alone takes a
+        record holds is new. Either keeps its number unless a record of
+        another id, saved or not, holds that key, and otherwise takes the
+        lowest number no record of its name and year holds, so it is
+        fetched and saved beside the others, never over them. told_apart alone takes a
         correction listed in place of a saved form for the saved one, and
         is unsure of a second correction listed in place of the first, and
         either way the new form was never fetched.
@@ -533,6 +521,7 @@ class App:
         for a saved one and never passed over without a word."""
         by_id = self._tax_records_by_id()
         taken = set(self.discovery.data) | set(self.progress.data)
+        used = set()
         out = []
         for t, (occ, sure) in zip(taxes, numbered):
             tax_id = str(t.get("id") or "")
@@ -541,13 +530,27 @@ class App:
                 continue
             if tax_id in by_id:
                 occ = by_id[tax_id][1]
-            elif self._saved_tax_id(self._tax_key(t, occ)) not in ("", tax_id):
+            key = self._tax_key(t, occ)
+            # A key held by a record of another id, saved or not, or given to
+            # another form of this list, is not this form's. It takes the
+            # lowest number free, and no record's id is rewritten.
+            if key in used or self._id_at(key) not in ("", tax_id):
                 occ = 0
-                while self._tax_key(t, occ) in taken:
+                while self._tax_key(t, occ) in taken or self._tax_key(t, occ) in used:
                     occ += 1
-            taken.add(self._tax_key(t, occ))
+            used.add(self._tax_key(t, occ))
             out.append((t, occ, True))
         return out
+
+    def _id_at(self, key: str) -> str:
+        """The tax form id the record at this key holds, saved or not, or ''
+        when no record there holds one, as in a history moved with
+        --minimal."""
+        for store in (self.progress, self.discovery):
+            tax_id = str((store.get(key) or {}).get("tax_id") or "")
+            if tax_id:
+                return tax_id
+        return ""
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]

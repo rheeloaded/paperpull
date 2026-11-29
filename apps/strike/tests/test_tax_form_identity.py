@@ -216,3 +216,43 @@ def test_a_history_moved_without_its_ids_does_not_fetch_a_saved_form_again(
     asked.clear()
     run(app)
     assert asked == [], "a form saved before was fetched again"
+
+
+def test_a_saved_form_renamed_into_the_name_of_one_not_yet_fetched_misses_neither(
+        tmp_path, monkeypatch):
+    StrictDelivery().install(monkeypatch)
+    x = {"id": "form-xxx", "year": 2025, "file_name": "A-Sample.pdf"}
+    y = {"id": "form-yyy", "year": 2025, "file_name": "B-Sample.pdf"}
+    forms = [x]
+    app, asked = make_app(tmp_path, monkeypatch, forms)
+    run(app)
+    # Y is listed and recorded, and not yet fetched.
+    forms[:] = [x, y]
+    app.cmd_discover(quiet=True)
+    ids_before = {k: v["tax_id"] for k, v in tax_records(app).items()}
+    # Then Strike lists X under Y's name.
+    forms[:] = [y, dict(x, file_name="B-Sample.pdf")]
+    asked.clear()
+    run(app)
+    records = tax_records(app)
+    for key, tax_id in ids_before.items():
+        assert records[key]["tax_id"] == tax_id, "a record's id was rewritten"
+    assert "form-yyy" in asked, "the form not yet fetched was never fetched"
+    assert asked.count("form-xxx") <= 1
+
+
+def test_no_record_ever_has_its_id_changed_across_the_correction_chain(
+        tmp_path, monkeypatch):
+    StrictDelivery().install(monkeypatch)
+    forms = []
+    app, asked = make_app(tmp_path, monkeypatch, forms)
+    first_id = {}
+    for listed in ([ORIGINAL], [CORRECTED], [SECOND], [ORIGINAL],
+                   [ORIGINAL, CORRECTED, SECOND], [SECOND, ORIGINAL]):
+        forms[:] = listed
+        run(app)
+        for store in (app.discovery.data, app.progress.data):
+            for key, rec in store.items():
+                if rec.get("kind") == "Tax" and rec.get("tax_id"):
+                    assert first_id.setdefault(key, rec["tax_id"]) == rec["tax_id"], key
+    assert sorted(asked) == ["corr-222", "corr-333", "orig-111"], asked
