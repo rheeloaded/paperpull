@@ -20,7 +20,7 @@ So every app answers two questions the same way, here.
   * Which tab. The person's tab on the provider's own site when one is open,
     and otherwise a new tab of the run's own (new_tab), never one of another
     site. Of several of theirs, one that does not look signed out, then the
-    newest (pick).
+    most recently used (pick).
   * Whether the tab is still on the site before each document (on_its_site).
     A tab of the person's that has left the site is theirs and is let go of,
     never loaded or read. A provider that keeps its session in the tab the
@@ -57,23 +57,25 @@ def pick(context, theirs, looks_signed_out=None, cdp_url=None):
 
     `theirs` is the app's own list of the person's tabs, already let
     through by its own test of an address, and nothing else is ever looked
-    at. Of those, one that does not look signed out is taken, the newest
-    such, then the newest of them all, since that is where the person signs
-    in again.
+    at. Of those, one that does not look signed out is taken, the most
+    recently used such, then the most recently used of them all, since that
+    is where the person signs in again.
 
-    Newest is the browser's own word for it. An attach lists its tabs in
-    no order at all, measured over a real attach, while the browser's
-    debugging address at `cdp_url` lists them the most recent first. So
-    with `cdp_url` given the tabs are put in that order, each known there by
-    the id the browser gave it, and when that list cannot be read, or does
-    not name every tab, the order the attach gave is kept and the signed-out
-    check alone tells the tabs apart.
+    Most recently used is the browser's own word for it. An attach lists
+    its tabs in no order at all, measured over a real attach, while the
+    browser's debugging address at `cdp_url` lists them by when each was
+    last used, the most recent first. So with `cdp_url` given the tabs are
+    put in that order, each known there by the id the browser gave it. A
+    tab that list does not name, one opened after it was read, counts as
+    the most recently used. When the list cannot be read at all the order
+    the attach gave is kept and the signed-out check alone tells the tabs
+    apart.
 
     Taking the oldest is what said Ally had signed a person out every time
     on PaperPull Server (#272). The browser there brings back the tab of an
     old session first, dead and showing Ally's sign-in, and each Open
     sign-in window opens another tab after it. The person signed in in the
-    newest and the run read the oldest.
+    most recently used and the run read the oldest.
 
     `looks_signed_out(tab)` is the app's own check, asked only when there
     is more than one tab to choose from, so a single tab is taken as
@@ -104,11 +106,12 @@ def pick(context, theirs, looks_signed_out=None, cdp_url=None):
     return open_tabs[-1]
 
 
-
 def _oldest_first(context, open_tabs, cdp_url):
-    """These tabs, the least recent first, by the browser's own list of its
-    tabs at its debugging address, or as they were given when that list
-    cannot say. Reading the list and each tab's id does nothing to a tab."""
+    """These tabs, the least recently used first, by the browser's own list
+    of its tabs at its debugging address, or as they were given when that
+    list cannot be read. A tab the list does not name is taken as the most
+    recently used. Reading the list and each tab's id does nothing to a
+    tab."""
     if not cdp_url or not str(cdp_url).startswith(("http://", "https://")):
         return open_tabs
     try:
@@ -132,11 +135,12 @@ def _oldest_first(context, open_tabs, cdp_url):
                     pass
         except Exception:
             return open_tabs
-        if found not in listed:
-            return open_tabs
-        place.append(listed.index(found))
+        # The list names the most recently used first, and a tab it does
+        # not name was opened after it was read.
+        place.append(listed.index(found) if found in listed else -1)
     order = sorted(range(len(open_tabs)), key=lambda i: place[i], reverse=True)
     return [open_tabs[i] for i in order]
+
 
 def is_own(tab) -> bool:
     """Whether this run opened the tab (new_tab)."""

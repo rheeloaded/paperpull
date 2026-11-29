@@ -254,7 +254,7 @@ class App:
         if self._cdp_mode:
             # Reuse the user's already-signed-in Golden 1 tab, the bank's
             # own before the vendor's (see work_tabs), and of several, one
-            # that does not look signed out, then the newest (tabs.pick,
+            # that does not look signed out, then the most recently used (tabs.pick,
             # #272). With neither open, a tab of this run's own is opened,
             # never a tab of another site, and the documents page is opened
             # in it (tabs.new_tab).

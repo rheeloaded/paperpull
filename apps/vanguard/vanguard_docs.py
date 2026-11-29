@@ -276,7 +276,7 @@ class App:
             # run can open its statements in.
             others = [p for p in vanguard if not site.is_workplace_page(p)]
             # Of several, one that does not look signed out, then the
-            # newest (tabs.pick, #272).
+            # most recently used (tabs.pick, #272).
             self._work_page = tabs.pick(ctx, brokerage or ready or others, site.looks_signed_out,
                                         self.config.get("cdp_url"))
         else:

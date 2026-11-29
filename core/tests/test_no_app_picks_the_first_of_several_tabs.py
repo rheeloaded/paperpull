@@ -13,7 +13,8 @@ takes one that does not look signed out, then the newest. Two questions are
 put to every app.
 
   * By its source. No method of the app takes the first or last of a list
-    of tabs ([0], [-1], next(iter(...))) on its attached-browser path. The
+    of tabs ([0], [-1], next(iter(...)), next(tab for tab in ...)) on its
+    attached-browser path. The
     browser a run launches itself is a profile of the app's own with the one
     window it opened (LAUNCHED), so `ctx.pages[0] if ctx.pages else
     ctx.new_page()` is left as it is. An app that has to keep a pick of its
@@ -22,7 +23,9 @@ put to every app.
     test_no_app_acts_on_another_sites_tab.py, is given two of the person's
     tabs on the provider's site with nothing on them to tell them apart. It
     hands over the newer, and with that one closed it hands over the older.
-    It loads, presses and closes neither.
+    It loads, presses and closes neither. An app that only ever works in
+    tabs of its own is named in OWN_TABS_ONLY, so a pass says what it
+    checked.
 """
 import ast
 import sys
@@ -52,11 +55,17 @@ ALLOWED = {
     "ziply": (STACKED, STACKED_TEST, None),
     "kaiser": ("Kaiser refuses two document lists for one account, so the one left is "
                "taken by its place, and it waits on its bill tab by its place, which "
-               "picks nothing. Its last pick is tabs.pick",
-               "apps/kaiser/tests/test_continue.py::"
-               "test_medical_recovery_waits_for_statements_from_landing_page",
+               "picks nothing. Its pick of a signed-out tab and its last pick are tabs.pick",
+               "apps/kaiser/tests/test_a_run_takes_the_tab_signed_in.py::"
+               "test_a_dead_sign_in_tab_first_is_passed_over_for_the_newer_signed_in_one",
                {"_wait_for_bill_tab"}),
 }
+
+# The apps whose every tab picker opens a tab of the run's own and never
+# takes one of the person's, so the run below has nothing of theirs to
+# hand them and says so.
+OWN_TABS_ONLY = {"amazon", "bestbuy", "costco", "ebay", "gap", "github", "homedepot", "kroger",
+                 "lowes", "meijer", "robinhood", "usaa", "walmart", "wealthfront"}
 
 # What is done to a tab that changes it, which choosing a tab never does.
 CHANGES = {"goto", "close", "click", "dblclick", "reload", "bring_to_front", "press",
@@ -142,6 +151,15 @@ def hand_picks(path: Path) -> list:
                     and isinstance(n.args[0].func, ast.Name) and n.args[0].func.id == "iter" \
                     and _mentions(n.args[0], names):
                 found.append((fn.name, n.lineno))
+            # next(tab for tab in <tabs> if ...), the first tab that matches.
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "next" \
+                    and n.args and isinstance(n.args[0], ast.GeneratorExp):
+                gen = n.args[0]
+                bound = {t.id for c in gen.generators for t in ast.walk(c.target)
+                         if isinstance(t, ast.Name)}
+                if isinstance(gen.elt, ast.Name) and gen.elt.id in bound \
+                        and any(_mentions(c.iter, names) for c in gen.generators):
+                    found.append((fn.name, n.lineno))
     return sorted(set(found))
 
 
@@ -194,9 +212,13 @@ def test_the_census_finds_the_pick_it_is_about(tmp_path):
         "            self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()\n"
         "    def other(self, ctx):\n"
         "        mine = [p for p in ctx.pages]\n"
-        "        return next(iter(mine), None) or (mine or [None])[-1]\n",
+        "        return next(iter(mine), None) or (mine or [None])[-1]\n"
+        "    def expired(self, ctx):\n"
+        "        mine = [p for p in ctx.pages]\n"
+        "        gone = next((p for p in mine if site.looks_signed_out(p)), None)\n"
+        "        return next((p.url for p in mine), None) or gone\n",
         encoding="utf-8")
-    assert hand_picks(sample) == [("other", 12), ("page", 7)]
+    assert hand_picks(sample) == [("expired", 15), ("other", 12), ("page", 7)]
 
 
 # -- by running each app -----------------------------------------------------------
@@ -235,6 +257,7 @@ def test_of_two_of_the_persons_tabs_the_newer_is_handed_over(app, tmp_path, monk
         pytest.skip("allowed, %s" % ALLOWED[app.name][0])
     mod, site, _storage, inst, context = built(app, tmp_path, monkeypatch)
     names, attrs = tab_pickers(mod)
+    checked = []
     for name in names:
         refused = []
         for home in own_addresses(site):
@@ -260,10 +283,20 @@ def test_of_two_of_the_persons_tabs_the_newer_is_handed_over(app, tmp_path, monk
             for tab in (older, newer):
                 assert not _changed(tab), "%s.%s() changed a tab while choosing it, %s" % (
                     app.name, name, _changed(tab))
+            checked.append(name)
             break
         else:
             assert not refused, "%s.%s() refused two tabs at every address, %s" % (
                 app.name, name, refused)
+    if app.name in OWN_TABS_ONLY:
+        assert not checked, (
+            "%s is said to work only in tabs of its own, but %s took a tab of the person's. "
+            "Take it off OWN_TABS_ONLY" % (app.name, checked))
+        pytest.skip("%s works only in tabs of its own, so it has none of the person's to "
+                    "choose among" % app.name)
+    assert checked, (
+        "%s took no tab of the person's at any address on its site, so this checked "
+        "nothing. If it only ever works in tabs of its own, name it in OWN_TABS_ONLY" % app.name)
 
 
 def test_a_preference_of_an_apps_own_is_kept(tmp_path, monkeypatch, no_debugging_list):

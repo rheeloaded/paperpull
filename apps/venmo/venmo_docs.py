@@ -314,7 +314,7 @@ class App:
             # is preferred to another Venmo tab, and a tab whose address
             # cannot be read (closing, or mid-navigation) is passed over.
             # Of several, one that does not look signed out, then the
-            # newest (tabs.pick, #272).
+            # most recently used (tabs.pick, #272).
             self._work_page = tabs.pick(ctx, self._venmo_tabs(ctx), site.looks_signed_out,
                                         self.config.get("cdp_url"))
         else:

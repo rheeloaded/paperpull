@@ -249,7 +249,7 @@ class App:
             # is opened, never a tab of another site, and the first document
             # stops the run and says so (tabs.on_its_site).
             # Of several Ally tabs, one that does not look signed out, then
-            # the newest. On PaperPull Server the first tab is the one the
+            # the most recently used. On PaperPull Server the first tab is the one the
             # browser brought back from an old session, showing the sign-in,
             # and the person signs in in a newer one (tabs.pick, #272).
             live = [p for p in ctx.pages if not p.is_closed()]

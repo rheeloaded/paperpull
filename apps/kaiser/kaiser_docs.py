@@ -239,9 +239,16 @@ class App:
             billing_tabs = [page for page in provider_tabs if site.can_lead_to_bill_list(page.url)
                             and (self._listing_source is None
                                  or site.list_source_url(page) in (None, self._listing_source))]
-            expired = next((page for page in provider_tabs if site.looks_signed_out(page)), None)
-            if expired is not None and (not billing_tabs or expired in billing_tabs):
-                return expired
+            # A signed-out tab is handed over only when every tab the run
+            # could work in looks signed out, and then the most recently
+            # used of them. A tab the browser brought back from an old
+            # session shows the sign-in beside the tab the person signed in
+            # with, and taking it by its place said Kaiser had signed them
+            # out (tabs.pick, #272).
+            candidates = billing_tabs or provider_tabs
+            expired = [page for page in candidates if site.looks_signed_out(page)]
+            if expired and len(expired) == len(candidates):
+                return tabs.pick(ctx, expired, None, self.config.get("cdp_url"))
             remaining = deadline - time.monotonic()
             if remaining <= 0 and (billing_tabs or self._recovering_sign_in):
                 raise TimeoutError("Kaiser Permanente's document list did not finish loading. "

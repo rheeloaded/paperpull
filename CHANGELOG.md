@@ -25,10 +25,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   sign-in, and each Open sign-in window opened another tab after it. The
   run read that first tab and said Ally had signed you out every time,
   though you had signed in in the newest. Of several tabs on a provider's
-  site a run now takes one that does not look signed out, the most recent
-  such, then the most recent of all, by the browser's own list of its
-  tabs, and it never closes or loads one while choosing. Ally and 83 other
-  apps choose this way. When every Ally tab looks signed out and nobody is
+  site a run now takes one that does not look signed out, the most
+  recently used such, then the most recently used of all, by the browser's
+  own list of its tabs, and it never closes or loads one while choosing.
+  Ally and 83 other apps choose this way, Kaiser for a tab showing its
+  sign-in too. When every Ally tab looks signed out and nobody is
   at a console, the stop now writes a failure file like Ally's other stops.
 
 ### Changed

@@ -324,7 +324,7 @@ class App:
             member = [p for p in live if site.is_safe_url(p.url or "")]
             owned = [p for p in live if site.is_anthem_owned(p.url or "")]
             # Of several, one that does not look signed out, then the
-            # newest (tabs.pick, #272).
+            # most recently used (tabs.pick, #272).
             self._work_page = tabs.pick(ctx, member or owned, site.looks_signed_out,
                                         self.config.get("cdp_url"))
         else:

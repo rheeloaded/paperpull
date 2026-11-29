@@ -354,8 +354,8 @@ def test_one_tab_is_taken_without_anything_read_from_it():
 def test_without_the_browsers_own_list_newest_is_last_as_the_tabs_were_given():
     context = watched((ON_SITE, False), (ON_SITE, False), (ON_SITE, False))
     assert tabs.pick(context, on_the_site(context), checked([])) is context.pages[-1]
-    assert tabs.pick(context, on_the_site(context), checked([]),
-                     "http://127.0.0.1:9") is context.pages[-1],         "a debugging address that does not answer leaves the order as given"
+    assert tabs.pick(context, on_the_site(context), checked([]), "http://127.0.0.1:9") \
+        is context.pages[-1], "a debugging address that does not answer leaves the order as given"
 
 
 class Session:
@@ -387,7 +387,7 @@ class Answer:
 
 def test_newest_is_the_browsers_own_word_not_the_order_an_attach_gives(monkeypatch):
     """An attach lists tabs in no order at all, measured over a real attach,
-    and the debugging address lists them the most recent first. Ally's
+    and the debugging address lists them the most recently used first. Ally's
     real-browser test holds this over an attach
     (test_a_run_takes_the_tab_signed_in.py)."""
     from paperpull_core import browser
@@ -408,14 +408,17 @@ def test_newest_is_the_browsers_own_word_not_the_order_an_attach_gives(monkeypat
     assert all(t.done == [] for t in context.pages)
 
 
-def test_a_tab_the_browsers_list_does_not_name_leaves_the_order_as_given(monkeypatch):
+def test_a_tab_the_browsers_list_does_not_name_is_the_most_recently_used(monkeypatch):
+    """Opened after the list was read. The others keep the browser's order,
+    never the attach's."""
     from paperpull_core import browser
-    context = watched((ON_SITE, False), (ON_SITE, False))
-    for n, tab in enumerate(context.pages):
-        tab.target = "T%d" % n
+    context = watched((ON_SITE, False), (ON_SITE, False), (ON_SITE, False))
+    first, unlisted, second = context.pages
+    first.target, unlisted.target, second.target = "T0", "T2", "T1"
     context.new_cdp_session = Session
-    monkeypatch.setattr(browser, "open_local", lambda request, timeout: Answer(["T0"]))
-    assert tabs.pick(context, on_the_site(context), None, "http://127.0.0.1:9333")         is context.pages[1]
+    monkeypatch.setattr(browser, "open_local", lambda request, timeout: Answer(["T1", "T0"]))
+    assert tabs.pick(context, on_the_site(context), None, "http://127.0.0.1:9333") is unlisted
+    assert tabs.pick(context, [first, second], None, "http://127.0.0.1:9333") is second
 
 
 class PickingRun(Run):

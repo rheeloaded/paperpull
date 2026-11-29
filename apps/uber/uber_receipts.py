@@ -228,7 +228,7 @@ class App:
             found = [p for p in ctx.pages if not p.is_closed() and on_site(p)]
         if found:
             # Of several, one that does not look signed out, then the
-            # newest (tabs.pick, #272).
+            # most recently used (tabs.pick, #272).
             return tabs.pick(ctx, found, site.looks_signed_out, self.config.get("cdp_url"))
         if self._cdp_mode:
             tab = ctx.new_page()

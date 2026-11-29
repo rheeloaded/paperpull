@@ -306,7 +306,7 @@ class App:
             dom = [p for p in live if site.is_safe_url(p.url or "")]
             portal = [p for p in dom if site.on_portal(p)]
             # The portal's tabs first. Of several, one that does not look
-            # signed out, then the newest (tabs.pick, #272).
+            # signed out, then the most recently used (tabs.pick, #272).
             self._work_page = tabs.pick(ctx, portal or dom,
                                         site.looks_signed_out, self.config.get("cdp_url"))
         else:
