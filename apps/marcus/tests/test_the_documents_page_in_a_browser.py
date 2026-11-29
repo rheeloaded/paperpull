@@ -27,17 +27,19 @@ from paperpull_core.testkit import text_pdf  # noqa: E402
 DOC = site.BASE + "/api/invented/document/"
 
 
-def _statement(period):
+def _statement(period, account="1111"):
     return text_pdf(["Marcus by Goldman Sachs", "Online Savings Account",
+                     "Account ending in %s" % account,
                      "Statement Period %s" % period])
 
 
 # Each row is dated the day after the period its statement prints, the
-# row of 01/01/2026 holding December's statement, as the site's do.
+# row of 01/01/2026 holding December's statement, as the site's do. Two
+# accounts' statements of one day differ by the account they name.
 PDFS = {"1": _statement("01/01/2026 to 01/31/2026"),
         "2": _statement("12/01/2025 to 12/31/2025"),
         "3": _statement("11/01/2025 to 11/30/2025"),
-        "4": _statement("11/01/2025 to 11/30/2025")}
+        "4": _statement("11/01/2025 to 11/30/2025", "2222")}
 PDF = PDFS["4"]
 
 PAGE = """<!doctype html><html><body>
@@ -60,7 +62,7 @@ PAGE = """<!doctype html><html><body>
   <select aria-hidden="true"><option>2026</option></select>
 </div>
 <section role="tabpanel" data-testid="statements_statements_tab"
-         id="statements-tab"></section>
+         id="statements-tab"><div id="statements-content"></div></section>
 <section role="tabpanel" data-testid="statements_taxDocuments_tab" class="hidden">
   <table role="grid"><tbody><tr role="row"><td>****1111</td><td>1099-INT</td>
   <td><a data-testid="download_99" href="https://www.marcus.com/api/invented/tax/99">01/31/2026</a></td>
@@ -75,9 +77,13 @@ const YEARS = {
   '2024': [],
   '2023': [],
 };
-const panel = document.getElementById('statements-tab');
+const panel = document.getElementById('statements-content');
 const input = document.getElementById('selectStatementDate');
 const list = document.getElementById('selectStatementDate-listbox');
+const picker = document.querySelector('[data-testid="statements_selectStatementDate_drop_down"]');
+const helper = picker.querySelector('select');
+// With PICKER_INSIDE the picker sits in the tab panel, above the table.
+if (window.PICKER_INSIDE) panel.parentElement.insertBefore(picker, panel);
 function draw(year) {
   const rows = YEARS[year];
   if (!rows.length) {
@@ -100,6 +106,8 @@ for (const li of list.querySelectorAll('li')) {
     li.setAttribute('aria-selected', 'true');
     input.value = li.textContent.trim();
     list.classList.add('hidden');
+    // The helper holds the chosen year and no other, drawn again.
+    helper.innerHTML = '<option>' + input.value + '</option>';
     // The year's rows come a moment later. Until then the panel holds
     // what it held, as the site's does.
     const year = li.textContent.trim();
@@ -248,7 +256,7 @@ def test_the_statement_of_the_first_of_january_is_checked_against_december(
     site.collect_download_docs(marcus.page)            # leaves 2023 on show
     request = site.statement_request(marcus.page, "2026-01-01", "x1111")
     assert request is not None and request.expect.is_checkable()
-    rivals = (site.identity_for(SimpleNamespace(date="2026-02-01")),)
+    rivals = (site.identity_for(SimpleNamespace(date="2026-02-01", account="x1111")),)
     out = tmp_path / "2026-01-01 Marcus Statement.pdf"
     got = delivery.deliver(marcus.page, request, out, rivals=rivals,
                            is_safe_url=site.is_safe_url, settle_ms=5000,
@@ -262,7 +270,7 @@ def test_a_statement_of_another_period_is_not_verified(marcus, tmp_path,
                                                         monkeypatch):
     monkeypatch.setitem(PDFS, "2", PDFS["1"])          # January's, for December's row
     request = site.statement_request(marcus.page, "2026-01-01", "x1111")
-    rivals = (site.identity_for(SimpleNamespace(date="2026-02-01")),)
+    rivals = (site.identity_for(SimpleNamespace(date="2026-02-01", account="x1111")),)
     got = delivery.deliver(marcus.page, request, tmp_path / "x.pdf",
                            rivals=rivals, is_safe_url=site.is_safe_url,
                            settle_ms=5000, strict=True)
@@ -299,3 +307,42 @@ def test_a_year_labeled_as_something_else_is_not_pressed(marcus):
     with pytest.raises(site.ListStopped):
         site.collect_download_docs(marcus.page)
     assert site._shown_year(marcus.page) == "2026"
+
+
+def test_a_picker_inside_the_panel_is_not_taken_for_the_table_changing(marcus):
+    """The picker drawing its own chosen year is not the table answering.
+    With the picker in the panel, an empty year's notice left in place is
+    still the year before's, and the rows that come late are waited for."""
+    _reload_with(marcus, "window.PICKER_INSIDE = true;")
+    assert site._select_year(marcus.page, "2024")
+    assert site._says_empty(marcus.page)
+    marcus.page.evaluate("() => { window.DELAYS = {'2025': 4500}; }")
+    assert site._select_year(marcus.page, "2025")
+    assert [r.date for r in site._rows(marcus.page)] == ["2025-12-01"] * 2
+
+
+def _two_accounts_of_one_day(marcus, tmp_path, account):
+    """The statement of `account` of 2025-12-01, checked against the other
+    account's of that day, as the app hands delivery its rivals."""
+    other = "x2222" if account == "x1111" else "x1111"
+    request = site.statement_request(marcus.page, "2025-12-01", account)
+    rivals = (site.identity_for(SimpleNamespace(date="2025-12-01", account=other)),)
+    return delivery.deliver(marcus.page, request, tmp_path / "x.pdf",
+                            rivals=rivals, is_safe_url=site.is_safe_url,
+                            settle_ms=5000, strict=False)
+
+
+@pytest.mark.parametrize("account", ["x1111", "x2222"])
+def test_two_accounts_statements_of_one_day_are_each_verified(
+        marcus, tmp_path, account):
+    """Every account's statement is dated the 1st, so two accounts share a
+    period, and the account's last digits tell them apart."""
+    got = _two_accounts_of_one_day(marcus, tmp_path, account)
+    assert got.verdict.outcome == identity.VERIFIED
+
+
+def test_another_accounts_statement_of_the_same_day_is_refused(
+        marcus, tmp_path, monkeypatch):
+    monkeypatch.setitem(PDFS, "4", PDFS["3"])          # x1111's, for x2222's row
+    got = _two_accounts_of_one_day(marcus, tmp_path, "x2222")
+    assert got.verdict.outcome == identity.REFUSED

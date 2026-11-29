@@ -345,11 +345,23 @@ def coinbase_pools():
     return out
 
 
+def marcus_pools():
+    mod = load(APPS / "marcus", "marcus_docs")
+    # Every statement of Marcus's is dated the 1st, two accounts on two of
+    # the first's days.
+    rows = [("2026-05-01", "x1111"), ("2026-06-01", "x1111"), ("2026-06-01", "x2222"),
+            ("2026-07-01", "x1111"), ("2026-07-01", "x2222"), ("2026-08-01", "x1111")]
+    docs = [mod.Document(title="Online Savings Statement", category="Statement",
+                         date=day, account=acct) for day, acct in rows]
+    app = SimpleNamespace(discovery=SimpleNamespace(data={d.key: d.to_dict() for d in docs}))
+    return [(mod.site.identity_for(d), mod.App._rivals(app, d)) for d in docs]
+
+
 # How each app of more than one fact builds the pools it hands to its checks,
 # by its own code. Each answers (identity, the pools it checks apart) for
 # every row of a list where the two kinds meet.
 POOLS = {"bofa": bofa_pools, "navyfederal": navyfederal_pools, "costco": costco_pools,
-         "paypal": paypal_pools, "coinbase": coinbase_pools}
+         "paypal": paypal_pools, "coinbase": coinbase_pools, "marcus": marcus_pools}
 
 MANY = [d for d in CHECKERS if not one_fact(d)]
 

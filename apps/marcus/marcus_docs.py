@@ -35,6 +35,7 @@ from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING
                                           after_sign_in, lists_what_it_saved, not_signed_in, report_run_result)
 
 import argparse
+import dataclasses
 import logging
 import random
 import re
@@ -525,10 +526,6 @@ class App:
             site.goto_documents(page)
 
     def process(self, docs: List[Document], dry_run: bool = False):
-        # Every row, so a capture can be checked against the ones it
-        # could have come back with instead. Built once rather than per
-        # document, because it is the same list every time.
-        all_rows = [site.identity_for(d) for d in docs]
         for i, doc in enumerate(docs, 1):
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
                   f"{doc.category}  {doc.summary}")
@@ -549,9 +546,7 @@ class App:
                 pass
             try:
                 page = self._on_its_site()
-                self.download_one(
-                    page, doc, filename,
-                    rivals=identity.rivals_for(all_rows, i - 1))
+                self.download_one(page, doc, filename)
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
@@ -561,29 +556,75 @@ class App:
                 self.stats["failed"] += 1
             self._delay()
 
-    def _deliver_statement(self, page, doc, out_path, rivals=()):
+    def _rivals(self, doc: Document) -> tuple:
+        """The statements this one could be taken for, in two groups, since
+        each differs from it by another fact. Every other account's
+        statement of the same day shares its period and differs by the
+        account's digits. Its own account's statements either side differ
+        by their period and share the digits. Asked together, the period
+        the first share and the digits the second share would both stop
+        counting, and nothing would be left to tell them apart by."""
+        data = getattr(getattr(self, "discovery", None), "data", None) or {}
+        records = [Document.from_dict(v) for v in data.values() if isinstance(v, dict)]
+        if not records:
+            return [], []
+        same_day = [site.identity_for(r) for r in records
+                    if r.date == doc.date and r.key != doc.key]
+        mine = sorted((r for r in records if r.account == doc.account),
+                      key=lambda r: (r.date, r.key))
+        keys = [r.key for r in mine]
+        near = []
+        if doc.key in keys:
+            at = keys.index(doc.key)
+            near = [site.identity_for(mine[j]) for j in (at - 1, at + 1)
+                    if 0 <= j < len(mine) and mine[j].date != doc.date]
+        return same_day, near
+
+    def _deliver_statement(self, page, doc, out_path):
         """One statement, asked for once.
 
         The link is pressed one time. Whatever comes of it, nothing is
         pressed again in this run, and a statement that did not arrive is
-        tried by the next run."""
+        tried by the next run.
+
+        Checked by delivery against every other account's statement of its
+        day, then here again against its own account's either side
+        (_rivals). A statement that the second check does not verify keeps
+        that check's verdict, so it is not filed (download_one)."""
         request = site.statement_request(page, doc.date, doc.account)
         if request is None:
             return None
+        same_day, near = self._rivals(doc)
+        strict = bool(self.config.get("refuse_wrong_documents", False))
         got = delivery.deliver(
             page, request, out_path,
-            is_safe_url=site.is_safe_url, rivals=rivals,
+            is_safe_url=site.is_safe_url, rivals=same_day,
             # Longer than the default twenty seconds. A download that came
             # after the wait would be noted as failed, and the next run
             # would press for it again. The wait ends when anything arrives.
             settle_ms=45000,
             journal=self.journal,
-            strict=bool(self.config.get("refuse_wrong_documents", False)))
+            strict=strict)
+        told = got.verdict
+        if got.ok and near and told is not None and told.outcome == identity.VERIFIED:
+            again = identity.distinguish(out_path, request.expect, near)
+            if again.outcome != identity.VERIFIED:
+                got = dataclasses.replace(got, verdict=again)
+                if again.outcome == identity.REFUSED and strict:
+                    # As delivery does with a wrong statement when this is
+                    # set, it is not kept at all.
+                    # One that cannot be removed keeps its verdict and goes
+                    # to Manual Review instead (download_one).
+                    try:
+                        Path(out_path).unlink()
+                        got = dataclasses.replace(got, outcome=delivery.WRONG)
+                    except OSError as e:
+                        log.info("could not remove the refused statement: %s",
+                                 type(e).__name__)
         print("  %s" % got.say())
         return got
 
-    def download_one(self, page, doc: Document, filename: str,
-                     rivals=()):
+    def download_one(self, page, doc: Document, filename: str):
         """Download one statement PDF: open the Documents page, find the
         statement's row, press its link once, and capture what arrives."""
         self.check_session(page)
@@ -604,7 +645,7 @@ class App:
         # download link and guards it. Catching whatever the click
         # produces, and checking it is this statement, is the
         # interceptor's.
-        got = self._deliver_statement(page, doc, out_path, rivals=rivals)
+        got = self._deliver_statement(page, doc, out_path)
         if got is not None and got.outcome == delivery.WRONG:
             why = "the statement that downloaded is not the one it was listed as"
             self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)

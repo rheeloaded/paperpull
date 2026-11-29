@@ -49,7 +49,11 @@ def _app(tmp_path, monkeypatch):
                   "refuse_wrong_documents": True}  # so strict is seen passed on
     app.paths = _Paths(tmp_path)
     app.stats = defaultdict(int, new_files=[], dates=[])
-    app.progress = app.discovery = app.index_csv = _Store()
+    app.progress = app.index_csv = _Store()
+    # The list as discovery left it, the account's three statements and
+    # another account's of the newest day.
+    app.discovery = _Store()
+    app.discovery.data = {d.key: d.to_dict() for d in _docs() + [_other()]}
     app._journal = Journal()
     failures, asked = [], []
     app.page = lambda: object()
@@ -73,13 +77,23 @@ def _told(monkeypatch, outcome):
     """The capture stood in for answers with this check's `outcome`, as
     the real one does once it has read the statement's text."""
     stand_in = delivery.deliver
+    found = ("date",) if outcome == identity.VERIFIED else ()
 
     def deliver(*a, **kw):
         got = stand_in(*a, **kw)
-        found = ("date",) if outcome == identity.VERIFIED else ()
         return dataclasses.replace(
-            got, verdict=identity.Verdict(outcome, ("date", "start"), found, 400))
+            got, verdict=identity.Verdict(outcome, ("date", "label"), found, 400))
     monkeypatch.setattr(delivery, "deliver", deliver)
+    # And the second check, against the account's own either side, which
+    # reads the saved file's text the stand-in never wrote.
+    monkeypatch.setattr(app_mod.identity, "distinguish", lambda path, expect, others=(), **kw:
+                        identity.Verdict(outcome, ("date",), found, 400))
+
+
+def _other():
+    return app_mod.Document(title="Online Savings Statement", category="Statement",
+                            summary="Online Savings Statement x2222",
+                            date="2026-03-01", account="x2222")
 
 
 def _docs():
@@ -102,7 +116,8 @@ def test_a_run_reaches_the_capture_with_arguments_it_accepts(
     assert asked == [("2026-03-01", "x1111"), ("2026-02-01", "x1111"),
                      ("2026-01-01", "x1111")]
     first = spy.calls[0].arguments
-    assert first["rivals"], "the rows it could be confused with never arrived"
+    assert [r.label for r in first["rivals"]] == ["2222"], (
+        "delivery was not handed the other account's statement of the day")
     assert first["strict"] is True
     assert first["settle_ms"] == 45000
 
@@ -183,3 +198,38 @@ def test_a_statement_not_verified_is_kept_for_review_and_never_filed(
     assert recorded[-1] == app_mod.State.NEEDS_MANUAL_REVIEW
     assert not list(tmp_path.glob("*.pdf")), "a copy was left under its name"
     assert len(list((tmp_path / "review").glob("*.pdf"))) == 1
+
+
+def test_the_two_kinds_of_rival_are_kept_apart(tmp_path, monkeypatch):
+    """Another account's statement of the day differs by its digits, the
+    account's own either side by their period, and they are two groups."""
+    app, _, _ = _app(tmp_path, monkeypatch)
+    same_day, near = app._rivals(_docs()[1])                 # 2026-02-01
+    assert same_day == []
+    assert sorted(r.date for r in near) == ["2025-12-31", "2026-02-28"]
+    assert {r.label for r in near} == {"1111"}
+    same_day, near = app._rivals(_docs()[0])                 # 2026-03-01
+    assert [(r.date, r.label) for r in same_day] == [("2026-02-28", "2222")]
+    assert [r.date for r in near] == ["2026-01-31"]
+
+
+def test_a_statement_the_second_check_refuses_is_kept_for_review(
+        tmp_path, monkeypatch):
+    """Verified against the other account's of its day, and then read as
+    its own account's of the month before. It is not filed."""
+    StrictDelivery().install(monkeypatch)
+    _told(monkeypatch, identity.VERIFIED)
+    asked = []
+
+    def distinguish(path, expect, others=(), **kw):
+        asked.append(sorted(o.date for o in others))
+        return identity.Verdict(identity.REFUSED, ("date",), (), 400)
+    monkeypatch.setattr(app_mod.identity, "distinguish", distinguish)
+    app, failures, _ = _app(tmp_path, monkeypatch)
+    recorded = []
+    app._record = lambda doc, state, notes="": recorded.append(state)
+    app._write_row = lambda *a, **kw: None
+    app.process(_docs()[:1])
+    assert asked == [["2026-01-31"]]
+    assert recorded[-1] == app_mod.State.NEEDS_MANUAL_REVIEW
+    assert not app.stats["new_files"] and failures

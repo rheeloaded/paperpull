@@ -52,7 +52,9 @@ pages you're authorized to see. No stealth, no evasion.
   10/31, and a row of 01/01 holds December of the year before. A statement
   whose text names that period is filed. One that names another statement's
   period, one with no text to read, and one that could not be checked are
-  kept in `Manual Review` instead, never filed under its name.
+  kept in `Manual Review` instead, never filed under its name. Two accounts'
+  statements of one day share their period, so they are told apart by the
+  account's last digits, the ones in the file name.
 
 ## Not covered yet
 

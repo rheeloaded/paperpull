@@ -551,7 +551,7 @@ def _select_year(page, year: str) -> bool:
             log.error("refusing a year in the picker that carries other words")
             page.keyboard.press("Escape")
             return False
-        before = page.query_selector(f"{PANEL_SEL} > *")
+        before = _showing(page)
         watch = _watch_panel(page)
         try:
             pressing.click(page, option.first, css=YEAR_OPTION_SEL,
@@ -583,24 +583,60 @@ def _select_year(page, year: str) -> bool:
         return False
 
 
+# A change to the panel counts only outside the year picker. The picker can
+# sit in the panel, and it draws its own chosen year when a year is pressed,
+# which is not the table answering.
 _WATCH_JS = """(sel) => {
-    const panel = document.querySelector(sel);
+    const panel = document.querySelector(sel.panel);
     const seen = {moved: false, watch: null};
     if (!panel) return seen;
+    const element = (n) => n && (n.nodeType === 1 ? n : n.parentElement);
+    const inPicker = (n) => { const e = element(n); return !!(e && e.closest(sel.picker)); };
+    const holdsPicker = (n) => n.nodeType === 1
+        && (n.matches(sel.picker) || !!n.querySelector(sel.picker));
+    const counts = (c) => {
+        if (inPicker(c.target)) return false;
+        if (c.type === 'characterData') return true;
+        return [...c.addedNodes, ...c.removedNodes].some(n => !holdsPicker(n));
+    };
     seen.watch = new MutationObserver((changes) => {
-        if (changes.some(c => c.type === 'characterData'
-                || c.addedNodes.length || c.removedNodes.length)) seen.moved = true;
+        if (changes.some(counts)) seen.moved = true;
     });
     seen.watch.observe(panel, {childList: true, subtree: true, characterData: true});
     return seen;
 }"""
 
+# What the panel shows in answer to a year, outside the year picker. Its
+# table, or the smallest element that says it has no documents.
+_SHOWING_JS = """(sel) => {
+    const panel = document.querySelector(sel.panel);
+    if (!panel) return null;
+    const outside = (e) => !e.closest(sel.picker);
+    const table = [...panel.querySelectorAll('table')].find(outside);
+    if (table) return table;
+    const says = (e) => /no documents found/i.test(e.textContent || '');
+    return [...panel.querySelectorAll('*')].find(e => outside(e) && says(e)
+        && ![...e.children].some(says)) || null;
+}"""
+
+
+def _picker_and_panel() -> dict:
+    return {"panel": PANEL_SEL, "picker": YEAR_PICKER_SEL}
+
+
+def _showing(page):
+    """The element the panel answers a year with (_SHOWING_JS), or None."""
+    try:
+        return page.evaluate_handle(_SHOWING_JS, _picker_and_panel()).as_element()
+    except Exception:
+        return None
+
 
 def _watch_panel(page):
-    """A note, kept in the page, of whether the panel changes from now on.
-    Nothing on the page is changed by it."""
+    """A note, kept in the page, of whether the panel changes outside the
+    year picker from now on. Nothing on the page is changed by it."""
     try:
-        return page.evaluate_handle(_WATCH_JS, PANEL_SEL)
+        return page.evaluate_handle(_WATCH_JS, _picker_and_panel())
     except Exception:
         return None
 
@@ -625,13 +661,16 @@ def _unwatch(watch) -> None:
 
 
 def _gone(handle) -> bool:
-    """Whether what the panel held before a press is no longer in the page."""
+    """Whether what the panel answered with before a press is no longer in
+    the page. With nothing read before the press, or a handle that cannot
+    be asked, this does not know, and says no. The watch on the panel
+    (_moved) still sees a table or a notice drawn after the press."""
     if handle is None:
-        return True
+        return False
     try:
         return not handle.evaluate("e => e.isConnected")
     except Exception:
-        return True
+        return False
 
 
 @dataclass
@@ -718,17 +757,19 @@ def collect_download_docs(page, keep=None) -> List[RawDoc]:
     return docs
 
 
-def statement_identity(iso_date: str) -> Identity:
-    """What the statement of a row dated `iso_date` prints, the last day of
-    its period. A row is dated the day after that period (a row of 11/01
-    holds "Statement Period 10/01 to 10/31"), so the period ends the day
-    before the row. A row of the first of January holds December of the
-    year before.
+def statement_identity(iso_date: str, account: str = "") -> Identity:
+    """What the statement of a row dated `iso_date` of `account` prints, the
+    last day of its period and the account's last digits. A row is dated
+    the day after that period (a row of 11/01 holds "Statement Period 10/01
+    to 10/31"), so the period ends the day before the row. A row of the
+    first of January holds December of the year before.
 
-    The last day alone, one fact. Its first day says nothing more about
-    which statement it is, since both come from the row's one date, and two
-    facts would have to be checked against two kinds of rival apart
-    (core/tests/test_every_app_checks_each_kind_of_rival_apart.py).
+    The day is the period's last alone, since its first comes from the
+    same row date and says nothing more. The digits are the ones the row
+    shows and the record and file name already keep, never more. Every
+    account's statement is dated the 1st, so two accounts' statements of
+    one day share their period, and the digits are what tell them apart.
+    The two kinds of rival are checked apart (marcus_docs.App._rivals).
 
     A row dated on any other day is given no fact, since its period cannot
     be told from it, and a statement with nothing to check is kept for
@@ -739,12 +780,14 @@ def statement_identity(iso_date: str) -> Identity:
         return Identity()
     if day.day != 1:
         return Identity()
-    return Identity(date=(day - timedelta(days=1)).isoformat(), kind="statement")
+    return Identity(date=(day - timedelta(days=1)).isoformat(),
+                    label=_account_digits(account), kind="statement")
 
 
 def identity_for(doc) -> Identity:
     """What a statement's row says its file prints (statement_identity)."""
-    return statement_identity(getattr(doc, "date", "") or "")
+    return statement_identity(getattr(doc, "date", "") or "",
+                              getattr(doc, "account", "") or "")
 
 
 def statement_request(page, iso_date: str, account: str = "") -> Optional[DocumentRequest]:
@@ -814,7 +857,7 @@ def statement_request(page, iso_date: str, account: str = "") -> Optional[Docume
     except Exception:
         pass
     return DocumentRequest(trigger=press,
-                           expect=statement_identity(iso_date),
+                           expect=statement_identity(iso_date, account),
                            close_new_tabs=True,
                            hints=(DOWNLOAD,))
 

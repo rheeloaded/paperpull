@@ -36,6 +36,7 @@ class _Runner:
         self.delivered = 0
 
     _deliver_statement = app.App._deliver_statement
+    _rivals = app.App._rivals
 
 
 @pytest.fixture
@@ -94,7 +95,7 @@ def test_a_row_is_checked_against_the_period_its_statement_prints():
     """A row is dated the day after the period its statement prints, so a
     row of the first of January holds December of the year before."""
     told = site.identity_for(_Doc())
-    assert (told.date, told.start) == ("2025-12-31", "")
+    assert (told.date, told.start, told.label) == ("2025-12-31", "", "1111")
     assert told.is_checkable()
 
 
