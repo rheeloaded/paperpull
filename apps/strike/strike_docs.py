@@ -452,9 +452,9 @@ class App:
             # Never passed over without a word. Nothing is saved for it, and
             # the run ends as one that needs looking at.
             self.stats["manual_review"] += held
-            self.write_failure("tell the tax forms apart",
-                               "a tax form came with no id and could not be told apart "
-                               "from one saved")
+            # Words on PaperPull's fixed list, so the failure file keeps them.
+            self.write_failure("read the tax forms list",
+                               "a tax form with no id is like a form already downloaded")
             print(f"  !! {held} tax form(s) came with no id and could not be told apart")
             print("     from one already saved, so nothing was taken for them.")
         self.discovery.save()
