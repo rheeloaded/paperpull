@@ -486,15 +486,23 @@ class App:
             for r in stop.docs:
                 self._record_rawdoc(r, site.BILLING_URL)
             self.discovery.save()
+            reason = "the list stopped partway"
             if isinstance(stop, site.SeveralAccounts):
                 print(f"\n!! Ziply Fiber's Billing page asked about {stop.count} accounts, and this app")
                 print("   reads one, so nothing was listed. Please say so on the Ziply Fiber issue")
                 print("   on GitHub, and how My Account switches between them.")
+            elif isinstance(stop, site.BillingStalled):
+                # Billing loaded part of the way twice and never named its
+                # account (#251), which says nothing about the session.
+                reason = "billing did not finish loading"
+                print("\n!! Ziply Fiber's Billing page did not finish loading, even when it was")
+                print("   opened again, so nothing was listed and this run stops here.")
+                print("   Look at the browser window, and once Billing shows your bills, run it again.")
             else:
                 print(f"\n!! The Ziply Fiber bill list stopped partway, since {stop}.")
                 print(f"   The {len(stop.docs)} bill(s) listed before it stopped are kept,")
                 print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the documents list", "the list stopped partway",
+            self.write_failure("read the documents list", reason,
                                extra=self._stop_facts(stop))
             raise SystemExit(1)
         for r in docs:
@@ -1007,6 +1015,9 @@ class App:
                 info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
             info["documents_page_found"] = found
             info["documents_page_opened"] = bool(found)
+            if not found and isinstance(site.open_stop(), site.ListStopped):
+                # Why Billing did not open, as the failure file says it (#251).
+                info["list_stop"] = self._stop_facts(site.open_stop())["list stop"]
             info["landed_on"] = site.redact(page.url)
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)

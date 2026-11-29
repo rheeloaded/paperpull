@@ -34,6 +34,12 @@ KNOWN CEILINGS (left as they are until a run shows otherwise)
     another account than the one the page asks about stops the run once,
     naming the account to choose. How My Account switches between accounts
     has not been seen.
+  * Billing has been seen to stall partway, asking the account API about
+    half of what a full load asks and never about the account (#251). A
+    load that asks about no account is followed by one more load of Billing
+    by its address, and the page's own billStatements names the account
+    too. Two silent loads stop the list as Billing that did not finish
+    loading, never as signed in.
   * The empty list has not been seen. A list with no bills stops, until a
     real empty history has been seen.
   * 100 bills are asked for and 17 were seen. A list as long as was asked
@@ -315,6 +321,15 @@ _ACCOUNT_RE = re.compile(r"[0-9]{6,20}")
 # How long Billing is given, once it has asked about one account, to ask
 # about another, so a page showing two is heard as one that does.
 ACCOUNTS_WAIT_MS = 2000
+# How long Billing is given, each time it is loaded, to ask about its
+# account, and how many times it is loaded. A load that stalls partway asks
+# nothing, and the next one did (#251), so a silent Billing is loaded once
+# more by its address before the list stops.
+BILLING_WAIT_MS = 45000
+BILLING_LOADS = 2
+# The page's own requests that name the account, its billingDetails and its
+# Past bills query.
+_ACCOUNT_OPERATIONS = ("billingDetails", "billStatements")
 # What an answer of the account API says when the session has ended.
 _SIGNED_OUT_WORDS = ("unauthori", "unauthenticat", "not authenticated", "expired", "forbidden",
                      "invalid token", "jwt")
@@ -405,6 +420,19 @@ class SeveralAccounts(ListStopped):
         self.count = count
 
 
+class BillingStalled(ListStopped):
+    """Billing was loaded and loaded again, and neither load asked about
+    its account. Not a sign-out, which the sign-in page or a password field
+    shows, and never taken as signed in. `facts` holds how many loads there
+    were, how many account API queries were heard and whether two of the
+    page's own were among them, counts and yes or no only (#251)."""
+
+    def __init__(self, loads: int, queries: int, contact: bool, statements: bool):
+        super().__init__(f"Billing did not finish loading in {loads} loads", None, {
+            "check": "billing did not finish loading", "times loaded": loads, "api requests seen": queries,
+            "customer contact seen": bool(contact), "bill statements seen": bool(statements)})
+
+
 class OtherAccountShown(Exception):
     """Billing asks about another account than the one a bill was listed
     under. Every bill of that account would meet the same, so the run stops
@@ -421,18 +449,29 @@ class _Session:
     headers: dict
 
 
-def _account_request(method: str, url: str, post_data: Optional[str]) -> str:
-    """The account number a request of the page's own carries, when it is
-    the billingDetails query to /myapi, else ""."""
+def _api_body(method: str, url: str, post_data: Optional[str]) -> Optional[dict]:
+    """The JSON body of a POST of the page's own to /myapi, else None."""
     if (method or "").upper() != "POST" or url != API_URL:
-        return ""
+        return None
     try:
         body = whole_json(json.loads(post_data or ""))
     except (TypeError, ValueError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _account_request(method: str, url: str, post_data: Optional[str]) -> str:
+    """The account number a request of the page's own carries, when it is
+    the billingDetails query or the Past bills query (billStatements) to
+    /myapi, else "". The Past bills query names it as a string."""
+    body = _api_body(method, url, post_data)
+    op = body.get("operationName") if body else None
+    if op not in _ACCOUNT_OPERATIONS or not isinstance(body.get("variables"), dict):
         return ""
-    if not isinstance(body, dict) or body.get("operationName") != "billingDetails":
+    raw = body["variables"].get("accountNumber")
+    if op == "billStatements" and not isinstance(raw, str):
         return ""
-    account = str(((body.get("variables") or {}) if isinstance(body.get("variables"), dict) else {}).get("accountNumber") or "")
+    account = str(raw or "")
     return account if _ACCOUNT_RE.fullmatch(account) else ""
 
 
@@ -444,37 +483,65 @@ def _settled_here(page) -> bool:
         return False
 
 
-def _open(page, timeout_ms: int = 45000) -> _Session:
+def _open(page, timeout_ms: Optional[int] = None) -> _Session:
     """Open Billing by its address and take the account number and the
-    authorization the page's own billingDetails query carries. Every
-    account the page asks about is heard, and more than one raises
-    SeveralAccounts. Raises SessionExpired when the site shows its sign-in
-    page and ListStopped when the page never asks. Nothing is pressed."""
+    authorization the page's own billingDetails or billStatements query
+    carries. Every account the page asks about is heard, and more than one
+    raises SeveralAccounts. A load that asks about no account in
+    `timeout_ms` (BILLING_WAIT_MS) and does not show the sign-in page is
+    followed by one more load of Billing by its address (#251). Raises
+    SessionExpired when the site shows its sign-in page, and BillingStalled
+    when no load asks. Nothing is pressed."""
+    wait_ms = BILLING_WAIT_MS if timeout_ms is None else timeout_ms
     got = []
+    # What was heard of the account API, as a count and yes or no only.
+    heard = {"queries": 0, "customerContact": False, "billStatements": False}
 
     def seen(req):
         try:
-            if len(got) < 20 and _account_request(req.method, req.url, req.post_data):
+            method, url = req.method, req.url
+            if (method or "").upper() != "POST" or url != API_URL:
+                return
+            heard["queries"] += 1
+            data = req.post_data
+            op = (_api_body(method, url, data) or {}).get("operationName")
+            if op in ("customerContact", "billStatements"):
+                heard[op] = True
+            if len(got) < 20 and _account_request(method, url, data):
                 got.append(req)
         except Exception:
             pass
 
+    loads = 0
+    gone = None
     page.on("request", seen)
     try:
         try:
-            page.goto(DOCUMENTS_URL, wait_until="domcontentloaded", timeout=60000)
+            while not got and loads < BILLING_LOADS:
+                # A sign-in page is not loaded past, it is the answer.
+                if loads and looks_signed_out(page):
+                    break
+                loads += 1
+                try:
+                    page.goto(DOCUMENTS_URL, wait_until="domcontentloaded", timeout=60000)
+                except Exception as e:
+                    log.info("opening Billing failed (%s)", type(e).__name__)
+                waited = 0
+                while not got and waited < wait_ms:
+                    page.wait_for_timeout(250)
+                    waited += 250
+                if not got and loads < BILLING_LOADS:
+                    log.info("Billing asked about no account, so it is loaded once more")
+            # A page that shows a second account asks about it soon after
+            # the first, so it is given a moment more to be heard.
+            waited = 0
+            while got and waited < ACCOUNTS_WAIT_MS:
+                page.wait_for_timeout(250)
+                waited += 250
         except Exception as e:
-            log.info("opening Billing failed (%s)", type(e).__name__)
-        waited = 0
-        while not got and waited < timeout_ms:
-            page.wait_for_timeout(250)
-            waited += 250
-        # A page that shows a second account asks about it soon after the
-        # first, so it is given a moment more to be heard.
-        waited = 0
-        while got and waited < ACCOUNTS_WAIT_MS:
-            page.wait_for_timeout(250)
-            waited += 250
+            # The page stopped answering while it was waited for, closed
+            # among the ways. Never a session.
+            gone = e
     finally:
         try:
             page.remove_listener("request", seen)
@@ -482,9 +549,12 @@ def _open(page, timeout_ms: int = 45000) -> _Session:
             pass
     if looks_signed_out(page):
         raise SessionExpired("ziplyfiber.com showed its sign-in page")
+    if gone is not None:
+        raise ListStopped(f"Billing stopped answering while it was waited for ({type(gone).__name__})", None,
+                          {"check": "the billing page stopped answering", "error": type(gone).__name__.lower(),
+                           "times loaded": loads})
     if not got:
-        raise ListStopped("Billing did not ask for its account", None,
-                          {"check": "billing named no account"})
+        raise BillingStalled(loads, heard["queries"], heard["customerContact"], heard["billStatements"])
     if not _settled_here(page):
         raise ListStopped("Billing settled off its own address")
     accounts = sorted({_account_request(r.method, r.url, r.post_data) for r in got})
@@ -692,15 +762,27 @@ def bills_of(answer, account: str) -> List[RawDoc]:
     return docs
 
 
+# Why Billing last did not open by goto_documents, for Diagnose.
+_LAST_OPEN: dict = {}
+
+
 def goto_documents(page) -> bool:
     """Open Billing and take its account. False when it showed the sign-in
-    page, settled elsewhere, or never asked."""
+    page, settled elsewhere, or never asked. Why it did not open is kept for
+    open_stop."""
+    _LAST_OPEN.clear()
     try:
         _open(page)
         return True
     except (SessionExpired, ListStopped) as e:
+        _LAST_OPEN["stop"] = e
         log.info("Billing did not open: %s", e)
         return False
+
+
+def open_stop():
+    """The stop the last goto_documents ended on, or None."""
+    return _LAST_OPEN.get("stop")
 
 
 def bill_list_opens(page) -> bool:

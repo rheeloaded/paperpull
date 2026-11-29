@@ -20,6 +20,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   stop a reason of its own. A list that stops partway now counts its
   statements and its tax documents apart, so a list with no statements
   shows 0. The guard is unchanged.
+- **Ziply Fiber loads Billing again when it stalls (#251, thanks
+  @crazyhorse90210).** Billing sometimes loaded part of the way and never
+  asked about its account, and Discover stopped there as a list that
+  stopped partway. A Billing page that asks about no account is now loaded
+  once more by its address, with nothing pressed, and the page's own Past
+  bills request names the account too, still one account only. Two loads
+  that both stall stop with words of their own, Billing did not finish
+  loading, and the failure file and Diagnose say how many times it was
+  loaded and how many account requests were seen. A sign-in page still
+  stops the run as signed out, and a page that stalls is never taken as
+  signed in.
 - **A shared file shapes an identifier whole (#254, thanks @dertbv).** A
   recording kept two real characters of an account id, the "be" of a
   GUID's group "be99", since "be" is a word of the list and the group was

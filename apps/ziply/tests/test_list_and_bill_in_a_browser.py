@@ -62,7 +62,8 @@ function ask(op, variables) {
     .then(r => r.json());
 }
 const accounts = %(accounts)s;
-Promise.all(accounts.map(a => ask("billingDetails", {accountNumber: a})))
+const silent = %(silent)s, details = %(details)s;
+if (!silent) Promise.all(details ? accounts.map(a => ask("billingDetails", {accountNumber: a})) : [])
   .then(() => ask("billStatements", {isCurrentBill: false, accountNumber: accounts[0], billsRequired: 5}))
   .then(a => {
     for (const b of (a.data.billStatements.billStatements || [])) {
@@ -93,6 +94,11 @@ class FakeZiply:
         # The session ends as such a bill is asked for, so every list asked
         # after it is refused.
         self.signs_out_at_the_bill = False
+        # Billing's script asks nothing on its first n loads (#251).
+        self.silent_loads = 0
+        # Billing's script asks billStatements alone, never billingDetails.
+        self.statements_only = False
+        self.billing_loads = 0
 
 
 SITE = FakeZiply()
@@ -124,7 +130,10 @@ class _Handler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path)
         SITE.seen.append(("GET", parts.path, parts.query))
         if parts.path == site.DOCUMENTS_PATH:
-            html = BILLING % {"token": json.dumps(TOKEN), "accounts": json.dumps(SITE.accounts)}
+            SITE.billing_loads += 1
+            html = BILLING % {"token": json.dumps(TOKEN), "accounts": json.dumps(SITE.accounts),
+                              "silent": json.dumps(SITE.billing_loads <= SITE.silent_loads),
+                              "details": json.dumps(not SITE.statements_only)}
             return self._send(200, html.encode(), "text/html; charset=utf-8", cookie=True)
         if parts.path == "/login":
             return self._send(200, b"<!doctype html><title>Sign in</title><input type=password>",
@@ -485,3 +494,52 @@ def test_diagnose_reads_the_page_and_writes_its_file(attached, server, tmp_path,
     assert len(found["documents_recognized"]) == len(BILLS), found
     assert found["rows_collected"] == len(BILLS), found
     assert TOKEN not in json.dumps(found) and ACCOUNT not in json.dumps(found)
+
+
+@pytest.fixture
+def short_wait(monkeypatch):
+    """Billing is waited for 1.5 s a load here, not 45."""
+    monkeypatch.setattr(site, "BILLING_WAIT_MS", 1500, raising=False)
+
+
+def test_billing_silent_once_is_loaded_again_and_listed(attached, server, tmp_path, capsys, short_wait):
+    """Billing loaded part of the way and never asked about its account,
+    and Discover stopped (#251). It is loaded once more and read."""
+    SITE.silent_loads = 1
+    their_tab(attached, server)
+    SITE.seen.clear()
+    SITE.billing_loads = 0
+
+    ended, out = run(tmp_path, attached, capsys, "--all", "--yes")
+
+    assert ended[1] in (0, None), folded(out)
+    assert discovered(tmp_path) == LISTED, folded(out)
+    assert saved(tmp_path) == sorted(PDFS.values()), folded(out)
+    assert page_loads() == 2, SITE.seen
+    assert listing_note(tmp_path)["complete"] is True
+
+
+def test_billing_silent_twice_stops_discover_with_its_own_words(attached, server, tmp_path, capsys, short_wait):
+    SITE.silent_loads = 2
+    their_tab(attached, server)
+    SITE.seen.clear()
+    SITE.billing_loads = 0
+
+    ended, out = run(tmp_path, attached, capsys, "--discover")
+
+    assert ended == ("exit", 1), folded(out)
+    assert discovered(tmp_path) == []
+    assert listing_note(tmp_path)["complete"] is False
+    assert "did not finish loading" in folded(out), folded(out)
+    assert "stopped partway" not in folded(out), folded(out)
+    assert page_loads() == 2 and lists_asked() == 0, SITE.seen
+
+
+def test_billing_that_asks_only_its_bill_statements_is_listed(attached, server, tmp_path, capsys, short_wait):
+    SITE.statements_only = True
+    their_tab(attached, server)
+
+    ended, out = run(tmp_path, attached, capsys, "--discover")
+
+    assert discovered(tmp_path) == LISTED, folded(out)
+    assert ACCOUNT not in out and TOKEN not in out

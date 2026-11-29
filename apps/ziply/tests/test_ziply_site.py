@@ -38,10 +38,14 @@ def answer(rows, error=False, status=200, message=None):
 
 
 class Req:
-    def __init__(self, op="billingDetails", headers=None, account=FAKE_ACCOUNT):
-        self.method = "POST"
-        self.url = site.API_URL
-        self.post_data = json.dumps({"operationName": op, "variables": {"accountNumber": account}, "query": "query x { y }"})
+    def __init__(self, op="billingDetails", headers=None, account=FAKE_ACCOUNT, variables=None, post_data=None,
+                 method="POST", url=None, query="query x { y }"):
+        self.method = method
+        self.url = site.API_URL if url is None else url
+        if variables is None:
+            variables = {"accountNumber": account}
+        self.post_data = post_data if post_data is not None else json.dumps(
+            {"operationName": op, "variables": variables, "query": query})
         self._headers = {"authorization": FAKE_TOKEN, "requestid": "r-0", "cookie": "never-taken",
                          "content-type": "application/json"} if headers is None else headers
 
@@ -161,6 +165,58 @@ class ListFailsAfterTheBill(Page):
 
 
 UNREAD = ("500", "timeout", "empty")
+
+SIGN_IN = "https://ziplyfiber.com/login"
+
+
+def statements_req(account=FAKE_ACCOUNT, headers=None):
+    """The page's own Past bills request, as Billing asks it on load."""
+    return Req(op="billStatements", headers=headers,
+               variables={"accountNumber": account, "isCurrentBill": False, "billsRequired": 5})
+
+
+class StallsFor(Page):
+    """Billing whose first n loads ask about no account (#251), the loads
+    in `silent` when it is given. Every load, by goto or by reload, is
+    counted in `loads` and kept in `gone_to`. `extra` is fired on every
+    load, `answer` (the page's own billingDetails by default) on a load
+    that is not silent, `lands` puts a load on another address and a load
+    in `raises` raises the way a timed out goto does, firing nothing."""
+
+    def __init__(self, n=0, silent=None, extra=(), answer=None, lands=None, raises=(), password=False, **kw):
+        super().__init__(**kw)
+        self.silent = set(silent) if silent is not None else set(range(1, n + 1))
+        self.extra, self.answer = list(extra), answer
+        self.lands, self.raises, self.password = dict(lands or {}), set(raises), password
+        # Every load, as (what it was asked to load, the address it was on).
+        self.gone_to = []
+
+    def _load(self, target):
+        self.gone_to.append((target, self.url))
+        self.loads += 1
+        at = self.loads
+        if at in self.raises:
+            raise TimeoutError("Timeout 60000ms exceeded")
+        self.url = self.lands.get(at, self.settled)
+        if any(m in self.url for m in site.LOGIN_URL_MARKERS):
+            return
+        fired = list(self.extra)
+        if at not in self.silent:
+            fired += self.answer if self.answer is not None else [
+                Req(headers=self.headers, account=a) for a in self.accounts]
+        for h in list(self.handlers):
+            for r in fired:
+                h(r)
+
+    def goto(self, url, **k):
+        self._load(url)
+
+    def reload(self, **k):
+        self._load("reload")
+
+    def locator(self, sel):
+        signed_out = self.password or "login" in (self.url or "").lower()
+        return Locator(1 if "password" in sel and signed_out else 0)
 
 
 class Hosts(unittest.TestCase):
@@ -510,8 +566,11 @@ class WhyStopped(unittest.TestCase):
         keys = set(site.statement_facts({"id": "1", "url": "u", "date": "d"}, "c", 1, 1))
         keys.add("listed before it stopped")
         others = {"accounts", "status", "error"}
+        # What a Billing that did not finish loading says (#251).
+        stall = {"times loaded", "api requests seen", "customer contact seen", "bill statements seen"}
         tmp = Path(tempfile.mkdtemp())
         extra = {"list stop": {k: True for k in sorted(keys)}, "other": {k: True for k in sorted(others)},
+                 "loading": {k: True for k in sorted(stall)},
                  "checks": {f"c{i}": c for i, c in enumerate(sorted(checks))}}
         # The failure file keeps 20 keys of a dict and drops the rest.
         self.assertLessEqual(len(keys), 20)
@@ -522,7 +581,9 @@ class WhyStopped(unittest.TestCase):
         got = json.loads(Path(path).read_text(encoding="utf-8"))["extra"]
         self.assertEqual(set(got["list_stop"]), {k.replace(" ", "_") for k in keys})
         self.assertEqual(set(got["other"]), others)
+        self.assertEqual(set(got["loading"]), {k.replace(" ", "_") for k in stall})
         self.assertEqual(set(got["checks"].values()), checks)
+        self.assertIn(STALLED, checks)
 
     def test_several_accounts_and_an_address_written_otherwise_say_so(self):
         stop = site.SeveralAccounts(2)
@@ -754,6 +815,304 @@ class NothingPressed(unittest.TestCase):
         for verb in ("click", "dblclick", "tap", "fill", "type", "press", "select_option", "check",
                      "uncheck", "set_input_files", "dispatch_event", "press_sequentially"):
             self.assertNotIn(verb, called, verb)
+
+
+STALLED = "billing did not finish loading"
+
+
+def plain(facts):
+    """A stop's facts with its keys as plain strings, spaces for _."""
+    return {str(k).replace("_", " "): v for k, v in (facts or {}).items()}
+
+
+class BillingStalls(unittest.TestCase):
+    """The Billing page loaded part of the way and never asked about its
+    account, so the run stopped at "billing named no account" with the
+    reason "the list stopped partway" (#251). Billing is loaded once more,
+    the page's own billStatements also names the account, and a second
+    stall stops with words and facts of its own."""
+
+    def setUp(self):
+        site._RUN.clear()
+        site.set_private_words([])
+
+    def stalled(self, page):
+        with self.assertRaises(site.ListStopped) as stop:
+            site.collect_download_docs(page)
+        self.assertNotIsInstance(stop.exception, site.SeveralAccounts)
+        return stop.exception
+
+    # The bug
+
+    def test_a_page_silent_once_is_loaded_again_and_read(self):
+        page = StallsFor(1)
+        self.assertEqual(len(site.collect_download_docs(page)), 3)
+        self.assertEqual(page.loads, 2)
+        url, headers, body = page.asked[0]
+        self.assertEqual(url, site.API_URL)
+        self.assertEqual(headers, {"authorization": FAKE_TOKEN, "requestid": "r-0"})
+        self.assertEqual(body["variables"]["accountNumber"], FAKE_ACCOUNT)
+
+    def test_a_page_silent_twice_stops_with_its_own_check_and_counts(self):
+        page = StallsFor(2)
+        stop = self.stalled(page)
+        self.assertEqual((page.loads, page.lists_asked()), (2, 0))
+        facts = plain(stop.facts)
+        self.assertNotEqual(facts["check"], "billing named no account")
+        self.assertEqual(facts["check"], STALLED)
+        self.assertIs(type(facts["api requests seen"]), int)
+        self.assertIs(type(facts["customer contact seen"]), bool)
+        self.assertIs(type(facts["bill statements seen"]), bool)
+
+    def test_billing_is_loaded_again_once_and_only_once(self):
+        page = StallsFor(5)
+        self.stalled(page)
+        self.assertEqual(page.loads, 2)
+
+    # The page's own billStatements as the account source
+
+    def test_the_pages_own_bill_statements_names_the_account(self):
+        page = StallsFor(0, answer=[statements_req()])
+        self.assertEqual(len(site.collect_download_docs(page)), 3)
+        url, headers, body = page.asked[0]
+        self.assertEqual(body["variables"]["accountNumber"], FAKE_ACCOUNT)
+        self.assertEqual(headers, {"authorization": FAKE_TOKEN, "requestid": "r-0"})
+        self.assertIn(FAKE_ACCOUNT, site.private_words())
+
+    def test_both_requests_of_one_account_are_one_account(self):
+        page = StallsFor(0, answer=[Req(), statements_req()])
+        self.assertEqual(len(site.collect_download_docs(page)), 3)
+        self.assertEqual((page.loads, page.lists_asked()), (1, 1))
+
+    def test_two_accounts_from_either_request_are_several(self):
+        for answer in ([Req(), statements_req(OTHER_ACCOUNT)],
+                       [statements_req(), statements_req(OTHER_ACCOUNT)]):
+            site.set_private_words([])
+            page = StallsFor(0, answer=answer)
+            with self.assertRaises(site.SeveralAccounts) as stop:
+                site.collect_download_docs(page)
+            self.assertEqual((stop.exception.count, stop.exception.docs, page.lists_asked()), (2, [], 0))
+            self.assertIn(FAKE_ACCOUNT, site.private_words())
+            self.assertIn(OTHER_ACCOUNT, site.private_words())
+
+    def test_bill_statements_with_no_authorization_stops(self):
+        page = StallsFor(0, answer=[statements_req(headers={"content-type": "application/json"})])
+        stop = self.stalled(page)
+        self.assertEqual(stop.facts["check"], "the page account request carried no authorization")
+        self.assertEqual(page.lists_asked(), 0)
+
+    def test_a_malformed_bill_statements_is_never_an_account(self):
+        def raw(**k):
+            return Req(op="billStatements", **k)
+        broken = {
+            "letters": statements_req("ABC123"), "short": statements_req("12345"),
+            "25 digits": statements_req("1" * 25), "missing": raw(variables={"isCurrentBill": False}),
+            "a number": raw(variables={"accountNumber": int(FAKE_ACCOUNT)}),
+            "variables a list": raw(variables=[FAKE_ACCOUNT]),
+            "not json": raw(post_data="not json"), "a json list": raw(post_data="[]"),
+            "a GET": raw(method="GET"), "another path": raw(url="https://ziplyfiber.com/myapi/other"),
+            "another host": raw(url="https://evil.example/myapi"),
+            "another operation": Req(op="billStatementsX"),
+        }
+        for name, req in broken.items():
+            page = StallsFor(99, extra=[req])
+            stop = self.stalled(page)
+            self.assertEqual((page.loads, page.lists_asked()), (2, 0), name)
+            self.assertEqual(stop.facts["check"], STALLED, name)
+
+    # Signed out, empty and stalled kept apart
+
+    def test_the_sign_in_page_on_the_first_load_is_signed_out_at_once(self):
+        page = StallsFor(99, lands={1: SIGN_IN})
+        with self.assertRaises(site.SessionExpired):
+            site.collect_download_docs(page)
+        self.assertEqual(page.loads, 1)
+
+    def test_the_sign_in_page_on_the_second_load_is_signed_out(self):
+        page = StallsFor(1, lands={2: SIGN_IN})
+        with self.assertRaises(site.SessionExpired):
+            site.collect_download_docs(page)
+        self.assertEqual(page.loads, 2)
+
+    def test_a_password_field_on_a_silent_billing_is_signed_out_at_once(self):
+        page = StallsFor(99, password=True)
+        with self.assertRaises(site.SessionExpired):
+            site.collect_download_docs(page)
+        self.assertEqual(page.loads, 1)
+
+    def test_silence_is_never_signed_in(self):
+        self.assertFalse(site.bill_list_opens(StallsFor(2)))
+        site._RUN.clear()
+        self.assertFalse(site.goto_documents(StallsFor(2)))
+        page = StallsFor(2)
+        app = make_app(tempfile.mkdtemp(), "--login")
+        app.page = lambda: page
+        app.close = lambda: None
+        with redirect_stdout(io.StringIO()) as said:
+            app.cmd_login()
+        self.assertNotIn("Success", said.getvalue())
+
+    def test_customer_contact_alone_is_heard_and_never_an_account(self):
+        page = StallsFor(99, extra=[Req(op="customerContact")])
+        stop = self.stalled(page)
+        facts = plain(stop.facts)
+        self.assertEqual((facts["customer contact seen"], facts["bill statements seen"], facts["api requests seen"]),
+                         (True, False, 2))
+        self.assertEqual((page.loads, page.lists_asked()), (2, 0))
+
+    # Interrupted and retried loads
+
+    def test_a_first_load_that_times_out_is_loaded_again(self):
+        page = StallsFor(0, raises={1})
+        self.assertEqual(len(site.collect_download_docs(page)), 3)
+        self.assertEqual(page.loads, 2)
+
+    def test_two_loads_that_time_out_stop(self):
+        page = StallsFor(0, raises={1, 2})
+        self.stalled(page)
+        self.assertEqual(page.loads, 2)
+
+    def test_a_page_closed_while_waited_for_is_never_a_session(self):
+        class Closes(StallsFor):
+            def wait_for_timeout(self, ms):
+                if self.loads >= 1:
+                    raise RuntimeError("Target page, context or browser has been closed")
+        with self.assertRaises(site.ListStopped) as stop:
+            site.collect_download_docs(Closes(99))
+        self.assertNotIsInstance(stop.exception, site.SessionExpired)
+        site._RUN.clear()
+        self.assertFalse(site.goto_documents(Closes(99)))
+
+    def test_a_read_again_that_stalls_once_still_fetches_the_bill(self):
+        out = Path(tempfile.mkdtemp()) / "bill.pdf"
+        page = StallsFor(silent={2})
+        site.collect_download_docs(page)
+        site._RUN.clear()
+        self.assertTrue(site.download_bill(page, None, "2026-09-13", out, href=site.DOWNLOAD_PATH,
+                                           document_id="bill-1234-50000002"))
+        self.assertEqual((page.loads, out.read_bytes()), (3, PDF))
+
+    def test_a_read_again_that_stalls_twice_stops_the_run_once(self):
+        page = StallsFor(2)
+        tmp = tempfile.mkdtemp()
+        app = make_app(tmp, "--resume")
+        for r in site.bills_of(answer(ROWS), FAKE_ACCOUNT):
+            app._record_rawdoc(r, site.BILLING_URL)
+        app.discovery.save()
+        app.check_session = lambda p: None
+        app._on_its_site = lambda: page
+        with redirect_stdout(io.StringIO()), self.assertRaises(ListNotRead):
+            app.process(app._select())
+        self.assertEqual((page.loads, app.progress.data, app.stats["failed"]), (2, {}, 0))
+        files = list(app.paths.diagnostics.glob("failure-*.json"))
+        self.assertEqual(len(files), 1)
+        report = json.loads(files[0].read_text(encoding="utf-8"))
+        self.assertEqual(report["extra"]["list_stop"]["check"], STALLED)
+
+    # Read only
+
+    def test_a_load_off_billing_is_followed_by_billing_by_its_address(self):
+        page = StallsFor(99, lands={1: "https://example.com/elsewhere"})
+        self.stalled(page)
+        self.assertEqual([t for t, _ in page.gone_to], [site.DOCUMENTS_URL, site.DOCUMENTS_URL])
+        self.assertEqual(page.lists_asked(), 0)
+
+    def test_every_load_is_of_billing(self):
+        for page in (StallsFor(1), StallsFor(2), StallsFor(0, raises={1}),
+                     StallsFor(99, lands={1: "https://ziplyfiber.com/myaccount/billing?x=1"})):
+            site._RUN.clear()
+            try:
+                site.collect_download_docs(page)
+            except site.ListStopped:
+                pass
+            self.assertEqual(page.loads, 2)
+            for target, was_on in page.gone_to:
+                self.assertTrue(target == site.DOCUMENTS_URL
+                                or (target == "reload" and site._settled_here(type("P", (), {"url": was_on}))),
+                                (target, was_on))
+
+    # Failure file, Diagnose and privacy
+
+    def _discover(self, page):
+        app = make_app(tempfile.mkdtemp(), "--discover")
+        app.check_session = lambda p: None
+        app._on_its_site = lambda: page
+        with redirect_stdout(io.StringIO()) as said:
+            with self.assertRaises(SystemExit) as ended:
+                app.cmd_discover()
+        self.assertEqual(ended.exception.code, 1)
+        return app, said.getvalue()
+
+    def test_discover_writes_the_stall_with_its_own_reason(self):
+        from paperpull_core import failure
+        app, said = self._discover(StallsFor(2, extra=[Req(op="customerContact")]))
+        self.assertNotIn("stopped partway", said)
+        self.assertIn("did not finish loading", said)
+        files = list(app.paths.diagnostics.glob("failure-*.json"))
+        self.assertEqual(len(files), 1)
+        report = json.loads(files[0].read_text(encoding="utf-8"))
+        self.assertEqual(report["reason"], STALLED)
+        self.assertRegex(report["reason"], failure._STEP_RE)
+        self.assertNotIn(report["reason"], ("the list stopped partway", "unnamed step"))
+        got = plain(report["extra"]["list_stop"])
+        self.assertEqual((got["check"], got["api requests seen"], got["customer contact seen"],
+                          got["bill statements seen"], got["listed before it stopped"], got["times loaded"]),
+                         (STALLED, 2, True, False, 0, 2))
+
+    def test_diagnose_writes_the_stall(self):
+        page = StallsFor(2, extra=[Req(op="customerContact")])
+        app = make_app(tempfile.mkdtemp(), "--diagnose")
+        app.page = lambda: page
+        with redirect_stdout(io.StringIO()):
+            app.cmd_diagnose()
+        found = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
+        got = plain(found["list_stop"])
+        self.assertEqual((got["check"], got["api requests seen"], got["customer contact seen"],
+                          got["bill statements seen"]), (STALLED, 2, True, False))
+
+    def test_nothing_the_page_asked_is_written(self):
+        canary = "44174417441744"
+        zebulon = Req(op="zebulonQuery", account=canary, headers={"authorization": "Bearer zebulon-4417"},
+                      query="query canary { zebulon }")
+        page = StallsFor(2, extra=[zebulon, Req(op="customerContact", account=canary)])
+        seen = io.StringIO()
+        handler = logging.StreamHandler(seen)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        old = root.level
+        root.setLevel(logging.DEBUG)
+        try:
+            app, said = self._discover(page)
+            app.page = lambda: page
+            with redirect_stdout(io.StringIO()) as more:
+                app.cmd_diagnose()
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(old)
+        written = "".join(p.read_text(errors="ignore") for p in app.paths.root.rglob("*") if p.is_file())
+        everything = said + more.getvalue() + seen.getvalue() + written
+        self.assertIn(STALLED, written)
+        for word in (canary, "zebulon", "zebulonQuery", "canary", "4417", "customerContact", "billStatements"):
+            self.assertNotIn(word, everything, word)
+
+    # Adjacent
+
+    def test_a_page_that_asks_at_once_is_loaded_once(self):
+        page = StallsFor(0)
+        self.assertEqual(len(site.collect_download_docs(page)), 3)
+        self.assertEqual(page.loads, 1)
+
+        class SecondLater(StallsFor):
+            def wait_for_timeout(self, ms):
+                if self.loads == 1 and self.handlers and not getattr(self, "said", False):
+                    self.said = True
+                    for h in list(self.handlers):
+                        h(Req(account=OTHER_ACCOUNT))
+        site._RUN.clear()
+        page = SecondLater(0)
+        with self.assertRaises(site.SeveralAccounts):
+            site.collect_download_docs(page)
+        self.assertEqual(page.loads, 1)
 
 
 if __name__ == "__main__":
