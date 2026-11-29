@@ -368,6 +368,9 @@ def test_a_store_invoice_is_printed_with_its_print_button_hidden(browser, tmp_pa
     fake = FakeApple(browser)
     url = SECURE + "/shop/order/print/invoice/100001/INV0000001"
     fake.at(url, {"body": INVOICE_PAGE.replace("__ORDER__", "W0000000001")})
+    # The person's own store tab is open beside it, as in every real run, so
+    # the invoice tab is not the window's only tab, which is never closed.
+    store = fake.context.new_page()
     app = _app(tmp_path, fake.context)
     purchase = Purchase(purchase_type="Apple Store", purchase_date="2026-04-28",
                         order_number="W0000000001", total="$655.21", receipt_url=url)
@@ -381,6 +384,7 @@ def test_a_store_invoice_is_printed_with_its_print_button_hidden(browser, tmp_pa
     assert "Print" not in text, "the Print button is not on the PDF"
     assert not fake.requested(SECURE + "/pressed"), "and it was never pressed"
     assert app._opened and all(tab.is_closed() for tab in app._opened), "the tab is closed"
+    assert not store.is_closed(), "and the person's tab is not"
 
 
 SIGN_IN_PAGE = ("<html><body><h1>Sign in for faster checkout.</h1>"
