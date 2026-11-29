@@ -20,6 +20,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -352,6 +353,12 @@ def downloading(started, tmp_path):
     def lists(names):
         listed.write_text("# saved this run\n" + "".join(n + "\n" for n in names),
                           encoding="utf-8")
+        # Written as the run starts here, where an app writes it well after.
+        # A file time a hair before the start the panel took (the file
+        # system's clock is coarser than time.time) read as the last run's
+        # list, and the move was never started on a busy machine.
+        later = time.time() + 5
+        os.utime(listed, (later, later))
     return lists
 
 
