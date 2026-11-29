@@ -1112,10 +1112,11 @@ class App:
             info["landed_on"] = site.redact(page.url)
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
-            # Yes or no only, never the language the page names (#257).
+            # Yes or no only, never the language the page names (#257). A
+            # look that cannot tell says None and goes on to the survey.
             try:
                 info["page_shows_another_language"] = not site.page_language(page)[1]
-            except site.ListStopped:
+            except Exception:
                 info["page_shows_another_language"] = None
             site.set_private_words([self.config.get("owner", "")])
             info["survey"] = site.survey(page)
