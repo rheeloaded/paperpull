@@ -28,9 +28,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   bills request names the account too, still one account only. Two loads
   that both stall stop with words of their own, Billing did not finish
   loading, and the failure file and Diagnose say how many times it was
-  loaded and how many requests to the account API it made. A sign-in page still
-  stops the run as signed out, and a page that stalls is never taken as
-  signed in.
+  loaded and how many requests to the account API it made. A sign-in page
+  still stops the run as signed out, and a page that stalls is never taken
+  as signed in.
 - **A shared file shapes an identifier whole (#254, thanks @dertbv).** A
   recording kept two real characters of an account id, the "be" of a
   GUID's group "be99", since "be" is a word of the list and the group was
@@ -65,6 +65,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   listed under a section are left out of later runs with a line that says
   so. Diagnose counts the section rows, and the failure file says which
   reason kept the tabs unread.
+- **A run no longer waits for good on a tab it closes (#221, thanks
+  @atswitchback).** After Wells Fargo saved a statement, the run closed
+  the extra tab the statement had opened and waited for the browser to
+  say it was gone, with no time limit, so the run could sit there and the
+  statement was never recorded. Every app and the shared core now ask the
+  browser to close a tab they opened and wait at most 5 seconds. If the
+  tab is still open after that, the log says so, the tab is left open,
+  and the run goes on to record what it saved.
 - **Bank of America reads one account the page sends another way (#248,
   thanks @crazyhorse90210).** A page that lists one account, shown as the
   current one, and whose own list call sends a different value for it
@@ -92,9 +100,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   signed-in address that draws the account's tabs, with no password field,
   is no longer read for a notice's words. A CAPTCHA, a robot check or
   "too many requests" still stops the run on any page, a page without the
-  tabs is still caught, and a password field is still a sign-out. The failure file of a
-  list that stops now names the check that stopped it, in PaperPull's own
-  words.
+  tabs is still caught, and a password field is still a sign-out. The
+  failure file of a list that stops now names the check that stopped it,
+  in PaperPull's own words.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

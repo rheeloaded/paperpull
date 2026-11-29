@@ -41,18 +41,9 @@ from test_no_app_acts_on_another_sites_tab import (  # noqa: E402
 
 # The apps that keep a pick of their own, each with its reason and the test
 # that holds its pick.
-STACKED = ("moved when the branches are stacked. Another fix of 2026-11-29 is "
-           "changing this app on its own branch at the same time")
-STACKED_TEST = "core/tests/test_no_app_acts_on_another_sites_tab.py"
 # app: (reason, the test that holds its pick, the methods allowed, or None
 # for the whole app, which is then not run below either).
 ALLOWED = {
-    "bofa": (STACKED, STACKED_TEST, None),
-    "coinbase": (STACKED, STACKED_TEST, None),
-    "ing": (STACKED, STACKED_TEST, None),
-    "treasurydirect": (STACKED, STACKED_TEST, None),
-    "tualatin": (STACKED, STACKED_TEST, None),
-    "ziply": (STACKED, STACKED_TEST, None),
     "kaiser": ("Kaiser refuses two document lists for one account, so the one left is "
                "taken by its place, and it waits on its bill tab by its place, which "
                "picks nothing. Its pick of a signed-out tab and its last pick are tabs.pick",

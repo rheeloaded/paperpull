@@ -344,7 +344,10 @@ class App:
             live = [p for p in ctx.pages if not p.is_closed()]
             banking = [p for p in live if site.on_documents_page(p)]
             mine = banking or [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = mine[-1] if mine else tabs.new_tab(ctx)
+            # Of several, one that does not look signed out, then the most
+            # recently used, never simply the first (tabs.pick, #272).
+            self._work_page = tabs.pick(ctx, mine, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

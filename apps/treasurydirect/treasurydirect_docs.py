@@ -298,9 +298,12 @@ class App:
             live = [p for p in ctx.pages if not p.is_closed()]
             dom = [p for p in live if site.is_safe_url(p.url or "")]
             # A tab left on the log-in page comes after one that is signed
-            # in: the person may have signed in again in a second tab.
-            dom.sort(key=lambda p: site.looks_like_login_url(p.url or ""))
-            self._work_page = dom[0] if dom else tabs.new_tab(ctx)
+            # in, since the person may have signed in again in a second tab.
+            not_login = [p for p in dom if not site.looks_like_login_url(p.url or "")]
+            # Of several, one that does not look signed out, then the most
+            # recently used, never simply the first (tabs.pick, #272).
+            self._work_page = tabs.pick(ctx, not_login or dom, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests

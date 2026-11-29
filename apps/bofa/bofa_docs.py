@@ -260,10 +260,10 @@ class App:
                      "Close the others, leave one tab on Statements & Documents, and run "
                      "this again."],
                     {"tabs_on_the_statements_page": len(listing)})
-            if listing:
-                self._work_page = listing[0]
-            else:
-                self._work_page = mine[0] if mine else tabs.new_tab(ctx)
+            # Of several, one that does not look signed out, then the most
+            # recently used, never simply the first (tabs.pick, #272).
+            self._work_page = tabs.pick(ctx, listing or mine, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
