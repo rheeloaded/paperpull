@@ -626,9 +626,28 @@ _SECTION_WORDS = ("Post-Box", "Postbox", "Post Box", "Postfach", "Posteingang",
 _SECTIONS = frozenset(w.casefold() for w in _SECTION_WORDS)
 
 
+# What a section's label may carry after its word that is not the word,
+# a badge count read with it, bracketed or not, or a word saying it is
+# selected. Taken off before the word is matched, never off an account.
+_SECTION_TAIL = re.compile(r"\s*(?:[(\[]\s*[^()\[\]]*[)\]]|\d+|ausgew(?:ä|ae)hlt|"
+                           r"selected|current|active|aktiv)\s*$", re.I)
+# Hyphens a page may draw in place of "-", and the soft hyphen, dropped.
+_HYPHENS = {0x2010: "-", 0x2011: "-", 0x2012: "-", 0x00AD: None}
+
+
+def _section_key(label: str) -> str:
+    text = _flat(str(label or "").translate(_HYPHENS))
+    while True:
+        shorter = _SECTION_TAIL.sub("", text).strip()
+        if shorter == text or not shorter:
+            return text.casefold()
+        text = shorter
+
+
 def is_section(label: str) -> bool:
-    """Whether a tab's label (tab_label) is one of ING's section words."""
-    return _flat(label).casefold() in _SECTIONS
+    """Whether a tab's label (tab_label) is one of ING's section words, as a
+    whole, with any badge count or selected word after it taken off."""
+    return _section_key(label) in _SECTIONS
 
 
 def _section_digests(salt: str) -> set:
@@ -726,6 +745,7 @@ _HOME_MOVED = ("the Postbox opens on another account than it did before, so no "
                "account is read as the first. If you renamed that account in ING, "
                "take ing-accounts.json out of the output folder and run this again")
 _NOT_TOLD = "which account tab is selected cannot be told"
+_SECTION_MIXED = "a row of account tabs also holds a link to a Postbox section"
 _TAB_WHY = {
     "the account tabs could not be read": "tabs not read",
     _STRANGE: "answer of another shape",
@@ -736,6 +756,7 @@ _TAB_WHY = {
     "an account tab's name leaves no folder name": "a tab with no folder name",
     "two account tabs carry the same name": "two tabs with one name",
     _NOT_TOLD: "selected tab not known",
+    _SECTION_MIXED: "a section link in a tab row",
     _TABS_GONE: "tabs gone",
     _HOME_MOVED: "home account changed",
     "the Postbox no longer shows the account tabs": "tabs gone on a tab",
@@ -811,11 +832,15 @@ def _read_bars(seen) -> Optional[dict]:
                 return None
             tabs.append({"label": tab_label(t["label"]), "href": t["href"],
                          "marked": t["marked"], "classes": list(t["classes"])})
-        bars.append({"count": b["count"], "tabs": tabs,
-                     "section": any(is_section(t["label"]) for t in tabs)})
+        words = [is_section(t["label"]) for t in tabs]
+        bars.append({"count": b["count"], "tabs": tabs, "section": any(words),
+                     # A section word beside labels that are not, so maybe
+                     # accounts, which are then not read (_SECTION_MIXED).
+                     "mixed": any(words) and not all(words)})
     accounts = [b for b in bars if not b["section"]]
     return {"list": seen.get("list") is not False, "loose": seen["loose"],
             "sections": len(bars) - len(accounts), "accounts": accounts,
+            "mixed": sum(1 for b in bars if b["mixed"]),
             # Bars past _MAX_BARS, not read, so maybe accounts.
             "bars": len(accounts) + seen["found"] - len(bars)}
 
@@ -824,6 +849,7 @@ def _bar_facts(read: dict) -> dict:
     """The bars of a read as counts only, for Diagnose and a failure file."""
     shown = read["accounts"][:20]
     return {"section_rows": min(read["sections"], _CENSUS_LIMIT),
+            "section_rows_with_names": min(read["mixed"], _CENSUS_LIMIT),
             "rows": min(read["bars"], _CENSUS_LIMIT),
             "links_per_row": [min(b["count"], _CENSUS_LIMIT) for b in shown],
             "marked_per_row": [sum(1 for t in b["tabs"] if t["marked"]) for b in shown]}
@@ -854,6 +880,10 @@ def _tabs_or_why(page) -> tuple:
     if read is None:
         return None, _noted(_STRANGE)
     _last_facts.update(_bar_facts(read))
+    if read["mixed"]:
+        # Never read as accounts, a section link among them, and never
+        # passed over in silence either.
+        return None, _noted(_SECTION_MIXED)
     if read["bars"] == 0:
         return {"labels": [], "hrefs": [], "selected": None, "list": read["list"]}, ""
     if read["bars"] > 1:
@@ -1782,6 +1812,7 @@ def _tab_census(page) -> dict:
     return {Fixed("account_tabs_read"): True,
             Fixed("account_tab_bars"): facts["rows"],
             Fixed("account_tab_section_bars"): facts["section_rows"],
+            Fixed("account_tab_section_bars_with_names"): facts["section_rows_with_names"],
             Fixed("account_tab_boxes_not_read"): min(read["loose"], _CENSUS_LIMIT),
             Fixed("account_tab_links_per_bar"): facts["links_per_row"],
             Fixed("account_tab_marked_per_bar"): facts["marked_per_row"],

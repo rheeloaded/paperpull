@@ -113,7 +113,8 @@ def test_postbox_census_counts_shapes_without_clicking_or_returning_values(page)
         # A Postbox of one account shows no account tabs (#169).
         "account_tabs_read": True, "account_tab_bars": 0, "account_tab_boxes_not_read": 0,
         "account_tabs": 0, "account_tabs_marked": 0, "account_tab_selected_told": None,
-        "account_tab_section_bars": 0, "account_tab_links_per_bar": [],
+        "account_tab_section_bars": 0, "account_tab_section_bars_with_names": 0,
+        "account_tab_links_per_bar": [],
         "account_tab_marked_per_bar": [],
     }
     assert page.url == before and page.evaluate("window.clicked") is False

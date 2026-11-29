@@ -798,3 +798,83 @@ def test_no_tab_name_reaches_any_file_beside_a_section_switch(home):
              and names_said(p.read_text(encoding="utf-8", errors="replace"))]
     assert leaks == []
     assert failure_file(home)["extra"]["tabs"]["why"] == "another account shown"
+
+
+# -- the review of F1 ------------------------------------------------------------------
+
+@pytest.mark.parametrize("label", ["Benachrichtigungen 3", "Post-Box ausgewählt",
+                                   "Post‑Box", "Post‐Box", "Post‒Box",
+                                   "Post­Box", "Archiv (2)", "NACHRICHTEN selected",
+                                   "Postfach aktiv"])
+def test_a_section_word_with_a_badge_a_selected_word_or_another_hyphen_is_a_section(label):
+    assert site.is_section(site.tab_label(label))
+
+
+@pytest.mark.parametrize("label", [OWN, MIA, "Archivald Muster", "Postbote Muster", "Mia 3",
+                                   "Nachrichten Muster", "Konto 2", "Lena Post", "Ida Archiv-Muster",
+                                   "Tom Box"])
+def test_an_account_name_is_never_a_section(label):
+    assert not site.is_section(site.tab_label(label))
+
+
+@pytest.mark.parametrize("switch", [["Benachrichtigungen 3", "Post-Box ausgewählt"],
+                                    ["Post‑Box", "Benachrichtigungen"]])
+def test_a_one_account_postbox_whose_switch_carries_a_badge_reads_only_that_account(
+        home, switch):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.sections = [switch]
+    code, said = home.run_all()
+    assert code == 0, said
+    assert list(home.files().values()) == ["O1"]
+    assert all("/" not in p.split("Kontoauszuege/", 1)[1] for p in home.files())
+    assert "Only the account" not in said
+    no_section_followed(home)
+
+
+def test_a_row_of_names_with_a_section_word_says_those_accounts_were_not_read(home):
+    three_accounts(home)
+    home.bank.bars = 0
+    home.bank.sections = [[MIA, LEO, "Archiv"]]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "a row of account tabs also holds a link to a Postbox section")
+    tabs = failure_file(home)["extra"]["tabs"]
+    assert tabs["why"] == "a section link in a tab row"
+    assert tabs["section_rows"] == 1 and tabs["section_rows_with_names"] == 1
+    no_section_followed(home)
+
+
+def test_a_tab_stop_during_a_download_carries_the_tab_why_in_its_failure_file(home):
+    three_accounts(home)
+    assert home.run("--discover")[0] == 0
+    assert not list((home.out / "Diagnostics").glob("failure-*.json"))
+    home.bank.lands = {MIA: LEO}
+    home.run("--resume")
+    report = failure_file(home)
+    assert report["step"] == "read the documents list again"
+    assert report["reason"] == "the list stopped partway"
+    assert report["extra"]["tabs"]["why"] == "another account shown"
+    assert names_said(json.dumps(report)) == []
+
+
+def test_documents_0_71_0_listed_under_a_section_are_left_out_and_said_once(home):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    assert home.run("--discover")[0] == 0
+    # What 0.71.0 recorded when it followed "Benachrichtigungen" as a tab.
+    known = home.store("discovery.json")
+    (key, rec), = known.items()
+    old = dict(rec, tab="Benachrichtigungen", account_folder="Benachrichtigungen",
+               title="Kontoauszug 09/2025", date="2025-09-28")
+    known["@Benachrichtigungen:" + key.replace("2026-01-28", "2025-09-28")] = old
+    (home.out / "discovery.json").write_text(json.dumps(known), encoding="utf-8")
+    for flags in (("--resume",), ("--all", "--yes")):
+        code, said = home.run(*flags)
+        assert code == 0, said
+        assert said.count("an earlier version listed under a Postbox section") == 1
+        assert "Nothing of them is fetched or moved" in said
+        assert home.failed() == []
+    assert home.bank.tab_gotos == [] and "Benachrichtigungen" not in "".join(home.files())
+    assert list(home.files().values()) == ["O1"]
+    assert any(k.startswith("@Benachrichtigungen:") for k in home.store("discovery.json"))

@@ -272,10 +272,12 @@ def test_a_postbox_of_one_account_with_a_section_switch_reads_only_that_account(
 
 
 @pytest.mark.parametrize("word", ["post-box", "POSTBOX", "Postfach", "Nachrichten", "Archiv",
-                                  "benachrichtigungen", "Benachrichtigungen (3)"])
+                                  "benachrichtigungen", "Benachrichtigungen (3)",
+                                  "Benachrichtigungen 3", "Post-Box ausgewählt",
+                                  "Post‑Box", "Post­Box"])
 def test_each_section_word_matched_whole_in_any_case_drops_its_row(bank, word):
     bank.sections = "before"
-    bank.section_labels = ["Übersicht", word]
+    bank.section_labels = [word, word]
     every_account_read(bank)
 
 
@@ -285,8 +287,13 @@ def test_a_row_of_a_name_and_a_section_word_is_no_account_bar(bank):
     bank.section_labels = ["Alex Muster", "Archiv"]
     rows = listing(bank)
     assert [(r["tab"], r["account_folder"]) for r in rows] == [("", "")]
-    assert site.tabs_not_read() == []
+    # The name beside the section word is not read, and that is said.
+    assert site.tabs_not_read() == [
+        "a row of account tabs also holds a link to a Postbox section"]
     assert not section_followed(bank)
+    census = site.postbox_census(bank.tab_page)
+    assert census["account_tab_section_bars"] == 1
+    assert census["account_tab_section_bars_with_names"] == 1
 
 
 def test_two_account_bars_beside_a_section_switch_still_leave_only_home_read(bank):

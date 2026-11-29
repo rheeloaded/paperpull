@@ -37,10 +37,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   rows and only your own account was read. On a Postbox of one account the
   switch was read as two accounts, and Benachrichtigungen was followed and
   filed as one. A row with a section word as a whole label is now never a
-  row of accounts. A home account that 0.71.0 remembered as a section word
-  is set aside rather than stopping the run, and files it filed under such
-  a folder stay where they are. Diagnose counts the section rows, and the
-  failure file says which reason kept the tabs unread.
+  row of accounts, and a row of names that also holds a section link is
+  said rather than read. A home account that 0.71.0 remembered as a section
+  word is set aside rather than stopping the run. Documents 0.71.0 saved in
+  a folder named after a section stay where they are, and the ones it
+  listed under a section are left out of later runs with a line that says
+  so. Diagnose counts the section rows, and the failure file says which
+  reason kept the tabs unread.
 
 ### Changed
 - **The Mac update log names the versions and the reopen (#206, thanks

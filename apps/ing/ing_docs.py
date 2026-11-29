@@ -243,6 +243,7 @@ class App:
         self._context = None
         self._work_page = None
         self._cdp_mode = False
+        self._said_section = False
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -640,6 +641,16 @@ class App:
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
+        # 0.71.0 read a section of the Postbox as an account tab (#169), and
+        # what it listed there is no account's document. Never sought again,
+        # since no list shows it, and nothing of it is fetched or moved.
+        section = [d for d in docs if d.tab and site.is_section(d.tab)]
+        if section:
+            docs = [d for d in docs if not (d.tab and site.is_section(d.tab))]
+            if not self._said_section:
+                self._said_section = True
+                print(f"\n{len(section)} document(s) an earlier version listed under a Postbox "
+                      "section, not an account, are left out. Nothing of them is fetched or moved.")
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
@@ -743,7 +754,8 @@ class App:
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
         log.info("the list could not be read again: %s", stop)
-        self.write_failure("read the documents list again", "the list stopped partway")
+        self.write_failure("read the documents list again", "the list stopped partway",
+                           tabs=site.tab_stop_facts(stop))
         listing.read_again_stopped(self, (
             "The ING list could not be read again whole (%s), so this run stops here." % stop))
 
