@@ -9,6 +9,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-11-29
+
+Six new apps. Marcus by Goldman Sachs comes from @dertbv, and Ubiquiti
+Store, AliExpress, United Airlines, Poppins Payroll and Strike from
+@davidrudnick. An account at one sign-in can have a documents folder of
+its own, from @appchamp. A run now takes the tab you signed in with
+rather than the oldest, which said Ally had signed you out every time on
+PaperPull Server, and a tab a run opened can no longer hold the run for
+good once it is closed. ING reads every account beside its section switch,
+Coinbase says plainly when a page is not in English, and Bank of America,
+Tualatin Water, Ziply Fiber, TreasuryDirect and Uber each get a repair.
+
 ### Added
 - **Each account at one sign-in can have a documents folder of its own
   (#261, part of #201, thanks @appchamp).** A bank that shows checking and
@@ -66,7 +78,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   the run and asks you to sign in again, and a Complete payroll whose pay
   stub link cannot be read stops the list rather than pass it by. It signs
   in on port 9331.
-- **Marcus by Goldman Sachs account statements (#254, #255).** Statement PDFs from the Account Statements tab of Marcus's
+- **Marcus by Goldman Sachs account statements (#254, #255, thanks
+  @dertbv).** Statement PDFs from the Account Statements tab of Marcus's
   Documents page, every year its year picker offers, for each account the
   table lists. Sign in with Open sign-in window, then Try the newest few
   first and Get new documents. Each statement's date link is pressed once
@@ -198,17 +211,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   had drifted. AmFam uses a Playwright option added in 1.51 but asked for
   1.44, so a setup that kept an older Playwright would stop there. Amex
   Banking accepted a pypdf older than the security fixes need, and PG&E
-  named no pypdf at all. Every app now asks for Playwright 1.51, pypdf
-  6.21.4 and pytest 8.0 or newer, and a test keeps every app's list the same.
-  The packaged apps and the server image install from their own locks
-  and do not change.
-- **AmFam asks for the Playwright it needs.** AmFam uses a Playwright
-  option added in 1.51, but its requirements.txt, which its own setup
-  installs from, asked for 1.44. A setup that kept an older Playwright
-  could stop partway through AmFam's run. Every app's list now asks for
-  Playwright 1.51, pypdf 6.21.4 and pytest 8.0 or newer (six had drifted
-  from the rest), and a test keeps all 104 the same. The packaged apps and
-  the server image install from their own locks and do not change.
+  named no pypdf at all. Every app now asks for a Playwright from 1.51 up
+  to but not 1.65, pypdf 6.21.4 or newer and pytest 8.0 or newer, and a
+  test keeps every app's list the same. The packaged apps and the server
+  image install from their own locks and do not change.
 - **Setting up installs the Playwright PaperPull is tested on.** An app's
   own setup and setup-all installed the newest Playwright, 1.65 since
   November 9, while every test, the packaged apps and the server image use
@@ -218,6 +224,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   this in step with the version the packaged apps are built with.
 
 ### Changed
+- **PaperPull Server is built on the newest Python 3.12 image (#267).** The
+  image's base moves to the current `python:3.12-slim-bookworm`, and the
+  tools that list and scan what is in the image move to their newest
+  releases (#268).
 - **The Mac update log names the versions and the reopen (#206, thanks
   @JasperDale19).** update.log in ~/Library/Logs/PaperPull said only that
   an update started and that the app was replaced. It now names the
