@@ -80,6 +80,7 @@ from paperpull_core.capture import fetch_with_status as _fetch_with_status
 from paperpull_core.dates import checked as _checked_date
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.characters import whole_characters, whole_json
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("meijer_receipts.site")
 
@@ -1477,7 +1478,7 @@ def press_row_receipt(page, purchase, trace=None, facts=None):
                 except Exception:
                     pass
             try:
-                extra.close()
+                close_tab(extra)
             except Exception:
                 pass
     if downloads and not got and saved:

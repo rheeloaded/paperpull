@@ -31,6 +31,7 @@ So every app answers two questions the same way, here.
 from __future__ import annotations
 
 import weakref
+from .closing_tabs import close_tab
 
 # The tabs this run opened. Only these may be loaded somewhere new when they
 # are not on the provider's site. Weak, so a closed tab is not kept alive.
@@ -143,6 +144,6 @@ def _close_if_blank(tab) -> None:
         if not is_own(tab) or tab.is_closed() or (tab.url or "about:blank") != "about:blank":
             return
         if len([t for t in tab.context.pages if not t.is_closed()]) > 1:
-            tab.close()
+            close_tab(tab)
     except Exception:
         pass

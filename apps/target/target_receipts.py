@@ -55,6 +55,7 @@ from storage import (CsvFile, JsonStore, ORDER_HISTORY_COLUMNS, Paths,
                      RECEIPT_INDEX_COLUMNS, atomic_write_text, build_pdf_filename, load_config, now_iso, unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
+from paperpull_core.closing_tabs import close_tab
 log = logging.getLogger("target_receipts")
 
 
@@ -1012,7 +1013,7 @@ class App:
         finally:
             if popup is not None:
                 try:
-                    popup.close()
+                    close_tab(popup)
                 except Exception:
                     pass
             receipt_pdf.restore_print(page)
@@ -1226,7 +1227,7 @@ class App:
                 _discard(held["staged"])
             if walk["list_page"] not in (None, page):
                 try:
-                    walk["list_page"].close()
+                    close_tab(walk["list_page"])
                 except Exception:
                     pass
 
@@ -1368,7 +1369,7 @@ class App:
                 _discard(staged)
             if kind == "popup":
                 try:
-                    obj.close()
+                    close_tab(obj)
                 except Exception:
                     pass
 

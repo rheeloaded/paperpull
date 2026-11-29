@@ -110,6 +110,7 @@ from paperpull_core.dates import checked as _checked_date, full_year
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.urls import is_safe_url as _host_allows
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("bofa_docs.site")
 
@@ -1146,7 +1147,7 @@ def _press_and_hear(page, el, names) -> dict:
         for p in heard["tabs"]:
             if _opened_by_the_press(p, page, heard):
                 try:
-                    p.close()
+                    close_tab(p)
                 except Exception:
                     pass
     return heard

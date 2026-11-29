@@ -1,0 +1,200 @@
+"""No app or core module closes a tab but through closing_tabs (#221).
+
+Playwright's Page.close() waits until the browser says the tab is gone, with
+no time limit, and a Wells Fargo run on 0.71.0 sat for minutes after its
+statement was in its folder, its record never written, waiting on it.
+closing_tabs asks the browser to close a tab and waits at most a few
+seconds for all the tabs one call closes. Sixty-eight closes of a tab in
+forty-eight files went over to it, and this keeps every later one there.
+
+Names do not tell a tab from anything else that closes (pdf_reader's page is
+a pdfplumber page, TreasuryDirect's p an HTML parser, and a tab can be
+called obj), so every .close() found is flagged, and passes only when it is
+named below as something that is not a tab, with the reason. A name a tab
+goes by is never let through for every file, only for the one file where it
+is not a tab. Besides calls, a close handed on uncalled, getattr(x,
+"close"), contextlib.closing, and a script or a debugging address that
+closes a tab (window.close, Target.closeTarget, Page.close, /json/close)
+are flagged too, outside closing_tabs itself.
+"""
+import ast
+import os
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "core"))
+
+# The folders an app keeps beside its own code that hold no code of its own,
+# and the copies a build or an install leaves beside it
+# (test_no_census_reads_a_copy_a_build_made).
+NOT_CODE = {"tests", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules",
+            "build", "dist", "site-packages"}
+
+# The module every tab close goes through, and testkit, which is the tests'
+# own and closes the tabs it opened through the browser's debugging address.
+OWN = {"core/paperpull_core/closing_tabs.py", "core/paperpull_core/testkit.py"}
+
+# Receivers that are never a tab, in any file, and why.
+NEVER_A_TAB = {
+    "self": "an app or a helper closing itself, at the end of a run",
+    "app": "the app, closed at the end of main()",
+    "self._context": "the persistent context of a browser the app launched itself, "
+                     "a context and not a tab, out of #221's scope",
+    "ctx": "receipt_pdf's fresh inert context, a context and not a tab",
+    "browser": "receipt_pdf's browser of its own, launched for a drawing",
+    "self._browser": "PG&E's browser of its own, launched in its launch mode",
+    "os": "a file descriptor",
+    "f": "a file",
+    "tmp": "a temporary file",
+    "stream": "a file stream pypdf read",
+    "s": "a socket the launcher probed a port with",
+    "said": "the file a browser's start-up words go to",
+    "parser": "Sonic's HTML parser",
+    "self.run": "Alpaca's run object",
+    "opened": "Alpaca's opened documents list, which closes its own listener",
+    "_open(page, run or Run())": "Alpaca's opened documents list, as `opened`",
+}
+# Names a tab goes by, let through only in the one file named, and why.
+NOT_A_TAB_HERE = {
+    ("core/paperpull_core/pdf_reader.py", "page"): "a pdfplumber page, not a browser tab",
+    ("apps/treasurydirect/treasurydirect_site.py", "p"): "an HTMLParser, not a browser tab",
+}
+TAB_NAMES = {"page", "p", "tab", "tabs", "extra", "pop", "popup", "obj", "self._work_page", "work_page"}
+
+# Words in a string that close a tab some other way.
+CLOSING_WORDS = ("window.close", "Target.closeTarget", "Page.close", "/json/close")
+
+# The helper's names.
+HELPERS = {"close_tab", "close_tabs"}
+
+
+def sources():
+    """Every Python file of the apps and the core, tests and environments left out."""
+    roots = sorted(p for p in (REPO / "apps").iterdir() if p.is_dir() and not p.name.startswith((".", "_")))
+    roots.append(REPO / "core" / "paperpull_core")
+    for root in roots:
+        for here, dirs, files in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if d not in NOT_CODE and not d.startswith("."))
+            for name in sorted(files):
+                if name.endswith(".py"):
+                    yield Path(here) / name
+
+
+def findings_in(rel: str, text: str):
+    """(line, what, receiver) for every way `text` closes something, and
+    the number of helper calls."""
+    tree = ast.parse(text, filename=rel)
+    found, helped = [], 0
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+            if name in HELPERS:
+                helped += 1
+            if name == "getattr" and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) \
+                    and node.args[1].value == "close":
+                found.append((node.lineno, "getattr close", ast.unparse(node.args[0])))
+            if name == "closing":
+                found.append((node.lineno, "closing()", ""))
+        if isinstance(node, ast.Attribute) and node.attr == "close":
+            how = "call" if id(node) in called else "handed on"
+            found.append((node.lineno, how, ast.unparse(node.value)))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and any(w in node.value for w in CLOSING_WORDS):
+            # A docstring or a comment-like string naming the words is not a close.
+            found.append((node.lineno, "string", node.value[:60]))
+    return found, helped
+
+
+def _docstrings(tree) -> set:
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) \
+                and node.body and isinstance(node.body[0], ast.Expr) \
+                and isinstance(node.body[0].value, ast.Constant) \
+                and isinstance(node.body[0].value.value, str):
+            out.add(node.body[0].value.lineno)
+    return out
+
+
+def census():
+    """(unexplained, files read, closes seen, helper calls, entries used)."""
+    bad, files, seen, helped, used = [], 0, 0, 0, set()
+    for path in sources():
+        rel = path.relative_to(REPO).as_posix()
+        text = path.read_text(encoding="utf-8-sig")
+        files += 1
+        found, h = findings_in(rel, text)
+        helped += h
+        if rel in OWN:
+            continue
+        docs = _docstrings(ast.parse(text))
+        for line, what, recv in found:
+            if what == "string" and line in docs:
+                continue
+            seen += 1
+            if what in ("call", "handed on", "getattr close") and recv in NEVER_A_TAB \
+                    and recv not in TAB_NAMES:
+                used.add(recv)
+                continue
+            if (rel, recv) in NOT_A_TAB_HERE:
+                used.add((rel, recv))
+                continue
+            bad.append("%s:%d %s %s" % (rel, line, what, recv))
+    return bad, files, seen, helped, used
+
+
+def test_every_tab_is_closed_through_closing_tabs():
+    bad, files, seen, helped, used = census()
+    assert files >= 300, "read only %d files, so the walk no longer finds the apps" % files
+    assert seen >= 350, "saw only %d closes, so the reader no longer finds them" % seen
+    assert helped >= 68, "only %d calls of closing_tabs, the 68 tab closes moved there" % helped
+    assert not bad, ("these close a tab, or something that may be one, without "
+                     "closing_tabs, which never waits on it for good (#221). Use "
+                     "closing_tabs.close_tab or close_tabs, or name it here as not a tab "
+                     "with the reason:\n  " + "\n  ".join(bad))
+
+
+def test_every_name_let_through_is_still_used():
+    _, _, _, _, used = census()
+    stale = sorted(set(NEVER_A_TAB) - used) + sorted(str(k) for k in set(NOT_A_TAB_HERE) - used)
+    assert not stale, "names no longer met, take them out so they hide nothing: %s" % stale
+
+
+def test_no_name_a_tab_goes_by_is_let_through_everywhere():
+    assert not set(NEVER_A_TAB) & TAB_NAMES
+
+
+def test_the_reader_finds_every_way_to_close_a_tab():
+    text = "\n".join([
+        "extra.close()",
+        "p.close(run_before_unload=False)",
+        "getattr(tab, 'close')()",
+        "shut = tab.close",
+        "cdp.send('Target.closeTarget', {'targetId': t})",
+        "page.evaluate('window.close()')",
+        "urlopen(base + '/json/close/' + tid)",
+        "with closing(tab):\n    pass",
+        "close_tab(extra)",
+    ])
+    found, helped = findings_in("apps/x/x_site.py", text)
+    kinds = sorted(what for _, what, _ in found)
+    assert helped == 1
+    # getattr(tab, 'close')() is read twice, as getattr and not as an
+    # attribute, so eight ways give these.
+    assert kinds == sorted(["call", "call", "getattr close", "handed on", "string", "string",
+                            "string", "closing()"]), kinds
+
+
+def test_the_census_names_a_bare_close_put_back(tmp_path, monkeypatch):
+    """Wells Fargo's capture as it was, put back into a copy of the tree,
+    fails the census naming it."""
+    src = (REPO / "apps" / "wellsfargo" / "wellsfargo_site.py").read_text(encoding="utf-8-sig")
+    assert "close_tabs([p for p in ctx.pages if p not in before])" in src
+    old = src.replace("close_tabs([p for p in ctx.pages if p not in before])",
+                      "for extra in [p for p in ctx.pages if p not in before]:\n"
+                      "            extra.close()", 1)
+    found, _ = findings_in("apps/wellsfargo/wellsfargo_site.py", old)
+    assert any(what == "call" and recv == "extra" for _, what, recv in found)

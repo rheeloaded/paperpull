@@ -78,6 +78,7 @@ from paperpull_core.dates import full_year as _full_year
 from paperpull_core import pressing
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.characters import whole_json
+from paperpull_core.closing_tabs import close_tab, close_tabs
 
 log = logging.getLogger("smud_docs.site")
 
@@ -738,11 +739,7 @@ def _catch_pdf(page, el, label: str, out_path: Path, trace: Optional[list] = Non
             page.remove_listener("download", on_download)
         except Exception:
             pass
-        for extra in [p for p in ctx.pages if p not in before]:
-            try:
-                extra.close()
-            except Exception:
-                pass
+        close_tabs([p for p in ctx.pages if p not in before])
         # What the browser saved into the folder while the document came
         # some other way, read off the answer or asked for again, goes when
         # it is an exact copy of the one saved (capture.clear_copies).
@@ -980,7 +977,7 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
                         report.setdefault("notes", []).append(
                             "could not read the tab %r opened: %s" % (c["text"], str(e)[:120]))
                     try:
-                        extra.close()
+                        close_tab(extra)
                     except Exception:
                         pass
                 if not is_safe_url(page.url or ""):

@@ -184,6 +184,7 @@ from paperpull_core.dates import full_year as _full_year
 from paperpull_core.capture import set_download_dir  # noqa: F401
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.characters import whole_characters, whole_json
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("spectrum_docs.site")
 
@@ -975,7 +976,7 @@ def _opened_since(page, before: list) -> list:
         return [None]
     for p in extra:
         try:
-            p.close()
+            close_tab(p)
         except Exception:
             pass
     return extra

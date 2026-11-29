@@ -50,6 +50,7 @@ from storage import (CsvFile, JsonStore, ORDER_HISTORY_COLUMNS, Paths,
                      RECEIPT_INDEX_COLUMNS, atomic_write_text, build_pdf_filename, load_config, now_iso, unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
+from paperpull_core.closing_tabs import close_tab
 def _reason_words(reason: str) -> str:
     """Why a receipt failed its check, in words of the app's own. The check's
     own text can quote an error that carries a file path, and so the
@@ -480,7 +481,7 @@ class App:
         try:
             if self._cdp_mode:
                 if self._work_page is not None and not self._work_page.is_closed():
-                    self._work_page.close()
+                    close_tab(self._work_page)
             elif self._context:
                 self._context.close()
         except Exception:

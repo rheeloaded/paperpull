@@ -140,6 +140,7 @@ from paperpull_core.capture import clear_copies as _clear_copies
 from paperpull_core.capture import arrived as _arrived
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.characters import whole_characters, whole_json
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("simmons_docs.site")
 
@@ -1306,7 +1307,7 @@ def _close_all(pages: list) -> None:
     for p in pages:
         try:
             if not p.is_closed():
-                p.close()
+                close_tab(p)
         except Exception:
             pass
 

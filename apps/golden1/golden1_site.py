@@ -82,6 +82,7 @@ from paperpull_core.dates import full_year as _full_year
 from paperpull_core import pressing
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.characters import whole_json
+from paperpull_core.closing_tabs import close_tab, close_tabs
 
 log = logging.getLogger("golden1_docs.site")
 
@@ -703,7 +704,7 @@ def _adopt_new_tab(page, tabs_before: set):
             else:
                 _said(NOT_HTTPS)
             try:
-                extra.close()
+                close_tab(extra)
             except Exception:
                 pass
     finally:
@@ -716,7 +717,7 @@ def _adopt_new_tab(page, tabs_before: set):
             others = []
         for extra in others:
             try:
-                extra.close()
+                close_tab(extra)
             except Exception:
                 pass
     return adopted
@@ -744,7 +745,7 @@ def _close_old_vendor_tabs(page) -> int:
             if p.is_closed() or on_bank_host(p.url or ""):
                 continue
             if _on_vendor_host(p.url or "") or any(p is a for a in _ADOPTED_TABS):
-                p.close()
+                close_tab(p)
                 closed += 1
         except Exception:
             continue
@@ -2253,11 +2254,7 @@ def _catch_pdf(page, el, label: str, out_path: Path, trace: Optional[list] = Non
             page.remove_listener("download", on_download)
         except Exception:
             pass
-        for extra in [p for p in ctx.pages if p not in before]:
-            try:
-                extra.close()
-            except Exception:
-                pass
+        close_tabs([p for p in ctx.pages if p not in before])
         # What the browser saved into the folder while the document came
         # some other way, read off the answer or asked for again, goes when
         # it is an exact copy of the one saved (capture.clear_copies).
@@ -2587,7 +2584,7 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
                         report.setdefault("notes", []).append(
                             "could not read the tab %r opened: %s" % (c["text"], str(e)[:120]))
                     try:
-                        extra.close()
+                        close_tab(extra)
                     except Exception:
                         pass
                 if not is_safe_url(page.url or ""):
@@ -2688,7 +2685,7 @@ def _survey_vendor_button(page, report: dict, dwell_ms: int) -> None:
             except Exception as e:
                 report.setdefault("notes", []).append("could not read the vendor tab: %s" % str(e)[:120])
             try:
-                extra.close()
+                close_tab(extra)
             except Exception:
                 pass
     except Exception as e:
@@ -2705,7 +2702,7 @@ def _survey_vendor_button(page, report: dict, dwell_ms: int) -> None:
                 opened = []
             for extra in opened:
                 try:
-                    extra.close()
+                    close_tab(extra)
                 except Exception:
                     pass
 

@@ -285,6 +285,122 @@ class TabsHeardLate:
             page._loop.call_soon(self.let_through)
 
 
+class ClosesThatNeverFinish:
+    """A tab whose close never finishes, the way #221's Wells Fargo tab never
+    finished closing.
+
+    No way is known to make Chromium itself keep a close waiting, so this
+    holds the message that would close the chosen tab inside Playwright's own
+    connection and never sends it on: Page.close() and its runBeforeUnload,
+    and a CDP Target.closeTarget naming that tab. The browser never hears it,
+    so the tab really stays open, in the browser's own list of tabs as well
+    as Playwright's, and the caller waits as it would on a browser that never
+    answers. Nothing about the tab is faked, no close is answered, no close
+    event raised, and no timeout raised.
+
+    `held` counts what it held, so a test that finds none knows the double no
+    longer covers the close its code makes, rather than passing without it.
+    Everything held is let through `release_after` seconds after the first
+    hold, so code that waits without end finishes a test late and fails its
+    time check rather than hanging the suite, and at release() in teardown.
+
+    It replaces a private part of Playwright, Connection's sending, for the
+    test that installs it."""
+
+    def __init__(self, monkeypatch, release_after: float = 90.0):
+        from playwright._impl._connection import Connection, ProtocolCallback
+
+        self.held = 0
+        self.released = False
+        self.release_after = release_after
+        self._stuck: dict = {}
+        self._pending: list = []
+        self._real = Connection._send_message_to_server
+        double = self
+
+        def send(conn, obj, method, params, timeout, no_reply=False):
+            if not double.released and double._holds(obj, method, params):
+                double.held += 1
+                holder = ProtocolCallback(conn._loop, "held-%d" % double.held)
+                if method == "send":
+                    # Chromium answers Target.closeTarget as soon as it has
+                    # asked the tab to close, before the tab has gone (0.05 s
+                    # measured, the tab gone 0.1 s later). So it is answered
+                    # here as Chromium answers it, and never sent on, and the
+                    # tab stays open as one that never finishes closing does.
+                    holder.future.set_result({"result": {"success": True}})
+                    return holder
+                double._pending.append((conn, obj, method, params, timeout, no_reply, holder))
+                if double.held == 1:
+                    conn._loop.call_later(double.release_after, double.release)
+                return holder
+            return double._real(conn, obj, method, params, timeout, no_reply)
+
+        monkeypatch.setattr(Connection, "_send_message_to_server", send)
+
+    def stick(self, tab) -> None:
+        """`tab`'s close is held from now on."""
+        session = tab.context.new_cdp_session(tab)
+        try:
+            self._stuck[tab._impl_obj] = session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+        finally:
+            session.detach()
+
+    def stick_every_tab_but(self, tabs) -> None:
+        """The close of every tab but `tabs` is held from now on, a tab the
+        browser has yet to open included."""
+        self._kept = {t._impl_obj for t in tabs}
+        self._kept_targets = set()
+        for tab in tabs:
+            session = tab.context.new_cdp_session(tab)
+            try:
+                self._kept_targets.add(session.send("Target.getTargetInfo")["targetInfo"]["targetId"])
+            finally:
+                session.detach()
+
+    def _holds(self, obj, method, params) -> bool:
+        kept = getattr(self, "_kept", None)
+        if method in ("close", "runBeforeUnload") and (
+                obj in self._stuck or (kept is not None and type(obj).__name__ == "Page"
+                                       and obj not in kept)):
+            return True
+        if kept is not None and method == "send" and isinstance(params, dict) \
+                and params.get("method") in ("Target.closeTarget", "Page.close"):
+            target = (params.get("params") or {}).get("targetId")
+            if target not in self._kept_targets:
+                return True
+        if method == "send" and isinstance(params, dict) \
+                and params.get("method") in ("Target.closeTarget", "Page.close"):
+            target = (params.get("params") or {}).get("targetId")
+            return target in self._stuck.values()
+        return False
+
+    def release(self) -> None:
+        """Every close held so far goes to the browser now, and a later one
+        at once."""
+        self.released = True
+        while self._pending:
+            conn, obj, method, params, timeout, no_reply, holder = self._pending.pop(0)
+            try:
+                real = self._real(conn, obj, method, params, timeout, no_reply)
+            except Exception as e:
+                if not holder.future.done():
+                    holder.future.set_exception(e)
+                continue
+
+            def settle(done, holder=holder):
+                if holder.future.done():
+                    return
+                if done.cancelled():
+                    holder.future.cancel()
+                elif done.exception() is not None:
+                    holder.future.set_exception(done.exception())
+                else:
+                    holder.future.set_result(done.result())
+
+            real.future.add_done_callback(settle)
+
+
 # -- the waits code takes, counted rather than timed ---------------------------
 
 class Wait(NamedTuple):

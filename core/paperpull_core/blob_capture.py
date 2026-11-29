@@ -28,6 +28,7 @@ import time
 from typing import Optional, Tuple
 
 from . import intake
+from .closing_tabs import close_tab
 
 log = logging.getLogger(__name__)
 
@@ -233,6 +234,6 @@ def close_new_tabs(page, before, armed_at=None, wait_ms: int = 5000) -> None:
         return
     for extra in opened:
         try:
-            extra.close()
+            close_tab(extra)
         except Exception:
             pass

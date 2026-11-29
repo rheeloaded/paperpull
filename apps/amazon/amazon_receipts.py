@@ -56,6 +56,7 @@ from storage import (CsvFile, JsonStore, ORDER_HISTORY_COLUMNS, Paths,
                      load_config, now_iso, unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
+from paperpull_core.closing_tabs import close_tab
 log = logging.getLogger("amazon_receipts")
 
 # An invoice's place among its order's, "2 of 3", as the record keeps it.
@@ -616,7 +617,7 @@ class App:
         try:
             if self._cdp_mode:
                 if self._work_page is not None and not self._work_page.is_closed():
-                    self._work_page.close()
+                    close_tab(self._work_page)
             elif self._context:
                 self._context.close()
         except Exception:

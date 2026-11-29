@@ -86,6 +86,7 @@ from paperpull_core import intake
 from paperpull_core.dates import last_day as _last_day
 from paperpull_core.dates import checked as _checked_date
 from paperpull_core.capture import is_document as _is_document
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("aafmaa_docs.site")
 
@@ -1132,7 +1133,7 @@ def download_document_row(page, title: str, date_text: str, account: str,
         # a popup is the app's own doing, never the user's tab
         for pop in popups:
             try:
-                pop.close()
+                close_tab(pop)
             except Exception:
                 pass
         # a full postback can leave the main frame on the rendered document,

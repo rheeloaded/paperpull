@@ -77,6 +77,7 @@ from paperpull_core.characters import whole_json
 # Only what every app's storage has. The core's census tests import each
 # site module with whichever app's storage was loaded last.
 from storage import now_iso
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("apple_receipts.site")
 
@@ -1140,7 +1141,7 @@ def open_invoice(context, url: str):
     except Exception:
         # A tab nobody will ever look at again is not left behind.
         try:
-            tab.close()
+            close_tab(tab)
         except Exception:
             pass
         raise

@@ -128,6 +128,7 @@ from paperpull_core.capture import take_download as _take_download
 from paperpull_core.capture import clear_copies as _clear_copies
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.characters import whole_json
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("firsthorizon_docs.site")
 
@@ -1392,7 +1393,7 @@ def _close(pages: list) -> List[str]:
         except Exception:
             where.append("")
         try:
-            p.close()
+            close_tab(p)
         except Exception:
             pass
     return where
@@ -1412,7 +1413,7 @@ def _closed(made: list) -> bool:
     for p in made:
         try:
             if not p.is_closed():
-                p.close()
+                close_tab(p)
             if not p.is_closed():
                 return False
         except Exception:

@@ -108,6 +108,7 @@ from paperpull_core.dates import full_year as _full_year
 from paperpull_core import pressing
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.characters import whole_json
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("adp_docs.site")
 
@@ -1107,7 +1108,7 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
                         report.setdefault("notes", []).append(
                             "could not read the tab %r opened: %s" % (c["text"], str(e)[:120]))
                     try:
-                        extra.close()
+                        close_tab(extra)
                     except Exception:
                         pass
                 if not is_safe_url(page.url or ""):

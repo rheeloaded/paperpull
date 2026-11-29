@@ -27,6 +27,7 @@ from paperpull_core.dates import checked as _checked_date
 from paperpull_core.controls import safe_selects as _safe_selects
 from paperpull_core import receipt_pdf
 from storage import now_iso
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("target_receipts.site")
 
@@ -1213,7 +1214,7 @@ def trigger_print_receipt(page, control, timeout_ms: int = 15000) -> Tuple[str, 
             if any(p is h for h in handed):
                 continue
             try:
-                p.close()
+                close_tab(p)
             except Exception:
                 pass
 

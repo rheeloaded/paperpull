@@ -172,6 +172,7 @@ from paperpull_core.identity import REFUSED, VERIFIED, Identity, distinguish, ve
 from paperpull_core.capture import set_download_dir  # noqa: F401
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.characters import whole_characters, whole_json
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("bilt_docs.site")
 
@@ -1456,7 +1457,7 @@ def _close_all(pages: list) -> bool:
     for p in pages:
         try:
             if not p.is_closed():
-                p.close()
+                close_tab(p)
             if not p.is_closed():
                 ok = False
         except Exception:

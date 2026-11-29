@@ -41,6 +41,7 @@ from paperpull_core.characters import whole_characters, whole_json
 from paperpull_core.failure import error_kind
 from paperpull_core.urls import where_it_leads
 from paperpull_core.words import shape_label
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("robinhood_docs.site")
 
@@ -1287,7 +1288,7 @@ def _click_and_capture(page, control, title: str, out_path, label: str = ""):
         # and it must not pile up.
         for p in popups:
             try:
-                p.close()
+                close_tab(p)
             except Exception:
                 pass
 

@@ -142,6 +142,7 @@ from paperpull_core.ready import (count_reaches, count_settles, network_idle,
 from paperpull_core import pressing
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.characters import whole_json
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("pge_docs.site")
 
@@ -2294,6 +2295,6 @@ def _close_new_tabs(page, before) -> None:
             continue
         try:
             if not tab.is_closed():
-                tab.close()
+                close_tab(tab)
         except Exception:
             pass

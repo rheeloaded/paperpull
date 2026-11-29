@@ -28,6 +28,7 @@ from . import shared_folder as _shared_folder
 from .characters import whole_characters
 from .identity import MIN_TEXT, amount_variants, date_variants, on_its_own
 from .models import ValidationResult
+from .closing_tabs import close_tab
 
 log = logging.getLogger("paperpull.pdf")
 
@@ -672,7 +673,7 @@ def inert_pdf_bytes(page, html: str, base: str = "") -> bytes:
         return _printed_inert(session, tab, inert)
     finally:
         try:
-            tab.close()
+            close_tab(tab)
         except Exception:
             pass
 

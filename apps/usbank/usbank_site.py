@@ -27,6 +27,7 @@ from paperpull_core.dates import last_day as _last_day
 from paperpull_core.dates import checked as _checked_date
 from paperpull_core.capture import is_document as _is_document
 from paperpull_core.characters import whole_json
+from paperpull_core.closing_tabs import close_tab
 
 ALLOWED_HOSTS = {'www.usbank.com', 'onlinebanking.usbank.com'}
 
@@ -2117,7 +2118,7 @@ def _close_tabs_opened_since(ctx, before) -> None:
             continue
         try:
             if not tab.is_closed():
-                tab.close()
+                close_tab(tab)
         except Exception:
             pass
 

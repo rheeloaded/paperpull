@@ -62,6 +62,7 @@ from storage import (EATS, PURCHASE_TYPES, RIDES, CsvFile, JsonStore,
                      unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
+from paperpull_core.closing_tabs import close_tab
 log = logging.getLogger("uber_receipts")
 
 # How much of each side Diagnose reads. Enough to count, and quick.
@@ -259,7 +260,7 @@ class App:
                         continue
                     try:
                         if not tab.is_closed():
-                            tab.close()
+                            close_tab(tab)
                     except Exception:
                         pass
             elif self._context:

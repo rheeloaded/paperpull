@@ -94,6 +94,7 @@ from paperpull_core.identity import on_its_own_pattern as _on_its_own_pattern
 from paperpull_core.characters import whole_characters, whole_json
 from paperpull_core.failure import error_kind
 from paperpull_core.words import shape_label, shape_url
+from paperpull_core.closing_tabs import close_tab
 
 log = logging.getLogger("ally_docs.site")
 
@@ -1481,7 +1482,7 @@ def _close_tabs_opened_since(ctx, before) -> None:
             continue
         try:
             if not tab.is_closed():
-                tab.close()
+                close_tab(tab)
         except Exception:
             pass
 
