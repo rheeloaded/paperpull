@@ -21,7 +21,9 @@ prints its confirmation or receipt number and its date of purchase.
 "View receipt" and "Load more results" are the only things it presses. It
 never presses "Email receipt" and never changes the page's search or filters.
 A receipt is filed under the day its tickets were issued, and the date of an
-exchange for a ticket that was changed.
+exchange for a ticket that was changed. When an exchange moves a receipt
+United already listed to a later day, the next run files it under that day,
+once the printed receipt shows it.
 
 united.com refuses requests that do not come from the page itself, so the
 app works only through the open receipts page, and it spaces receipts 10 to

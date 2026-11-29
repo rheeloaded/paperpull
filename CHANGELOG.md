@@ -9,6 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **United Airlines receipts (#265, thanks @davidrudnick).** A new app saves
+  the receipts on a MileagePlus account at united.com as PDFs, one for each
+  flight reservation, named by its confirmation number, with every
+  traveler's receipt filed together, and one for each seat, bag or upgrade
+  bought on its own, named by its receipt number. Each is printed from the
+  receipt the receipts page itself fetches, since united.com has no PDF,
+  and is saved only when it shows its number, its date of purchase and
+  every traveler's ticket. Only "View receipt" and "Load more results" are
+  pressed, in a tab of the run's own opened behind yours. A receipt an
+  exchange moves to a later day is filed under that day once the receipt
+  shows it.
+
 ### Fixed
 - **Coinbase says plainly when its pages are not in English (#257, thanks
   @OberstK).** Coinbase is read by its own English words, so on a page in
