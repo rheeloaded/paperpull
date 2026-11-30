@@ -30,8 +30,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
   never by Diagnose. A message read whole is kept and not asked for again
   to list it, only to take a PDF not saved yet or after a download of it
   failed, and one with an attachment that cannot be read is asked for on
-  each list read until it reads. Whether asking marks a message
-  read has not been checked. A 401 or a 403 for one PDF or one message
+  each list read until it reads. An unread message is never opened.
+  Asking the bank for a message's details or its PDF may mark it read, and
+  PaperPull only reads, so a message or one of the bank's own letters is
+  asked for only when its own list row says the bank already shows it as
+  read. An unread one is counted and said as one to open first in the
+  Postfach, and the run after it is opened saves it. A row that does not
+  say, or says it in a shape PaperPull does not know, is not opened either,
+  and a list where no row says stops with nothing opened and a failure file
+  that says so, while Diagnose writes the rows' field names, never their
+  values. A 401 or a 403 for one PDF or one message
   fails that one alone once the list read again still answers, where it
   had ended every run as signed out, and a message whose details will not
   answer is listed and fails with a note rather than stop the listing. A

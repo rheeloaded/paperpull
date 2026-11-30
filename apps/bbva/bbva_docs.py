@@ -265,7 +265,10 @@ class App:
             live = [p for p in ctx.pages if not p.is_closed()]
             mine = [p for p in live if site.is_safe_url(p.url or "")]
             portal = [p for p in mine if site.is_portal(p.url)]
-            self._work_page = (portal or mine)[0] if mine else tabs.new_tab(ctx)
+            # Of several, one that does not look signed out, then the most
+            # recently used, never simply the first (tabs.pick, #272).
+            self._work_page = tabs.pick(ctx, portal or mine, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
@@ -493,6 +496,18 @@ class App:
         except site.SessionExpired as e:
             log.info("the list answered as signed out (%s)", failure.error_kind(e))
             self.session_ended()
+        except site.NoReadFlag:
+            # No row said whether it is read, so no message was opened, and
+            # nothing of this listing is recorded. The listing stays noted
+            # as one that stopped, so a Resume does not call it whole.
+            print("\n!! The BBVA Postfach list did not say which messages are read, so none was")
+            print("   opened. PaperPull opens only a message the bank already shows as read,")
+            print("   since opening one may mark it read at the bank. Nothing is recorded.")
+            print("   Run Diagnose and attach its file to the BBVA issue, so the list can be")
+            print("   read again.")
+            self.write_failure("read the documents list",
+                               "the list did not say which messages are read")
+            raise SystemExit(1)
         except site.ListStopped as stop:
             # Nothing of this listing is recorded, and the listing stays
             # noted as one that stopped, so neither this run nor a Resume
@@ -522,6 +537,16 @@ class App:
             n_new += self._record_statement_doc(d, occ, sure)
         self.discovery.save()
         counts = getattr(site, "_summary", {}) or {}
+        # A message is opened only when the bank already shows it read,
+        # since asking for its detail or its PDF may mark it read (#218).
+        if counts.get("unread"):
+            print(f"\n{counts['unread']} message(s) are to be opened first in the BBVA Postfach. "
+                  "They are unread there, and PaperPull never opens an unread message, since "
+                  "that may mark it read. Open them yourself, then run this again to save them.")
+        if counts.get("not_told_read"):
+            print(f"\n{counts['not_told_read']} message(s) were not opened, since the Postfach list "
+                  "does not say whether they are read. Open them first in the BBVA Postfach "
+                  "yourself.")
         if counts.get("unasked"):
             # A Pilot asked for no message older than its newest documents.
             # Those are not listed yet, so the list is not called whole, and
@@ -1050,6 +1075,8 @@ class App:
                     config=self.config, details=False)
                 info["messages_not_opened"] = (getattr(site, "_summary", {}) or {}).get("unasked", 0)
             except Exception as e:
+                # A list with no read flag stops here too, and its rows'
+                # field names below show what the flag is called.
                 # This read `except site.NotMapped`, a name no module in
                 # this repository defines. An except clause is evaluated
                 # only when something is raised, so it cost nothing until
@@ -1057,6 +1084,9 @@ class App:
                 # with an AttributeError about the handler itself.
                 info["collect_error"] = "%s: %s" % (type(e).__name__, e)
                 docs = []
+            # The names of the list rows' fields, never their values, so one
+            # Diagnose shows what the bank calls a read flag (#218).
+            info["list_fields"] = site.list_fields()
             info["collected"] = len(docs)
             info["samples"] = []
             for d in docs[:12]:

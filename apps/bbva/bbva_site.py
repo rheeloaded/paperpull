@@ -56,6 +56,98 @@ class NotToldApart(RuntimeError):
     """A fresh list cannot uniquely identify a document."""
 
 
+class NoReadFlag(ListStopped):
+    """No row of the Postfach list says whether it is read, so no message
+    was opened. A list stop, so every reader of the list stops at it, and
+    Discover says it in words of its own."""
+
+
+# Whether a message is read, as its own list row says. Asking the bank for a
+# message's detail or its PDF may mark it read, and PaperPull only reads,
+# so a message is opened only when its row says the bank already shows it
+# read (PR #218, the rule Scalable Capital got on 2026-11-17). Each name is
+# compared whole and in any case, so readDate, isReadOnly or unreadCount
+# are no flag at all.
+READ = "read"
+UNREAD = "unread"
+UNKNOWN = "unknown"
+
+# A field that is True when the message is read.
+FLAG_READ = "read"
+FLAG_IS_READ = "isread"
+FLAG_READED = "readed"
+FLAG_IS_READED = "isreaded"
+FLAG_VIEWED = "viewed"
+FLAG_SEEN = "seen"
+FLAG_OPENED = "opened"
+TRUE_MEANS_READ = frozenset((FLAG_READ, FLAG_IS_READ, FLAG_READED, FLAG_IS_READED,
+                             FLAG_VIEWED, FLAG_SEEN, FLAG_OPENED))
+
+# A field that is True when the message is unread.
+FLAG_UNREAD = "unread"
+FLAG_IS_UNREAD = "isunread"
+TRUE_MEANS_UNREAD = frozenset((FLAG_UNREAD, FLAG_IS_UNREAD))
+
+# A status field, read or unread only when its value is exactly one of the
+# words below, in any case and with nothing around it.
+FLAG_STATUS = "status"
+FLAG_READ_STATUS = "readstatus"
+STATUS_FIELDS = frozenset((FLAG_STATUS, FLAG_READ_STATUS))
+STATUS_READ = "read"
+STATUS_OPENED = "opened"
+STATUS_SEEN = "seen"
+STATUS_VIEWED = "viewed"
+READ_WORDS = frozenset((STATUS_READ, STATUS_OPENED, STATUS_SEEN, STATUS_VIEWED))
+STATUS_UNREAD = "unread"
+# A message the bank calls new is one nobody has opened yet.
+STATUS_NEW = "new"
+STATUS_UNOPENED = "unopened"
+STATUS_UNSEEN = "unseen"
+UNREAD_WORDS = frozenset((STATUS_UNREAD, STATUS_NEW, STATUS_UNOPENED, STATUS_UNSEEN))
+
+FLAG_NAMES = TRUE_MEANS_READ | TRUE_MEANS_UNREAD | STATUS_FIELDS
+
+
+def read_state(fields) -> str:
+    """READ, UNREAD or UNKNOWN for one list row's fields, a dict of its
+    field names and values. Only a recognized name counts, and only with a
+    boolean value (a status field, a word of READ_WORDS or UNREAD_WORDS).
+    A recognized name with any other value, two flags that disagree, or no
+    flag at all is UNKNOWN, and an UNKNOWN row is never opened. Never
+    raises."""
+    if not isinstance(fields, dict):
+        return UNKNOWN
+    said = set()
+    for key, value in fields.items():
+        if not isinstance(key, str) or not key.isascii():
+            continue
+        name = key.lower()
+        if name in TRUE_MEANS_READ or name in TRUE_MEANS_UNREAD:
+            if not isinstance(value, bool):
+                return UNKNOWN
+            said.add(READ if value is (name in TRUE_MEANS_READ) else UNREAD)
+        elif name in STATUS_FIELDS:
+            word = value.lower() if isinstance(value, str) and value.isascii() else None
+            if word in READ_WORDS:
+                said.add(READ)
+            elif word in UNREAD_WORDS:
+                said.add(UNREAD)
+            else:
+                return UNKNOWN
+    return said.pop() if len(said) == 1 else UNKNOWN
+
+
+def row_state(reads) -> str:
+    """READ, UNREAD or UNKNOWN for one row over every read of the list in
+    one run, each a dict of its flag fields. A row is READ or UNREAD only
+    when every read says the same, so a message the person opened, or
+    marked unread again, between two reads is not opened this run."""
+    if not isinstance(reads, list) or not reads:
+        return UNKNOWN
+    states = {read_state(fields) for fields in reads}
+    return states.pop() if len(states) == 1 else UNKNOWN
+
+
 def is_safe_url(url: str) -> bool:
     """True only for an https URL on one of this provider's own hosts.
 
@@ -292,9 +384,41 @@ async (args) => {
     return value;
   };
   const fail = message => { throw new Error(message); };
+  // The fields that may say whether a message is read, Python's own
+  // FLAG_NAMES written out (test_read_flag holds the two equal). Of a row, only these fields' values are passed back, a
+  // boolean or a short string as it is and anything else as a shape, and
+  // Python alone says whether the row is read (bbva_site.read_state).
+  const flagNames = new Set(["isread", "isreaded", "isunread", "opened", "read", "readed", "readstatus", "seen", "status", "unread", "viewed"]);
+  const flagsOf = row => {
+    const out = {};
+    for (const [key, value] of Object.entries(row && typeof row === "object" ? row : {})) {
+      if (!flagNames.has(key.toLowerCase())) continue;
+      out[key] = typeof value === "boolean" || (typeof value === "string" && value.length <= 32)
+        ? value : {shape: value === null ? "null" : typeof value};
+    }
+    return out;
+  };
+  // A message is opened, its detail or its PDF asked for, only once Python
+  // has named it read (op open). Every other one is refused here too.
+  const opened = id => window[stateKey]?.opened?.has(id) === true;
   try {
     if (location.origin !== portal || location.pathname !== "/index.html")
       fail("Open the signed-in BBVA portal");
+    if (args.op === "open") {
+      // Asked before the portal's client is set up, since it sends
+      // nothing. The rows Python read as read, the only ones whose detail or PDF
+      // may be asked for in this listing. Any id the list did not hold
+      // stops, so nothing is opened by a name from elsewhere.
+      const state = window[stateKey];
+      if (!state || !Array.isArray(args.ids)) fail("List the Postfach again before downloading");
+      for (const id of args.ids) {
+        if (typeof id !== "string") fail("List the Postfach again before downloading");
+        if (id.startsWith("document:") ? !state.items.has(id) : !state.messages.has(id))
+          fail("List the Postfach again before downloading");
+        state.opened.add(id);
+      }
+      return {ok: true};
+    }
     const assets = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
     // The portal's own client is in a webpack chunk named /js/icon-<build
     // hash>.js (icon-gr<hash> on older builds), which exports its set-up as
@@ -387,6 +511,8 @@ async (args) => {
     if (args.op === "download") {
       const item = window[stateKey]?.items?.get(args.id);
       if (!item) fail("List the Postfach again before downloading");
+      const owner = String(args.id).startsWith("document:") ? String(args.id) : String(args.id).split(":")[1];
+      if (!opened(owner)) fail("The Postfach does not show this message as read");
       if (item.refused) fail("The Postfach named no PDF for this message");
       if (item.message) {
         const detail = await ask(new URL("/announcements/V01/" + item.message + "/", api));
@@ -407,6 +533,7 @@ async (args) => {
       const state = window[stateKey];
       const id = segment(args.id);
       if (!state?.messages?.has(id)) fail("List the Postfach again before downloading");
+      if (!opened(id)) fail("The Postfach does not show this message as read");
       let detail;
       try {
         detail = await ask(new URL("/announcements/V01/" + id + "/", api));
@@ -511,6 +638,7 @@ async (args) => {
     };
     const first = await readList(pageSize);
     const messages = first.found;
+    let again = null;
     if (first.full) {
       // A last page of exactly 20 with no next page. The list is read once
       // more from its start, 19 a page, which ends on a short page unless
@@ -519,7 +647,7 @@ async (args) => {
       // that ignores 19 sends a page longer than asked, a renamed next
       // field leaves a full page of 19 with no next, and a list that
       // changed between the reads differs, and each stops as before.
-      const again = await readList(pageSize - 1);
+      again = await readList(pageSize - 1);
       if (again.full) fail("The Postfach did not say whether its list goes on");
       if (again.found.size !== messages.size || [...messages.keys()].some(id => !again.found.has(id)))
         fail("The Postfach list changed while it was read");
@@ -528,13 +656,26 @@ async (args) => {
     const rows = [];
     const listed = [];
     const known = args.known && typeof args.known === "object" ? args.known : {};
+    // Each row's flags from every read of the list, so Python opens only a
+    // row every read says is read, and the names of the rows' fields, never
+    // their values, for Diagnose.
+    const reads = again ? [messages, again.found] : [messages];
+    const fieldNames = new Set();
+    let oddFields = 0;
+    for (const read of reads)
+      for (const row of read.values())
+        for (const key of Object.keys(row && typeof row === "object" ? row : {})) {
+          if (/^[A-Za-z0-9_]{1,64}$/.test(key) && fieldNames.size < 200) fieldNames.add(key);
+          else if (!fieldNames.has(key)) oddFields++;
+        }
     for (const [id, row] of messages) {
+      const flags = reads.map(read => flagsOf(read.get(id)));
       if (row.origin === "CORRESPONDENCE") {
         const doc = segment(row.document?.id);
         const key = "document:" + doc;
         if (items.has(key)) continue;
         items.set(key, {url: api + "/bankingVirtualMails/V02/" + doc + "/bankingVirtualDocument/"});
-        rows.push({item_id: key, title: row.subject, date: row.sendDate});
+        rows.push({item_id: key, title: row.subject, date: row.sendDate, flags});
       } else if (row.origin === "COMMUNICATION") {
         // A message's attachments are not asked for here. One read before
         // is taken from what this install kept of it (args.known), so its
@@ -548,13 +689,13 @@ async (args) => {
           items.set("message:" + id + ":" + spec.index, spec.file ? {url: link(spec.file)} :
             {message: id, index: spec.index, name: spec.name});
         }
-        listed.push({id, title: row.subject, date: row.sendDate});
+        listed.push({id, title: row.subject, date: row.sendDate, flags});
       } else {
         fail("The Postfach returned an unknown message type");
       }
     }
-    window[stateKey] = {items, messages: new Set(listed.map(m => m.id))};
-    return {ok: true, rows, messages: listed};
+    window[stateKey] = {items, messages: new Set(listed.map(m => m.id)), opened: new Set()};
+    return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), odd_fields: oddFields};
   } catch (error) {
     if (ppRefused(error)) throw error;
     const message = String(error?.message || "");
@@ -568,7 +709,7 @@ async (args) => {
       "A listed PDF has an unexpected address", "The Postfach returned an unknown message type",
       "The Postfach named no PDF for this message", "The sign-in shows more than one customer",
       "The Postfach did not say whether its list goes on", "The Postfach refused this document",
-      "The Postfach list changed while it was read"
+      "The Postfach list changed while it was read", "The Postfach does not show this message as read"
     ];
     return {ok: false, expired: message === "SESSION_EXPIRED",
       error: fixed.includes(message) ? message : "The BBVA Postfach request failed"};
@@ -577,6 +718,9 @@ async (args) => {
 """
 _cache = None
 _summary = {}
+# The names of the list rows' fields at the last list read, never their
+# values, for Diagnose (list_fields).
+_fields = []
 
 
 def _execute(page, operation, stop=ListStopped, **values):
@@ -1003,7 +1147,7 @@ def listed_rows(page, config=None, fresh=False, scope=None):
     """The listed rows of the kinds the config keeps. `scope` says what the
     list read is for (FULL by default), and a listing kept from a moment ago
     is used again when it holds every message of the day asked for."""
-    global _cache, _summary
+    global _cache, _summary, _fields
     scope = dict(FULL, **(scope or {}))
     try:
         present = page.evaluate("Boolean(window.__paperpullBBVAPostfachV1)")
@@ -1030,8 +1174,28 @@ def listed_rows(page, config=None, fresh=False, scope=None):
         raw, messages = result.get("rows"), result.get("messages")
         if not isinstance(raw, list) or not isinstance(messages, list):
             raise ListStopped("the document list could not be read")
+        if not all(isinstance(r, dict) for r in raw + messages):
+            raise ListStopped("the document list could not be read")
+        names = result.get("fields")
+        _fields = sorted({n for n in names if isinstance(n, str)}) if isinstance(names, list) else []
+        # Only a row the bank already shows as read is opened (read_state).
+        # An unread row, and one whose row does not say, is counted and
+        # left in the Postfach, and nothing of it is asked for.
+        state = {id(r): row_state(r.get("flags")) for r in raw + messages}
+        told = {"unread": sum(1 for s in state.values() if s == UNREAD),
+                "not_told_read": sum(1 for s in state.values() if s == UNKNOWN)}
+        if (raw or messages) and not any(s in (READ, UNREAD) for s in state.values()):
+            _summary = dict(told)
+            _cache = None
+            raise NoReadFlag("the Postfach list did not say which messages are read")
+        raw = [r for r in raw if state[id(r)] == READ]
+        messages = [m for m in messages if state[id(m)] == READ]
+        if raw or messages:
+            _execute(page, "open", ids=[r.get("item_id") for r in raw]
+                     + [m.get("id") for m in messages])
         more, counts, unasked_days = _message_rows(page, messages, known, config,
                                                    letters=raw, scope=scope)
+        counts.update(told)
         rows = [_normalize(row) for row in raw + more]
         if len({r["item_id"] for r in rows}) != len(rows):
             raise ListStopped("the document list repeats an identity")
@@ -1039,6 +1203,12 @@ def listed_rows(page, config=None, fresh=False, scope=None):
         _cache = (page, time.monotonic(), rows, unasked_days)
     wanted = set((config or {}).get("document_types") or storage_categories())
     return [dict(row) for row in _cache[2] if row["category"] in wanted]
+
+
+def list_fields():
+    """The names of the list rows' fields at the last list read, sorted,
+    never their values, so a Diagnose shows what a read flag is called."""
+    return list(_fields)
 
 
 def storage_categories():

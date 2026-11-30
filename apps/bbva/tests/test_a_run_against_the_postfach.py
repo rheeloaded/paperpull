@@ -74,17 +74,29 @@ def whose(body: bytes) -> str:
     return body.split(b"(document ", 1)[1].split(b")", 1)[0].decode()
 
 
-def letter(name, subject="Kontoauszug", day="2031-02-02"):
+# The read flag every row carries unless a test says otherwise, so every
+# row here is one the bank shows as read (bbva_site.read_state).
+READ_FLAG = ("isRead", True)
+
+
+def flagged(row, flag):
+    """The row with `flag`, a (name, value) pair, or with none for None."""
+    if flag is not None:
+        row[flag[0]] = flag[1]
+    return row
+
+
+def letter(name, subject="Kontoauszug", day="2031-02-02", flag=READ_FLAG):
     """A CORRESPONDENCE row, a document of its own."""
-    return {"id": "r-" + name, "origin": "CORRESPONDENCE", "subject": subject,
-            "sendDate": day, "document": {"id": name}}
+    return flagged({"id": "r-" + name, "origin": "CORRESPONDENCE", "subject": subject,
+                    "sendDate": day, "document": {"id": name}}, flag)
 
 
-def message(name, subject="Information", day="2031-03-02", attachments=None):
+def message(name, subject="Information", day="2031-03-02", attachments=None, flag=READ_FLAG):
     """A COMMUNICATION row. `attachments` is the detail's list, None for a
     detail with no attachments key at all."""
-    return {"id": name, "origin": "COMMUNICATION", "subject": subject, "sendDate": day,
-            "attachments": attachments}
+    return flagged({"id": name, "origin": "COMMUNICATION", "subject": subject,
+                    "sendDate": day, "attachments": attachments}, flag)
 
 
 def inline(document, name=None):
@@ -130,6 +142,9 @@ class Bank:
         self.asked = []
         self.fetched = []
         self.elsewhere = []
+        # Every request the page sent, (method, host, path), whatever host
+        # it went to, logged before it is answered.
+        self.requests = []
 
     def page_html(self):
         scripts = "".join('<script type="module" src="%s"></script>' % path
@@ -145,6 +160,7 @@ class Bank:
     def answer(self, route):
         request = route.request
         url = urlsplit(request.url)
+        self.requests.append((request.method, url.hostname, url.path))
         if request.url in self.modules:
             return route.fulfill(status=200, content_type="text/javascript",
                                  body=self.modules[request.url],

@@ -33,6 +33,23 @@ Use `all` for a full download, `resume` to continue an interrupted run, and
 `verify` to check saved PDFs. The local progress file lets later runs skip
 documents already downloaded.
 
+**An unread message is never opened.** Asking the bank for a message's
+details or its PDF may mark that message read at the bank, and PaperPull
+only reads. So a message, or one of the bank's own letters, is asked for
+only when its own row in the Postfach list says the bank already shows it
+as read. An unread one is counted and said as one to open first in the
+Postfach yourself, and the run after you have opened it saves it. A row
+that does not say whether it is read is not opened either. Only a field
+whose whole name means read or unread counts, such as `isRead`, `read`,
+`seen` or `unread`, in any case, with a true or false value, or a `status`
+field whose value is exactly a word such as `READ`, `UNREAD` or `NEW`. Any
+other value, or two such fields that disagree, counts as not saying. When
+no row of the list says whether it is read, nothing beyond the list is
+asked for, the run stops with a failure file that says so, and Diagnose
+writes the names of the list rows' fields, never their values, so one run
+shows what the bank calls its flag. A message whose row says something
+else on the second read of the list in one run is left for the next run.
+
 PaperPull uses the signed-in portal client for GET requests to the Postfach
 list, message details and PDF endpoints. It leaves the portal's separate
 mark-as-read action alone. A message's details are asked for only when a
@@ -42,9 +59,8 @@ never by Diagnose. What they named is kept in `message-attachments.json`
 beside `progress.json`, and a message kept there is not asked for again to
 list it. A message is asked for again to take a PDF not saved yet, after a
 download of one of its PDFs failed, and on every list read while it holds
-an attachment that could not be read, since such a message is not kept. Whether asking for a
-message's details or its PDF marks it read at the bank has not been
-checked. Messages without attachments and attachments that are not PDFs
+an attachment that could not be read, since such a message is not kept,
+and every time only when its row says it is read. Messages without attachments and attachments that are not PDFs
 are counted and said. An attachment that cannot be read is listed and fails
 with a note, and the next run asks for it again. The session and request
 headers stay in the browser.
@@ -69,7 +85,7 @@ reloaded, and a run reloads its tab at most once. Diagnose never reloads,
 and when the list request does not show it says to run Login or Discover
 first.
 
-The contributed version was run on the contributor's own account on
+Contributed by @MelleD. The contributed version was run on the contributor's own account on
 2026-11-19. Discover found 24 PDFs on two pages with no errors, the first
 Pilot saved and verified two new PDFs and skipped three already saved, and
 the second saved nothing new, with no failures or stopped runs. All 24
@@ -77,4 +93,6 @@ PDFs came inline. The version here, with the changes above, has not been
 run against the bank yet. Message attachments sent as links and the bank's
 own letters are covered by automated tests, and the linked case still
 needs a live example. A full download, other accounts and other product
-types have yet to be tested.
+types have yet to be tested. Which field of a list row says a message is
+read has not been seen at the bank yet, so the first run may stop with
+nothing opened, and its Diagnose file shows the field names to add.
