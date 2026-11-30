@@ -297,6 +297,7 @@ listened mechanism reads refuses sits stand sure trying unlabeled unrecognized v
 walk word side stayed proxy flight gal gallon gallons regular plus diesel unleaded
 approved minus symbol
 covered unheard
+upper lower case dash underscore attach issue
 v1 v2 v3 v4 v5 v6 v7 v8 v9 1xx 2xx 3xx 4xx 5xx
 """
 

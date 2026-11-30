@@ -99,6 +99,10 @@ class FakeZiply:
         # Billing's script asks billStatements alone, never billingDetails.
         self.statements_only = False
         self.billing_loads = 0
+        # The history the list answers with instead of BILLS, and what the
+        # first statement's PDF address carries after its invoiceId.
+        self.bills = None
+        self.first_more = ""
 
 
 SITE = FakeZiply()
@@ -176,9 +180,9 @@ class _Handler(BaseHTTPRequestHandler):
             asked = body["variables"]["accountNumber"]
             rows = [] if SITE.empty or asked != SITE.accounts[0] else [
                 {"status": "CLOSED", "date": day, "amount_due": "65.00", "id": inv,
-                 "url": "http://%s:%d%s?invoiceId=%s" % (HOST, self.server.server_address[1],
-                                                         site.DOWNLOAD_PATH, inv),
-                 "__typename": "BillStatement"} for day, inv in BILLS]
+                 "url": "http://%s:%d%s?invoiceId=%s%s" % (HOST, self.server.server_address[1],
+                                                           site.DOWNLOAD_PATH, inv, SITE.first_more if at == 0 else ""),
+                 "__typename": "BillStatement"} for at, (day, inv) in enumerate(SITE.bills or BILLS)]
             rows = rows[:int(body["variables"].get("billsRequired") or 5)]
             return self._json(200, {"data": {"billStatements": {
                 "error": False, "APIStatus": SITE.api_status, "message": None,
@@ -543,3 +547,31 @@ def test_billing_that_asks_only_its_bill_statements_is_listed(attached, server, 
 
     assert discovered(tmp_path) == LISTED, folded(out)
     assert ACCOUNT not in out and TOKEN not in out
+
+
+def test_a_statement_id_in_another_form_stops_and_asks_for_the_file(attached, server, tmp_path, capsys):
+    """Billing lists 18 statements and the first has an id of letters and
+    digits and an address with a key besides invoiceId, as the tester's
+    0.72.0 file showed (#251). Discover lists nothing, never calls the list
+    read, asks for the file on #251, and the file says the id's shape and
+    the key's shape, never the id or the key."""
+    SITE.bills = [("2026-07-13", "AB12cd34")] + [
+        ("%04d-%02d-13" % (2026 - (n + 6) // 12, 12 - (n + 6) % 12), "%d" % (70000100 + n)) for n in range(17)]
+    SITE.first_more = "&zqvxkw=7"
+    their_tab(attached, server)
+
+    ended, out = run(tmp_path, attached, capsys, "--discover")
+
+    assert ended == ("exit", 1), folded(out)
+    assert discovered(tmp_path) == []
+    assert listing_note(tmp_path)["complete"] is False
+    assert "issue #251" in folded(out), folded(out)
+    files = list((tmp_path / "out").rglob("failure-*.json"))
+    assert len(files) == 1, files
+    text = files[0].read_text(encoding="utf-8")
+    stop = json.loads(text)["extra"]["list_stop"]
+    assert (stop["statement"], stop["statements"]) == (1, 18), stop
+    assert stop["shape"]["id_has_letters"] is True and stop["shape"]["id_has_upper_case"] is True, stop
+    assert stop["shape"]["other_address_key_names"] == {"aaaaaa": 1}, stop
+    for word in ("AB12cd34", "ab12cd34", "zqvxkw", TOKEN, ACCOUNT):
+        assert word not in text and word not in out, word
