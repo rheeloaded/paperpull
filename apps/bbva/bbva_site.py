@@ -19,6 +19,7 @@ from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.urls import join as _join
+from paperpull_core.words import Fixed
 
 log = logging.getLogger("bbva_docs.site")
 
@@ -54,6 +55,11 @@ class NoFile(RuntimeError):
 
 class NotToldApart(RuntimeError):
     """A fresh list cannot uniquely identify a document."""
+
+
+class NotOpened(NotToldApart):
+    """A document of a row the list does not show as read, so it is not
+    opened, said in words of its own."""
 
 
 class NoReadFlag(ListStopped):
@@ -93,11 +99,12 @@ TRUE_MEANS_UNREAD = frozenset((FLAG_UNREAD, FLAG_IS_UNREAD))
 FLAG_STATUS = "status"
 FLAG_READ_STATUS = "readstatus"
 STATUS_FIELDS = frozenset((FLAG_STATUS, FLAG_READ_STATUS))
+# Opened and viewed are not read words. A status of OPENED, as against
+# CLOSED, can be an open thread rather than a read message, so they fail
+# closed, while the true or false fields of those names still count.
 STATUS_READ = "read"
-STATUS_OPENED = "opened"
 STATUS_SEEN = "seen"
-STATUS_VIEWED = "viewed"
-READ_WORDS = frozenset((STATUS_READ, STATUS_OPENED, STATUS_SEEN, STATUS_VIEWED))
+READ_WORDS = frozenset((STATUS_READ, STATUS_SEEN))
 STATUS_UNREAD = "unread"
 # A message the bank calls new is one nobody has opened yet.
 STATUS_NEW = "new"
@@ -106,6 +113,64 @@ STATUS_UNSEEN = "unseen"
 UNREAD_WORDS = frozenset((STATUS_UNREAD, STATUS_NEW, STATUS_UNOPENED, STATUS_UNSEEN))
 
 FLAG_NAMES = TRUE_MEANS_READ | TRUE_MEANS_UNREAD | STATUS_FIELDS
+
+# The field names a read flag may go by, in English, Spanish and German,
+# every name read_state reads among them. Diagnose writes each of these as
+# itself (words.Fixed), with only the type of what a row holds under it
+# and, for true or false, how many rows are each, never a value, since most
+# of them are off the shared word list and list_fields shows them as their
+# shape. Only the names read_state reads decide anything.
+FLAG_CANDIDATES = (
+    "read",
+    "isRead",
+    "readed",
+    "isReaded",
+    "viewed",
+    "seen",
+    "opened",
+    "unread",
+    "isUnread",
+    "status",
+    "readStatus",
+    "isViewed",
+    "isSeen",
+    "isOpened",
+    "readFlag",
+    "readState",
+    "readIndicator",
+    "markRead",
+    "markedRead",
+    "isMarkedRead",
+    "flagRead",
+    "isNew",
+    "new",
+    "state",
+    "messageStatus",
+    "readDate",
+    "readAt",
+    "lastRead",
+    "marked",
+    "leido",
+    "leida",
+    "isLeido",
+    "indLeido",
+    "indicadorLeido",
+    "noLeido",
+    "visto",
+    "isVisto",
+    "lectura",
+    "estado",
+    "estadoLectura",
+    "nuevo",
+    "gelesen",
+    "ungelesen",
+    "istGelesen",
+    "gelesenAm",
+    "neu",
+)
+
+# The JSON types a candidate's value is written as.
+_TYPES = ("boolean", "null", "number", "object", "string")
 
 
 def read_state(fields) -> str:
@@ -661,19 +726,38 @@ async (args) => {
     // their values, for Diagnose.
     const reads = again ? [messages, again.found] : [messages];
     const fieldNames = new Set();
-    let oddFields = 0;
     for (const read of reads)
       for (const row of read.values())
-        for (const key of Object.keys(row && typeof row === "object" ? row : {})) {
+        for (const key of Object.keys(row && typeof row === "object" ? row : {}))
           if (/^[A-Za-z0-9_]{1,64}$/.test(key) && fieldNames.size < 200) fieldNames.add(key);
-          else if (!fieldNames.has(key)) oddFields++;
-        }
+    // Python's FLAG_CANDIDATES, in lower case (test_read_flag holds the two
+    // equal). For each one a row of the first read holds, the JSON types
+    // held under it and how many rows hold true and false, never a value
+    // (bbva_site.candidate_answer is the same rule).
+    const candidateNames = ["estado", "estadolectura", "flagread", "gelesen", "gelesenam", "indicadorleido", "indleido", "isleido", "ismarkedread", "isnew", "isopened", "isread", "isreaded", "isseen", "istgelesen", "isunread", "isviewed", "isvisto", "lastread", "lectura", "leida", "leido", "marked", "markedread", "markread", "messagestatus", "neu", "new", "noleido", "nuevo", "opened", "read", "readat", "readdate", "readed", "readflag", "readindicator", "readstate", "readstatus", "seen", "state", "status", "ungelesen", "unread", "viewed", "visto"];
+    const flagSeen = {};
+    for (const row of messages.values())
+      for (const [key, value] of Object.entries(row && typeof row === "object" ? row : {})) {
+        const name = key.toLowerCase();
+        if (!candidateNames.includes(name)) continue;
+        const seen = flagSeen[name] || (flagSeen[name] = {types: [], true: 0, false: 0});
+        const type = value === null ? "null" : typeof value === "boolean" ? "boolean" :
+          typeof value === "number" ? "number" : typeof value === "string" ? "string" : "object";
+        if (!seen.types.includes(type)) seen.types.push(type);
+        if (value === true) seen.true++;
+        if (value === false) seen.false++;
+      }
     for (const [id, row] of messages) {
       const flags = reads.map(read => flagsOf(read.get(id)));
       if (row.origin === "CORRESPONDENCE") {
         const doc = segment(row.document?.id);
         const key = "document:" + doc;
-        if (items.has(key)) continue;
+        if (items.has(key)) {
+          // A document another row names too. It is opened only when every
+          // row naming it says read, so its flags are all of theirs.
+          rows.find(r => r.item_id === key).flags.push(...flags);
+          continue;
+        }
         items.set(key, {url: api + "/bankingVirtualMails/V02/" + doc + "/bankingVirtualDocument/"});
         rows.push({item_id: key, title: row.subject, date: row.sendDate, flags});
       } else if (row.origin === "COMMUNICATION") {
@@ -695,7 +779,7 @@ async (args) => {
       }
     }
     window[stateKey] = {items, messages: new Set(listed.map(m => m.id)), opened: new Set()};
-    return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), odd_fields: oddFields};
+    return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), candidates: flagSeen};
   } catch (error) {
     if (ppRefused(error)) throw error;
     const message = String(error?.message || "");
@@ -721,6 +805,12 @@ _summary = {}
 # The names of the list rows' fields at the last list read, never their
 # values, for Diagnose (list_fields).
 _fields = []
+# What the last list read held under each flag candidate (candidate_answer).
+_candidates = {}
+# The rows of the last list read that were not opened, by "message:<id>" or
+# "document:<doc>", UNREAD or UNKNOWN, so a document of theirs is said as
+# such (resolve_item).
+_not_opened = {}
 
 
 def _execute(page, operation, stop=ListStopped, **values):
@@ -1147,7 +1237,7 @@ def listed_rows(page, config=None, fresh=False, scope=None):
     """The listed rows of the kinds the config keeps. `scope` says what the
     list read is for (FULL by default), and a listing kept from a moment ago
     is used again when it holds every message of the day asked for."""
-    global _cache, _summary, _fields
+    global _cache, _summary, _fields, _candidates, _not_opened
     scope = dict(FULL, **(scope or {}))
     try:
         present = page.evaluate("Boolean(window.__paperpullBBVAPostfachV1)")
@@ -1178,12 +1268,16 @@ def listed_rows(page, config=None, fresh=False, scope=None):
             raise ListStopped("the document list could not be read")
         names = result.get("fields")
         _fields = sorted({n for n in names if isinstance(n, str)}) if isinstance(names, list) else []
+        _candidates = result.get("candidates") if isinstance(result.get("candidates"), dict) else {}
         # Only a row the bank already shows as read is opened (read_state).
         # An unread row, and one whose row does not say, is counted and
         # left in the Postfach, and nothing of it is asked for.
         state = {id(r): row_state(r.get("flags")) for r in raw + messages}
         told = {"unread": sum(1 for s in state.values() if s == UNREAD),
                 "not_told_read": sum(1 for s in state.values() if s == UNKNOWN)}
+        _not_opened = {**{r.get("item_id"): state[id(r)] for r in raw if state[id(r)] != READ},
+                       **{"message:%s" % m.get("id"): state[id(m)] for m in messages
+                          if state[id(m)] != READ}}
         if (raw or messages) and not any(s in (READ, UNREAD) for s in state.values()):
             _summary = dict(told)
             _cache = None
@@ -1203,6 +1297,57 @@ def listed_rows(page, config=None, fresh=False, scope=None):
         _cache = (page, time.monotonic(), rows, unasked_days)
     wanted = set((config or {}).get("document_types") or storage_categories())
     return [dict(row) for row in _cache[2] if row["category"] in wanted]
+
+
+def candidate_answer(rows):
+    """What the page passes back of the flag candidates for `rows`, the
+    list's rows as dicts, the page's own rule written in Python. For each
+    candidate a row holds, by its lower-case name, the JSON types held
+    under it and how many rows hold true and false."""
+    names = {n.lower() for n in FLAG_CANDIDATES}
+    out = {}
+    for row in rows if isinstance(rows, list) else ():
+        for key, value in (row.items() if isinstance(row, dict) else ()):
+            name = str(key).lower()
+            if name not in names:
+                continue
+            seen = out.setdefault(name, {"types": [], "true": 0, "false": 0})
+            kind = ("null" if value is None else "boolean" if isinstance(value, bool)
+                    else "number" if isinstance(value, (int, float))
+                    else "string" if isinstance(value, str) else "object")
+            if kind not in seen["types"]:
+                seen["types"].append(kind)
+            seen["true"] += value is True
+            seen["false"] += value is False
+    return out
+
+
+def last_candidates():
+    """What the last list read held under each flag candidate."""
+    return dict(_candidates)
+
+
+def flag_candidates(answer):
+    """Every flag candidate, by its own spelling as a words.Fixed key, with
+    "absent", or the JSON types a row held under it and, when one is a
+    boolean, how many rows were true and false. Only words of this file and
+    counts, never a value. An answer of any other shape counts as absent."""
+    answer = answer if isinstance(answer, dict) else {}
+    out = {}
+    for name in FLAG_CANDIDATES:
+        seen = answer.get(name.lower())
+        types = seen.get("types") if isinstance(seen, dict) else None
+        if not isinstance(types, list) or not types or not all(t in _TYPES for t in types):
+            out[Fixed(name)] = Fixed("absent")
+            continue
+        entry = {Fixed("type"): Fixed(", ".join(t for t in _TYPES if t in types))}
+        if "boolean" in types:
+            for side in ("true", "false"):
+                count = seen.get(side)
+                entry[Fixed(side + "_rows")] = (count if isinstance(count, int)
+                                               and not isinstance(count, bool) and count >= 0 else 0)
+        out[Fixed(name)] = entry
+    return out
 
 
 def list_fields():
@@ -1245,6 +1390,14 @@ def resolve_item(page, title, date, account, occurrence=0, item_id="", *,
     if not mine:
         if item_id and any(row["item_id"] == item_id for row in rows):
             raise NotToldApart("Its stored id is now another document's.")
+        held = _not_opened.get("message:%s" % item_id.split(":")[1]
+                               if item_id.startswith("message:") else item_id)
+        if held == UNREAD:
+            raise NotOpened("The Postfach now shows this message as unread, so it is not "
+                            "opened. Open it first in the BBVA Postfach, then run again.")
+        if held == UNKNOWN:
+            raise NotOpened("The Postfach list does not say this message is read, so it is "
+                            "not opened. Open it first in the BBVA Postfach, then run again.")
         raise NotToldApart("The list no longer shows this document.")
     if len(mine) != 1:
         raise NotToldApart("The list does not uniquely identify this document.")

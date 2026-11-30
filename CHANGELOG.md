@@ -38,8 +38,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Postfach, and the run after it is opened saves it. A row that does not
   say, or says it in a shape PaperPull does not know, is not opened either,
   and a list where no row says stops with nothing opened and a failure file
-  that says so, while Diagnose writes the rows' field names, never their
-  values. A 401 or a 403 for one PDF or one message
+  that says so. A status of OPENED or VIEWED does not count as read, and a
+  document two rows name is opened only when both say read. Diagnose writes
+  the rows' field names, and for a fixed list of English, Spanish and German
+  names a read flag may go by, each written as itself, the type found under
+  it and, for true or false, how many rows are each, never a value. A 401 or a 403 for one PDF or one message
   fails that one alone once the list read again still answers, where it
   had ended every run as signed out, and a message whose details will not
   answer is listed and fails with a note rather than stop the listing. A

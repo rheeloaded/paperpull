@@ -42,13 +42,24 @@ Postfach yourself, and the run after you have opened it saves it. A row
 that does not say whether it is read is not opened either. Only a field
 whose whole name means read or unread counts, such as `isRead`, `read`,
 `seen` or `unread`, in any case, with a true or false value, or a `status`
-field whose value is exactly a word such as `READ`, `UNREAD` or `NEW`. Any
-other value, or two such fields that disagree, counts as not saying. When
-no row of the list says whether it is read, nothing beyond the list is
-asked for, the run stops with a failure file that says so, and Diagnose
-writes the names of the list rows' fields, never their values, so one run
-shows what the bank calls its flag. A message whose row says something
-else on the second read of the list in one run is left for the next run.
+field whose value is exactly `READ`, `SEEN`, `UNREAD`, `NEW`, `UNOPENED` or
+`UNSEEN`. A status of `OPENED` or `VIEWED` does not count, since an open
+thread is not a read message. Any other value, or two such fields that
+disagree, counts as not saying. A document named by more than one row is
+opened only when every row naming it says read. A message whose row says
+something else on the second read of the list in one run is left for the
+next run. When no row of the list says whether it is read, nothing beyond
+the list is asked for and the run stops with a failure file that says so.
+
+Diagnose opens no message and shows what the bank calls its flag in two
+ways. `list_fields` holds the names of the list rows' fields, each name off
+PaperPull's word list written as its shape. `flag_candidates` holds a fixed
+list of names a read flag may go by, in English, Spanish and German
+(`isRead`, `readFlag`, `state`, `leido`, `visto`, `gelesen` and others),
+each written as itself. For each one it holds `absent`, or the JSON type
+found under it on the rows (boolean, string, number, object or null) and,
+for a boolean, how many rows were true and how many false. No value of any
+row is written.
 
 PaperPull uses the signed-in portal client for GET requests to the Postfach
 list, message details and PDF endpoints. It leaves the portal's separate

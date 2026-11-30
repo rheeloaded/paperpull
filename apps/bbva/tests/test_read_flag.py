@@ -5,6 +5,7 @@ Asking BBVA for a message's detail or its PDF may mark it read, so a
 message is opened only when its own list row says the bank already shows
 it read. Plain Python, no browser. Every name and value is invented.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -51,7 +52,7 @@ def test_the_names_are_exactly_these():
                                     "seen", "opened"}
     assert site.TRUE_MEANS_UNREAD == {"unread", "isunread"}
     assert site.STATUS_FIELDS == {"status", "readstatus"}
-    assert site.READ_WORDS == {"read", "opened", "seen", "viewed"}
+    assert site.READ_WORDS == {"read", "seen"}
     assert site.UNREAD_WORDS == {"unread", "new", "unopened", "unseen"}
     assert site.FLAG_NAMES == (site.TRUE_MEANS_READ | site.TRUE_MEANS_UNREAD
                                | site.STATUS_FIELDS)
@@ -91,7 +92,7 @@ def test_a_name_of_other_letters_is_no_flag():
 
 # -- case 3, a status field with a known word ------------------------------------
 
-@pytest.mark.parametrize("value", ["READ", "read", "Read", "OPENED", "seen", "viewed"])
+@pytest.mark.parametrize("value", ["READ", "read", "Read", "seen", "SEEN"])
 def test_a_status_of_a_read_word_is_read(value):
     assert site.read_state({"status": value}) == READ
     assert site.read_state({"readStatus": value}) == READ
@@ -104,6 +105,18 @@ def test_a_status_of_an_unread_word_is_unread(value):
 
 def test_new_is_an_unread_word():
     assert site.STATUS_NEW == "new" and site.STATUS_NEW in site.UNREAD_WORDS
+
+
+def test_an_opened_or_viewed_status_is_not_read():
+    """An open thread in a messaging API is OPENED as against CLOSED, which
+    says nothing of whether it was read, so the status words fail closed.
+    The true or false names opened and viewed still count."""
+    assert not hasattr(site, "STATUS_OPENED") and not hasattr(site, "STATUS_VIEWED")
+    for value in ("OPENED", "opened", "VIEWED", "viewed"):
+        assert site.read_state({"status": value}) == UNKNOWN
+        assert site.read_state({"messageStatus": value}) == UNKNOWN
+    assert site.read_state({"opened": True}) == READ
+    assert site.read_state({"viewed": True}) == READ
 
 
 @pytest.mark.parametrize("value", ["ARCHIVED", "", " read ", "READ_PENDING", "read.",
@@ -166,3 +179,76 @@ def test_two_flags_that_agree_say_it(fields, state):
 ])
 def test_every_read_of_the_list_must_agree(reads, state):
     assert site.row_state(reads) == state
+
+
+# -- the names Diagnose shows as themselves ------------------------------------------
+
+def test_every_name_the_rule_reads_is_a_candidate():
+    low = {name.lower() for name in site.FLAG_CANDIDATES}
+    assert site.FLAG_NAMES <= low
+    assert len(low) == len(site.FLAG_CANDIDATES)
+    for name in ("leido", "leida", "isLeido", "indLeido", "visto", "lectura", "gelesen",
+                 "ungelesen", "state", "readFlag", "readState", "readIndicator", "markRead",
+                 "isNew", "messageStatus"):
+        assert name in site.FLAG_CANDIDATES, name
+
+
+def test_every_candidate_comes_out_of_write_shaped_as_itself(tmp_path):
+    from paperpull_core.words import Fixed, words_for, write_shaped
+    rows = [{name: True for name in site.FLAG_CANDIDATES}]
+    out = tmp_path / "diagnose-documents.json"
+    write_shaped(out, {"signed_out": False,
+                       Fixed("flag_candidates"): site.flag_candidates(site.candidate_answer(rows))},
+                 words_for("BBVA", site))
+    written = json.loads(out.read_text(encoding="utf-8"))["flag_candidates"]
+    assert sorted(written) == sorted(site.FLAG_CANDIDATES)
+    for name in site.FLAG_CANDIDATES:
+        assert written[name] == {"type": "boolean", "true_rows": 1, "false_rows": 0}, name
+
+
+def test_a_candidate_writes_its_type_and_never_a_value(tmp_path):
+    from paperpull_core.words import Fixed, words_for, write_shaped
+    rows = [
+        {"leido": True, "gelesen": "Zwetschgenkuchen", "state": "OPENED7", "readFlag": None,
+         "readState": 4711, "isNew": {"x": "Mahnung"}, "Status": "READ"},
+        {"leido": False, "gelesen": "Dana", "readFlag": True},
+        {"LEIDO": False, "subject": "Mahnung Dana"},
+    ]
+    answer = site.candidate_answer(rows)
+    out = tmp_path / "diagnose-documents.json"
+    write_shaped(out, {"signed_out": False, Fixed("flag_candidates"): site.flag_candidates(answer)},
+                 words_for("BBVA", site))
+    text = out.read_text(encoding="utf-8")
+    written = json.loads(text)["flag_candidates"]
+    assert written["leido"] == {"type": "boolean", "true_rows": 1, "false_rows": 2}
+    assert written["gelesen"] == {"type": "string"}
+    assert written["state"] == {"type": "string"}
+    assert written["readFlag"] == {"type": "boolean, null", "true_rows": 1, "false_rows": 0}
+    assert written["readState"] == {"type": "number"}
+    assert written["isNew"] == {"type": "object"}
+    assert written["status"] == {"type": "string"}
+    assert written["visto"] == "absent"
+    for value in ("Zwetschgenkuchen", "OPENED7", "4711", "Mahnung", "Dana", "READ"):
+        assert value not in text, value
+
+
+@pytest.mark.parametrize("answer", [None, [], "x", {"leido": "x"}, {"leido": {"types": "boolean"}},
+                                    {"leido": {"types": ["boolean"], "true": "1"}},
+                                    {"leido": {"types": ["Zwetschgenkuchen"]}}])
+def test_an_answer_of_another_shape_writes_nothing_of_it(answer):
+    written = site.flag_candidates(answer)
+    assert set(written) == set(site.FLAG_CANDIDATES)
+    assert "Zwetschgenkuchen" not in json.dumps(written)
+    assert all(v == "absent" or set(v) <= {"type", "true_rows", "false_rows"}
+               for v in written.values())
+
+
+def test_the_page_script_is_handed_the_same_candidates():
+    import re
+    found = re.search(r"const candidateNames = (\[[^\]]*\]);", site._API_JS)
+    assert found, "the page script lists no candidates"
+    assert json.loads(found.group(1)) == sorted({n.lower() for n in site.FLAG_CANDIDATES})
+
+
+def test_the_page_returns_no_count_nobody_reads():
+    assert "odd_fields" not in site._API_JS and "oddFields" not in site._API_JS

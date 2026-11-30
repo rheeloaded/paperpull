@@ -56,7 +56,7 @@ import storage
 from paperpull_core.models import State
 from paperpull_core.keys import told_apart as _told_apart
 from paperpull_core.keys import twins as _twins
-from paperpull_core.words import shape_label, shape_tree, words_for, write_shaped
+from paperpull_core.words import Fixed, shape_label, shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -660,6 +660,12 @@ class App:
                 # reports as a run that stopped. A return here finished
                 # the run clean, with documents still to download.
                 raise SystemExit(0)
+            except site.NotOpened as e:
+                # Its row now says unread, or does not say read, so nothing
+                # of it is asked for, and the next run tries it again.
+                print(f"  {e}")
+                self._record(doc, State.FAILED, notes=str(e))
+                self.stats["failed"] += 1
             except site.ListStopped as stop:
                 # The list, read again for this document, could not be read
                 # whole. Every document after it reads the same list, so the
@@ -1087,6 +1093,10 @@ class App:
             # The names of the list rows' fields, never their values, so one
             # Diagnose shows what the bank calls a read flag (#218).
             info["list_fields"] = site.list_fields()
+            # Each name a read flag may go by, written as itself, with only
+            # the type a row holds under it and, for true or false, how
+            # many rows are each, never a value (site.flag_candidates).
+            info[Fixed("flag_candidates")] = site.flag_candidates(site.last_candidates())
             info["collected"] = len(docs)
             info["samples"] = []
             for d in docs[:12]:

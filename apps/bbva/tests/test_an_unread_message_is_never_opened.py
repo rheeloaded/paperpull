@@ -437,3 +437,74 @@ def test_two_read_look_alikes_keep_their_own_bytes_beside_an_unread_one(home):
     # Each saved key keeps its own bytes, and the third is saved beside them.
     assert {k: v for k, v in second.items() if k in first} == first
     assert sorted(second.values()) == ["fileR1", "fileR2", "fileU1"]
+
+
+# -- the review of 2026-11-30 -------------------------------------------------------
+
+def test_a_document_named_by_a_read_and_an_unread_row_is_not_opened(home):
+    """One document named by two rows is opened only when every row naming
+    it says read."""
+    shared = letter("D7", subject=SECRET, day=SECRET_DAY, flag=UNREAD)
+    shared["id"] = "r-D7b"
+    home.bank.rows = read_postfach() + [letter("D7"), shared]
+    fresh(home)
+    code, said = home.run_all()
+    assert code == 0
+    never_opened(home, ["D7"])
+    only_reads(home, ["M1", "M2", "D1"])
+    assert home.on_disk() == ["D1", "fileM1", "fileM2"]
+    assert "1 message(s) were not opened, since the Postfach list" in said
+
+
+def test_a_document_every_row_says_is_read_is_opened_once(home):
+    twin = letter("D7")
+    twin["id"] = "r-D7b"
+    home.bank.rows = read_postfach() + [letter("D7"), twin]
+    fresh(home)
+    assert home.run_all()[0] == 0
+    assert "D7" in home.on_disk()
+    assert asked_paths(home).count("/bankingVirtualMails/V02/D7/bankingVirtualDocument/") == 1
+
+
+def test_diagnose_names_the_flag_candidates_by_type_only(home):
+    """Finding 1. A flag name off the shared list, leido or gelesen, is
+    written as itself under flag_candidates, with its type and, for a
+    boolean, how many rows are true and false, never a value."""
+    home.bank.rows = unflagged_postfach()
+    home.bank.rows[0]["leido"] = True
+    home.bank.rows[1]["leido"] = False
+    home.bank.rows[2]["gelesen"] = SECRET
+    home.bank.rows[3]["readFlag"] = None
+    fresh(home)
+    code, said = home.run("--diagnose")
+    assert asked_paths(home) == []
+    text = (home.out / "Diagnostics" / "diagnose-documents.json").read_text(encoding="utf-8")
+    report = json.loads(text)
+    found = report["flag_candidates"]
+    assert found["leido"] == {"type": "boolean", "true_rows": 1, "false_rows": 1}
+    assert found["gelesen"] == {"type": "string"}
+    assert found["readFlag"] == {"type": "null"}
+    assert found["readDate"]["type"] == "string"
+    assert found["isRead"]["type"] == "string"
+    assert found["visto"] == "absent"
+    assert "list_fields" in report
+    for value in (SECRET, "2031-03-02", '"true"', "Information", CUSTOMER):
+        assert value not in text, value
+
+
+def test_a_saved_row_now_unread_says_so_plainly(home):
+    """Finding 4. A message whose PDF failed, and whose row now says unread,
+    is said as unread, not as a document the list no longer shows."""
+    home.bank.rows = read_postfach()
+    home.bank.refuse = {"fileM1": 500}
+    assert home.run_all()[0] == 1
+    home.bank.refuse = {}
+    home.bank.rows[1]["isRead"] = False
+    fresh(home)
+    code, said = home.run_all()
+    never_opened(home, ["M1"])
+    notes = [rec.get("notes", "") for rec in home.store("progress.json").values()
+             if "M1" in str(rec.get("item_id"))]
+    assert notes and all("no longer shows this document" not in n for n in notes)
+    assert any("shows this message as unread" in n for n in notes)
+    assert "shows this message as unread" in said
