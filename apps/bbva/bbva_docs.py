@@ -723,16 +723,17 @@ class App:
         # row found by its number alone is taken only when the listing shows
         # as many (site.resolve_item).
         alike = _twins(doc.to_dict(), self.discovery.data, fields=ALIKE)
-        # A document whose row the list read for its day does not show as
-        # read is not opened. That is the read rule working, not a failure,
-        # and Discover counted it with the messages to open first, so it is
-        # said and left as it is (#218).
-        held = site.not_opened(page, doc.item_id, doc.date, config=self.config)
-        if held:
-            self._not_opened(doc, site.NOT_OPENED_UNREAD if held == site.UNREAD
-                             else site.NOT_OPENED_UNKNOWN)
-            return
         try:
+            # A document whose row the list read for its day does not show
+            # as read is not opened. That is the read rule working, not a
+            # failure, and Discover counted it with the messages to open
+            # first, so it is said and left as it is (#218). Inside the try,
+            # since that list read can answer signed out too.
+            held = site.not_opened(page, doc.item_id, doc.date, config=self.config)
+            if held:
+                self._not_opened(doc, site.NOT_OPENED_UNREAD if held == site.UNREAD
+                                 else site.NOT_OPENED_UNKNOWN)
+                return
             saved = site.download_document(page, doc.title, doc.date, out_path,
                                            item_hint=doc.item_id,
                                            client_hint=doc.client_id,
@@ -741,6 +742,11 @@ class App:
                                            category=doc.category,
                                            number_rows=self._numbered, twins=alike,
                                            config=self.config)
+        except site.NotOpened as why:
+            # The same rule met by resolve_item, when the check above did
+            # not see the row. Left as it is, as above.
+            self._not_opened(doc, str(why))
+            return
         except site.SessionExpired:
             # Stop the whole run. Continuing would file every remaining
             # document as "manual review" and finish looking successful while

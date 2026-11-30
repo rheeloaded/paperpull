@@ -577,3 +577,64 @@ def test_download_again_keeps_a_saved_message_now_unread_as_it_is(home):
     mine = {p: body for p, body in files.items() if b"(document fileM1)" in body}
     assert mine and all(p.read_bytes() == body for p, body in mine.items())
     assert home.on_disk().count("fileM1") == 1
+
+
+# -- Recheck 2 of 2026-11-30 ---------------------------------------------------------
+
+def apps_of_the_run(monkeypatch) -> list:
+    """The App of each run, kept as its loop starts, so its stats can be read
+    after a run that ended on a stop."""
+    import bbva_docs as docs
+    seen = []
+    original = docs.App.process
+
+    def keep(app, *args, **kwargs):
+        seen.append(app)
+        return original(app, *args, **kwargs)
+
+    monkeypatch.setattr(docs.App, "process", keep)
+    return seen
+
+
+def test_a_sign_out_on_the_list_read_for_a_download_says_so(home, monkeypatch):
+    """The list read that tells whether a document is still read answers
+    signed out. The run says to sign in again and counts the session as
+    ended, as a sign-out on the download itself does."""
+    home.bank.rows = read_postfach()
+    assert home.run("--discover")[0] == 0
+    home.bank.signs_out = "all"
+    apps = apps_of_the_run(monkeypatch)
+    fresh(home)
+    with pytest.raises(SystemExit) as stop:
+        home.run("--resume")
+    assert stop.value.code == 0
+    said = " ".join(home.capsys.readouterr().out.split())
+    assert "Your session has expired" in said
+    assert apps and apps[-1].stats.get("session_expired") == 1
+    assert asked_paths(home) == []
+    assert home.on_disk() == []
+
+
+def test_the_fallback_for_a_row_not_shown_read_leaves_the_record_as_it_is(home, monkeypatch):
+    """The fallback in resolve_item, met when the first check did not see the
+    row, does what the first check does. The record keeps its state, its
+    note is written once, and the run does not fail for it."""
+    home.bank.rows = read_postfach()
+    assert home.run("--discover")[0] == 0
+    before = home.states()
+    home.bank.rows[1]["isRead"] = False
+    # The first check passes it by, so only resolve_item meets it.
+    monkeypatch.setattr(site, "not_opened", lambda *a, **k: None)
+    apps = apps_of_the_run(monkeypatch)
+    for _ in range(2):
+        fresh(home)
+        code, said = home.run_all()
+        assert code == 0
+        never_opened(home, ["M1"])
+        assert UNREAD_NOTE in said
+        assert "1 message(s) are to be opened first in the BBVA Postfach" in said
+        assert apps[-1].stats["failed"] == 0
+    states = {k: v for k, v in home.states().items() if "M1" in k}
+    assert "Failed" not in states.values()
+    assert states == {k: v for k, v in before.items() if "M1" in k}
+    assert all(n.count(UNREAD_NOTE) <= 1 for n in notes_of(home, "M1"))
