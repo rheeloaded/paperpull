@@ -1233,6 +1233,31 @@ class NoLongerListed(unittest.TestCase):
         self.assertEqual(sorted(app.paths.root.rglob("*.pdf")), pdfs)
         self.assertTrue(Path(rec["pdf_path"]).exists())
 
+    def test_redownload_of_a_saved_bill_no_longer_listed_skips_it_as_it_is(self):
+        """--redownload has nothing to fetch for a saved bill Activity no
+        longer lists, so it is skipped with a plain line, as Citi skips one,
+        and its record and file stay exactly as they are. It used to be asked
+        for and fail with no single row, a failure file and a failed count."""
+        self.discover(ROWS)
+        app = self.app("--all", "--yes", page=BillPage(rows=ROWS))
+        self.quietly(lambda: app.cmd_run("all"))
+        rec = dict(app.progress.get(GONE))
+        listed = dict(app.discovery.get(GONE))
+        held = Path(rec["pdf_path"]).read_bytes()
+        app = self.app("--all", "--yes", "--redownload", page=BillPage(rows=DROPPED))
+        files = self.failures(app)
+        self.seen = io.StringIO()
+        self.quietly(lambda: app.cmd_run("all"))
+        self.assertNotIn(site.print_url("10000001"), self.page.asked)
+        self.assertEqual(app.stats["failed"], 0)
+        self.assertEqual(app.stats.get("no_longer_listed"), 1)
+        self.assertEqual(self.failures(app), files)
+        self.assertEqual(app.progress.get(GONE), rec)
+        self.assertEqual(app.discovery.get(GONE), listed)
+        self.assertEqual(Path(rec["pdf_path"]).read_bytes(), held)
+        self.assertIn("no longer lists this bill", " ".join(self.seen.getvalue().split()))
+        self.assertNotIn("no single activity row", self.seen.getvalue())
+
     def test_a_record_downloaded_once_in_another_state_stays(self):
         self.setup_w()
         app = self.app("--discover", page=Page(rows=DROPPED))

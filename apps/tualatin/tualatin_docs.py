@@ -232,6 +232,9 @@ class App:
         self._context = None
         self._work_page = None
         self._cdp_mode = False
+        # The bill numbers this run's discovery read off an Activity read
+        # whole, None until one has (#250).
+        self._listed_numbers = None
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -565,7 +568,8 @@ class App:
         # Activity was read whole, so a bill not saved that it no longer
         # lists has aged off it, and one listed again is put back (#250).
         # Counts only in the log.
-        marked, back = self._settle_unlisted({r.document_id for r in docs if r.document_id})
+        self._listed_numbers = {r.document_id for r in docs if r.document_id}
+        marked, back = self._settle_unlisted(self._listed_numbers)
         self.discovery.save()
         log.info("billing history: %d bills, %d new", len(docs), n_new)
         if marked or back:
@@ -656,8 +660,12 @@ class App:
             if self._unlisted(doc):
                 # Not done, and never said to be. Activity no longer lists
                 # it, so there is nothing to fetch, even with --redownload.
-                print("  Activity no longer lists this bill, so it is skipped. "
-                      "A run that finds it listed again tries it again.")
+                if self._kept(self.progress.get(doc.key)):
+                    print("  Activity no longer lists this bill, so it is not downloaded "
+                          "again. Its saved copy is kept as it is.")
+                else:
+                    print("  Activity no longer lists this bill, so it is skipped. "
+                          "A run that finds it listed again tries it again.")
                 self.stats["no_longer_listed"] = self.stats.get("no_longer_listed", 0) + 1
                 continue
             if self._already_done(doc):
@@ -699,9 +707,16 @@ class App:
             self._delay()
 
     def _unlisted(self, doc: Document) -> bool:
-        """A bill not saved that a discovery marked No Longer Listed (#250)."""
+        """A bill not saved that a discovery marked No Longer Listed, or with
+        --redownload a saved one that this run's whole read of Activity no
+        longer lists, as Citi skips one. Either has nothing to fetch, and a
+        saved one's record and file are left exactly as they are (#250)."""
         rec = self.progress.get(doc.key) or {}
-        return rec.get("state") == State.NO_LONGER_LISTED.value and not self._kept(rec)
+        if self._kept(rec):
+            listed = self._listed_numbers
+            return bool(getattr(self.args, "redownload", False) and listed is not None
+                        and doc.document_id and doc.document_id not in listed)
+        return rec.get("state") == State.NO_LONGER_LISTED.value
 
     def session_ended(self) -> None:
         """Stop the run because tualatin.merchanttransact.com has signed the session out.
