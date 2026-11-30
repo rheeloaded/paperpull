@@ -1818,7 +1818,7 @@ class _DocrefLook:
                 return None
             if not _filter_names_year(filters[0], year):
                 return None
-            empty = response.status == 200 and _docref_says_empty(json.loads(response.text()))
+            empty = response.status == 200 and _docref_says_empty(whole_json(json.loads(response.text())))
             return ids[0], empty
         except Exception as exc:
             log.info("Chase's list answer could not be read: %s", error_kind(exc))
