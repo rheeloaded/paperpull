@@ -382,6 +382,12 @@ def statements_from(body, this_year: Optional[int] = None) -> List[dict]:
 
 
 def list_statements(page) -> List[dict]:
+    """The statements list. A tab that is not a signed-in dashboard page is
+    refused before anything is asked, as list_documents refuses it, since
+    Diagnose and the session proof after a refused tax forms list (#274)
+    both call this alone."""
+    if not on_dashboard(page):
+        raise SessionExpired("not a signed-in dashboard.strike.me page")
     res = _api(page, STATEMENTS_API, "json")
     if res.get("status") != 200:
         raise ListStopped("the statements list answered %s" % res.get("status"))

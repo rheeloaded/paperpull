@@ -647,6 +647,7 @@ ANSWERS = {
     ("apps/applecard/applecard_site.py", "on_response"): PAGE_ANSWER,
     ("apps/att/att_site.py", "on_response"): PAGE_ANSWER,
     ("apps/chase/chase_site.py", "on_resp"): PAGE_ANSWER,
+    ("apps/chase/chase_site.py", "tie"): PAGE_ANSWER,
     ("apps/chasebusiness/chasebusiness_site.py", "read_answer"): PAGE_ANSWER,
     ("apps/coinbase/coinbase_site.py", "on_response"): PAGE_ANSWER,
     ("apps/discoverbank/discoverbank_site.py", "on_resp"): PAGE_ANSWER,

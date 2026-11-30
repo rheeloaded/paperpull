@@ -50,6 +50,11 @@ SCOPES = (["--year", "2025"],
 # Places that count a document as already saved for a reason of their own,
 # not the memory --redownload sets aside, each with why.
 OWN_REASON = {
+    ("bbva", "_not_opened"):
+        "A message the Postfach does not show as read is never opened, since asking "
+        "for it may mark it read (#218). So under Download again a copy saved before "
+        "is kept rather than fetched, and the first run after the person opens the "
+        "message in the Postfach fetches it again.",
     ("robinhood", "_settle_tax_form"):
         "A tax form listed without a date that prints the year of a form already "
         "saved is that same form listed twice, so its copy is not kept. The dated "
