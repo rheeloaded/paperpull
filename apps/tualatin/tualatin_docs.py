@@ -425,8 +425,9 @@ class App:
             return False
         return True
 
-    def _record_rawdoc(self, r, source_url: str) -> int:
-        """Record one bill (a RawDoc) read from Activity.
+    def _record_rawdoc(self, r, source_url: str, whole: bool = False) -> int:
+        """Record one bill (a RawDoc) read from Activity. `whole` when
+        Activity was read whole, the only list a moved date is taken from.
         Returns 1 if new."""
         title = re.sub(r"\s+", " ", (r.title or "")).strip()
         if not title:
@@ -465,9 +466,10 @@ class App:
         # A bill not yet saved whose number Activity still lists under another
         # Transaction Date takes the date it has now, which its download
         # looks for. The number is what it is known by, so its key stays. A
-        # saved bill keeps its date and its file name (#250).
+        # saved bill keeps its date and its file name, and a list that
+        # stopped partway gives no date to take (#250).
         prog = self.progress.get(doc.key) or {}
-        if (doc.document_id and known.get("date") != date
+        if (whole and doc.document_id and known.get("date") != date
                 and not self._kept(prog) and not self._kept(known)):
             moved = {"date": date, "title": title, "summary": summary}
             self.discovery.update(doc.key, moved, save=False)
@@ -559,7 +561,7 @@ class App:
             self.write_failure("read the documents list", "the list stopped partway")
             raise SystemExit(1)
         for r in docs:
-            n_new += self._record_rawdoc(r, site.BILLING_URL)
+            n_new += self._record_rawdoc(r, site.BILLING_URL, whole=True)
         # Activity was read whole, so a bill not saved that it no longer
         # lists has aged off it, and one listed again is put back (#250).
         # Counts only in the log.

@@ -1275,6 +1275,18 @@ class NoLongerListed(unittest.TestCase):
         self.assertEqual((rec["state"], rec["date"]), ("Completed", "2026-09-01"))
         self.assertIn("2026-09-01", rec["pdf_filename"])
 
+    def test_a_moved_date_on_a_list_that_stopped_is_not_taken(self):
+        """A list that stopped partway is not one to take a date from, even
+        for a row read before it stopped."""
+        self.discover(ROWS)
+        rows = [payment("10/05/2026"), billing("09/30/2026", "10000003"),
+                billing("09/02/2026", "10000002"),
+                {"cells": ["09/15/2026", "Late Fee", "", "$1.00", "$1.00"], "bills": []}]
+        app = self.app("--discover", page=Page(rows=rows))
+        with self.assertRaises(SystemExit):
+            self.quietly(lambda: app.cmd_discover(quiet=True))
+        self.assertEqual(app.discovery.get("id:10000002")["date"], "2026-08-31")
+
     def test_a_moved_date_never_changes_a_saved_bill(self):
         moved = [billing("09/01/2026", "10000002") if r["bills"] == ["/secure/MyBill/10000002"] else r
                  for r in ROWS]
