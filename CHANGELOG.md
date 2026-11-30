@@ -39,7 +39,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   say, or says it in a shape PaperPull does not know, is not opened either,
   and a list where no row says stops with nothing opened and a failure file
   that says so. A status of OPENED or VIEWED does not count as read, and a
-  document two rows name is opened only when both say read. Diagnose writes
+  document two rows name is opened only when both say read. A message listed
+  before whose row now says unread is left as it is and is no failure, and
+  under Download again a copy saved before is kept. Diagnose writes
   the rows' field names, and for a fixed list of English, Spanish and German
   names a read flag may go by, each written as itself, the type found under
   it and, for true or false, how many rows are each, never a value. A 401 or a 403 for one PDF or one message

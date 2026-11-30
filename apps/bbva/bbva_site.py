@@ -62,6 +62,13 @@ class NotOpened(NotToldApart):
     opened, said in words of its own."""
 
 
+# What a listed document not opened says, in its record's notes once.
+NOT_OPENED_UNREAD = ("The Postfach now shows this message as unread, so it is not opened. "
+                     "Open it first in the BBVA Postfach, then run again.")
+NOT_OPENED_UNKNOWN = ("The Postfach list does not say this message is read, so it is not "
+                      "opened. Open it first in the BBVA Postfach, then run again.")
+
+
 class NoReadFlag(ListStopped):
     """No row of the Postfach list says whether it is read, so no message
     was opened. A list stop, so every reader of the list stops at it, and
@@ -736,7 +743,10 @@ async (args) => {
     // (bbva_site.candidate_answer is the same rule).
     const candidateNames = ["estado", "estadolectura", "flagread", "gelesen", "gelesenam", "indicadorleido", "indleido", "isleido", "ismarkedread", "isnew", "isopened", "isread", "isreaded", "isseen", "istgelesen", "isunread", "isviewed", "isvisto", "lastread", "lectura", "leida", "leido", "marked", "markedread", "markread", "messagestatus", "neu", "new", "noleido", "nuevo", "opened", "read", "readat", "readdate", "readed", "readflag", "readindicator", "readstate", "readstatus", "seen", "state", "status", "ungelesen", "unread", "viewed", "visto"];
     const flagSeen = {};
-    for (const row of messages.values())
+    for (const row of messages.values()) {
+      // A row counts once under a name, true or false, however many of its
+      // keys spell that name (leido and LEIDO).
+      const counted = new Set();
       for (const [key, value] of Object.entries(row && typeof row === "object" ? row : {})) {
         const name = key.toLowerCase();
         if (!candidateNames.includes(name)) continue;
@@ -744,9 +754,12 @@ async (args) => {
         const type = value === null ? "null" : typeof value === "boolean" ? "boolean" :
           typeof value === "number" ? "number" : typeof value === "string" ? "string" : "object";
         if (!seen.types.includes(type)) seen.types.push(type);
-        if (value === true) seen.true++;
-        if (value === false) seen.false++;
+        if (typeof value === "boolean" && !counted.has(name + ":" + value)) {
+          counted.add(name + ":" + value);
+          if (value) seen.true++; else seen.false++;
+        }
       }
+    }
     for (const [id, row] of messages) {
       const flags = reads.map(read => flagsOf(read.get(id)));
       if (row.origin === "CORRESPONDENCE") {
@@ -1303,10 +1316,14 @@ def candidate_answer(rows):
     """What the page passes back of the flag candidates for `rows`, the
     list's rows as dicts, the page's own rule written in Python. For each
     candidate a row holds, by its lower-case name, the JSON types held
-    under it and how many rows hold true and false."""
+    under it and how many rows hold true and how many false, each row
+    once."""
     names = {n.lower() for n in FLAG_CANDIDATES}
     out = {}
     for row in rows if isinstance(rows, list) else ():
+        # A row counts once under a name, true or false, however many of
+        # its keys spell that name.
+        counted = set()
         for key, value in (row.items() if isinstance(row, dict) else ()):
             name = str(key).lower()
             if name not in names:
@@ -1317,8 +1334,9 @@ def candidate_answer(rows):
                     else "string" if isinstance(value, str) else "object")
             if kind not in seen["types"]:
                 seen["types"].append(kind)
-            seen["true"] += value is True
-            seen["false"] += value is False
+            if isinstance(value, bool) and (name, value) not in counted:
+                counted.add((name, value))
+                seen["true" if value else "false"] += 1
     return out
 
 
@@ -1377,6 +1395,16 @@ def undated():
     return 0
 
 
+def not_opened(page, item_id, date, config=None):
+    """UNREAD or UNKNOWN when the list, read for `date` as a download reads
+    it, holds the row of `item_id` and does not show it as read, else
+    None. The same list read resolve_item makes, so nothing more is asked."""
+    listed_rows(page, config, scope={"day": date})
+    item_id = str(item_id or "")
+    return _not_opened.get("message:%s" % item_id.split(":")[1]
+                           if item_id.startswith("message:") else item_id)
+
+
 def resolve_item(page, title, date, account, occurrence=0, item_id="", *,
                  category, number_rows, twins=1, config=None):
     """DKB's identity matching, without falling back to an unlisted id,
@@ -1393,11 +1421,9 @@ def resolve_item(page, title, date, account, occurrence=0, item_id="", *,
         held = _not_opened.get("message:%s" % item_id.split(":")[1]
                                if item_id.startswith("message:") else item_id)
         if held == UNREAD:
-            raise NotOpened("The Postfach now shows this message as unread, so it is not "
-                            "opened. Open it first in the BBVA Postfach, then run again.")
+            raise NotOpened(NOT_OPENED_UNREAD)
         if held == UNKNOWN:
-            raise NotOpened("The Postfach list does not say this message is read, so it is "
-                            "not opened. Open it first in the BBVA Postfach, then run again.")
+            raise NotOpened(NOT_OPENED_UNKNOWN)
         raise NotToldApart("The list no longer shows this document.")
     if len(mine) != 1:
         raise NotToldApart("The list does not uniquely identify this document.")

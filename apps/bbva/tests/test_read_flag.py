@@ -252,3 +252,22 @@ def test_the_page_script_is_handed_the_same_candidates():
 
 def test_the_page_returns_no_count_nobody_reads():
     assert "odd_fields" not in site._API_JS and "oddFields" not in site._API_JS
+
+
+def test_a_row_holding_one_candidate_twice_counts_once():
+    """true_rows and false_rows count rows, so one row holding leido and
+    LEIDO is one row."""
+    answer = site.candidate_answer([{"leido": True, "LEIDO": True},
+                                    {"Leido": False, "leido": False},
+                                    {"leido": True, "LEIDO": False}])
+    written = site.flag_candidates(answer)
+    assert written["leido"] == {"type": "boolean", "true_rows": 2, "false_rows": 2}
+
+
+def test_the_page_counts_rows_too():
+    """The page's own count, the same rule, keeps a set of the names it
+    counted for each row."""
+    import re
+    block = site._API_JS[site._API_JS.index("const flagSeen"):]
+    block = block[:block.index("return {ok: true, rows")]
+    assert re.search(r"counted\.has\(", block), "the page counts every key, not every row"

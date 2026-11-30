@@ -660,12 +660,6 @@ class App:
                 # reports as a run that stopped. A return here finished
                 # the run clean, with documents still to download.
                 raise SystemExit(0)
-            except site.NotOpened as e:
-                # Its row now says unread, or does not say read, so nothing
-                # of it is asked for, and the next run tries it again.
-                print(f"  {e}")
-                self._record(doc, State.FAILED, notes=str(e))
-                self.stats["failed"] += 1
             except site.ListStopped as stop:
                 # The list, read again for this document, could not be read
                 # whole. Every document after it reads the same list, so the
@@ -729,6 +723,15 @@ class App:
         # row found by its number alone is taken only when the listing shows
         # as many (site.resolve_item).
         alike = _twins(doc.to_dict(), self.discovery.data, fields=ALIKE)
+        # A document whose row the list read for its day does not show as
+        # read is not opened. That is the read rule working, not a failure,
+        # and Discover counted it with the messages to open first, so it is
+        # said and left as it is (#218).
+        held = site.not_opened(page, doc.item_id, doc.date, config=self.config)
+        if held:
+            self._not_opened(doc, site.NOT_OPENED_UNREAD if held == site.UNREAD
+                             else site.NOT_OPENED_UNKNOWN)
+            return
         try:
             saved = site.download_document(page, doc.title, doc.date, out_path,
                                            item_hint=doc.item_id,
@@ -814,6 +817,29 @@ class App:
         print(f"  Saved: {out_path.name}")
 
     # -- records -----------------------------------------------------------
+
+    def _not_opened(self, doc: Document, why) -> None:
+        """A listed document whose row the last list read does not show as
+        read. Its record keeps its state, in progress and in the listing,
+        and its notes say why once, however many runs meet it. A copy saved
+        before, under Download again, is kept and said as such. The run does
+        not fail for it."""
+        if saved_copy.holding(self, doc.key):
+            print("  This message is already saved, left as it is. The Postfach does not show")
+            print("  it as read now, so it is not opened again.")
+            self.stats["skipped_completed"] += 1
+            return
+        print(f"  {why}")
+        note = str(why)
+        store = self.progress if self.progress.get(doc.key) else self.discovery
+        rec = store.get(doc.key)
+        if not isinstance(rec, dict):
+            return
+        kept = [n for n in str(rec.get("notes") or "").split("; ")
+                if n and n not in (site.NOT_OPENED_UNREAD, site.NOT_OPENED_UNKNOWN)]
+        notes = "; ".join(kept + [note])
+        if notes != rec.get("notes"):
+            store.update(doc.key, {**rec, "notes": notes})
 
     def _record(self, doc: Document, state: State, notes: str = ""):
         doc.state = state.value

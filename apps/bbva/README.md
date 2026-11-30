@@ -48,8 +48,12 @@ thread is not a read message. Any other value, or two such fields that
 disagree, counts as not saying. A document named by more than one row is
 opened only when every row naming it says read. A message whose row says
 something else on the second read of the list in one run is left for the
-next run. When no row of the list says whether it is read, nothing beyond
-the list is asked for and the run stops with a failure file that says so.
+next run. A message listed by an earlier run whose row now says unread is
+left as it is. Its record is not marked failed, its notes say why once,
+and the run does not fail for it. Under Download again a copy saved before
+is kept and said as already saved. When no row of the list says whether it
+is read, nothing beyond the list is asked for and the run stops with a
+failure file that says so.
 
 Diagnose opens no message and shows what the bank calls its flag in two
 ways. `list_fields` holds the names of the list rows' fields, each name off

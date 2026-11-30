@@ -492,19 +492,88 @@ def test_diagnose_names_the_flag_candidates_by_type_only(home):
         assert value not in text, value
 
 
+UNREAD_NOTE = "shows this message as unread"
+
+
+def notes_of(home, ident) -> list:
+    """The notes progress and the listing keep for `ident`'s documents."""
+    out = []
+    for store in ("progress.json", "discovery.json"):
+        for rec in home.store(store).values():
+            if isinstance(rec, dict) and ident in str(rec.get("item_id")):
+                out.append(str(rec.get("notes") or ""))
+    return out
+
+
 def test_a_saved_row_now_unread_says_so_plainly(home):
     """Finding 4. A message whose PDF failed, and whose row now says unread,
-    is said as unread, not as a document the list no longer shows."""
+    is said as unread, not as a document the list no longer shows, and not
+    opening it is the rule working, so the run does not fail for it."""
     home.bank.rows = read_postfach()
     home.bank.refuse = {"fileM1": 500}
     assert home.run_all()[0] == 1
     home.bank.refuse = {}
     home.bank.rows[1]["isRead"] = False
-    fresh(home)
-    code, said = home.run_all()
-    never_opened(home, ["M1"])
-    notes = [rec.get("notes", "") for rec in home.store("progress.json").values()
-             if "M1" in str(rec.get("item_id"))]
+    for _ in range(2):
+        fresh(home)
+        code, said = home.run_all()
+        assert code == 0
+        never_opened(home, ["M1"])
+        assert UNREAD_NOTE in said
+        assert "1 message(s) are to be opened first in the BBVA Postfach" in said
+    notes = notes_of(home, "M1")
     assert notes and all("no longer shows this document" not in n for n in notes)
-    assert any("shows this message as unread" in n for n in notes)
-    assert "shows this message as unread" in said
+    # Said once in each record, never added again on every run.
+    assert all(n.count(UNREAD_NOTE) <= 1 for n in notes)
+    assert any(UNREAD_NOTE in n for n in notes)
+
+
+def test_a_listed_message_now_unread_is_not_recorded_failed(home):
+    """Recheck of finding 4. Listed by a Discover, unread by the run that
+    would download it. Its record is not marked Failed, in progress or the
+    listing, its note is kept once, and the run ends 0."""
+    home.bank.rows = read_postfach()
+    assert home.run("--discover")[0] == 0
+    before = home.states()
+    home.bank.rows[1]["isRead"] = False
+    for _ in range(2):
+        fresh(home)
+        code, said = home.run_all()
+        assert code == 0
+        never_opened(home, ["M1"])
+        assert UNREAD_NOTE in said
+        assert "1 message(s) are to be opened first in the BBVA Postfach" in said
+    states = {k: v for k, v in home.states().items() if "M1" in k}
+    assert "Failed" not in states.values()
+    assert states == {k: v for k, v in before.items() if "M1" in k}
+    for rec in home.store("discovery.json").values():
+        if "M1" in str(rec.get("item_id")):
+            assert rec.get("state") != "Failed"
+    assert all(n.count(UNREAD_NOTE) <= 1 for n in notes_of(home, "M1"))
+    assert home.on_disk() == ["D1", "fileM2"]
+
+
+def test_download_again_keeps_a_saved_message_now_unread_as_it_is(home):
+    """Recheck of finding 4. Under Download again a saved message whose row
+    now says unread keeps its record and file, is said as already saved and
+    left as it is, and is no failure."""
+    home.bank.rows = read_postfach()
+    assert home.run_all()[0] == 0
+    files = {p: p.read_bytes() for p in home.out.rglob("*.pdf")}
+    saved = {k: v for k, v in home.store("progress.json").items()
+             if "M1" in str(v.get("item_id"))}
+    home.bank.rows[1]["isRead"] = False
+    fresh(home)
+    code, said = home.run_all("--redownload")
+    assert code == 0
+    never_opened(home, ["M1"])
+    assert "already saved, left as it is" in said
+    after = {k: v for k, v in home.store("progress.json").items()
+             if "M1" in str(v.get("item_id"))}
+    assert [v.get("downloaded_ok") for v in after.values()] == [True]
+    assert [v.get("state") for v in after.values()] == [v.get("state") for v in saved.values()]
+    # Its own file stays as it was, and no copy of it is added. The read
+    # documents are saved again, as Download again does.
+    mine = {p: body for p, body in files.items() if b"(document fileM1)" in body}
+    assert mine and all(p.read_bytes() == body for p, body in mine.items())
+    assert home.on_disk().count("fileM1") == 1
