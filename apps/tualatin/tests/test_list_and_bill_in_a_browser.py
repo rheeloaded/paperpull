@@ -746,6 +746,7 @@ def test_login_says_why_an_activity_it_read_was_not_whole(attached, server, tmp_
     assert "Activity opened, but its table was not read whole" in folded(out), folded(out)
     assert "of a type 'Late Fee'" in folded(out), folded(out)
     assert "cannot say whether" not in out
+    assert ended == ("exit", 1), folded(out)
 
 
 def test_login_says_why_when_activity_was_still_drawing_rows(attached, server, tmp_path, capsys,
@@ -763,4 +764,5 @@ def test_login_says_why_when_activity_was_still_drawing_rows(attached, server, t
 
     assert "since the Activity table was still drawing rows" in folded(out), folded(out)
     assert "cannot say whether" not in out
+    assert ended == ("exit", 1), folded(out)
 

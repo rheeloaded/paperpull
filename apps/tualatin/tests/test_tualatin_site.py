@@ -386,6 +386,38 @@ class ListReady(unittest.TestCase):
         self.assertEqual(site.bill_list_state(signed_out), (False, ""))
         self.assertEqual(site.bill_list_state(Page()), (True, ""))
 
+    def test_login_never_says_activity_opened_on_a_list_it_did_not_read(self):
+        """A session is proven by the list. A tab that has gone, an answer
+        that is not the table's, or a table that never drew, is a Login that
+        says so and ends non-zero, never "Activity opened" (review of #250)."""
+        def login(page):
+            app = make_app(tempfile.mkdtemp(), "--login")
+            app.page = lambda: page
+            with redirect_stdout(io.StringIO()) as said:
+                try:
+                    app.cmd_login()
+                    code = None
+                except SystemExit as e:
+                    code = e.code
+            return code, " ".join(said.getvalue().split())
+
+        dead = ListFailsAfterTheBill("dead")
+        dead.failing = dead.dead = True
+        code, said = login(dead)
+        self.assertEqual(code, 1, said)
+        self.assertIn("browser tab could not be read", said)
+        self.assertNotIn("Activity opened", said)
+        self.assertNotIn("Success", said)
+        malformed = ListFailsAfterTheBill("malformed")
+        malformed.failing = True
+        for page in (malformed, Page(table=False), Page(extra={"pager": True})):
+            code, said = login(page)
+            self.assertEqual(code, 1, said)
+            self.assertNotIn("Success", said)
+        code, said = login(Page())
+        self.assertIsNone(code, said)
+        self.assertIn("Success", said)
+
     def test_bill_list_opens(self):
         self.assertTrue(site.bill_list_opens(Page()))
         self.assertFalse(site.bill_list_opens(Page(table=False)))

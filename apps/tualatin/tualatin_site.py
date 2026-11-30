@@ -464,6 +464,8 @@ _TABLE_DRAWN_JS = r"""() => [...document.querySelectorAll('table')].some(t =>
 # which Login cannot tell from a session that has quietly ended.
 NOT_OPENED = "Activity did not open"
 NOT_DRAWN = "the Activity table did not finish loading"
+# Why the list stops when the tab cannot say where it is, closed or gone.
+TAB_GONE = "the tab Activity was opened in could not be read"
 
 
 def _signed_out_meanwhile(page) -> None:
@@ -494,7 +496,7 @@ def _open(page, timeout_ms: int = 30000) -> dict:
     try:
         signed_out, here = looks_signed_out(page), _settled_here(page)
     except Exception as e:
-        raise ListStopped(f"the tab Activity was opened in could not be read ({type(e).__name__})")
+        raise ListStopped(f"{TAB_GONE} ({type(e).__name__})")
     if signed_out:
         raise SessionExpired("the payment portal showed its sign-in page")
     if not here:

@@ -392,25 +392,44 @@ class App:
         page = self.page()
         # What only a signed-in page shows, Activity's own table.
         listed, stopped = site.bill_list_state(page)
-        challenge = site.detect_security_challenge(page)
-        if challenge:
+        # A session is proven by the list alone, so a Login whose list was
+        # not read says so and ends as one that did not prove it (#250).
+        try:
+            gone = stopped.startswith(site.TAB_GONE)
+            challenge = None if gone else site.detect_security_challenge(page)
+            signed_out = False if gone else site.looks_signed_out(page)
+        except Exception:
+            gone = True
+        if gone:
+            print("Connected, but the browser tab could not be read, so Activity was not")
+            print("read and this cannot say whether you are signed in. Open")
+            print("tualatin.merchanttransact.com with login.bat, keep that window OPEN, then re-run --login.")
+            unread = True
+        elif challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run --login.")
-        elif site.looks_signed_out(page):
+            unread = False
+        elif signed_out:
             print("Connected, but tualatin.merchanttransact.com shows its sign-in page.")
             print("Sign in in the open browser window (keep it OPEN), then re-run --login.")
+            unread = False
         elif listed:
             print("Success. Connected, and Activity lists your bills.")
             print("Keep that browser window OPEN, then run the diagnostics or pilot.")
+            unread = False
         elif stopped:
             print("Connected, and Activity opened, but its table was not read whole,")
             print(f"since {stopped}. A run stops there rather than miss a bill. Keep the browser")
             print("window OPEN, run --diagnose, and attach what it writes to an issue.")
+            unread = True
         else:
             print("Connected, but Activity could not be read, so this cannot say whether")
             print("you are signed in. Look at the browser window and answer anything")
             print("CivicPay Online asks there yourself. If it shows your account, open")
             print("Activity in it, then run --diagnose.")
+            unread = True
         self.close()
+        if unread:
+            raise SystemExit(1)
 
     def _in_scope(self, doc: Document) -> bool:
         a = self.args

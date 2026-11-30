@@ -26,7 +26,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   table (#250, thanks @crazyhorse90210).** Such an answer, or a tab that had
   gone, was taken for each bill's own failure, so every bill was recorded
   Failed and the run ended looking finished. The run now stops as one whose
-  list could not be read, and nothing is recorded against any bill.
+  list could not be read, and nothing is recorded against any bill. Login
+  says when it could not read Activity, the tab having gone included, and
+  ends as a Login that did not prove a session.
 
 ## [0.72.0] - 2026-11-29
 
