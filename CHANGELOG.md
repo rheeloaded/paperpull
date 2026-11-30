@@ -9,6 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+- **Chase reads a card year with no statement as empty when Chase says so
+  (#124 and #256, thanks @crazyhorse90210 and @dertbv).** A card with no
+  statement in a year draws no row for it, and the run waited for one, said
+  the list was not read whole and stopped, every run on that login. Now
+  such a card year counts as read, with nothing in it, when Chase's own
+  answer to the page's request for that card and that year says it holds
+  no document. The answer is only listened to, nothing more is pressed or
+  asked for, and statements are still read from the rows alone. An answer
+  that cannot be tied to that one card and that year, a failed answer, one
+  of a shape this app does not know, or one with statements and no row
+  drawn still leaves the list not read whole, as before.
+
 ## [0.72.0] - 2026-11-29
 
 Six new apps. Marcus by Goldman Sachs comes from @dertbv, and Ubiquiti
