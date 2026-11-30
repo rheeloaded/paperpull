@@ -18,7 +18,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   neither failed nor saved, and nothing is asked for it. A run that finds
   it listed again tries it again. A saved bill is never touched, and a list
   that stopped partway marks nothing. A bill not yet saved whose
-  Transaction Date moved takes its new date, so its next run finds its row.
+  Transaction Date moved takes its new date from an Activity read whole, so
+  its next run finds its row. A Pilot chooses among the bills it can take,
+  and Download again skips a saved bill Activity no longer lists and leaves
+  its record and file as they are.
+- **Tualatin Water stops when Activity answers with something other than its
+  table (#250, thanks @crazyhorse90210).** Such an answer, or a tab that had
+  gone, was taken for each bill's own failure, so every bill was recorded
+  Failed and the run ended looking finished. The run now stops as one whose
+  list could not be read, and nothing is recorded against any bill.
 
 ## [0.72.0] - 2026-11-29
 
