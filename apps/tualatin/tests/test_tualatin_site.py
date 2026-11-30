@@ -294,6 +294,22 @@ class ListReady(unittest.TestCase):
         whole = {"pager": False, "dated": False, "accounts": 1, "count": 5, "filtered": False, "tables": 1}
         self.assertEqual(len(site.collect_download_docs(Page(extra=whole))), 3)
 
+    def test_an_answer_not_the_tables_or_a_dead_tab_stops_the_list(self):
+        """Either is a list that could not be read, never a crash of the
+        run (review of #250)."""
+        for how in ("malformed", "dead"):
+            page = ListFailsAfterTheBill(how)
+            page.failing = True
+            page.dead = how == "dead"
+            with self.assertRaises(site.ListStopped, msg=how):
+                site.collect_download_docs(page)
+        for answer in ("<html>Service Unavailable</html>", ["a", "list"], 7):
+            page = Page()
+            page.evaluate = lambda js, arg=None, answer=answer: (
+                answer if js == site._ROWS_JS else Page.evaluate(page, js, arg))
+            with self.assertRaises(site.ListStopped, msg=repr(answer)):
+                site.collect_download_docs(page)
+
     def test_an_activity_with_no_bills_stops(self):
         for rows in ([], [payment("10/05/2026")]):
             with self.assertRaises(site.ListStopped):
@@ -967,6 +983,22 @@ class Orchestrator(unittest.TestCase):
             root.setLevel(old)
         return app, ended, seen.getvalue()
 
+    def test_a_list_unread_from_the_first_bill_stops_the_run_with_nothing_failed(self):
+        """Activity answered with something not its table, or the tab died,
+        from the first bill on. Every bill was recorded Failed and the run
+        ended looking finished. Now the run stops with the list unread and
+        nothing recorded (review of #250)."""
+        from paperpull_core.run_reporting import ListNotRead
+        for how in ("malformed", "dead"):
+            page = ListFailsAfterTheBill(how)
+            page.failing = True
+            page.dead = how == "dead"
+            app, ended, said = self._run_with(page)
+            self.assertIsInstance(ended, ListNotRead, (how, said))
+            self.assertEqual(app.progress.data, {}, how)
+            self.assertEqual(app.stats["failed"] + app.stats["manual_review"], 0, how)
+            self.assertEqual(page.asked, [], how)
+
     def test_one_bill_refused_and_a_list_that_does_not_read_stop_the_run_unread(self):
         """The list read again after a refusal answered with an error page,
         timed out, answered with something else, could not be read or held
@@ -1169,10 +1201,10 @@ class NoLongerListed(unittest.TestCase):
         before = None
         app = self.app("--discover", page=page)
         before = json.dumps(app.progress.data, sort_keys=True)
-        # A list that stops, or a sign-out, ends the run on SystemExit. An
-        # answer that is not the table's, or a tab that cannot say where it
-        # is, fails the read outright, as before.
-        with self.assertRaises((SystemExit, AttributeError, RuntimeError)) as ended:
+        # A list that stops, or a sign-out, ends the run on SystemExit, an
+        # answer that is not the table's and a tab that cannot say where it
+        # is included.
+        with self.assertRaises(SystemExit) as ended:
             self.quietly(lambda: app.cmd_discover(quiet=True))
         for key in gone or (GONE,):
             self.assertNotIn(NLL, self.state(app, key), key)
