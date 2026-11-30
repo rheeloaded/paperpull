@@ -513,11 +513,6 @@ class App:
         passed_over = list(getattr(raw, "passed_over", ()))
         if raw:
             log.info("Chase: %d document(s) read from the API", len(raw))
-        elif getattr(raw, "proven_empty", ()):
-            # The walk read the cards and Chase's own answers said a card
-            # year in scope holds no statement, so the page's text reading
-            # has nothing to add (#256).
-            log.info("Chase: the list in scope holds no statement")
         else:
             log.info("Chase: API returned nothing - falling back to scraping")
             print("  Chase's document API returned nothing; reading the page instead.")

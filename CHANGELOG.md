@@ -20,7 +20,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   asked for, and statements are still read from the rows alone. An answer
   that cannot be tied to that one card and that year, a failed answer, one
   of a shape this app does not know, or one with statements and no row
-  drawn still leaves the list not read whole, as before.
+  drawn still leaves the list not read whole, as before. So does a card
+  with no statement in any year the run reads, since the answer is tied
+  to the card only through that card's own statements in another year.
+  So does a run on the last or first day of a year.
 
 ## [0.72.0] - 2026-11-29
 

@@ -219,7 +219,7 @@ class Chase:
 def open_statements(monkeypatch):
     pw = pytest.importorskip("playwright.sync_api")
     monkeypatch.setattr(site, "_PERSONAL_ROWS_TIMEOUT_MS", 300)
-    monkeypatch.setattr(site, "_this_year", lambda: int(YEARS[0]), raising=False)
+    monkeypatch.setattr(site, "_local_day", lambda: (int(YEARS[0]), 6, 15), raising=False)
     asked = []
 
     def no_request(_self):
@@ -495,16 +495,20 @@ def test_an_answer_for_another_year_or_none_is_not_proof(open_statements, shape)
     read_only(page)
 
 
+def two_years(page):
+    return site.chase_collect_via_api(page, keep=lambda year: year in ("2032", "2031"))
+
+
 def test_proof_of_one_walk_is_not_carried_into_the_next(open_statements):
     """Case 12."""
-    rows = {(0, "2031"): 0, (1, "2031"): 3}
-    answers = {(IDS[0], FILTERS["2031"]): answer(EMPTY),
-               (IDS[1], FILTERS["2031"]): answer(with_docs(3))}
+    rows = {(0, "2032"): 3, (0, "2031"): 0, (1, "2032"): 3, (1, "2031"): 3}
+    answers = docs_for_every_drawn(rows)
+    answers[(IDS[0], FILTERS["2031"])] = answer(EMPTY)
     page = open_statements(rows, answers)
-    first = in_2031(page)
+    first = two_years(page)
     assert first.passed_over == () and proven(first) == ((CARDS[0], "2031"),)
     del page.chase.table[(IDS[0], FILTERS["2031"])]
-    second = in_2031(page)
+    second = two_years(page)
     assert second.passed_over == ("statement rows",)
     assert proven(second) == ()
     read_only(page)
@@ -512,12 +516,72 @@ def test_proof_of_one_walk_is_not_carried_into_the_next(open_statements):
 
 def test_proof_for_one_card_never_makes_another_card_empty(open_statements):
     """Case 13. Card TWO is proven empty in 2031, card ONE gets no answer."""
+    rows = {(0, "2032"): 3, (0, "2031"): 0, (1, "2032"): 3, (1, "2031"): 0}
+    answers = docs_for_every_drawn(rows)
+    answers[(IDS[1], FILTERS["2031"])] = answer(EMPTY)
+    page = open_statements(rows, answers)
+    got = two_years(page)
+    assert got.passed_over == ("statement rows",)
+    assert proven(got) == ((CARDS[1], "2031"),)
+    read_only(page)
+
+
+def test_an_empty_answer_for_an_id_never_shown_to_be_the_cards_is_not_proof(open_statements):
+    """Review of G2, nit 2. Card ONE's press makes the page fetch card
+    TWO's id alone, which answers empty, and card TWO never ties that id
+    anywhere in the walk. An id merely not seen for another card is not
+    shown to be card ONE's, so nothing is proven."""
     rows = {(0, "2031"): 0, (1, "2031"): 0}
     answers = {(IDS[1], FILTERS["2031"]): answer(EMPTY)}
     page = open_statements(rows, answers)
+    page.evaluate(f"cfg.ids[0] = '{IDS[1]}'; cfg.ids[1] = 'none'")
     got = in_2031(page)
     assert got.passed_over == ("statement rows",)
-    assert proven(got) == ((CARDS[1], "2031"),)
+    assert proven(got) == ()
+    read_only(page)
+
+
+def test_an_empty_answer_is_proof_only_once_a_year_with_rows_shows_the_id(open_statements):
+    """The same card's year with rows, whose one answer holds as many
+    documents as its rows, shows the id to be the card's. Without that
+    year in the walk the empty year stays not read."""
+    rows = {(0, "2032"): 3, (0, "2031"): 0, (1, "2032"): 3, (1, "2031"): 3}
+    answers = docs_for_every_drawn(rows)
+    answers[(IDS[0], FILTERS["2031"])] = answer(EMPTY)
+    page = open_statements(rows, answers)
+    alone = in_2031(page)
+    assert alone.passed_over == ("statement rows",) and proven(alone) == ()
+    both = two_years(page)
+    assert both.passed_over == () and proven(both) == ((CARDS[0], "2031"),)
+    read_only(page)
+
+
+def test_an_answer_whose_count_is_not_the_rows_shows_no_id(open_statements):
+    """Card ONE's 2032 answer holds 2 documents while 3 rows draw, so its id
+    is not shown to be the card's, and its empty 2031 is not proof."""
+    rows = {(0, "2032"): 3, (0, "2031"): 0, (1, "2032"): 3, (1, "2031"): 3}
+    answers = docs_for_every_drawn(rows)
+    answers[(IDS[0], FILTERS["2032"])] = answer(with_docs(2, "2032"))
+    answers[(IDS[0], FILTERS["2031"])] = answer(EMPTY)
+    page = open_statements(rows, answers)
+    got = two_years(page)
+    assert got.passed_over == ("statement rows",) and proven(got) == ()
+    read_only(page)
+
+
+@pytest.mark.parametrize("today", [(2032, 12, 31), (2032, 1, 1), (2033, 6, 15)],
+                         ids=["the last day of the year", "the first day of the year",
+                              "the picker's newest year is not this computer's"])
+def test_no_proof_near_new_year_or_on_another_clocks_year(open_statements, monkeypatch, today):
+    """Review of G2, finding 1. The picker's labels and Chase's filter may
+    follow different clocks around New Year, and an answer for the next
+    year could stand for the year chosen."""
+    monkeypatch.setattr(site, "_local_day", lambda: today)
+    rows, answers = dertbv_shape()
+    page = open_statements(rows, answers)
+    got = site.chase_collect_via_api(page)
+    assert got.passed_over == ("statement rows",)
+    assert proven(got) == ()
     read_only(page)
 
 
@@ -681,42 +745,37 @@ def both_cards_empty_in_2030():
     return rows, answers
 
 
-def test_a_scope_of_only_a_proven_empty_year_is_read_whole_and_empty(
-        open_statements, make_app, tmp_path, monkeypatch):
-    """Case 25, first line. The walk proved every card of the year empty,
-    so Discover does not fall back to the page text reading, and the list
-    is whole, with nothing in it."""
+def test_a_scope_of_only_an_empty_year_is_not_called_whole(
+        open_statements, make_app, tmp_path):
+    """Case 25, first line, decided with the coordinator. A scope that
+    holds only the empty year shows no card's id, so nothing is proven, and
+    Discover stops as before, with what the page text reading adds."""
     page = open_statements(*both_cards_empty_in_2030())
     got = site.chase_collect_via_api(page, keep=lambda year: year == "2030")
-    assert list(got) == [] and got.passed_over == ()
-    assert sorted(proven(got)) == sorted((c, "2030") for c in CARDS)
-    fell_back = []
-    monkeypatch.setattr(site, "chase_collect", lambda pg: fell_back.append(1) or site._listed([]))
+    assert list(got) == [] and got.passed_over == ("statement rows",)
+    assert proven(got) == ()
     app = make_app(page, "--discover", "--year", "2030")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert listing.last(app) == listing.STOPPED
+    assert len(failures(tmp_path)) == 1
+    read_only(page)
+
+
+def test_a_scope_with_the_empty_year_and_a_year_with_rows_is_whole(
+        open_statements, make_app, tmp_path):
+    """Case 25, second line. With 2031 in the scope each card's id is shown,
+    so both cards' 2030 is proven empty and the scoped list is whole."""
+    rows, answers = both_cards_empty_in_2030()
+    page = open_statements(rows, answers)
+    app = make_app(page, "--discover", "--start-date", "2030-01-01", "--end-date", "2031-12-31")
     app.cmd_discover()
-    assert fell_back == []
     # A scoped list read whole puts back what the note said before it, and
     # there was none, where a list read in part is noted as one that stopped.
     assert listing.last(app) == ""
     assert not failures(tmp_path)
+    assert len(app.discovery.data) == len(drawn(rows, "2031"))
     read_only(page)
-
-
-def test_a_scope_of_a_year_proven_for_one_card_only_stops(
-        open_statements, make_app, tmp_path, monkeypatch):
-    """Case 25, second line. Card ONE is proven empty and card TWO is not,
-    so the list is not whole, and the run stops without falling back."""
-    rows, answers = both_cards_empty_in_2030()
-    del answers[(IDS[1], FILTERS["2030"])]
-    page = open_statements(rows, answers)
-    fell_back = []
-    monkeypatch.setattr(site, "chase_collect", lambda pg: fell_back.append(1) or site._listed([]))
-    app = make_app(page, "--discover", "--year", "2030")
-    with pytest.raises(SystemExit):
-        app.cmd_discover()
-    assert fell_back == []
-    assert listing.last(app) == listing.STOPPED
-    assert len(failures(tmp_path)) == 1
 
 
 # -- read-only, the listeners, Diagnose --------------------------------------------
