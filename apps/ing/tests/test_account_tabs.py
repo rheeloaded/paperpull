@@ -1161,3 +1161,13 @@ def test_signed_out_beside_a_variant_switch_is_never_read_as_no_tabs(home, switc
     assert isinstance(home.stopped, SystemExit) and code == 0
     assert "!! ING answered the list as signed out, so this run stops here." in said
     assert home.store("discovery.json") == {}
+
+
+@pytest.mark.parametrize("label", ["99+ Post-Box", "Post-Box 99+"])
+def test_a_capped_count_badge_beside_a_section_word_is_a_count(label):
+    assert site.is_section(site.tab_label(label))
+
+
+def test_a_name_beside_a_section_word_and_a_capped_count_is_still_mixed():
+    label = site.tab_label("Postbox Mia 99+")
+    assert not site.is_section(label) and site.holds_section_word(label)

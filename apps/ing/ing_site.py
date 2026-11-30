@@ -643,6 +643,9 @@ _HYPHENS = {**{c: "-" for c in range(0x2010, 0x2016)}, 0x2212: "-", 0x00AD: None
 # part words. A hyphen joins, so "Post-Box" is one token.
 _TOKEN = re.compile(r"[^\s()\[\]{}<>|/\\,;:.!?*\"'·•]+")
 
+# A badge count, plain or capped as "99+".
+_COUNT = re.compile(r"\d+\+?")
+
 # What a label is to the section switch (_label_kind).
 _NAME, _SECTION, _BOTH = "name", "section", "both"
 
@@ -663,7 +666,7 @@ def _label_kind(label: str) -> str:
         t = tokens[i]
         if t in _SECTION_TOKENS:
             sections += 1
-        elif not (t.isdigit() or t in _SECTION_STATE):
+        elif not (_COUNT.fullmatch(t) or t in _SECTION_STATE):
             other += 1
         i += 1
     if not sections:
