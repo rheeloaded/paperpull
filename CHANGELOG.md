@@ -60,6 +60,26 @@ All notable changes to PaperPull are recorded here. Versioning follows
   a Word file is counted and said. A Postfach that will not open leaves a
   failure file to attach before the run stops, as every other app does.
   Contributed by @MelleD.
+### Fixed
+- **Tualatin Water stops failing a bill that has aged off Activity (#250,
+  thanks @crazyhorse90210).** Activity keeps a rolling window of bills, and
+  a bill that left it before it was saved was refused on every run after,
+  since no row carried it any more. Once Activity is read whole, a bill not
+  yet saved whose number it no longer lists is now marked No Longer Listed,
+  neither failed nor saved, and nothing is asked for it. A run that finds
+  it listed again tries it again. A saved bill is never touched, and a list
+  that stopped partway marks nothing. A bill not yet saved whose
+  Transaction Date moved takes its new date from an Activity read whole, so
+  its next run finds its row. A Pilot chooses among the bills it can take,
+  and Download again skips a saved bill Activity no longer lists and leaves
+  its record and file as they are.
+- **Tualatin Water stops when Activity answers with something other than its
+  table (#250, thanks @crazyhorse90210).** Such an answer, or a tab that had
+  gone, was taken for each bill's own failure, so every bill was recorded
+  Failed and the run ended looking finished. The run now stops as one whose
+  list could not be read, and nothing is recorded against any bill. Login
+  says when it could not read Activity, the tab having gone included, and
+  ends as a Login that did not prove a session.
 
 ## [0.72.0] - 2026-11-29
 

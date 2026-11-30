@@ -464,6 +464,8 @@ _TABLE_DRAWN_JS = r"""() => [...document.querySelectorAll('table')].some(t =>
 # which Login cannot tell from a session that has quietly ended.
 NOT_OPENED = "Activity did not open"
 NOT_DRAWN = "the Activity table did not finish loading"
+# Why the list stops when the tab cannot say where it is, closed or gone.
+TAB_GONE = "the tab Activity was opened in could not be read"
 
 
 def _signed_out_meanwhile(page) -> None:
@@ -489,9 +491,15 @@ def _open(page, timeout_ms: int = 30000) -> dict:
     except Exception as e:
         opened = False
         log.info("opening Activity failed (%s)", type(e).__name__)
-    if looks_signed_out(page):
+    # A tab that cannot say where it is, closed or gone, is a list that was
+    # not read. It says nothing of the session.
+    try:
+        signed_out, here = looks_signed_out(page), _settled_here(page)
+    except Exception as e:
+        raise ListStopped(f"{TAB_GONE} ({type(e).__name__})")
+    if signed_out:
         raise SessionExpired("the payment portal showed its sign-in page")
-    if not _settled_here(page):
+    if not here:
         # An address that did not open leaves the tab where it was, or on
         # Chromium's own error page, which says nothing of the session.
         if not opened:
@@ -530,6 +538,10 @@ def _open(page, timeout_ms: int = 30000) -> dict:
     except Exception as e:
         _signed_out_meanwhile(page)
         raise ListStopped(f"the Activity table could not be read ({type(e).__name__})")
+    # An answer that is not the table's own shape is a table not read.
+    if not isinstance(seen, dict):
+        _signed_out_meanwhile(page)
+        raise ListStopped("the Activity table's answer is not one this can read")
     if not seen.get("table"):
         _signed_out_meanwhile(page)
         raise ListStopped("Activity shows no transaction table")

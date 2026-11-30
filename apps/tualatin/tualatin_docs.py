@@ -97,6 +97,10 @@ def persistable(url: str) -> str:
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 
+# The note on a bill not saved that Activity no longer lists, its rolling
+# window having moved on (#250). Fixed words, never a number or a date.
+UNLISTED_NOTE = "Activity no longer lists this bill"
+
 
 def ask(prompt: str) -> str:
     try:
@@ -228,6 +232,9 @@ class App:
         self._context = None
         self._work_page = None
         self._cdp_mode = False
+        # The bill numbers this run's discovery read off an Activity read
+        # whole, None until one has (#250).
+        self._listed_numbers = None
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -385,25 +392,44 @@ class App:
         page = self.page()
         # What only a signed-in page shows, Activity's own table.
         listed, stopped = site.bill_list_state(page)
-        challenge = site.detect_security_challenge(page)
-        if challenge:
+        # A session is proven by the list alone, so a Login whose list was
+        # not read says so and ends as one that did not prove it (#250).
+        try:
+            gone = stopped.startswith(site.TAB_GONE)
+            challenge = None if gone else site.detect_security_challenge(page)
+            signed_out = False if gone else site.looks_signed_out(page)
+        except Exception:
+            gone = True
+        if gone:
+            print("Connected, but the browser tab could not be read, so Activity was not")
+            print("read and this cannot say whether you are signed in. Open")
+            print("tualatin.merchanttransact.com with login.bat, keep that window OPEN, then re-run --login.")
+            unread = True
+        elif challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run --login.")
-        elif site.looks_signed_out(page):
+            unread = False
+        elif signed_out:
             print("Connected, but tualatin.merchanttransact.com shows its sign-in page.")
             print("Sign in in the open browser window (keep it OPEN), then re-run --login.")
+            unread = False
         elif listed:
             print("Success. Connected, and Activity lists your bills.")
             print("Keep that browser window OPEN, then run the diagnostics or pilot.")
+            unread = False
         elif stopped:
             print("Connected, and Activity opened, but its table was not read whole,")
             print(f"since {stopped}. A run stops there rather than miss a bill. Keep the browser")
             print("window OPEN, run --diagnose, and attach what it writes to an issue.")
+            unread = True
         else:
             print("Connected, but Activity could not be read, so this cannot say whether")
             print("you are signed in. Look at the browser window and answer anything")
             print("CivicPay Online asks there yourself. If it shows your account, open")
             print("Activity in it, then run --diagnose.")
+            unread = True
         self.close()
+        if unread:
+            raise SystemExit(1)
 
     def _in_scope(self, doc: Document) -> bool:
         a = self.args
@@ -421,8 +447,9 @@ class App:
             return False
         return True
 
-    def _record_rawdoc(self, r, source_url: str) -> int:
-        """Record one bill (a RawDoc) read from Activity.
+    def _record_rawdoc(self, r, source_url: str, whole: bool = False) -> int:
+        """Record one bill (a RawDoc) read from Activity. `whole` when
+        Activity was read whole, the only list a moved date is taken from.
         Returns 1 if new."""
         title = re.sub(r"\s+", " ", (r.title or "")).strip()
         if not title:
@@ -449,7 +476,8 @@ class App:
                        href=persistable(getattr(r, "href", "") or ""),
                        account="",
                        document_id=(getattr(r, "document_id", "") or "").strip())
-        if self.discovery.get(doc.key) is None:
+        known = self.discovery.get(doc.key)
+        if known is None:
             rec = doc.to_dict()
             rec["state"] = State.DISCOVERED.value
             self.discovery.update(doc.key, rec, save=False)
@@ -457,7 +485,72 @@ class App:
         # refresh which page the doc's download link lives on, and its own path
         self.discovery.update(doc.key, {"source_url": persistable(source_url),
                                         "href": persistable(getattr(r, "href", "") or "")}, save=False)
+        # A bill not yet saved whose number Activity still lists under another
+        # Transaction Date takes the date it has now, which its download
+        # looks for. The number is what it is known by, so its key stays. A
+        # saved bill keeps its date and its file name, and a list that
+        # stopped partway gives no date to take (#250).
+        prog = self.progress.get(doc.key) or {}
+        if (whole and doc.document_id and known.get("date") != date
+                and not self._kept(prog) and not self._kept(known)):
+            moved = {"date": date, "title": title, "summary": summary}
+            self.discovery.update(doc.key, moved, save=False)
+            if prog:
+                self.progress.update(doc.key, moved, save=False)
         return 0
+
+    def _kept(self, rec: dict) -> bool:
+        """A record whose bill is saved, put aside for review with its copy
+        still valid, or with a file on disk, as _already_done counts one.
+        Such a record is never marked No Longer Listed and never takes a new
+        date."""
+        if not isinstance(rec, dict):
+            return False
+        if rec.get("downloaded_ok") or rec.get("state") in (
+                State.COMPLETED.value, State.PDF_VERIFIED.value,
+                State.NO_RECEIPT_AVAILABLE.value, State.CANCELED.value):
+            return True
+        p = rec.get("pdf_path") or ""
+        if rec.get("state") == State.NEEDS_MANUAL_REVIEW.value:
+            return receipt_pdf.copy_still_valid(p, self.config["min_pdf_bytes"])
+        try:
+            return bool(p) and Path(p).exists()
+        except (OSError, ValueError):
+            return True
+
+    def _settle_unlisted(self, listed: set) -> tuple:
+        """After Activity was read whole, mark No Longer Listed each bill not
+        yet saved whose number it no longer lists, and put back one it lists
+        again. Activity keeps a rolling window of bills, so the oldest ages
+        off it, and a bill kept in discovery was refused on every run since
+        no row carried it (#250). Judged by the numbers Activity listed,
+        never by what this run kept in its scope, by position or by date.
+        A saved record is never touched. Not a failure either way. How many
+        were marked and how many put back."""
+        marked = back = 0
+        for key, rec in list(self.discovery.data.items()):
+            if not isinstance(rec, dict):
+                continue
+            number = str(rec.get("document_id") or "").strip()
+            if not number:
+                continue
+            prog = self.progress.get(key) or {}
+            if self._kept(prog) or self._kept(rec):
+                continue
+            was = prog.get("state") or rec.get("state")
+            if number not in listed:
+                if was != State.NO_LONGER_LISTED.value:
+                    doc = Document.from_dict(dict(rec, **prog))
+                    self._record(doc, State.NO_LONGER_LISTED,
+                                 notes="" if UNLISTED_NOTE in (doc.notes or "") else UNLISTED_NOTE)
+                    marked += 1
+            elif State.NO_LONGER_LISTED.value in (prog.get("state"), rec.get("state")):
+                if prog:
+                    self.progress.update(key, {"state": State.DISCOVERED.value}, save=False)
+                self.discovery.update(key, {"state": State.DISCOVERED.value}, save=False)
+                back += 1
+        self.progress.save()
+        return marked, back
 
     def cmd_discover(self, quiet: bool = False) -> int:
         # A listing that stops on the way, however it stops, is noted as one
@@ -490,9 +583,16 @@ class App:
             self.write_failure("read the documents list", "the list stopped partway")
             raise SystemExit(1)
         for r in docs:
-            n_new += self._record_rawdoc(r, site.BILLING_URL)
+            n_new += self._record_rawdoc(r, site.BILLING_URL, whole=True)
+        # Activity was read whole, so a bill not saved that it no longer
+        # lists has aged off it, and one listed again is put back (#250).
+        # Counts only in the log.
+        self._listed_numbers = {r.document_id for r in docs if r.document_id}
+        marked, back = self._settle_unlisted(self._listed_numbers)
         self.discovery.save()
         log.info("billing history: %d bills, %d new", len(docs), n_new)
+        if marked or back:
+            log.info("billing history: %d bills no longer listed, %d listed again", marked, back)
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
@@ -544,6 +644,10 @@ class App:
         if state in (State.COMPLETED.value, State.PDF_VERIFIED.value,
                      State.NO_RECEIPT_AVAILABLE.value, State.CANCELED.value):
             return True
+        # A bill Activity no longer lists has nothing left to fetch. A
+        # discovery that finds it listed again puts it back (#250).
+        if state == State.NO_LONGER_LISTED.value:
+            return True
         # a review copy counts only if its PDF is still present and valid;
         # a quarantined / failed one should be retried.
         if state == State.NEEDS_MANUAL_REVIEW.value:
@@ -572,6 +676,17 @@ class App:
         for i, doc in enumerate(docs, 1):
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
                   f"{doc.category}  {doc.summary}")
+            if self._unlisted(doc):
+                # Not done, and never said to be. Activity no longer lists
+                # it, so there is nothing to fetch, even with --redownload.
+                if self._kept(self.progress.get(doc.key)):
+                    print("  Activity no longer lists this bill, so it is not downloaded "
+                          "again. Its saved copy is kept as it is.")
+                else:
+                    print("  Activity no longer lists this bill, so it is skipped. "
+                          "A run that finds it listed again tries it again.")
+                self.stats["no_longer_listed"] = self.stats.get("no_longer_listed", 0) + 1
+                continue
             if self._already_done(doc):
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
@@ -609,6 +724,18 @@ class App:
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
+
+    def _unlisted(self, doc: Document) -> bool:
+        """A bill not saved that a discovery marked No Longer Listed, or with
+        --redownload a saved one that this run's whole read of Activity no
+        longer lists, as Citi skips one. Either has nothing to fetch, and a
+        saved one's record and file are left exactly as they are (#250)."""
+        rec = self.progress.get(doc.key) or {}
+        if self._kept(rec):
+            listed = self._listed_numbers
+            return bool(getattr(self.args, "redownload", False) and listed is not None
+                        and doc.document_id and doc.document_id not in listed)
+        return rec.get("state") == State.NO_LONGER_LISTED.value
 
     def session_ended(self) -> None:
         """Stop the run because tualatin.merchanttransact.com has signed the session out.
@@ -759,7 +886,12 @@ class App:
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
         self.cmd_discover()
-        docs = self._select(limit=self.config.get("pilot_count", 5))
+        # The pilot chooses among the bills it can take. One Activity no
+        # longer lists has nothing to fetch, so it never fails the gate and
+        # never takes the place of one that could be saved (#250).
+        count = self.config.get("pilot_count", 5)
+        docs = [d for d in self._select(limit=0) if not self._unlisted(d)]
+        docs = docs[:count] if count else docs
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
@@ -1077,6 +1209,7 @@ class App:
             f"Skipped (out of scope):    {s['skipped_out_of_scope']}",
             f"Needs manual review:       {s['manual_review']}",
             f"Failed:                    {s['failed']}",
+            f"No longer listed:          {s.get('no_longer_listed', 0)}",
             f"Duplicate filenames (#'d): {s['duplicate_filenames']}",
             f"PDF validation failures:   {s['validation_failures']}",
             f"Earliest date processed:   {dates[0] if dates else '-'}",

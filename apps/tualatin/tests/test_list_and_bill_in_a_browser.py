@@ -99,6 +99,9 @@ class FakePortal:
         # The bytes each answer with no Content-Length got out before its
         # connection was closed, by path.
         self.sent = {}
+        # Bill numbers Activity no longer lists, its rolling window having
+        # moved on. Their print pages are still served.
+        self.dropped = set()
 
 
 SITE = FakePortal()
@@ -107,6 +110,8 @@ SITE = FakePortal()
 def _rows():
     out = ['<tr><td>10/05/2026</td><td>Payment</td><td>Online payment</td><td>($10.00)</td><td>$0.00</td></tr>']
     for shown, _, number in BILLS:
+        if number in SITE.dropped:
+            continue
         out.append('<tr><td>%s</td><td>Billing</td><td><a href="/secure/MyBill/%s">Billing</a></td>'
                    '<td>$100.00</td><td>$100.00</td></tr>' % (shown, number))
     if SITE.extra_type:
@@ -554,6 +559,46 @@ def test_a_list_that_stops_during_resume_stops_once(attached, server, tmp_path, 
     assert "the list first" in said, said
 
 
+def test_a_bill_activity_no_longer_lists_is_no_longer_asked_for(attached, server, tmp_path, capsys):
+    """The oldest bill was not saved, then Activity's rolling window moved
+    on and no longer lists it. The next Run All asks nothing of it, fails
+    nothing and writes no failure file, and its record says it is no longer
+    listed. Once Activity lists it again it is fetched (#250)."""
+    gone = BILLS[-1][2]
+    SITE.other_date_for = gone
+    their_tab(attached, server)
+    ended, out = run(tmp_path, attached, capsys, "--discover")
+    assert ended == ("returned", 0), folded(out)
+    ended, out = run(tmp_path, attached, capsys, "--all", "--yes")
+    assert len(saved(tmp_path)) == 2, folded(out)
+    failures = sorted((tmp_path / "out").rglob("failure-all-*.json"))
+    assert len(failures) == 1, folded(out)
+
+    SITE.other_date_for = ""
+    SITE.dropped = {gone}
+    SITE.seen.clear()
+    their_tab(attached, server)
+    ended, out = run(tmp_path, attached, capsys, "--all", "--yes")
+
+    assert ended == ("returned", 0), folded(out)
+    assert len(saved(tmp_path)) == 2, folded(out)
+    assert asked("/secure/MyBill/%s/Print" % gone) == 0, SITE.seen
+    assert sorted((tmp_path / "out").rglob("failure-all-*.json")) == failures, folded(out)
+    assert "no longer lists this bill" in folded(out), folded(out)
+    progress = json.loads((tmp_path / "out" / "progress.json").read_text(encoding="utf-8"))
+    assert progress["id:%s" % gone]["state"] == "No Longer Listed", progress
+
+    SITE.dropped = set()
+    their_tab(attached, server)
+    ended, out = run(tmp_path, attached, capsys, "--all", "--yes")
+
+    assert ended == ("returned", 0), folded(out)
+    assert len(saved(tmp_path)) == 3, folded(out)
+    assert asked("/secure/MyBill/%s/Print" % gone) == 1, SITE.seen
+    progress = json.loads((tmp_path / "out" / "progress.json").read_text(encoding="utf-8"))
+    assert progress["id:%s" % gone]["state"] == "Completed", progress
+
+
 def test_a_screen_stylesheet_never_shapes_the_printed_bill(attached, server, tmp_path, capsys, drawn):
     """A stylesheet linked for the screen keeps its media when written in,
     so the printed bill is whole."""
@@ -701,6 +746,7 @@ def test_login_says_why_an_activity_it_read_was_not_whole(attached, server, tmp_
     assert "Activity opened, but its table was not read whole" in folded(out), folded(out)
     assert "of a type 'Late Fee'" in folded(out), folded(out)
     assert "cannot say whether" not in out
+    assert ended == ("exit", 1), folded(out)
 
 
 def test_login_says_why_when_activity_was_still_drawing_rows(attached, server, tmp_path, capsys,
@@ -718,4 +764,5 @@ def test_login_says_why_when_activity_was_still_drawing_rows(attached, server, t
 
     assert "since the Activity table was still drawing rows" in folded(out), folded(out)
     assert "cannot say whether" not in out
+    assert ended == ("exit", 1), folded(out)
 
