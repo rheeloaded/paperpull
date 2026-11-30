@@ -34,7 +34,8 @@ from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
-                                          after_sign_in, lists_what_it_saved, not_signed_in, report_run_result)
+                                          ListNotRead, after_sign_in, lists_what_it_saved,
+                                          not_signed_in, report_run_result, under_panel)
 
 import argparse
 import logging
@@ -61,6 +62,12 @@ from storage import ensure_owner, PROJECT_DIR, set_filename_owner
 log = logging.getLogger("strike_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
+
+# Beside last-listing.json while the last listing stopped because Strike
+# would not list tax forms (#274), so a Resume after it ends in this app's
+# own words. Every listing takes it away as it starts, and only a refusal
+# puts it back.
+TAX_UNREAD_MARK = ".tax-forms-unread"
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
@@ -161,6 +168,10 @@ def tax_key(row: dict) -> str:
 class App:
     _journal = None
     _requests = None
+    # Set when Strike would not list tax forms in this run and the
+    # statements list read again (_tax_list_refused), so the tax forms list
+    # counts as not read, and no tax form is asked for again in this run.
+    _tax_unread = False
 
     def __init__(self, args):
         self.args = args
@@ -407,6 +418,7 @@ class App:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
+        self._mark_tax_unread(False)
         page = self.page()
         if not site.ensure_statements(page):
             self.check_session(page)
@@ -419,13 +431,20 @@ class App:
 
         try:
             statements = site.list_statements(page)
-            taxes = site.list_tax_documents(page)
+            try:
+                taxes = site.list_tax_documents(page)
+            except site.TaxListRefused:
+                # Not a sign-out by itself (#274). The statements list is
+                # read again, and the tax forms list counts as not read.
+                self._tax_list_refused(page)
+                taxes = None
         except site.ListStopped as e:
             self.write_failure("read the documents list", str(e))
             print(f"!! Strike's documents list could not be read whole: {e}.")
             print("   Nothing was listed, and nothing is downloaded until it can be.")
             raise SystemExit(0)
-        log.info("Strike: %d statement entr(ies), %d tax form(s)", len(statements), len(taxes))
+        log.info("Strike: %d statement entr(ies), %s tax form(s)", len(statements),
+                 "unlisted" if taxes is None else len(taxes))
 
         n_new = 0
         for entry in statements:
@@ -437,13 +456,15 @@ class App:
         # (paperpull_core.keys.told_apart).
         # Numbered by the whole key, the category with it, as every app's
         # census asks (test_a_document_told_apart_by_its_place).
+        # A tax forms list Strike would not give is not read, and no tax
+        # record is added, changed or taken away for it.
         alike = ("category", "title", "date")
         rows = [{"category": doc_types.TAX, "title": t["file_name"],
-                 "date": "%04d-12-31" % t["year"], "tax_id": t["id"]} for t in taxes]
+                 "date": "%04d-12-31" % t["year"], "tax_id": t["id"]} for t in taxes or ()]
         numbered = _told_apart(rows, self.discovery.data, fields=alike, id_field="tax_id",
                                saved=self.progress.data, key_of=tax_key)
         held = 0
-        for t, occ, sure in self._apart_from_saved(taxes, numbered):
+        for t, occ, sure in self._apart_from_saved(taxes or [], numbered):
             if occ is None:
                 held += 1
                 continue
@@ -459,13 +480,16 @@ class App:
             print("     from one already saved, so nothing was taken for them.")
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
+        # from it call the run finished (paperpull_core.listing). Without the
+        # tax forms list it is not, and the listing stays one that stopped.
+        if taxes is not None:
+            listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
-            print(f"\nDiscovery complete. Documents known: {len(docs)}")
+            print("\nDiscovery complete%s. Documents known: %d"
+                  % (" but for the tax forms" if taxes is None else "", len(docs)))
             by_cat = {}
             for d in docs:
                 by_cat.setdefault(d.category, []).append(d)
@@ -482,6 +506,70 @@ class App:
             if self.stats["skipped_out_of_scope"]:
                 print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
         return n_new
+
+    def _tax_list_refused(self, page) -> None:
+        """Strike would not list tax forms (site.TaxListRefused, #274).
+
+        That is not a sign-out by itself. The statements list is read again,
+        and a sign-out there stays a sign-out. So does a statements list
+        that does not read, since the refusal is then not explained. While
+        it reads, the tax forms list counts as not read in this run, never
+        as empty. No tax record is added, changed or taken away, and the
+        listing is noted as one that stopped, so neither this run nor a
+        Resume after it calls the list whole. Said once a run."""
+        try:
+            site.list_statements(page)
+        except site.SessionExpired:
+            raise
+        except Exception as e:
+            log.info("the statements list did not read again: %s", type(e).__name__)
+            raise site.SessionExpired("Strike answered 403") from None
+        listing.started(self)
+        self._mark_tax_unread(True)
+        if self._tax_unread:
+            return
+        self._tax_unread = True
+        print("\n  Strike would not list tax forms for this account, so none were read")
+        print("  in this run. Your statements are listed and taken as usual, and the")
+        print("  list is not noted as read whole while Strike does not list tax forms.")
+        # Words on PaperPull's fixed list, so the failure file keeps them.
+        self.write_failure("read the tax forms list",
+                           "the site would not list tax forms for this account")
+
+    def _mark_tax_unread(self, unread: bool) -> None:
+        """Put the mark beside last-listing.json, or take it away. Never the
+        reason a run fails."""
+        mark = self.paths.last_listing.with_name(TAX_UNREAD_MARK)
+        try:
+            if unread:
+                atomic_write_text(mark, now_iso() + "\n")
+            else:
+                mark.unlink(missing_ok=True)
+        except OSError as e:
+            log.info("could not note the tax forms list as unread: %s", type(e).__name__)
+
+    def _tax_left_unread(self) -> bool:
+        """Whether this run, or the listing a Resume carries on from, could
+        not read the tax forms list because Strike would not give it."""
+        if self._tax_unread:
+            return True
+        try:
+            marked = self.paths.last_listing.with_name(TAX_UNREAD_MARK).exists()
+        except OSError:
+            marked = False
+        return marked and listing.last(self) == listing.STOPPED
+
+    def _stop_if_tax_unread(self) -> None:
+        """A run that could not read the tax forms list did not read the
+        whole list, and must not read as a clean one. Once it has taken
+        the statements, it leaves on ListNotRead, as a Resume would after
+        it (paperpull_core.listing). Its words are its own, since another
+        run, or a look at the browser, cannot make Strike list tax forms."""
+        if self._tax_left_unread():
+            print("\nYour statements were saved as usual. Strike would not list tax forms for")
+            print("this account, so the tax forms were not read, and this run is not counted")
+            print("as one that read the whole list.")
+            raise ListNotRead(listing._whole_run(self))
 
     def _tax_key(self, t: dict, occ: int) -> str:
         """The key a listed tax form takes with this number, as recorded,
@@ -605,6 +693,11 @@ class App:
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
                 continue
+            if doc.kind == "Tax" and self._tax_unread:
+                # Strike would not list tax forms in this run, so none is
+                # asked for, and its record is left as it was.
+                print("  Not taken in this run, since Strike would not list tax forms.")
+                continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
                 print(f"  DRY RUN - would save: {filename}"
@@ -628,7 +721,18 @@ class App:
             except site.SessionExpired:
                 print("Stopped. Everything downloaded so far is saved.")
                 raise SystemExit(0)
+            except site.TaxListRefused:
+                # _tax_id answers a refused tax forms list itself, so none
+                # comes here. One that did would be the list unread, and the
+                # run stops with it, never failing this document for it.
+                self.write_failure("read the tax forms list again",
+                                   "the site would not list tax forms for this account")
+                listing.read_again_stopped(
+                    self, "Strike would not list tax forms for this account. "
+                          "Everything downloaded so far is saved.")
             except site.ListStopped:
+                # The listing now stops for this, not for tax forms.
+                self._mark_tax_unread(False)
                 # The tax forms list is read again for each form. When it
                 # stops, every later form would read it and stop the same
                 # way, so the run stops here and the panel offers a run that
@@ -686,12 +790,20 @@ class App:
         folder = self.paths.folder_for(doc.category)
         out_path = unique_path(folder, filename, self.config["max_path_length"],
                                distinguisher=(doc.tax_id or "")[-6:])
+        tax_id = "" if doc.kind == "Month" else self._tax_id(page, doc)
+        if doc.kind != "Month" and not tax_id:
+            # Strike would not list tax forms, and the statements list
+            # still reads (_tax_list_refused). The form is left as it was,
+            # never failed, and the run goes on with the statements. Nothing
+            # was saved, so it adds nothing to the count of duplicate names.
+            print("  Not taken in this run, since Strike would not list tax forms.")
+            return False
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         if doc.kind == "Month":
             data = site.statement_bytes(page, doc.year, doc.month, "pdf")
         else:
-            data = site.tax_bytes(page, self._tax_id(page, doc))
+            data = site.tax_bytes(page, tax_id)
         got = delivery.place(
             data, out_path,
             expect=site.identity_for(doc),
@@ -751,10 +863,20 @@ class App:
         Never a form found by its place among forms of the same name and
         year. Nothing checks a tax form's PDF against its record, so a form
         taken by place would be filed under another's name unseen. A form
-        whose id is gone is asked for again once Discover has listed it."""
+        whose id is gone is asked for again once Discover has listed it.
+
+        Empty when Strike would not list tax forms and the statements list
+        still reads (#274), so the form is left as it was."""
         if not doc.tax_id:
             raise RuntimeError("the tax form cannot be told apart from one saved")
-        if any(t["id"] == doc.tax_id for t in site.list_tax_documents(page)):
+        try:
+            listed = site.list_tax_documents(page)
+        except site.TaxListRefused:
+            # A sign-out leaves from here as SessionExpired. Otherwise no id
+            # is given, and no later tax form is asked for in this run.
+            self._tax_list_refused(page)
+            return ""
+        if any(t["id"] == doc.tax_id for t in listed):
             return doc.tax_id
         raise RuntimeError("the tax form is no longer listed")
 
@@ -918,11 +1040,25 @@ class App:
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        self._stop_if_tax_unread()
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
         docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+
+        def carry_on(left):
+            self.process(left, dry_run=self.args.dry_run)
+            # Strike's own last words when the tax forms list was refused, in
+            # this Resume or the listing before it, rather than the advice to
+            # run again that no run can follow (#274).
+            self._stop_if_tax_unread()
+
+        if not docs and self._tax_left_unread():
+            listing.before_resume(self)
+            print("Nothing left to %s from the documents listed so far."
+                  % ("continue" if under_panel() else "resume"))
+            self._stop_if_tax_unread()
+        listing.resume(self, docs, carry_on)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.
@@ -1072,7 +1208,15 @@ class App:
             info["survey"] = site.survey(page)
             info["samples"] = []
             if site.on_dashboard(page):
-                docs = site.list_documents(page)
+                try:
+                    docs = site.list_documents(page)
+                    info["tax_forms_read"] = True
+                except site.TaxListRefused:
+                    # Strike would not list tax forms (#274). The statements
+                    # list read again proves the session, or stops as a
+                    # sign-out, as it would have before.
+                    docs = site.list_statements(page)
+                    info["tax_forms_read"] = False
                 info["collected"] = len(docs)
                 statements = [e for e in docs if "type" in e]
                 taxes = [e for e in docs if "type" not in e]
@@ -1095,6 +1239,8 @@ class App:
         print(f"Pages surveyed: {len(sv.get('pages', []))}   "
               f"JSON responses seen: {len(sv.get('responses', []))}")
         print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
+        if info.get("tax_forms_read") is False:
+            print("  Strike would not list tax forms for this account, so only statements are counted.")
         for s in info.get("samples", [])[:5]:
             print(shape_label(f"  [{s['category']}] {s['date']}  {s['summary']}  <- {s['title'][:50]}",
                               words, collapse=False))

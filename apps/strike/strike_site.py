@@ -29,6 +29,10 @@ STATUS, mapped 2026-11-27 against a signed-in personal account.
         fileName, and the download is a blob saved under fileName. The
         account this was mapped against had no tax form, so the list's
         exact shape was not seen. A list this cannot read stops the run.
+        One tester's account was answered 403 here with a body of
+        Strike's own (#274), most likely because Strike keeps no tax forms
+        for it. The app tells that from a sign-out by reading the
+        statements list again (TaxListRefused).
 
   WHAT IS TAKEN, and why:
     * each monthly statement as its PDF, and its CSV beside it when
@@ -113,6 +117,16 @@ _CSV_DATE_FORMAT = "%b %d %Y %H:%M:%S"
 
 class SessionExpired(RuntimeError):
     """Strike answered with a sign-in instead of the thing asked for."""
+
+
+class TaxListRefused(RuntimeError):
+    """Strike answered 403 for the tax forms list, after a statements list
+    that read, with a body of Strike's own and no sign-in page (#274). The
+    likely cause is an account Strike keeps no tax forms for. Only the tax
+    forms list is read this way, and only the app can
+    tell it from a sign-out, by reading the statements list again, which
+    still answers 401 or 403 when the session has ended. The answer's body
+    is never read."""
 
 
 class ListStopped(RuntimeError):
@@ -317,6 +331,8 @@ def _api(page, path: str, want: str) -> dict:
         raise ValueError("refusing to ask from a tab off dashboard.strike.me")
     res = intake.evaluate(page, _FETCH_JS, {"path": path, "accept": _ACCEPT[want],
                                             "want": "json" if want == "json" else "bytes"})
+    if res.get("status") == 403 and path == TAX_API:
+        raise TaxListRefused("Strike would not list tax forms for this account")
     if res.get("status") in (401, 403):
         raise SessionExpired("Strike answered %s" % res["status"])
     return res

@@ -119,6 +119,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   one of these labels is set aside when the page shows that label again.
   Diagnose and the failure file count, for each row, how many labels hold
   a section word.
+- **Strike keeps your statements when it will not list tax forms.** An
+  account Strike most likely keeps no tax forms for answered the tax forms
+  list with a refusal of its own, and the run took that for a sign-out and
+  stopped after the statements list had already answered. The statements list is
+  now read again, and while it still answers, every statement is listed
+  and saved and the run says plainly that Strike would not list tax forms
+  for this account. The tax forms list counts as not read rather than
+  empty, so a Resume never calls such a run complete, and no tax form
+  already listed or saved is changed. A real sign-out still stops as one.
+  Thanks to @OberstK for the report (#274), and to @davidrudnick, who
+  built the Strike app.
 
 ## [0.72.0] - 2026-11-29
 

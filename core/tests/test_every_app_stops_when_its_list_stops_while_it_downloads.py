@@ -124,6 +124,12 @@ ITS_OWN = {
         "id the record keeps is still tried, and a document that will not come goes to "
         "review by itself, so a day refused for one account costs the others nothing. "
         "The whole list is Discover's to read",
+    ("strike", "_tax_id", ("list_tax_documents",)):
+        "the tax forms list Strike would not give for this account (#274), once the "
+        "statements list read again shows the session still holds, or a sign-out "
+        "stops the run. The form is left as it was, no later tax form is asked for in "
+        "this run, the statements are still taken, and Run All and Resume leave on "
+        "ListNotRead with the list unread",
     ("shelbycounty", "goto_documents", ("settled_here",)):
         "the opener's answer, which every caller in the download path turns into "
         "ListStopped itself (_back_to_parcel)",
@@ -335,6 +341,9 @@ LIST_STOPS = {
         "the plan list, read again for a document whose plan this run has not listed, "
         "that did not show. A list that shows without the document's plan is that "
         "document's review",
+    ("strike", "TaxListRefused"):
+        "the tax forms list Strike would not give for this account (#274), counted "
+        "as not read and never as empty, so the listing stays unread",
     ("coinbase", "CardListUnread"):
         "the card statements list Discover could not read whole. No download reads it",
 }

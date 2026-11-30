@@ -58,6 +58,42 @@ def test_a_200_alone_does_not_prove_a_session(answer):
     assert not site.goto_documents(Page(answer))
 
 
+def test_a_403_on_the_statements_list_is_no_session():
+    assert not site.goto_documents(Page({"status": 403, "type": "application/json",
+                                         "json": {"code": "QZX_SAMPLE"}}))
+
+
+# -- the tax forms list refused (#274) ------------------------------------------
+
+REFUSED = {"status": 403, "type": "application/json",
+           "json": {"message": "Sample refusal words", "code": "QZX_SAMPLE",
+                    "traceId": "trace-sample-0001", "status": 403}}
+
+
+def test_a_refused_tax_forms_list_is_not_a_sign_out():
+    with pytest.raises(Exception) as got:
+        site.list_tax_documents(Page(REFUSED))
+    assert not isinstance(got.value, site.SessionExpired)
+    assert "QZX" not in str(got.value) and "Sample" not in str(got.value)
+
+
+def test_a_401_on_the_tax_forms_list_is_still_a_sign_out():
+    with pytest.raises(site.SessionExpired):
+        site.list_tax_documents(Page({"status": 401, "type": "", "json": None}))
+
+
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("path, want", [
+    (site.STATEMENTS_API, "json"),
+    (site.statement_path(2026, 10), "pdf"),
+    (site.statement_path(2025, None), "csv"),
+    (site.TAX_API + "/orig-111/download", "pdf"),
+])
+def test_every_other_call_answering_401_or_403_is_a_sign_out(path, want, status):
+    with pytest.raises(site.SessionExpired):
+        site._api(Page({"status": status, "type": "", "json": None}), path, want)
+
+
 # -- the app's own port ---------------------------------------------------------
 
 def test_the_app_is_on_its_own_port():
