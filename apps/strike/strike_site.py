@@ -29,10 +29,10 @@ STATUS, mapped 2026-11-27 against a signed-in personal account.
         fileName, and the download is a blob saved under fileName. The
         account this was mapped against had no tax form, so the list's
         exact shape was not seen. A list this cannot read stops the run.
-        An account Strike keeps no tax forms for, one outside the US, is
-        answered 403 here with a body of Strike's own (#274), which the app
-        tells from a sign-out by reading the statements list again
-        (TaxListRefused).
+        One tester's account was answered 403 here with a body of
+        Strike's own (#274), most likely because Strike keeps no tax forms
+        for it. The app tells that from a sign-out by reading the
+        statements list again (TaxListRefused).
 
   WHAT IS TAKEN, and why:
     * each monthly statement as its PDF, and its CSV beside it when
@@ -121,9 +121,9 @@ class SessionExpired(RuntimeError):
 
 class TaxListRefused(RuntimeError):
     """Strike answered 403 for the tax forms list, after a statements list
-    that read. An account Strike keeps no tax forms for, one outside the
-    US, is answered so, with a body of Strike's own and no sign-in page
-    (#274). Only the tax forms list is read this way, and only the app can
+    that read, with a body of Strike's own and no sign-in page (#274). The
+    likely cause is an account Strike keeps no tax forms for. Only the tax
+    forms list is read this way, and only the app can
     tell it from a sign-out, by reading the statements list again, which
     still answers 401 or 403 when the session has ended. The answer's body
     is never read."""

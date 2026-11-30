@@ -349,6 +349,105 @@ def test_a_refused_reread_for_one_form_leaves_it_and_takes_the_statements(
     assert not said_signed_out(out), out
 
 
+def test_run_all_ends_saying_why_without_asking_for_another_run(
+        tmp_path, monkeypatch, capsys):
+    """Review finding 1. Running again cannot make Strike list tax forms, so
+    the closing words say the statements were saved and the tax forms were
+    not read, and never send the person to the browser or to another run.
+    The listing stays unread and the run leaves on ListNotRead."""
+    StrictDelivery().install(monkeypatch)
+    app = make_app(tmp_path, monkeypatch, s_routes())
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Look at the browser window" not in out, out
+    assert "either of which reads the list first" not in out, out
+    assert "statements were saved" in out, out
+    assert "so the tax forms were not read" in out, out
+    assert listing.last(app) == listing.STOPPED
+
+
+GENERIC_STOP = ("This run stops here", "Look at the browser window",
+                "either of which reads the list first")
+
+
+def _plain_end(out):
+    out = " ".join(out.split())
+    for words in GENERIC_STOP:
+        assert words not in out, out
+    assert "statements were saved" in out, out
+    assert "so the tax forms were not read" in out, out
+
+
+def test_a_resume_that_meets_the_refusal_ends_in_strikes_own_words(
+        tmp_path, monkeypatch, capsys):
+    """Review finding 1, for Resume. The refusal is met in this Resume, by
+    the tax forms list read again for a form."""
+    StrictDelivery().install(monkeypatch)
+    _whole_then(tmp_path, monkeypatch)
+    capsys.readouterr()
+    app = make_app(tmp_path, monkeypatch, {site.STATEMENTS_API: [LIST],
+                                           site.TAX_API: [REFUSED]})
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    _plain_end(capsys.readouterr().out)
+    assert listing.last(app) == listing.STOPPED
+
+
+def test_a_resume_after_a_refused_run_all_ends_in_strikes_own_words(
+        tmp_path, monkeypatch, capsys):
+    """Review finding 1, for Resume. The refusal was met by the Run All
+    before it, and nothing is left to take."""
+    StrictDelivery().install(monkeypatch)
+    run = make_app(tmp_path, monkeypatch, s_routes())
+    with pytest.raises(ListNotRead):
+        run.cmd_run("all")
+    capsys.readouterr()
+    app = make_app(tmp_path, monkeypatch, s_routes())
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    _plain_end(capsys.readouterr().out)
+    assert app.routed.asked == [], "a Resume with nothing left asked Strike for something"
+    assert listing.last(app) == listing.STOPPED
+
+
+def test_a_resume_after_a_list_that_stopped_otherwise_keeps_the_core_words(
+        tmp_path, monkeypatch, capsys):
+    """A refusal is not taken for the cause of a later listing that stopped
+    for another reason. That Resume ends as every app's does."""
+    refused = make_app(tmp_path, monkeypatch, s_routes())
+    refused.cmd_discover(quiet=True)
+    broken = make_app(tmp_path, monkeypatch, {
+        site.STATEMENTS_API: [answer(200, json={"items": "x"})], site.TAX_API: [NO_FORMS]})
+    with pytest.raises(SystemExit):
+        broken.cmd_discover(quiet=True)
+    capsys.readouterr()
+    app = make_app(tmp_path, monkeypatch, s_routes())
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "This run stops here" in out, out
+    assert "so the tax forms were not read" not in out, out
+
+
+def test_a_form_not_taken_adds_nothing_to_the_duplicate_names(tmp_path, monkeypatch):
+    """Review nit 4. A tax form left as it was, because Strike would not list
+    tax forms, was never saved under any name, so a file already at its
+    name is no duplicate of it."""
+    StrictDelivery().install(monkeypatch)
+    key, _ = _whole_then(tmp_path, monkeypatch)
+    app = make_app(tmp_path, monkeypatch, {site.STATEMENTS_API: [LIST],
+                                           site.TAX_API: [REFUSED]})
+    (doc,) = [d for d in app._select() if d.kind == "Tax"]
+    name = app_mod.build_pdf_filename(doc.date, doc.summary, "", record=doc)
+    folder = app.paths.folder_for(doc.category)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(b"a file already there")
+    app.process([doc])
+    assert app.progress.get(key) is None
+    assert app.stats["duplicate_filenames"] == 0
+
+
 def test_run_all_after_a_whole_discover_leaves_the_form_as_it_was(
         tmp_path, monkeypatch, capsys):
     """Case 10, through Run All, whose own Discover gets REFUSED, so the
