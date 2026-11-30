@@ -733,7 +733,7 @@ def test_a_discover_bank_page_on_capital_one_stops_and_writes_no_file(home, monk
 # is read here because somebody added it and not only because its code
 # took the shape these checks look for.
 REFUSERS = (
-    "aafmaa", "affirm", "ally", "amazonvisa", "amex", "amexbanking", "anthem", "capitalone",
+    "aafmaa", "affirm", "ally", "amazonvisa", "amex", "amexbanking", "anthem", "bbva", "capitalone",
     "chase", "direkt1822", "discoverbank", "discovercard", "dkb", "fairfaxwater", "fidelity",
     "ibkr", "ing", "invest529", "mtb", "mypay", "navyfederal", "netbenefits", "pge", "poppins",
     "renaultbank", "schwab", "sparkassepc", "strike", "tsp", "usaa", "usbank", "vanguard",

@@ -9,6 +9,58 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **BBVA Germany, the web Postfach (#209).** It reads the Postfach through
+  the portal's own client from inside the signed-in page, page by page, and
+  saves the bank's own documents and the PDF attachments of its messages,
+  with nothing pressed and only GETs sent. The contributed version was run
+  on the contributor's own account, last on 2026-11-19, where Discover
+  listed 24 PDFs on two pages, a Pilot saved two and skipped three and a
+  second Pilot saved nothing new. It was changed after that run, before
+  merging, and the changed version has not been run against the bank yet.
+  The portal's client is taken from its `/js/icon-*.js` files only when
+  exactly one of them exports it, and since the portal loads more files
+  than the browser keeps timings for before its list, the signed-in BBVA
+  tab is reloaded once with a larger timing buffer when the list does not
+  show, never a tab of another site or one showing a code prompt, and at
+  most once in a run. Every list read had asked for every message's
+  attachments again, and now a message is asked for only when a
+  run needs it, newest first, one at a time with a pause between, never
+  for a year the run leaves out or past a Pilot's newest documents, and
+  never by Diagnose. A message read whole is kept and not asked for again
+  to list it, only to take a PDF not saved yet or after a download of it
+  failed, and one with an attachment that cannot be read is asked for on
+  each list read until it reads. An unread message is never opened.
+  Asking the bank for a message's details or its PDF may mark it read, and
+  PaperPull only reads, so a message or one of the bank's own letters is
+  asked for only when its own list row says the bank already shows it as
+  read. An unread one is counted and said as one to open first in the
+  Postfach, and the run after it is opened saves it. A row that does not
+  say, or says it in a shape PaperPull does not know, is not opened either,
+  and a list where no row says stops with nothing opened and a failure file
+  that says so. A status of OPENED or VIEWED does not count as read, and a
+  document two rows name is opened only when both say read. A message listed
+  before whose row now says unread is left as it is and is no failure, and
+  under Download again a copy saved before is kept. Diagnose writes
+  the rows' field names, and for a fixed list of English, Spanish and German
+  names a read flag may go by, each written as itself, the type found under
+  it and, for true or false, how many rows are each, never a value. A 401 or a 403 for one PDF or one message
+  fails that one alone once the list read again still answers, where it
+  had ended every run as signed out, and a message whose details will not
+  answer is listed and fails with a note rather than stop the listing. A
+  last page of exactly 20 with no next page is not read as the end. The
+  list is read once more 19 a page, and taken as whole only when that read
+  ends on a shorter page with the very same messages, so a Postfach of 20,
+  40 or 60 messages reads to its end while a renamed next field still
+  stops. A sign-in that shows more than one customer stops the listing
+  rather than read the first alone, and a message whose attachments
+  cannot be read, or an attachment with no name or one named a PDF whose
+  bytes are not one, is listed and fails with a note where it had been left out. An
+  attachment is a PDF by its bytes whatever its name says, and a photo or
+  a Word file is counted and said. A Postfach that will not open leaves a
+  failure file to attach before the run stops, as every other app does.
+  Contributed by @MelleD.
+
 ## [0.72.0] - 2026-11-29
 
 Six new apps. Marcus by Goldman Sachs comes from @dertbv, and Ubiquiti
@@ -449,7 +501,6 @@ Water and Ziply Fiber each get a repair or a clearer failure file.
   orders than Amazon's own count, the run keeps what it read, says so and
   stops rather than take the year as read whole. The app still presses
   nothing on Amazon's pages, and a new check fails on any press added to it.
-
 
 ## [0.70.0] - 2026-11-20
 
