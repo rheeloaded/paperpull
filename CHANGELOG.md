@@ -105,6 +105,20 @@ All notable changes to PaperPull are recorded here. Versioning follows
   any other as its shape, never the id or any value. The message says the
   id is in a form this app does not read yet and asks for the failure file
   on issue #251. Nothing more is taken than before.
+- **ING reads every account beside a section switch whose labels say more
+  than the section's name (#169, thanks @OberstK).** 0.72.0 dropped the
+  switch only when a label was the section word alone, so a switch shown
+  as "2 Post-Box | Ungelesene Benachrichtigungen" still read as a second
+  row of accounts and only your own account was read. On a Postbox of one
+  account such a switch could be followed and filed as an account. A label
+  now counts as a section's when it holds a section word as a whole word
+  beside nothing but a count or a word such as unread or selected, and any
+  dash between Post and Box counts as a hyphen. A label that holds a
+  section word beside other words may be a name, so its row is said and
+  not read rather than guessed at. A home account that 0.72.0 remembered as
+  one of these labels is set aside when the page shows that label again.
+  Diagnose and the failure file count, for each row, how many labels hold
+  a section word.
 
 ## [0.72.0] - 2026-11-29
 

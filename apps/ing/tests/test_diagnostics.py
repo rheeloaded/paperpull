@@ -346,3 +346,21 @@ def _broken(change):
 def test_a_tabs_answer_of_another_shape_is_never_partly_trusted(change):
     assert site._tabs_or_why(TabsPage(_broken(change))) == (None, site._STRANGE)
     assert site._tab_census(TabsPage(_broken(change))) == {"account_tabs_read": False}
+
+
+def test_the_count_of_section_labels_per_row_is_numbers_only_and_kept_whole():
+    from paperpull_core import failure
+    from paperpull_core.words import shape_tree, words_for
+    answer = {"list": True, "loose": 0, "found": 3,
+              "bars": [_bar("2 Post-Box", "Ungelesene Benachrichtigungen"),
+                       _bar("Ana Beispiel", "Ben Beispiel"),
+                       _bar("Einstellungen", "Hilfe")]}
+    census = site._tab_census(TabsPage(answer))
+    assert census["account_tab_section_labels_per_bar"] == [2, 0, 0]
+    assert all(type(n) is int and 0 <= n <= site._CENSUS_LIMIT
+               for n in census["account_tab_section_labels_per_bar"])
+    site._tabs_or_why(TabsPage(answer))
+    facts = site.tab_stop_facts("the Postbox shows more than one row of account tabs")
+    assert facts["section_labels_per_row"] == [2, 0, 0]
+    assert failure._only_safe(facts) == facts
+    assert shape_tree(facts, words_for("ING"), full_list=True) == facts

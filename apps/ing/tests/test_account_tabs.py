@@ -783,9 +783,10 @@ def test_the_failure_file_of_a_stopped_list_carries_the_tab_why(home):
     assert report["extra"]["tabs"]["rows"] == 0
 
 
-def test_no_tab_name_reaches_any_file_beside_a_section_switch(home):
+@pytest.mark.parametrize("switch", [SWITCH, ["2 Post-Box", "Ungelesene Benachrichtigungen"]])
+def test_no_tab_name_reaches_any_file_beside_a_section_switch(home, switch):
     three_accounts(home)
-    home.bank.sections = [SWITCH]
+    home.bank.sections = [switch]
     assert home.run_all()[0] == 0
     home.bank.lands = {LEO: MIA}
     site._listing.clear()
@@ -808,6 +809,8 @@ def test_no_tab_name_reaches_any_file_beside_a_section_switch(home):
                                    "Postfach aktiv"])
 def test_a_section_word_with_a_badge_a_selected_word_or_another_hyphen_is_a_section(label):
     assert site.is_section(site.tab_label(label))
+    assert site.is_section(site.tab_label(label.upper()))
+    assert site.is_section(site.tab_label(label.lower()))
 
 
 @pytest.mark.parametrize("label", [OWN, MIA, "Archivald Muster", "Postbote Muster", "Mia 3",
@@ -892,7 +895,10 @@ def test_a_section_word_with_a_count_or_selected_word_in_brackets_is_a_section(l
     assert site.is_section(label) and site.is_section(site.tab_label(label))
 
 
-def test_a_row_of_section_words_each_naming_an_account_is_read_as_accounts(home):
+def test_a_row_of_section_words_each_naming_an_account_stops_as_a_mixed_row(home):
+    """F1's recheck read this row as accounts. A section word beside a name
+    is a row this app cannot tell from the switch, so since H1 it is mixed
+    and only the home account is read, with the notice (#169)."""
     first, second = "Postfach (Alex)", "Postfach (Mia)"
     home.bank.accounts = [first, second]
     home.bank.by_account = {first: {"postbox": [statement("O1", 1)], "archive": []},
@@ -901,9 +907,267 @@ def test_a_row_of_section_words_each_naming_an_account_is_read_as_accounts(home)
     home.bank.lists = home.bank.by_account[first]
     code, said = home.run_all()
     assert code == 0, said
-    assert "Only the account" not in said
-    assert "ING shows 2 accounts as tabs" in said
+    assert ("Only the account the Postbox opens on was read, since a row of account tabs "
+            "also holds a link to a Postbox section") in said
+    assert "accounts as tabs" not in said
+    assert list(home.files().values()) == ["O1"]
+    assert all("/" not in p.split("Kontoauszuege/", 1)[1] for p in home.files())
+    assert home.bank.tab_gotos == []
+
+
+# -- H1, a section word as a whole token of a label (OberstK, #169) --------------------
+
+OBERSTK = ["2 Post-Box", "Ungelesene Benachrichtigungen"]
+VARIANTS = [OBERSTK, ["Post\u2013Box", "Benachrichtigungen"]]
+MIXED = "a row of account tabs also holds a link to a Postbox section"
+SECTION_TEXT = ("Post-Box", "Benachrichtigungen", "Ungelesene", "Nachrichten", "x=")
+
+
+def test_a_run_on_oberstks_page_files_every_account_in_its_own_folder(home):
+    three_accounts(home)
+    home.bank.sections = [OBERSTK]
+    code, said = home.run_all()
+    assert code == 0 and home.stopped is None, said
     files = home.files()
-    assert sorted(files.values()) == ["M1", "O1"]
-    assert [p for p, w in files.items() if w == "M1"][0].startswith(
-        "Kontoauszuege/%s/" % site.tab_folder(second))
+    assert {w for p, w in files.items() if p.startswith("Kontoauszuege/Mia Muster/")} == \
+        {"M1", "M2"}
+    assert {w for p, w in files.items() if p.startswith("Kontoauszuege/Leo Muster/")} == \
+        {"L1", "L2"}
+    assert sorted(files.values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+    assert "Only the account" not in said
+    assert not list((home.out / "Diagnostics").glob("failure-*.json"))
+    no_section_followed(home)
+
+
+def test_resume_on_oberstks_page_fetches_nothing_twice_and_keeps_the_true_home(home):
+    three_accounts(home)
+    home.bank.sections = [OBERSTK]
+    assert home.run("--discover")[0] == 0
+    home.bank.answer_with["M1"] = "failed"
+    home.run_all()
+    del home.bank.answer_with["M1"]
+    before = home.files()
+    assert "M1" not in before.values()
+    code, said = home.run("--resume")
+    assert code == 0, said
+    after = home.files()
+    assert {p: w for p, w in after.items() if p in before} == before
+    assert sorted(after.values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+    assert home.bank.fetched == ["M1"]
+    remembered = json.loads((home.out / docs.ACCOUNTS_FILE).read_text(encoding="utf-8"))
+    assert remembered["home"] == site.tab_digest(OWN, remembered["salt"])
+    assert all(remembered["home"] != site.tab_digest(site.tab_label(w), remembered["salt"])
+               for w in OBERSTK)
+    no_section_followed(home)
+
+
+@pytest.mark.parametrize("label", ["2 Post-Box", "(2) Post-Box", "Ungelesene Benachrichtigungen",
+                                   "Post-Box aktuelle Seite", "postbox archiv",
+                                   "Post-Box Archiv 3", "Postbox Archiv", "POST-BOX ARCHIV",
+                                   "Nachrichten (neu)"])
+def test_a_label_holding_a_section_word_as_a_token_with_only_badges_is_a_section(label):
+    assert site.is_section(site.tab_label(label))
+    assert site.is_section(site.tab_label(label.upper()))
+    assert site.is_section(site.tab_label(label.lower()))
+
+
+@pytest.mark.parametrize("dash", ["\u2013", "\u2014", "\u2015", "\u2212"])
+def test_post_box_drawn_with_a_dash_is_a_section(dash):
+    assert site.is_section(site.tab_label("Post%sBox" % dash))
+
+
+@pytest.mark.parametrize("dash", ["\u2010", "\u2011", "\u2012", "\u00ad"])
+def test_post_box_drawn_with_a_hyphen_f1_folded_is_still_a_section(dash):
+    assert site.is_section(site.tab_label("Post%sBox" % dash))
+
+
+@pytest.mark.parametrize("switch", VARIANTS)
+def test_a_postbox_of_one_account_with_a_variant_switch_files_only_its_own(home, switch):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.sections = [switch]
+    code, said = home.run_all()
+    assert code == 0, said
+    assert home.files() == {p: "O1" for p in home.files()} and len(home.files()) == 1
+    assert all("/" not in p.split("Kontoauszuege/", 1)[1] for p in home.files())
+    words = [w.casefold() for w in ("Post", "Benachrichtigungen", "Ungelesene")]
+    assert not any(p.is_dir() and any(w in p.name.casefold() for w in words)
+                   for p in home.out.rglob("*"))
+    assert not (home.out / docs.ACCOUNTS_FILE).exists()
+    assert "Only the account" not in said
+    no_section_followed(home)
+
+
+def stale_0_72_0_install(home, salt):
+    """What 0.72.0 left for one account beside OberstK's switch, a home
+    remembered as "2 Post-Box", a record pending under "Ungelesene
+    Benachrichtigungen" and a file in that folder."""
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    assert home.run("--discover")[0] == 0
+    known = home.store("discovery.json")
+    (key, rec), = known.items()
+    tab = OBERSTK[1]
+    known["@%s:" % tab + key.replace("2026-01-28", "2025-09-28")] = dict(
+        rec, tab=tab, account_folder=tab, title="Kontoauszug Monatsende", date="2025-09-28")
+    (home.out / "discovery.json").write_text(json.dumps(known), encoding="utf-8")
+    (home.out / docs.ACCOUNTS_FILE).write_text(
+        json.dumps({"home": site.tab_digest(site.tab_label(OBERSTK[0]), salt),
+                    "salt": salt}) + "\n", encoding="utf-8")
+    old = home.out / "Kontoauszuege" / tab
+    old.mkdir(parents=True)
+    (old / "kept.pdf").write_bytes(b"%PDF-1.4 kept")
+    home.bank.sections = [OBERSTK]
+    return old / "kept.pdf"
+
+
+def test_a_0_72_0_install_that_remembered_a_switch_label_as_home_reads_home(home):
+    salt = "ef" * 16
+    kept = stale_0_72_0_install(home, salt)
+    for flags in (("--all", "--yes"), ("--resume",)):
+        code, said = home.run(*flags)
+        assert code == 0 and home.stopped is None, said
+        assert "where it showed them before" not in said
+        assert "opens on another account" not in said
+        assert said.count("an earlier version listed under a Postbox section") == 1
+        assert home.bank.tab_gotos == []
+        assert home.failed() == []
+        no_section_followed(home)
+    saved = [p for p in home.out.rglob("*.pdf") if p != kept]
+    assert [whose(p.read_bytes()) for p in saved] == ["O1"]
+    assert all(p.parent.name == "Kontoauszuege" for p in saved)
+    assert kept.read_bytes() == b"%PDF-1.4 kept"
+    assert any(k.startswith("@%s:" % OBERSTK[1]) for k in home.store("discovery.json"))
+
+
+@pytest.mark.parametrize("switch", [SWITCH] + VARIANTS)
+def test_a_home_remembered_as_another_name_still_stops_beside_any_switch(home, switch):
+    salt = "cd" * 16
+    home.out.mkdir(parents=True, exist_ok=True)
+    (home.out / docs.ACCOUNTS_FILE).write_text(
+        json.dumps({"home": site.tab_digest("Post Office Muster", salt), "salt": salt}) + "\n",
+        encoding="utf-8")
+    three_accounts(home)
+    home.bank.sections = [switch]
+    code, said = home.run_all()
+    assert code == 1 and home.bank.fetched == []
+    assert "opens on another account than it did before" in said
+
+
+def test_a_row_of_a_section_label_and_a_name_alone_reads_only_home(home):
+    three_accounts(home)
+    home.bank.bars = 0
+    home.bank.sections = [[OBERSTK[1], MIA]]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, MIXED)
+    tabs = failure_file(home)["extra"]["tabs"]
+    assert tabs["why"] == "a section link in a tab row"
+    assert tabs["section_labels_per_row"] == [1]
+    no_section_followed(home)
+
+
+@pytest.mark.parametrize("child", ["Nachrichten Muster", "Mia Archiv", "Post-Box Muster",
+                                   "Inbox Leo"])
+def test_a_child_named_with_a_section_word_as_a_token_is_never_a_section(home, child):
+    b = home.bank
+    b.accounts = [OWN, MIA, child]
+    b.by_account = {OWN: {"postbox": [statement("O1", 1)], "archive": []},
+                    MIA: {"postbox": [statement("M1", 2)], "archive": []},
+                    child: {"postbox": [statement("C1", 3)], "archive": []}}
+    b.sections = [SWITCH]
+    code, said = home.run_all()
+    assert code == 0, said
+    assert "Only the account the Postbox opens on was read, since %s" % MIXED in said
+    assert list(home.files().values()) == ["O1"]
+    assert all("/" not in p.split("Kontoauszuege/", 1)[1] for p in home.files())
+    assert not any(p.is_dir() and p.parent.name == "Kontoauszuege" for p in home.out.rglob("*"))
+    assert b.tab_gotos == []
+    no_section_followed(home)
+
+
+@pytest.mark.parametrize("child", ["Lena Post", "Tom Box", "Mia 3", "Konto 2",
+                                   "Ida Archiv-Muster"])
+def test_a_child_with_no_section_token_is_an_account(home, child):
+    home.bank.accounts = [OWN, child]
+    home.bank.by_account = {OWN: {"postbox": [statement("O1", 1)], "archive": []},
+                            child: {"postbox": [statement("C1", 2)], "archive": []}}
+    home.bank.sections = [SWITCH]
+    code, said = home.run_all()
+    assert code == 0, said
+    assert [p for p, w in home.files().items() if w == "C1"][0].startswith(
+        "Kontoauszuege/%s/" % site.tab_folder(child))
+
+
+def test_records_0_72_0_filed_under_a_child_holding_a_section_word_are_kept(home):
+    child = "Nachrichten Muster"
+    b = home.bank
+    b.accounts = [OWN]
+    b.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    assert home.run("--discover")[0] == 0
+    known = home.store("discovery.json")
+    (key, rec), = known.items()
+    stale = "@%s:" % child + key.replace("2026-01-28", "2025-09-28")
+    known[stale] = dict(rec, tab=child, account_folder=child, title="Kontoauszug Monatsende",
+                        date="2025-09-28")
+    (home.out / "discovery.json").write_text(json.dumps(known), encoding="utf-8")
+    b.accounts = [OWN, MIA, child]
+    b.by_account = {OWN: b.by_account[OWN], MIA: {"postbox": [], "archive": []},
+                    child: {"postbox": [], "archive": []}}
+    b.sections = [SWITCH]
+    code, said = home.run_all()
+    assert "an earlier version listed under a Postbox section" not in said
+    assert "Only the account the Postbox opens on was read, since %s" % MIXED in said
+    assert stale in home.store("discovery.json")
+    assert list(home.files().values()) == ["O1"]
+    assert b.tab_gotos == []
+    no_section_followed(home)
+
+
+def test_a_switch_of_unknown_words_says_none_of_its_labels_is_a_section(home):
+    three_accounts(home)
+    home.bank.sections = [["Einstellungen", "Hilfe"]]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    tabs = failure_file(home)["extra"]["tabs"]
+    assert tabs["why"] == "two rows of account tabs" and tabs["rows"] == 2
+    assert tabs["section_labels_per_row"] == [0, 0]
+
+
+def test_no_name_or_section_word_reaches_any_file_beside_a_variant_switch(home):
+    child = "Nachrichten Muster"
+    b = home.bank
+    b.accounts = [OWN, MIA, child]
+    b.by_account = {OWN: {"postbox": [statement("O1", 1)], "archive": []},
+                    MIA: {"postbox": [statement("M1", 2)], "archive": []},
+                    child: {"postbox": [statement("C1", 3)], "archive": []}}
+    b.sections = [OBERSTK]
+    for flags in (("--discover",), ("--all", "--yes")):
+        code, said = home.run(*flags)
+        assert code == 0, said
+        assert names_said(said) == [] and not any(w in said for w in SECTION_TEXT)
+    text = home.everything_said()
+    assert names_said(text) == [] and not any(w in text for w in SECTION_TEXT)
+    assert failure_file(home)["extra"]["tabs"]["why"] == "a section link in a tab row"
+
+
+@pytest.mark.parametrize("switch", VARIANTS)
+def test_signed_out_beside_a_variant_switch_is_never_read_as_no_tabs(home, switch):
+    three_accounts(home)
+    home.bank.sections = [switch]
+    home.bank.signs_out_at = ARCHIVE
+    code, said = home.run("--discover")
+    assert isinstance(home.stopped, SystemExit) and code == 0
+    assert "!! ING answered the list as signed out, so this run stops here." in said
+    assert home.store("discovery.json") == {}
+
+
+@pytest.mark.parametrize("label", ["99+ Post-Box", "Post-Box 99+"])
+def test_a_capped_count_badge_beside_a_section_word_is_a_count(label):
+    assert site.is_section(site.tab_label(label))
+
+
+def test_a_name_beside_a_section_word_and_a_capped_count_is_still_mixed():
+    label = site.tab_label("Postbox Mia 99+")
+    assert not site.is_section(label) and site.holds_section_word(label)

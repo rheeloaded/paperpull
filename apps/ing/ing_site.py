@@ -616,42 +616,75 @@ _TABS_JS = r"""(a) => {
 }"""
 
 # The words of ING's sections, which it draws as a row of links like the
-# account tabs (OberstK, #169). A row with one of them as a whole label,
-# in any case, is the section switch and never a row of accounts. Only a
-# whole label, so a child named "Archivald" is still an account.
+# account tabs (OberstK, #169). A label holding one of them as a whole
+# token, in any case, beside nothing but badges and state words, is a
+# section's (is_section). Only a whole token, so a child named "Archivald"
+# or "Ida Archiv-Muster" is still an account.
 _SECTION_WORDS = ("Post-Box", "Postbox", "Post Box", "Postfach", "Posteingang",
                   "Postausgang", "Benachrichtigungen", "Mitteilungen", "Nachrichten",
                   "Archiv", "Dokumente", "Inbox", "Notifications", "Messages", "Archive",
                   "Documents")
-_SECTIONS = frozenset(w.casefold() for w in _SECTION_WORDS)
+_SECTION_TOKENS = frozenset(w.casefold() for w in _SECTION_WORDS if " " not in w)
+_SECTION_PAIRS = frozenset(tuple(w.casefold().split()) for w in _SECTION_WORDS if " " in w)
 
 
-# What a section's label may carry after its word that is not the word,
-# a badge count read with it, bracketed or not, or a word saying it is
-# selected. Taken off before the word is matched, never off an account.
-_SECTION_SAID = (r"(?:\d+(?:\s*(?:neue?n?|ungelesene?n?|new|unread))?|ausgew(?:ä|ae)hlt|"
-                 r"selected|current|active|aktiv)")
-# Brackets come off only when they hold a count or a selected word, so
-# "Postfach (Alex)" keeps its name and is never read as a section.
-_SECTION_TAIL = re.compile(r"\s*(?:[(\[]\s*%s\s*[)\]]|%s)\s*$" % (_SECTION_SAID, _SECTION_SAID),
-                           re.I)
-# Hyphens a page may draw in place of "-", and the soft hyphen, dropped.
-_HYPHENS = {0x2010: "-", 0x2011: "-", 0x2012: "-", 0x00AD: None}
+# What a section's label may carry beside its word that is not a name, a
+# badge count, a word saying it is unread or new, and a word saying it is
+# selected or the page shown, as hidden screen reader text may say it.
+# Nothing else, so "Postfach (Alex)" holds a name (_label_kind).
+_SECTION_STATE = frozenset((
+    "neu", "neue", "neuen", "new", "ungelesen", "ungelesene", "ungelesenen", "unread",
+    "ausgewählt", "ausgewaehlt", "selected", "current", "active", "aktiv", "aktuell",
+    "aktuelle", "aktuellen", "seite", "page"))
+# Hyphens and dashes a page may draw in place of "-", and the soft hyphen,
+# dropped, before a label is cut into tokens.
+_HYPHENS = {**{c: "-" for c in range(0x2010, 0x2016)}, 0x2212: "-", 0x00AD: None}
+# A token is a run of anything but spaces, brackets and marks that only
+# part words. A hyphen joins, so "Post-Box" is one token.
+_TOKEN = re.compile(r"[^\s()\[\]{}<>|/\\,;:.!?*\"'·•]+")
+
+# A badge count, plain or capped as "99+".
+_COUNT = re.compile(r"\d+\+?")
+
+# What a label is to the section switch (_label_kind).
+_NAME, _SECTION, _BOTH = "name", "section", "both"
 
 
-def _section_key(label: str) -> str:
-    text = _flat(str(label or "").translate(_HYPHENS))
-    while True:
-        shorter = _SECTION_TAIL.sub("", text).strip()
-        if shorter == text or not shorter:
-            return text.casefold()
-        text = shorter
+def _label_kind(label: str) -> str:
+    """_SECTION for a label holding a section word as a whole token beside
+    only counts and state words, _NAME for one holding no section word, and
+    _BOTH for a section word beside other words, which may be a name, so
+    its row is never read as accounts and never dropped as a switch."""
+    text = str(label or "").translate(_HYPHENS).casefold()
+    tokens = [t.strip("-") for t in _TOKEN.findall(text)]
+    tokens = [t for t in tokens if t]
+    sections, other, i = 0, 0, 0
+    while i < len(tokens):
+        if tuple(tokens[i:i + 2]) in _SECTION_PAIRS:
+            sections, i = sections + 1, i + 2
+            continue
+        t = tokens[i]
+        if t in _SECTION_TOKENS:
+            sections += 1
+        elif not (_COUNT.fullmatch(t) or t in _SECTION_STATE):
+            other += 1
+        i += 1
+    if not sections:
+        return _NAME
+    return _BOTH if other else _SECTION
 
 
 def is_section(label: str) -> bool:
-    """Whether a tab's label (tab_label) is one of ING's section words, as a
-    whole, with any badge count or selected word after it taken off."""
-    return _section_key(label) in _SECTIONS
+    """Whether a tab's label (tab_label) is one of ING's sections, a section
+    word as a whole token beside nothing but a badge count or a state word,
+    such as "2 Post-Box" or "Ungelesene Benachrichtigungen"."""
+    return _label_kind(label) == _SECTION
+
+
+def holds_section_word(label: str) -> bool:
+    """Whether a tab's label holds a section word as a whole token at all,
+    a section's label or one that also holds other words."""
+    return _label_kind(label) != _NAME
 
 
 def _section_digests(salt: str) -> set:
@@ -836,15 +869,23 @@ def _read_bars(seen) -> Optional[dict]:
                 return None
             tabs.append({"label": tab_label(t["label"]), "href": t["href"],
                          "marked": t["marked"], "classes": list(t["classes"])})
-        words = [is_section(t["label"]) for t in tabs]
-        bars.append({"count": b["count"], "tabs": tabs, "section": any(words),
-                     # A section word beside labels that are not, so maybe
-                     # accounts, which are then not read (_SECTION_MIXED).
-                     "mixed": any(words) and not all(words)})
+        kinds = [_label_kind(t["label"]) for t in tabs]
+        held = sum(1 for k in kinds if k != _NAME)
+        bars.append({"count": b["count"], "tabs": tabs, "section": held > 0,
+                     "held": held,
+                     # A section word beside a name, in one label or beside
+                     # another, so maybe accounts, which are then not read
+                     # (_SECTION_MIXED).
+                     "mixed": held > 0 and any(k != _SECTION for k in kinds)})
     accounts = [b for b in bars if not b["section"]]
     return {"list": seen.get("list") is not False, "loose": seen["loose"],
             "sections": len(bars) - len(accounts), "accounts": accounts,
             "mixed": sum(1 for b in bars if b["mixed"]),
+            # Each row's labels holding a section word, in page order, and
+            # the labels that are a section's alone, for _set_aside_home.
+            "held": [b["held"] for b in bars],
+            "section_labels": [t["label"] for b in bars for t in b["tabs"]
+                               if is_section(t["label"])],
             # Bars past _MAX_BARS, not read, so maybe accounts.
             "bars": len(accounts) + seen["found"] - len(bars)}
 
@@ -856,7 +897,22 @@ def _bar_facts(read: dict) -> dict:
             "section_rows_with_names": min(read["mixed"], _CENSUS_LIMIT),
             "rows": min(read["bars"], _CENSUS_LIMIT),
             "links_per_row": [min(b["count"], _CENSUS_LIMIT) for b in shown],
-            "marked_per_row": [sum(1 for t in b["tabs"] if t["marked"]) for b in shown]}
+            "marked_per_row": [sum(1 for t in b["tabs"] if t["marked"]) for b in shown],
+            # Every row read, section rows too, so a switch whose words are
+            # not known shows as rows of noughts. Numbers only.
+            "section_labels_per_row": [min(n, _CENSUS_LIMIT) for n in read["held"][:20]]}
+
+
+def _set_aside_home(read: dict) -> None:
+    """0.72.0 read a one-account page's switch whose labels held more than
+    a section word, "2 Post-Box" say, as its tabs, so it may have
+    remembered one as the home account (#169). A stored home whose digest
+    is that of a section's label on the page now is set aside as
+    remember_home sets aside a section word's, and never one by a guess."""
+    stored = _home["stored"]
+    if stored and any(tab_digest(label) == stored for label in read["section_labels"]):
+        _home["stored"] = ""
+        _home["section"] = True
 
 
 def _evaluate_tabs(page):
@@ -884,6 +940,7 @@ def _tabs_or_why(page) -> tuple:
     if read is None:
         return None, _noted(_STRANGE)
     _last_facts.update(_bar_facts(read))
+    _set_aside_home(read)
     if read["mixed"]:
         # Never read as accounts, a section link among them, and never
         # passed over in silence either.
@@ -958,9 +1015,10 @@ def _home_bar(page) -> Optional[dict]:
     may show another account. So does a list shown with no tab bar at all,
     since a hidden tab or a bar drawn late reads as none, and the signed-in
     site may still show the account an earlier run followed."""
-    # A tab followed in this run was read first, so it is seen as well.
-    known = bool(_home["stored"] or _home["seen"])
     bar, why = _tabs_or_why(page)
+    # A tab followed in this run was read first, so it is seen as well. Read
+    # after the tabs, which may set aside a home that was a section's.
+    known = bool(_home["stored"] or _home["seen"])
     if bar is None:
         if known:
             raise ListStopped(why)
@@ -1820,6 +1878,7 @@ def _tab_census(page) -> dict:
             Fixed("account_tab_boxes_not_read"): min(read["loose"], _CENSUS_LIMIT),
             Fixed("account_tab_links_per_bar"): facts["links_per_row"],
             Fixed("account_tab_marked_per_bar"): facts["marked_per_row"],
+            Fixed("account_tab_section_labels_per_bar"): facts["section_labels_per_row"],
             Fixed("account_tabs"): min(one["count"], _CENSUS_LIMIT) if one else 0,
             Fixed("account_tabs_marked"): (sum(1 for t in one["tabs"] if t["marked"])
                                            if one else 0),

@@ -57,10 +57,15 @@ class Site:
         self.section_boxes = 1
         self.sections_on_child = True
         self.pills_on_child = True
+        # How the switch marks its first link, "class" or "none" as
+        # OberstK's 0.72.0 failure file counted it. A label is raw markup,
+        # so it may carry a visually hidden span (HIDDEN).
+        self.section_mark = "class"
 
     def switch(self, version):
         links = "".join('<a class="btn%s" href="/app/postbox/postbox?x=s%d-%d">%s</a>' % (
-            " btn--active" if n == 0 else "", n + 1, version, label)
+            " btn--active" if n == 0 and self.section_mark == "class" else "", n + 1, version,
+            label)
             for n, label in enumerate(self.section_labels))
         return '<div class="sub">%s</div>' % links * self.section_boxes
 
@@ -391,3 +396,88 @@ def test_the_nav_archive_link_is_never_a_bar_or_a_section(bank):
     assert census["account_tab_bars"] == 1
     assert census.get("account_tab_section_bars", 0) == 0
     assert census["account_tab_boxes_not_read"] == 0
+
+
+# -- a section switch whose labels hold more than the word (OberstK, #169) -------------
+
+# A span drawn for screen readers only, clipped but rendered, so innerText
+# reads its words. SQUEEZED is drawn inline, so no space comes before it.
+HIDDEN = ('<span style="position:absolute;width:1px;height:1px;overflow:hidden;'
+          'clip:rect(0 0 0 0);white-space:nowrap">%s</span>')
+SQUEEZED = ('<span style="display:inline-block;width:1px;height:1px;overflow:hidden;'
+            'clip-path:inset(50%%);white-space:nowrap">%s</span>')
+OBERSTK = ["2 Post-Box", "Ungelesene Benachrichtigungen"]
+VARIANTS = ["2 Post-Box", "Ungelesene Benachrichtigungen", "Post-Box" + HIDDEN % " aktuelle Seite",
+            "Post\u2013Box", "Postbox Archiv", "Post-Box Archiv", "POST-BOX ARCHIV"]
+
+
+def test_oberstks_unmarked_switch_beside_the_account_tabs_leaves_every_account_read(bank):
+    bank.sections = "before"
+    bank.section_mark = "none"
+    bank.section_labels = list(OBERSTK)
+    every_account_read(bank)
+
+
+def test_oberstks_page_is_counted_with_its_switch_dropped(bank):
+    bank.sections = "before"
+    bank.section_mark = "none"
+    bank.section_labels = list(OBERSTK)
+    bank.tab_page.goto(site.URLS["documents"])
+    census = site.postbox_census(bank.tab_page)
+    assert census["account_tab_section_bars"] == 1 and census["account_tab_bars"] == 1
+    assert census["account_tab_links_per_bar"] == [3]
+    assert census["account_tab_marked_per_bar"] == [1]
+    assert census["account_tab_section_labels_per_bar"] == [2, 0]
+    text = str(census)
+    for word in ACCOUNTS + ["Post-Box", "Benachrichtigungen", "Ungelesene", "x=s", "/app"]:
+        assert word not in text
+
+
+@pytest.mark.parametrize("second", ["same", "Benachrichtigungen"])
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_a_switch_label_holding_a_section_word_as_a_token_drops_its_row(bank, variant, second):
+    bank.sections = "before"
+    bank.section_mark = "none"
+    bank.section_labels = [variant, variant if second == "same" else second]
+    every_account_read(bank)
+
+
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_a_postbox_of_one_account_with_a_variant_switch_reads_only_that_account(bank, variant):
+    bank.accounts = ["Alex Muster"]
+    bank.sections = "before"
+    bank.section_mark = "none"
+    bank.section_labels = [variant, "Benachrichtigungen"]
+    rows = listing(bank)
+    assert [(r["title"], r["tab"], r["account_folder"]) for r in rows] ==         [("Kontoauszug 01/2031", "", "")]
+    assert site.accounts_read() == [1]
+    assert site.tabs_not_read() == []
+    assert not section_followed(bank)
+    assert all(method == "GET" for method, _url in bank.requests)
+    assert bank.tab_page.evaluate("window.clicked") is False
+
+
+def test_a_section_word_run_into_hidden_words_is_no_token_and_its_row_stops(bank):
+    bank.accounts = ["Alex Muster"]
+    bank.sections = "before"
+    bank.section_mark = "none"
+    bank.section_labels = ["Post-Box" + SQUEEZED % "aktuelle Seite", "Benachrichtigungen"]
+    rows = listing(bank)
+    assert [(r["tab"], r["account_folder"]) for r in rows] == [("", "")]
+    assert site.tabs_not_read() == [
+        "a row of account tabs also holds a link to a Postbox section"]
+    assert not section_followed(bank)
+
+
+def test_thirty_variant_switches_are_counted_within_the_census_limit(bank):
+    bank.sections = "before"
+    bank.section_mark = "none"
+    bank.section_labels = list(OBERSTK)
+    bank.section_boxes = 30
+    bank.tab_page.goto(site.URLS["documents"])
+    census = site.postbox_census(bank.tab_page)
+    assert census["account_tab_bars"] == 1
+    assert 0 < census["account_tab_section_bars"] <= site._CENSUS_LIMIT
+    per_bar = census["account_tab_section_labels_per_bar"]
+    assert all(type(n) is int and 0 <= n <= site._CENSUS_LIMIT for n in per_bar)
+    assert {r["tab"] for r in listing(bank)} == {"", "Mia Muster"}
