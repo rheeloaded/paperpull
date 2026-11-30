@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-11-30
+
+One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a
+message the bank does not already show as read, since opening one may
+mark it read. ING reads every account beside a section switch whose
+labels carry a count or a state word, and Strike keeps your statements
+when it will not list tax forms. Tualatin Water stops failing a bill that
+has aged off Activity, Chase reads a card year with no statement as empty
+when Chase says so, and Ziply Fiber says what a statement id it cannot
+read looks like.
+
 ### Added
 - **BBVA Germany, the web Postfach (#209).** It reads the Postfach through
   the portal's own client from inside the signed-in page, page by page, and
@@ -80,7 +91,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
   list could not be read, and nothing is recorded against any bill. Login
   says when it could not read Activity, the tab having gone included, and
   ends as a Login that did not prove a session.
-### Fixed
 - **Chase reads a card year with no statement as empty when Chase says so
   (#124 and #256, thanks @crazyhorse90210 and @dertbv).** A card with no
   statement in a year draws no row for it, and the run waited for one, said
@@ -95,7 +105,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
   with no statement in any year the run reads, since the answer is tied
   to the card only through that card's own statements in another year.
   So does a run on the last or first day of a year.
-### Fixed
 - **Ziply Fiber says what a statement id it cannot read looks like (#251,
   thanks @crazyhorse90210).** Billing listed every statement, and the run
   stopped at the first, whose id is not all digits and whose PDF address
