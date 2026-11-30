@@ -572,11 +572,16 @@ class WhyStopped(unittest.TestCase):
         # What a Billing that did not finish loading says (#251).
         stall = {"times loaded", "api requests seen", "customer contact seen", "bill statements seen"}
         tmp = Path(tempfile.mkdtemp())
+        # The id's shape and the address's other keys, one group (#251).
+        shape = set(site.statement_facts({"id": "1", "url": "u", "date": "d"}, "c", 1, 1)["shape"])
+        asked = docs.App._stop_facts(site.ListStopped("x", None, {"check": site.UNREADABLE_ID}))
+        ask = {k: v for k, v in asked.items() if k != "list stop"}
         extra = {"list stop": {k: True for k in sorted(keys)}, "other": {k: True for k in sorted(others)},
-                 "loading": {k: True for k in sorted(stall)},
-                 "checks": {f"c{i}": c for i, c in enumerate(sorted(checks))}}
+                 "loading": {k: True for k in sorted(stall)}, "shape": {k: True for k in sorted(shape)},
+                 "checks": {f"c{i}": c for i, c in enumerate(sorted(checks))}, **ask}
         # The failure file keeps 20 keys of a dict and drops the rest.
         self.assertLessEqual(len(keys), 20)
+        self.assertLessEqual(len(shape), 20)
         with redirect_stdout(io.StringIO()):
             path = failure.write_failure(tmp, command="discover", step="read the documents list",
                                          reason="the list stopped partway", provider="Ziply Fiber",
@@ -587,6 +592,9 @@ class WhyStopped(unittest.TestCase):
         self.assertEqual(set(got["loading"]), {k.replace(" ", "_") for k in stall})
         self.assertEqual(set(got["checks"].values()), checks)
         self.assertIn(STALLED, checks)
+        self.assertEqual(set(got["shape"]), {k.replace(" ", "_") for k in shape})
+        self.assertTrue(ask)
+        self.assertEqual({k: got[k.replace(" ", "_")] for k in ask}, ask)
 
     def test_several_accounts_and_an_address_written_otherwise_say_so(self):
         stop = site.SeveralAccounts(2)
@@ -1172,6 +1180,384 @@ class BillingStalls(unittest.TestCase):
         with self.assertRaises(site.SeveralAccounts):
             site.collect_download_docs(page)
         self.assertEqual(page.loads, 1)
+
+
+PDF_AT = "https://ziplyfiber.com/api/myacc/billinginvoice?invoiceId="
+# The id shape facts and the address key facts a stop carries, grouped
+# under one key so the failure file's 20 keys of a dict keep them all.
+SHAPE_KEYS = {"id has letters", "id has letters not small", "id has small letters", "id has a minus",
+              "id has an under line", "other address keys", "other address key names"}
+ODD_ID = "AB12cd34"
+
+
+def odd_row(inv=ODD_ID, more="&zqvxkw=7&page=2", day="2026-07-13"):
+    return dict(stmt(day, inv), url=PDF_AT + str(inv) + more)
+
+
+def nulls(value, path=""):
+    """Every place in a read back file that holds null."""
+    if value is None:
+        return [path]
+    if isinstance(value, dict):
+        return [p for k, v in value.items() for p in nulls(v, f"{path}/{k}")]
+    if isinstance(value, list):
+        return [p for i, v in enumerate(value) for p in nulls(v, f"{path}/{i}")]
+    return []
+
+
+def widest(value):
+    """The most keys any dict in a read back file holds."""
+    if isinstance(value, dict):
+        return max([len(value)] + [widest(v) for v in value.values()])
+    if isinstance(value, list):
+        return max([0] + [widest(v) for v in value])
+    return 0
+
+
+class IdShape(unittest.TestCase):
+    """The 0.72.0 failure file stopped at a statement whose id is 8
+    characters and not all digits, with a PDF address carrying query keys
+    besides invoiceId (#251). Which characters and which keys was not said,
+    so the file now says the id's shape and the other keys' names, masked,
+    and the message asks for the file. Nothing refused before is taken."""
+
+    def setUp(self):
+        site._RUN.clear()
+        site.set_private_words([])
+
+    def stop(self, rows):
+        with self.assertRaises(site.ListStopped) as stop:
+            site.bills_of(answer(rows), FAKE_ACCOUNT)
+        return stop.exception
+
+    def shape(self, rows):
+        return plain(self.stop(rows).facts["shape"])
+
+    def _discover(self, page, app=None):
+        app = app or make_app(tempfile.mkdtemp(), "--discover")
+        app.check_session = lambda p: None
+        app._on_its_site = lambda: page
+        with redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit) as ended:
+            app.cmd_discover()
+        self.assertEqual(ended.exception.code, 1)
+        return app, said.getvalue()
+
+    def failure_file(self, app):
+        files = list(app.paths.diagnostics.glob("failure-*.json"))
+        self.assertEqual(len(files), 1)
+        return json.loads(files[0].read_text(encoding="utf-8"))
+
+    def _everything(self, page):
+        """One Discover and one Diagnose over `page`, with what they wrote
+        under the output folder, printed and logged from every logger."""
+        seen = io.StringIO()
+        handler = logging.StreamHandler(seen)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        old = root.level
+        root.setLevel(logging.DEBUG)
+        try:
+            app, said = self._discover(page)
+            app.page = lambda: page
+            with redirect_stdout(io.StringIO()) as more:
+                app.cmd_diagnose()
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(old)
+        written = "".join(p.read_text(errors="ignore") for p in app.paths.root.rglob("*") if p.is_file())
+        return app, said + more.getvalue() + seen.getvalue(), written
+
+    # The bug and the new facts
+
+    def test_the_tester_statement_says_its_id_shape(self):
+        stop = self.stop([odd_row()])
+        f = plain(stop.facts)
+        self.assertEqual((f["check"], f["statement"], f["statements"]), (site.UNREADABLE_ID, 1, 1))
+        self.assertEqual((f["id length"], f["id is a number"]), (8, False))
+        s = plain(f["shape"])
+        self.assertEqual((s["id has letters"], s["id has letters not small"], s["id has small letters"],
+                          s["id has a minus"], s["id has an under line"]), (True, True, True, False, False))
+
+    def test_each_id_shape_says_its_own_yes(self):
+        names = ("id has letters", "id has letters not small", "id has small letters", "id has a minus",
+                 "id has an under line")
+        for inv, want in (("ABCD1234", (True, True, False, False, False)),
+                          ("abcd1234", (True, False, True, False, False)),
+                          ("1234-5678", (False, False, False, True, False)),
+                          ("1234_5678", (False, False, False, False, True))):
+            s = self.shape([odd_row(inv, more="")])
+            self.assertEqual(tuple(s[n] for n in names), want, inv)
+        stop = self.stop([odd_row("12345678", more="&zqvxkw=1")])
+        self.assertEqual(stop.facts["check"], site.NOT_ITS_PDF)
+        s = plain(stop.facts["shape"])
+        self.assertEqual(tuple(s[n] for n in names), (False,) * 5)
+
+    def test_the_other_address_keys_are_named_masked_and_never_valued(self):
+        s = self.shape([odd_row()])
+        self.assertEqual(s["other address keys"], 2)
+        self.assertEqual(s["other address key names"], {"aaaaaa": 1, "page": 1})
+        flat = json.dumps(s)
+        for word in ("zqvxkw", "invoiceId", "invoiceid", ODD_ID, ODD_ID.lower(), '"7"', '"2"'):
+            self.assertNotIn(word, flat, word)
+
+    def _private_names(self):
+        coded = "".join("%%%02X" % ord(c) for c in FAKE_ACCOUNT)
+        names = (FAKE_ACCOUNT, coded, FAKE_ACCOUNT[-4:], "Example", ODD_ID)
+        return odd_row(more="".join(f"&{n}=4417q" for n in names)), coded
+
+    def test_a_private_key_name_is_masked_everywhere(self):
+        row, coded = self._private_names()
+        app, said, written = self._everything(Page(rows=[row]))
+        names = self.failure_file(app)["extra"]["list_stop"]["shape"]["other_address_key_names"]
+        self.assertTrue(names)
+        for name in names:
+            self.assertRegex(name, r"^[a9_]+$", name)
+        for word in (FAKE_ACCOUNT, coded, "Example", ODD_ID, ODD_ID.lower(), "4417q", FAKE_TOKEN):
+            self.assertNotIn(word, said + written, word)
+        diagnostics = "".join(p.read_text(errors="ignore") for p in app.paths.diagnostics.rglob("*")
+                              if p.is_file())
+        self.assertNotIn(FAKE_ACCOUNT[-4:], diagnostics)
+
+    def test_the_written_file_keeps_every_fact_whole(self):
+        app, said = self._discover(Page(rows=[odd_row()]))
+        report = self.failure_file(app)
+        got = report["extra"]["list_stop"]
+        want = set(site.statement_facts({"id": "1", "url": "u", "date": "d"}, "c", 1, 1))
+        self.assertEqual(set(got), {k.replace(" ", "_") for k in want} | {"listed_before_it_stopped"})
+        self.assertEqual(set(got["shape"]), {k.replace(" ", "_") for k in SHAPE_KEYS})
+        self.assertEqual(got["shape"]["other_address_key_names"], {"aaaaaa": 1, "page": 1})
+        self.assertEqual(nulls(report["extra"]), [])
+        self.assertLessEqual(widest(report), 20)
+
+    # Nothing refused before is accepted
+
+    def test_every_id_refused_before_still_stops_the_list(self):
+        for inv in (ODD_ID, "x1", "1234-5678", "1234_5678", "123", "1234567890123", " 12345678",
+                    "１２３４５６７８", "123456789012\n"):
+            stop = self.stop([odd_row(inv, more="")] + ROWS)
+            self.assertEqual(stop.facts["check"], site.UNREADABLE_ID, repr(inv))
+            self.assertEqual(stop.docs, [], repr(inv))
+
+    ODD_URLS = ("&zqvxkw=1", "&token=abc", "&invoiceId=50000009")
+
+    def test_a_number_id_with_another_address_key_still_stops(self):
+        for more in self.ODD_URLS:
+            stop = self.stop([odd_row("50000009", more=more)] + ROWS)
+            self.assertEqual(stop.facts["check"], site.NOT_ITS_PDF, more)
+            self.assertEqual(stop.docs, [], more)
+
+    def test_no_odd_id_or_address_makes_a_pdf_address(self):
+        for inv in (ODD_ID, "x1", "1234-5678", "1234_5678", "123", "1234567890123", " 12345678",
+                    "１２３４５６７８", "123456789012\n"):
+            self.assertEqual(site.invoice_url(inv), "", repr(inv))
+            # urlsplit drops a newline, so that address alone reads as its
+            # id without it. is_download_url is only asked of what
+            # invoice_url built, and invoice_url refuses the id first.
+            if not inv.endswith("\n"):
+                self.assertFalse(site.is_download_url(PDF_AT + inv), repr(inv))
+        for more in self.ODD_URLS:
+            self.assertFalse(site.is_download_url(PDF_AT + "50000009" + more), more)
+        self.assertIsNone(site.BILL_ID_RE.fullmatch("bill-1234-AB12cd34"))
+        page = Page()
+        out = Path(tempfile.mkdtemp()) / "bill.pdf"
+        self.assertFalse(site.download_bill(page, None, "2026-07-13", out, href=site.DOWNLOAD_PATH,
+                                            document_id="bill-1234-AB12cd34"))
+        self.assertEqual(page.asked, [])
+        self.assertFalse(out.exists())
+
+    def test_a_plain_list_still_reads_whole(self):
+        got = site.bills_of(answer(ROWS), FAKE_ACCOUNT)
+        self.assertEqual([d.title for d in got], ["Ziply Fiber Bill 2026-10-13", "Ziply Fiber Bill 2026-09-13",
+                                                  "Ziply Fiber Bill 2026-08-13"])
+        self.assertEqual([d.document_id for d in got],
+                         ["bill-1234-50000003", "bill-1234-50000002", "bill-1234-50000001"])
+        row = dict(stmt("2026-08-13", 50000001), url=PDF_AT + "50000001")
+        self.assertEqual([d.document_id for d in site.bills_of(answer([row]), FAKE_ACCOUNT)],
+                         ["bill-1234-50000001"])
+
+    # Adverse and malformed rows
+
+    def test_odd_ids_and_addresses_never_crash_or_leak(self):
+        long_id = "Q" * 300
+        for inv in (None, "", {"zebulon": 4417}, ["zebulon"], True, long_id):
+            for url in (None, 4417, "http://[::1", PDF_AT.split("?")[0], PDF_AT + "1&zqvxkw=4417"):
+                row = {"status": "CLOSED", "date": "2026-07-13", "amount_due": "4417.17", "id": inv, "url": url}
+                facts = site.statement_facts(row, site.UNREADABLE_ID, 1, 1)
+                self.assertEqual((facts["check"], facts["statement"], facts["statements"]),
+                                 (site.UNREADABLE_ID, 1, 1))
+                shape = facts["shape"]
+                for k, v in shape.items():
+                    if k == "other address key names":
+                        self.assertTrue(all(type(n) is int for n in v.values()), (inv, url))
+                    else:
+                        self.assertIn(type(v), (bool, int), (k, inv, url))
+                flat = json.dumps(facts, default=str)
+                for word in ("zebulon", "4417", long_id):
+                    self.assertNotIn(word, flat, (inv, url))
+                stop = self.stop([row])
+                self.assertIn(stop.facts["check"], (site.UNREADABLE_ID, site.NOT_ITS_PDF), (inv, url))
+
+    def test_repeated_blank_and_many_names_are_counted_not_listed_whole(self):
+        s = self.shape([odd_row("50000009", more="&a=1&a=2&=5")])
+        self.assertEqual(s["other address key names"], {"a": 1})
+        self.assertEqual(s["other address keys"], 1)
+        many = "".join(f"&{'q' * n}=1" for n in range(1, 31))
+        s = self.shape([odd_row("50000009", more=many)])
+        self.assertEqual(s["other address keys"], 30)
+        self.assertLessEqual(len(s["other address key names"]), 12)
+        app, said = self._discover(Page(rows=[odd_row(more=many)]))
+        report = self.failure_file(app)
+        self.assertEqual(report["extra"]["list_stop"]["shape"]["other_address_keys"], 30)
+        self.assertEqual(nulls(report["extra"]), [])
+        self.assertLessEqual(widest(report), 20)
+
+    def test_facts_that_cannot_be_taken_still_ask_for_the_file(self):
+        original = site.statement_facts
+        site.statement_facts = lambda *a, **k: 1 / 0
+        try:
+            stop = self.stop([odd_row()])
+        finally:
+            site.statement_facts = original
+        self.assertEqual(stop.facts, {"check": site.UNREADABLE_ID, "statement": 1, "statements": 1})
+        extra = docs.App._stop_facts(stop)
+        self.assertEqual(extra["report number"], 251)
+        self.assertEqual(extra["list stop"]["check"], site.UNREADABLE_ID)
+
+    def test_what_was_read_before_the_odd_statement_is_kept_and_the_list_not_whole(self):
+        rows = ROWS[:2] + [odd_row()]
+        self.assertEqual(len(self.stop(rows).docs), 2)
+        app, said = self._discover(Page(rows=rows))
+        self.assertEqual(sorted(r["document_id"] for r in app.discovery.data.values()),
+                         ["bill-1234-50000002", "bill-1234-50000003"])
+        note = json.loads((app.paths.root / "last-listing.json").read_text(encoding="utf-8"))
+        self.assertIs(note["complete"], False)
+
+    # The message and the file ask for #251
+
+    def test_discover_asks_for_the_file_on_issue_251(self):
+        page = Page(rows=[odd_row()])
+        app, said = self._discover(page)
+        folded = " ".join(said.split())
+        self.assertIn("in a form this app does not read yet", folded)
+        self.assertIn("issue #251", folded)
+        extra = self.failure_file(app)["extra"]
+        self.assertEqual(extra["report_number"], 251)
+        self.assertEqual(extra["id_form"], "a form this app does not read yet")
+        self.assertEqual(extra["asked"], "please send this file to report")
+        self.assertEqual((page.lists_asked(), page.bills_asked()), (1, []))
+
+    def test_the_same_stop_while_a_bill_is_sought_asks_too(self):
+        app = make_app(tempfile.mkdtemp(), "--resume")
+        stop = self.stop([odd_row()])
+        with redirect_stdout(io.StringIO()) as said:
+            try:
+                app.list_changed(stop)
+            except SystemExit:
+                pass
+        self.assertIn("issue #251", " ".join(said.getvalue().split()))
+        extra = self.failure_file(app)["extra"]
+        self.assertEqual(extra["report_number"], 251)
+        self.assertEqual(extra["list_stop"]["shape"]["other_address_key_names"], {"aaaaaa": 1, "page": 1})
+
+    def test_a_stop_after_an_earlier_failure_file_asks_for_the_next_discover(self):
+        """A run writes one failure file. When an earlier one was written,
+        this stop's shape is in no file, so the ask is for the next
+        Discover's file and never for "that file"."""
+        app = make_app(tempfile.mkdtemp(), "--resume")
+        with redirect_stdout(io.StringIO()):
+            app.write_failure("open the receipt", "something else went wrong")
+        stop = self.stop([odd_row()])
+        with redirect_stdout(io.StringIO()) as said:
+            try:
+                app.list_changed(stop)
+            except SystemExit:
+                pass
+        folded = " ".join(said.getvalue().split())
+        self.assertIn("run Discover again and attach the file it writes to issue #251", folded)
+        self.assertNotIn("attach that file", folded)
+        self.assertNotIn("extra", self.failure_file(app))
+
+    def test_every_word_of_the_facts_and_the_ask_is_on_the_list_unchanged(self):
+        """The facts and the ask are spelled in words the core list already
+        holds, and this fix adds no word to it (#251 review). A word added
+        there would be kept in every app's recordings and Diagnose."""
+        import subprocess
+        from paperpull_core import words
+        root = HERE.parent.parent
+        try:
+            base = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=root, capture_output=True,
+                                  text=True, timeout=30).stdout.strip()
+            source = subprocess.run(["git", "show", f"{base}:core/paperpull_core/words.py"], cwd=root,
+                                    capture_output=True, text=True, encoding="utf-8", timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            source = ""
+        if not base or not source:
+            self.skipTest("no git history of origin/main here")
+        then = {}
+        exec(compile(source, "words_at_origin_main.py", "exec"), then)
+        self.assertEqual(words.KNOWN, then["KNOWN"])
+        self.assertEqual(words.KINDS, then["KINDS"])
+        facts = site.statement_facts(odd_row(), site.UNREADABLE_ID, 1, 1)
+        ask = docs.App._issue_ask(site.ListStopped("x", None, {"check": site.UNREADABLE_ID}))
+        said = list(facts) + list(facts["shape"]) + list(ask) + [v for v in ask.values() if isinstance(v, str)]
+        for text in said:
+            self.assertEqual(words.shape(text), text, text)
+
+    def test_the_other_stops_print_what_they_did(self):
+        cases = {
+            "not its pdf": (Page(rows=[odd_row("50000009", more="&zqvxkw=1")]), "is not its own PDF"),
+            "not a day": (Page(rows=[stmt("7/13/2026", "50000009")]), "is not a calendar date"),
+            "twice": (Page(rows=ROWS + [stmt("2026-07-13", "50000003")]), "two statements carry one id"),
+            "two accounts": (Page(accounts=(FAKE_ACCOUNT, OTHER_ACCOUNT)), "asked about 2 accounts"),
+            "stalled": (StallsFor(2), "did not finish loading"),
+        }
+        for name, (page, line) in cases.items():
+            site._RUN.clear()
+            app, said = self._discover(page)
+            folded = " ".join(said.split())
+            self.assertIn(line, folded, name)
+            self.assertNotIn("#251", folded, name)
+            self.assertNotIn("does not read yet", folded, name)
+            self.assertNotIn("report_number", self.failure_file(app)["extra"], name)
+
+    # Diagnose
+
+    def test_diagnose_writes_the_shape_and_the_masked_names(self):
+        row, coded = self._private_names()
+        row["amount_due"] = "4417.17"
+        app, said, written = self._everything(Page(rows=[row]))
+        found = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
+        got = plain(found["list_stop"])
+        self.assertEqual(got["check"], site.UNREADABLE_ID)
+        s = plain(got["shape"])
+        self.assertEqual((s["id has letters"], s["id has letters not small"], s["other address keys"]), (True, True, 4))
+        for name in s["other address key names"]:
+            self.assertRegex(name, r"^[a9_]+$", name)
+        for word in (FAKE_ACCOUNT, coded, "Example", ODD_ID, ODD_ID.lower(), "4417", FAKE_TOKEN):
+            self.assertNotIn(word, written, word)
+
+    # Privacy across every output
+
+    def test_one_canary_run_leaves_nothing_of_the_statement_anywhere(self):
+        row = odd_row("QZ44kw17", more=f"&zqvxkw=4417q&{FAKE_ACCOUNT}=4417q")
+        row["amount_due"] = "4417.17"
+        app, said, written = self._everything(Page(rows=ROWS[:1] + [row]))
+        # The names were written, masked, so the scan below covers them.
+        self.assertIn('"other_address_key_names"', written)
+        for word in ("QZ44kw17", "qz44kw17", "zqvxkw", "4417", FAKE_ACCOUNT, FAKE_TOKEN, "fake-token"):
+            self.assertNotIn(word, said + written, word)
+
+    # Retried and interrupted runs
+
+    def test_two_runs_write_the_same_facts_whatever_the_key_order(self):
+        got = []
+        for more in ("&zqvxkw=7&page=2&tok=1", "&tok=1&page=2&zqvxkw=7"):
+            site._RUN.clear()
+            app, said = self._discover(Page(rows=[odd_row(more=more)]))
+            got.append(self.failure_file(app)["extra"]["list_stop"])
+        self.assertEqual(got[0], got[1])
+        names = list(got[0]["shape"]["other_address_key_names"])
+        self.assertEqual(names, sorted(names))
 
 
 if __name__ == "__main__":

@@ -503,12 +503,19 @@ class App:
                 print("\n!! Ziply Fiber's Billing page did not finish loading, even when it was")
                 print("   opened again, so nothing was listed and this run stops here.")
                 print("   Look at the browser window, and once Billing shows your bills, run it again.")
+            elif self._asks_for_251(stop):
+                # A statement id of a form this app does not read yet. Its
+                # shape is in the failure file, and #251 is where it is read.
+                print(f"\n!! The Ziply Fiber bill list stopped partway, since {stop}.")
+                print("   The statement's id is in a form this app does not read yet.")
+                print(f"   The {len(stop.docs)} bill(s) listed before it stopped are kept,")
+                print("   and this run stops rather than call the list read.")
             else:
                 print(f"\n!! The Ziply Fiber bill list stopped partway, since {stop}.")
                 print(f"   The {len(stop.docs)} bill(s) listed before it stopped are kept,")
                 print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the documents list", reason,
-                               extra=self._stop_facts(stop))
+            wrote = self._write_stop_failure("read the documents list", reason, stop)
+            self._ask_for_251(stop, wrote)
             raise SystemExit(1)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
@@ -668,13 +675,52 @@ class App:
         ])
 
     @staticmethod
+    def _asks_for_251(stop) -> bool:
+        """Whether the list stopped on a statement id this app does not read
+        yet, which issue #251 asks for the failure file of."""
+        return (getattr(stop, "facts", None) or {}).get("check") == site.UNREADABLE_ID
+
+    @staticmethod
+    def _issue_ask(stop) -> dict:
+        """What the failure file and Diagnose say beside such a stop, in
+        words a failure file keeps and the issue's number as a count."""
+        if not App._asks_for_251(stop):
+            return {}
+        return {Fixed("id form"): Fixed("a form this app does not read yet"),
+                Fixed("asked"): Fixed("please send this file to report"),
+                Fixed("report number"): 251}
+
+    def _write_stop_failure(self, step: str, reason: str, stop) -> bool:
+        """The failure file for a stopped list, and whether it is this
+        stop's own. A run writes one failure file, so a stop after an
+        earlier one writes none."""
+        before = self.stats.get("failure_files")
+        self.write_failure(step, reason, extra=self._stop_facts(stop))
+        return not before and bool(self.stats.get("failure_files"))
+
+    def _ask_for_251(self, stop, wrote: bool) -> None:
+        """Ask for the failure file on #251 when the list stopped on a
+        statement id this app does not read yet. When this run wrote no file
+        of that stop, the file to send is the next Discover's."""
+        if not self._asks_for_251(stop):
+            return
+        print("  A statement's id is in a form this app does not read yet.")
+        if wrote:
+            print("  Please attach that file to issue #251 on GitHub, so a later version")
+            print("  can read statements like this one.")
+        else:
+            print("  This run's file was written before, about something else. Please run")
+            print("  Discover again and attach the file it writes to issue #251 on GitHub.")
+
+    @staticmethod
     def _stop_facts(stop) -> Optional[dict]:
         """Which check stopped the list and the facts it gave, yes or no
         and counts only, with how many bills were listed before it, for the
-        failure file (#251)."""
+        failure file (#251). A statement id this app does not read yet
+        also carries the ask for the file (_issue_ask)."""
         facts = dict(getattr(stop, "facts", None) or {})
         facts[Fixed("listed before it stopped")] = len(getattr(stop, "docs", None) or [])
-        return {"list stop": facts}
+        return {"list stop": facts, **App._issue_ask(stop)}
 
     def list_changed(self, stop) -> None:
         """Stop the run because the list could not be read again while a
@@ -682,8 +728,8 @@ class App:
         leaves as one whose list did not end whole, which only a run that
         lists carries on from (listing.read_again_stopped)."""
         log.info("the list could not be read again: %s", stop)
-        self.write_failure("read the documents list again", "the list changed or stopped",
-                           extra=self._stop_facts(stop))
+        wrote = self._write_stop_failure("read the documents list again", "the list changed or stopped", stop)
+        self._ask_for_251(stop, wrote)
         listing.read_again_stopped(self, (
             "The Ziply Fiber bill list could not be read again, so this "
             "run stops here."))
@@ -1032,6 +1078,7 @@ class App:
             if not found and isinstance(site.open_stop(), site.ListStopped):
                 # Why Billing did not open, as the failure file says it (#251).
                 info["list_stop"] = self._stop_facts(site.open_stop())["list stop"]
+                info.update(self._issue_ask(site.open_stop()))
             info["landed_on"] = site.redact(page.url)
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
@@ -1071,6 +1118,7 @@ class App:
             if isinstance(e, site.ListStopped):
                 # Which check stopped the list, as the failure file says it.
                 info["list_stop"] = self._stop_facts(e)["list stop"]
+                info.update(self._issue_ask(e))
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)

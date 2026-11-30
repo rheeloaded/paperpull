@@ -91,6 +91,7 @@ from paperpull_core.dates import last_day as _last_day
 from paperpull_core.dates import checked as _checked_date
 from paperpull_core.dates import full_year as _full_year
 from paperpull_core.words import Fixed
+from paperpull_core.words import shape as _shape
 from paperpull_core.words import words_for as _words_for
 
 log = logging.getLogger("ziply_docs.site")
@@ -655,13 +656,59 @@ _WITH_TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]")
 _MONTH_FIRST_RE = re.compile(r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}")
 
 
+# How many of a PDF address's other key names a stop carries. The count
+# beside them says how many there were in all.
+_NAMES_KEPT = 12
+
+
+def _id_shape(value) -> dict:
+    """Which kinds of character an id holds, yes or no each, never the id.
+    An id that is neither text nor a number holds none of them."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        inv = ""
+    else:
+        inv = str(value)
+    # In words already on the core list, so the file reads them plainly.
+    # A capital is a letter not small, a dash a minus, an underscore an
+    # under line.
+    return {Fixed("id has letters"): any(c.isalpha() for c in inv),
+            Fixed("id has letters not small"): any(c.isupper() for c in inv),
+            Fixed("id has small letters"): any(c.islower() for c in inv),
+            Fixed("id has a minus"): "-" in inv,
+            Fixed("id has an under line"): "_" in inv}
+
+
+def _key_names(q: dict, inv: str) -> dict:
+    """The names of a PDF address's query keys besides invoiceId, each as
+    the core word list writes it, so a name off the list leaves as its
+    shape. A name that holds the id or a private word is shaped letter for
+    letter whatever the list says. Each shape counts the names written as
+    it, in a stable order, never a value. A blank name is left out."""
+    hidden = {w.lower() for w in [inv] + list(private_words()) if w}
+    got = {}
+    for name in q:
+        if not name or name == "invoiceId":
+            continue
+        if any(h in name.lower() for h in hidden):
+            shaped = "".join("9" if c.isdigit() else "a" if c.isalpha() else "_" for c in name)
+        else:
+            shaped = _shape(name, _words())
+        key = re.sub(r"[^a-z0-9]+", "_", shaped.lower())[:40] or "_"
+        got[key] = got.get(key, 0) + 1
+    return {k: got[k] for k in sorted(got)[:_NAMES_KEPT]}
+
+
 def statement_facts(row, check: str, at: int, of: int) -> dict:
     """What one statement the list stopped on looks like, as yes or no and
     counts only, never its id, address, date or amount. `at` is its place
     in the list from 1, `of` the list's length. "address written otherwise"
     is an address whose parts are all right that still is not written as
     the bill's own PDF address, a fragment or an escape say. Every key is
-    words a failure file keeps as they are (test_every_fact_and_check_comes_back_whole)."""
+    words a failure file keeps as they are (test_every_fact_and_check_comes_back_whole).
+
+    "shape" says which kinds of character the id holds and how many other
+    keys the PDF address carries, with their names masked by the word list
+    (#251). It is one key, since a failure file keeps 20 keys of a dict."""
     facts = {"check": check, "statement": at, "statements": of}
     if not isinstance(row, dict):
         return facts
@@ -691,6 +738,13 @@ def statement_facts(row, check: str, at: int, of: int) -> dict:
         parts and parts.scheme == "https" and parts.netloc == "ziplyfiber.com"
         and parts.path == DOWNLOAD_PATH and facts["address names this id"]
         and set(q) == {"invoiceId"} and url != invoice_url(inv))
+    # The names come from the page, so they stay plain strings, never
+    # Fixed, and every file shapes them again on the way out.
+    names = _key_names(q, inv)
+    shape = _id_shape(row.get("id"))
+    shape[Fixed("other address keys")] = len({n for n in q if n and n != "invoiceId"})
+    shape[Fixed("other address key names")] = names
+    facts["shape"] = shape
     return facts
 
 
