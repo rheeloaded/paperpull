@@ -1135,6 +1135,20 @@ class NoLongerListed(unittest.TestCase):
         self.assertEqual(app.progress.get(GONE)["state"], "Completed")
         self.assertTrue(app.progress.get(GONE)["downloaded_ok"])
 
+    def test_a_pilot_passes_over_it_and_is_not_failed_by_it(self):
+        """A pilot chooses among the bills it can take, so a bill Activity
+        no longer lists never fails the gate and never takes the place of
+        one it could save."""
+        self.marked()
+        app = self.app("--pilot", "--year", "2026", page=BillPage(rows=DROPPED))
+        app.config["pilot_count"] = 5
+        self.quietly(app.cmd_pilot)
+        self.assertNotIn(site.print_url("10000001"), self.page.asked)
+        self.assertEqual(app.progress.get("id:10000003")["state"], "Completed")
+        self.assertEqual(app.progress.get("id:10000002")["state"], "Completed")
+        self.assertEqual(self.state(app), (NLL, NLL))
+        self.assertEqual(app.stats["failed"], 0)
+
     def test_a_retried_discovery_marks_it_once(self):
         self.marked()
         app = self.discover(DROPPED)

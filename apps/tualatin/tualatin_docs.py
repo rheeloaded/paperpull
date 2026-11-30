@@ -852,7 +852,12 @@ class App:
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
         self.cmd_discover()
-        docs = self._select(limit=self.config.get("pilot_count", 5))
+        # The pilot chooses among the bills it can take. One Activity no
+        # longer lists has nothing to fetch, so it never fails the gate and
+        # never takes the place of one that could be saved (#250).
+        count = self.config.get("pilot_count", 5)
+        docs = [d for d in self._select(limit=0) if not self._unlisted(d)]
+        docs = docs[:count] if count else docs
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
