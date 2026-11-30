@@ -1,0 +1,80 @@
+# BBVA Germany
+
+Downloads existing PDFs from the web Postfach, including account statements
+and PDF attachments to bank communications. It follows the Postfach's
+pagination across the available history. Requested in
+[issue #209](https://github.com/rheeloaded/paperpull/issues/209).
+
+The default CDP port is **9317**. Run setup once with Python 3.11 or later.
+
+```sh
+./paperpull --root ./apps bbva setup
+```
+
+```sh
+cp apps/bbva/config.example.json apps/bbva/config.json
+```
+
+```sh
+./paperpull --root ./apps bbva login
+```
+
+Sign in yourself and leave the BBVA web window open.
+
+```sh
+./paperpull --root ./apps bbva discover
+```
+
+```sh
+./paperpull --root ./apps bbva pilot
+```
+
+Use `all` for a full download, `resume` to continue an interrupted run, and
+`verify` to check saved PDFs. The local progress file lets later runs skip
+documents already downloaded.
+
+PaperPull uses the signed-in portal client for GET requests to the Postfach
+list, message details and PDF endpoints. It leaves the portal's separate
+mark-as-read action alone. A message's details are asked for only when a
+run needs them, newest first, one at a time with a pause between, never
+for a year the run leaves out, never past a Pilot's newest documents, and
+never by Diagnose. What they named is kept in `message-attachments.json`
+beside `progress.json`, and a message kept there is not asked for again to
+list it. A message is asked for again to take a PDF not saved yet, after a
+download of one of its PDFs failed, and on every list read while it holds
+an attachment that could not be read, since such a message is not kept. Whether asking for a
+message's details or its PDF marks it read at the bank has not been
+checked. Messages without attachments and attachments that are not PDFs
+are counted and said. An attachment that cannot be read is listed and fails
+with a note, and the next run asks for it again. The session and request
+headers stay in the browser.
+
+The list is read 20 messages a page, following the bank's next page to its
+end. A last page of exactly 20 with no next page does not say whether the
+list goes on, so the list is then read once more from its start, 19 a
+page. That read ends on a shorter page, and the list is taken as whole
+only when it holds the very same messages. A bank that does not page 19
+at a time, a list that changed between the two reads, or a second read
+that also ends on a full page stops the listing, and the next run tries
+again. A sign-in that shows more than one customer stops the listing too,
+since only one has been seen.
+
+The portal's client is found among the `/js/icon-*.js` files the page
+loaded, and only when exactly one of them exports it. The portal loads more
+than the 250 files the browser keeps timings for before it asks for its
+list, so when the list request does not show, the signed-in BBVA tab is
+reloaded once with a larger timing buffer, raised on web.bbva.de only. A
+tab that is not the signed-in portal, or that shows a code prompt, is never
+reloaded, and a run reloads its tab at most once. Diagnose never reloads,
+and when the list request does not show it says to run Login or Discover
+first.
+
+The contributed version was run on the contributor's own account on
+2026-11-19. Discover found 24 PDFs on two pages with no errors, the first
+Pilot saved and verified two new PDFs and skipped three already saved, and
+the second saved nothing new, with no failures or stopped runs. All 24
+PDFs came inline. The version here, with the changes above, has not been
+run against the bank yet. Message attachments sent as links and the bank's
+own letters are covered by automated tests, and the linked case still
+needs a live example. A full download, other accounts and other product
+types have yet to be tested.
