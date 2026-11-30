@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+- **Tualatin Water stops failing a bill that has aged off Activity (#250,
+  thanks @crazyhorse90210).** Activity keeps a rolling window of bills, and
+  a bill that left it before it was saved was refused on every run after,
+  since no row carried it any more. Once Activity is read whole, a bill not
+  yet saved whose number it no longer lists is now marked No Longer Listed,
+  neither failed nor saved, and nothing is asked for it. A run that finds
+  it listed again tries it again. A saved bill is never touched, and a list
+  that stopped partway marks nothing. A bill not yet saved whose
+  Transaction Date moved takes its new date, so its next run finds its row.
+
 ## [0.72.0] - 2026-11-29
 
 Six new apps. Marcus by Goldman Sachs comes from @dertbv, and Ubiquiti

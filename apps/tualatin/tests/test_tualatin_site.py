@@ -989,6 +989,346 @@ class Orchestrator(unittest.TestCase):
             self.assertEqual(page.asked, [site.print_url("10000003"), site.print_url("10000002")], how)
 
 
+# Activity after its rolling window moved on, the oldest bill gone (#250).
+DROPPED = [r for r in ROWS if r["bills"] != ["/secure/MyBill/10000001"]]
+GONE = "id:10000001"
+NLL = docs.State.NO_LONGER_LISTED.value
+
+
+class MovedDay(BillPage):
+    """A print page for each listed bill, 10000002's of 9/1/2026."""
+
+    def evaluate(self, js, arg=None):
+        if arg is not None and arg[0] == site.print_url("10000002"):
+            self.asked.append(arg[0])
+            return {"status": 200, "type": "text/html; charset=utf-8",
+                    "html": self.printed.replace("8/31/2026", "9/1/2026"),
+                    "said": self.said.replace("8/31/2026", "9/1/2026"),
+                    "password": False, "dropped": [], "inlined": {"css": 1, "img": 0}}
+        return super().evaluate(js, arg)
+
+
+class NoLongerListed(unittest.TestCase):
+    """A bill not yet saved that Activity's rolling window no longer lists
+    (#250). The tester's oldest bill was refused with NO_SINGLE_ROW on
+    every run, since discovery kept it and Activity had nothing of it."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.seen = io.StringIO()
+
+    def app(self, *args, page=None):
+        app = make_app(self.tmp, *args)
+        app.check_session = lambda p: None
+        app._delay = lambda *a, **k: None
+        app._on_its_site = lambda: self.page
+        if page is not None:
+            self.page = page
+        return app
+
+    def quietly(self, call):
+        """Run `call` with stdout and every log line kept in self.seen, and
+        the inert render drawing each page."""
+        handler = logging.StreamHandler(self.seen)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        old = root.level
+        root.setLevel(logging.DEBUG)
+        try:
+            with redirect_stdout(self.seen), \
+                    mock.patch("paperpull_core.receipt_pdf.print_html_inert_to_pdf", side_effect=drawn):
+                return call()
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(old)
+
+    def discover(self, rows, *args, page=None):
+        app = self.app("--discover", *args, page=page or Page(rows=rows))
+        self.quietly(lambda: app.cmd_discover(quiet=True))
+        return app
+
+    def state(self, app, key=GONE):
+        return ((app.progress.get(key) or {}).get("state"), (app.discovery.get(key) or {}).get("state"))
+
+    def failures(self, app):
+        return sorted(app.paths.diagnostics.glob("failure-*.json"))
+
+    def setup_w(self):
+        """W: a whole discovery of ROWS, then the oldest bill refused with
+        NO_SINGLE_ROW by a run that met Activity without it, as in the
+        tester's file."""
+        self.discover(ROWS)
+        app = self.app("--all", "--yes", page=Page(rows=DROPPED))
+        doc = docs.Document.from_dict(app.discovery.get(GONE))
+        self.quietly(lambda: app.process([doc]))
+        rec = app.progress.get(GONE)
+        self.assertEqual(rec["state"], "Failed")
+        self.assertEqual(self.page.asked, [])
+        report = json.loads(self.failures(app)[-1].read_text(encoding="utf-8"))
+        self.assertEqual(report["reason"], site.NO_SINGLE_ROW)
+        return app
+
+    def marked(self):
+        """W, then a whole discovery of the two bills left (case 1)."""
+        self.setup_w()
+        return self.discover(DROPPED)
+
+    # -- the bug --------------------------------------------------------
+
+    def test_a_whole_discovery_without_the_bill_marks_it_no_longer_listed(self):
+        before = self.discover(ROWS)
+        kept = {k: dict(before.discovery.get(k)) for k in ("id:10000003", "id:10000002")}
+        self.setup_w()
+        app = self.discover(DROPPED)
+        self.assertEqual(self.state(app), (NLL, NLL))
+        for key, rec in kept.items():
+            self.assertEqual(app.discovery.get(key)["state"], rec["state"], key)
+            self.assertIsNone(app.progress.get(key), key)
+        from paperpull_core import listing
+        self.assertEqual(listing.last(app), listing.COMPLETE)
+
+    def test_a_run_all_asks_nothing_of_it_and_fails_nothing(self):
+        self.setup_w()
+        app = self.app("--all", "--yes", page=BillPage(rows=DROPPED))
+        files = self.failures(app)
+        self.quietly(lambda: app.cmd_run("all"))
+        self.assertEqual(sorted(self.page.asked),
+                         sorted([site.print_url("10000003"), site.print_url("10000002")]))
+        self.assertEqual(app.stats["failed"], 0)
+        self.assertEqual(app.stats["manual_review"], 0)
+        self.assertEqual(app.stats.get("no_longer_listed"), 1)
+        self.assertEqual(self.failures(app), files)
+        self.assertEqual({k: v["state"] for k, v in app.progress.data.items()},
+                         {"id:10000003": "Completed", "id:10000002": "Completed", GONE: NLL})
+        app.write_run_summary()
+        self.assertIn("No longer listed:          1", app.paths.run_summary.read_text(encoding="utf-8"))
+
+    def test_it_is_done_and_skipped_without_a_count_of_saved_or_failed(self):
+        app = self.marked()
+        doc = docs.Document.from_dict(app.discovery.get(GONE))
+        self.assertTrue(app._already_done(doc))
+        self.seen = io.StringIO()
+        self.quietly(lambda: app.process([doc]))
+        self.assertIn("no longer lists this bill", " ".join(self.seen.getvalue().split()))
+        self.assertEqual((app.stats["skipped_completed"], app.stats["failed"]), (0, 0))
+        self.assertEqual(app.stats.get("no_longer_listed"), 1)
+        self.assertEqual(self.page.asked, [])
+
+    def test_a_resume_asks_nothing_of_it(self):
+        self.marked()
+        app = self.app("--resume", page=BillPage(rows=DROPPED))
+        rec = dict(app.progress.get(GONE))
+        files = self.failures(app)
+        self.quietly(app.cmd_resume)
+        self.assertNotIn(site.print_url("10000001"), self.page.asked)
+        self.assertEqual(app.progress.get(GONE), rec)
+        self.assertEqual(app.stats["failed"], 0)
+        self.assertEqual(self.failures(app), files)
+
+    def test_a_discovery_that_lists_it_again_puts_it_back(self):
+        self.marked()
+        app = self.discover(ROWS)
+        self.assertEqual(self.state(app), ("Discovered", "Discovered"))
+        app = self.app("--all", "--yes", page=BillPage(rows=ROWS))
+        self.quietly(lambda: app.cmd_run("all"))
+        self.assertIn(site.print_url("10000001"), self.page.asked)
+        self.assertEqual(app.progress.get(GONE)["state"], "Completed")
+        self.assertTrue(app.progress.get(GONE)["downloaded_ok"])
+
+    def test_a_retried_discovery_marks_it_once(self):
+        self.marked()
+        app = self.discover(DROPPED)
+        self.assertEqual(self.state(app), (NLL, NLL))
+        self.assertEqual(app.progress.get(GONE)["notes"].count(docs.UNLISTED_NOTE), 1)
+
+    def test_redownload_does_not_ask_for_it_either(self):
+        self.marked()
+        app = self.app("--all", "--yes", "--redownload", page=BillPage(rows=DROPPED))
+        self.quietly(lambda: app.cmd_run("all"))
+        self.assertNotIn(site.print_url("10000001"), self.page.asked)
+        self.assertEqual(app.stats["failed"], 0)
+        self.assertEqual(self.state(app), (NLL, NLL))
+
+    # -- a discovery that did not read Activity whole marks nothing ---------
+
+    def assert_unmarked(self, page, *gone):
+        before = None
+        app = self.app("--discover", page=page)
+        before = json.dumps(app.progress.data, sort_keys=True)
+        # A list that stops, or a sign-out, ends the run on SystemExit. An
+        # answer that is not the table's, or a tab that cannot say where it
+        # is, fails the read outright, as before.
+        with self.assertRaises((SystemExit, AttributeError, RuntimeError)) as ended:
+            self.quietly(lambda: app.cmd_discover(quiet=True))
+        for key in gone or (GONE,):
+            self.assertNotIn(NLL, self.state(app, key), key)
+        self.assertEqual(json.dumps(app.progress.data, sort_keys=True), before)
+        return ended.exception
+
+    def test_a_pager_marks_nothing(self):
+        self.setup_w()
+        ended = self.assert_unmarked(Page(rows=DROPPED, extra={"pager": True}))
+        self.assertEqual(ended.code, 1)
+
+    def test_a_list_stopped_after_one_bill_marks_nothing(self):
+        self.setup_w()
+        rows = [payment("10/05/2026"), billing("09/30/2026", "10000003"),
+                {"cells": ["09/15/2026", "Late Fee", "", "$1.00", "$1.00"], "bills": []},
+                billing("08/31/2026", "10000002")]
+        self.assert_unmarked(Page(rows=rows), GONE, "id:10000002")
+
+    def test_an_activity_of_payments_only_marks_nothing(self):
+        self.setup_w()
+        self.assert_unmarked(Page(rows=[payment("10/05/2026")]), GONE, "id:10000002", "id:10000003")
+
+    def test_a_sign_out_marks_nothing(self):
+        self.setup_w()
+        self.assert_unmarked(Page(rows=DROPPED, settled=site.BASE + "/LoginRedirect.aspx"))
+
+    def test_an_unread_activity_marks_nothing(self):
+        for how in UNREAD:
+            self.tmp = tempfile.mkdtemp()
+            self.setup_w()
+            page = ListFailsAfterTheBill(how, rows=DROPPED)
+            page.failing = True
+            page.dead = how == "dead"
+            try:
+                self.assert_unmarked(page)
+            except AssertionError as e:
+                raise AssertionError(f"{how}: {e}")
+
+    def test_a_scoped_run_marks_by_what_activity_listed(self):
+        for scope in (("--start-date", "2026-08-01"), ("--year", "2025")):
+            self.tmp = tempfile.mkdtemp()
+            self.setup_w()
+            app = self.discover(ROWS, *scope)
+            self.assertEqual(self.state(app), ("Failed", "Failed"), scope)
+
+    # -- saved records are never touched ------------------------------------
+
+    def test_a_saved_bill_dropped_from_activity_stays_saved(self):
+        self.discover(ROWS)
+        app = self.app("--all", "--yes", page=BillPage(rows=ROWS))
+        self.quietly(lambda: app.cmd_run("all"))
+        rec = dict(app.progress.get(GONE))
+        self.assertEqual(rec["state"], "Completed")
+        pdfs = sorted(app.paths.root.rglob("*.pdf"))
+        app = self.discover(DROPPED)
+        self.assertEqual(app.progress.get(GONE), rec)
+        self.assertEqual(app.discovery.get(GONE)["state"], "Completed")
+        self.assertEqual(sorted(app.paths.root.rglob("*.pdf")), pdfs)
+        self.assertTrue(Path(rec["pdf_path"]).exists())
+
+    def test_a_record_downloaded_once_in_another_state_stays(self):
+        self.setup_w()
+        app = self.app("--discover", page=Page(rows=DROPPED))
+        app.progress.update(GONE, {"downloaded_ok": True})
+        rec = dict(app.progress.get(GONE))
+        self.quietly(lambda: app.cmd_discover(quiet=True))
+        self.assertEqual(app.progress.get(GONE), rec)
+        self.assertEqual(rec["state"], "Failed")
+
+    def test_a_review_copy_still_there_stays_and_one_gone_is_marked(self):
+        """A review copy still valid is kept as it is. One whose copy is gone
+        has nothing kept, so it is marked like any bill not saved."""
+        for still_there in (True, False):
+            self.tmp = tempfile.mkdtemp()
+            self.setup_w()
+            app = self.app("--discover", page=Page(rows=DROPPED))
+            copy = app.paths.manual_review / "review.pdf"
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(testkit.text_pdf(["Bill Details"], min_bytes=app.config["min_pdf_bytes"] + 100))
+            app.progress.update(GONE, {"state": "Needs Manual Review", "pdf_path": str(copy)})
+            if not still_there:
+                copy.unlink()
+            self.quietly(lambda: app.cmd_discover(quiet=True))
+            want = "Needs Manual Review" if still_there else NLL
+            self.assertEqual(app.progress.get(GONE)["state"], want, still_there)
+
+    # -- identity -----------------------------------------------------------
+
+    def test_marking_is_by_bill_number_never_by_date(self):
+        self.setup_w()
+        app = self.discover(DROPPED + [billing("07/31/2026", "10000004")])
+        self.assertEqual(self.state(app), (NLL, NLL))
+        new = app.discovery.get("id:10000004")
+        self.assertEqual((new["state"], new["document_id"], new["date"]),
+                         ("Discovered", "10000004", "2026-07-31"))
+        self.assertIsNone(app.progress.get("id:10000004"))
+        self.assertEqual(app.discovery.get(GONE)["document_id"], "10000001")
+        self.assertEqual(app.progress.get(GONE)["document_id"], "10000001")
+
+    def test_a_moved_transaction_date_is_taken_for_a_bill_not_saved(self):
+        """Built. The bill is still listed by its number, so it is never No
+        Longer Listed, and its record takes the date Activity gives it now,
+        so the next run finds its row and fetches it."""
+        moved = [billing("09/01/2026", "10000002") if r["bills"] == ["/secure/MyBill/10000002"] else r
+                 for r in ROWS]
+        self.discover(ROWS)
+        app = self.discover(moved)
+        rec = app.discovery.get("id:10000002")
+        self.assertEqual((rec["date"], rec["state"]), ("2026-09-01", "Discovered"))
+        app = self.app("--all", "--yes", page=MovedDay(rows=moved))
+        self.quietly(lambda: app.cmd_run("all"))
+        self.assertIn(site.print_url("10000002"), self.page.asked)
+        rec = app.progress.get("id:10000002")
+        self.assertEqual((rec["state"], rec["date"]), ("Completed", "2026-09-01"))
+        self.assertIn("2026-09-01", rec["pdf_filename"])
+
+    def test_a_moved_date_never_changes_a_saved_bill(self):
+        moved = [billing("09/01/2026", "10000002") if r["bills"] == ["/secure/MyBill/10000002"] else r
+                 for r in ROWS]
+        self.discover(ROWS)
+        app = self.app("--all", "--yes", page=BillPage(rows=ROWS))
+        self.quietly(lambda: app.cmd_run("all"))
+        rec = dict(app.progress.get("id:10000002"))
+        listed = dict(app.discovery.get("id:10000002"))
+        app = self.discover(moved)
+        self.assertEqual(app.progress.get("id:10000002"), rec)
+        self.assertEqual(app.discovery.get("id:10000002")["date"], listed["date"])
+        self.assertTrue(Path(rec["pdf_path"]).exists())
+        self.assertEqual(Path(rec["pdf_path"]).name, rec["pdf_filename"])
+
+    def test_a_resume_that_meets_a_dropped_bill_not_marked_fails_it_alone(self):
+        self.discover(ROWS)
+        app = self.app("--resume", page=BillPage(rows=DROPPED))
+        self.quietly(app.cmd_resume)
+        self.assertNotIn(site.print_url("10000001"), self.page.asked)
+        self.assertEqual(app.progress.get(GONE)["state"], "Failed")
+        self.assertEqual(app.progress.get("id:10000003")["state"], "Completed")
+        report = json.loads(self.failures(app)[-1].read_text(encoding="utf-8"))
+        self.assertEqual(report["reason"], site.NO_SINGLE_ROW)
+        self.assertEqual(report["extra"]["refused"]["matches"], 0)
+
+    # -- privacy ------------------------------------------------------------
+
+    def test_nothing_of_a_bill_is_said_or_written_by_the_new_lines(self):
+        """The marking, the skip and the putting back say a count and fixed
+        words only. The diagnostics folder and the run summary hold no bill
+        number or date, and nothing anywhere holds the account. The records
+        and the index keep the bill's number and date by design, and the
+        line each bill opens with gives its date as before."""
+        self.setup_w()
+        mark_start = len(self.seen.getvalue())
+        app = self.discover(DROPPED)
+        app = self.app("--all", "--yes", page=BillPage(rows=DROPPED))
+        self.quietly(lambda: app.cmd_run("all"))
+        app.write_run_summary()
+        self.discover(ROWS)
+        said = self.seen.getvalue()[mark_start:]
+        new_lines = [line for line in said.splitlines()
+                     if "no longer" in line.lower() or "listed again" in line.lower()]
+        self.assertTrue(new_lines, said)
+        written = "".join(p.read_text(errors="ignore") for p in app.paths.diagnostics.rglob("*")
+                          if p.is_file() and p.suffix in (".json", ".txt", ".log"))
+        written += app.paths.run_summary.read_text(encoding="utf-8")
+        for word in ("10000001", "10000002", "10000003", "2026-07-31", "07/31/2026", "7/31"):
+            self.assertNotIn(word, "\n".join(new_lines) + written, word)
+        everything = "".join(p.read_text(errors="ignore") for p in app.paths.root.rglob("*")
+                             if p.is_file() and p.suffix in (".json", ".csv", ".txt", ".log"))
+        self.assertNotIn(FAKE_ACCOUNT, said + everything)
+
+
 class Privacy(unittest.TestCase):
     def test_the_account_stays_out_of_logs_stdout_and_files(self):
         tmp = tempfile.mkdtemp()
