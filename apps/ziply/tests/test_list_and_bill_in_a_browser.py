@@ -571,7 +571,7 @@ def test_a_statement_id_in_another_form_stops_and_asks_for_the_file(attached, se
     text = files[0].read_text(encoding="utf-8")
     stop = json.loads(text)["extra"]["list_stop"]
     assert (stop["statement"], stop["statements"]) == (1, 18), stop
-    assert stop["shape"]["id_has_letters"] is True and stop["shape"]["id_has_upper_case"] is True, stop
+    assert stop["shape"]["id_has_letters"] is True and stop["shape"]["id_has_letters_not_small"] is True, stop
     assert stop["shape"]["other_address_key_names"] == {"aaaaaa": 1}, stop
     for word in ("AB12cd34", "ab12cd34", "zqvxkw", TOKEN, ACCOUNT):
         assert word not in text and word not in out, word

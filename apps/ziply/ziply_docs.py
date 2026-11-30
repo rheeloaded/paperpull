@@ -510,14 +510,12 @@ class App:
                 print("   The statement's id is in a form this app does not read yet.")
                 print(f"   The {len(stop.docs)} bill(s) listed before it stopped are kept,")
                 print("   and this run stops rather than call the list read.")
-                print("   Please attach the failure file named below to issue #251 on GitHub,")
-                print("   so a later version can read statements like this one.")
             else:
                 print(f"\n!! The Ziply Fiber bill list stopped partway, since {stop}.")
                 print(f"   The {len(stop.docs)} bill(s) listed before it stopped are kept,")
                 print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the documents list", reason,
-                               extra=self._stop_facts(stop))
+            wrote = self._write_stop_failure("read the documents list", reason, stop)
+            self._ask_for_251(stop, wrote)
             raise SystemExit(1)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
@@ -689,8 +687,30 @@ class App:
         if not App._asks_for_251(stop):
             return {}
         return {Fixed("id form"): Fixed("a form this app does not read yet"),
-                Fixed("asked"): Fixed("please attach this file to the issue"),
-                Fixed("issue"): 251}
+                Fixed("asked"): Fixed("please send this file to report"),
+                Fixed("report number"): 251}
+
+    def _write_stop_failure(self, step: str, reason: str, stop) -> bool:
+        """The failure file for a stopped list, and whether it is this
+        stop's own. A run writes one failure file, so a stop after an
+        earlier one writes none."""
+        before = self.stats.get("failure_files")
+        self.write_failure(step, reason, extra=self._stop_facts(stop))
+        return not before and bool(self.stats.get("failure_files"))
+
+    def _ask_for_251(self, stop, wrote: bool) -> None:
+        """Ask for the failure file on #251 when the list stopped on a
+        statement id this app does not read yet. When this run wrote no file
+        of that stop, the file to send is the next Discover's."""
+        if not self._asks_for_251(stop):
+            return
+        print("  A statement's id is in a form this app does not read yet.")
+        if wrote:
+            print("  Please attach that file to issue #251 on GitHub, so a later version")
+            print("  can read statements like this one.")
+        else:
+            print("  This run's file was written before, about something else. Please run")
+            print("  Discover again and attach the file it writes to issue #251 on GitHub.")
 
     @staticmethod
     def _stop_facts(stop) -> Optional[dict]:
@@ -708,11 +728,8 @@ class App:
         leaves as one whose list did not end whole, which only a run that
         lists carries on from (listing.read_again_stopped)."""
         log.info("the list could not be read again: %s", stop)
-        self.write_failure("read the documents list again", "the list changed or stopped",
-                           extra=self._stop_facts(stop))
-        if self._asks_for_251(stop):
-            print("  A statement's id is in a form this app does not read yet. Please attach")
-            print("  that file to issue #251 on GitHub, so a later version can read it.")
+        wrote = self._write_stop_failure("read the documents list again", "the list changed or stopped", stop)
+        self._ask_for_251(stop, wrote)
         listing.read_again_stopped(self, (
             "The Ziply Fiber bill list could not be read again, so this "
             "run stops here."))

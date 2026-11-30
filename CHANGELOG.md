@@ -14,10 +14,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   thanks @crazyhorse90210).** Billing listed every statement, and the run
   stopped at the first, whose id is not all digits and whose PDF address
   carries other keys. The failure file and Diagnose now say whether that id
-  has letters, upper case, lower case, a dash or an underscore, and name
-  the address's other keys as their shapes, never the id or any value. The
-  message says the id is in a form this app does not read yet and asks for
-  the failure file on issue #251. Nothing more is taken than before.
+  has letters, capitals, small letters, a dash or an underscore, and name
+  the address's other keys, a name on PaperPull's word list as itself and
+  any other as its shape, never the id or any value. The message says the
+  id is in a form this app does not read yet and asks for the failure file
+  on issue #251. Nothing more is taken than before.
 
 ## [0.72.0] - 2026-11-29
 

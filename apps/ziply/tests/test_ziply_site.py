@@ -1185,8 +1185,8 @@ class BillingStalls(unittest.TestCase):
 PDF_AT = "https://ziplyfiber.com/api/myacc/billinginvoice?invoiceId="
 # The id shape facts and the address key facts a stop carries, grouped
 # under one key so the failure file's 20 keys of a dict keep them all.
-SHAPE_KEYS = {"id has letters", "id has upper case", "id has lower case", "id has a dash",
-              "id has an underscore", "other address keys", "other address key names"}
+SHAPE_KEYS = {"id has letters", "id has letters not small", "id has small letters", "id has a minus",
+              "id has an under line", "other address keys", "other address key names"}
 ODD_ID = "AB12cd34"
 
 
@@ -1275,12 +1275,12 @@ class IdShape(unittest.TestCase):
         self.assertEqual((f["check"], f["statement"], f["statements"]), (site.UNREADABLE_ID, 1, 1))
         self.assertEqual((f["id length"], f["id is a number"]), (8, False))
         s = plain(f["shape"])
-        self.assertEqual((s["id has letters"], s["id has upper case"], s["id has lower case"],
-                          s["id has a dash"], s["id has an underscore"]), (True, True, True, False, False))
+        self.assertEqual((s["id has letters"], s["id has letters not small"], s["id has small letters"],
+                          s["id has a minus"], s["id has an under line"]), (True, True, True, False, False))
 
     def test_each_id_shape_says_its_own_yes(self):
-        names = ("id has letters", "id has upper case", "id has lower case", "id has a dash",
-                 "id has an underscore")
+        names = ("id has letters", "id has letters not small", "id has small letters", "id has a minus",
+                 "id has an under line")
         for inv, want in (("ABCD1234", (True, True, False, False, False)),
                           ("abcd1234", (True, False, True, False, False)),
                           ("1234-5678", (False, False, False, True, False)),
@@ -1420,7 +1420,7 @@ class IdShape(unittest.TestCase):
             site.statement_facts = original
         self.assertEqual(stop.facts, {"check": site.UNREADABLE_ID, "statement": 1, "statements": 1})
         extra = docs.App._stop_facts(stop)
-        self.assertEqual(extra["issue"], 251)
+        self.assertEqual(extra["report number"], 251)
         self.assertEqual(extra["list stop"]["check"], site.UNREADABLE_ID)
 
     def test_what_was_read_before_the_odd_statement_is_kept_and_the_list_not_whole(self):
@@ -1441,9 +1441,9 @@ class IdShape(unittest.TestCase):
         self.assertIn("in a form this app does not read yet", folded)
         self.assertIn("issue #251", folded)
         extra = self.failure_file(app)["extra"]
-        self.assertEqual(extra["issue"], 251)
+        self.assertEqual(extra["report_number"], 251)
         self.assertEqual(extra["id_form"], "a form this app does not read yet")
-        self.assertEqual(extra["asked"], "please attach this file to the issue")
+        self.assertEqual(extra["asked"], "please send this file to report")
         self.assertEqual((page.lists_asked(), page.bills_asked()), (1, []))
 
     def test_the_same_stop_while_a_bill_is_sought_asks_too(self):
@@ -1456,8 +1456,52 @@ class IdShape(unittest.TestCase):
                 pass
         self.assertIn("issue #251", " ".join(said.getvalue().split()))
         extra = self.failure_file(app)["extra"]
-        self.assertEqual(extra["issue"], 251)
+        self.assertEqual(extra["report_number"], 251)
         self.assertEqual(extra["list_stop"]["shape"]["other_address_key_names"], {"aaaaaa": 1, "page": 1})
+
+    def test_a_stop_after_an_earlier_failure_file_asks_for_the_next_discover(self):
+        """A run writes one failure file. When an earlier one was written,
+        this stop's shape is in no file, so the ask is for the next
+        Discover's file and never for "that file"."""
+        app = make_app(tempfile.mkdtemp(), "--resume")
+        with redirect_stdout(io.StringIO()):
+            app.write_failure("open the receipt", "something else went wrong")
+        stop = self.stop([odd_row()])
+        with redirect_stdout(io.StringIO()) as said:
+            try:
+                app.list_changed(stop)
+            except SystemExit:
+                pass
+        folded = " ".join(said.getvalue().split())
+        self.assertIn("run Discover again and attach the file it writes to issue #251", folded)
+        self.assertNotIn("attach that file", folded)
+        self.assertNotIn("extra", self.failure_file(app))
+
+    def test_every_word_of_the_facts_and_the_ask_is_on_the_list_unchanged(self):
+        """The facts and the ask are spelled in words the core list already
+        holds, and this fix adds no word to it (#251 review). A word added
+        there would be kept in every app's recordings and Diagnose."""
+        import subprocess
+        from paperpull_core import words
+        root = HERE.parent.parent
+        try:
+            base = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=root, capture_output=True,
+                                  text=True, timeout=30).stdout.strip()
+            source = subprocess.run(["git", "show", f"{base}:core/paperpull_core/words.py"], cwd=root,
+                                    capture_output=True, text=True, encoding="utf-8", timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            source = ""
+        if not base or not source:
+            self.skipTest("no git history of origin/main here")
+        then = {}
+        exec(compile(source, "words_at_origin_main.py", "exec"), then)
+        self.assertEqual(words.KNOWN, then["KNOWN"])
+        self.assertEqual(words.KINDS, then["KINDS"])
+        facts = site.statement_facts(odd_row(), site.UNREADABLE_ID, 1, 1)
+        ask = docs.App._issue_ask(site.ListStopped("x", None, {"check": site.UNREADABLE_ID}))
+        said = list(facts) + list(facts["shape"]) + list(ask) + [v for v in ask.values() if isinstance(v, str)]
+        for text in said:
+            self.assertEqual(words.shape(text), text, text)
 
     def test_the_other_stops_print_what_they_did(self):
         cases = {
@@ -1474,7 +1518,7 @@ class IdShape(unittest.TestCase):
             self.assertIn(line, folded, name)
             self.assertNotIn("#251", folded, name)
             self.assertNotIn("does not read yet", folded, name)
-            self.assertNotIn("issue", self.failure_file(app)["extra"], name)
+            self.assertNotIn("report_number", self.failure_file(app)["extra"], name)
 
     # Diagnose
 
@@ -1486,7 +1530,7 @@ class IdShape(unittest.TestCase):
         got = plain(found["list_stop"])
         self.assertEqual(got["check"], site.UNREADABLE_ID)
         s = plain(got["shape"])
-        self.assertEqual((s["id has letters"], s["id has upper case"], s["other address keys"]), (True, True, 4))
+        self.assertEqual((s["id has letters"], s["id has letters not small"], s["other address keys"]), (True, True, 4))
         for name in s["other address key names"]:
             self.assertRegex(name, r"^[a9_]+$", name)
         for word in (FAKE_ACCOUNT, coded, "Example", ODD_ID, ODD_ID.lower(), "4417", FAKE_TOKEN):

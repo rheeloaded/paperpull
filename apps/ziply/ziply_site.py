@@ -668,11 +668,14 @@ def _id_shape(value) -> dict:
         inv = ""
     else:
         inv = str(value)
+    # In words already on the core list, so the file reads them plainly.
+    # A capital is a letter not small, a dash a minus, an underscore an
+    # under line.
     return {Fixed("id has letters"): any(c.isalpha() for c in inv),
-            Fixed("id has upper case"): any(c.isupper() for c in inv),
-            Fixed("id has lower case"): any(c.islower() for c in inv),
-            Fixed("id has a dash"): "-" in inv,
-            Fixed("id has an underscore"): "_" in inv}
+            Fixed("id has letters not small"): any(c.isupper() for c in inv),
+            Fixed("id has small letters"): any(c.islower() for c in inv),
+            Fixed("id has a minus"): "-" in inv,
+            Fixed("id has an under line"): "_" in inv}
 
 
 def _key_names(q: dict, inv: str) -> dict:
