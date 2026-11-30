@@ -67,11 +67,11 @@ import json
 import logging
 import re
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from paperpull_core import shared_folder
 from paperpull_core import intake
@@ -735,8 +735,10 @@ class Listed(list):
     of the list a picker offered and the walk could not read through,
     "year picker", "card" or "account picker", and DOCUMENT_MENU for a row
     whose only control opens a menu, so the list is not whole however much
-    was read."""
+    was read. proven_empty names each (card, year) Chase's own list answer
+    proved has no statement (read_card_rows)."""
     passed_over: tuple = ()
+    proven_empty: tuple = ()
 
 
 def _listed(items, passed_over=()) -> Listed:
@@ -1689,7 +1691,203 @@ def _card_table_pages(page, account: str) -> bool:
         _let_go(headers + pagers)
 
 
-def read_card_rows(page, label: str, *, year: str = "") -> List[dict]:
+# A card year with no statement (#124, #256). Chase draws no row for it, and
+# its docref/list answer for that card and year has status 200 and no
+# document array. A table that has not drawn yet looks the same on screen,
+# so only that answer tells the two apart, and only when it can be tied to
+# the card and the year. The answer is listened to and never asked for, and
+# the documents are still read from the rows alone.
+_DOCREF_FILTER_RE = re.compile(r"CURRENT_YEAR(?:_MINUS_([0-9]{1,2}))?")
+_DOCREF_DOCS = "idaldocRefs"
+# The keys of an empty answer the 0.72.0 failure file showed. code is text,
+# payeeId a number, paperless and up to two keys more each true or false.
+_DOCREF_KNOWN = ("code", "payeeId", "paperless", _DOCREF_DOCS)
+_DOCREF_MORE_FLAGS = 2
+
+
+def _local_day() -> Tuple[int, int, int]:
+    """Today's year, month and day on this computer's clock."""
+    now = time.localtime()
+    return now.tm_year, now.tm_mon, now.tm_mday
+
+
+def _this_year() -> int:
+    """The calendar year Chase's CURRENT_YEAR filter is taken to name."""
+    return _local_day()[0]
+
+
+def _filter_names_year(value: str, year: str, newest: str) -> bool:
+    """Whether the page's own date filter names the year chosen.
+
+    Which clock Chase's filter and its picker follow is not known. On the
+    last and first day of a year this computer, the browser and Chase's
+    server can each be in a different year, and an answer for the next
+    year could stand for the year chosen, so no filter names a year then.
+    On other days the picker's newest year must be this computer's year,
+    as the Chase Business app reads it (filter_for), so the picker and the
+    filter count from the same year."""
+    _year, month, day = _local_day()
+    if (month, day) in ((12, 31), (1, 1)):
+        return False
+    match = _DOCREF_FILTER_RE.fullmatch(value or "")
+    if not match or not _YEAR_RE.match(year or "") or newest != str(_this_year()):
+        return False
+    return _this_year() - int(match.group(1) or 0) == int(year)
+
+
+def _docref_count(body) -> Optional[int]:
+    """How many documents an answer of the known shape holds, or None for
+    any other shape, which this app does not know and never takes as
+    proof."""
+    if not isinstance(body, dict) or not isinstance(body.get("code"), str):
+        return None
+    payee = body.get("payeeId")
+    if isinstance(payee, bool) or not isinstance(payee, (int, float)):
+        return None
+    if not isinstance(body.get("paperless"), bool):
+        return None
+    more = [v for k, v in body.items() if k not in _DOCREF_KNOWN]
+    if len(more) > _DOCREF_MORE_FLAGS or not all(isinstance(v, bool) for v in more):
+        return None
+    docs = body.get(_DOCREF_DOCS, [])
+    if not isinstance(docs, list) or not all(isinstance(d, dict) for d in docs):
+        return None
+    return len(docs)
+
+
+def _impl(obj):
+    return getattr(obj, "_impl_obj", obj)
+
+
+class _DocrefLook:
+    """The page's own docref/list traffic while one card is opened and its
+    rows are waited for. It is listened to only, and every listener comes
+    off when the look ends, however it ends."""
+
+    def __init__(self, page):
+        self.page = page
+        self.requests: list = []
+        self.responses: list = []
+        self.left = False
+        self.route = ""
+        self._added: list = []
+
+    def _on_request(self, request):
+        try:
+            if DOCREF_API_RE.search(request.url):
+                self.requests.append(request)
+        except Exception:
+            self.left = True
+
+    def _on_response(self, response):
+        try:
+            if DOCREF_API_RE.search(response.url):
+                self.responses.append(response)
+        except Exception:
+            self.left = True
+
+    def _on_left(self, *_args):
+        self.left = True
+
+    def __enter__(self):
+        try:
+            self.route = _statements_path(self.page.url or "")
+            for event, handler in (("request", self._on_request),
+                                   ("response", self._on_response),
+                                   ("domcontentloaded", self._on_left),
+                                   ("close", self._on_left)):
+                self.page.on(event, handler)
+                self._added.append((event, handler))
+        except Exception as exc:
+            self.left = True
+            log.info("could not listen for Chase's list answer: %s", error_kind(exc))
+        return self
+
+    def __exit__(self, *_exc):
+        for event, handler in self._added:
+            try:
+                self.page.remove_listener(event, handler)
+            except Exception:
+                pass
+        self._added = []
+        return False
+
+    def tie(self, year: str, newest: str):
+        """(card id, documents) when the look saw exactly one docref/list
+        request, sent while it looked, for the year chosen, and that
+        request's own answer, with the page still on the same statements
+        route. documents is how many the answer holds, None for a failed
+        answer or one of an unknown shape. None when the answer cannot be
+        tied to that year and that one request."""
+        try:
+            page = self.page
+            if self.left or page.is_closed():
+                return None
+            if (not self.route.startswith(PERSONAL_STATEMENTS_PATH)
+                    or _statements_path(page.url or "") != self.route):
+                return None
+            if len(self.requests) != 1 or len(self.responses) != 1:
+                return None
+            request, response = self.requests[0], self.responses[0]
+            if _impl(response.request) is not _impl(request):
+                return None
+            if (request.method or "").upper() != "POST":
+                return None
+            form = parse_qs(request.post_data or "", keep_blank_values=True)
+            ids = form.get("accountFilter", [])
+            filters = form.get("dateFilter.idalDateFilterType", [])
+            if len(ids) != 1 or not ids[0].strip() or len(filters) != 1:
+                return None
+            if not _filter_names_year(filters[0], year, newest):
+                return None
+            if response.status != 200:
+                return ids[0], None
+            return ids[0], _docref_count(whole_json(json.loads(response.text())))
+        except Exception as exc:
+            log.info("Chase's list answer could not be read: %s", error_kind(exc))
+            return None
+
+
+class _EmptyProof:
+    """What one walk tied, each card to the card ids its looks' requests
+    named, and the card years Chase's answers said were empty.
+
+    An empty answer stands only for a card its id is shown to belong to.
+    That is a look of the same card, in this walk, whose one request named
+    the id and whose answer held as many documents as the card's rows of
+    that year drawn on screen. An id merely not seen for another card is
+    not enough, since the page may fetch for another card. A card seen
+    with two ids, or an id seen for two cards, ties nothing. A card year
+    said empty through an id never shown to be the card's, by the end of
+    the walk, is not proven after all."""
+
+    def __init__(self, newest: str = ""):
+        self.newest = newest
+        self.ids: dict = {}
+        self.cards: dict = {}
+        self.shown: dict = {}
+        self.proven: list = []
+
+    def note(self, card: str, card_id: str) -> None:
+        self.ids.setdefault(card, set()).add(card_id)
+        self.cards.setdefault(card_id, set()).add(card)
+
+    def show(self, card: str, card_id: str) -> None:
+        self.shown.setdefault(card, set()).add(card_id)
+
+    def holds(self, card: str, card_id: str) -> bool:
+        return (self.ids.get(card) == {card_id} and self.cards.get(card_id) == {card}
+                and card_id in self.shown.get(card, ()))
+
+    def standing(self) -> tuple:
+        return tuple((card, year) for card, year, card_id in self.proven
+                     if self.holds(card, card_id))
+
+    def withdrawn(self) -> bool:
+        return len(self.standing()) != len(self.proven)
+
+
+def read_card_rows(page, label: str, *, year: str = "", proof=None) -> List[dict]:
     """The documents Chase is showing for one card, read from the rows.
 
     Attribution comes from the ROW, not from correlating an async API reply.
@@ -1701,11 +1899,30 @@ def read_card_rows(page, label: str, *, year: str = "") -> List[dict]:
     which is never a card with no statement, so its passed_over names it.
     A card the view does not draw at all is left as it always was, since a
     year's view may not draw a card that did not exist that year (review).
+
+    With `proof`, the walk's _EmptyProof, a card year that draws no row is
+    read empty only when Chase's own answer to the page's request for that
+    card and that year says it holds no document (#124, #256), and the id
+    it names is shown to be this card's by the end of the walk. Anything
+    less leaves it not read, as before.
     """
     why: dict = {}
-    if not expand_only_card(page, label, why):
-        return _listed([], ("card",) if why.get("why") == "would not open" else ())
-    ready = not year or _wait_for_personal_card_rows(page, label, year)
+    look = _DocrefLook(page) if year and proof is not None else None
+    with look or nullcontext():
+        if not expand_only_card(page, label, why):
+            return _listed([], ("card",) if why.get("why") == "would not open" else ())
+        ready = not year or _wait_for_personal_card_rows(page, label, year)
+    tie = look.tie(year, proof.newest) if look is not None else None
+    if tie is not None:
+        card_id, documents = tie
+        proof.note(label, card_id)
+        if not ready and documents == 0:
+            # Taken as read for now. The walk withdraws it at its end
+            # unless the id is shown to be this card's (_EmptyProof).
+            proof.proven.append((label, year, card_id))
+            log.info("Chase's own list answer says %s has no statement in the year chosen",
+                     shape_label(label))
+            ready = True
     buttons, unbound = _statement_buttons(page)
     incomplete = not ready or unbound
     out: List[dict] = []
@@ -1721,6 +1938,11 @@ def read_card_rows(page, label: str, *, year: str = "") -> List[dict]:
     if out and _card_table_pages(page, label):
         # One page of the year is on screen, and no pager is ever pressed.
         incomplete = True
+    if (tie is not None and ready and not incomplete and tie[1]
+            and tie[1] == sum(1 for row in out if row["date"][:4] == year)):
+        # The answer to this look's one request holds as many documents as
+        # this card's rows of the year, so its id is this card's.
+        proof.show(label, tie[0])
     try:
         links = page.get_by_role("link", name=re.compile(r"Saves document", re.I))
         n = min(links.count(), 400)
@@ -1766,6 +1988,8 @@ def chase_collect_via_api(page, keep=None) -> Listed:
         log.info("documents page not reachable")
         return _listed([])
     years = year_options(page)
+    # The picker's newest year, before the run's scope narrows the years.
+    newest = years[0] if years else ""
     route = _statements_path(getattr(page, "url", "") or "")
     personal = route.startswith(PERSONAL_STATEMENTS_PATH)
     # With no year picker on the page, the cards show the year on screen
@@ -1790,6 +2014,8 @@ def chase_collect_via_api(page, keep=None) -> Listed:
     if no_year_read:
         passed_over.add("year picker")
     log.info("Chase: %d card(s) x %d year(s)", len(cards), len(years))
+    # Each walk ties its own answers, so nothing one proved is used again.
+    proof = _EmptyProof(newest=newest)
 
     for year in years:
         if year:
@@ -1802,7 +2028,8 @@ def chase_collect_via_api(page, keep=None) -> Listed:
                 continue
         collapse_all_cards(page)
         for label in cards:
-            rows = read_card_rows(page, label, year=year) if personal else read_card_rows(page, label)
+            rows = (read_card_rows(page, label, year=year, proof=proof) if personal
+                    else read_card_rows(page, label))
             passed_over.update(getattr(rows, "passed_over", ()))
             if personal and year and any(row["date"][:4] != year for row in rows):
                 passed_over.add("statement rows")
@@ -1819,7 +2046,13 @@ def chase_collect_via_api(page, keep=None) -> Listed:
         seen.add(key)
         out.append(rec)
     out.sort(key=lambda r: (r["date"], r["account"]), reverse=True)
-    return _listed(out, passed_over)
+    if proof.withdrawn():
+        # A card year proved through an id a later look tied to another
+        # card, or a card seen with another id, was not proven after all.
+        passed_over.add("statement rows")
+    listed = _listed(out, passed_over)
+    listed.proven_empty = proof.standing()
+    return listed
 
 
 # ---------------------------------------------------------------------------

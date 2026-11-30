@@ -80,6 +80,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
   list could not be read, and nothing is recorded against any bill. Login
   says when it could not read Activity, the tab having gone included, and
   ends as a Login that did not prove a session.
+### Fixed
+- **Chase reads a card year with no statement as empty when Chase says so
+  (#124 and #256, thanks @crazyhorse90210 and @dertbv).** A card with no
+  statement in a year draws no row for it, and the run waited for one, said
+  the list was not read whole and stopped, every run on that login. Now
+  such a card year counts as read, with nothing in it, when Chase's own
+  answer to the page's request for that card and that year says it holds
+  no document. The answer is only listened to, nothing more is pressed or
+  asked for, and statements are still read from the rows alone. An answer
+  that cannot be tied to that one card and that year, a failed answer, one
+  of a shape this app does not know, or one with statements and no row
+  drawn still leaves the list not read whole, as before. So does a card
+  with no statement in any year the run reads, since the answer is tied
+  to the card only through that card's own statements in another year.
+  So does a run on the last or first day of a year.
 
 ## [0.72.0] - 2026-11-29
 
