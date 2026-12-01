@@ -53,14 +53,14 @@
 # ten at 28.5, 37.7 on the slowest of those runs' own times.
 #
 # By 2026-11-30, with 0.73.0, the suites took about 19,400 s on CI. Parts 1
-# and 10 of a main run were cancelled at the limit, planned from a file
+# and 10 of a main run were canceled at the limit, planned from a file
 # that said ING took 22 s against about 850 and core-censuses 1,360
 # against 2,113, past an average part of ten. So the censuses became two
 # halves by name, core-censuses-1 and core-censuses-2, and the file was
-# refreshed from that release's runs, with BBVA set to 180 s for its fix
+# refreshed from that release's runs, with BBVA set to 210 s for its fix
 # of #218. Ten parts planned at about 1,960 s of tests each, 19 s under
-# the 33 minute line, so the next release would pass it. Twelve plan at
-# about 1,634 s, 28.6 minutes a job, and replay at 28.7 to 29.8 on those
+# the 33 minute line, so the next release would cross it. Twelve plan at
+# about 1,636 s, 28.7 minutes a job, and replay at 28.7 to 30.1 on those
 # runs' own times. Core, the longest suite at 1,309 s, is still well under
 # an average part of twelve.
 #
@@ -88,7 +88,7 @@ jobs:
     name: tests part ${{ matrix.part }} of 12
     runs-on: windows-latest
     # A guard against a run that hangs, not a budget. A part takes about a
-    # tenth of the whole.
+    # twelfth of the whole.
     timeout-minutes: 45
     strategy:
       fail-fast: false

@@ -12,7 +12,7 @@ By 2026-10-18 core alone took 1636 to 2278 s on CI, 27 to 38 minutes of
 its part, and part 1 of the 0.56.0 tag was canceled at the limit. So the
 censuses left core as well, for one suite of their own. By 0.73.0 that
 suite took 2,113 s on CI, past an average part of ten, and parts 1 and 10
-of a main run were cancelled at the limit. So on 2026-11-30 the censuses
+of a main run were canceled at the limit. So on 2026-11-30 the censuses
 became two halves, by name.
 
 A file goes to core-browsers when its own code calls Playwright or one of

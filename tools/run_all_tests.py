@@ -224,7 +224,7 @@ about as long as core alone, so on 2026-10-13 core-browsers left it. By
 2026-10-18 core took 27 to 38 minutes of its part again, so the censuses
 left it too, as core-censuses. By 0.73.0 core-censuses took 2,113 s on
 CI, past an average part of ten, and parts 1 and 10 of a main run were
-cancelled at the limit, so on 2026-11-30 it became two halves. Every file
+canceled at the limit, so on 2026-11-30 it became two halves. Every file
 runs in exactly one of the four, a new one in core unless it drives a
 browser or is named as a census, and the canary always in core. A half of
 the censuses or a core-browsers that collects nothing fails, since then
