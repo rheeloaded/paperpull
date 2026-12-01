@@ -104,16 +104,18 @@ time on a machine, so a second run waits for the first and says whose it
 is. `--stop` ends this checkout's run along with everything it started,
 and `--replace` ends it and runs again.
 
-The runner runs this package's tests as three suites, `core`,
-`core-censuses` and `core-browsers`, so none of them is the one long suite
-a run or a CI part waits for. `core-browsers` takes each test file whose
-own code drives a real browser, `core-censuses` takes the censuses, the
-files named `test_every_*` or `test_no_*`, and every other file stays in
-`core`, the privacy canary included. `tools/pytest_plugins/core_part.py`
-holds the rule. Plain `pytest` in this folder names none of them, so it
-still runs every test. Through the runner, `--suites core` runs only the
-files left in `core`, and `--suites core,core-censuses,core-browsers` runs
-all three.
+The runner runs this package's tests as four suites, `core`,
+`core-censuses-1`, `core-censuses-2` and `core-browsers`, so none of them
+is the one long suite a run or a CI part waits for. `core-browsers` takes
+each test file whose own code drives a real browser, the two halves of the
+censuses take the files named `test_every_*` or `test_no_*`, divided by
+where the name sorts, and every other file stays in `core`, the privacy
+canary included. `tools/pytest_plugins/core_part.py` holds the rule. Plain
+`pytest` in this folder names none of them, so it still runs every test.
+Through the runner, `--suites core` runs only the files left in `core`,
+and `--suites core,core-censuses-1,core-censuses-2,core-browsers` runs all
+four. `core-censuses`, the censuses' name while they were one suite, still
+names both halves.
 
 Several suites skip themselves when a library is missing, and a skip is a
 quiet line nobody reads. One of them is `test_failure_canary.py`, the only

@@ -52,6 +52,15 @@
 # requests' just before, eight parts plan at 35.4 minutes with setup, and
 # ten at 28.5, 37.7 on the slowest of those runs' own times.
 #
+# By 2026-11-30, with 0.73.0, the suites took about 19,400 s on CI. Parts 1
+# and 10 of a main run were cancelled at the limit, planned from a file
+# that said ING took 22 s against about 850 and core-censuses 1,360
+# against 2,113, past an average part of ten. So the censuses became two
+# halves by name, core-censuses-1 and core-censuses-2, and the file was
+# refreshed from that release's runs, with BBVA set to 180 s for its fix
+# of #218. Ten parts plan at about 1,960 s of tests each, about 34
+# minutes a job, and replay at 34.1 to 34.9 on those runs' own times.
+#
 # The runner's own tests also run on Linux and macOS, and "tests" answers
 # for them too. The parts run on Windows, where the runner's POSIX branches
 # (process groups, fcntl locks, signals) never run. On 2026-10-03 one of

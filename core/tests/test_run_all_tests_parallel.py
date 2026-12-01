@@ -265,6 +265,65 @@ def test_no_part_of_ci_plans_past_33_minutes_of_tests():
     assert max(loads) <= 33 * 60, (parts, [round(x) for x in loads])
 
 
+# What core-censuses took on CI, whole, on the 0.73.0 tag and main runs the
+# file was refreshed from (46538868341 and 46551987177), the longest of them.
+# Its two halves are planned by that time, divided as runs here divided it.
+CENSUSES_ON_CI_S = 2113
+CENSUS_HALVES = ("core-censuses-1", "core-censuses-2")
+
+
+def test_the_file_times_every_suite_planned_and_no_other():
+    """On 0.73.0 the file still said ing took 22 s against about 850 on CI
+    and core-censuses 1,360 against 2,113, and two parts of ten ran out of
+    their 45 minutes. Refreshed, every suite planned has a time of its own,
+    no name is left over from a suite that is gone, and the two halves of
+    the censuses together hold what the one took on CI, plus at most a
+    second pytest start, about evenly."""
+    times = rat.load_times(REPO / "tools" / "suite_times.json")
+    planned = [n for n, _d, _kind in rat.suites(False)]
+    assert set(times) <= set(planned), sorted(set(times) - set(planned))
+    assert set(rat.CORE_PARTS) <= set(times)
+    assert set(CENSUS_HALVES) < set(rat.CORE_PARTS)
+    both = sum(times[n] for n in CENSUS_HALVES)
+    assert CENSUSES_ON_CI_S <= both <= CENSUSES_ON_CI_S * 1.05, both
+    for name in CENSUS_HALVES:
+        assert 0.4 * both <= times[name] <= 0.6 * both, (name, times[name], both)
+    assert times["ing"] >= 800, times["ing"]
+
+
+def test_neither_half_of_the_censuses_is_the_next_to_split():
+    """A suite past an average part is the next to split. Each half is well
+    under one, and may run twice its own time before it is stopped as hung,
+    never less than half an hour."""
+    parts = ci_parts()
+    times = rat.load_times(REPO / "tools" / "suite_times.json")
+    names = [n for n, _d, _kind in rat.suites(False)]
+    average = sum(rat.expected(n, times) for n in names) / parts
+    for name in CENSUS_HALVES:
+        assert times[name] < average, (name, times[name], average)
+        assert rat.limit_of(name, times) == max(rat.SUITE_LIMIT_S, int(2 * times[name])) >= 1800
+
+
+def test_the_canary_runs_in_exactly_one_part_of_ci():
+    parts = ci_parts()
+    assert parts == 10
+    times = rat.load_times(REPO / "tools" / "suite_times.json")
+    names = [n for n, _d, _kind in rat.suites(False)]
+    holding = [k for k in range(1, parts + 1) if rat.CANARY_SUITE in rat.shard_of(names, times, k, parts)]
+    assert len(holding) == 1, holding
+    assert rat.canary_part(names, times, parts) == holding[0]
+
+
+def test_tests_yml_keeps_ten_parts_of_45_minutes_and_the_runners_own_checks():
+    text = TESTS_YML.read_text(encoding="utf-8")
+    part_job = text[text.index("\n  part:\n"):text.index("\n  posix:\n")]
+    assert "timeout-minutes: 45\n" in part_job
+    assert ci_parts() == 10
+    assert len(re.findall(r"--shard \$\{\{ matrix\.part \}\}/10 ", text)) == 1
+    posix = text[text.index("\n  posix:\n"):]
+    assert "core/tests/test_run_all_tests_parallel.py core/tests/test_run_all_tests_tool.py" in posix
+
+
 def test_a_part_runs_only_its_own_suites(fake_run, tmp_path, monkeypatch, capsys):
     seen = []
     monkeypatch.setattr(rat, "run_suite", lambda d, py, timeout=rat.SUITE_LIMIT_S, **_: (seen.append(d.name) or ("1 passed", 0, [])))

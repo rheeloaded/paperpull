@@ -20,9 +20,9 @@ server image install, that a run where one ran on another, newer or
 older, is refused, and that a suite's counts come from pytest's own last
 line, whatever a test's thread printed after it.
 
-And that the core's tests, run as three suites from one folder, run each
-file in exactly one of them, the canary in core, and that a core-censuses
-or a core-browsers that collects nothing fails.
+And that the core's tests, run as four suites from one folder, run each
+file in exactly one of them, the canary in core, and that a half of the
+censuses or a core-browsers that collects nothing fails.
 """
 import dataclasses
 import fnmatch
@@ -1530,14 +1530,20 @@ def test_named_suites_take_no_shard_and_keep_no_times(one_suite, capsys, tmp_pat
         "a part run's times are not the times of a full run"
 
 
-# -- the core's three suites -----------------------------------------------------
+# -- the core's four suites ------------------------------------------------------
 #
 # Whole, core ran alone in CI's part 1 and took 36 to 45 minutes of the job's
 # 45, and two runs of 12 were stopped at the limit with nothing failed. So
 # its tests ran as two suites from the one folder, core and core-browsers,
 # which takes the files whose own code drives a real browser. By 2026-10-18
 # core took 27 to 38 minutes of its part again and part 1 of the 0.56.0 tag
-# was canceled at the limit, so the censuses left it for core-censuses.
+# was canceled at the limit, so the censuses left it for core-censuses. By
+# 0.73.0 core-censuses took 2,113 s on CI, past an average part of ten, and
+# two parts were cancelled at the limit, so it runs as two halves by name.
+
+CENSUSES_1, CENSUSES_2 = "core-censuses-1", "core-censuses-2"
+FOUR = ("core", CENSUSES_1, CENSUSES_2, "core-browsers")
+
 
 def _core_part():
     spec = importlib.util.spec_from_file_location("core_part_under_test", rat.PLUGINS / "core_part.py")
@@ -1546,24 +1552,45 @@ def _core_part():
     return module
 
 
-def test_the_core_runs_as_three_suites_from_its_one_folder():
-    """The plugin and the runner name the three the same, the canary's
-    suite is the first, and a quick run holds all three."""
+class _Config:
+    """What the hook asks of pytest's config, the run's python_files."""
+
+    def __init__(self, patterns):
+        self.patterns = patterns
+
+    def getini(self, name):
+        assert name == "python_files"
+        return self.patterns
+
+
+def _kept_by(cp, monkeypatch, path, config=None) -> list:
+    """The parts whose process keeps the file, by the plugin's own hook."""
+    kept = []
+    for part in rat.CORE_PARTS:
+        monkeypatch.setenv(cp.PART, part)
+        if cp.pytest_ignore_collect(path, config) is None:
+            kept.append(part)
+    return kept
+
+
+def test_the_core_runs_as_four_suites_from_its_one_folder():
+    """The plugin and the runner name the four the same, the canary's
+    suite is the first, and a quick run holds all four."""
     cp = _core_part()
-    assert rat.CORE_PARTS == cp.PARTS == (cp.CORE, cp.CENSUSES, cp.BROWSERS) == (
-        "core", "core-censuses", "core-browsers")
+    assert rat.CORE_PARTS == cp.PARTS == FOUR
+    assert (cp.CORE, cp.CENSUSES_1, cp.CENSUSES_2, cp.BROWSERS) == FOUR
     assert rat.CANARY_SUITE == cp.CORE == rat.CORE_PARTS[0]
     for quick in (False, True):
         core = [(name, d, kind) for name, d, kind in rat.suites(quick) if d == REPO / "core"]
         assert core == [(name, REPO / "core", "core") for name in rat.CORE_PARTS], quick
 
 
-def test_every_core_test_file_runs_in_exactly_one_of_the_three(monkeypatch):
+def test_every_core_test_file_runs_in_exactly_one_of_the_four(monkeypatch):
     """By the plugin's own hook, as pytest asks it, over every file the core
     has. The canary stays in core though it starts a browser, a census that
-    drives a browser runs with the browsers, each census name still names a
-    file of core-censuses, and pytest run by hand in core/, with no part
-    named, still runs every file."""
+    drives a browser runs with the browsers, the two halves of the censuses
+    hold exactly the files the one core-censuses held, and pytest run by
+    hand in core/, with no part named, still runs every file."""
     cp = _core_part()
     tests = REPO / "core" / "tests"
     files = sorted({f for pattern in cp.PYTHON_FILES for f in tests.glob(pattern)})
@@ -1576,17 +1603,24 @@ def test_every_core_test_file_runs_in_exactly_one_of_the_three(monkeypatch):
     for one, other in itertools.combinations(rat.CORE_PARTS, 2):
         assert not kept[one] & kept[other], (one, other)
     assert sum(len(names) for names in kept.values()) == len(files)
+    # The censuses as the one core-censuses held them, so no file moved
+    # between core, core-browsers and the censuses.
+    censuses = {f.name for f in files
+                if cp.is_census(f) and not cp.drives_a_browser(f) and f.name not in cp.KEPT_IN_CORE}
+    assert kept[CENSUSES_1] | kept[CENSUSES_2] == censuses
     assert cp.drives_a_browser(tests / rat.CANARY_FILE.split("/")[-1])
     assert "test_failure_canary.py" in kept["core"]
     assert {"test_pressing_in_a_browser.py", "test_delivery_live.py"} <= kept["core-browsers"]
-    assert {"test_every_app_guard.py", "test_no_app_forces_a_press.py"} <= kept["core-censuses"]
+    assert "test_every_app_guard.py" in kept[CENSUSES_1]
+    assert "test_no_app_forces_a_press.py" in kept[CENSUSES_2]
     assert "test_every_fallback_press_in_a_browser.py" in kept["core-browsers"]
-    assert all(cp.is_census(tests / name) for name in kept["core-censuses"])
     assert not any(cp.is_census(tests / name) for name in kept["core"] - cp.KEPT_IN_CORE)
     for pattern in cp.CENSUS_NAMES:
-        assert any(fnmatch.fnmatch(name, pattern) for name in kept["core-censuses"]), pattern
+        assert any(fnmatch.fnmatch(name, pattern) for name in kept[CENSUSES_1] | kept[CENSUSES_2]), pattern
     assert 20 <= len(kept["core-browsers"]) < len(kept["core"])
-    assert len(kept["core-censuses"]) >= 20
+    # Neither half is empty, so a half that collects nothing still means the
+    # split went wrong.
+    assert len(kept[CENSUSES_1]) >= 15 and len(kept[CENSUSES_2]) >= 15, {p: len(kept[p]) for p in kept}
     monkeypatch.delenv(cp.PART)
     assert all(cp.pytest_ignore_collect(f, None) is None for f in files)
     assert cp.pytest_ignore_collect(REPO / "core" / "tests" / "conftest.py", None) is None
@@ -1594,28 +1628,77 @@ def test_every_core_test_file_runs_in_exactly_one_of_the_three(monkeypatch):
 
 def test_a_census_is_known_by_its_name_and_the_canary_by_its_own(tmp_path):
     """Named for what every app does or what no app does, a file goes to
-    core-censuses, unless its own code drives a browser, and a name that
-    only mentions every or no does not count. The canary stays in core
-    whatever it is named."""
+    one half of the censuses by its name alone, unless its own code drives
+    a browser, and a name that only mentions every or no does not count.
+    The canary stays in core whatever it is named."""
     cp = _core_part()
     plain = "def test_it():\n    assert True\n"
+    other = "import os\n\ndef test_other():\n    assert os.sep\n"
     drives = "def test_it():\n    with sync_playwright() as p:\n        pass\n"
-    for name, text, part in [
-            ("test_every_app_does_it.py", plain, "core-censuses"),
-            ("test_every_receipt_app_does_it.py", plain, "core-censuses"),
-            ("test_no_app_does_it.py", plain, "core-censuses"),
-            ("test_no_dead_things.py", plain, "core-censuses"),
-            ("test_every_press_in_a_browser.py", drives, "core-browsers"),
-            ("test_not_every_app.py", plain, "core"),
-            ("test_a_file_for_every_app.py", plain, "core"),
-            ("test_nothing_left.py", plain, "core"),
-            ("every_app_test.py", plain, "core")]:
-        (tmp_path / name).write_text(text, encoding="utf-8")
-        assert cp.part_of(tmp_path / name) == part, name
+    for name, part in [
+            ("test_every_alpha_app.py", CENSUSES_1),
+            ("test_every_app_does_it.py", CENSUSES_1),
+            ("test_every_zeta_app.py", CENSUSES_2),
+            ("test_every_receipt_app_does_it.py", CENSUSES_2),
+            ("test_no_alpha_left.py", CENSUSES_2),
+            ("test_no_app_does_it.py", CENSUSES_2),
+            ("test_no_zeta_left.py", CENSUSES_2),
+            ("test_no_dead_things.py", CENSUSES_2),
+            ("test_not_every_app.py", "core"),
+            ("test_a_file_for_every_app.py", "core"),
+            ("test_nothing_left.py", "core"),
+            ("every_app_test.py", "core")]:
+        for i, text in enumerate((plain, other)):
+            folder = tmp_path / str(i)
+            folder.mkdir(exist_ok=True)
+            (folder / name).write_text(text, encoding="utf-8")
+            assert cp.part_of(folder / name) == part, (name, i)
+    (tmp_path / "test_every_press_in_a_browser.py").write_text(drives, encoding="utf-8")
+    assert cp.part_of(tmp_path / "test_every_press_in_a_browser.py") == "core-browsers"
     cp.KEPT_IN_CORE = frozenset({"test_every_canary.py"})
     for text in (plain, drives):
         (tmp_path / "test_every_canary.py").write_text(text, encoding="utf-8")
         assert cp.part_of(tmp_path / "test_every_canary.py") == "core"
+
+
+def test_every_census_name_goes_to_exactly_one_part(tmp_path, monkeypatch):
+    """The halves' rule is total, so a census named with any first letter, a
+    digit, an underscore, a capital, a letter past ASCII or nothing at all
+    after its prefix runs in exactly one suite, never in none or two."""
+    cp = _core_part()
+    names = ["test_every_%s_app.py" % c for c in "abcdefghijklmnopqrstuvwxyz"]
+    names += ["test_no_%s_app.py" % c for c in "abcdefghijklmnopqrstuvwxyz"]
+    names += ["test_every_9lives.py", "test_no__x.py", "test_every_APP.py", "test_no_\u00e4pps.py",
+              "test_every_.py", "test_no_.py", "test_every_app.py", "test_every_APP_GUARD.py"]
+    config = _Config(["test_*.py", "*_test.py"])
+    for name in names + ["every_app_test.py"]:
+        f = tmp_path / name
+        f.write_text("def test_it():\n    assert True\n", encoding="utf-8")
+        kept = _kept_by(cp, monkeypatch, f, config)
+        assert len(kept) == 1, (name, kept)
+        if name in names:
+            assert kept[0] in (CENSUSES_1, CENSUSES_2), (name, kept)
+            assert kept == [cp.part_of(f)], name
+    assert _kept_by(cp, monkeypatch, tmp_path / "every_app_test.py", config) == ["core"]
+
+
+def test_no_census_changes_half_when_others_join(tmp_path):
+    """The rule reads a file's own name, never how many files there are or
+    where one sorts among them, so thirty new censuses move no real one."""
+    cp = _core_part()
+    tests = REPO / "core" / "tests"
+    before = {}
+    for f in sorted(tests.glob("test_*.py")):
+        if cp.is_census(f):
+            shutil.copyfile(f, tmp_path / f.name)
+            before[f.name] = cp.part_of(tmp_path / f.name)
+    assert {CENSUSES_1, CENSUSES_2} <= set(before.values())
+    for i in range(15):
+        (tmp_path / ("test_every_new_census_%02d.py" % i)).write_text("X = 1\n", encoding="utf-8")
+        (tmp_path / ("test_no_new_census_%02d.py" % i)).write_text("X = 1\n", encoding="utf-8")
+    (tmp_path / "test_every_aaa_first.py").write_text("X = 1\n", encoding="utf-8")
+    after = {name: cp.part_of(tmp_path / name) for name in before}
+    assert after == before
 
 
 def test_a_browser_named_only_in_words_does_not_move_a_file(tmp_path):
@@ -1642,35 +1725,22 @@ def test_a_file_pytest_collects_by_any_pattern_runs_in_one_suite(tmp_path, monke
     left out of all but one suite, never out of none and run in every one
     (review)."""
     cp = _core_part()
-
-    class Config:
-        def __init__(self, patterns):
-            self.patterns = patterns
-
-        def getini(self, name):
-            assert name == "python_files"
-            return self.patterns
-
     for name, patterns in [("drives_test.py", ["test_*.py", "*_test.py"]), ("check_drives.py", ["check_*.py"]),
                            ("test_drives.py", ["test_*.py", "*_test.py"])]:
         f = tmp_path / name
         f.write_text("def test_it():\n    sync_playwright()\n", encoding="utf-8")
-        kept = []
-        for part in rat.CORE_PARTS:
-            monkeypatch.setenv(cp.PART, part)
-            if cp.pytest_ignore_collect(f, Config(patterns)) is None:
-                kept.append(part)
-        assert kept == ["core-browsers"], name
+        assert _kept_by(cp, monkeypatch, f, _Config(patterns)) == ["core-browsers"], name
     monkeypatch.setenv(cp.PART, "core")
     assert cp.pytest_ignore_collect(tmp_path / "drives_test.py", None), "pytest's default patterns without a config"
 
 
 def test_a_file_one_part_cannot_read_is_kept_by_that_part(tmp_path, monkeypatch):
     """Each part's process reads a file for itself. A file the browsers'
-    process reads as a browser file, and the censuses' process cannot read
-    at that moment, would otherwise be a census there and so run nowhere
-    (review). Kept by the part that could not read it, it runs twice at
-    worst. A file that does not parse is placed the same by every part."""
+    process reads as a browser file, and a census half's process cannot
+    read at that moment, would otherwise be a census there and so run
+    nowhere (review). Kept by the part that could not read it, it runs
+    twice at worst. A file that does not parse is placed the same by every
+    part, in the half its name says."""
     cp = _core_part()
     f = tmp_path / "test_every_press_in_a_browser.py"
     f.write_text("def test_it():\n    sync_playwright()\n", encoding="utf-8")
@@ -1689,12 +1759,18 @@ def test_a_file_one_part_cannot_read_is_kept_by_that_part(tmp_path, monkeypatch)
         assert cp.pytest_ignore_collect(f, None) is None, part
     broken = tmp_path / "test_every_broken_census.py"
     broken.write_text("def test_it(:\n    sync_playwright()\n", encoding="utf-8")
-    kept = []
-    for part in rat.CORE_PARTS:
-        monkeypatch.setenv(cp.PART, part)
-        if cp.pytest_ignore_collect(broken, None) is None:
-            kept.append(part)
-    assert kept == ["core-censuses"]
+    assert _kept_by(cp, monkeypatch, broken) == [CENSUSES_2]
+
+
+@pytest.mark.parametrize("value", ["", "core-censuses", "bogus"])
+def test_no_part_or_an_unknown_one_ignores_nothing(monkeypatch, value):
+    """pytest by hand in core/ runs every file, and so does a part name the
+    plugin does not know, core-censuses included now that it is two."""
+    cp = _core_part()
+    monkeypatch.setenv(cp.PART, value)
+    tests = REPO / "core" / "tests"
+    files = sorted(tests.glob("test_*.py"))
+    assert all(cp.pytest_ignore_collect(f, None) is None for f in files)
 
 
 SPLIT_FILES = {
@@ -1703,12 +1779,15 @@ SPLIT_FILES = {
     "tests/test_drives.py": "import os, pathlib\n\ndef test_drives():\n"
                             "    pathlib.Path(os.environ['RAN_IN'], 'drives').touch()\n"
                             "    if False:\n        sync_playwright()\n",
-    "tests/test_every_app_is_counted.py": "import os, pathlib\n\ndef test_census():\n"
-                                          "    pathlib.Path(os.environ['RAN_IN'], 'census').touch()\n",
+    "tests/test_every_alpha_is_counted.py": "import os, pathlib\n\ndef test_census():\n"
+                                            "    pathlib.Path(os.environ['RAN_IN'], 'census-1').touch()\n",
+    "tests/test_no_zeta_is_left.py": "import os, pathlib\n\ndef test_census():\n"
+                                     "    pathlib.Path(os.environ['RAN_IN'], 'census-2').touch()\n",
     "tests/test_failure_canary.py": "import os, pathlib\n\ndef test_it():\n"
                                     "    pathlib.Path(os.environ['RAN_IN'], 'canary').touch()\n"
                                     "    if False:\n        launch()\n",
 }
+MARKS = ("canary", "census-1", "census-2", "drives", "plain")
 
 
 def test_each_of_the_cores_suites_runs_only_its_own_files(tmp_path, monkeypatch):
@@ -1727,8 +1806,8 @@ def test_each_of_the_cores_suites_runs_only_its_own_files(tmp_path, monkeypatch)
                                                **({"part": part} if part else {}))
         assert code == 0, output
         ran[part] = sorted(p.name for p in marks.iterdir())
-    assert ran == {"": ["canary", "census", "drives", "plain"], "core": ["canary", "plain"],
-                   "core-censuses": ["census"], "core-browsers": ["drives"]}
+    assert ran == {"": list(MARKS), "core": ["canary", "plain"], CENSUSES_1: ["census-1"],
+                   CENSUSES_2: ["census-2"], "core-browsers": ["drives"]}
 
 
 def _the_core_suites(one_suite, monkeypatch, files):
@@ -1737,38 +1816,49 @@ def _the_core_suites(one_suite, monkeypatch, files):
     return suite
 
 
-def test_a_run_of_the_three_core_suites_counts_each_test_once(one_suite, monkeypatch, tmp_path, capsys):
+def _marks(tmp_path) -> list:
+    return sorted(p.name for p in tmp_path.iterdir() if p.name in MARKS)
+
+
+def test_a_run_of_the_four_core_suites_counts_each_test_once(one_suite, monkeypatch, tmp_path, capsys):
     _the_core_suites(one_suite, monkeypatch, SPLIT_FILES)
     monkeypatch.setenv("RAN_IN", str(tmp_path))
     assert rat.main(["--jobs", "1"]) == 0
     out = capsys.readouterr().out
     lines = {ln.split()[1]: ln for ln in out.splitlines() if ln.split()[:1] == ["ok"]}
-    assert "2 passed" in lines["core"] and "1 passed" in lines["core-censuses"], out
-    assert "1 passed" in lines["core-browsers"], out
-    assert "\n4 passed, 0 failed, 0 skipped" in out, out
+    assert sorted(lines) == sorted(FOUR), out
+    assert "2 passed" in lines["core"] and "1 passed" in lines[CENSUSES_1], out
+    assert "1 passed" in lines[CENSUSES_2] and "1 passed" in lines["core-browsers"], out
+    assert "\n5 passed, 0 failed, 0 skipped" in out, out
     assert out.rstrip().endswith("all suites passed, privacy canary included"), out
+    assert not [ln for ln in lines.values() if str(Path.home()) in ln or str(tmp_path) in ln], out
 
 
-@pytest.mark.parametrize("suite, gone", [("core-censuses", "tests/test_every_app_is_counted.py"),
+@pytest.mark.parametrize("suite, gone", [(CENSUSES_1, "tests/test_every_alpha_is_counted.py"),
+                                         (CENSUSES_2, "tests/test_no_zeta_is_left.py"),
                                          ("core-browsers", "tests/test_drives.py")])
 def test_a_core_suite_beside_the_canarys_that_collects_nothing_fails(one_suite, monkeypatch, tmp_path,
                                                                    capsys, suite, gone):
-    """Then the rule placing the core's files found no census or no browser
-    file, so the split has gone wrong, and a run is not to pass on it."""
+    """Then the rule placing the core's files found no census of that half
+    or no browser file, so the split has gone wrong, and a run is not to
+    pass on it."""
     files = {k: v for k, v in SPLIT_FILES.items() if k != gone}
     _the_core_suites(one_suite, monkeypatch, files)
     monkeypatch.setenv("RAN_IN", str(tmp_path))
     assert rat.main(["--jobs", "1"]) == 1
     out = capsys.readouterr().out
-    assert ("FAIL %-16s collected no test, so the core's split into three suites "
-            "has gone wrong" % suite) in out, out
+    assert ("FAIL %-16s collected no test, so the core's split into %d suites "
+            "has gone wrong" % (suite, len(rat.CORE_PARTS))) in out, out
     assert "FAILING SUITE  %s" % suite in out, out
     assert any(ln.split()[:2] == ["ok", "core"] for ln in out.splitlines()), out
     assert "all suites passed" not in out, out
+    # The suite lines name suites and counts, never a folder of this machine.
+    assert not [ln for ln in out.splitlines() if ln.split()[:1] in (["ok"], ["FAIL"]) and
+                (str(Path.home()) in ln or str(tmp_path) in ln)], out
 
 
-def test_a_run_of_the_three_without_the_canary_is_refused(one_suite, monkeypatch, tmp_path, capsys):
-    """The other two pass beside a core that ran no canary, and the run is
+def test_a_run_of_the_four_without_the_canary_is_refused(one_suite, monkeypatch, tmp_path, capsys):
+    """The other three pass beside a core that ran no canary, and the run is
     still refused. A run that holds neither core nor the canary is not, and
     says the canary was not among its suites."""
     files = {k: v for k, v in SPLIT_FILES.items() if k != "tests/test_failure_canary.py"}
@@ -1777,30 +1867,89 @@ def test_a_run_of_the_three_without_the_canary_is_refused(one_suite, monkeypatch
     assert rat.main(["--jobs", "1"]) == 1
     out = capsys.readouterr().out
     assert "\nTHE PRIVACY CANARY DID NOT RUN.\ncore/tests/test_failure_canary.py is missing" in out, out
-    for name in ("core-censuses", "core-browsers"):
+    for name in FOUR[1:]:
         assert any(ln.split()[:2] == ["ok", name] for ln in out.splitlines()), out
     assert "all suites passed" not in out, out
-    assert rat.main(["--suites", "core-censuses,core-browsers", "--jobs", "1"]) == 0
+    assert rat.main(["--suites", ",".join(FOUR[1:]), "--jobs", "1"]) == 0
     out = capsys.readouterr().out
-    assert out.rstrip().endswith("\nthe 2 suites named passed, and the privacy canary was not "
+    assert out.rstrip().endswith("\nthe 3 suites named passed, and the privacy canary was not "
                                  "among them"), out
 
 
 def test_naming_core_alone_runs_only_its_part_and_says_so(one_suite, monkeypatch, tmp_path, capsys):
     """core names the suite that holds the canary, never the core's whole
-    folder, so a run of fewer than all three says which it holds."""
+    folder, so a run of fewer than all four says which it holds."""
     _the_core_suites(one_suite, monkeypatch, SPLIT_FILES)
     monkeypatch.setenv("RAN_IN", str(tmp_path))
     assert rat.main(["--suites", "core", "--jobs", "1"]) == 0
     out = capsys.readouterr().out
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name in ("canary", "census", "drives", "plain")) == [
-        "canary", "plain"]
-    assert ("\nthe core's tests run as 3 suites, core, core-censuses and core-browsers, and this run "
-            "holds only core\n") in out, out
+    assert _marks(tmp_path) == ["canary", "plain"]
+    assert ("\nthe core's tests run as 4 suites, core, core-censuses-1, core-censuses-2 and core-browsers, "
+            "and this run holds only core\n") in out, out
     assert out.rstrip().endswith("privacy canary included, which is not a full run"), out
     assert rat.main(["--suites", "core,core-browsers", "--jobs", "1"]) == 0
     assert "this run holds only core and core-browsers\n" in capsys.readouterr().out
     assert rat.main(["--suites", ",".join(rat.CORE_PARTS), "--jobs", "1"]) == 0
     out = capsys.readouterr().out
     assert "this run holds only" not in out, out
-    assert "\n4 passed, 0 failed, 0 skipped" in out, out
+    assert "\n5 passed, 0 failed, 0 skipped" in out, out
+
+
+def test_the_old_name_core_censuses_runs_both_halves_once(one_suite, monkeypatch, tmp_path, capsys):
+    """core-censuses was one suite until 0.73.0, and scripts and notes name
+    it. It now stands for the two halves, each run once however often it
+    is named, and the run says which suites it held."""
+    _the_core_suites(one_suite, monkeypatch, SPLIT_FILES)
+    monkeypatch.setenv("RAN_IN", str(tmp_path))
+    for asked in ("core-censuses", "core-censuses,core-censuses-1", " core-censuses-2 ,core-censuses "):
+        for mark in MARKS:
+            (tmp_path / mark).unlink(missing_ok=True)
+        assert rat.main(["--suites", asked, "--jobs", "1"]) == 0, asked
+        out = capsys.readouterr().out
+        assert _marks(tmp_path) == ["census-1", "census-2"], (asked, out)
+        assert "\n2 of the 4 suites, core-censuses-1, core-censuses-2, which is not a full run\n" in out, out
+        assert "core-censuses is now core-censuses-1 and core-censuses-2\n" in out, out
+        assert "\n2 passed, 0 failed, 0 skipped" in out, out
+    assert rat.main(["--suites", "nosuch", "--jobs", "1"]) == 2
+    assert "no suite is named nosuch" in capsys.readouterr().out
+
+
+def test_suites_named_with_spaces_and_empty_items_are_the_ones_named(one_suite, monkeypatch, tmp_path, capsys):
+    _the_core_suites(one_suite, monkeypatch, SPLIT_FILES)
+    monkeypatch.setenv("RAN_IN", str(tmp_path))
+    assert rat.main(["--suites", " core , %s,,%s " % (CENSUSES_1, CENSUSES_2), "--jobs", "1"]) == 0
+    out = capsys.readouterr().out
+    assert _marks(tmp_path) == ["canary", "census-1", "census-2", "plain"], out
+    assert out.startswith("3 of the 4 suites, core, core-censuses-1, core-censuses-2, which is not a full run\n"), out
+    with pytest.raises(SystemExit):
+        rat.main(["--suites", CENSUSES_1, "--shard", "1/10"])
+
+
+# Every place outside the runner and the plugin that names the core's suites
+# in a list. Each is read by people or by tools, and one that names the old
+# three would run only part of the core.
+NAMES_THE_CORE_SUITES = ("tools/run_all_tests.py", "tools/worktree.py", "conftest.py", "core/README.md",
+                         "docs/adding-a-provider.md", "CONTRIBUTING.md", ".github/workflows/tests.yml")
+# A run of suite names joined by commas, an "and", quotes or backticks.
+_SUITE_NAME = r"core(?:-[a-z0-9]+)*"
+_A_LIST = re.compile(r"%s(?:(?:[\"'`]?\s*,\s*[\"'`]?|[\"'`]?,?\s+and\s+[\"'`]?)%s)+" % (_SUITE_NAME, _SUITE_NAME))
+
+
+def lists_of_core_suites(text: str) -> list:
+    """Each list of two or more core suite names in the text, as a list."""
+    return [re.findall(_SUITE_NAME, m.group(0)) for m in _A_LIST.finditer(text)]
+
+
+def test_every_list_of_the_core_suites_names_all_of_them():
+    """A list that names core-browsers is a list of the core's suites, so it
+    names every one of CORE_PARTS, and none is the old three alone."""
+    old = ["core", "core-censuses", "core-browsers"]
+    assert lists_of_core_suites("--suites core,core-censuses,core-browsers") == [old]
+    assert lists_of_core_suites('found = ["core", "core-censuses", "core-browsers"]') == [old]
+    assert lists_of_core_suites("`core`,\n`core-censuses` and `core-browsers`, so") == [old]
+    for rel in NAMES_THE_CORE_SUITES:
+        text = (REPO / rel).read_text(encoding="utf-8")
+        for names in lists_of_core_suites(text):
+            if "core-browsers" in names:
+                assert set(rat.CORE_PARTS) <= set(names), (rel, names)
+            assert sorted(set(names)) != sorted(old), (rel, names)
