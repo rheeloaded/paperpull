@@ -223,7 +223,10 @@ def test_a_hostile_batch_of_many_calls_costs_a_bounded_entry():
     body = "[" + ",".join(['{"a":1}'] * 200000) + "]"
     started = time.monotonic()
     page.emit("response", graphql(None, [], FakeRequest(post=body, frame=FakeFrame(PROVIDER))))
-    assert time.monotonic() - started < 5
+    # A bound on growth, not on speed. It takes about 0.2 s on a desktop and
+    # passed 5 s on a shared CI runner (0.73.0), while a walk that grew with the
+    # square of 200,000 calls would take far longer than this.
+    assert time.monotonic() - started < 30
     entry = rec.requests[0]
     assert entry["batch"] == 200000 and len(entry["post_items"]) == 10
     assert len(json.dumps(entry, default=str)) < 5000
