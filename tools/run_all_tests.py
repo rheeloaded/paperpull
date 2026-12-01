@@ -3,7 +3,7 @@
     python tools/run_all_tests.py
     python tools/run_all_tests.py --quick     the core's four suites, gui and server only
     python tools/run_all_tests.py --jobs 4    four suites at a time
-    python tools/run_all_tests.py --shard 2/10 the second of ten parts, for CI
+    python tools/run_all_tests.py --shard 2/12 the second of twelve parts, for CI
     python tools/run_all_tests.py --stop      stop this checkout's run
     python tools/run_all_tests.py --replace   stop it, then run again
 

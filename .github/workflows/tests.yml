@@ -8,11 +8,11 @@
 # It runs on a push to main, on a pull request, and on a version tag, so the
 # packaging workflows and this one both answer for the same commit.
 #
-# The suites are split into ten parts that run on ten runners at once.
+# The suites are split into twelve parts that run on twelve runners at once.
 # On one runner the suite grew from 37 minutes on 2026-09-27 to 82 by
 # 2026-10-03, and twice a run that passed every test was cut off by the job
 # limit and ended CANCELLED. Each part is balanced by tools/suite_times.json,
-# and the job named "tests" answers for all ten, as the single job did.
+# and the job named "tests" answers for all twelve, as the single job did.
 #
 # There were four parts until 2026-10-11. By then the suites took about
 # 8,500 s on CI, so even an even split of four was 35 minutes of tests a
@@ -58,8 +58,11 @@
 # against 2,113, past an average part of ten. So the censuses became two
 # halves by name, core-censuses-1 and core-censuses-2, and the file was
 # refreshed from that release's runs, with BBVA set to 180 s for its fix
-# of #218. Ten parts plan at about 1,960 s of tests each, about 34
-# minutes a job, and replay at 34.1 to 34.9 on those runs' own times.
+# of #218. Ten parts planned at about 1,960 s of tests each, 19 s under
+# the 33 minute line, so the next release would pass it. Twelve plan at
+# about 1,634 s, 28.6 minutes a job, and replay at 28.7 to 29.8 on those
+# runs' own times. Core, the longest suite at 1,309 s, is still well under
+# an average part of twelve.
 #
 # The runner's own tests also run on Linux and macOS, and "tests" answers
 # for them too. The parts run on Windows, where the runner's POSIX branches
@@ -82,7 +85,7 @@ permissions:
 
 jobs:
   part:
-    name: tests part ${{ matrix.part }} of 10
+    name: tests part ${{ matrix.part }} of 12
     runs-on: windows-latest
     # A guard against a run that hangs, not a budget. A part takes about a
     # tenth of the whole.
@@ -90,7 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -130,7 +133,7 @@ jobs:
         # opens with a click. The log is all there is of a CI run, and a
         # failure that does not come back on a rerun has to be explained
         # from it.
-        run: python tools/run_all_tests.py --shard ${{ matrix.part }}/10 --jobs 1
+        run: python tools/run_all_tests.py --shard ${{ matrix.part }}/12 --jobs 1
 
   posix:
     name: the runner on ${{ matrix.system }}

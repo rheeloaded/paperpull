@@ -306,7 +306,7 @@ def test_neither_half_of_the_censuses_is_the_next_to_split():
 
 def test_the_canary_runs_in_exactly_one_part_of_ci():
     parts = ci_parts()
-    assert parts == 10
+    assert parts == 12
     times = rat.load_times(REPO / "tools" / "suite_times.json")
     names = [n for n, _d, _kind in rat.suites(False)]
     holding = [k for k in range(1, parts + 1) if rat.CANARY_SUITE in rat.shard_of(names, times, k, parts)]
@@ -314,12 +314,12 @@ def test_the_canary_runs_in_exactly_one_part_of_ci():
     assert rat.canary_part(names, times, parts) == holding[0]
 
 
-def test_tests_yml_keeps_ten_parts_of_45_minutes_and_the_runners_own_checks():
+def test_tests_yml_keeps_twelve_parts_of_45_minutes_and_the_runners_own_checks():
     text = TESTS_YML.read_text(encoding="utf-8")
     part_job = text[text.index("\n  part:\n"):text.index("\n  posix:\n")]
     assert "timeout-minutes: 45\n" in part_job
-    assert ci_parts() == 10
-    assert len(re.findall(r"--shard \$\{\{ matrix\.part \}\}/10 ", text)) == 1
+    assert ci_parts() == 12
+    assert len(re.findall(r"--shard \$\{\{ matrix\.part \}\}/12 ", text)) == 1
     posix = text[text.index("\n  posix:\n"):]
     assert "core/tests/test_run_all_tests_parallel.py core/tests/test_run_all_tests_tool.py" in posix
 
