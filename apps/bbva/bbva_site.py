@@ -491,6 +491,40 @@ async (args) => {
       }
       return {ok: true};
     }
+    // The customers the page's own list requests name, from its resource
+    // timings. An entry lands only once its answer has drained, a moment
+    // after the page's fetch resolves, so a second customer's entry can
+    // land after the first has been seen. The set is taken only once it
+    // has stayed the same for args.settle ms, looked at here without any
+    // request, and a set that keeps changing past args.bound ms stops.
+    const listCustomers = () => {
+      const ids = new Set();
+      for (const entry of performance.getEntriesByType("resource")) {
+        let url;
+        try { url = new URL(entry.name); } catch (error) { continue; }
+        if (url.origin === api && url.pathname === listPath && !url.username && !url.password &&
+            !url.hash && url.searchParams.has("customerId"))
+          ids.add(url.searchParams.get("customerId"));
+      }
+      return [...ids].sort();
+    };
+    let settled = null;
+    if (args.op === "collect" || args.op === "prove") {
+      const settle = Number.isFinite(args.settle) && args.settle > 0 ? args.settle : 1500;
+      const bound = Number.isFinite(args.bound) && args.bound > settle ? args.bound : settle * 8;
+      const began = performance.now();
+      let held = JSON.stringify(listCustomers());
+      let since = began;
+      for (;;) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(100, settle)));
+        const now = performance.now();
+        const ids = listCustomers();
+        const key = JSON.stringify(ids);
+        if (key !== held) { held = key; since = now; }
+        else if (now - since >= settle) { settled = ids; break; }
+        if (now - began >= bound) fail("The Postfach list did not hold still on one customer");
+      }
+    }
     const assets = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
     // The portal's own client is in a webpack chunk named /js/icon-<build
     // hash>.js (icon-gr<hash> on older builds), which exports its set-up as
@@ -535,16 +569,17 @@ async (args) => {
         throw error;
       }
     };
-    // Every customer the page's own list requests name. One sign-in may
-    // hold several, and only one has been seen, so more than one is refused
-    // rather than read the first alone.
+    // Every customer the page's own list requests name, once that set has
+    // held still (settled above). One sign-in may hold several, and only
+    // one has been seen, so more than one is refused rather than read the
+    // first alone, and an empty one is never asked for.
     const firstPage = (size = pageSize) => {
-      const customers = new Set(assets.filter(url => allowed(url) && url.pathname === listPath &&
-        url.searchParams.has("customerId")).map(url => url.searchParams.get("customerId")));
-      if (!customers.size) fail("Open the BBVA Postfach and wait for the list");
-      if (customers.size > 1) fail("The sign-in shows more than one customer");
+      const customers = settled || [];
+      if (!customers.length) fail("Open the BBVA Postfach and wait for the list");
+      if (customers.length > 1) fail("The sign-in shows more than one customer");
+      if (!customers[0]) fail("Open the BBVA Postfach and wait for the list");
       const first = new URL(listPath, api);
-      first.search = new URLSearchParams({customerId: [...customers][0],
+      first.search = new URLSearchParams({customerId: customers[0],
         paginationKey: "000000000-0", pageSize: String(size)});
       return first;
     };
@@ -806,13 +841,22 @@ async (args) => {
       "A listed PDF has an unexpected address", "The Postfach returned an unknown message type",
       "The Postfach named no PDF for this message", "The sign-in shows more than one customer",
       "The Postfach did not say whether its list goes on", "The Postfach refused this document",
-      "The Postfach list changed while it was read", "The Postfach does not show this message as read"
+      "The Postfach list changed while it was read", "The Postfach does not show this message as read",
+      "The Postfach list did not hold still on one customer"
     ];
     return {ok: false, expired: message === "SESSION_EXPIRED",
       error: fixed.includes(message) ? message : "The BBVA Postfach request failed"};
   }
 }
 """
+# How long the customers the page's list requests name must stay the same
+# before they are read, and how long they may keep changing before the list
+# stops, in ms, measured on the page. A list request's timing entry lands a
+# moment after its answer, so a second customer can show after the first
+# has been seen (#218).
+_SETTLE_MS = 1500
+_SETTLE_BOUND_MS = 10000
+
 _cache = None
 _summary = {}
 # The names of the list rows' fields at the last list read, never their
@@ -833,7 +877,8 @@ def _execute(page, operation, stop=ListStopped, **values):
     if not is_safe_url(page.url or ""):
         raise SessionExpired("Open the signed-in BBVA tab.")
     try:
-        result = intake.evaluate(page, _API_JS, {"op": operation, **values})
+        result = intake.evaluate(page, _API_JS, {"op": operation, "settle": _SETTLE_MS,
+                                                 "bound": _SETTLE_BOUND_MS, **values})
     except intake.TooLarge:
         if stop is ListStopped:
             raise ListStopped("The Postfach list exceeded its size limit") from None
