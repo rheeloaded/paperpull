@@ -244,7 +244,7 @@ that name your app, and run everything once before you open the PR.
 
 ```
 python -m pytest core -k <slug>
-python tools/run_all_tests.py --suites <slug>,core,core-censuses,core-browsers
+python tools/run_all_tests.py --suites <slug>,core,core-censuses-1,core-censuses-2,core-browsers
 ```
 
 Each suite runs in a pytest of its own. A pytest that reaches into two, such
