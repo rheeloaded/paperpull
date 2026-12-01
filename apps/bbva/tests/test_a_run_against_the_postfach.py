@@ -112,6 +112,14 @@ def linked(message_id, name):
     return {"name": name, "file": "/announcements/V01/%s/pdf/" % message_id}
 
 
+# How many customers the page's list entries name.
+LISTED_CUSTOMERS = ("n => new Set(performance.getEntriesByType('resource')"
+                    ".map(entry => new URL(entry.name))"
+                    ".filter(url => url.origin === 'https://de-net.bbva.com' && url.pathname === '%s'"
+                    " && url.searchParams.has('customerId'))"
+                    ".map(url => url.searchParams.get('customerId'))).size" % LIST)
+
+
 class Bank:
     """What the bank answers. `rows` is the Postfach, newest first, read 20
     at a time. A name in `refuse` answers that status ("list", "detail:<id>",
@@ -126,6 +134,14 @@ class Bank:
         self.signs_out = None
         self.paging = "next"
         self.customers = [CUSTOMER]
+        # Customers whose own list fetch starts this many ms after the
+        # others have answered, not waited on before __listAsked, so the page
+        # holds one customer while the next is still on its way.
+        self.late = {}
+        # The page clears its timings every 400 ms and fetches its list
+        # again 200 ms after each, for as long as it is open, so its customer
+        # comes and goes and never holds still.
+        self.churn = False
         self.modules = {"/js/icon-grT3st.js": CLIENT_JS}
         # Files of the portal's own fetched before its list request, each a
         # resource timing entry. Over 250 is the portal of 2026-11-19.
@@ -149,13 +165,20 @@ class Bank:
     def page_html(self):
         scripts = "".join('<script type="module" src="%s"></script>' % path
                           for path in self.modules)
-        loads = "".join('await fetch("%s%s?customerId=%s&paginationKey=000000000-0&pageSize=20");'
-                        % (API, LIST, c) for c in self.customers)
+        def ask(c):
+            return 'fetch("%s%s?customerId=%s&paginationKey=000000000-0&pageSize=20")' % (API, LIST, c)
+        loads = "".join("await %s;" % ask(c) for c in self.customers if c not in self.late)
+        later = "".join("setTimeout(() => %s.catch(() => null), %d);" % (ask(c), ms)
+                        for c, ms in self.late.items())
+        if self.churn:
+            later += ("setInterval(() => { performance.clearResourceTimings();"
+                      " setTimeout(() => %s.catch(() => null), 200); }, 400);"
+                      % ask(self.customers[0]))
         filler = ("await Promise.all(Array.from({length: %d}, (_, n) => "
                   "fetch('/static/f' + n + '.png').catch(() => null)));" % self.filler)
         return ("<!doctype html><html><head><title>BBVA</title>%s</head><body><h1>Postfach</h1>"
-                "<script>(async () => { %s try { %s } catch (e) {} window.__listAsked = true; })();"
-                "</script></body></html>" % (scripts, filler, loads))
+                "<script>(async () => { %s try { %s } catch (e) {} %s window.__listAsked = true; })();"
+                "</script></body></html>" % (scripts, filler, loads, later))
 
     def answer(self, route):
         request = route.request
@@ -166,6 +189,10 @@ class Bank:
                                  body=self.modules[request.url],
                                  headers={"Access-Control-Allow-Origin": PORTAL})
         if url.hostname == "web.bbva.de":
+            if url.path == "/login":
+                return route.fulfill(status=200, content_type="text/html",
+                                     body="<!doctype html><title>BBVA</title><h1>Anmelden</h1>"
+                                          "<form><input type='password'></form>")
             if url.path == "/index.html":
                 self.loads += 1
                 return route.fulfill(status=200, content_type="text/html", body=self.page_html())
@@ -315,12 +342,19 @@ class Home:
         # so a portal that hides it does not take twelve seconds a run.
         monkeypatch.setattr(site, "_reloaded", [], raising=False)
         monkeypatch.setattr(site, "_READY_MS", 3000, raising=False)
+        # A short settle for the customers and its bound, so each list read
+        # does not wait the real time (one test keeps the real values).
+        monkeypatch.setattr(site, "_SETTLE_MS", 50, raising=False)
+        monkeypatch.setattr(site, "_SETTLE_BOUND_MS", 3000, raising=False)
 
     def open(self):
         """The person's tab on the portal, loaded afresh, so the chunks and
         customers the bank serves now are the ones the page holds. It waits
         for the page to have asked for its list, not for the list to show
-        among its timings, which on the portal of 2026-11-19 it does not."""
+        among its timings, which on the portal of 2026-11-19 it does not.
+        Elsewhere it waits until the list entries name every customer that is
+        not late, since an entry lands only after its answer has drained, a
+        moment after the fetch resolves."""
         if self.context is not None:
             self.context.close()
         self.context = self.chromium.new_context()
@@ -328,6 +362,9 @@ class Home:
         self.page = self.context.new_page()
         self.page.goto(PORTAL + "/index.html#inbox/messages")
         self.page.wait_for_function("window.__listAsked === true", timeout=10000)
+        if self.bank.filler + len(self.bank.modules) < 250:
+            self.page.wait_for_function(LISTED_CUSTOMERS + " >= n", arg=len(
+                [c for c in self.bank.customers if c not in self.bank.late]), timeout=10000)
         self.bank.asked = []
         self.bank.sizes = []
         self.bank.loads = 1
@@ -1495,3 +1532,385 @@ def test_diagnose_on_a_signed_out_tab_does_not_blame_the_timings(home, monkeypat
                         .read_text(encoding="utf-8"))
     assert report["signed_out"] is True
     assert report["list_in_view"] is False
+
+
+# -- a customer whose list answer lands late (#218, CI run 46551987177) -------------
+#
+# A resource timing entry lands only after its answer has drained, a moment
+# after the fetch resolves, so the app could read one customer while the page
+# was still fetching the second, list the first alone and call it whole. The
+# customers are now read only once they have held still for a settle time.
+
+SECOND = "C0000002"
+# The settle time the test asks for when the second customer lands late, and
+# the real one the app keeps (read before any test shortens it).
+LATE_MS = 500
+LATE_SETTLE_MS = 1000
+REAL_SETTLE_MS = getattr(site, "_SETTLE_MS", None)
+REAL_SETTLE_BOUND_MS = getattr(site, "_SETTLE_BOUND_MS", None)
+REAL_EXECUTE = site._execute
+
+
+def late_second(home, monkeypatch, ms=LATE_MS):
+    """A sign-in of two customers whose second list fetch starts `ms` after
+    the first has answered, the tab opened as soon as the first shows."""
+    monkeypatch.setattr(site, "_SETTLE_MS", LATE_SETTLE_MS, raising=False)
+    home.bank.customers = [CUSTOMER, SECOND]
+    home.bank.late = {SECOND: ms}
+    home.bank.rows = [letter("D2", "Kontoauszug 2", "2031-03-03"), letter("D1")]
+    home.open()
+
+
+def stopped(home, *flags):
+    """A run's exit code and what it said, a run that raised included."""
+    try:
+        return home.run(*flags)
+    except SystemExit as stop:
+        return stop.code, " ".join(home.capsys.readouterr().out.split())
+    except ListNotRead:
+        return 1, " ".join(home.capsys.readouterr().out.split())
+
+
+def holds_no_id(home):
+    """No file written under the output folder names a customer or a row."""
+    for path in home.out.rglob("*"):
+        if path.is_file():
+            text = path.read_bytes().decode("utf-8", "replace")
+            for word in (CUSTOMER, SECOND, "r-D1", "r-D2"):
+                assert word not in text, (path.name, word)
+
+
+def nothing_recorded(home):
+    assert home.on_disk() == []
+    assert home.held() == {}
+    assert home.bank.fetched == []
+    assert home.details() == []
+    assert not home.listed_whole()
+
+
+def test_a_second_customer_whose_list_lands_late_still_stops_the_list(home, monkeypatch):
+    """R1. Before, Discover listed D1 and D2 under the first customer alone
+    and called the list whole (DID NOT RAISE SystemExit)."""
+    late_second(home, monkeypatch)
+    said = discover_stops(home)
+    assert "more than one customer" in said
+    nothing_recorded(home)
+    holds_no_id(home)
+
+
+@pytest.mark.parametrize("flags", [("--pilot",), ("--all", "--yes"), ("--resume",)])
+def test_a_late_second_customer_stops_every_run_that_lists(home, monkeypatch, flags):
+    """R2."""
+    if flags == ("--resume",):
+        # A Resume reads the list again, so after a Discover of one
+        # customer, the tab opened afresh with a second one landing late.
+        home.bank.rows = [letter("D2", "Kontoauszug 2", "2031-03-03"), letter("D1")]
+        assert home.run("--discover")[0] == 0
+    late_second(home, monkeypatch)
+    code, said = stopped(home, *flags)
+    if flags == ("--resume",):
+        # Resume's own stop, the list not read again whole (run_reporting).
+        assert '"list_not_read": 1' in said, said
+    else:
+        assert code == 1, said
+    assert "more than one customer" in said
+    assert home.on_disk() == []
+    assert home.held() == {}
+    assert home.bank.fetched == []
+    assert home.details() == []
+    assert "Completed" not in home.states().values()
+    if flags != ("--resume",):
+        assert not home.listed_whole()
+
+
+def test_diagnose_with_a_late_second_customer_collects_nothing(home, monkeypatch):
+    """R3. Before, Diagnose counted the first customer's rows. Diagnose
+    looks at the page for two seconds (site.survey) before it lists, so
+    the second customer lands later here, and the settle and its bound are
+    longer to match."""
+    late_second(home, monkeypatch, ms=3000)
+    monkeypatch.setattr(site, "_SETTLE_MS", 2000, raising=False)
+    monkeypatch.setattr(site, "_SETTLE_BOUND_MS", 10000, raising=False)
+    stopped(home, "--diagnose")
+    report = json.loads((home.out / "Diagnostics" / "diagnose-documents.json")
+                        .read_text(encoding="utf-8"))
+    # Diagnose writes a stop's words as their shapes (paperpull_core.words),
+    # so the stop shows by its kind and by the count.
+    assert report.get("collect_error", "").startswith("ListStopped: The sign-in ")
+    assert report.get("collected", 0) == 0
+    assert home.details() == []
+    holds_no_id(home)
+
+
+def test_login_with_a_late_second_customer_never_says_success(home, monkeypatch):
+    """R4."""
+    late_second(home, monkeypatch)
+    code, said = stopped(home, "--login")
+    assert "Success" not in said
+    assert home.details() == []
+
+
+def test_a_late_second_customer_after_the_apps_own_reload_stops(home, monkeypatch):
+    """R5. The portal of 2026-11-19, reloaded once for its timings, whose
+    second customer lands late on the page the reload loads."""
+    monkeypatch.setattr(site, "_SETTLE_MS", LATE_SETTLE_MS, raising=False)
+    home.bank.customers = [CUSTOMER, SECOND]
+    home.bank.late = {SECOND: LATE_MS}
+    todays_portal(home)
+    code, said = stopped(home, "--all", "--yes")
+    assert code == 1, said
+    assert "more than one customer" in said
+    assert home.bank.loads == 2
+    nothing_recorded(home)
+
+
+def test_a_customer_set_that_never_settles_stops_the_list(home, monkeypatch):
+    """R6, P1. The page clears its timings every 400 ms and asks its list
+    again 200 ms after, so the one customer comes and goes."""
+    import time
+    monkeypatch.setattr(site, "_SETTLE_MS", LATE_SETTLE_MS, raising=False)
+    home.bank.churn = True
+    home.bank.rows = [letter("D1")]
+    home.open()
+    began = time.monotonic()
+    said = discover_stops(home)
+    took = time.monotonic() - began
+    assert "did not hold still" in said, said
+    assert "more than one customer" not in said
+    # The bridge's own words, not its catch-all.
+    assert "request failed" not in said
+    assert took < site._SETTLE_BOUND_MS / 1000 + 5
+    nothing_recorded(home)
+    holds_no_id(home)
+
+
+def test_the_settle_wait_is_named_and_bounded():
+    """R7. A customer landing after the bound is not this rule's case, so
+    the bound is longer than the settle time, both named."""
+    assert REAL_SETTLE_MS == 1500
+    assert isinstance(REAL_SETTLE_BOUND_MS, int)
+    assert REAL_SETTLE_BOUND_MS > REAL_SETTLE_MS
+
+
+def during_the_settle(monkeypatch, script):
+    """The page runs `script` 300 ms into the first list read's settle
+    wait of 1500 ms, set off just as the app starts that read, so it always
+    lands inside the wait. What that read raised is kept."""
+    monkeypatch.setattr(site, "_SETTLE_MS", 1500, raising=False)
+    real = site._execute
+    seen = []
+
+    def execute(page, operation, *args, **values):
+        if operation != "collect" or seen:
+            return real(page, operation, *args, **values)
+        page.evaluate("() => setTimeout(() => { %s }, 300)" % script)
+        try:
+            result = real(page, operation, *args, **values)
+        except Exception as e:
+            seen.append(type(e).__name__)
+            raise
+        seen.append("listed")
+        return result
+    monkeypatch.setattr(site, "_execute", execute)
+    return seen
+
+
+def test_the_tab_signing_out_while_the_customers_settle_records_nothing(home, monkeypatch):
+    """A1. The tab goes to the sign-in page during the settle wait."""
+    home.bank.rows = [letter("D1")]
+    home.open()
+    seen = during_the_settle(monkeypatch, "location.href = 'https://web.bbva.de/login';")
+    stopped(home, "--discover")
+    # The read that was settling stopped, and nothing was listed.
+    assert seen == ["ListStopped"]
+    # The tab is on the sign-in page (its own location, read in it).
+    assert home.page.evaluate("location.pathname") == "/login"
+    nothing_recorded(home)
+    assert home.store("discovery.json") == {}
+    # A following run on a tab opened afresh lists D1 whole.
+    monkeypatch.setattr(site, "_execute", REAL_EXECUTE)
+    monkeypatch.setattr(site, "_SETTLE_MS", 50, raising=False)
+    home.open()
+    assert home.run("--discover")[0] == 0
+    assert home.listed_whole()
+
+
+def test_the_page_reloading_itself_while_the_customers_settle_records_nothing(home, monkeypatch):
+    """A2. The page's own reload, and no second one by the app."""
+    home.bank.rows = [letter("D1")]
+    home.open()
+    seen = during_the_settle(monkeypatch, "location.reload();")
+    stopped(home, "--discover")
+    assert seen == ["ListStopped"]
+    nothing_recorded(home)
+    assert home.store("discovery.json") == {}
+    assert home.bank.loads == 2
+
+
+def test_an_empty_customer_beside_one_is_never_listed(home):
+    """A4. An entry whose customerId is empty."""
+    home.bank.customers = [CUSTOMER, ""]
+    home.bank.rows = [letter("D1")]
+    home.open()
+    discover_stops(home)
+    assert "list" not in home.bank.asked
+    nothing_recorded(home)
+
+
+def test_no_list_entry_at_all_still_says_the_postfach_could_not_be_reached(home):
+    """L1. No customer at all is not a list that did not settle."""
+    home.bank.customers = []
+    home.open()
+    code, said = stopped(home, "--discover")
+    assert "Could not reach the BBVA Postfach" in said
+    assert "did not hold still" not in said
+    assert home.bank.loads == 2
+    nothing_recorded(home)
+
+
+def test_one_settled_customer_with_an_empty_postfach_is_listed_whole(home):
+    """L2."""
+    home.bank.rows = []
+    assert home.run("--discover")[0] == 0
+    assert home.listed_whole()
+
+
+def test_the_settle_wait_sends_no_request(home):
+    """N1, N2. The list pages are the only requests to the API, as before."""
+    home.bank.rows = [letter("D3", "Kontoauszug 3", "2031-04-02"),
+                      letter("D2", "Kontoauszug 2", "2031-03-02"), letter("D1")]
+    home.bank.requests = []
+    assert home.run("--discover")[0] == 0
+    assert home.bank.sizes == [(20, "000000000-0")]
+    assert [path for method, host, path in home.bank.requests
+            if host == "de-net.bbva.com"] == [LIST]
+    assert {method for method, host, path in home.bank.requests} == {"GET"}
+    assert home.bank.elsewhere == []
+
+
+def test_the_settle_wait_holds_a_real_portal_for_its_full_time(home, monkeypatch):
+    """K2. With the real settle time a one-customer Discover still lists
+    whole, after waiting at least that long."""
+    import time
+    monkeypatch.setattr(site, "_SETTLE_MS", REAL_SETTLE_MS, raising=False)
+    monkeypatch.setattr(site, "_SETTLE_BOUND_MS", REAL_SETTLE_BOUND_MS, raising=False)
+    home.bank.rows = [letter("D1")]
+    began = time.monotonic()
+    assert home.run("--discover")[0] == 0
+    assert time.monotonic() - began >= 1.5
+    assert home.listed_whole()
+
+
+# -- a full timing buffer (review of J1, finding 1) ----------------------------------
+#
+# The browser keeps 250 resource timings until the app raises its buffer.
+# With 248 files before the list, the client chunk, the filler and the first
+# customer's list fill those 250, and the second customer's entry is dropped,
+# so the set held still on one customer and was listed whole.
+
+def entries(home) -> int:
+    return home.page.evaluate("performance.getEntriesByType('resource').length")
+
+
+def two_customers_behind(home, filler):
+    home.bank.customers = [CUSTOMER, SECOND]
+    home.bank.late = {SECOND: 0}
+    home.bank.filler = filler
+    home.bank.rows = [letter("D1")]
+    home.open()
+    home.page.wait_for_timeout(500)
+
+
+@pytest.mark.parametrize("filler", [246, 247, 248, 249])
+def test_two_customers_near_a_full_buffer_are_never_listed_as_one(home, filler):
+    """The reviewer's scratch test (j1/test_j1_buffer.py). 248 listed one
+    customer whole before this fix."""
+    two_customers_behind(home, filler)
+    seen = home.page.evaluate(LISTED_CUSTOMERS, 0)
+    stopped(home, "--discover")
+    assert not (seen == 1 and home.listed_whole()), "listed one customer while a second exists"
+    nothing_recorded(home)
+
+
+def test_a_full_buffer_is_reloaded_once_and_its_second_customer_stops_the_list(home):
+    """Finding 1. 250 entries with one customer seen, the second dropped."""
+    two_customers_behind(home, 248)
+    assert entries(home) == 250
+    assert home.page.evaluate(LISTED_CUSTOMERS, 0) == 1
+    said = discover_stops(home)
+    assert "more than one customer" in said
+    # The app's one reload, after which the raised buffer holds both.
+    assert home.bank.loads == 2
+    nothing_recorded(home)
+
+
+def test_a_page_short_of_a_full_buffer_lists_without_a_reload(home):
+    """247 files, one customer, 249 entries. Not full, so listed as before."""
+    home.bank.filler = 247
+    home.bank.rows = [letter("D1")]
+    home.open()
+    assert entries(home) == 249
+    assert home.run("--discover")[0] == 0
+    assert home.listed_whole()
+    assert home.bank.loads == 1
+
+
+def test_diagnose_on_a_full_buffer_lists_nothing_and_says_what_reloads_the_tab(home):
+    """Diagnose never reloads, so on a full page it reads no list and says
+    Login or Discover reloads the tab."""
+    two_customers_behind(home, 248)
+    code, said = stopped(home, "--diagnose")
+    assert home.bank.loads == 1
+    assert "Run Login or Discover first" in said
+    report = json.loads((home.out / "Diagnostics" / "diagnose-documents.json")
+                        .read_text(encoding="utf-8"))
+    assert report["list_in_view"] is False
+    assert report.get("collected", 0) == 0
+    assert report.get("collect_error", "").startswith("ListStopped: ")
+    assert "list" not in home.bank.asked
+    holds_no_id(home)
+
+
+def test_a_raised_buffer_still_full_after_the_reload_stops(home, monkeypatch):
+    """After the one reload, a page that fills the raised buffer too stops
+    rather than list. The raised size is 300 here, so 298 files, the chunk
+    and the list fill it exactly."""
+    monkeypatch.setattr(site, "_RAISED_BUFFER", 300, raising=False)
+    monkeypatch.setattr(site, "_BUFFER_JS", site._BUFFER_JS.replace("5000", "300"))
+    home.bank.filler = 298
+    home.bank.rows = [letter("D1")]
+    home.open()
+    said = discover_stops(home)
+    assert "too many loaded files" in said
+    assert "request failed" not in said
+    assert home.bank.loads == 2
+    assert entries(home) == 300
+    # The reloaded page's own list request, and none by the app.
+    assert home.bank.asked.count("list") == 1
+    nothing_recorded(home)
+
+
+@pytest.mark.parametrize("filler", [233, 236])
+def test_the_runs_own_requests_never_fill_the_buffer(home, filler):
+    """The recheck of round 2, finding 1 (j1/test_j1_own_fill.py). A page
+    a little short of 250 timings was filled by the run's own list, detail
+    and PDF requests, so at 233 the run stopped as too full after 13 files,
+    and at 236 it reloaded the person's tab mid-run. Its buffer is now
+    raised once its customers are proven, which sends nothing."""
+    home.bank.filler = filler
+    home.bank.rows = [letter("D%02d" % i, "Kontoauszug %d" % i, "2031-%02d-02" % (1 + i % 12))
+                      for i in range(15, 0, -1)]
+    home.bank.refuse = {"D01": 500}
+    home.open()
+    assert entries(home) < 250
+    code, said = stopped(home, "--all", "--yes")
+    assert "too many" not in said
+    assert home.bank.loads == 1
+    assert len(home.on_disk()) == 14
+    assert home.states()["document:D01"] == "Failed"
+    assert sorted(set(home.states().values())) == ["Completed", "Failed"]
+    # The run's own requests went past the browser's 250, none dropped.
+    assert entries(home) > 250
+    # The raise is not the app's one reload, so a portal of 2026-11-19 in
+    # this run would still get its reload.
+    assert home.page not in site._reloaded
