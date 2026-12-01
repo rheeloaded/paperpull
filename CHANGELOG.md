@@ -67,12 +67,13 @@ read looks like.
   rather than read the first alone, and the customers are counted only
   once the page has settled, since a second customer can show a moment
   after the first. They must stay the same for a second and a half before
-  any is read, and a page where they keep changing stops the listing with
-  nothing recorded. A message whose attachments
-  cannot be read, or an attachment with no name or one named a PDF whose
-  bytes are not one, is listed and fails with a note where it had been left out. An
-  attachment is a PDF by its bytes whatever its name says, and a photo or
-  a Word file is counted and said. A Postfach that will not open leaves a
+  any is read, and a page where they keep changing, or whose record of
+  loaded files is still too full to show them all after the one reload,
+  stops the listing with nothing recorded. A message whose attachments cannot be read, or an
+  attachment with no name or one named a PDF whose bytes are not one, is
+  listed and fails with a note where it had been left out. An attachment
+  is a PDF by its bytes whatever its name says, and a photo or a Word file
+  is counted and said. A Postfach that will not open leaves a
   failure file to attach before the run stops, as every other app does.
   Contributed by @MelleD.
 ### Fixed

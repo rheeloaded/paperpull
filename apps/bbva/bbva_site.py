@@ -524,6 +524,12 @@ async (args) => {
         else if (now - since >= settle) { settled = ids; break; }
         if (now - began >= bound) fail("The Postfach list did not hold still on one customer");
       }
+      // A page whose timings are full may have dropped a second customer's
+      // entry, so its set proves nothing. Without the raised buffer the
+      // browser stops at exactly 250, and with it at args.raised.
+      const count = performance.getEntriesByType("resource").length;
+      const raised = Number.isFinite(args.raised) && args.raised > 250 ? args.raised : 5000;
+      if (count === 250 || count >= raised) fail("The page holds too many timings to count its customers");
     }
     const assets = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
     // The portal's own client is in a webpack chunk named /js/icon-<build
@@ -842,7 +848,8 @@ async (args) => {
       "The Postfach named no PDF for this message", "The sign-in shows more than one customer",
       "The Postfach did not say whether its list goes on", "The Postfach refused this document",
       "The Postfach list changed while it was read", "The Postfach does not show this message as read",
-      "The Postfach list did not hold still on one customer"
+      "The Postfach list did not hold still on one customer",
+      "The page holds too many timings to count its customers"
     ];
     return {ok: false, expired: message === "SESSION_EXPIRED",
       error: fixed.includes(message) ? message : "The BBVA Postfach request failed"};
@@ -878,7 +885,8 @@ def _execute(page, operation, stop=ListStopped, **values):
         raise SessionExpired("Open the signed-in BBVA tab.")
     try:
         result = intake.evaluate(page, _API_JS, {"op": operation, "settle": _SETTLE_MS,
-                                                 "bound": _SETTLE_BOUND_MS, **values})
+                                                 "bound": _SETTLE_BOUND_MS, "raised": _RAISED_BUFFER,
+                                                 **values})
     except intake.TooLarge:
         if stop is ListStopped:
             raise ListStopped("The Postfach list exceeded its size limit") from None
@@ -906,8 +914,30 @@ _READY_MS = 12000
 # page's own customerId in it) falls out of what the page can see. This
 # raises the buffer on the portal's own origin only, so a frame or a page of
 # another site in the same tab keeps the browser's default.
+_RAISED_BUFFER = 5000
 _BUFFER_JS = ('if (location.origin === "https://web.bbva.de") '
-              'performance.setResourceTimingBufferSize(5000);')
+              'performance.setResourceTimingBufferSize(%d);' % _RAISED_BUFFER)
+
+# Whether the page's timings are full, so an entry after the last may have
+# been dropped. The browser's own buffer stops at exactly 250 and the raised
+# one at its size. A raised buffer holding exactly 250 reads as full too,
+# which costs at most the one reload or a stop, never a list.
+_TIMINGS_FULL = r"""
+raised => {
+  const count = performance.getEntriesByType("resource").length;
+  return count === 250 || count >= raised;
+}
+"""
+
+
+def timings_full(page) -> bool:
+    """Whether the page's resource timings are full (_TIMINGS_FULL), read
+    without moving the page. A second customer's list entry may be among
+    those dropped, so a full page does not prove its customers (#218)."""
+    try:
+        return page.evaluate(_TIMINGS_FULL, _RAISED_BUFFER) is True
+    except Exception:
+        return False
 
 # The pages already reloaded once for the buffer in this run, by identity.
 # A portal whose list still does not show is not reloaded again by any later
@@ -924,7 +954,11 @@ def goto_documents(page):
     in time, and the tab is still the signed-in portal, that one tab is
     reloaded once with a larger timing buffer (_BUFFER_JS). Never a tab of
     another site, never a signed-out one, never one showing a code prompt
-    or throttling (detect_security_challenge), and at most once in a run."""
+    or throttling (detect_security_challenge), and at most once in a run.
+    A list request that shows on a page whose timings are full is reloaded
+    for the same way, since another customer's request may have been
+    dropped. After that one reload the list read itself stops on a page
+    still full."""
     try:
         if not is_portal(page.url) or looks_signed_out(page):
             return False
@@ -933,7 +967,12 @@ def goto_documents(page):
             page.goto(current + "#inbox/messages", wait_until="domcontentloaded", timeout=15000)
         try:
             page.wait_for_function(_MAILBOX_READY, timeout=_READY_MS)
+            ready = True
         except Exception:
+            ready = False
+        if ready and timings_full(page) and not any(seen is page for seen in _reloaded):
+            ready = False
+        if not ready:
             if (any(seen is page for seen in _reloaded)
                     or not is_portal(page.url) or looks_signed_out(page)
                     or detect_security_challenge(page)):
@@ -960,12 +999,14 @@ def list_in_view(page) -> bool:
     """Whether the page's own list request shows among its resource
     timings, read without moving the page. Diagnose asks, since it never
     reloads the tab, and a list past the browser's 250 timings is what a
-    Login or a Discover reloads the tab for."""
+    Login or a Discover reloads the tab for. A page whose timings are full
+    does not show it either, since another customer's request may have
+    been dropped."""
     try:
         # Nothing is read off a page of another site.
         if not is_portal(page.url):
             return False
-        return bool(page.evaluate(_MAILBOX_READY))
+        return bool(page.evaluate(_MAILBOX_READY)) and not timings_full(page)
     except Exception:
         return False
 
