@@ -1876,15 +1876,41 @@ def test_a_raised_buffer_still_full_after_the_reload_stops(home, monkeypatch):
     rather than list. The raised size is 300 here, so 298 files, the chunk
     and the list fill it exactly."""
     monkeypatch.setattr(site, "_RAISED_BUFFER", 300, raising=False)
-    monkeypatch.setattr(site, "_BUFFER_JS", site._BUFFER_JS.replace("(5000)", "(300)"))
+    monkeypatch.setattr(site, "_BUFFER_JS", site._BUFFER_JS.replace("5000", "300"))
     home.bank.filler = 298
     home.bank.rows = [letter("D1")]
     home.open()
     said = discover_stops(home)
-    assert "too many timings" in said
+    assert "too many loaded files" in said
     assert "request failed" not in said
     assert home.bank.loads == 2
     assert entries(home) == 300
     # The reloaded page's own list request, and none by the app.
     assert home.bank.asked.count("list") == 1
     nothing_recorded(home)
+
+
+@pytest.mark.parametrize("filler", [233, 236])
+def test_the_runs_own_requests_never_fill_the_buffer(home, filler):
+    """The recheck of round 2, finding 1 (j1/test_j1_own_fill.py). A page
+    a little short of 250 timings was filled by the run's own list, detail
+    and PDF requests, so at 233 the run stopped as too full after 13 files,
+    and at 236 it reloaded the person's tab mid-run. Its buffer is now
+    raised once its customers are proven, which sends nothing."""
+    home.bank.filler = filler
+    home.bank.rows = [letter("D%02d" % i, "Kontoauszug %d" % i, "2031-%02d-02" % (1 + i % 12))
+                      for i in range(15, 0, -1)]
+    home.bank.refuse = {"D01": 500}
+    home.open()
+    assert entries(home) < 250
+    code, said = stopped(home, "--all", "--yes")
+    assert "too many" not in said
+    assert home.bank.loads == 1
+    assert len(home.on_disk()) == 14
+    assert home.states()["document:D01"] == "Failed"
+    assert sorted(set(home.states().values())) == ["Completed", "Failed"]
+    # The run's own requests went past the browser's 250, none dropped.
+    assert entries(home) > 250
+    # The raise is not the app's one reload, so a portal of 2026-11-19 in
+    # this run would still get its reload.
+    assert home.page not in site._reloaded

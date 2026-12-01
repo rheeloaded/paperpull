@@ -443,6 +443,10 @@ async (args) => {
   const api = "https://de-net.bbva.com";
   const listPath = "/notifications/v0/virtual-mails";
   const stateKey = "__paperpullBBVAPostfachV1";
+  // Set to the raised size on a page whose timing buffer PaperPull raised,
+  // by _BUFFER_JS before a load or by a list read once its customers are
+  // proven. _TIMINGS_FULL reads the same name.
+  const bufferMark = "__paperpullBBVABuffer";
   // The page size asked for. A page with fewer rows than this and no next
   // page is the last, and a full page with no next page says nothing of
   // whether the list goes on, so the list is read again 19 a page (collect).
@@ -526,10 +530,20 @@ async (args) => {
       }
       // A page whose timings are full may have dropped a second customer's
       // entry, so its set proves nothing. Without the raised buffer the
-      // browser stops at exactly 250, and with it at args.raised.
+      // browser stops at exactly 250, and with it at args.raised. A page
+      // whose buffer is raised says so (bufferMark).
       const count = performance.getEntriesByType("resource").length;
       const raised = Number.isFinite(args.raised) && args.raised > 250 ? args.raised : 5000;
-      if (count === 250 || count >= raised) fail("The page holds too many timings to count its customers");
+      const isRaised = window[bufferMark] === raised;
+      if (count >= raised || (!isRaised && count === 250))
+        fail("The page holds too many loaded files to count its customers");
+      // The set is proven on a page that was not full. Its buffer is raised
+      // here, which sends nothing, so the timings of this run's own list,
+      // message and PDF requests can never fill it and read as full later.
+      if (!isRaised) {
+        performance.setResourceTimingBufferSize(raised);
+        window[bufferMark] = raised;
+      }
     }
     const assets = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
     // The portal's own client is in a webpack chunk named /js/icon-<build
@@ -849,7 +863,7 @@ async (args) => {
       "The Postfach did not say whether its list goes on", "The Postfach refused this document",
       "The Postfach list changed while it was read", "The Postfach does not show this message as read",
       "The Postfach list did not hold still on one customer",
-      "The page holds too many timings to count its customers"
+      "The page holds too many loaded files to count its customers"
     ];
     return {ok: false, expired: message === "SESSION_EXPIRED",
       error: fixed.includes(message) ? message : "The BBVA Postfach request failed"};
@@ -915,17 +929,19 @@ _READY_MS = 12000
 # raises the buffer on the portal's own origin only, so a frame or a page of
 # another site in the same tab keeps the browser's default.
 _RAISED_BUFFER = 5000
-_BUFFER_JS = ('if (location.origin === "https://web.bbva.de") '
-              'performance.setResourceTimingBufferSize(%d);' % _RAISED_BUFFER)
+_BUFFER_JS = ('if (location.origin === "https://web.bbva.de") { '
+              'performance.setResourceTimingBufferSize(%d); '
+              'window.__paperpullBBVABuffer = %d; }' % (_RAISED_BUFFER, _RAISED_BUFFER))
 
 # Whether the page's timings are full, so an entry after the last may have
 # been dropped. The browser's own buffer stops at exactly 250 and the raised
-# one at its size. A raised buffer holding exactly 250 reads as full too,
-# which costs at most the one reload or a stop, never a list.
+# one at its size. A page PaperPull raised says so in __paperpullBBVABuffer,
+# so its 250 is not full. One the portal raised itself holding exactly 250
+# reads as full, which costs at most the one reload or a stop, never a list.
 _TIMINGS_FULL = r"""
 raised => {
   const count = performance.getEntriesByType("resource").length;
-  return count === 250 || count >= raised;
+  return count >= raised || (window.__paperpullBBVABuffer !== raised && count === 250);
 }
 """
 
