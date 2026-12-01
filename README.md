@@ -1017,7 +1017,7 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 - ✅ All **one hundred eleven** apps pass their tests, the one hundred one that are
   supported, the six still waiting for a tester and the Scalable Capital,
-  Consorsbank, CIBC and MBNA shells, 53,839 of them
+  Consorsbank, CIBC and MBNA shells, 53,878 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
