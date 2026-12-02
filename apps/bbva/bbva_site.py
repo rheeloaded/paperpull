@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import random
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import re
 from typing import Optional
@@ -593,7 +593,7 @@ async (args) => {
     // held still (settled above). One sign-in may hold several, and only
     // one has been seen, so more than one is refused rather than read the
     // first alone, and an empty one is never asked for.
-    const firstPage = (size = pageSize) => {
+    const firstPage = (size = pageSize, period = null) => {
       const customers = settled || [];
       if (!customers.length) fail("Open the BBVA Postfach and wait for the list");
       if (customers.length > 1) fail("The sign-in shows more than one customer");
@@ -601,6 +601,11 @@ async (args) => {
       const first = new URL(listPath, api);
       first.search = new URLSearchParams({customerId: customers[0],
         paginationKey: "000000000-0", pageSize: String(size)});
+      if (period) {
+        first.searchParams.set("fromSentDate", period[0]);
+        first.searchParams.set("toSentDate", period[1]);
+        first.searchParams.set("participants.participantType", "HOLDER");
+      }
       return first;
     };
     const readPdf = async model => {
@@ -732,9 +737,9 @@ async (args) => {
     if (args.op !== "collect") fail("Unknown Postfach operation");
     // The whole list read from its start, `size` messages a page, with
     // whether it ended on a page as full as asked (true) or a short one.
-    const readList = async size => {
-      let url = firstPage(size);
-      const customer = url.searchParams.get("customerId");
+    const readList = async (size, period) => {
+      const first = firstPage(size, period);
+      let url = first;
       const seen = new Set();
       const found = new Map();
       for (let n = 0; ; n++) {
@@ -755,29 +760,39 @@ async (args) => {
         // Only a short page is known to be the last. A full one with no
         // next page could be a renamed field as well as the end.
         if (!next) return {found, full: model.data.length === size};
-        url = new URL(next, api);
-        if (url.pathname !== listPath || !allowed(url) ||
-            url.searchParams.get("customerId") !== customer ||
-            !url.searchParams.get("paginationKey") ||
-            [...url.searchParams.keys()].some(key => !["customerId", "paginationKey", "pageSize"].includes(key)))
+        const nextUrl = new URL(next, api);
+        const cursor = nextUrl.searchParams.get("paginationKey");
+        if (nextUrl.pathname !== listPath || !allowed(nextUrl) || !cursor ||
+            nextUrl.searchParams.getAll("paginationKey").length !== 1 ||
+            nextUrl.searchParams.get("customerId") !== first.searchParams.get("customerId") ||
+            [...nextUrl.searchParams].some(([key, value]) => key !== "paginationKey" &&
+              (nextUrl.searchParams.getAll(key).length !== 1 || first.searchParams.get(key) !== value)))
           fail("The next Postfach page has an unexpected address");
+        // Some pagination links omit the active filters. Every request
+        // after the first keeps the original query and changes only its cursor.
+        url = new URL(first);
+        url.searchParams.set("paginationKey", cursor);
       }
     };
-    const first = await readList(pageSize);
-    const messages = first.found;
-    let again = null;
-    if (first.full) {
-      // A last page of exactly 20 with no next page. The list is read once
-      // more from its start, 19 a page, which ends on a short page unless
-      // the list holds a multiple of 380. That short page is the end, and
-      // only when the second read holds the very same messages. A bank
-      // that ignores 19 sends a page longer than asked, a renamed next
-      // field leaves a full page of 19 with no next, and a list that
-      // changed between the reads differs, and each stops as before.
-      again = await readList(pageSize - 1);
-      if (again.full) fail("The Postfach did not say whether its list goes on");
-      if (again.found.size !== messages.size || [...messages.keys()].some(id => !again.found.has(id)))
-        fail("The Postfach list changed while it was read");
+    const messages = new Map();
+    const flagsById = new Map();
+    for (const period of args.periods) {
+      const first = await readList(pageSize, period);
+      let again = null;
+      if (first.full) {
+        // A full final page needs a second read at a different page size
+        // to distinguish the end from a missing pagination link.
+        again = await readList(pageSize - 1, period);
+        if (again.full) fail("The Postfach did not say whether its list goes on");
+        if (again.found.size !== first.found.size ||
+            [...first.found.keys()].some(id => !again.found.has(id)))
+          fail("The Postfach list changed while it was read");
+      }
+      for (const [id, row] of first.found) {
+        if (messages.has(id)) fail("The Postfach repeated a message");
+        messages.set(id, row);
+        flagsById.set(id, again ? [row, again.found.get(id)] : [row]);
+      }
     }
     const items = new Map();
     const rows = [];
@@ -786,10 +801,9 @@ async (args) => {
     // Each row's flags from every read of the list, so Python opens only a
     // row every read says is read, and the names of the rows' fields, never
     // their values, for Diagnose.
-    const reads = again ? [messages, again.found] : [messages];
     const fieldNames = new Set();
-    for (const read of reads)
-      for (const row of read.values())
+    for (const reads of flagsById.values())
+      for (const row of reads)
         for (const key of Object.keys(row && typeof row === "object" ? row : {}))
           if (/^[A-Za-z0-9_]{1,64}$/.test(key) && fieldNames.size < 200) fieldNames.add(key);
     // Python's FLAG_CANDIDATES, in lower case (test_read_flag holds the two
@@ -816,7 +830,7 @@ async (args) => {
       }
     }
     for (const [id, row] of messages) {
-      const flags = reads.map(read => flagsOf(read.get(id)));
+      const flags = flagsById.get(id).map(flagsOf);
       if (row.origin === "CORRESPONDENCE") {
         const doc = segment(row.document?.id);
         const key = "document:" + doc;
@@ -891,6 +905,17 @@ _candidates = {}
 _not_opened = {}
 
 
+def _archive_periods(today=None):
+    """Cover the bank's five-year retention with inclusive half-years."""
+    today = today or date.today()
+    oldest = date(today.year - 5, today.month, 1)
+    end = today
+    while end >= oldest:
+        start = date(end.year, 1 if end.month <= 6 else 7, 1)
+        yield max(start, oldest).isoformat(), end.isoformat()
+        end = start - timedelta(days=1)
+
+
 def _execute(page, operation, stop=ListStopped, **values):
     """The in-page bridge's answer to one operation. A signed-out answer
     raises SessionExpired, and any other failure raises `stop`, ListStopped
@@ -898,6 +923,8 @@ def _execute(page, operation, stop=ListStopped, **values):
     if not is_safe_url(page.url or ""):
         raise SessionExpired("Open the signed-in BBVA tab.")
     try:
+        if operation == "collect":
+            values["periods"] = list(_archive_periods())
         result = intake.evaluate(page, _API_JS, {"op": operation, "settle": _SETTLE_MS,
                                                  "bound": _SETTLE_BOUND_MS, "raised": _RAISED_BUFFER,
                                                  **values})
