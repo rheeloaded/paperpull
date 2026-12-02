@@ -14,10 +14,10 @@ import re
 import time
 from datetime import datetime
 from typing import Optional
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
-from paperpull_core import pressing, recorder
-from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
+from paperpull_core import intake, pressing, recorder, urls
+from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE, escape_for_locator
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.words import words_for
@@ -307,7 +307,7 @@ def _read_rows(page):
         if not title:
             raise ListStopped("A Postbox entry has no recognizable title.")
         href = row.get_attribute("href", timeout=3000) or ""
-        address = urlsplit(urljoin(page.url, href))
+        address = urlsplit(urls.join(page.url, href))
         if (address.scheme != "https" or address.netloc != "meine.hanseaticbank.de"
                 or not POSTBOX_PATH.fullmatch(address.path)):
             raise ListStopped("A Postbox link points outside the known document area.")
@@ -347,6 +347,8 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
         previous = set(rows)
         try:
             pressing.click(page, more, css="button", what="Show older Postbox documents", words=words)
+        except pressing.TurnedOff as stop:
+            raise ListStopped("The Postbox history control is disabled.") from stop
         except pressing.Stop as stop:
             stop.list_unread = True
             raise
@@ -381,12 +383,13 @@ def download_document(page, document_id, path):
         raise ListStopped("The Postbox entry resembles an account action.")
     # A text-filtered locator stays tied to the same entry if rows reorder.
     row = page.locator(ROW + ":visible").filter(has_text=re.compile(
-        r"^\s*" + r"\s*".join(map(re.escape, text.split())) + r"\s*$"))
+        r"^\s*" + r"\s*".join(map(escape_for_locator, text.split())) + r"\s*$"))
     if row.count() != 1:
         raise ListStopped("The Postbox document changed before it could be opened.")
     downloads = []
 
     def on_download(download):
+        intake.follow(download)
         downloads.append(download)
 
     page.on("download", on_download)
@@ -403,8 +406,10 @@ def download_document(page, document_id, path):
         if (len(downloads) != 1
                 or not downloads[0].url.startswith("blob:https://meine.hanseaticbank.de/")):
             raise ListStopped("The Postbox did not deliver a single bank PDF.")
-        downloads[0].save_as(path)
+        intake.save_download_as(downloads[0], path)
         return True
+    except pressing.TurnedOff:
+        return False
     finally:
         page.remove_listener("download", on_download)
 

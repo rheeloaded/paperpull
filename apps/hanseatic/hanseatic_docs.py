@@ -714,6 +714,7 @@ class App:
         words = words_for('Hanseatic Bank', site)
         page = self.page()
         info = {"timestamp": now_iso()}
+        stopped = None
         try:
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
@@ -732,6 +733,8 @@ class App:
                 info["collected"] = len(site.collect_documents(
                     page, keep=scope.period_filter(self.args, self.config),
                     config=self.config, expand=False))
+            except pressing.Stop:
+                raise
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
                 # report made on a sign-in page reads as one that collected
@@ -741,10 +744,16 @@ class App:
             # No screenshot. Its pages show balances, and a PNG of one
             # would sit in Diagnostics where it is easy to attach to a bug
             # report by accident.
+        except pressing.Stop as stop:
+            stopped = stop
+            info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
         except Exception as e:
             info["error"] = type(e).__name__
+        self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
+        if stopped is not None:
+            pressing.say(stopped)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")

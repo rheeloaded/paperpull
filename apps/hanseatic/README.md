@@ -11,7 +11,7 @@ See [issue #176](https://github.com/rheeloaded/paperpull/issues/176).
    [source setup instructions](../../CONTRIBUTING.md#run-paperpull-from-the-source).
 2. In the panel, add **Hanseatic Bank** and open its sign-in window.
    Sign in and open the **Postbox**. Leave that tab open.
-3. Run **Discover** and compare the list with the Postbox. Use **Pilot**
+3. Run **Discover** and compare the list with the Postbox. Use **Try the newest few first**
    to download a few PDFs and open them to verify the contents.
 4. If Hanseatic asks for verification again, complete it yourself in the
    bank prompt. PaperPull waits for the Postbox to return.
@@ -30,5 +30,5 @@ mark opened entries as read. PaperPull does not handle credentials, issue
 payments or change account settings. It validates PDFs before marking them
 complete. After a successful download, later runs skip that document.
 
-For a support report use **Diagnose**. To capture a missed path use
+For a support report choose **Make a support report**. To capture a missed path use
 **Record steps**, described in [Testing a provider](../../docs/testing-a-provider.md).
