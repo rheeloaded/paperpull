@@ -346,9 +346,8 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
             raise ListStopped("The Postbox history control could not be verified.")
         previous = set(rows)
         try:
-            pressing.click(page, more, css="button", what="Show older Postbox documents", words=words)
-        except pressing.TurnedOff as stop:
-            raise ListStopped("The Postbox history control is disabled.") from stop
+            pressing.click(page, more, css="button", what="Show older Postbox documents",
+                           words=words, step="expand Postbox history")
         except pressing.Stop as stop:
             stop.list_unread = True
             raise
@@ -364,6 +363,15 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
         else:
             raise ListStopped("The Postbox did not append older documents.")
     raise ListStopped("The Postbox history did not finish loading.")
+
+
+def _press_document(page, row):
+    try:
+        pressing.click(page, row, css=ROW, what="Open the Postbox document",
+                       words=words_for("Hanseatic Bank"))
+    except pressing.TurnedOff:
+        return False
+    return True
 
 
 def download_document(page, document_id, path):
@@ -394,8 +402,8 @@ def download_document(page, document_id, path):
 
     page.on("download", on_download)
     try:
-        pressing.click(page, row, css=ROW, what="Open the Postbox document",
-                       words=words_for("Hanseatic Bank"))
+        if not _press_document(page, row):
+            return False
         deadline = time.monotonic() + 15
         while not downloads and time.monotonic() < deadline:
             _require_postbox(page)
@@ -408,8 +416,6 @@ def download_document(page, document_id, path):
             raise ListStopped("The Postbox did not deliver a single bank PDF.")
         intake.save_download_as(downloads[0], path)
         return True
-    except pressing.TurnedOff:
-        return False
     finally:
         page.remove_listener("download", on_download)
 
