@@ -51,6 +51,10 @@ or a check, and since this first build does not read your accounts it
 never says you are signed in. PaperPull starts no run by itself once you
 have signed in, since there is nothing to download yet.
 
+If the Postbox asks for another verification before Record starts, use the
+bank's prompt to complete it yourself. PaperPull waits up to three minutes
+for the Postbox to return. You can start Record again if the wait expires.
+
 ## Safety
 
 PaperPull leaves transfers, card controls and account settings to you.

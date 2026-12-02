@@ -15,6 +15,7 @@ asked of it, and every address and title in it is invented.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -464,3 +465,62 @@ def test_account_actions_are_refused_even_beside_document_words(label):
 @pytest.mark.parametrize("label", ["Postbox", "Kontoauszug", "Mehr anzeigen", "PDF herunterladen"])
 def test_document_controls_are_recognized_by_record(label):
     assert site.is_safe_control(label)
+
+
+class Postbox(Page):
+    def __init__(self):
+        super().__init__("https://meine.hanseaticbank.de/de/postbox")
+        self.prompt = "Bitte bestätigen Sie die Anfrage in der App Hanseatic Bank Secure."
+        self.postbox_visible = False
+        self.polls = 0
+
+    def get_by_role(self, role, **kwargs):
+        if role == "dialog":
+            return Locator(self, role, bool(self.prompt), self.prompt)
+        if role == "tablist":
+            return SimpleNamespace(
+                first=SimpleNamespace(is_visible=lambda: self.postbox_visible))
+        return super().get_by_role(role, **kwargs)
+
+    def wait_for_timeout(self, ms):
+        self.polls += 1
+        self.prompt = ""
+        self.postbox_visible = self.polls >= 2
+
+
+def test_waits_until_approval_clears_and_postbox_is_visible():
+    page = Postbox()
+    assert site.postbox_approval_pending(page)
+    assert site.wait_for_postbox_approval(page)
+    assert page.polls == 2
+    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"]
+
+
+def test_sms_tan_is_an_approval_prompt_on_the_postbox_only():
+    page = Postbox()
+    page.prompt = "Bitte SMS-TAN eingeben"
+    assert site.postbox_approval_pending(page)
+    page.url = "https://meine.hanseaticbank.de/de/settings"
+    assert not site.postbox_approval_pending(page)
+
+
+def test_removing_the_prompt_without_the_postbox_does_not_resume():
+    page = Postbox()
+    assert not site.wait_for_postbox_approval(page, timeout_seconds=0)
+    page.url = "https://elsewhere.test/de/postbox"
+    assert not site.wait_for_postbox_approval(page)
+    assert page.polls == 0
+
+
+def test_record_starts_only_after_postbox_approval(tmp_path, monkeypatch):
+    page = Postbox()
+    app = _app(tmp_path, "--record")
+    monkeypatch.setattr(app, "page", lambda: page)
+
+    def record(watched_page, *_args, **_kwargs):
+        assert watched_page is page
+        assert page.polls == 2 and page.postbox_visible
+        return tmp_path / "recording.json"
+
+    monkeypatch.setattr("paperpull_core.recorder.record_session", record)
+    app.cmd_record()

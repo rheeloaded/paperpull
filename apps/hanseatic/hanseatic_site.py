@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 from paperpull_core import recorder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
@@ -214,6 +216,63 @@ def looks_signed_out(page) -> bool:
             return True
     except Exception:
         return True
+    return False
+
+
+# Require approval language near the bank's app name, rather than matching
+# incidental mentions of Secure in the site's navigation and help text.
+SECURE_APPROVAL_TEXT = re.compile(
+    r"(?:(?:bestätig|freigeb|freigabe|authentifizier).{0,120}hanseatic bank secure"
+    r"|hanseatic bank secure.{0,120}(?:bestätig|freigeb|freigabe|authentifizier)"
+    r"|(?:sms[ -]?tan|(?:sms[ -]?)?tan).{0,35}eingeben"
+    r"|geben sie.{0,35}(?:sms[ -]?tan|tan) ein)", re.I | re.S,
+)
+
+
+def _bank_path(page) -> str:
+    url = page.url or ""
+    if not is_safe_url(url):
+        return ""
+    parsed = urlsplit(url)
+    if parsed.hostname != "meine.hanseaticbank.de":
+        return ""
+    return parsed.path or "/"
+
+
+POSTBOX_PATH = re.compile(r"/de/postbox(?:/.*)?")
+
+
+def postbox_approval_pending(page) -> bool:
+    if not POSTBOX_PATH.fullmatch(_bank_path(page)):
+        return False
+    try:
+        # Keep message titles out of the decision when an accessible modal exists.
+        dialogs = page.get_by_role("dialog")
+        text = dialogs.all_inner_texts() if dialogs.count() else [
+            page.locator("body").inner_text(timeout=1000)]
+    except Exception:
+        return False
+    return any(SECURE_APPROVAL_TEXT.search(part) for part in text)
+
+
+def wait_for_postbox_approval(page, timeout_seconds: float = 180) -> bool:
+    """Wait for the user's approval and the visible Postbox to return."""
+    deadline = time.monotonic() + timeout_seconds
+    while not page.is_closed() and time.monotonic() < deadline:
+        path = _bank_path(page)
+        if not path:
+            return False
+        if looks_signed_out(page):
+            return False
+        try:
+            if (POSTBOX_PATH.fullmatch(path)
+                    and not postbox_approval_pending(page)
+                    and not detect_security_challenge(page)
+                    and page.get_by_role("tablist").first.is_visible()):
+                return True
+            page.wait_for_timeout(500)
+        except Exception:
+            return False
     return False
 
 

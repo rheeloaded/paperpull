@@ -238,12 +238,27 @@ class App:
 
     # -- session safety ----------------------------------------------------
 
+    def _wait_for_postbox_approval(self, page) -> bool:
+        if not site.postbox_approval_pending(page):
+            return True
+        print("Hanseatic Bank requires another verification for the Postbox.", flush=True)
+        print("Complete it yourself using the bank's browser prompt. "
+              "PaperPull will wait up to three minutes.", flush=True)
+        if site.wait_for_postbox_approval(page):
+            print("The Postbox is available again.", flush=True)
+            return True
+        print("The Postbox did not return. Complete verification and run again.", flush=True)
+        return False
+
     def check_session(self, page) -> None:
         # Both of these used to wait at a prompt. Under the panel there is
         # nobody to answer, and waiting there took the run down with an
         # end-of-file rather than saying what had happened, so when there
         # is no console the run stops on its own terms and says what to do
         # about it. Progress is already saved either way (#48).
+        if not self._wait_for_postbox_approval(page):
+            self.progress.save(backup=True)
+            raise site.SessionExpired()
         challenge = site.detect_security_challenge(page)
         if challenge:
             self.progress.save(backup=True)
@@ -802,7 +817,10 @@ class App:
         keystroke. The whole thing is in the core."""
         self.stats["mode"] = "record"
         from paperpull_core.recorder import record_session
-        if record_session(self.page(), site, self.paths.diagnostics,
+        page = self.page()
+        if not self._wait_for_postbox_approval(page):
+            raise SystemExit(NOTHING_RECORDED)
+        if record_session(page, site, self.paths.diagnostics,
                           provider='Hanseatic Bank',
                           owner=self.config.get("owner", "")) is None:
             raise SystemExit(NOTHING_RECORDED)
