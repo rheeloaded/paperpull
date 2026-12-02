@@ -320,9 +320,7 @@ def _page_summary(page) -> dict:
             pass
     out["controls"] = controls
     try:
-        out["password_fields"] = page.locator("input[type='password']").count()
-        # Report visible fields separately for troubleshooting.
-        out["visible_password_fields"] = page.locator(PASSWORD_FIELD + ":visible").count()
+        out["password_fields"] = page.locator(PASSWORD_FIELD).count()
     except Exception:
         pass
     return out

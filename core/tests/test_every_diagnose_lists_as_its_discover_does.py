@@ -489,8 +489,6 @@ LOOK = ("its Diagnose reads a set number of the newest pages on purpose, and the
         "date only ends the walk sooner, so it reads the pages the run reads first, as "
         "many as its cap holds, and no other")
 EXEMPT = {
-    ("hanseatic", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("hanseatic")),
-    ("hanseatic", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("hanseatic")),
     ("cibc", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("cibc")),
     ("cibc", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("cibc")),
     ("mbna", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("mbna")),

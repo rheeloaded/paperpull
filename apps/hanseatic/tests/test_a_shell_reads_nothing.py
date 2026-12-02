@@ -423,7 +423,6 @@ def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
     page = Page("https://meine.hanseaticbank.de/a/b?accountId=12345#top", hidden=1)
     report = site.survey(page, dwell_ms=0)
     assert report["pages"][0]["password_fields"] == 1
-    assert report["pages"][0]["visible_password_fields"] == 0
     assert not [a for a in page.asked if a[0] in PRESSES or a[0] in ("goto", "on")], page.asked
     summary = report["pages"][0]
     assert summary["on_site"] is True
