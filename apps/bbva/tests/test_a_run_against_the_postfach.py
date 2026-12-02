@@ -155,6 +155,7 @@ class Bank:
         self.unlisted = {}
         self.loads = 0
         self.sizes = []
+        self.archive_queries = None
         self.asked = []
         self.fetched = []
         self.elsewhere = []
@@ -242,6 +243,12 @@ class Bank:
         if reread == "ignore_size":
             size = 20
         rows = self.rows
+        if self.archive_queries is not None and "fromSentDate" in query:
+            start_date, = query["fromSentDate"]
+            end_date, = query["toSentDate"]
+            assert query["participants.participantType"] == ["HOLDER"]
+            self.archive_queries.append((start_date, end_date, key))
+            rows = [row for row in rows if start_date <= row["sendDate"][:10] <= end_date]
         if reread == "changed":
             rows = [dict(rows[0], id=rows[0]["id"] + "x")] + rows[1:]
         if reread == "grown":
@@ -335,6 +342,7 @@ class Home:
         monkeypatch.setattr(docs.App, "_on_its_site", lambda app: self.page)
         monkeypatch.setattr(docs.App, "close", lambda app: None)
         monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
+        monkeypatch.setattr(site, "_archive_periods", lambda: [("2026-01-01", "2026-06-30")])
         monkeypatch.setattr(site, "_cache", None)
         monkeypatch.setattr(site, "_summary", {})
         monkeypatch.setattr(site, "_remembered", site._Remembered())
@@ -568,6 +576,22 @@ def test_a_named_photo_is_counted_and_never_fetched(home):
 
 
 # -- the list is whole or it is not called whole --------------------------------
+
+def test_archive_keeps_filters_on_page_two_and_reads_past_an_empty_half_year(home, monkeypatch):
+    periods = [("2026-07-01", "2026-12-02"), ("2026-01-01", "2026-06-30"),
+               ("2025-07-01", "2025-12-31")]
+    monkeypatch.setattr(site, "_archive_periods", lambda: periods)
+    home.bank.rows = [
+        dict(letter(f"D{i}"), sendDate="2026-07-01") for i in range(21)
+    ] + [dict(letter("OLD"), sendDate="2025-12-31")]
+    home.bank.archive_queries = []
+
+    assert len(site.collect_documents(home.page, details=False)) == 22
+    assert home.bank.archive_queries == [
+        (*periods[0], "000000000-0"), (*periods[0], "K20"),
+        (*periods[1], "000000000-0"), (*periods[2], "000000000-0"),
+    ]
+
 
 def test_a_list_of_two_pages_is_read_to_its_end(home):
     """The contributor's own shape, 26 documents on two pages."""
