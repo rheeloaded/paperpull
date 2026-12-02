@@ -30,6 +30,7 @@ import logging
 import re
 from typing import List, Optional
 
+from paperpull_core import recorder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
@@ -191,7 +192,6 @@ SECURITY_CHALLENGE_MARKERS = [
 
 # The public sign-in route is known even before the form renders.
 LOGIN_URL_MARKERS = ["/register/sign-in"]
-PASSWORD_FIELD = "input[type='password']"
 
 RATE_LIMIT_MARKERS = ["zu viele anfragen", "später erneut", "too many requests",
                       "rate limit", "try again later", "temporarily unavailable",
@@ -210,7 +210,7 @@ def looks_signed_out(page) -> bool:
     if not url or any(m in url for m in LOGIN_URL_MARKERS):
         return True
     try:
-        if page.locator(PASSWORD_FIELD).count() > 0:
+        if page.locator(recorder.PASSWORD_FIELD).count() > 0:
             return True
     except Exception:
         return True
@@ -320,7 +320,7 @@ def _page_summary(page) -> dict:
             pass
     out["controls"] = controls
     try:
-        out["password_fields"] = page.locator(PASSWORD_FIELD).count()
+        out["password_fields"] = page.locator(recorder.PASSWORD_FIELD).count()
     except Exception:
         pass
     return out
