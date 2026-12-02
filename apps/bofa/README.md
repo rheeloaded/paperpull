@@ -28,7 +28,13 @@ call of its own, one account and one year at a time, and draws a Download
 PDF link for each statement under its Statements heading. The app reloads that page, keeps the list
 call the page makes, and asks every account's statements the same way from
 inside the page, year by year, at a person's pace, and reloads the page
-again only when what it heard is five minutes old, in a long run. A reload
+again only when what it heard is five minutes old, in a long run. When the
+first list marks every account as selected but the request names none of
+them, the app reads using the distinct account values in the list. It
+finishes only if each account that was asked for is selected on its own
+in a reply or has statements that name it exactly. A reply with statements
+that do not name the account asked for stops the run, including when the
+list is read again for a download. A reload
 leaves the Statements heading shut, with no link drawn under it, so before
 it downloads, the app opens that heading. It learns the form of the page's
 own Download PDF links and asks for each statement at its own address in
