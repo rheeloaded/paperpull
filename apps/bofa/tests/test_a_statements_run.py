@@ -92,6 +92,15 @@ def no_presses(page):
     assert not [a for a in page.asked if a[0] in sb.PRESSES or a[0] == "goto"], page.asked
 
 
+def combined_list(bank):
+    """The first list names both accounts, but the page requests neither by its listed value."""
+    listed = [dict(account, selected=True) for account in sb.ACCOUNTS]
+    rows = [sb.STATEMENTS[(account[sb.KEY], "2026")][0] for account in listed]
+    bank.first_body = {sb.KEY: "ALL-STANDIN", "docCategoryId": "CAT-STMT", "year": "2026"}
+    bank.listed = sb.answer(rows, listed)
+    bank.later_accounts = listed
+
+
 # -- Discover ------------------------------------------------------------------
 
 def test_discover_lists_every_accounts_statements(tmp_path, bank, capsys):
@@ -106,6 +115,27 @@ def test_discover_lists_every_accounts_statements(tmp_path, bank, capsys):
     note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
     assert note["complete"] is True
     no_presses(bank)
+
+
+@pytest.mark.parametrize("reply", ["both accounts", "an unmarked row", "only empty years"])
+def test_discover_does_not_finish_with_unconfirmed_accounts(tmp_path, bank, reply):
+    combined_list(bank)
+    original = bank.answer_list
+    alpha, bravo = (a[sb.KEY] for a in sb.ACCOUNTS)
+
+    def answer(body):
+        if body[sb.KEY] == alpha:
+            return original(body)
+        if reply == "both accounts":
+            return bank.listed["documentList"]
+        if reply == "an unmarked row":
+            return [{k: v for k, v in row.items() if k != sb.KEY} for row in original(body)]
+        return []
+
+    bank.answer_list = answer
+    assert run(tmp_path, "--discover") == ("exit", 0)
+    assert {ask["body"][sb.KEY] for ask in bank.lists} == {alpha, bravo}
+    assert not records(tmp_path, "discovery.json")
 
 
 def test_two_accounts_of_one_name_keep_their_statements_of_one_day(tmp_path, bank, monkeypatch):
@@ -155,6 +185,40 @@ def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, monkeypat
 
 
 # -- Pilot and the identity check ------------------------------------------------
+
+def test_pilot_after_a_combined_list_files_the_right_statements_for_both_accounts(tmp_path, bank):
+    combined_list(bank)
+    assert run(tmp_path, "--pilot") == 0
+    known = records(tmp_path, "discovery.json")
+    expected = {(account_ref, row["docId"]) for (account_ref, _), rows in sb.STATEMENTS.items()
+                for row in rows}
+    assert {(r["account_ref"], r["document_id"]) for r in known.values()} == expected
+    done = records(tmp_path)
+    assert {(r["account_ref"], r["document_id"]) for r in done.values()
+            if r["downloaded_ok"] and r["state"] == "Completed"} == expected
+    assert sorted(bank.pdfs) == sorted(sb.LINK_BASE + doc_id for _, doc_id in expected)
+    assert len(list((tmp_path / "out" / "Statements").glob("*.pdf"))) == len(expected)
+    no_presses(bank)
+
+
+def test_download_stops_if_the_scoped_list_no_longer_confirms_its_rows(tmp_path, bank, capsys):
+    combined_list(bank)
+    original = bank.answer_list
+
+    def answer(body):
+        rows = original(body)
+        reads = sum(1 for ask in bank.lists if ask["body"] == body)
+        if reads > 1:
+            return [{k: v for k, v in row.items() if k != sb.KEY} for row in rows]
+        return rows
+
+    bank.answer_list = answer
+    assert run(tmp_path, "--pilot", "--year", "2026") == ("exit", 0)
+    assert result(capsys.readouterr().out)["list_not_read"] == 1
+    assert len(records(tmp_path, "discovery.json")) == 3
+    assert not bank.pdfs
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+
 
 def test_pilot_files_each_statement_that_names_its_own_day_and_account(tmp_path, bank, capsys):
     assert run(tmp_path, "--pilot") == 0
