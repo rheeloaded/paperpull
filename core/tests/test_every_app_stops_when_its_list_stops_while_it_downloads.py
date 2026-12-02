@@ -378,6 +378,8 @@ NOT_A_LIST = {
     ("scalable", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
+    ("hanseatic", "NotBuilt"):
+        "a first shell waiting for a document recording",
     ("consorsbank", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",

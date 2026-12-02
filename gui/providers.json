@@ -54,6 +54,7 @@
     "gap": {"gets": "Order receipts for Gap, Old Navy, Banana Republic and Athleta", "group": "shopping"},
     "github": {"gets": "Payment receipts for Pro, Copilot, Actions, Sponsors and more", "group": "bills"},
     "golden1": {"gets": "Statements and tax forms", "group": "banks"},
+    "hanseatic": {"gets": "Account and card statements, tax and other account documents", "group": "banks", "tested": false, "shell": true, "note": "Sign in and record a trip to a document. Downloads are pending"},
     "homedepot": {"gets": "Online and store receipts, about two years online", "group": "shopping"},
     "ibkr": {"gets": "Monthly activity statements", "group": "investing"},
     "ing": {"gets": "Kontoauszüge, card statements, securities documents and tax certificates", "group": "banks", "note": "Tested on one account so far, a populated archive not yet"},

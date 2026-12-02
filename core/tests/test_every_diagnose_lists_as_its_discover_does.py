@@ -489,6 +489,8 @@ LOOK = ("its Diagnose reads a set number of the newest pages on purpose, and the
         "date only ends the walk sooner, so it reads the pages the run reads first, as "
         "many as its cap holds, and no other")
 EXEMPT = {
+    ("hanseatic", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("hanseatic")),
+    ("hanseatic", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("hanseatic")),
     ("cibc", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("cibc")),
     ("cibc", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("cibc")),
     ("mbna", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("mbna")),
@@ -506,7 +508,7 @@ EXEMPT = {
 # The apps whose Diagnose was found leaving settings out, every one named,
 # so a census that compared fewer is not mistaken for one that passed.
 NAMED = {"netbenefits", "invest529", "amazonvisa", "dkb", "direkt1822", "renaultbank",
-         "affirm", "fairfaxwater", "consorsbank", "fidelity", "sparkassepc", "ing",
+         "affirm", "fairfaxwater", "consorsbank", "hanseatic", "fidelity", "sparkassepc", "ing",
          "redcard", "irs", "venmo", "apple", "uber", "cibc", "mbna", "scalable"}
 # The apps whose report lists through a function its run reaches only
 # inside the site module, read by the setting that function takes.
