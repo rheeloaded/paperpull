@@ -1,28 +1,8 @@
-"""Hanseatic Bank document downloader, a first shell for a tester (#176).
-
-Usage:
-    python hanseatic_docs.py --open-browser  open a sign-in window of its own
-    python hanseatic_docs.py --login         check the connection to that browser
-    python hanseatic_docs.py --record        record your own path to a document
-    python hanseatic_docs.py --diagnose      survey the open page (no downloads)
-
-NOT BUILT YET. This first build opens Hanseatic Bank's site for you to sign
-in, and lets Record and Diagnose watch the page you leave open. Discover,
-Pilot and Run All say it is not built yet and stop, Resume says nothing has
-been listed yet, and nothing is listed or downloaded. A recording of one
-trip to a document is what the real app is built from
-(docs/testing-a-provider.md).
-
-READ-ONLY. This build presses nothing on the bank's pages. It never pays,
-transfers money, buys or sells, or changes any account setting. Everything
-stays on this machine. Nothing is sent to any external service.
-
-See the STATUS block in hanseatic_site.py for what is known.
-"""
+"""Discover and download documents from the signed-in Hanseatic Postbox."""
 from __future__ import annotations
 
 from paperpull_core import failure
-from paperpull_core import listing
+from paperpull_core import listing, pressing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import tabs
@@ -37,7 +17,6 @@ import logging
 import random
 import re
 import sys
-import textwrap
 import time
 from datetime import datetime
 from pathlib import Path
@@ -100,13 +79,9 @@ class Document:
 
     @property
     def key(self) -> str:
-        """Category, date, title and account. A Hanseatic Bank sign-in can
-        hold several accounts and products, whose documents can
-        share a day, so the account is what tells one from another.
-        Which id, if any, a document carries, and how two of one account
-        and one day are told apart, wait on the recording, so neither is
-        keyed on yet. Nothing is listed in this first build, so no key
-        has been written."""
+        """Use the Postbox identity when available, with the older key as fallback."""
+        if self.document_id:
+            return f"postbox:{self.document_id}"
         acct = _account_component(sanitize_component(self.account or ""))
         return f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
 
@@ -278,15 +253,6 @@ class App:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
 
-    def not_built(self, e: Exception) -> None:
-        """Say that this first build reads nothing, and stop the run as one
-        that stopped, never as a clean run that found nothing. Nothing was
-        asked of the bank's pages (hanseatic_site.NotBuilt)."""
-        print()
-        for line in textwrap.wrap(str(e) or site.NOT_BUILT, width=72):
-            print(line)
-        raise SystemExit(0)
-
     # -- commands ----------------------------------------------------------
 
     def cmd_open_browser(self):
@@ -309,15 +275,11 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        # This first build downloads nothing, so the step after signing in
-        # is a recording of one trip to a document.
-        print("Sign in, keep the window OPEN, then")
-        print(f"{after_sign_in(record=True)}, and click your way to one document.")
+        print("Sign in, open the Postbox and keep the window OPEN.")
+        print(f"{after_sign_in()}.")
 
     def cmd_login(self):
-        """What the browser shows, and never a claim of a session. This first
-        build knows no shape of a signed-in Hanseatic Bank page, so it can
-        name a sign-in page or a check, and otherwise says it cannot tell."""
+        """Report whether the active tab shows a sign-in or security prompt."""
         print("Checking the connection to your Hanseatic Bank browser...\n")
         page = self.page()
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
@@ -334,11 +296,8 @@ class App:
             print("Connected, and the tab shows a sign-in page. Sign in there")
             print("yourself, answer any code it sends, and keep the window OPEN.")
         else:
-            print("Connected to the browser, on hanseaticbank.de. This first build")
-            print("does not read your accounts yet, so it cannot tell whether you are")
-            print("signed in. If the window shows your accounts, open the page with")
-            print(f"your documents, then {after_sign_in(record=True)}, and click")
-            print("your way to one.")
+            print("Connected to the browser on hanseaticbank.de.")
+            print(f"If you are signed in, open the Postbox, then {after_sign_in()}.")
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:
@@ -370,7 +329,7 @@ class App:
         doc = Document(title=title, category=category, summary=summary,
                        date=(d.get("date") or "").strip(), confidence=confidence,
                        account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
-                       href=d.get("href", ""))
+                       href=d.get("href", ""), document_id=d.get("document_id", ""))
         if self.discovery.get(doc.key) is not None:
             return 0
         rec = doc.to_dict()
@@ -382,16 +341,16 @@ class App:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
-        # The browser is attached as every Discover attaches it, so a run
-        # with none open says to sign in first. No tab is opened, read or
-        # pressed. This first build cannot read the list, so it says so and
-        # stops here (hanseatic_site.NotBuilt), and the list is never noted whole.
-        self.browser()
+        page = self.page()
         try:
-            raw = site.collect_documents(None, keep=scope.period_filter(self.args, self.config),
+            raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
-        except site.NotBuilt as e:
-            self.not_built(e)
+        except site.ListStopped as e:
+            listing.read_again_stopped(self, str(e))
+        except site.SessionExpired as e:
+            print(f"\n!! {e}")
+            self.stats["session_expired"] = 1
+            raise SystemExit(2) from e
         n_new = 0
         for d in raw:
             n_new += self._record_document(d)
@@ -469,17 +428,14 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
-            except site.NotBuilt as e:
-                # Every document would say the same, so the run stops here.
-                self.not_built(e)
-            except site.SessionExpired:
-                # Already explained by download_one. Stop rather than grind
-                # through the rest producing empty "manual review" entries.
-                print("Stopped. Everything downloaded so far is saved.")
-                # Left with the stop in flight, which is what the core
-                # reports as a run that stopped. A return here finished
-                # the run clean, with documents still to download.
-                raise SystemExit(0)
+            except site.ListStopped as e:
+                listing.read_again_stopped(self, str(e))
+            except site.SessionExpired as e:
+                print(f"\n!! {e}")
+                self.stats["session_expired"] = 1
+                raise SystemExit(2) from e
+            except pressing.Stop:
+                raise
             except Exception as e:
                 kind = failure.error_kind(e)
                 log.warning("Document download failed: %s", kind)
@@ -488,8 +444,7 @@ class App:
             self._delay()
 
     def download_one(self, page, doc: Document, filename: str):
-        """Download one document PDF straight to its final path. This first
-        build has no way to, and site.download_document says so."""
+        """Capture, validate and file one Postbox PDF."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
@@ -498,15 +453,13 @@ class App:
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         try:
-            saved = site.download_document(page, doc.title, doc.date, out_path,
-                                           occurrence=doc.occurrence,
-                                           account=doc.account)
-        except site.SessionExpired:
-            print("\n  !! Hanseatic Bank answered with a sign-in page instead of a document.")
-            print("     Your session has expired. Sign in again in the open")
-            print("     browser, then run Resume.")
-            self.stats["session_expired"] = 1
+            saved = site.download_document(page, doc.document_id, out_path)
+        except (Exception, KeyboardInterrupt):
+            out_path.unlink(missing_ok=True)
             raise
+        if out_path.exists() and out_path.stat().st_size == 0:
+            out_path.unlink()
+            saved = False
         if not saved:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
@@ -646,9 +599,6 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume reads no list of its own. This first build never lists, so
-        # with nothing listed it says so and stops as a run that stopped,
-        # and Pilot then says it is not built yet (paperpull_core.listing).
         docs = [d for d in self._select() if not self._already_done(d)]
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
 
@@ -771,7 +721,7 @@ class App:
             # parts are ordinary words on the fixed list.
             site.set_private_words([self.config.get("owner", "")])
             info["challenge"] = site.detect_security_challenge(page)
-            info["mapped"] = not getattr(site, "NOT_MAPPED", "")
+            info["mapped"] = True
             # The page the person left open, read and nothing else. Nothing
             # is followed or pressed (hanseatic_site.survey).
             info["survey"] = site.survey(page)
@@ -781,7 +731,7 @@ class App:
                 # (test_every_diagnose_lists_as_its_discover_does).
                 info["collected"] = len(site.collect_documents(
                     page, keep=scope.period_filter(self.args, self.config),
-                    config=self.config))
+                    config=self.config, expand=False))
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
                 # report made on a sign-in page reads as one that collected
@@ -805,12 +755,6 @@ class App:
         print(f"Pages surveyed: {len(pages)}   "
               f"on hanseaticbank.de: {sum(1 for p in pages if p.get('on_site'))}")
         print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
-        # Fixed words, as the census of what Diagnose prints reads any
-        # answer of a core function as a page's.
-        print("This first build lists nothing yet. A recording of one trip to a")
-        print("document is what it needs, Record steps in the panel (More, then")
-        print("Get help), or the record command in a terminal.")
-
     def cmd_record(self):
         """Record the path a person takes to a document, so this app can be
         written to take the same one. Downloads nothing, and captures no
@@ -873,13 +817,13 @@ class App:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Local supervised Hanseatic Bank document downloader "
-                    "(read-only, not built yet)")
+                    "(signed-in Postbox)")
     for name, help_text in [
             ("login", "check the connection to your browser"),
-            ("discover", "not built yet, says so and stops"),
-            ("pilot", "not built yet, says so and stops"),
-            ("all", "not built yet, says so and stops"),
-            ("resume", "nothing is listed yet, says so and stops"),
+            ("discover", "list Postbox documents"),
+            ("pilot", "download a few Postbox documents"),
+            ("all", "download the listed Postbox documents"),
+            ("resume", "continue downloading from the saved list"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
             ("diagnose", "survey the open page (no downloads, nothing pressed)"),
@@ -941,6 +885,8 @@ def main(argv=None):
         else:
             build_parser().print_help()
             return 0
+    except pressing.Stop as stop:
+        pressing.stop_run(app, stop)
     except KeyboardInterrupt:
         print("\nStopped by user. Progress saved.")
         return 130

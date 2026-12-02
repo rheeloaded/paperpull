@@ -12,7 +12,7 @@ echo A browser window with a profile of its own will open. Then:
 echo   1. Sign in to Hanseatic Bank (answer any code it sends yourself).
 echo   2. Open the page with your documents on it.
 echo   3. LEAVE THAT BROWSER WINDOW OPEN - do not close it.
-echo   4. Then press Record steps in the panel and click to one document.
+echo   4. Then choose Try the newest few first in the panel.
 if not "%~1"=="" echo      For this account, add  --account %~1
 echo.
 echo READ-ONLY. This first build presses nothing on the bank's pages.

@@ -2,41 +2,25 @@
 
 When the site changes, repair this file only.
 
-STATUS, NOT BUILT (#176). This is the shell a tester signs in with and
-Records in. It opens Hanseatic Bank's sign-in form in a browser profile of its
-own, the person signs in there themselves, and Record and Diagnose watch the
-tab they leave open. Which page lists documents, how different
-accounts and products are told apart, and how a document's PDF arrives are not
-known, and nothing here guesses at them. Discover and every download raise
-NotBuilt, which says to Record one trip to a document, since a recording is
-what the real app is written from (docs/testing-a-provider.md).
-
-What this shell does know is how to tell a sign-in page, by its address or a
-password field. It knows no shape of a signed-in page,
-so it never says a session is signed in. That waits for the recording.
-
-SAFETY. A bank with transfers, card controls, repayment settings and credit.
-  Strictly READ-ONLY, and in this shell nothing is pressed at all. No
-  function here clicks, types, selects, submits a form or confirms a
-  dialog. The one navigation is opening the sign-in form, in a tab this run
-  opened itself, when no tab of the person's is on Hanseatic Bank's site. The
-  guard below is what Record marks each control a person pressed against,
-  and what the real build will hold every press to. Every host but
-  hanseaticbank.de and its subdomains is refused.
+The Postbox is read through the signed-in browser. The browser handles
+all bank authentication and creates the PDF downloads. PaperPull opens
+only document links and the Postbox's history control.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
-from typing import List, Optional
-from urllib.parse import urlsplit
+from datetime import datetime
+from typing import Optional
+from urllib.parse import urljoin, urlsplit
 
-from paperpull_core import recorder
+from paperpull_core import pressing, recorder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.run_reporting import after_sign_in
+from paperpull_core.words import words_for
 from paperpull_core.urls import is_safe_url as _host_allows
 
 log = logging.getLogger("hanseatic_docs.site")
@@ -51,42 +35,12 @@ URLS = {
     "login": BASE + "/de/register/sign-in",
 }
 
-# Diagnose writes this down, so a survey file says it came from a shell.
-NOT_MAPPED = ("Hanseatic Bank is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose.")
-
-
-def not_built_words() -> str:
-    """What Discover, Pilot, Run All and every download say instead of
-    guessing, in the words of where the run is. Plain words, no address,
-    nothing from a page."""
-    return (
-        "Hanseatic Bank is not built yet, so this run lists and downloads "
-        "nothing. This first build opens the site for you to sign in, and "
-        f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
-        "and click your way to one document the way you always do, then stop "
-        "the recording. The recording.json it writes in this provider's "
-        "Diagnostics folder is what the real app is built from. Read it "
-        "through, then attach it to issue #176 on GitHub. Every run but the "
-        "sign-in, Record and the support report stops until it is built.")
-
-
-# The words as a terminal reads them, for anything that wants them without
-# asking where the run is.
-NOT_BUILT = not_built_words()
-
-
-class NotBuilt(RuntimeError):
-    """Asked for a list or a document this first build cannot read."""
-
-    def __init__(self, what: str = ""):
-        super().__init__(not_built_words())
-        self.what = what
+class ListStopped(RuntimeError):
+    """The Postbox or a document could not be read unambiguously."""
 
 
 class SessionExpired(RuntimeError):
-    """Hanseatic Bank answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+    """The bank requires the user to restore access to the Postbox."""
 
 
 def is_safe_url(url: str) -> bool:
@@ -165,7 +119,7 @@ SAFE_DOC_CONTROL_RE = re.compile(
     r"postbox|postfach|mailbox|\binbox\b|dokument|document|kontoauszug|ausz(ue|ü)ge|"
     r"abrechnung|steuer|\btax\b|ertr(ae|ä)gnis|"
     r"verlustbescheinigung|kosteninformation|mitteilung|statement|"
-    r"\bconfirmations?\b|\barchiv\b|mehr\s+(anzeigen|laden)|show\s+more|load\s+more)", re.I)
+    r"\bconfirmations?\b|\barchiv\b|mehr\s+(anzeigen|laden)|weitere nachrichten anzeigen|show\s+more|load\s+more)", re.I)
 
 
 def is_safe_control(name: str) -> bool:
@@ -314,18 +268,145 @@ def open_sign_in(page) -> bool:
         return False
 
 
-# -- what this first build cannot do yet ---------------------------------------
-
-def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """Every document the accounts list. Not built, so this refuses rather
-    than read a page it does not know."""
-    raise NotBuilt("the list of documents")
+ROW = 'a:has([data-test-id="list-entry-subtitle"])'
+MORE = re.compile(r"^(?:Mehr anzeigen|Mehr laden|Weitere Nachrichten anzeigen)$", re.I)
+ROW_DATE = re.compile(r"(?<!\d)\d{2}\.\d{2}\.\d{4}(?!\d)")
+EMPTY = re.compile(r"^(?:Keine Nachrichten(?: vorhanden)?|Ihr Postfach ist leer)\.?$", re.I)
 
 
-def download_document(page, *args, **kwargs) -> bool:
-    """Save one document. Not built, so this refuses rather than press or
-    fetch anything."""
-    raise NotBuilt("a document's PDF")
+def _require_postbox(page):
+    path = _bank_path(page)
+    if not path or looks_signed_out(page):
+        raise SessionExpired("Sign in to Hanseatic Bank in the browser.")
+    if not POSTBOX_PATH.fullmatch(path):
+        raise ListStopped("Open the Postbox in the Hanseatic Bank browser and run again.")
+
+
+def _await_approval(page):
+    if postbox_approval_pending(page):
+        print("Complete Hanseatic Bank verification in the browser. Waiting for the Postbox.",
+              flush=True)
+        if not wait_for_postbox_approval(page):
+            raise SessionExpired("Complete the Postbox verification and run again.")
+
+
+def _read_rows(page):
+    found = {}
+    rows = page.locator(ROW + ":visible")
+    for row in rows.all():
+        text = " ".join(row.inner_text(timeout=3000).split())
+        dates = list(ROW_DATE.finditer(text))
+        if not dates:
+            raise ListStopped("A Postbox entry has no recognizable date.")
+        date_match = dates[-1]
+        try:
+            date = datetime.strptime(date_match.group(), "%d.%m.%Y").date().isoformat()
+        except ValueError:
+            raise ListStopped("A Postbox entry has an invalid date.") from None
+        title = (text[:date_match.start()] + " " + text[date_match.end():]).strip()
+        if not title:
+            raise ListStopped("A Postbox entry has no recognizable title.")
+        href = row.get_attribute("href", timeout=3000) or ""
+        address = urlsplit(urljoin(page.url, href))
+        if (address.scheme != "https" or address.netloc != "meine.hanseaticbank.de"
+                or not POSTBOX_PATH.fullmatch(address.path)):
+            raise ListStopped("A Postbox link points outside the known document area.")
+        # Keep the entire row title (including any product reference) in
+        # the identity, and use only a path for a document-specific link.
+        identity = hashlib.sha256(f"{address.path}\n{text}".encode()).hexdigest()
+        if identity in found:
+            raise ListStopped("Two Postbox entries have the same visible identity.")
+        found[identity] = ({"title": title, "date": date, "document_id": identity}, text)
+    return found
+
+
+def collect_documents(page, keep=None, config=None, *, expand=True):
+    """Read the visible Postbox and expand its history when requested."""
+    _require_postbox(page)
+    if expand:
+        _await_approval(page)
+    elif postbox_approval_pending(page):
+        raise SessionExpired("Complete the Postbox verification in the browser.")
+    words = words_for("Hanseatic Bank")
+    previous = set()
+    for _ in range(100):
+        _require_postbox(page)
+        rows = _read_rows(page)
+        if not rows and not page.get_by_text(EMPTY).count():
+            raise ListStopped("The Postbox document list is absent or unfamiliar.")
+        if previous and not (previous < rows.keys()):
+            raise ListStopped("The Postbox did not append older documents as expected.")
+        more = page.get_by_role("button", name=MORE)
+        if not expand or not more.count() or (more.count() == 1 and not more.is_visible()):
+            return [record for record, _ in rows.values() if keep is None or keep(record["date"])]
+        if more.count() != 1:
+            raise ListStopped("The Postbox history control is ambiguous.")
+        history_label = more.inner_text(timeout=3000)
+        if not is_safe_control(history_label) or more.evaluate("(button) => Boolean(button.form)"):
+            raise ListStopped("The Postbox history control could not be verified.")
+        previous = set(rows)
+        try:
+            pressing.click(page, more, css="button", what="Show older Postbox documents", words=words)
+        except pressing.Stop as stop:
+            stop.list_unread = True
+            raise
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            _require_postbox(page)
+            if postbox_approval_pending(page):
+                _await_approval(page)
+                deadline = time.monotonic() + 15
+            if page.locator(ROW + ":visible").count() > len(previous):
+                break
+            page.wait_for_timeout(250)
+        else:
+            raise ListStopped("The Postbox did not append older documents.")
+    raise ListStopped("The Postbox history did not finish loading.")
+
+
+def download_document(page, document_id, path):
+    """Open the currently matched document and accept its bank-origin blob."""
+    _require_postbox(page)
+    _await_approval(page)
+    match = _read_rows(page).get(document_id)
+    if match is None:
+        # Resume can start on a fresh Postbox, before its history is expanded.
+        collect_documents(page)
+        match = _read_rows(page).get(document_id)
+    if match is None:
+        raise ListStopped("The previously listed document is missing from the Postbox.")
+    record, text = match
+    label = "Postbox " + record["title"]
+    if not is_safe_control(label):
+        raise ListStopped("The Postbox entry resembles an account action.")
+    # A text-filtered locator stays tied to the same entry if rows reorder.
+    row = page.locator(ROW + ":visible").filter(has_text=re.compile(
+        r"^\s*" + r"\s*".join(map(re.escape, text.split())) + r"\s*$"))
+    if row.count() != 1:
+        raise ListStopped("The Postbox document changed before it could be opened.")
+    downloads = []
+
+    def on_download(download):
+        downloads.append(download)
+
+    page.on("download", on_download)
+    try:
+        pressing.click(page, row, css=ROW, what="Open the Postbox document",
+                       words=words_for("Hanseatic Bank"))
+        deadline = time.monotonic() + 15
+        while not downloads and time.monotonic() < deadline:
+            _require_postbox(page)
+            if postbox_approval_pending(page):
+                _await_approval(page)
+                deadline = time.monotonic() + 15
+            page.wait_for_timeout(250)
+        if (len(downloads) != 1
+                or not downloads[0].url.startswith("blob:https://meine.hanseaticbank.de/")):
+            raise ListStopped("The Postbox did not deliver a single bank PDF.")
+        downloads[0].save_as(path)
+        return True
+    finally:
+        page.remove_listener("download", on_download)
 
 
 # ---------------------------------------------------------------------------

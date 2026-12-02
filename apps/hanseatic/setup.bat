@@ -32,7 +32,7 @@ rem somebody is present to agree to it.
 
 echo.
 echo Setup complete. Then run login.bat, sign in and keep the browser open,
-echo then press Record steps in the panel and click your way to one document.
+echo then open the Postbox and choose Try the newest few first in the panel.
 pause
 exit /b 0
 
