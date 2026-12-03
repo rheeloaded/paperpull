@@ -176,20 +176,16 @@ class App:
 
     def page(self):
         ctx = self.browser()
-        if self._work_page is not None and not self._work_page.is_closed():
-            return self._work_page
         if self._cdp_mode:
-            # Reuse the person's own tab on Santander 1Plus Visa Card's site, the page
-            # they left open for this. With none open, a tab of this run's
-            # own is opened, never a tab of another site (tabs.new_tab).
-            # Matched on the parsed host, never a substring, since
-            # "provider.com" in an address also matches
-            # "provider.com.phish.example".
-            live = [p for p in ctx.pages if not p.is_closed()]
-            mine = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = tabs.pick(ctx, mine,
-                                        site.looks_signed_out, self.config.get("cdp_url"))
-        else:
+            mine = [p for p in ctx.pages if not p.is_closed() and site.is_safe_url(p.url or "")]
+            postboxes = [p for p in mine if site.is_postbox(p)]
+            if len(postboxes) > 1:
+                raise site.ListStopped("Leave only one Openbank Postbox tab open.")
+            if not postboxes and self._work_page in mine:
+                return self._work_page
+            self._work_page = tabs.pick(ctx, postboxes or mine, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
+        elif self._work_page is None or self._work_page.is_closed():
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
         return self._work_page
@@ -212,6 +208,8 @@ class App:
     # -- session safety ----------------------------------------------------
 
     def check_session(self, page) -> None:
+        if not site.is_safe_url(page.url or ""):
+            raise site.ListStopped("Open Postbox in the signed-in Openbank window.")
         # Both of these used to wait at a prompt. Under the panel there is
         # nobody to answer, and waiting there took the run down with an
         # end-of-file rather than saying what had happened, so when there
@@ -332,7 +330,8 @@ class App:
     def cmd_discover(self, quiet: bool = False) -> int:
         listing.started(self)
         try:
-            raw = site.collect_documents(self._on_its_site(),
+            page = self.page()
+            raw = site.collect_documents(page,
                                          keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
         except site.ListStopped as error:
@@ -383,12 +382,6 @@ class App:
     # -- processing --------------------------------------------------------
 
     def _on_its_site(self):
-        context = self.browser()
-        pages = [page for page in context.pages if not page.is_closed() and site.is_postbox(page)]
-        if len(pages) > 1:
-            raise site.ListStopped("Leave only one Openbank Postbox tab open.")
-        if pages:
-            self._work_page = tabs.pick(context, pages, cdp_url=self.config.get("cdp_url"))
         return tabs.on_its_site(self, site.is_safe_url, "Santander 1Plus Visa Card")
 
     def process(self, docs: List[Document], dry_run: bool = False):
@@ -427,8 +420,6 @@ class App:
 
     def download_one(self, page, doc: Document, filename: str):
         """Download and verify the PDF selected by the document identity."""
-        if not site.is_safe_url(page.url or ""):
-            raise site.ListStopped("Open Postbox in the signed-in Openbank window.")
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
