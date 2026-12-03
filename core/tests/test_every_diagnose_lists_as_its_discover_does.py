@@ -506,7 +506,7 @@ EXEMPT = {
 # The apps whose Diagnose was found leaving settings out, every one named,
 # so a census that compared fewer is not mistaken for one that passed.
 NAMED = {"netbenefits", "invest529", "amazonvisa", "dkb", "direkt1822", "renaultbank",
-         "affirm", "fairfaxwater", "consorsbank", "fidelity", "sparkassepc", "ing",
+         "affirm", "fairfaxwater", "consorsbank", "fidelity", "fidelitydirect", "sparkassepc", "ing",
          "redcard", "irs", "venmo", "apple", "uber", "cibc", "mbna", "scalable"}
 # The apps whose report lists through a function its run reaches only
 # inside the site module, read by the setting that function takes.

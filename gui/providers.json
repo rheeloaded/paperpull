@@ -49,6 +49,7 @@
     "fairfaxwater": {"gets": "Water bills, about a year online", "group": "bills"},
     "fedex": {"gets": "Shipping invoices from Billing Online", "group": "bills", "tested": false},
     "fidelity": {"gets": "Statements, trade confirmations and tax forms", "group": "investing"},
+    "fidelitydirect": {"gets": "German Fidelity Direct mailbox PDFs", "group": "investing"},
     "invest529": {"gets": "Quarterly statements for each beneficiary, 1099-Q tax forms", "group": "investing"},
     "firsthorizon": {"gets": "Checking statements", "group": "banks"},
     "gap": {"gets": "Order receipts for Gap, Old Navy, Banana Republic and Athleta", "group": "shopping"},

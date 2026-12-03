@@ -1,0 +1,379 @@
+"""Fidelity Direct sign-in, recording, and diagnostics."""
+import base64
+from codecs import BOM_UTF8
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import fidelitydirect_docs as app_mod
+import fidelitydirect_site as site
+from paperpull_core import run_reporting
+from paperpull_core.recorder import Recorder
+
+# What a page can be asked that does something rather than read.
+PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "set_checked", "fill", "type",
+           "press", "select_option", "dispatch_event", "set_input_files", "evaluate",
+           "expose_binding", "route", "request"}
+
+
+class Asked(list):
+    def did(self, name):
+        return [a for a in self if a[0] == name]
+
+
+class Locator:
+    def __init__(self, page, selector, n=0, text=""):
+        self.page, self.selector, self.n, self.text = page, selector, n, text
+
+    def __getattr__(self, name):
+        if name in PRESSES:
+            def press(*a, **k):
+                self.page.asked.append((name, self.selector))
+            return press
+        raise AttributeError(name)
+
+    def count(self):
+        self.page.asked.append(("count", self.selector))
+        return self.n
+
+    def nth(self, i):
+        return Locator(self.page, self.selector, 1, self.text)
+
+    def inner_text(self, timeout=None):
+        return self.text
+
+    def all_inner_texts(self):
+        return [self.text] if self.text else []
+
+    def get_attribute(self, name):
+        return ""
+
+
+class Page:
+    """A stand-in for a tab. `password` is how many password fields it has,
+    `text` what its body says."""
+
+    def __init__(self, url, password=0, text="Overview", title="Broker"):
+        self.url, self.password, self.text, self._title = url, password, text, title
+        self.asked = Asked()
+
+    def __getattr__(self, name):
+        if name in PRESSES:
+            def press(*a, **k):
+                self.asked.append((name, a))
+            return press
+        raise AttributeError(name)
+
+    def is_closed(self):
+        return False
+
+    def title(self):
+        return self._title
+
+    def locator(self, selector):
+        if "password" in selector:
+            return Locator(self, selector, self.password)
+        if selector == "body":
+            return Locator(self, selector, 1, self.text)
+        return Locator(self, selector, 1, "Postfach")
+
+    def get_by_role(self, role, **k):
+        return Locator(self, role, 2, "PDF herunterladen" if role == "link" else "Kaufen")
+
+    def goto(self, url, **k):
+        self.asked.append(("goto", url))
+        self.url = url
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def on(self, *a):
+        self.asked.append(("on", a))
+
+
+def _config(tmp_path):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
+        "document_types": ["Statement", "Securities Document", "Tax Document"],
+        "default_start_date": "",
+        "min_pdf_bytes": 2000, "max_path_length": 240,
+        "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5,
+    }), encoding="utf-8")
+    return cfg
+
+
+def _login(tmp_path, monkeypatch, page, own):
+    cfg = _config(tmp_path)
+    args = app_mod.build_parser().parse_args(["--login", "--config", str(cfg)])
+    app = app_mod.App(args)
+    monkeypatch.setattr(app_mod.App, "page", lambda self: page)
+    monkeypatch.setattr(app_mod.App, "close", lambda self: None)
+    monkeypatch.setattr(app_mod.tabs, "is_own", lambda tab: own)
+    app.cmd_login()
+
+
+@pytest.mark.parametrize("page", [
+    Page("https://direct.fidelity.de/a"),
+    Page("https://direct.fidelity.de/", text="Willkommen"),
+])
+def test_login_never_says_a_session_is_signed_in(page, tmp_path, capsys, monkeypatch):
+    _login(tmp_path, monkeypatch, page, own=False)
+    said = " ".join(capsys.readouterr().out.split()).lower()
+    assert "once signed in, run the pilot" in said
+    assert "success" not in said and "you are signed in" not in said.replace(
+        "whether you are signed in", "")
+    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
+
+
+@pytest.mark.parametrize("page", [
+    Page("https://direct.fidelity.de/a", password=1),
+    Page("https://direct.fidelity.de/secure/login"),
+    Page("https://direct.fidelity.de/secure/login?state=abc"),
+])
+def test_login_names_a_sign_in_page(page, tmp_path, capsys, monkeypatch):
+    _login(tmp_path, monkeypatch, page, own=False)
+    assert "shows a sign-in page" in " ".join(capsys.readouterr().out.split())
+    assert not page.asked.did("goto")
+
+
+def test_login_opens_the_sign_in_page_only_in_a_tab_it_opened(tmp_path, capsys, monkeypatch):
+    page = Page("about:blank")
+    _login(tmp_path, monkeypatch, page, own=True)
+    assert page.asked.did("goto") == [("goto", "https://direct.fidelity.de/secure/login")]
+
+
+def test_login_never_moves_a_tab_of_the_persons(tmp_path, capsys, monkeypatch):
+    page = Page("https://www.elsewhere.test/")
+    _login(tmp_path, monkeypatch, page, own=False)
+    assert not page.asked.did("goto")
+    assert "no tab is on direct.fidelity.de" in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("text", ["Gib den Code ein, den wir dir geschickt haben",
+                                  "Enter the code we sent you"])
+def test_login_names_a_check(text, tmp_path, capsys, monkeypatch):
+    page = Page("https://direct.fidelity.de/a", text=text)
+    _login(tmp_path, monkeypatch, page, own=False)
+    assert "Security challenge detected" in capsys.readouterr().out
+
+
+def test_an_ordinary_page_that_names_security_is_no_check():
+    """A settings menu may name the second factor. Only a prompt counts."""
+    page = Page("https://direct.fidelity.de/a",
+                text="Einstellungen Sicherheit Zwei-Faktor-Authentifizierung Postfach")
+    assert site.detect_security_challenge(page) is None
+
+
+def test_a_password_field_or_an_unreadable_page_is_signed_out():
+    assert site.looks_signed_out(Page("https://direct.fidelity.de/a", password=1))
+    assert not site.looks_signed_out(Page("https://direct.fidelity.de/a"))
+
+    class Broken(Page):
+        def locator(self, selector):
+            raise RuntimeError("gone")
+    assert site.looks_signed_out(Broken("https://direct.fidelity.de/a"))
+    assert site.looks_signed_out(Page(""))
+
+    class Gone(Page):
+        @property
+        def url(self):
+            raise RuntimeError("Target page, context or browser has been closed")
+
+        @url.setter
+        def url(self, value):
+            pass
+    assert site.looks_signed_out(Gone(""))
+
+
+def test_the_sign_in_addresses_are_signed_out_and_the_broker_is_not():
+    assert site.looks_signed_out(Page("https://direct.fidelity.de/secure/login?next=documents"))
+    assert not site.looks_signed_out(Page("https://direct.fidelity.de/secure/documents"))
+
+
+@pytest.mark.parametrize("url", [
+    "http://direct.fidelity.de/",
+    "https://direct.fidelity.de.example/",
+    "https://other.direct.fidelity.de/",
+    "https://fidelity.de/",
+    "https://www.fidelity.com/",
+    "https://direct.fidelity.de@evil.test/",
+])
+def test_foreign_origins_are_refused(url):
+    assert not site.is_safe_url(url)
+
+
+def test_record_will_not_start_on_the_sign_in_page():
+    """The core's recorder asks this app's checks, even when the page has
+    no password field for its own backstop to see."""
+    rec = Recorder(Page("https://direct.fidelity.de/secure/login?state=abc"),
+                   is_safe_url=site.is_safe_url, looks_signed_out=site.looks_signed_out,
+                   is_safe_control=site.is_safe_control, provider="Fidelity Direct")
+    assert "not signed in yet" in rec.refusal()
+    signed_in = Recorder(Page("https://direct.fidelity.de/broker/a"),
+                         is_safe_url=site.is_safe_url, looks_signed_out=site.looks_signed_out,
+                         is_safe_control=site.is_safe_control, provider="Fidelity Direct")
+    assert signed_in.refusal() is None
+
+
+def _app(tmp_path, *argv):
+    args = app_mod.build_parser().parse_args([*argv, "--config", str(_config(tmp_path))])
+    return app_mod.App(args)
+
+
+def test_the_sign_in_window_opens_the_request_address_and_says_to_pilot(tmp_path, capsys,
+                                                                         monkeypatch):
+    opened = []
+
+    def open_signin_browser(profile, port, url, prefer_real=False, mode="auto"):
+        opened.append((port, url, prefer_real))
+        return "Google Chrome"
+    monkeypatch.setattr(app_mod.browser_launcher, "open_signin_browser", open_signin_browser)
+    monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
+    app = _app(tmp_path, "--open-browser")
+    app.config["cdp_url"] = "http://127.0.0.1:9333"
+    app.cmd_open_browser()
+    assert opened == [("9333", "https://direct.fidelity.de/secure/login", True)]
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Try the newest few first" in said
+
+
+def test_a_sign_in_window_that_never_opened_says_so_to_the_panel(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod.browser_launcher, "open_signin_browser",
+                        lambda *a, **k: None)
+    with pytest.raises(SystemExit) as stop:
+        _app(tmp_path, "--open-browser").cmd_open_browser()
+    assert stop.value.code == run_reporting.NOTHING_OPENED
+
+
+def test_a_recording_that_saved_nothing_says_so_to_the_panel(tmp_path, monkeypatch):
+    import paperpull_core.recorder as recorder
+    monkeypatch.setattr(recorder, "record_session", lambda *a, **k: None)
+    app = _app(tmp_path, "--record")
+    monkeypatch.setattr(app_mod.App, "page", lambda self: Page("https://direct.fidelity.de/a"))
+    with pytest.raises(SystemExit) as stop:
+        app.cmd_record()
+    assert stop.value.code == run_reporting.NOTHING_RECORDED
+
+
+def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkeypatch):
+    """"Bill" is an ordinary word on the fixed list, so only the owner's
+    name being private keeps it out."""
+    cfg = _config(tmp_path)
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    data["owner"] = "Bill Grant"
+    cfg.write_text(json.dumps(data), encoding="utf-8")
+    args = app_mod.build_parser().parse_args(["--diagnose", "--config", str(cfg)])
+    app = app_mod.App(args)
+    page = Page("https://direct.fidelity.de/a", title="Bill Grant - Broker")
+    monkeypatch.setattr(app_mod.App, "page", lambda self: page)
+    monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: {"pages": [site._page_summary(p)]})
+    monkeypatch.setattr(site, "collect_documents", lambda *args, **kwargs: [])
+    app.cmd_diagnose()
+    written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(encoding="utf-8")
+    assert "Bill" not in written and "Grant" not in written
+    assert json.loads(written)["on_site"] is True
+    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
+
+
+def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
+    page = Page("https://direct.fidelity.de/a/b?portfolioId=12345#top")
+    report = site.survey(page, dwell_ms=0)
+    assert not [a for a in page.asked if a[0] in PRESSES or a[0] in ("goto", "on")], page.asked
+    summary = report["pages"][0]
+    assert summary["on_site"] is True
+    assert "portfolio" not in summary["url"] and "12345" not in summary["url"]
+    # The fragment too, which the redactor leaves and a page may route by.
+    assert summary["url"] == "https://direct.fidelity.de/a/b"
+    assert {c["safe"] for c in summary["controls"]} == {True, False}
+    assert report["mapped"] is True
+
+
+def test_the_survey_reads_nothing_off_a_page_of_another_site():
+    page = Page("https://www.elsewhere.test/private", title="Someone's page")
+    summary = site.survey(page, dwell_ms=0)["pages"][0]
+    assert summary["on_site"] is False
+    assert summary["title"] == "" and "controls" not in summary
+    assert "elsewhere" not in summary["url"]
+
+
+def entry(identifier, day="2023-02-01"):
+    return {"documentId": identifier, "accountId": "test/account+1",
+            "documentName": "Depotauszug", "date": day}
+
+
+def test_discovery_uses_the_unlimited_endpoint_and_keeps_same_title_documents(tmp_path, monkeypatch):
+    docs = [entry("one"), entry("two"), entry("three", "2024-02-01")]
+    page = Page("https://direct.fidelity.de/secure/postfach?datePeriod=halfYear")
+    app = _app(tmp_path, "--year", "2023", "--discover")
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+
+    def evaluate(tab, js, arg):
+        assert tab is page
+        assert arg["url"] == site.API_BASE + "/search"
+        assert arg["origin"] == site.BASE
+        assert "credentials: 'include'" in js and "redirect: 'error'" in js
+        return {"status": 200, "json": {"documents": docs}}
+
+    monkeypatch.setattr(site.intake, "evaluate", evaluate)
+    assert app.cmd_discover() == 2
+    assert {d.document_id for d in app._select()} == {"one", "two"}
+    assert app.cmd_discover() == 0
+
+
+@pytest.mark.parametrize("body", [{}, {"documents": [{}]}, {"documents": [entry("one", "bad")]}])
+def test_an_incomplete_list_is_not_reported_as_empty(monkeypatch, body):
+    monkeypatch.setattr(site, "_get_json", lambda *args: body)
+    with pytest.raises(site.MailboxUnread):
+        site.collect_documents(None)
+
+
+def test_an_empty_mailbox_is_valid(monkeypatch):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": []})
+    assert site.collect_documents(None) == []
+
+
+@pytest.mark.parametrize("prefix", [b"", BOM_UTF8])
+def test_download_uses_document_id_and_passive_account_flag(monkeypatch, tmp_path, prefix):
+    page = Page("https://direct.fidelity.de/secure/postfach")
+    pdf = b"%PDF-1.7\nSynthetic test bytes"
+
+    def evaluate(tab, js, arg):
+        assert tab is page
+        assert arg["url"] == site.API_BASE + "/download?id=id%26x&isPassive=true"
+        return {"status": 200, "json": {"data": base64.b64encode(prefix + pdf).decode()}}
+
+    monkeypatch.setattr(site.intake, "evaluate", evaluate)
+    target = tmp_path / "test.pdf"
+    assert site.download_document(page, "id&x", True, target)
+    assert target.read_bytes() == pdf
+
+
+@pytest.mark.parametrize("data", [None, "not base64", "PGh0bWw+"])
+def test_a_non_pdf_is_never_written(monkeypatch, tmp_path, data):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"data": data})
+    target = tmp_path / "test.pdf"
+    assert not site.download_document(None, "doc", False, target)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("url", ["https://example.test", "https://direct.fidelity.de/secure/login"])
+def test_requests_are_refused_outside_a_signed_in_provider_tab(monkeypatch, url):
+    def should_not_evaluate(*args):
+        pytest.fail("A request was made from an unsafe tab")
+
+    monkeypatch.setattr(site.intake, "evaluate", should_not_evaluate)
+    with pytest.raises(site.SessionExpired):
+        site.collect_documents(Page(url))
+
+
+def test_same_document_id_in_two_accounts_keeps_distinct_records():
+    first = app_mod.Document(account="one", document_id="id")
+    second = app_mod.Document(account="two", document_id="id")
+    assert first.key != second.key
