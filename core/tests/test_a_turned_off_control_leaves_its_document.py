@@ -57,7 +57,7 @@ HELPERS = {"press_once", "click", "check", "click_when_clear"}
 # many presses there are of that, so another press added beside one is not
 # taken for it.
 STOPS = {
-    ("hanseatic", "collect_documents", "click", "expand Postbox history"): (1,
+    ("hanseatic", "collect_documents", "click", "show more documents"): (1,
         "an unavailable history control leaves older documents unread"),
     ("united", "_row", "click", "show more receipts"): (1,
         "a table of the receipts page shows eight rows until Load more results is pressed, "

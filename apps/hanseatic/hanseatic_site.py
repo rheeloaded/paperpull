@@ -347,7 +347,7 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
         previous = set(rows)
         try:
             pressing.click(page, more, css="button", what="Show older Postbox documents",
-                           words=words, step="expand Postbox history")
+                           words=words, step="show more documents")
         except pressing.Stop as stop:
             stop.list_unread = True
             raise
