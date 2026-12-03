@@ -23,6 +23,7 @@ may have renamed the account.
 import json
 import os
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -859,3 +860,78 @@ def test_one_account_name_typed_two_ways_is_one_entry(tmp_path, monkeypatch, cap
     moving(monkeypatch)
     code, said = office.rename()
     assert (tmp_path / "Cards" / "Statements" / FIRST).is_file(), said
+
+
+# -- an account renamed after its documents were saved under the old name (#201) ------
+
+def test_renamed_account_is_caught_even_when_old_records_stay_in_discovery(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    # Next run: site renamed "Card 1234" to "Sapphire 1234". Old record "k0" stays
+    # in discovery.json, while this listing only touches "k1" and the new record "k2".
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    app.discovery.update("k2", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "The folder in account_documents_dirs names no account" in said, said
+    assert "renamed" in said
+    assert "Card 1234" not in said and "Sapphire" not in said
+
+
+def test_unrenamed_account_with_only_saved_records_is_not_flagged(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    listing.started(app)
+    assert app.discovery.get("k0") is not None
+    assert app.discovery.get("k1") is not None
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in capsys.readouterr().out
+
+
+def test_retiring_an_unlisted_record_does_not_mask_a_renamed_account(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    app.discovery.update("k2", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    # State-only update on an unlisted record (e.g. No Longer Listed) must not count as seen.
+    app.discovery.update("k0", {"state": "No Longer Listed"}, save=False)
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "The folder in account_documents_dirs names no account" in said, said
+
+
+@pytest.mark.parametrize("args", [
+    SimpleNamespace(year=2026),
+    SimpleNamespace(start_date="2026-11-01"),
+    SimpleNamespace(end_date="2026-10-01"),
+    SimpleNamespace(type="Tax Document"),
+])
+def test_scoped_listing_does_not_flag_an_account_absent_from_the_slice(tmp_path, capsys, args):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    app.args = args
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in capsys.readouterr().out
+
+
+def test_listing_seen_resets_between_runs(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    # Run 1: both accounts listed -> no notice.
+    listing.started(app)
+    assert app.discovery.get("k0") is not None
+    assert app.discovery.get("k1") is not None
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in capsys.readouterr().out
+    # Run 2: "Card 1234" renamed -> notice fires.
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    app.discovery.update("k2", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "The folder in account_documents_dirs names no account" in said, said
+

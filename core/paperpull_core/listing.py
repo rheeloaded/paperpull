@@ -151,6 +151,12 @@ def started(app) -> None:
     """A listing begins. Until read_whole() it is a listing that stopped.
     What the note said of the whole list before is kept, in the note for
     the next listing and on the app for this one's end to put back."""
+    discovery = getattr(app, "discovery", None)
+    if hasattr(discovery, "start_listing"):
+        try:
+            discovery.start_listing()
+        except Exception as e:
+            log.info("could not start tracking listed accounts: %s", e)
     before = _before(app)
     # Only a start that was noted may be put back at the end. A note that
     # could not be written leaves an older listing's on disk.
@@ -201,8 +207,14 @@ def _say_unmatched_folders(app) -> None:
     whole through here, so every app says it, and nothing here is ever the
     reason a listing fails."""
     try:
-        records = getattr(getattr(app, "discovery", None), "data", None) or {}
-        unmatched, entries = unmatched_account_folders(app.paths, records.values())
+        discovery = getattr(app, "discovery", None)
+        seen = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
+        sliced = scoped(app) or bool(getattr(getattr(app, "args", None), "type", None))
+        if seen is not None and not sliced:
+            listed = seen
+        else:
+            listed = (getattr(discovery, "data", None) or {}).values()
+        unmatched, entries = unmatched_account_folders(app.paths, listed)
     except Exception as e:
         log.info("could not compare the account map with the list: %s", e)
         return

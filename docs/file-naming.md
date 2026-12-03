@@ -187,8 +187,9 @@ has it. A name typed with a composed or a decomposed accent is one name.
 * **A run says when an entry names no account the provider has listed,**
   by how many and never by name. A site that renamed an account is the
   most likely reason, and that account's documents go to `documents_dir`
-  until the name in the map is changed. An entry for an account whose old
-  name is still in the provider's records is not caught this way.
+  until the name in the map is changed. An unscoped run compares the map
+  against the accounts that run listed, so a renamed account is caught
+  even after earlier documents were saved under its old name.
 * The map stays on the computer it was written on. Import history leaves
   it out, and a person added with Add a person starts without it.
 
