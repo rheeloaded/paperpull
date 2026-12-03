@@ -607,16 +607,18 @@ def set_account_documents_dirs(cfg: dict, path) -> Dict[str, str]:
 
 def unmatched_account_folders(paths, records) -> Tuple[int, int]:
     """How many entries of the account map (#201) name no account among
-    `records`, the records an app's listing keeps, and how many entries
-    there are. An entry matching none is most often an account the site
-    has renamed, whose documents would quietly go to the documents folder
-    again."""
+    `records`, the records or account names an app's listing kept, and how
+    many entries there are. An entry matching none is most often an account
+    the site has renamed, whose documents would quietly go to the documents
+    folder again."""
     mapped = getattr(paths, "account_documents", None) or {}
     if not mapped:
         return 0, 0
     listed = set()
     for record in records:
-        if isinstance(record, dict) and isinstance(record.get("account"), str):
+        if isinstance(record, str):
+            listed.add(account_name(record))
+        elif isinstance(record, dict) and isinstance(record.get("account"), str):
             listed.add(account_name(record["account"]))
     return sum(1 for account in mapped if account not in listed), len(mapped)
 
@@ -2834,6 +2836,26 @@ class JsonStore:
         # when that is not known. The save on the way out writes nothing
         # when the records are still these.
         self._as_written: Optional[str] = None
+        # Accounts touched by get() or update() during an active listing
+        # (#201), or None outside a listing.
+        self._listing_accounts: Optional[set] = None
+
+    def start_listing(self) -> None:
+        """Begin recording which accounts this listing touches (#201)."""
+        self._listing_accounts = set()
+
+    def finish_listing(self) -> Optional[set]:
+        """Return the accounts touched since start_listing(), or None if
+        start_listing() was not called, and stop recording."""
+        seen = self._listing_accounts
+        self._listing_accounts = None
+        return seen
+
+    def _note_listed(self, record) -> None:
+        if self._listing_accounts is not None and isinstance(record, dict):
+            acc = record.get("account")
+            if isinstance(acc, str) and acc:
+                self._listing_accounts.add(account_name(acc))
 
     def _canonical(self) -> str:
         return json.dumps(self.data, sort_keys=True, ensure_ascii=False, default=str)
@@ -2930,11 +2952,15 @@ class JsonStore:
         if found is None and made is not key:
             # Put into data straight under the key as given, not by update.
             found = self.data.get(key)
+        if found is not None:
+            self._note_listed(found)
         return found
 
     def update(self, key: str, record: dict, save: bool = True) -> None:
         if not self._loaded:
             self.load()
+        cleaned = whole_json(record)
+        self._note_listed(cleaned)
         made = _whole_key(key)
         existing = self.data.get(made, {})
         if made is not key and key in self.data:
@@ -2946,7 +2972,7 @@ class JsonStore:
             if isinstance(put, dict) and isinstance(existing, dict):
                 existing = {**put, **existing}
         key = made
-        existing.update(whole_json(record))
+        existing.update(cleaned)
         existing["updated_at"] = datetime.now().isoformat(timespec="seconds")
         self.data[key] = existing
         if save:
