@@ -9,6 +9,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- Fidelity Direct (Germany) downloads mailbox PDFs using the unlimited date
+  range after manual sign-in ([#208](https://github.com/rheeloaded/paperpull/issues/208)).
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a
