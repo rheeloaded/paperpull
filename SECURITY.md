@@ -46,7 +46,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
   - **Apps that hold a control to an allowlist** (AAFMAA, ADP, Ally, Alpaca,
     American Family, Apple Card, AT&T, Bank of America, Best Buy, Bilt, Chase, Chase Business,
     Coinbase, Costco, Discover, Discover Bank, Dominion, eBay, E*TRADE, Fairfax Water, First
-    Horizon, Golden 1, Interactive Brokers, Kaiser Permanente, M&T, Meijer, Mercury, Nelnet, Newrez,
+    Horizon, Golden 1, Hanseatic Bank, Interactive Brokers, Kaiser Permanente, M&T, Meijer, Mercury, Nelnet, Newrez,
     PayPal, PG&E, RedCard, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
     Sparkasse Pforzheim Calw, Spectrum, Starlink,
     State Farm, T-Mobile, TreasuryDirect, U.S. Bank, Vanguard, Venmo and
@@ -77,6 +77,9 @@ The `.gitignore` already blocks all of the following. Do not override it.
     medical statement viewer. The medical PDF is kept only when it matches
     the selected statement date. Premium bills are rendered in the core's
     isolated PDF context.
+    Hanseatic Bank presses only the Postbox history control and a uniquely
+    matched document link. Its downloads must be blobs from its banking
+    origin. Any verification is completed by the person in the browser.
     Best Buy presses only its year menu and a year in it. Discover Bank
     presses only the keep-alive button of Discover's inactivity dialog, a
     button whose whole name is I'm still here, Stay signed in, Continue
