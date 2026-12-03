@@ -4,13 +4,12 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections import Counter
 from datetime import datetime
 from typing import List, Optional
 from urllib.parse import urlsplit
 
-from paperpull_core import pressing
-from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
+from paperpull_core import pressing, receipt_pdf
+from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE, escape_for_locator
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.recorder import PASSWORD_FIELD
@@ -23,6 +22,7 @@ log = logging.getLogger("santander_docs.site")
 ALLOWED_HOSTS = ("meine.openbank.de",)
 
 BASE = "https://meine.openbank.de"
+LOGIN_URL_MARKERS = ["/olb/"]
 URLS = {
     "home": BASE + "/olb/",
     # login.bat opens this, the sign-in address the request names (#177).
@@ -158,6 +158,9 @@ def looks_signed_out(page) -> bool:
         return True
     if not is_safe_url(url):
         return True
+    address = urlsplit(url)
+    if address.path == LOGIN_URL_MARKERS[0] and not address.fragment:
+        return True
     try:
         if page.locator(PASSWORD_FIELD).count() > 0:
             return True
@@ -246,7 +249,7 @@ def _documents(page):
     groups = postbox.locator(GROUP + ":visible")
     if not groups.count():
         raise ListStopped("No dated document groups were visible. Clear any Postbox filters.")
-    occurrences = Counter()
+    identities = set()
     for group in groups.all():
         date_node = group.locator(DATE)
         if date_node.count() != 1:
@@ -263,9 +266,10 @@ def _documents(page):
             if not title or row.locator(DOWNLOAD).count() != 1:
                 raise ListStopped("A Postbox row did not have its expected PDF button.")
             identity = (date, title, account)
-            occurrence = occurrences[identity]
-            occurrences[identity] += 1
-            yield row, dict(title=title, date=date, account=account, occurrence=occurrence)
+            if identity in identities:
+                raise ListStopped("Two Postbox documents have the same date, title and product.")
+            identities.add(identity)
+            yield row, dict(title=title, date=date, account=account)
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
@@ -274,7 +278,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
 
 
 def _exact(value):
-    return re.compile(r"^\s*" + r"\s+".join(map(re.escape, value.split())) + r"\s*$")
+    return re.compile(r"^\s*" + r"\s+".join(map(escape_for_locator, value.split())) + r"\s*$")
 
 
 def download_document(page, title, date, path, *, occurrence=0, account="") -> bool:
@@ -297,7 +301,7 @@ def download_document(page, title, date, path, *, occurrence=0, account="") -> b
         if text:
             rows = rows.filter(has=page.locator(selector).filter(has_text=_exact(text)))
         else:
-            rows = rows.filter(has_not=page.locator(selector).filter(has_text=re.compile(r"\S")))
+            rows = rows.filter(has_not=page.locator(selector + ":not(:empty)"))
     if rows.count() != len(matches):
         raise ListStopped("The document's Postbox row changed.")
     row = rows.nth(occurrence)
@@ -315,9 +319,11 @@ def download_document(page, title, date, path, *, occurrence=0, account="") -> b
 
     page.on("download", on_download)
     try:
-        pressing.click(page, button, css=f"{POSTBOX} {ROW} {DOWNLOAD}",
-                       what="Download the Postbox PDF",
-                       words=words_for("Santander 1Plus Visa Card"))
+        try:
+            pressing.click(page, button, css="button", what="Download the Postbox PDF",
+                           words=words_for("Santander 1Plus Visa Card"))
+        except pressing.TurnedOff:
+            return False
         deadline = time.monotonic() + 20
         while not downloads and time.monotonic() < deadline:
             if not is_postbox(page):
@@ -329,7 +335,7 @@ def download_document(page, title, date, path, *, occurrence=0, account="") -> b
         if (not download.url.startswith(f"blob:{BASE}/")
                 or not download.suggested_filename.lower().endswith(".pdf")):
             raise ListStopped("Openbank did not deliver a Postbox PDF.")
-        download.save_as(path)
+        receipt_pdf.save_download(download, path)
     finally:
         page.remove_listener("download", on_download)
     return True
