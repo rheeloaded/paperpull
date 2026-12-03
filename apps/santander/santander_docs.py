@@ -9,7 +9,7 @@ from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
-                                          lists_what_it_saved,
+                                          after_sign_in, lists_what_it_saved,
                                           not_signed_in, report_run_result)
 
 import argparse
@@ -26,7 +26,7 @@ from paperpull_core import doc_types, receipt_pdf, scope
 from paperpull_core import browser as browser_launcher
 import santander_site as site
 from paperpull_core.models import State
-from paperpull_core.keys import account_component as _account_component
+from paperpull_core.keys import account_component as _account_component, stable_occurrences
 from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
@@ -237,7 +237,7 @@ class App:
                 raise SystemExit(0)
 
     def _stop_listing(self, error: site.ListStopped) -> None:
-        self.write_failure("read the Postbox", str(error))
+        self.write_failure("read the documents list", "the list stopped partway")
         listing.read_again_stopped(self, str(error))
 
     # -- commands ----------------------------------------------------------
@@ -262,7 +262,7 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        print("Sign in, open Postbox, select Alle Dokumente and keep the window open.")
+        print(f"Sign in, open Postbox, select Alle Dokumente, keep the window open, then {after_sign_in()}.")
 
     def cmd_login(self):
         """Check the browser that was opened for manual sign-in."""
@@ -338,8 +338,9 @@ class App:
         except site.ListStopped as error:
             self._stop_listing(error)
         n_new = 0
-        for d in raw:
-            n_new += self._record_document(d)
+        numbers = stable_occurrences(raw, self.discovery.data, fields=("title", "date", "account"))
+        for document, occurrence in zip(raw, numbers):
+            n_new += self._record_document(dict(document, occurrence=occurrence))
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
@@ -386,7 +387,9 @@ class App:
         pages = [page for page in context.pages if not page.is_closed() and site.is_postbox(page)]
         if len(pages) > 1:
             raise site.ListStopped("Leave only one Openbank Postbox tab open.")
-        return pages[0] if pages else self.page()
+        if pages:
+            self._work_page = tabs.pick(context, pages, cdp_url=self.config.get("cdp_url"))
+        return tabs.on_its_site(self, site.is_safe_url, "Santander 1Plus Visa Card")
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
@@ -424,6 +427,8 @@ class App:
 
     def download_one(self, page, doc: Document, filename: str):
         """Download and verify the PDF selected by the document identity."""
+        if not site.is_safe_url(page.url or ""):
+            raise site.ListStopped("Open Postbox in the signed-in Openbank window.")
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
@@ -691,6 +696,7 @@ class App:
         words = words_for('Santander 1Plus Visa Card', site)
         page = self.page()
         info = {"timestamp": now_iso()}
+        stopped = None
         try:
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
@@ -718,10 +724,16 @@ class App:
             # No screenshot. Its pages show balances, and a PNG of one
             # would sit in Diagnostics where it is easy to attach to a bug
             # report by accident.
+        except pressing.Stop as stop:
+            stopped = stop
+            info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
         except Exception as e:
             info["error"] = type(e).__name__
+        self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
+        if stopped is not None:
+            pressing.say(stopped)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")

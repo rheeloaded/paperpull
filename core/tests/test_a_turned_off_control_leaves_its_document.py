@@ -899,7 +899,27 @@ def _marcus_link(off: bool) -> str:
             % (' aria-disabled="true"' if off else ""))
 
 
+def _santander_row(off):
+    return (
+        '<main><div class="MainPage__postboxMainWrapper___test">'
+        '<ul class="postboxNavigation__wrapper___test">'
+        '<li class="postboxNavigation__isActive___test"><button>Alle Dokumente</button></li>'
+        '</ul><div class="postboxDateWrapper__group___test">'
+        '<p class="postboxDateWrapper__date___test">30.06.2026</p>'
+        '<ul><li class="postboxItem__wrapper___test">'
+        '<p class="postboxItem__title___test">Abrechnung 06/26</p>'
+        '<div class="postboxItem__downloadIcon___test">'
+        + _button(off) + '</div></li></ul></div></div></main>'
+    )
+
+
 def _how(app: str, function: str, monkeypatch):
+    if (app, function) == ("santander", "download_document"):
+        def download(site, page, out, staging, trace):
+            monkeypatch.setattr(site, "is_postbox", lambda page: True)
+            return site.download_document(page, "Abrechnung 06/26", "2026-06-30", out)
+
+        return "santander_site", download, _santander_row, "June 30, 2026"
     """The app's own press path, the page that shows its control, and the
     row it sits in, for each press that leaves its document."""
     if function == "_catch_pdf":
