@@ -120,7 +120,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     they need.
   - **Apps that click nothing at all during a run** (1822direkt, Affirm, Amazon, Amazon Visa,
     American Express Banking, Anthem, Apple, BBVA, Cetera, CIBC, Citi, Cloudflare, Consorsbank,
-    DKB, E-ZPass Virginia, FedEx, Fidelity, Gap, GitHub,
+    DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
     Raisin, Renault Bank direkt,
