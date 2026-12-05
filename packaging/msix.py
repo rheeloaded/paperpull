@@ -132,7 +132,14 @@ LAUNCHER_CS = r'''// PaperPull.exe. Opens the control panel, for the installer's
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Threading;
+
+[assembly: AssemblyTitle("PaperPull")]
+[assembly: AssemblyProduct("PaperPull")]
+[assembly: AssemblyCompany("TNE Enterprises LLC")]
+[assembly: AssemblyFileVersion("__PAPERPULL_FILE_VERSION__")]
+[assembly: AssemblyInformationalVersion("__PAPERPULL_FILE_VERSION__")]
 
 static class PaperPull
 {
@@ -196,7 +203,11 @@ def compile_launcher(stage: Path, icon: Path | None, say) -> bool:
         return False
     src = stage.parent / "cache" / "launcher.cs"
     src.parent.mkdir(parents=True, exist_ok=True)
-    src.write_text(LAUNCHER_CS, encoding="utf-8")
+    file_version = store_version((REPO / "VERSION").read_text(encoding="utf-8"))
+    src.write_text(
+        LAUNCHER_CS.replace("__PAPERPULL_FILE_VERSION__", file_version),
+        encoding="utf-8",
+    )
     args = [str(csc), "/nologo", "/target:exe", "/optimize+",
             "/out:" + str(stage / "PaperPull.exe")]
     if icon and icon.is_file():

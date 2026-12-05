@@ -1,0 +1,104 @@
+name: SignPath launcher trial
+
+on:
+  push:
+    branches: ["trial/signpath"]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  sign-launcher:
+    if: github.repository == 'rheeloaded/paperpull' && github.ref == 'refs/heads/trial/signpath'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check test signing configuration
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_TEST_API_TOKEN }}
+          SIGNPATH_THUMBPRINT: ${{ vars.SIGNPATH_TEST_CERT_THUMBPRINT }}
+        run: |
+          if (!$env:SIGNPATH_API_TOKEN -or $env:SIGNPATH_THUMBPRINT -notmatch '^[0-9A-Fa-f]{40}$') {
+            throw 'Configure the test submitter token and test certificate thumbprint before running.'
+          }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Build PaperPull.exe from the checked-out source
+        id: build
+        shell: pwsh
+        run: |
+          python -c "import sys; from pathlib import Path; sys.path.insert(0, 'packaging'); import msix; stage = Path('signpath-input').resolve(); stage.mkdir(); assert msix.compile_launcher(stage, msix.REPO / 'packaging' / 'paperpull.ico', print)"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the launcher.' }
+          $binary = Get-Item signpath-input/PaperPull.exe
+          $version = $binary.VersionInfo.ProductVersion
+          if ($binary.VersionInfo.ProductName -ne 'PaperPull' -or $version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+            throw 'The launcher is missing the expected product metadata.'
+          }
+          if ((Get-AuthenticodeSignature -LiteralPath $binary.FullName).Status -ne 'NotSigned') {
+            throw 'Expected an unsigned launcher before the trial.'
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Upload the launcher for SignPath
+        id: unsigned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signpath-trial-unsigned-launcher
+          path: signpath-input/PaperPull.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the launcher using the test policy
+        id: signpath
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_TEST_API_TOKEN }}
+          organization-id: e94693a6-814c-4136-a0ed-7a1baa6cae54
+          project-slug: paperpull
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: launcher
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.build.outputs.version }}"
+          wait-for-completion: true
+          output-artifact-directory: signpath-output
+
+      - name: Verify the signature with the pinned test certificate
+        shell: pwsh
+        env:
+          EXPECTED_THUMBPRINT: ${{ vars.SIGNPATH_TEST_CERT_THUMBPRINT }}
+          EXPECTED_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          $binary = Get-Item signpath-output/PaperPull.exe -ErrorAction Stop
+          $signature = Get-AuthenticodeSignature -LiteralPath $binary.FullName
+          $cert = $signature.SignerCertificate
+          if (!$cert -or $cert.Thumbprint -ne $env:EXPECTED_THUMBPRINT -or $cert.Subject -ne $cert.Issuer) {
+            throw 'The signed launcher did not use the expected self-signed SignPath test certificate.'
+          }
+          if ($binary.VersionInfo.ProductName -ne 'PaperPull' -or $binary.VersionInfo.ProductVersion -ne $env:EXPECTED_VERSION) {
+            throw 'The signed launcher did not preserve the expected metadata.'
+          }
+          # Trust the pinned self-signed certificate for verification on this disposable runner only.
+          $roots = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+          $roots.Open('ReadWrite')
+          try {
+            $roots.Add($cert)
+            $verified = Get-AuthenticodeSignature -LiteralPath $binary.FullName
+            if ($verified.Status -ne 'Valid' -or $verified.SignerCertificate.Thumbprint -ne $env:EXPECTED_THUMBPRINT) {
+              throw "SignPath test signature verification failed: $($verified.StatusMessage)"
+            }
+            Write-Host 'Verified the PaperPull.exe signature from the pinned SignPath test certificate.'
+          } finally {
+            $roots.Remove($cert)
+            $roots.Dispose()
+          }
