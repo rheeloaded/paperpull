@@ -75,6 +75,7 @@ jobs:
 
 
       - name: Build the portable ZIP and installer with the signed launcher
+        id: package
         shell: pwsh
         env:
           EXPECTED_THUMBPRINT: ${{ vars.SIGNPATH_TEST_CERT_THUMBPRINT }}
@@ -93,9 +94,14 @@ jobs:
           $setup = @(Get-ChildItem dist -File -Filter 'PaperPull-*-setup.exe')
           if ($setup.Count -ne 1) { throw 'Expected exactly one installer.' }
           $metadata = $setup[0].VersionInfo
-          if ($metadata.ProductName.TrimEnd() -ne 'PaperPull' -or $metadata.ProductVersion.TrimEnd() -ne $env:EXPECTED_VERSION) {
+          if ($metadata.ProductName -ne 'PaperPull'.PadRight(60) -or
+              $metadata.CompanyName -ne 'TNE Enterprises LLC'.PadRight(60) -or
+              $metadata.ProductVersion.TrimEnd() -ne $env:EXPECTED_VERSION -or
+              $metadata.FileVersion.TrimEnd() -ne $env:EXPECTED_VERSION) {
             throw 'The installer is missing the expected product metadata.'
           }
+          "product-version-json=$($metadata.ProductVersion | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
+          "file-version-json=$($metadata.FileVersion | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
           New-Item -Type Directory signpath-input/installer -Force | Out-Null
           Copy-Item -LiteralPath $setup[0].FullName -Destination signpath-input/installer/PaperPull-setup.exe
 
@@ -118,7 +124,8 @@ jobs:
           artifact-configuration-slug: installer
           github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
           parameters: |
-            version: "${{ steps.build.outputs.version }}"
+            productVersion: ${{ steps.package.outputs.product-version-json }}
+            fileVersion: ${{ steps.package.outputs.file-version-json }}
           wait-for-completion: true
           output-artifact-directory: signpath-output/installer
 
