@@ -75,6 +75,7 @@ jobs:
 
       - name: Verify the signature with the pinned test certificate
         shell: pwsh
+        timeout-minutes: 2
         env:
           EXPECTED_THUMBPRINT: ${{ vars.SIGNPATH_TEST_CERT_THUMBPRINT }}
           EXPECTED_VERSION: ${{ steps.build.outputs.version }}
@@ -88,17 +89,23 @@ jobs:
           if ($binary.VersionInfo.ProductName -ne 'PaperPull' -or $binary.VersionInfo.ProductVersion -ne $env:EXPECTED_VERSION) {
             throw 'The signed launcher did not preserve the expected metadata.'
           }
-          # Trust the pinned self-signed certificate for verification on this disposable runner only.
-          $roots = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+          # The current-user root store can prompt for consent. Use the machine
+          # store on this disposable GitHub runner and remove the certificate
+          # when verification finishes.
+          $roots = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
           $roots.Open('ReadWrite')
+          $added = $false
           try {
-            $roots.Add($cert)
+            if (!$roots.Certificates.Find('FindByThumbprint', $env:EXPECTED_THUMBPRINT, $false).Count) {
+              $roots.Add($cert)
+              $added = $true
+            }
             $verified = Get-AuthenticodeSignature -LiteralPath $binary.FullName
             if ($verified.Status -ne 'Valid' -or $verified.SignerCertificate.Thumbprint -ne $env:EXPECTED_THUMBPRINT) {
               throw "SignPath test signature verification failed: $($verified.StatusMessage)"
             }
             Write-Host 'Verified the PaperPull.exe signature from the pinned SignPath test certificate.'
           } finally {
-            $roots.Remove($cert)
+            if ($added) { $roots.Remove($cert) }
             $roots.Dispose()
           }
