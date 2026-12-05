@@ -458,6 +458,10 @@ AppVersion={#AppVersion}
 AppPublisher=TNE Labs
 AppPublisherURL=https://github.com/rheeloaded/paperpull
 AppCopyright=Copyright (c) 2026 PaperPull, a trade name of TNE Enterprises LLC
+VersionInfoCompany=TNE Enterprises LLC
+VersionInfoProductName=PaperPull
+VersionInfoVersion=%(pe_ver)s
+VersionInfoProductVersion=%(pe_ver)s
 DefaultDirName={localappdata}\PaperPull
 DefaultGroupName=PaperPull
 DisableProgramGroupPage=yes
@@ -494,7 +498,7 @@ Filename: "{app}\PaperPull.exe"; Description: "Open PaperPull now"; Flags: posti
 ; The program only. The user's downloaders, history and browser profiles are
 ; wherever they chose to keep them and are never touched by an uninstall.
 Type: filesandordirs; Name: "{app}\python"
-""" % {"ver": version(),
+""" % {"ver": version(), "pe_ver": msix.store_version(version()),
        # x64compatible lets the x64 installer run on ARM64 Windows too, under
        # emulation.
        "arch_allowed": "x64compatible"},

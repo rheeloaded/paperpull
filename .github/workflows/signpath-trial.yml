@@ -1,4 +1,4 @@
-name: SignPath launcher trial
+name: SignPath Windows package trial
 
 on:
   push:
@@ -10,10 +10,10 @@ permissions:
   contents: read
 
 jobs:
-  sign-launcher:
+  sign-packages:
     if: github.repository == 'rheeloaded/paperpull' && github.ref == 'refs/heads/trial/signpath'
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Check test signing configuration
         shell: pwsh
@@ -33,13 +33,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build PaperPull.exe from the checked-out source
+      - name: Stage the Windows package from the checked-out source
         id: build
         shell: pwsh
         run: |
-          python -c "import sys; from pathlib import Path; sys.path.insert(0, 'packaging'); import msix; stage = Path('signpath-input').resolve(); stage.mkdir(); assert msix.compile_launcher(stage, msix.REPO / 'packaging' / 'paperpull.ico', print)"
-          if ($LASTEXITCODE -ne 0) { throw 'Could not build the launcher.' }
-          $binary = Get-Item signpath-input/PaperPull.exe
+          python packaging/build_windows.py --stage-only
+          if ($LASTEXITCODE -ne 0) { throw 'Could not stage PaperPull.' }
+          $binary = Get-Item dist/PaperPull/PaperPull.exe -ErrorAction Stop
           $version = $binary.VersionInfo.ProductVersion
           if ($binary.VersionInfo.ProductName -ne 'PaperPull' -or $version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
             throw 'The launcher is missing the expected product metadata.'
@@ -54,7 +54,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: signpath-trial-unsigned-launcher
-          path: signpath-input/PaperPull.exe
+          path: dist/PaperPull/PaperPull.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -71,41 +71,62 @@ jobs:
           parameters: |
             version: "${{ steps.build.outputs.version }}"
           wait-for-completion: true
-          output-artifact-directory: signpath-output
+          output-artifact-directory: signpath-output/launcher
 
-      - name: Verify the signature with the pinned test certificate
+
+      - name: Build the portable ZIP and installer with the signed launcher
         shell: pwsh
-        timeout-minutes: 2
         env:
           EXPECTED_THUMBPRINT: ${{ vars.SIGNPATH_TEST_CERT_THUMBPRINT }}
           EXPECTED_VERSION: ${{ steps.build.outputs.version }}
         run: |
-          $binary = Get-Item signpath-output/PaperPull.exe -ErrorAction Stop
-          $signature = Get-AuthenticodeSignature -LiteralPath $binary.FullName
-          $cert = $signature.SignerCertificate
-          if (!$cert -or $cert.Thumbprint -ne $env:EXPECTED_THUMBPRINT -or $cert.Subject -ne $cert.Issuer) {
-            throw 'The signed launcher did not use the expected self-signed SignPath test certificate.'
+          $launcher = Get-Item signpath-output/launcher/PaperPull.exe -ErrorAction Stop
+          $sig = Get-AuthenticodeSignature -LiteralPath $launcher.FullName
+          if (!$sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $env:EXPECTED_THUMBPRINT) {
+            throw 'SignPath did not return the expected launcher signature.'
           }
-          if ($binary.VersionInfo.ProductName -ne 'PaperPull' -or $binary.VersionInfo.ProductVersion -ne $env:EXPECTED_VERSION) {
-            throw 'The signed launcher did not preserve the expected metadata.'
+          Copy-Item -LiteralPath $launcher.FullName -Destination dist/PaperPull/PaperPull.exe -Force
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install Inno Setup.' }
+          python packaging/build_windows.py --package-only --installer
+          if ($LASTEXITCODE -ne 0) { throw 'Could not package PaperPull.' }
+          $setup = @(Get-ChildItem dist -File -Filter 'PaperPull-*-setup.exe')
+          if ($setup.Count -ne 1) { throw 'Expected exactly one installer.' }
+          $metadata = $setup[0].VersionInfo
+          if ($metadata.ProductName.TrimEnd() -ne 'PaperPull' -or $metadata.ProductVersion.TrimEnd() -ne $env:EXPECTED_VERSION) {
+            throw 'The installer is missing the expected product metadata.'
           }
-          # The current-user root store can prompt for consent. Use the machine
-          # store on this disposable GitHub runner and remove the certificate
-          # when verification finishes.
-          $roots = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
-          $roots.Open('ReadWrite')
-          $added = $false
-          try {
-            if (!$roots.Certificates.Find('FindByThumbprint', $env:EXPECTED_THUMBPRINT, $false).Count) {
-              $roots.Add($cert)
-              $added = $true
-            }
-            $verified = Get-AuthenticodeSignature -LiteralPath $binary.FullName
-            if ($verified.Status -ne 'Valid' -or $verified.SignerCertificate.Thumbprint -ne $env:EXPECTED_THUMBPRINT) {
-              throw "SignPath test signature verification failed: $($verified.StatusMessage)"
-            }
-            Write-Host 'Verified the PaperPull.exe signature from the pinned SignPath test certificate.'
-          } finally {
-            if ($added) { $roots.Remove($cert) }
-            $roots.Dispose()
-          }
+          New-Item -Type Directory signpath-input/installer -Force | Out-Null
+          Copy-Item -LiteralPath $setup[0].FullName -Destination signpath-input/installer/PaperPull-setup.exe
+
+      - name: Upload the installer for SignPath
+        id: unsigned-installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signpath-trial-unsigned-installer
+          path: signpath-input/installer/PaperPull-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the installer using the test policy
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_TEST_API_TOKEN }}
+          organization-id: e94693a6-814c-4136-a0ed-7a1baa6cae54
+          project-slug: paperpull
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.build.outputs.version }}"
+          wait-for-completion: true
+          output-artifact-directory: signpath-output/installer
+
+      - name: Verify and launch both signed packages
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          EXPECTED_THUMBPRINT: ${{ vars.SIGNPATH_TEST_CERT_THUMBPRINT }}
+          EXPECTED_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          ./packaging/signpath/verify-packages.ps1 -ExpectedThumbprint $env:EXPECTED_THUMBPRINT -ExpectedVersion $env:EXPECTED_VERSION -RunnerTemp $env:RUNNER_TEMP
