@@ -843,7 +843,16 @@ class App:
         floor = self.args.start_date or self.config.get("default_start_date")
 
         found_any = False
+        # The oldest year Amazon's period menu offers, learned from a year
+        # whose count says in words that it has none (#282). Such a year may
+        # sit inside the history, so it never ends the walk by itself, and
+        # the walk ends at the menu's oldest year instead.
+        menu_oldest = None
         for year in self._discover_years():
+            if menu_oldest is not None and year < menu_oldest:
+                log.info("Year %s is older than any the period menu offers, "
+                         "ending the year scan", year)
+                break
             start_index = 0
             seen_ids_this_year = set()
             year_cards = 0
@@ -923,9 +932,15 @@ class App:
                     print("   as read whole.")
                     self.write_failure("read the order list",
                                        "the order list ran past the page limit")
+            said_none = year_cards == 0 and site.says_none_now(page, year)
+            if said_none:
+                oldest = site.oldest_year_offered(page)
+                if oldest is not None:
+                    menu_oldest = oldest if menu_oldest is None else min(menu_oldest, oldest)
             # Amazon order history is contiguous; once we pass the account's
             # first year (an order-less year), all older years are empty too.
-            if year_cards == 0 and found_any and not self.args.year:
+            # A year whose count says so in words is the exception above.
+            if year_cards == 0 and found_any and not self.args.year and not said_none:
                 log.info("Year %s has no orders; stopping older-year scan", year)
                 break
             if year_cards:

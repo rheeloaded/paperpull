@@ -280,6 +280,7 @@ def fake_amazon(server, monkeypatch):
     monkeypatch.setattr(site, "SETTLE_MS", 0, raising=False)
     monkeypatch.setattr(site, "YEAR_SETTLE_MS", 0, raising=False)
     monkeypatch.setattr(site, "CHALLENGE_WAIT_MS", 1500, raising=False)
+    monkeypatch.setattr(site, "EMPTY_RECHECK_MS", 1500, raising=False)
     return SITE
 
 
@@ -714,7 +715,7 @@ def test_a_list_that_showed_fewer_orders_than_its_count_stops_after_what_it_read
 # -- a year whose own count has no number in it (#282, #207) ---------------------------
 
 def no_number_year(year: int, chosen=None, menu: bool = True, more: str = "",
-                   orders=()) -> str:
+                   orders=(), oldest=None) -> str:
     """A year's page as both testers' failure files count it on amazon.de.
     Amazon's count is in bold in the period menu's label, sixteen
     characters, and the same in every file from two accounts, so a phrase
@@ -722,11 +723,14 @@ def no_number_year(year: int, chosen=None, menu: bool = True, more: str = "",
     invented, letters and spaces with no digit. Under it are only products
     Amazon suggests, and nothing names an order. `chosen` is the year the
     period menu shows chosen, `menu` whether there is one at all, and
-    `orders` any (order id, day, total) drawn with an invoice menu."""
+    `orders` any (order id, day, total) drawn with an invoice menu.
+    `oldest` is the oldest year the menu offers, the account's first, by
+    default the oldest of this year, last year and the two above."""
     chosen = year if chosen is None else chosen
+    oldest = min(LAST_YEAR, year, chosen) if oldest is None else oldest
     options = "".join('<option value="year-%d"%s>%d</option>' % (
         y, " selected" if y == chosen else "", y)
-        for y in sorted({THIS_YEAR, LAST_YEAR, year, chosen}, reverse=True))
+        for y in range(THIS_YEAR, oldest - 1, -1))
     select = ('<select id="time-filter" name="timeFilter">'
               '<option value="months-3">past three months</option>%s</select>' % options
               if menu else "")
@@ -741,9 +745,9 @@ def no_number_year(year: int, chosen=None, menu: bool = True, more: str = "",
 %s<div>%s</div>%s</section>%s</body></html>""" % (select, cards, suggested, more, WATCHED)
 
 
-def orders_of(year: int) -> str:
-    return orders_page(2, CARD % (year, "23.41", FIRST_ORDER, FIRST_ORDER)
-                       + CARD % (year, "58.20", SECOND_ORDER, SECOND_ORDER))
+def orders_of(year: int, first: str = FIRST_ORDER, second: str = SECOND_ORDER) -> str:
+    return orders_page(2, CARD % (year, "23.41", first, first)
+                       + CARD % (year, "58.20", second, second))
 
 
 def test_a_year_whose_count_has_no_number_is_empty_and_the_walk_goes_on(attached, tmp_path,
@@ -843,8 +847,8 @@ def test_the_failure_file_says_what_the_count_and_the_year_showed(attached, tmp_
     said = report["extra"]["order_count"]
     assert said == {"shown": True, "has_a_number": False, "starts_with_a_number": False,
                     "length": len("Nothing here yet"), "year": THIS_YEAR,
-                    "year_in_address": True, "period_menu": True,
-                    "year_chosen": False}, said
+                    "year_in_address": True, "period_menus": 1,
+                    "year_chosen": False, "oldest_year_offered": LAST_YEAR}, said
     text = json.dumps(report)
     assert "Nothing" not in text and "here yet" not in text
 
@@ -854,6 +858,136 @@ def test_the_failure_file_on_a_page_with_no_count_says_so(attached, tmp_path, ca
 
     assert "orders did not load" in out, out
     said = failure_file(tmp_path)["extra"]["order_count"]
-    assert said["shown"] is False and said["period_menu"] is False, said
+    assert said["shown"] is False and said["period_menus"] == 0, said
+    assert "year_chosen" not in said and "oldest_year_offered" not in said, said
     assert said["year"] == THIS_YEAR and said["year_in_address"] is True, said
     assert "has_a_number" not in said
+
+
+# -- empty years inside a history, and a look that came too early (#282 review) --------
+
+def walk(tmp_path, attached, capsys):
+    cfg = de_config(tmp_path, attached)
+    assert app_mod.main(["--discover", "--config", str(cfg)]) == 0
+    return printed(capsys)
+
+
+def opened(year: int) -> bool:
+    return any("timeFilter=year-%d" % year in s for s in SITE.seen)
+
+
+def test_a_year_with_none_inside_the_history_does_not_end_the_walk(attached, tmp_path, capsys):
+    """Orders this year and two years ago, none last year. The year with
+    none used to end the walk, as where an Amazon history starts, so the
+    older orders were never looked for and the list was taken as whole. The
+    walk now goes on to the oldest year Amazon's period menu offers."""
+    older = THIS_YEAR - 2
+    SITE.years = {THIS_YEAR: orders_of(THIS_YEAR),
+                  LAST_YEAR: no_number_year(LAST_YEAR, oldest=older),
+                  older: orders_of(older, "111-0000000-0000003", "111-0000000-0000004")}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert "did not load" not in out and "Discovery complete" in out, out
+    assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
+    assert not opened(older - 1), "the walk ends at the menu's oldest year"
+    assert listing_note(tmp_path)["complete"] is True
+
+
+def test_two_years_with_none_inside_the_history_do_not_end_the_walk(attached, tmp_path, capsys):
+    older = THIS_YEAR - 3
+    SITE.years = {THIS_YEAR: orders_of(THIS_YEAR),
+                  LAST_YEAR: no_number_year(LAST_YEAR, oldest=older),
+                  THIS_YEAR - 2: no_number_year(THIS_YEAR - 2, oldest=older),
+                  older: orders_of(older, "111-0000000-0000003", "111-0000000-0000004")}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert "did not load" not in out and "Discovery complete" in out, out
+    assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
+    assert not opened(older - 1)
+    assert listing_note(tmp_path)["complete"] is True
+
+
+def test_a_history_whose_first_year_is_the_menus_oldest_ends_there(attached, tmp_path, capsys):
+    """Orders in the menu's oldest year and none after it. The walk reads
+    down to that year and ends, opening no year the menu does not offer."""
+    older = THIS_YEAR - 2
+    SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR, oldest=older),
+                  LAST_YEAR: no_number_year(LAST_YEAR, oldest=older),
+                  older: orders_of(older)}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert "did not load" not in out and "Discovery complete" in out, out
+    assert sorted(known(tmp_path)) == ["Online:" + FIRST_ORDER, "Online:" + SECOND_ORDER], out
+    assert not opened(older - 1)
+    assert listing_note(tmp_path)["complete"] is True
+
+
+def test_a_history_that_ends_with_0_orders_still_ends_where_it_did(attached, tmp_path, capsys):
+    """What worked before. amazon.com's "0 orders" is where the history
+    starts, and the walk ends at the first such year after one with orders."""
+    SITE.years = {THIS_YEAR: orders_of(THIS_YEAR), LAST_YEAR: EMPTY}
+    SITE.other_years = DECIDING
+    cfg = config_for(tmp_path, attached)
+    assert app_mod.main(["--discover", "--config", str(cfg)]) == 0
+
+    assert sorted(known(tmp_path)) == ["Online:" + FIRST_ORDER, "Online:" + SECOND_ORDER]
+    assert not opened(LAST_YEAR - 1)
+    assert listing_note(tmp_path)["complete"] is True
+
+
+# The order the page draws a moment after it first showed none, as a list
+# filled in by script would. It asks the server, and draws the order once
+# the server says the app has looked.
+LATE_ORDER = """<div id="late"></div><script>
+(function wait() {
+  fetch('/decision', {cache: 'no-store'}).then(r => r.text()).then(t => {
+    if (t === 'decided') document.getElementById('late').innerHTML = %s;
+    else setTimeout(wait, 400);
+  }, () => setTimeout(wait, 400));
+})();
+</script>""" % json.dumps(NEW_CARD % {"day": 2, "year": THIS_YEAR, "total": "23,41",
+                                     "menu": INVOICE_MENU % FIRST_ORDER})
+
+
+def test_a_year_whose_order_comes_a_moment_late_is_not_read_as_empty(attached, tmp_path,
+                                                                     capsys, monkeypatch):
+    """The page first shows the count with no number and nothing else, and
+    the order arrives just after the app looked. One look took the year as
+    empty and the order was missed. A year with none must still say so a
+    moment later."""
+    real = site._order_count_text
+
+    def look(page):
+        said = real(page)
+        SITE.decided.set()
+        return said
+
+    monkeypatch.setattr(site, "_order_count_text", look)
+    SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR, more=LATE_ORDER)}
+    SITE.other_years = no_number_year(LAST_YEAR)
+    out = walk(tmp_path, attached, capsys)
+
+    assert sorted(known(tmp_path)) == ["Online:" + FIRST_ORDER], out
+
+
+def test_the_sign_in_check_inside_the_empty_year_reading(attached, server):
+    """A sign-in field beside a count with no number on this year's page is
+    not a year with none, read straight from the check rather than through
+    the run, whose own session check would meet the field first."""
+    sync = pytest.importorskip("playwright.sync_api")
+    with sync.sync_playwright() as pw:
+        browser = pw.chromium.connect_over_cdp(attached)
+        page = browser.contexts[0].new_page()
+        try:
+            url = server + HISTORY + "?timeFilter=year-%d" % THIS_YEAR
+            SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR)}
+            page.goto(url)
+            assert site.count_says_none(page, THIS_YEAR), "the control reads as empty"
+            SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR, more='<input id="ap_email">')}
+            page.goto(url)
+            assert not site.count_says_none(page, THIS_YEAR)
+        finally:
+            page.close()

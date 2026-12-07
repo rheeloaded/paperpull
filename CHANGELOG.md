@@ -17,8 +17,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   you midway. A count with no number in it now reads as a year with none,
   and only on the page for that very year, its address and its period menu
   both saying so, with nothing on it naming an order and no sign of a
-  sign-in page. A count with no number on a page for another year, or with
-  no period menu, still stops the run as before.
+  sign-in page, and still so on a second look a moment later. A count with
+  no number on a page for another year, or with no period menu, still stops
+  the run as before. Such a year can sit inside a history, so it does not
+  end the walk through the years. The walk goes on to the oldest year
+  Amazon's period menu offers, and only then is the list taken as read
+  whole.
 
 ### Changed
 - **Amazon's failure file says which year its order list stopped at and
