@@ -23,6 +23,7 @@ may have renamed the account.
 import json
 import os
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -859,3 +860,162 @@ def test_one_account_name_typed_two_ways_is_one_entry(tmp_path, monkeypatch, cap
     moving(monkeypatch)
     code, said = office.rename()
     assert (tmp_path / "Cards" / "Statements" / FIRST).is_file(), said
+
+
+# -- an account name the map does not cover, listed for the first time (#201, #280) ------
+#
+# A site that renames an account lists its documents under the new name, and
+# an app that keys a record by the document's id finds the old record and
+# keeps the old name in it (Chase, U.S. Bank). So the check does not ask which
+# records a listing touched. It compares the account names in the records
+# before the listing with those after it, and says once, on the run a name
+# first appears, when that name is one the map does not cover. A name seen
+# before never draws it again, so a closed or quiet account says nothing.
+
+def _said(capsys) -> str:
+    return " ".join(capsys.readouterr().out.split())
+
+
+def _listing(app, gets=(), writes=()):
+    from paperpull_core import listing
+    listing.started(app)
+    for key in gets:
+        assert app.discovery.get(key) is not None
+    for key, account in writes:
+        app.discovery.update(key, {"account": account, "date": DATE}, save=False)
+    listing.read_whole(app)
+
+
+def test_a_renamed_account_is_caught_when_its_old_records_are_not_listed_again(tmp_path, capsys):
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k1"], writes=[("k2", "Sapphire 1234")])
+    said = _said(capsys)
+    assert "account_documents_dirs" in said, said
+    assert "Card 1234" not in said and "Sapphire" not in said
+
+
+def test_a_renamed_account_is_caught_when_its_old_records_are_found_by_id(tmp_path, capsys):
+    # Chase and U.S. Bank key a statement by its id, so the old statement,
+    # listed again under the new name, finds its record, which keeps the old
+    # name. Only the new statement carries the new one.
+    app = _Listed(tmp_path, ["Card 1234"], ["Card 1234"])
+    _listing(app, gets=["k0"], writes=[("k9", "Sapphire 1234")])
+    assert "account_documents_dirs" in _said(capsys)
+
+
+def test_a_quiet_live_account_draws_no_notice(tmp_path, capsys):
+    # A mapped card with no statement in what the site shows now.
+    app = _Listed(tmp_path, ["Card 1234", "Card 5678"], ["Card 5678"])
+    _listing(app, gets=["k0"])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+def test_a_second_run_with_the_same_accounts_says_nothing(tmp_path, capsys):
+    # A closed account, mapped, that the site no longer lists.
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k1"])
+    assert "account_documents_dirs" not in _said(capsys)
+    _listing(app, gets=["k1"])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+def test_the_notice_is_said_once_on_the_run_the_name_first_appears(tmp_path, capsys):
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k1"], writes=[("k2", "Sapphire 1234")])
+    assert "account_documents_dirs" in _said(capsys)
+    _listing(app, gets=["k1", "k2"], writes=[("k3", "Sapphire 1234")])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+def test_unrenamed_accounts_with_only_saved_records_say_nothing(tmp_path, capsys):
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k0", "k1"], writes=[("k2", "Card 1234"), ("k3", " Checking 5678 ")])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+def test_a_new_account_the_map_names_says_nothing(tmp_path, capsys):
+    app = _Listed(tmp_path, ["Checking 5678"], ["Card 1234"])
+    app.discovery.update("k5", {"account": "Card 1234", "date": DATE}, save=False)
+    _listing(app, gets=["k0"], writes=[("k6", "Savings 4321")])
+    said = _said(capsys)
+    assert "account_documents_dirs" in said
+    app2 = _Listed(tmp_path / "two", ["Checking 5678"], ["Card 1234", "Savings 4321"])
+    app2.discovery.update("k5", {"account": "Card 1234", "date": DATE}, save=False)
+    _listing(app2, gets=["k0"], writes=[("k6", "Savings 4321")])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+def test_a_first_listing_with_no_history_says_nothing_of_new_names(tmp_path, capsys):
+    app = _Listed(tmp_path, [], ["Card 1234"])
+    _listing(app, writes=[("k0", "Card 1234"), ("k1", "Checking 5678")])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+@pytest.mark.parametrize("args", [
+    SimpleNamespace(year=2026),
+    SimpleNamespace(start_date="2026-11-01"),
+    SimpleNamespace(end_date="2026-10-01"),
+    SimpleNamespace(type="Tax Document"),
+    SimpleNamespace(account="5678"),
+])
+def test_a_scoped_listing_says_nothing_of_an_account_outside_it(tmp_path, capsys, args):
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    app.args = args
+    _listing(app, gets=["k1"])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+def test_a_scoped_listing_still_says_a_name_that_appears_in_it(tmp_path, capsys):
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    app.args = SimpleNamespace(year=2026)
+    _listing(app, gets=["k1"], writes=[("k2", "Sapphire 1234")])
+    assert "account_documents_dirs" in _said(capsys)
+
+
+def test_retiring_the_old_records_does_not_hide_the_new_name(tmp_path, capsys):
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    from paperpull_core import listing
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    app.discovery.update("k2", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    assert app.discovery.get("k0") is not None
+    app.discovery.update("k0", {"state": "No Longer Listed"}, save=False)
+    listing.read_whole(app)
+    assert "account_documents_dirs" in _said(capsys)
+
+
+def test_a_store_not_yet_read_at_the_start_is_read_first(tmp_path, capsys):
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    app.discovery.save()
+    app.discovery = storage.JsonStore(app.paths.discovery_json)
+    _listing(app, gets=["k0", "k1"])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+def test_a_listing_that_stopped_leaves_nothing_for_the_next_start(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    listing.started(app)
+    # It stopped here, read_whole never came. The next listing starts afresh.
+    _listing(app, gets=["k0", "k1"])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+def test_without_a_start_only_the_entries_are_compared(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    app.discovery.update("k2", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+@pytest.mark.parametrize("new, words", [(["Sapphire 1234"], "An account"),
+                                        (["Sapphire 1234", "Ink 9876"], "2 accounts")])
+def test_the_notice_counts_the_new_names_and_never_says_one(tmp_path, capsys, new, words):
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k1"], writes=[("n%d" % i, name) for i, name in enumerate(new)])
+    said = _said(capsys)
+    assert words in said and "for the first time" in said, said
+    assert "renamed" in said
+    for name in new + ["Card 1234", "Checking 5678"]:
+        assert name not in said and name.split()[-1] not in said, said

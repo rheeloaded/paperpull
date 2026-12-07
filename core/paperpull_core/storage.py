@@ -605,6 +605,27 @@ def set_account_documents_dirs(cfg: dict, path) -> Dict[str, str]:
     return cleaned
 
 
+def account_names(records) -> set:
+    """The account names of `records`, as the account map compares them,
+    each once, records of no account left out."""
+    names = set()
+    for record in records:
+        if isinstance(record, dict) and isinstance(record.get("account"), str):
+            name = account_name(record["account"])
+            if name:
+                names.add(name)
+    return names
+
+
+def unmapped_new_accounts(paths, new) -> int:
+    """How many of the account names `new` the account map (#201) does not
+    name, or 0 when there is no map."""
+    mapped = getattr(paths, "account_documents", None) or {}
+    if not mapped:
+        return 0
+    return sum(1 for name in (new or ()) if account_name(name) not in mapped)
+
+
 def unmatched_account_folders(paths, records) -> Tuple[int, int]:
     """How many entries of the account map (#201) name no account among
     `records`, the records an app's listing keeps, and how many entries
@@ -2834,6 +2855,30 @@ class JsonStore:
         # when that is not known. The save on the way out writes nothing
         # when the records are still these.
         self._as_written: Optional[str] = None
+        # The account names the records held when a listing began (#201,
+        # #280), or None outside a listing.
+        self._names_before: Optional[set] = None
+
+    def start_listing(self) -> None:
+        """Note the account names the records hold as a listing begins, the
+        records read first when they have not been (#201, #280)."""
+        if not self._loaded:
+            self.load()
+        self._names_before = account_names(self.data.values())
+
+    def finish_listing(self) -> Optional[set]:
+        """The account names the records hold now that they did not when the
+        listing began, or None when no listing began, and the note is
+        dropped. However an app keys and fills its records, a name a listing
+        gives a record for the first time is here, and a name any record
+        held before never is. A listing that began with no name at all, a
+        first one, has nothing to compare with and gives none."""
+        before, self._names_before = self._names_before, None
+        if before is None:
+            return None
+        if not before:
+            return set()
+        return account_names(self.data.values()) - before
 
     def _canonical(self) -> str:
         return json.dumps(self.data, sort_keys=True, ensure_ascii=False, default=str)

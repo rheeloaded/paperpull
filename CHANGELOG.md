@@ -215,6 +215,20 @@ All notable changes to PaperPull are recorded here. Versioning follows
   It says so as yes or no and counts, never the count's own words, so the
   next file from a run that stops at the order list shows whether the page
   was a year with no orders or a list the app cannot read.
+### Added
+- **A run says when an account it lists for the first time has no entry in
+  the account map (#280, closes #201, thanks @appchamp).** A site that
+  renames an account lists its new documents under the new name, and the
+  map's entry for the old name went on matching the old records, so nothing
+  was said and the new documents went to `documents_dir`. Now, when a
+  listing gives its records an account name no record had before and
+  `"account_documents_dirs"` does not name it, the run says so, by how many
+  and never by name, once, on that run only. It works however an app keys
+  its records. A name seen before never draws it again, so a closed or
+  quiet account says nothing, and neither does a first run with no
+  history. A newly opened account the map does not name is told once the
+  same way. A listing that stops before its end says nothing, and the name
+  it gave counts as seen on the next run.
 
 ## [0.73.0] - 2026-11-30
 

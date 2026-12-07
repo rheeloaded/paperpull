@@ -58,7 +58,8 @@ import logging
 import textwrap
 
 from .run_reporting import ListNotRead, under_panel
-from .storage import atomic_write_json, now_iso, spec, unmatched_account_folders
+from .storage import (atomic_write_json, now_iso, spec, unmapped_new_accounts,
+                      unmatched_account_folders)
 
 COMPLETE = "complete"
 STOPPED = "stopped"
@@ -150,7 +151,17 @@ def _before(app):
 def started(app) -> None:
     """A listing begins. Until read_whole() it is a listing that stopped.
     What the note said of the whole list before is kept, in the note for
-    the next listing and on the app for this one's end to put back."""
+    the next listing and on the app for this one's end to put back. The
+    discovery store notes the account names its records hold, so that the
+    end can tell a name this listing gave for the first time (#201, #280).
+    A listing that stops never reaches that end, and the next start notes
+    the names afresh."""
+    discovery = getattr(app, "discovery", None)
+    if hasattr(discovery, "start_listing"):
+        try:
+            discovery.start_listing()
+        except Exception as e:
+            log.info("could not note the account names before a listing: %s", e)
     before = _before(app)
     # Only a start that was noted may be put back at the end. A note that
     # could not be written leaves an older listing's on disk.
@@ -176,6 +187,7 @@ def read_whole(app) -> None:
     nothing about the rest, so a scoped listing puts back what the note
     said before it began, and no note when there was none."""
     _say_unmatched_folders(app)
+    _say_new_accounts(app)
     if not scoped(app):
         at = now_iso()
         _write(app, {"complete": True, "at": at, WHOLE_AT: at})
@@ -213,6 +225,37 @@ def _say_unmatched_folders(app) -> None:
              "documents folder. A site that renamed an account is the most likely reason. "
              "Write each name in the map as the Account column of the document index has it."
              % (which, spec().provider))
+
+
+def _say_new_accounts(app) -> None:
+    """Say once, on the run it first appears, when this listing gave its
+    records an account name that no record held before and that the
+    account map does not name (#201, #280). A site that renames an account
+    lists its documents under the new name, and the entry for the old name
+    matches the old records, so the check above stays quiet. An app that
+    keys a record by the document's id keeps the old name in the old
+    records, so only the new name shows the rename, and it shows in every
+    app however it keys its records. A name any record held before never
+    draws this, so a closed or quiet account says nothing, and neither does
+    a first listing, which has no name to compare with. By count, never by
+    name, and never the reason a listing fails."""
+    try:
+        discovery = getattr(app, "discovery", None)
+        new = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
+        if not isinstance(new, set) or not new:
+            return
+        count = unmapped_new_accounts(app.paths, new)
+    except Exception as e:
+        log.info("could not compare the new account names with the map: %s", e)
+        return
+    if count:
+        which = "An account" if count == 1 else "%d accounts" % count
+        _say("%s %s listed for the first time %s not named in account_documents_dirs, so "
+             "%s documents go to the documents folder. If the site renamed an account the map "
+             "names, write its new name in the map as the Account column of the document "
+             "index has it. Said once, on this run only."
+             % (which, spec().provider, "is" if count == 1 else "are",
+                "its" if count == 1 else "their"))
 
 
 def last(app) -> str:

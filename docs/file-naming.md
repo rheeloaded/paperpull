@@ -189,6 +189,13 @@ has it. A name typed with a composed or a decomposed accent is one name.
   most likely reason, and that account's documents go to `documents_dir`
   until the name in the map is changed. An entry for an account whose old
   name is still in the provider's records is not caught this way.
+* **A run says once when it lists an account name for the first time that
+  the map does not name,** by how many and never by name. A rename shows
+  this way, since the renamed account's new documents carry the new name,
+  and so does a newly opened account. It is said on the run the name first
+  appears only, so a closed or quiet account never draws it, and a first
+  run with no history says nothing. A listing that stops before its end
+  says nothing, and the name counts as seen from then on.
 * The map stays on the computer it was written on. Import history leaves
   it out, and a person added with Add a person starts without it.
 
