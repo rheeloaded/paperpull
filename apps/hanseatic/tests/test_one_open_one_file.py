@@ -32,6 +32,8 @@ const HELD = "%(held)s";
 const LATE = %(late)s;
 const SLOW = %(slow)s;
 const TWICE = %(twice)s;
+const TWICE_ROW = %(twice_row)s;
+const STRAY_AT = %(stray_at)s;
 window.delivered = [];
 window.opens = 0;
 window.askAgain = false;
@@ -67,12 +69,14 @@ function append(title, date, i) {
       return;
     }
     if (i === 2) { setTimeout(() => deliver(i), SLOW); } else { deliver(i); }
-    if (TWICE && i === 0) setTimeout(() => deliver(i), 300);
+    if (TWICE && i === TWICE_ROW) setTimeout(() => deliver(i), TWICE);
     if (HELD !== 'none' && window.delivered.length === 1) window.askAgain = true;
   };
   document.querySelector('#rows').append(row);
 }
 ROWS.forEach(([title, date], i) => append(title, date, i));
+// A download from before this run, still on its way when the page is read.
+if (STRAY_AT) setTimeout(() => deliver(1), STRAY_AT);
 </script>
 """
 
@@ -105,14 +109,15 @@ def bank():
                 pytest.skip("Playwright Chromium is not installed")
             raise
 
-        def make(rows=THREE, held="none", late=0, slow=0, twice=False):
+        def make(rows=THREE, held="none", late=0, slow=0, twice=0, twice_row=0, stray_at=0):
             state = {"rows": rows}
 
             def body():
                 return PAGE % {"pdfs": json.dumps([base64.b64encode(p).decode() for p in PDFS]),
                                "rows": json.dumps(state["rows"]), "prompt": PROMPT,
                                "held": held, "late": late, "slow": slow,
-                               "twice": "true" if twice else "false"}
+                               "twice": twice, "twice_row": twice_row,
+                               "stray_at": stray_at}
             page = browser.new_page(accept_downloads=True)
             page.route("**/*", lambda route: route.fulfill(
                 content_type="text/html; charset=utf-8", body=body()))
@@ -139,10 +144,23 @@ def _run(page, tmp_path, monkeypatch, *argv):
 
 
 def _each_file_holds_its_own_pdf(tmp_path):
-    saved = sorted((tmp_path / "out").rglob("*.pdf"))
+    """The files kept as saved, each checked to hold its own row's PDF. A
+    file set aside in Manual Review is not one of them."""
+    saved = sorted(f for f in (tmp_path / "out").rglob("*.pdf")
+                   if "Manual Review" not in f.parts)
     for f in saved:
         assert f.read_bytes() == PDFS[DAY[f.name[:10]]], f"{f.name} holds another row's PDF"
     return saved
+
+
+def _set_aside(tmp_path):
+    return sorted(f.name[:10] for f in (tmp_path / "out").rglob("*.pdf")
+                  if "Manual Review" in f.parts)
+
+
+def _completed(tmp_path):
+    progress = json.loads((tmp_path / "out" / "progress.json").read_text(encoding="utf-8"))
+    return sorted(r["date"] for r in progress.values() if r.get("state") == "Completed")
 
 
 @pytest.mark.parametrize("late,slow", [(800, 0), (2000, 1500)])
@@ -158,11 +176,57 @@ def test_an_open_the_bank_finishes_late_is_saved_once_and_as_its_own(
 
 def test_a_second_download_of_one_open_stops_the_run_and_is_never_saved(
         bank, tmp_path, monkeypatch, capsys):
-    page, _ = bank(twice=True, slow=1500)
+    """The second comes 300 ms after the first, well inside the settle, so
+    which order the run meets them in does not matter."""
+    page, _ = bank(twice=300, twice_row=0)
     result = _run(page, tmp_path, monkeypatch, "--all", "--yes")
     assert result != 0
-    saved = _each_file_holds_its_own_pdf(tmp_path)
-    assert [f.name[:10] for f in saved] == ["2026-11-03"]
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+    assert page.evaluate("window.opens") == 1
+    assert "no open was waiting for" in capsys.readouterr().out
+
+
+def test_a_late_second_download_taken_for_the_next_document_is_set_aside(
+        bank, tmp_path, monkeypatch, capsys):
+    """B's open delivers again 2.5 s later, while C's slow open waits, so B's
+    copy is taken for C. C's own arrives after C was saved, and C's file is
+    set aside, never kept as complete (the round 3 review)."""
+    monkeypatch.setattr(site, "DELIVERY_WINDOW_SECONDS", 8)
+    page, _ = bank(twice=2500, twice_row=1, slow=6000)
+    result = _run(page, tmp_path, monkeypatch, "--all", "--yes")
+    assert result == 1
+    kept = _each_file_holds_its_own_pdf(tmp_path)
+    assert [f.name[:10] for f in kept] == ["2026-11-02", "2026-11-03"]
+    assert _set_aside(tmp_path) == ["2026-11-01"]
+    assert _completed(tmp_path) == ["2026-11-02", "2026-11-03"]
+    out = capsys.readouterr().out
+    assert "Manual Review" in out and '"manual_review": 1' in out
+
+
+def test_a_held_open_that_lands_after_the_stop_never_reaches_resume(
+        bank, tmp_path, monkeypatch, capsys):
+    """B's held open is pressed again and saved, the run stops before C, and
+    B's held open lands 6.5 s after approval. Resume must not take it for C
+    (the round 3 review)."""
+    monkeypatch.setattr(site, "DELIVERY_WINDOW_SECONDS", 4)
+    page, _ = bank(held="held", late=6500, slow=3000)
+    first = _run(page, tmp_path, monkeypatch, "--all", "--yes")
+    assert first != 0
+    assert "may still send" in capsys.readouterr().out
+    _run(page, tmp_path, monkeypatch, "--all", "--yes")
+    _each_file_holds_its_own_pdf(tmp_path)
+    assert "2026-11-01" in _completed(tmp_path)
+
+
+def test_a_download_on_its_way_before_the_first_open_stops_the_run(
+        bank, tmp_path, monkeypatch, capsys):
+    """A download from before this run lands while the run listens before
+    its first open. Nothing is opened or saved."""
+    page, _ = bank(stray_at=1000)
+    result = _run(page, tmp_path, monkeypatch, "--all", "--yes")
+    assert result != 0
+    assert page.evaluate("window.opens") == 0
+    assert not list((tmp_path / "out").rglob("*.pdf"))
     assert "no open was waiting for" in capsys.readouterr().out
 
 
@@ -170,15 +234,16 @@ def test_an_open_dropped_for_the_prompt_is_opened_once_more_and_then_the_run_sto
         bank, tmp_path, monkeypatch, capsys):
     """The bank drops the open that brought the prompt up and delivers on the
     next. The first open could still arrive, so the run takes no further row
-    and says to press Resume, and Resume takes the rest."""
-    monkeypatch.setattr(site, "DELIVERY_WINDOW_SECONDS", 2, raising=False)
+    and stops as a list stop, and the next run takes the rest."""
     page, _ = bank(held="drop")
     result = _run(page, tmp_path, monkeypatch, "--all", "--yes")
-    assert result == ("stopped", 2)
-    assert "Resume" in capsys.readouterr().out
+    # A list stop, not the exit of a session that ended (R3-M1).
+    assert result not in (0, ("stopped", 2))
+    out = capsys.readouterr().out
+    assert "may still send" in out and '"list_not_read": 1' in out
     saved = _each_file_holds_its_own_pdf(tmp_path)
     assert [f.name[:10] for f in saved] == ["2026-11-02", "2026-11-03"]
-    assert _run(page, tmp_path, monkeypatch, "--resume") == 0
+    assert _run(page, tmp_path, monkeypatch, "--all", "--yes") == 0
     assert len(_each_file_holds_its_own_pdf(tmp_path)) == 3
 
 
@@ -192,6 +257,24 @@ def test_a_row_whose_link_names_an_action_is_left_and_the_rest_are_taken(
     assert [f.name[:10] for f in saved] == ["2026-11-01", "2026-11-03"]
     out = capsys.readouterr().out
     assert "2026-11-02" in out and "by hand" in out
+    assert '"alike": 1' in out
+    assert page.evaluate("window.delivered") == [0, 2]
+
+
+def test_a_row_both_plain_and_in_a_form_is_left_and_counted_once_each(
+        bank, tmp_path, monkeypatch, capsys):
+    """B and a copy of B inside a form share one identity. Neither is taken,
+    and the run counts the two rows it left, not one taken and one left."""
+    page, _ = bank()
+    page.evaluate("""() => {
+        const form = document.createElement('form');
+        form.append(document.querySelectorAll('#rows a')[1].cloneNode(true));
+        document.querySelector('#rows').append(form); }""")
+    assert _run(page, tmp_path, monkeypatch, "--all", "--yes") == 0
+    saved = _each_file_holds_its_own_pdf(tmp_path)
+    assert [f.name[:10] for f in saved] == ["2026-11-01", "2026-11-03"]
+    out = capsys.readouterr().out
+    assert '"alike": 2' in out
     assert page.evaluate("window.delivered") == [0, 2]
 
 

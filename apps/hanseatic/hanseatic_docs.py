@@ -354,12 +354,15 @@ class App:
         # Rows that nothing tells apart are taken by none, and the rest of
         # the run goes on (run_reporting, "alike").
         alike = getattr(raw, "alike", None) or {}
-        if alike:
-            self.stats["alike"] = sum(alike.values())
+        refused = getattr(raw, "refused", None) or {}
+        # Both kinds are left unsaved and said on their own, and counted once
+        # here, so a document of them met again while downloading is not.
+        self.stats["alike"] = sum(alike.values()) + sum(refused.values())
+        self._listed = True
         for day, n in sorted(alike.items()):
             print(f"  !! The Postbox lists {n} entries dated {day} that look the same, so "
                   "this run takes none of them. Save them by hand from the Postbox.")
-        for day, n in sorted((getattr(raw, "refused", None) or {}).items()):
+        for day, n in sorted(refused.items()):
             print(f"  !! The Postbox entry dated {day} links to an address that names an "
                   "action, so it is not opened. Save it by hand from the Postbox.")
         n_new = 0
@@ -415,6 +418,12 @@ class App:
         return tabs.on_its_site(self, site.is_safe_url, "Hanseatic Bank", None)
 
     def process(self, docs: List[Document], dry_run: bool = False):
+        try:
+            self._process(docs, dry_run)
+        finally:
+            self._after_last_open()
+
+    def _process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
                   f"{doc.category}  {doc.summary}")
@@ -441,7 +450,8 @@ class App:
                 raise
             except site.LeftForYou as e:
                 # This one document is left with a note and the run goes on.
-                if isinstance(e, site.LookAlike):
+                # A Resume lists nothing, so it is counted here.
+                if not getattr(self, "_listed", False):
                     self.stats["alike"] = self.stats.get("alike", 0) + 1
                 print(f"  !! The Postbox entry dated {doc.date} {e}, so it is not "
                       "opened. Save it by hand from the Postbox.")
@@ -470,11 +480,12 @@ class App:
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         try:
-            catcher = self._catchers.get(id(page))
-            if catcher is None or catcher[0] is not page:
-                catcher = self._catchers[id(page)] = (page, site.Catcher(page))
+            catcher = self._catcher(page)
+            # A stray heard since the last save sets that file aside, and
+            # the catcher then stops the run (site.Catcher).
+            self._set_aside_if_stray(catcher)
             saved = site.download_document(page, doc.document_id, out_path,
-                                           catcher=catcher[1])
+                                           catcher=catcher)
         except (Exception, KeyboardInterrupt):
             out_path.unlink(missing_ok=True)
             raise
@@ -516,6 +527,7 @@ class App:
         self._record(doc, State.COMPLETED)
         self.journal.checkpoint('a document is saved')
         self._write_row(doc, "Downloaded", "Completed")
+        self._last_saved = (catcher, doc, catcher.strays)
         self.stats["new_files"].append(str(out_path))
         if doc.date:
             self.stats["dates"].append(doc.date)
@@ -526,6 +538,63 @@ class App:
         else:
             self.stats["other"] += 1
         print(f"  Saved: {out_path.name}")
+
+    # -- downloads that came unasked ----------------------------------------
+
+    def _catcher(self, page):
+        """This run's catcher for the tab, made once. A run listens for one
+        delivery window before its first open, so a download still on its
+        way from before is a stray and never taken for one of this run."""
+        found = self._catchers.get(id(page))
+        if found is None or found[0] is not page:
+            catcher = site.Catcher(page)
+            found = self._catchers[id(page)] = (page, catcher)
+            print("  Waiting a moment for any download still on its way...")
+            catcher.listen(site.DELIVERY_WINDOW_SECONDS)
+        return found[1]
+
+    def _set_aside_if_stray(self, catcher) -> None:
+        """A download that came after the last save, with no open waiting,
+        means the file saved last may hold another document. It is moved to
+        Manual Review, left not done so a later run takes it again, and
+        counted for the panel."""
+        last = getattr(self, "_last_saved", None)
+        if not last or last[0] is not catcher or catcher.strays == last[2]:
+            return
+        self._last_saved = None
+        _catcher, doc, _strays = last
+        path = Path(doc.pdf_path)
+        aside = unique_path(self.paths.manual_review, path.name,
+                            self.config["max_path_length"])
+        try:
+            path.replace(aside)
+        except OSError:
+            aside = path
+        if str(path) in self.stats["new_files"]:
+            self.stats["new_files"].remove(str(path))
+        doc.pdf_path, doc.pdf_filename = str(aside), aside.name
+        doc.downloaded_ok = False
+        self._record(doc, State.FAILED,
+                     notes="Set aside, a second download came after it was saved")
+        self._write_row(doc, "Set aside", "Needs Manual Review")
+        self.stats["manual_review"] += 1
+        print(f"\n  !! A download came after {aside.name} was saved that no open was "
+              "waiting for, so that file may hold another document. It is moved to "
+              "Manual Review, and the next run takes the document again.")
+
+    def _after_last_open(self) -> None:
+        """After the run's last open, listen for one delivery window, set the
+        last file aside if a stray comes, and say any open left unanswered.
+        Never raises, since it runs on the way out of every run."""
+        for _page, catcher in list(self._catchers.values()):
+            try:
+                catcher.listen(site.DELIVERY_WINDOW_SECONDS)
+                self._set_aside_if_stray(catcher)
+                if catcher.unanswered:
+                    print("  !! An open of this run never delivered its document. "
+                          "If a file arrives later, the next run hears it and stops.")
+            except Exception as e:
+                log.info("could not listen after the last open: %s", type(e).__name__)
 
     # -- records -----------------------------------------------------------
 

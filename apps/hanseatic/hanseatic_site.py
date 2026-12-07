@@ -426,10 +426,16 @@ def _read_rows(page) -> Rows:
         record = _entry(page, row)
         key = record["document_id"]
         if record.pop("refused"):
-            found.refused[key] = record
+            # {identity: [record, rows]}, every row of a refused identity.
+            found.refused.setdefault(key, [record, 0])[1] += 1
             continue
         seen.setdefault(key, []).append((record, index))
     for key, entries in seen.items():
+        if key in found.refused:
+            # One of its rows links to an action, so none of them is taken,
+            # and each is counted once, as refused.
+            found.refused[key][1] += len(entries)
+            continue
         if len(entries) == 1:
             found[key] = entries[0]
         else:
@@ -474,9 +480,9 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
                 if wanted(record):
                     alike[record["date"]] = alike.get(record["date"], 0) + n
             refused = {}
-            for record in rows.refused.values():
+            for record, n in rows.refused.values():
                 if wanted(record):
-                    refused[record["date"]] = refused.get(record["date"], 0) + 1
+                    refused[record["date"]] = refused.get(record["date"], 0) + n
             return Listed([record for record, _ in rows.values() if wanted(record)],
                           alike, refused)
         if more.count() != 1:
@@ -541,33 +547,49 @@ def _row_now(page, document_id):
 
 # How long an open is given to deliver its PDF, and, after the person
 # approves the bank's prompt, how long the open the prompt held is given to
-# finish before the row is opened once more.
+# finish before the row is opened once more. A run also listens this long
+# before its first open and after its last, so a download still on its way
+# from before is heard and never taken for a document of this run.
 DELIVERY_WINDOW_SECONDS = 15
+
+# How long a download that came is held before it is saved, so a second
+# one for the same open is heard and neither is saved.
+SETTLE_SECONDS = 3
 
 STRAY = ("A download arrived from the Postbox that no open was waiting for, so the "
          "run stopped rather than save it under the wrong name. Everything saved is "
-         "kept. Run Pilot or Run All to carry on.")
+         "kept, apart from any file set aside in Manual Review.")
+TWO = ("The Postbox sent two downloads for one open, and no open was waiting for the "
+       "second, so neither is saved and the run stopped.")
 HELD = ("Hanseatic Bank may still send the document it held for the confirmation, "
         "so the run stopped before opening another, to keep it from being saved "
-        "under the wrong name. Everything saved is kept. Press Resume to carry on "
-        "from where this stopped.")
+        "under the wrong name. Everything saved is kept.")
 
 
 class Catcher:
     """Every download the work page starts, for the whole run.
 
-    A download is taken only while exactly one open is waiting for it, the
-    first that comes. Any other, one that comes with no open waiting or a
-    second for the same open, is never saved and stops the run at the next
-    document (STRAY). A run never opens the next row while an earlier open
-    may still deliver (HELD), so one document's PDF cannot reach another's
-    name (#277)."""
+    Nothing a download carries names the document it is for (a blob address
+    and a file name of the browser's), so it is bound to an open by time
+    alone, and every rule here fails closed (#277).
+
+    - A download is taken only while one open waits and none has come for
+      it. Any other is a stray, never saved.
+    - A download taken is held SETTLE_SECONDS before it is saved. A second
+      one in that time means neither is saved and the run stops.
+    - A stray heard after a save means the file saved last may hold another
+      document, and the app sets it aside in Manual Review (strays counts
+      them, the app compares).
+    - The next row is never opened while an open is unanswered (HELD), and
+      a run listens for one delivery window before its first open and after
+      its last (listen)."""
 
     def __init__(self, page):
+        self.page = page
         self.waiting = False
         self.taken = []
         self.unanswered = 0
-        self.stray = False
+        self.strays = 0
         page.on("download", self._heard)
 
     def _heard(self, download):
@@ -579,13 +601,13 @@ class Catcher:
             return
         # Never saved. It is not cancelled either, since another listener
         # on the same tab may be the one waiting for it.
-        self.stray = True
+        self.strays += 1
 
     def ready(self):
-        if self.stray:
+        if self.strays:
             raise ListStopped(STRAY)
         if self.unanswered:
-            raise SessionExpired(HELD)
+            raise ListStopped(HELD)
 
     def expect(self):
         self.taken = []
@@ -594,16 +616,11 @@ class Catcher:
     def pressed(self):
         self.unanswered += 1
 
-
-_CATCHERS = {}
-
-
-def catcher_for(page) -> Catcher:
-    """The page's catcher, made once (for callers that do not keep one)."""
-    found = _CATCHERS.get(id(page))
-    if found is None or found[0] is not page:
-        found = _CATCHERS[id(page)] = (page, Catcher(page))
-    return found[1]
+    def listen(self, seconds: float):
+        """Wait with nothing open, so a download still on its way is heard."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline and not self.page.is_closed():
+            self.page.wait_for_timeout(250)
 
 
 def download_document(page, document_id, path, catcher=None):
@@ -614,7 +631,7 @@ def download_document(page, document_id, path, catcher=None):
     whole delivery window to finish. Only when it has not is the row opened
     once more, once only, and the run then stops before the next document,
     since the held open may still deliver (Catcher)."""
-    catcher = catcher or catcher_for(page)
+    catcher = catcher or Catcher(page)
     _require_postbox(page)
     catcher.ready()
     await_approval(page)
@@ -657,6 +674,10 @@ def download_document(page, document_id, path, catcher=None):
     if (len(catcher.taken) != 1
             or not catcher.taken[0].url.startswith("blob:https://meine.hanseaticbank.de/")):
         raise ListStopped("The Postbox did not deliver a single bank PDF.")
+    strays = catcher.strays
+    catcher.listen(SETTLE_SECONDS)
+    if catcher.strays != strays:
+        raise ListStopped(TWO)
     intake.save_download_as(catcher.taken[0], path)
     return True
 
