@@ -176,6 +176,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
   mark it read at the bank, which has not been checked. Diagnose counts
   the rows that look unread, as numbers only. It signs in on port 9335.
   Thanks to @MelleD, who wrote it and ran it on their own account (#279).
+### Added
+
+- **Fidelity Direct (Germany), the mailbox of Fidelity International's German
+  broker (#208).** It reads the whole Postfach through the portal's own
+  mailbox API from inside the signed-in tab, not only the six months the
+  page shows, and saves each PDF once, with nothing pressed. It is marked
+  untested, since asking the mailbox for a document may mark an unread
+  message read at Fidelity, which is not verified. A mailbox answer that
+  says it holds more than it sent, or could be one page of more, stops the
+  list, and Diagnose names its fields as shapes. Contributed by
+  @MelleD and run on the contributor's own account. It is not the US Fidelity
+  Investments app, which stays `fidelity`. Before merging, the PDF in each
+  answer was held to the intake limit, two documents of one name were told
+  apart by the end of the document id as Rename tells them apart, the
+  requests were held to the portal's own API host, and its browser port
+  moved to 9336, since 9333 is another app's. Thanks @MelleD.
 
 ## [0.73.0] - 2026-11-30
 

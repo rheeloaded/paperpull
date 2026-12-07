@@ -75,7 +75,7 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Nine more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank and Santander, are built and
+Ten more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander and Fidelity Direct, are built and
 waiting for someone with an account to
 test them ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
@@ -83,7 +83,8 @@ test them ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#54](https://github.com/rheeloaded/paperpull/issues/54),
 [#170](https://github.com/rheeloaded/paperpull/issues/170),
 [#177](https://github.com/rheeloaded/paperpull/issues/177),
-[#178](https://github.com/rheeloaded/paperpull/issues/178), Trade Republic and Raisin have no issue yet), and CIBC,
+[#178](https://github.com/rheeloaded/paperpull/issues/178),
+[#208](https://github.com/rheeloaded/paperpull/issues/208), Trade Republic and Raisin have no issue yet), and CIBC,
 MBNA, comdirect and Republic Services are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
@@ -138,7 +139,8 @@ MBNA, comdirect and Republic Services are first shells waiting for a tester to R
 | [`ezpassva`](apps/ezpassva) | E-ZPass Virginia | United States | Monthly and quarterly toll statements | **Built on the maintainer's own account.** The portal's own statements list read from inside the page, nothing clicked; about a year is online, so run it at least once a year |
 | [`fairfaxwater`](apps/fairfaxwater) | Fairfax Water (VA) | United States | Water bills | Mendix portal, driven like a person; PDFs for the last year only, so run it quarterly |
 | [`fedex`](apps/fedex) | FedEx Billing Online | United States | Shipping invoices | **Untested, built from a login not connected to Billing Online. Use it? [Help test it](apps/fedex/README.md#help-test-it-no-programming-needed)** Requested in [#54](https://github.com/rheeloaded/paperpull/issues/54) |
-| [`fidelity`](apps/fidelity) | Fidelity Investments | United States | Statements, trade confirmations, tax forms | Document Access Hub API from inside the page, nothing clicked; real Edge/Chrome |
+| [`fidelity`](apps/fidelity) | Fidelity Investments | United States | Statements, trade confirmations, tax forms | Document Access Hub API from inside the page, nothing clicked, real Edge/Chrome. For Fidelity Direct in Germany, use `fidelitydirect` |
+| [`fidelitydirect`](apps/fidelitydirect) | Fidelity Direct (Germany, Fidelity International) | Germany | Mailbox PDFs | **Untested whether a download marks an unread message read, and whether the mailbox answer can come in pages. [Help test it](apps/fidelitydirect/README.md#help-test-it-no-programming-needed).** Contributed by [@MelleD](https://github.com/MelleD), whose own run saved PDFs from the mailbox. The mailbox API from inside the page, the whole history, nothing clicked. Not the US Fidelity Investments, which is `fidelity` ([#208](https://github.com/rheeloaded/paperpull/issues/208)) |
 | [`invest529`](apps/invest529) | Invest529 (Virginia529 / Commonwealth Savers) | United States | Official quarterly statements for every beneficiary and 1099-Q tax forms | **Built and run on the maintainer's own account, 38 documents across three beneficiaries saved on a full run.** Each read through the account's own API, nothing clicked |
 | [`firsthorizon`](apps/firsthorizon) | First Horizon Bank | United States | Checking statements, about two years online | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 24 statements saved on a full run.** An account's panel and each statement's own Download PDF are the only presses. One checking account so far, so savings and card statements are untested |
 | [`gap`](apps/gap) | Gap Inc. (Gap, Old Navy, Banana Republic, Athleta) | United States | Order receipts | Lazy-loading history; ~13-month limit |
@@ -1021,8 +1023,8 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 ## Status & roadmap
 
-- ✅ All **one hundred fourteen** apps pass their tests, the one hundred one that are
-  supported, the nine still waiting for a tester and the CIBC, MBNA,
+- ✅ All **one hundred fifteen** apps pass their tests, the one hundred one that are
+  supported, the ten still waiting for a tester and the CIBC, MBNA,
   comdirect and Republic Services shells, 53,878 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
