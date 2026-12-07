@@ -9,9 +9,17 @@ document the Postbox lists beside them. Read-only, delete-safe, and part of
 [#279](https://github.com/rheeloaded/paperpull/pull/279) and requested in
 [#177](https://github.com/rheeloaded/paperpull/issues/177).
 
-**Status. Run on the contributor's own account.** Discover listed the
-Postbox, a pilot saved PDFs that passed verification, and a second run
-skipped them. The automated tests run against an invented Postbox page.
+**Untested beyond one account, and it may mark documents read.** On the
+contributor's own account Discover listed the Postbox, a pilot saved PDFs
+that passed verification, and a second run skipped them. The automated
+tests run against an invented Postbox page.
+
+To save a document, PaperPull presses its row's download button, as you
+would, and Openbank may then show that document as read. An unread
+document you have not looked at yet can lose its unread mark. Whether it
+does has not been checked. Diagnose counts how many rows look unread, as
+numbers only, so a later version can leave unread documents alone once it
+is known how the Postbox marks them.
 
 ## How it reads the site
 
@@ -31,8 +39,12 @@ The run stops, rather than guess, when
   title and card as another row.
 
 A document whose title reads like an account action, a change of terms
-say, is left for you to download by hand, and the run goes on to the next.
-How far back the list goes is up to the portal.
+say, is left for you to download by hand. Each run says so, none counts
+it as a failure, and the rest are taken. `--redownload` asks for it again.
+The file names do not say which card a statement is for, and a second
+statement of the same day gets a number. A naming pattern with the
+account field puts the card in the name. How far back the list goes is up
+to the portal, and rows that appear only when you scroll are not seen.
 
 ## Running it
 

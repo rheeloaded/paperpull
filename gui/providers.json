@@ -84,7 +84,7 @@
     "redcard": {"gets": "Target RedCard and Circle Card statements", "group": "banks"},
     "renaultbank": {"gets": "Statements, tax documents, confirmations and message attachments", "group": "banks", "note": "Tested on one account so far"},
     "robinhood": {"gets": "Statements for individual, retirement and crypto accounts and tax forms", "group": "investing"},
-    "santander": {"gets": "Card statements and other account documents", "group": "banks", "note": "Tested on one account. Open Postbox and select Alle Dokumente before fetching documents"},
+    "santander": {"gets": "Card statements and other account documents", "group": "banks", "tested": false, "note": "Open Postbox, Alle Dokumente. A download may mark an unread document read"},
     "sba": {"gets": "Loan statements and 1098", "group": "loans", "tested": false},
     "scalable": {"gets": "Statements, securities documents and tax certificates", "group": "investing", "tested": false, "shell": true, "note": "Not built yet, it opens the site for you to sign in and nothing more"},
     "schwab": {"gets": "Statements, tax forms, letters and trade confirmations", "group": "investing"},

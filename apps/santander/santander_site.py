@@ -226,12 +226,25 @@ DOWNLOAD = 'div[class*="postboxItem__downloadIcon___"] > button'
 ALL_DOCUMENTS = "Alle Dokumente"
 # A control that would show more rows or a further page. This app presses
 # none of them, so a Postbox that shows one is not read whole and the list
-# stops, as ING's does.
+# stops, as ING's does. "Mehr" alone, "Weitere Dokumente", "Ältere
+# Dokumente", "Alle anzeigen", and any of them with a count after it, as in
+# "Mehr anzeigen (12)". "Alle Dokumente", the Postbox's own tab, is not one.
 MORE_LABEL = re.compile(
-    r"^\s*(?:(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+\w+)?\s+(?:anzeigen|laden)|"
-    r"(?:load|show)\s+(?:more|older)(?:\s+\w+)?|"
-    r"weiter|n(?:ä|ae)chste(?:\s+seite)?|next(?:\s+page)?)\s*$", re.I)
+    r"^\s*(?:(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+\w+)?(?:\s+(?:anzeigen|laden))?|"
+    r"alle(?:\s+\w+)?\s+(?:anzeigen|laden)|"
+    r"(?:load|show)\s+(?:more|older|all)(?:\s+\w+)?|"
+    r"weiter|n(?:ä|ae)chste(?:\s+seite)?|next(?:\s+page)?)"
+    r"(?:\s*\(\s*\d+\s*\))?\s*$", re.I)
 PAGER = '[class*="pagination" i], nav[aria-label*="seite" i], nav[aria-label*="page" i]'
+# Where a further page is looked for, the main area holding the Postbox, so a
+# pager drawn just beside its wrapper is seen too.
+POSTBOX_AREA = 'main:has(div[class*="MainPage__postboxMainWrapper___"])'
+# What marks a row unread, by its class or label words only. Diagnose counts
+# the rows that carry one, and no run skips on it, since the real marker has
+# not been seen (#279).
+UNREAD_LOOK = ('[class*="unread" i], [class*="ungelesen" i], [class*="isnew" i], '
+               '[aria-label*="ungelesen" i], [aria-label*="unread" i], '
+               '[title*="ungelesen" i], [title*="unread" i]')
 
 
 def is_postbox(page) -> bool:
@@ -255,9 +268,10 @@ def _postbox(page):
         raise ListStopped("Select Alle Dokumente in Postbox and clear any filters.")
     if postbox.get_by_role("checkbox", checked=True).count():
         raise ListStopped("Clear the Postbox checkbox filter before continuing.")
+    area = page.locator(POSTBOX_AREA)
     more = [control for role in ("button", "link")
-            for control in postbox.get_by_role(role, name=MORE_LABEL).all()]
-    if any(control.is_visible() for control in more + postbox.locator(PAGER).all()):
+            for control in area.get_by_role(role, name=MORE_LABEL).all()]
+    if any(control.is_visible() for control in more + area.locator(PAGER).all()):
         raise ListStopped("The Postbox shows a further page or a show-more control, "
                           "which this app does not press, so its list is not read whole.")
     return postbox
@@ -289,6 +303,17 @@ def _documents(page):
                 raise ListStopped("Two Postbox documents have the same date, title and product.")
             identities.add(identity)
             yield row, dict(title=title, date=date, account=account)
+
+
+def unread_rows(page) -> dict:
+    """How many Postbox rows there are and how many look unread, by a class
+    or label word of the row or anything in it, as numbers only. No title,
+    date or card is kept. For Diagnose, so the marker can be learned before
+    any run treats an unread row differently."""
+    rows = page.locator(POSTBOX + " " + ROW)
+    marked = page.locator(f"{POSTBOX} {ROW}:is({UNREAD_LOOK}), "
+                          f"{POSTBOX} {ROW}:has({UNREAD_LOOK})")
+    return {"rows": rows.count(), "unread": marked.count()}
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:

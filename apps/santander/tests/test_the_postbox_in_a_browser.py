@@ -39,9 +39,9 @@ def pdf_of(marker: str) -> str:
     return base64.b64encode(out.getvalue()).decode()
 
 
-def row(title, mask, key, product=PRODUCT):
+def row(title, mask, key, product=PRODUCT, cls=""):
     return (
-        f'<li class="postboxItem__wrapper___r1" data-key="{key}">'
+        f'<li class="postboxItem__wrapper___r1 {cls}" data-key="{key}">'
         f'<p class="postboxItem__title___t1">{title}</p>'
         f'<div class="postboxItem__alephPostboxProductName___p1">{product}</div>'
         f'<div class="postboxItem__alephPostboxIBAN___i1">{mask}</div>'
@@ -54,7 +54,7 @@ def group(date, *rows):
             f'<p class="postboxDateWrapper__date___dt">{date}</p><ul>{"".join(rows)}</ul></div>')
 
 
-def page_html(groups, pdfs, extra="", active="Alle Dokumente"):
+def page_html(groups, pdfs, extra="", active="Alle Dokumente", outside=""):
     tabs = "".join(
         f'<li class="{"postboxNavigation__isActive___a1" if name == active else "x"}">'
         f'<button>{name}</button></li>'
@@ -64,7 +64,7 @@ def page_html(groups, pdfs, extra="", active="Alle Dokumente"):
 <main><div class="MainPage__postboxMainWrapper___m1">
 <ul class="postboxNavigation__wrapper___n1">{tabs}</ul>
 <div id="groups">{"".join(groups)}</div>{extra}
-</div></main>
+</div>{outside}</main>
 <script>
 window.PDFS = {json.dumps(pdfs)};
 window.clicks = [];
@@ -118,11 +118,11 @@ def open_postbox(browser):
     """open_postbox(groups, extra="", active=...) gives a tab on the Postbox."""
     contexts = []
 
-    def opened(groups=TWO_CARDS, extra="", active="Alle Dokumente"):
+    def opened(groups=TWO_CARDS, extra="", active="Alle Dokumente", outside=""):
         context = browser.new_context(accept_downloads=True)
         contexts.append(context)
         page = context.new_page()
-        html = page_html(groups, PDFS, extra, active)
+        html = page_html(groups, PDFS, extra, active, outside)
 
         def answer(route):
             url = route.request.url
@@ -207,12 +207,33 @@ def test_a_signed_out_tab_stops_as_signed_out(open_postbox):
     '<a href="#/postbox?page=2">Nächste Seite</a>',
     '<nav class="Pagination__wrapper___p9"><button>1</button><button>2</button></nav>',
     '<nav aria-label="Seitennavigation"><button>2</button></nav>',
+    '<button type="button">Mehr</button>',
+    '<button type="button">Weitere Dokumente</button>',
+    '<button type="button">Ältere Dokumente</button>',
+    '<button type="button">Alle anzeigen</button>',
+    '<button type="button">Mehr anzeigen (12)</button>',
+    '<a href="#/postbox">Weitere Dokumente laden (40)</a>',
 ])
 def test_a_postbox_with_more_rows_behind_a_control_stops_the_list(open_postbox, extra):
     """This app presses no show-more or page control, so a Postbox showing
     one is not read whole, and the run must not call it whole."""
     with pytest.raises(site.ListStopped, match="not read whole"):
         site.collect_documents(open_postbox(extra=extra))
+
+
+@pytest.mark.parametrize("outside", [
+    '<nav class="Pagination__wrapper___p9"><button>2</button></nav>',
+    '<button type="button">Mehr anzeigen</button>',
+])
+def test_a_further_page_control_just_outside_the_postbox_stops_the_list(open_postbox, outside):
+    with pytest.raises(site.ListStopped, match="not read whole"):
+        site.collect_documents(open_postbox(outside=outside))
+
+
+def test_the_tab_named_alle_dokumente_is_not_a_further_page(open_postbox):
+    """The Postbox's own tabs, Alle Dokumente among them, stand beside every
+    list and say nothing of a further page."""
+    assert len(site.collect_documents(open_postbox())) == 3
 
 
 def test_a_hidden_show_more_control_is_not_a_further_page(open_postbox):
@@ -395,9 +416,46 @@ def test_a_document_left_alone_does_not_stop_the_documents_after_it(open_postbox
     page = open_postbox([
         group("20.11.2026", row("Änderung der Bedingungen", "", "chg", product="")),
         *TWO_CARDS])
-    assert run(page, "--all", "--yes") == 1
+    assert run(page, "--all", "--yes") == 0
     assert len(saved(run.out)) == 3
     assert "chg" not in page.evaluate("window.clicks")
+
+
+def test_a_document_left_for_a_download_by_hand_is_said_on_every_run_and_fails_none(
+        open_postbox, run, capsys):
+    page = open_postbox([
+        group("20.11.2026", row("Änderung der Bedingungen", "", "chg", product="")),
+        *TWO_CARDS])
+    assert run(page, "--all", "--yes") == 0
+    capsys.readouterr()
+    assert run(page, "--all", "--yes") == 0
+    said = capsys.readouterr().out
+    assert "by hand" in said
+    assert "chg" not in page.evaluate("window.clicks")
+    # Resume says it as well, and still fails nothing.
+    capsys.readouterr()
+    assert run(page, "--resume") == 0
+    assert "by hand" in capsys.readouterr().out
+
+
+def test_diagnose_counts_rows_that_look_unread_and_keeps_no_text(open_postbox, run):
+    page = open_postbox([
+        group("15.11.2026",
+              row("Kreditkartenabrechnung", CARD_A, "a-nov", cls="postboxItem__isUnread___u1"),
+              row("Kreditkartenabrechnung", CARD_B, "b-nov")),
+        group("15.10.2026",
+              row("Kreditkartenabrechnung", CARD_A, "a-oct").replace(
+                  '<p class="postboxItem__title___t1">',
+                  '<span aria-label="Ungelesen"></span><p class="postboxItem__title___t1">')),
+    ])
+    run(page, "--diagnose")
+    report_file = run.out / "Diagnostics" / "diagnose-documents.json"
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["unread_rows"] == {"rows": 3, "unread": 2}
+    text = report_file.read_text(encoding="utf-8")
+    for private in ("4821", "7350", "Dana", "Beispiel"):
+        assert private not in text
+    assert page.evaluate("window.clicks") == []
 
 
 def test_the_failure_file_holds_no_card_title_or_name_of_the_page(open_postbox, run):

@@ -36,6 +36,8 @@ from storage import ensure_owner, PROJECT_DIR, set_filename_owner
 log = logging.getLogger("santander_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
+# The note on a document left for a download by hand (santander_site.LeftAlone).
+BY_HAND = "Left for a download by hand"
 
 
 def ask(prompt: str) -> str:
@@ -66,6 +68,9 @@ class Document:
         # the document is never re-downloaded even if you delete the PDF (e.g.
         # after importing it into paperless-ngx).
         self.downloaded_ok = kw.get("downloaded_ok", False)
+        # Left for a download by hand, since its title reads like an account
+        # action. Said on every run and never pressed, and no failure.
+        self.by_hand = kw.get("by_hand", False)
         self.href = href
         self.row_index = row_index
         self.confidence = confidence
@@ -128,7 +133,7 @@ class App:
             "discovered": 0, "statements": 0, "tax_documents": 0,
             "other": 0, "skipped_completed": 0, "skipped_out_of_scope": 0,
             "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
-            "validation_failures": 0, "dates": [], "new_files": [],
+            "validation_failures": 0, "dates": [], "new_files": [], "by_hand": 0,
         }
 
     # -- infrastructure ----------------------------------------------------
@@ -354,6 +359,18 @@ class App:
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
 
+    def _held_by_hand(self, doc: Document) -> bool:
+        """Whether an earlier run left this document for a download by hand,
+        which is said here every time. --redownload asks for it again."""
+        if getattr(self.args, "redownload", False):
+            return False
+        if not (self.progress.get(doc.key) or {}).get("by_hand"):
+            return False
+        self.stats["by_hand"] += 1
+        print("  Left for a download by hand, as its title reads like an account "
+              "action. Nothing is pressed.")
+        return True
+
     def _already_done(self, doc: Document) -> bool:
         """Skip documents already handled. A document that was successfully
         downloaded once is done FOR GOOD - it is not re-downloaded even if you
@@ -388,6 +405,8 @@ class App:
         for i, doc in enumerate(docs, 1):
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
                   f"{doc.category}  {doc.summary}")
+            if self._held_by_hand(doc):
+                continue
             if self._already_done(doc):
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
@@ -414,8 +433,11 @@ class App:
             except site.LeftAlone as left:
                 # This one document is left and the run goes on, since a
                 # title is not the control and the next row is not like it.
-                self._record(doc, State.FAILED, notes="Left for a download by hand")
-                self.stats["failed"] += 1
+                # It is held, not failed, so later runs say it and pass it.
+                doc.by_hand = True
+                self._record(doc, State.NO_RECEIPT_AVAILABLE, notes=BY_HAND)
+                self._write_row(doc, BY_HAND, State.NO_RECEIPT_AVAILABLE.value)
+                self.stats["by_hand"] += 1
                 print(f"  Left alone. {left}")
             except Exception as e:
                 kind = failure.error_kind(e)
@@ -578,6 +600,12 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
+        held = [d for d in self._select() if (self.progress.get(d.key) or {}).get("by_hand")
+                and not getattr(self.args, "redownload", False)]
+        for d in held:
+            print(f"{d.date}  {d.summary}  left for a download by hand, as its title "
+                  "reads like an account action.")
+        self.stats["by_hand"] += len(held)
         docs = [d for d in self._select() if not self._already_done(d)]
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
 
@@ -706,6 +734,13 @@ class App:
             # is followed or pressed (santander_site.survey).
             info["survey"] = site.survey(page)
             try:
+                # Numbers only, how many rows show an unread-looking class
+                # or label, so the marker can be learned before any run
+                # treats an unread row differently (#279).
+                info["unread_rows"] = site.unread_rows(page)
+            except Exception as e:
+                info["unread_rows_error"] = type(e).__name__
+            try:
                 # The kinds and years a run asks for, from the same config and
                 # command line, so a report lists what a run lists
                 # (test_every_diagnose_lists_as_its_discover_does).
@@ -779,6 +814,7 @@ class App:
             f"Failed:                    {s['failed']}",
             f"Duplicate filenames (#'d): {s['duplicate_filenames']}",
             f"PDF validation failures:   {s['validation_failures']}",
+            f"Left for download by hand: {s['by_hand']}",
             f"Earliest date processed:   {dates[0] if dates else '-'}",
             f"Latest date processed:     {dates[-1] if dates else '-'}",
             "",
