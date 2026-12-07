@@ -214,10 +214,10 @@ def wanted(rel: str) -> bool:
 
 # Each of the interpreter's programs and libraries with its SHA-256 as the
 # checked archive held it, written beside the stage and never into it. The
-# Windows workflow signs those files with the project's certificate, and
-# between the archive's check and the signing the packages are installed
-# into the same folder and run, so it signs a file only while it still
-# matches this record.
+# packages are installed into the same folder and run after the archive's
+# check, so the Windows workflows compare the stage, the zip, the installed
+# copy and the MSIX with this record, and refuse any of those files that no
+# longer matches it. They are never signed by this project.
 PYTHON_RECORD = "python-files.sha256"
 
 

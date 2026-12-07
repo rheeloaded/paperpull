@@ -22,7 +22,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   SignPath configuration for the installer is made for each length of
   version text, since Inno Setup pads its version strings to fixed slots.
   The launcher and the installer keep the release's own version, 0.74.0
-  say, as their product version, which the update check compares.
+  say, as their product version, which the update check compares. A
+  Windows copy installed from 0.73.0 or earlier accepts an update only from
+  the old certificate, so it cannot update itself to the first SignPath
+  release. Download that release's setup.exe from the releases page and run
+  it once, and later updates work from the app again.
 
 ## [0.73.0] - 2026-11-30
 

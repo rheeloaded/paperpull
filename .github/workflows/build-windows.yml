@@ -45,8 +45,9 @@ jobs:
   build:
     if: github.repository == 'rheeloaded/paperpull' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
-    # Approving two signing requests by hand can take a while.
-    timeout-minutes: 150
+    # Approving two signing requests by hand can take a while. Each wait is
+    # at most an hour, and the build and checks take about half of one.
+    timeout-minutes: 200
     # The environment holds the production token and the expected signer.
     environment: release
     permissions:
@@ -188,8 +189,12 @@ jobs:
           Import-Module ./packaging/signpath/PaperPullSigning.psm1 -Force
           $msix = Get-ChildItem dist -Filter "PaperPull-*.msix" | Select-Object -First 1
           if (-not $msix) { throw "no .msix was built" }
-          $publisher = ([xml](Get-Content dist/msix/AppxManifest.xml)).Package.Identity.Publisher
-          Write-Output "publisher in manifest: $publisher"
+          $identity = ([xml](Get-Content dist/msix/AppxManifest.xml)).Package.Identity
+          if (-not $env:MSIX_IDENTITY_NAME -or $identity.Name -cne $env:MSIX_IDENTITY_NAME -or $identity.Publisher -cne $env:MSIX_PUBLISHER) {
+            throw "The MSIX identity is $($identity.Name) $($identity.Publisher), not the Store's"
+          }
+          $publisher = $identity.Publisher
+          Write-Output "identity in manifest: $($identity.Name) $publisher"
           $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher `
             -KeyUsage DigitalSignature -FriendlyName "PaperPull CI sideload" `
             -CertStoreLocation "Cert:\CurrentUser\My" `
@@ -238,6 +243,9 @@ jobs:
           Remove-AppxPackage -Package $pkg.PackageFullName
           Remove-Item $pfx, $signed -Force
           Write-Output "removed again"
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
 
       # After signing and every check, so the checksums are of the files
       # that ship.

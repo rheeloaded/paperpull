@@ -51,7 +51,8 @@ jobs:
           $iscc = Get-ChildItem 'C:\Program Files (x86)\Inno Setup *\ISCC.exe', 'C:\Program Files\Inno Setup *\ISCC.exe' -ErrorAction SilentlyContinue |
             Sort-Object FullName | Select-Object -Last 1
           if (-not $iscc) { throw 'No Inno Setup compiler' }
-          Write-Output "Inno Setup $((Get-Item $iscc.FullName).VersionInfo.ProductVersion)"
+          Write-Output "Inno Setup at $($iscc.FullName)"
+          choco list innosetup --exact
           $built = @{}
           foreach ($v in '1.0.0', '0.73.0', '0.74.0', '0.100.0', '0.73.12', '10.10.10', '0.100.100') {
             $root = Join-Path $env:RUNNER_TEMP "probe-$v"
