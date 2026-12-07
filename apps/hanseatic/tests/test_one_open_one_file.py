@@ -186,21 +186,54 @@ def test_a_second_download_of_one_open_stops_the_run_and_is_never_saved(
     assert "no open was waiting for" in capsys.readouterr().out
 
 
-def test_a_late_second_download_taken_for_the_next_document_is_set_aside(
+def _assert_copy_kept_nowhere(page, tmp_path, monkeypatch, capsys):
+    result = _run(page, tmp_path, monkeypatch, "--all", "--yes")
+    assert result not in (0, ("stopped", 2))
+    kept = _each_file_holds_its_own_pdf(tmp_path)
+    assert "2026-11-03" in [f.name[:10] for f in kept]
+    assert not [f for f in (tmp_path / "out").rglob("*.pdf") if f.name.startswith("2026-11-01")]
+    assert "2026-11-01" not in _completed(tmp_path)
+    out = capsys.readouterr().out
+    assert "byte for byte" in out or ("Manual Review" in out and _set_aside(tmp_path) == ["2026-11-02"])
+
+
+def test_a_late_second_download_taken_for_the_next_document_is_refused(
         bank, tmp_path, monkeypatch, capsys):
-    """B's open delivers again 2.5 s later, while C's slow open waits, so B's
-    copy is taken for C. C's own arrives after C was saved, and C's file is
-    set aside, never kept as complete (the round 3 review)."""
+    """B's open delivers again 2.5 s later, while C's slow open waits (the
+    round 3 review). Whether the copy lands before C's open (a stray after
+    B's save, so B's file is set aside) or is taken for C (B's file byte for
+    byte, refused), nothing is kept under C, no kept file holds another
+    row's PDF, and the run does not end clean. The test asserts the rule,
+    not which of the two the timing gives."""
     monkeypatch.setattr(site, "DELIVERY_WINDOW_SECONDS", 8)
     page, _ = bank(twice=2500, twice_row=1, slow=6000)
+    _assert_copy_kept_nowhere(page, tmp_path, monkeypatch, capsys)
+
+
+def test_a_download_after_the_last_save_sets_that_file_aside(
+        bank, tmp_path, monkeypatch, capsys):
+    """One row. A download of a document never saved (C's file) arrives
+    after A's save with no open waiting, so A's file may hold another
+    document. It is set aside in Manual Review and not counted complete."""
+    page, _ = bank(rows=[THREE[0]], stray_at=7000)
     result = _run(page, tmp_path, monkeypatch, "--all", "--yes")
     assert result == 1
-    kept = _each_file_holds_its_own_pdf(tmp_path)
-    assert [f.name[:10] for f in kept] == ["2026-11-02", "2026-11-03"]
-    assert _set_aside(tmp_path) == ["2026-11-01"]
-    assert _completed(tmp_path) == ["2026-11-02", "2026-11-03"]
+    assert not _each_file_holds_its_own_pdf(tmp_path)
+    assert _set_aside(tmp_path) == ["2026-11-03"]
+    assert _completed(tmp_path) == []
     out = capsys.readouterr().out
     assert "Manual Review" in out and '"manual_review": 1' in out
+
+
+def test_a_late_copy_that_is_the_next_documents_only_download_is_never_saved(
+        bank, tmp_path, monkeypatch, capsys):
+    """B's open delivers again 2.5 s later, while C waits, and C's own never
+    comes. If the copy is taken for C it is byte for byte B's saved file and
+    is refused, and if it lands first B's file is set aside, so nothing is
+    ever saved under C."""
+    page, _ = bank(twice=2500, twice_row=1, slow=600000)
+    _assert_copy_kept_nowhere(page, tmp_path, monkeypatch, capsys)
+    assert page.evaluate("window.delivered") == [0, 1, 1]
 
 
 def test_a_held_open_that_lands_after_the_stop_never_reaches_resume(

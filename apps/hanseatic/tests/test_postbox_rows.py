@@ -30,8 +30,14 @@ const APPROVE = %(approve)s;
 window.delivered = 0;
 window.clicks = 0;
 window.askAgain = false;
-function deliver() {
-  const bytes = Uint8Array.from(atob(PDF), c => c.charCodeAt(0));
+// Each document is a file of its own, as a bank's are, so its row's
+// title is added after the PDF's end.
+function deliver(tag) {
+  const base = Uint8Array.from(atob(PDF), c => c.charCodeAt(0));
+  const extra = new TextEncoder().encode(' %% ' + tag + ' ');
+  const bytes = new Uint8Array(base.length + extra.length);
+  bytes.set(base);
+  bytes.set(extra, base.length);
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([bytes], {type: 'application/pdf'}));
   link.download = 'test.pdf';
@@ -67,7 +73,7 @@ function append(title, date, unread) {
       setTimeout(() => { dialog.remove(); window.askAgain = false; }, 800);
       return;
     }
-    deliver();
+    deliver(title);
     if (APPROVE) window.askAgain = true;
   };
   document.querySelector('#rows').append(row);

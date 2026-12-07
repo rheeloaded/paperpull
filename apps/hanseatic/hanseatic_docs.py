@@ -13,6 +13,7 @@ from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING
                                           not_signed_in, report_run_result)
 
 import argparse
+import hashlib
 import logging
 import random
 import re
@@ -36,6 +37,9 @@ from storage import CARD, ensure_owner, PROJECT_DIR, set_filename_owner
 log = logging.getLogger("hanseatic_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
+
+SAME_FILE = ("A download was byte for byte a file already saved, so it may be a late "
+             "copy of another document. It was not saved, and the run stopped.")
 
 # The titles of a card's statements, "Monatsabrechnung" and
 # "Kreditkartenabrechnung" (the rules in document_rules.json name them).
@@ -78,6 +82,9 @@ class Document:
         self.pdf_path = kw.get("pdf_path", "")
         self.pdf_size = kw.get("pdf_size", "")
         self.pdf_pages = kw.get("pdf_pages", "")
+        # The saved file's sha256, so a later download that is the same file
+        # byte for byte is known for a copy, never another document.
+        self.pdf_sha256 = kw.get("pdf_sha256", "")
         self.notes = kw.get("notes", "")
         self.discovered_at = kw.get("discovered_at", now_iso())
 
@@ -492,6 +499,13 @@ class App:
         if out_path.exists() and out_path.stat().st_size == 0:
             out_path.unlink()
             saved = False
+        if saved and out_path.exists():
+            digest = hashlib.sha256(out_path.read_bytes()).hexdigest()
+            if digest in self._saved_hashes():
+                # A late copy of a document already saved, taken for this
+                # one. It goes nowhere, and the run stops.
+                out_path.unlink(missing_ok=True)
+                raise site.ListStopped(SAME_FILE)
         if not saved:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
@@ -524,6 +538,9 @@ class App:
 
         doc.pdf_size, doc.pdf_pages = result.size_bytes, result.page_count
         doc.downloaded_ok = True   # done for good, even if the file is deleted later
+        # Kept only for a file saved whole, so a set-aside or quarantined one
+        # never stops its own document coming again.
+        doc.pdf_sha256 = digest
         self._record(doc, State.COMPLETED)
         self.journal.checkpoint('a document is saved')
         self._write_row(doc, "Downloaded", "Completed")
@@ -540,6 +557,13 @@ class App:
         print(f"  Saved: {out_path.name}")
 
     # -- downloads that came unasked ----------------------------------------
+
+    def _saved_hashes(self) -> set:
+        """The sha256 of every file saved, this run and before, from the
+        records. Two documents of a bank are never the same file byte for
+        byte, so a match is a copy of one already saved."""
+        return {rec.get("pdf_sha256") for rec in self.progress.data.values()
+                if rec.get("pdf_sha256")}
 
     def _catcher(self, page):
         """This run's catcher for the tab, made once. A run listens for one
@@ -574,6 +598,7 @@ class App:
             self.stats["new_files"].remove(str(path))
         doc.pdf_path, doc.pdf_filename = str(aside), aside.name
         doc.downloaded_ok = False
+        doc.pdf_sha256 = ""
         self._record(doc, State.FAILED,
                      notes="Set aside, a second download came after it was saved")
         self._write_row(doc, "Set aside", "Needs Manual Review")
