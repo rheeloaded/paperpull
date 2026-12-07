@@ -10,11 +10,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ## [Unreleased]
 
 ### Fixed
-- **AT&T lists your bills again, the newest included (#287, thanks
-  @watling777).** AT&T moved the call its bill history page makes for the
-  list of bills, and PaperPull was still listening at the old address, so
-  Discover found no bill at all and the newest was never saved. It now
-  hears the call at its new address. When that call is not heard, the
+- **AT&T lists your bills again (#287, thanks @watling777).** AT&T moved
+  the call its bill history page makes for the list of bills, and
+  PaperPull was still listening at the old address, so Discover found no
+  bill at all and new bills were not saved. It now hears the call at its
+  new address, and says in the log how many bills it could not date. When that call is not heard, the
   bills showing on the history page are read by the words on them, as
   Download reads them, where before they were read by a label these
   buttons do not carry.

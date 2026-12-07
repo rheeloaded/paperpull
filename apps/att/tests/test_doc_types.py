@@ -239,7 +239,6 @@ def test_the_two_pdf_buttons_are_allowed_and_see_bill_history_is_not_a_bill():
     assert site.BILL_CONTROL_RE.search("View bill") and site.BILL_CONTROL_RE.search("Download PDF")
     # The history page's bill buttons pass the guard, the account picker does not matter.
     assert site.is_safe_control("Bill\nJul 23 - Aug 22\n$xx.xx")
-    assert site.BILL_BUTTON_RE.match("Bill\nJul 23 - Aug 22\n$xx.xx")
 
 
 def test_the_history_page_counts_as_billing_and_its_api_is_recognized():

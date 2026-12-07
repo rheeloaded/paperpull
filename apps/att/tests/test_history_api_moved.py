@@ -115,13 +115,29 @@ def browser():
 
 
 def test_the_moved_history_call_is_heard_and_the_old_one_still_is():
-    assert site.HISTORY_API_RE.search(MOVED_API)
-    assert site.HISTORY_API_RE.search(MOVED_API + "?x=1")
-    assert site.HISTORY_API_RE.search(OLD_API)
+    for url in (MOVED_API, MOVED_API + "?x=1", MOVED_API + "#top", MOVED_API + "/",
+                MOVED_API + ";v=1", OLD_API, OLD_API.upper().replace("HTTPS://WWW.ATT.COM", "https://www.att.com")):
+        assert site.is_history_answer(url), url
     # Not a longer name, not a call under it, and not the page's own address.
-    assert not site.HISTORY_API_RE.search(MOVED_API + "graph")
-    assert not site.HISTORY_API_RE.search(MOVED_API + "/summary")
-    assert not site.HISTORY_API_RE.search(site.HISTORY_URL)
+    for url in (MOVED_API + "graph", MOVED_API + "/summary", MOVED_API + ".json",
+                MOVED_API.replace("/v1/", "/v2/"), site.HISTORY_URL):
+        assert not site.is_history_answer(url), url
+
+
+def test_the_name_in_a_query_value_or_a_fragment_is_not_the_call():
+    """Only the address's path is read, so another att.com request that
+    carries the words in its query or its fragment is never taken."""
+    for url in ("https://www.att.com/x?next=/v1/billandpaymenthistory",
+                "https://www.att.com/x?a=1&next=%2Fv1%2Fbillandpaymenthistory",
+                "https://www.att.com/x#/v1/billandpaymenthistory"):
+        assert not site.is_history_answer(url), url
+
+
+def test_the_call_on_another_host_is_not_heard():
+    path = "/qwxyz/acct/lmnopqrstuvw/v1/billandpaymenthistory"
+    for host in ("https://evilatt.com", "https://www.att.com.evil.io", "http://www.att.com",
+                 "https://www.att.com@evil.io"):
+        assert not site.is_history_answer(host + path), host
 
 
 def test_every_bill_in_the_moved_answer_is_listed_newest_first(browser):
@@ -154,6 +170,42 @@ def test_bill_buttons_whose_label_reads_unlike_their_face_are_still_listed(brows
     # The same dates download_bill finds the buttons under.
     dated = site._dated_buttons(page, date.today())
     assert [iso for _, _, iso in dated] == [d.date_text for d in docs]
+
+
+def test_a_payment_only_answer_at_the_moved_path_gives_no_bill(browser):
+    """An answer of payments alone lists no bill from the answer. The
+    buttons showing are read instead, as when no answer was heard."""
+    page, served = browser
+    bills = _bills(16)
+    answer = _answer(bills)
+    for row in answer["content"]["historyList"]:
+        row["type"] = "Payment"
+    served["answer"] = answer
+    served["html"] = _page_html(bills, MOVED_API)
+    docs = site.collect_download_docs(page)
+    assert served["asked"]
+    assert [d.date_text for d in docs] == [b["end"].isoformat() for b in bills[:8]]
+    assert [d.href for d in docs] == [""] * 8
+
+
+def test_bill_rows_whose_dates_do_not_read_are_counted_in_the_log(caplog):
+    """A bill row with no date it can read is left out, and the log says
+    how many, so a moved service that writes its dates another way does
+    not fall quietly to the eight buttons showing."""
+    answer = _answer(_bills(3))
+    rows = answer["content"]["historyList"]
+    for row in rows[1:]:
+        row["cycleEndDate"] = "20261111"
+        row["displayDate"] = "soon"
+    rows.append({"type": "Payment", "displayDate": "", "cycleEndDate": ""})
+    with caplog.at_level("WARNING", logger="att_docs.site"):
+        got = site._history_from_api(answer)
+    assert [b["date"] for b in got] == [rows[0]["cycleEndDate"][6:] + "-" + rows[0]["cycleEndDate"][:2]
+                                        + "-" + rows[0]["cycleEndDate"][3:5]]
+    said = [r.getMessage() for r in caplog.records]
+    assert any("2 of 3 bill rows" in m for m in said), said
+    # Counts only, never a row's words.
+    assert not any("soon" in m or "ST000" in m for m in said)
 
 
 def test_a_page_with_no_answer_and_no_bill_buttons_lists_nothing(browser):
