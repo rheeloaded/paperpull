@@ -76,8 +76,7 @@ is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
 Ten more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander and Fidelity Direct, are built and
-waiting for someone with an account to
-test them ([#28](https://github.com/rheeloaded/paperpull/issues/28),
+waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
 [#54](https://github.com/rheeloaded/paperpull/issues/54),
