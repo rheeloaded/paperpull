@@ -43,9 +43,12 @@ class SessionExpired(RuntimeError):
     """The bank requires the user to restore access to the Postbox."""
 
 
-class LeftForYou(ListStopped):
+class LeftForYou(RuntimeError):
     """One listed document this run does not take, said in a note naming
-    its date, while the run goes on with the rest."""
+    its date, while the run goes on with the rest. Not a list stop. It is
+    raised only for a row of a list read whole, whose own row now has a
+    twin or a link that names an action, and every other row still reads.
+    download_one handles it, so it never reaches the run's loop."""
 
 
 class LookAlike(LeftForYou):

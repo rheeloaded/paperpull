@@ -464,13 +464,6 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
-            except site.LeftForYou as e:
-                # This one document is left with a note and the run goes on.
-                # A Resume lists nothing, so it is counted here.
-                if not getattr(self, "_listed", False):
-                    self.stats["alike"] = self.stats.get("alike", 0) + 1
-                print(f"  !! The Postbox entry dated {doc.date} {e}, so it is not "
-                      "opened. Save it by hand from the Postbox.")
             except site.ListStopped as e:
                 listing.read_again_stopped(self, str(e))
             except site.SessionExpired as e:
@@ -485,6 +478,14 @@ class App:
                 self._record(doc, State.FAILED, notes=kind)
                 self.stats["failed"] += 1
             self._delay()
+
+    def _left_for_you(self, doc: Document, e: Exception) -> None:
+        """This one document is left with a note and the run goes on. A
+        Resume lists nothing, so it is counted here."""
+        if not getattr(self, "_listed", False):
+            self.stats["alike"] = self.stats.get("alike", 0) + 1
+        print(f"  !! The Postbox entry dated {doc.date} {e}, so it is not "
+              "opened. Save it by hand from the Postbox.")
 
     def download_one(self, page, doc: Document, filename: str):
         """Capture, validate and file one Postbox PDF."""
@@ -502,6 +503,10 @@ class App:
             self._set_aside_if_stray(catcher)
             saved = site.download_document(page, doc.document_id, out_path,
                                            catcher=catcher)
+        except site.LeftForYou as e:
+            out_path.unlink(missing_ok=True)
+            self._left_for_you(doc, e)
+            return
         except (Exception, KeyboardInterrupt):
             out_path.unlink(missing_ok=True)
             raise
@@ -576,13 +581,18 @@ class App:
 
     def _previous_last_file(self):
         """(key, sha256) of the file the previous runs saved last, the one
-        whose late copy can reach this run's first open, or None."""
+        whose late copy can reach this run's first open, or None. A value
+        that is not text is taken for missing."""
         best = None
         for key, rec in self.progress.data.items():
-            if (rec.get("state") == State.COMPLETED.value and rec.get("pdf_sha256")
-                    and rec.get("saved_at")):
-                if best is None or rec["saved_at"] > best[0]:
-                    best = (rec["saved_at"], key, rec["pdf_sha256"])
+            if not isinstance(rec, dict) or rec.get("state") != State.COMPLETED.value:
+                continue
+            digest, saved_at = rec.get("pdf_sha256"), rec.get("saved_at")
+            if not (isinstance(digest, str) and digest and isinstance(saved_at, str)
+                    and saved_at):
+                continue
+            if best is None or saved_at > best[0]:
+                best = (saved_at, key, digest)
         return (best[1], best[2]) if best else None
 
     def _copy_of_another(self, digest: str, key: str) -> str:
@@ -600,7 +610,9 @@ class App:
 
     def _same_as_before(self, key: str) -> str:
         """The other document an earlier run set this one aside for."""
-        return (self.progress.data.get(key) or {}).get("same_as", "")
+        rec = self.progress.data.get(key)
+        same_as = rec.get("same_as") if isinstance(rec, dict) else None
+        return same_as if isinstance(same_as, str) else ""
 
     def _set_aside_copy(self, doc: Document, path: Path, other: str) -> None:
         """A download that is another document's file byte for byte goes to

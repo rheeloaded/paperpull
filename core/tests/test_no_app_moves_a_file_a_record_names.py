@@ -36,6 +36,9 @@ JUST_WRITTEN = {
     "amfam/amfam_docs.py:download_one": "the download it just wrote, or its quarantine",
     "anthem/anthem_docs.py:_save_collected": "the PDF and companions it just wrote",
     "bilt/bilt_docs.py:download_one": "the download it just wrote, or its quarantine",
+    "hanseatic/hanseatic_docs.py:_set_aside_if_stray": "the file this run saved last, kept "
+                                                       "in memory (_last_saved) when it "
+                                                       "was written, never read off a record",
     "netbenefits/netbenefits_docs.py:_own_or_combined": "out_path, a download or a held file "
                                                        "_judge_held checked with held_document",
     "robinhood/robinhood_docs.py:_settle_tax_form": "the tax form download_one just wrote",

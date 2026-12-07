@@ -103,6 +103,12 @@ account, not its number, and no sign-in.
 Marin Water keeps the document identity and saved PDF digest so moves
 preserve distinct bills with a shared date and can identify a previously
 saved bill whose date later gains another PDF.
+A Hanseatic Bank document keeps the digest of its saved PDF, when it was
+saved, and the key of another document whose file a download of it once
+matched byte for byte, so after the move the run's first download is still
+weighed against the last file saved before it, and a document set aside for
+sharing another's file is saved, not set aside again. None names a person
+or an account.
 A Meijer purchase keeps whether its row printed a time, the number it had
 before it moved off Meijer's earlier orders page and whether it is held. Its
 date, total and store stay out, so a receipt saved from the earlier page and
@@ -230,6 +236,12 @@ PROVIDER_SKIP_FIELDS = {"Robinhood": ("undated_key", "source_url", "category", "
                         # (amexbanking_docs.App._held_accounts).
                         "American Express Banking": ("account_token", "account_digits"),
                         "Marin Water": ("document_id", "pdf_sha256"),
+                        # A download that is byte for byte the previous
+                        # run's last saved file is set aside, unless the
+                        # document was set aside for that same other
+                        # document before (hanseatic_docs.App.
+                        # _previous_last_file, _same_as_before).
+                        "Hanseatic Bank": ("pdf_sha256", "saved_at", "same_as"),
                         # An invoice is known by its key part, a digest of
                         # its account's digest and its invoice id, which
                         # Document.key builds the record's key from, and is
