@@ -38,8 +38,7 @@ log = logging.getLogger("hanseatic_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 
-SAME_FILE = ("A download was byte for byte a file already saved, so it may be a late "
-             "copy of another document. It was not saved, and the run stopped.")
+SAME_FILE = "Set aside, byte for byte the same file as another document's saved copy"
 
 # The titles of a card's statements, "Monatsabrechnung" and
 # "Kreditkartenabrechnung" (the rules in document_rules.json name them).
@@ -85,6 +84,9 @@ class Document:
         # The saved file's sha256, so a later download that is the same file
         # byte for byte is known for a copy, never another document.
         self.pdf_sha256 = kw.get("pdf_sha256", "")
+        # When that file was saved, so the next run knows which file was the
+        # previous run's last.
+        self.saved_at = kw.get("saved_at", "")
         self.notes = kw.get("notes", "")
         self.discovered_at = kw.get("discovered_at", now_iso())
 
@@ -127,6 +129,10 @@ class App:
         self.discovery = JsonStore(self.paths.discovery_json, self.paths.backups)
         self.progress.load()
         self.discovery.load()
+        # The files a late copy can be, for the byte check: the ones saved in
+        # this run (key to sha256), and the previous run's last one.
+        self._run_hashes = {}
+        self._prev_last = self._previous_last_file()
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
@@ -501,11 +507,9 @@ class App:
             saved = False
         if saved and out_path.exists():
             digest = hashlib.sha256(out_path.read_bytes()).hexdigest()
-            if digest in self._saved_hashes():
-                # A late copy of a document already saved, taken for this
-                # one. It goes nowhere, and the run stops.
-                out_path.unlink(missing_ok=True)
-                raise site.ListStopped(SAME_FILE)
+            if self._copy_of_another(digest, doc.key):
+                self._set_aside_copy(doc, out_path)
+                return
         if not saved:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
@@ -541,6 +545,8 @@ class App:
         # Kept only for a file saved whole, so a set-aside or quarantined one
         # never stops its own document coming again.
         doc.pdf_sha256 = digest
+        doc.saved_at = datetime.now().isoformat(timespec="microseconds")
+        self._run_hashes[doc.key] = digest
         self._record(doc, State.COMPLETED)
         self.journal.checkpoint('a document is saved')
         self._write_row(doc, "Downloaded", "Completed")
@@ -558,12 +564,46 @@ class App:
 
     # -- downloads that came unasked ----------------------------------------
 
-    def _saved_hashes(self) -> set:
-        """The sha256 of every file saved, this run and before, from the
-        records. Two documents of a bank are never the same file byte for
-        byte, so a match is a copy of one already saved."""
-        return {rec.get("pdf_sha256") for rec in self.progress.data.values()
-                if rec.get("pdf_sha256")}
+    def _previous_last_file(self):
+        """(key, sha256) of the file the previous runs saved last, the one
+        whose late copy can reach this run's first open, or None."""
+        best = None
+        for key, rec in self.progress.data.items():
+            if (rec.get("state") == State.COMPLETED.value and rec.get("pdf_sha256")
+                    and rec.get("saved_at")):
+                if best is None or rec["saved_at"] > best[0]:
+                    best = (rec["saved_at"], key, rec["pdf_sha256"])
+        return (best[1], best[2]) if best else None
+
+    def _copy_of_another(self, digest: str, key: str) -> bool:
+        """True when a download is byte for byte a file saved in this run for
+        another document, or the previous run's last file of another
+        document, so it may be a late copy of that one. The document's own
+        file is never counted, so a Download again of it is no copy."""
+        if any(k != key and h == digest for k, h in self._run_hashes.items()):
+            return True
+        prev = self._prev_last
+        return bool(prev and prev[0] != key and prev[1] == digest)
+
+    def _set_aside_copy(self, doc: Document, path: Path) -> None:
+        """A download that is another document's file byte for byte goes to
+        Manual Review with a note, is never counted as downloaded, and is left
+        not done so the next run takes the document again. The run goes on."""
+        aside = unique_path(self.paths.manual_review, path.name,
+                            self.config["max_path_length"])
+        try:
+            path.replace(aside)
+        except OSError:
+            aside = path
+        doc.pdf_path, doc.pdf_filename = str(aside), aside.name
+        doc.downloaded_ok = False
+        doc.pdf_sha256 = ""
+        self._record(doc, State.FAILED, notes=SAME_FILE)
+        self._write_row(doc, "Set aside", "Needs Manual Review")
+        self.stats["manual_review"] += 1
+        print(f"  !! This download is byte for byte the file of another document, so it "
+              f"may be a late copy of that one. It is moved to Manual Review as "
+              f"{aside.name}, and the next run takes this document again.")
 
     def _catcher(self, page):
         """This run's catcher for the tab, made once. A run listens for one

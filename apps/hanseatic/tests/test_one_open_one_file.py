@@ -191,10 +191,15 @@ def _assert_copy_kept_nowhere(page, tmp_path, monkeypatch, capsys):
     assert result not in (0, ("stopped", 2))
     kept = _each_file_holds_its_own_pdf(tmp_path)
     assert "2026-11-03" in [f.name[:10] for f in kept]
-    assert not [f for f in (tmp_path / "out").rglob("*.pdf") if f.name.startswith("2026-11-01")]
+    assert "2026-11-01" not in [f.name[:10] for f in kept]
     assert "2026-11-01" not in _completed(tmp_path)
     out = capsys.readouterr().out
-    assert "byte for byte" in out or ("Manual Review" in out and _set_aside(tmp_path) == ["2026-11-02"])
+    # A copy taken for C is set aside in Manual Review, never kept as C's.
+    under_c = [f for f in (tmp_path / "out").rglob("*.pdf") if f.name.startswith("2026-11-01")]
+    for f in under_c:
+        assert "Manual Review" in f.parts and f.read_bytes() == PDFS[1]
+    assert ("byte for byte" in out and under_c) or (
+        "Manual Review" in out and _set_aside(tmp_path) == ["2026-11-02"])
 
 
 def test_a_late_second_download_taken_for_the_next_document_is_refused(
@@ -323,3 +328,43 @@ def test_a_listed_document_that_gains_a_twin_is_left_not_missing(
     assert [f.name[:10] for f in saved] == ["2026-11-01", "2026-11-03"]
     out = capsys.readouterr().out
     assert "2026-11-02" in out and "by hand" in out
+
+
+def test_download_again_after_a_clean_run_saves_every_document_again(
+        bank, tmp_path, monkeypatch, capsys):
+    """A Download again fetches each document's own file once more. Its own
+    record's file is the same bytes, and that is no copy of another (the
+    round 5 review, MAJOR A)."""
+    page, _ = bank()
+    assert _run(page, tmp_path, monkeypatch, "--all", "--yes") == 0
+    capsys.readouterr()
+    page.reload()
+    assert _run(page, tmp_path, monkeypatch, "--all", "--yes", "--redownload") == 0
+    out = capsys.readouterr().out
+    assert "byte for byte" not in out and '"new_files": 3' in out
+    assert _set_aside(tmp_path) == []
+    assert _completed(tmp_path) == ["2026-11-01", "2026-11-02", "2026-11-03"]
+    # The reload set the count back, so these are the second run's opens.
+    assert page.evaluate("window.opens") == 3
+
+
+def test_two_documents_with_the_same_file_set_the_second_aside_and_go_on(
+        bank, tmp_path, monkeypatch, capsys):
+    """The bank attaches one PDF to two messages (the round 5 review, MAJOR
+    B). The second is set aside in Manual Review with a note, never counted
+    as downloaded, and the run goes on to the older document."""
+    page, _ = bank()
+    page.evaluate("PDFS[1] = PDFS[0]")
+    assert _run(page, tmp_path, monkeypatch, "--all", "--yes") == 1
+    out = capsys.readouterr().out
+    assert "byte for byte" in out and '"manual_review": 1' in out
+    assert _completed(tmp_path) == ["2026-11-01", "2026-11-03"]
+    assert _set_aside(tmp_path) == ["2026-11-02"]
+    kept = sorted(f.name[:10] for f in (tmp_path / "out").rglob("*.pdf")
+                  if "Manual Review" not in f.parts)
+    assert kept == ["2026-11-01", "2026-11-03"]
+    assert page.evaluate("window.opens") == 3
+    progress = json.loads((tmp_path / "out" / "progress.json").read_text(encoding="utf-8"))
+    second = [r for r in progress.values() if r.get("date") == "2026-11-02"][0]
+    assert not second["downloaded_ok"] and not second["pdf_sha256"]
+    assert "byte for byte" in second["notes"]
