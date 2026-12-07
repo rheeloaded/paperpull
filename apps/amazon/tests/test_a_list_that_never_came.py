@@ -848,7 +848,9 @@ def test_the_failure_file_says_what_the_count_and_the_year_showed(attached, tmp_
     assert said == {"shown": True, "has_a_number": False, "starts_with_a_number": False,
                     "length": len("Nothing here yet"), "year": THIS_YEAR,
                     "year_in_address": True, "period_menus": 1,
-                    "year_chosen": False, "oldest_year_offered": LAST_YEAR}, said
+                    "year_chosen": False, "year_offered": True,
+                    "year_is_oldest_offered": False}, said
+    assert str(LAST_YEAR) not in json.dumps(said), "the account's first year is not written"
     text = json.dumps(report)
     assert "Nothing" not in text and "here yet" not in text
 
@@ -859,7 +861,7 @@ def test_the_failure_file_on_a_page_with_no_count_says_so(attached, tmp_path, ca
     assert "orders did not load" in out, out
     said = failure_file(tmp_path)["extra"]["order_count"]
     assert said["shown"] is False and said["period_menus"] == 0, said
-    assert "year_chosen" not in said and "oldest_year_offered" not in said, said
+    assert "year_chosen" not in said and "year_offered" not in said, said
     assert said["year"] == THIS_YEAR and said["year_in_address"] is True, said
     assert "has_a_number" not in said
 
@@ -991,3 +993,99 @@ def test_the_sign_in_check_inside_the_empty_year_reading(attached, server):
             assert not site.count_says_none(page, THIS_YEAR)
         finally:
             page.close()
+
+
+# -- the menu's oldest year learned from any year's page (#282 re-review) ----------------
+
+PLAIN_MENU = '<select id="time-filter" name="timeFilter"><option>past 3 months</option></select>'
+
+
+def year_menu(chosen: int, oldest: int) -> str:
+    return ('<select id="time-filter" name="timeFilter">'
+            '<option value="months-3">past three months</option>%s</select>' % "".join(
+                '<option value="year-%d"%s>%d</option>' % (y, " selected" if y == chosen else "", y)
+                for y in range(THIS_YEAR, oldest - 1, -1)))
+
+
+def with_year_menu(page: str, chosen: int, oldest: int) -> str:
+    assert PLAIN_MENU in page
+    return page.replace(PLAIN_MENU, year_menu(chosen, oldest))
+
+
+def test_a_history_with_orders_in_every_year_the_menu_offers_ends_clean(attached, tmp_path,
+                                                                        capsys):
+    """amazon.de, orders in every year since the account opened, so no year
+    says it has none. The walk used to open the year before the first, which
+    the menu does not offer and which never draws a list, and stopped there
+    on every run. It now ends at the menu's oldest year, read whole."""
+    SITE.years = {THIS_YEAR: with_year_menu(orders_of(THIS_YEAR), THIS_YEAR, LAST_YEAR),
+                  LAST_YEAR: with_year_menu(orders_of(LAST_YEAR, "111-0000000-0000003",
+                                                      "111-0000000-0000004"),
+                                            LAST_YEAR, LAST_YEAR)}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert "did not load" not in out and "Discovery complete" in out, out
+    assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
+    assert not opened(LAST_YEAR - 1), "no year older than the menu offers is opened"
+    assert listing_note(tmp_path)["complete"] is True
+
+
+def test_a_0_orders_year_inside_the_history_does_not_end_the_walk_where_the_menu_reads(
+        attached, tmp_path, capsys):
+    """amazon.com, where a year with none says "0 orders". With a period menu
+    that offers older years, such a year inside the history no longer ends
+    the walk, which goes on to the menu's oldest year."""
+    older = THIS_YEAR - 2
+    SITE.years = {THIS_YEAR: with_year_menu(orders_of(THIS_YEAR), THIS_YEAR, older),
+                  LAST_YEAR: with_year_menu(EMPTY, LAST_YEAR, older),
+                  older: with_year_menu(orders_of(older, "111-0000000-0000003",
+                                                  "111-0000000-0000004"), older, older)}
+    SITE.other_years = DECIDING
+    cfg = config_for(tmp_path, attached)
+    assert app_mod.main(["--discover", "--config", str(cfg)]) == 0
+
+    out = printed(capsys)
+    assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
+    assert not opened(older - 1)
+    assert listing_note(tmp_path)["complete"] is True
+
+
+# The period menu taken away once the server says the year's page was taken,
+# so a look made after that finds no menu.
+MENU_GOES = """<script>
+(function wait() {
+  fetch('/decision', {cache: 'no-store'}).then(r => r.text()).then(t => {
+    if (t === 'decided') document.querySelectorAll("select[name='timeFilter']")
+                                 .forEach(e => e.remove());
+    else setTimeout(wait, 150);
+  }, () => setTimeout(wait, 150));
+})();
+</script>"""
+
+
+def test_a_year_taken_as_empty_stays_empty_however_the_page_changes_after(attached, tmp_path,
+                                                                          capsys, monkeypatch):
+    """The year with none was taken on two looks. A look made after that, which
+    found the page changed, made it an ordinary year with none, which ended
+    the walk and missed the older orders. What decides is how the page was
+    taken."""
+    real = site.collect_cards
+
+    def collect(page, *a, **k):
+        # Only once last year's page, the one with none, has been taken.
+        if "timeFilter=year-%d" % LAST_YEAR in (page.url or ""):
+            SITE.decided.set()
+            page.wait_for_timeout(800)
+        return real(page, *a, **k)
+
+    monkeypatch.setattr(site, "collect_cards", collect)
+    older = THIS_YEAR - 2
+    SITE.years = {THIS_YEAR: orders_of(THIS_YEAR),
+                  LAST_YEAR: no_number_year(LAST_YEAR, oldest=older, more=MENU_GOES),
+                  older: orders_of(older, "111-0000000-0000003", "111-0000000-0000004")}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
+    assert not opened(older - 1)

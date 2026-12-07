@@ -729,10 +729,9 @@ def _year_chosen(page, year: int) -> bool:
         return False
 
 
-def oldest_year_offered(page) -> Optional[int]:
-    """The oldest year the page's one period menu offers, which is the
-    account's first, or None when there is not exactly one menu or it
-    offers no year."""
+def years_offered(page) -> Optional[List[int]]:
+    """The years the page's one period menu offers, or None when there is
+    not exactly one menu or it offers no year."""
     if _period_menus(page) != 1:
         return None
     try:
@@ -742,6 +741,13 @@ def oldest_year_offered(page) -> Optional[int]:
         return None
     years = [int(m.group(1)) for m in (_YEAR_OPTION_RE.fullmatch(str(v).strip())
                                        for v in values or []) if m]
+    return years or None
+
+
+def oldest_year_offered(page) -> Optional[int]:
+    """The oldest year the page's one period menu offers, which is the
+    account's first, or None when it cannot be read."""
+    years = years_offered(page)
     return min(years) if years else None
 
 
@@ -781,9 +787,13 @@ def order_count_facts(page, year: Optional[int] = None) -> dict:
                 timeout=2000) or "") == want
         except Exception:
             pass
-        oldest = oldest_year_offered(page)
-        if oldest is not None:
-            facts["oldest_year_offered"] = oldest
+        # Whether the menu offers the year asked for, and whether that is
+        # the oldest it offers, never the oldest year itself, which is when
+        # the account opened.
+        offered = years_offered(page)
+        if offered:
+            facts["year_offered"] = int(year) in offered
+            facts["year_is_oldest_offered"] = int(year) == min(offered)
     return facts
 
 
@@ -792,30 +802,32 @@ def order_count_facts(page, year: Optional[int] = None) -> dict:
 EMPTY_RECHECK_MS = 2000
 
 
-def says_none_now(page, year: Optional[int], start_index: int = 0) -> bool:
-    """One look for count_says_none, with nothing waited for."""
+def _none_now(page, year: Optional[int], start_index: int = 0) -> Optional[int]:
+    """One look for count_says_none, with nothing waited for. The oldest
+    year the menu offers when the page reads as this year with none, else
+    None."""
     if year is None or start_index:
-        return False
+        return None
     text = _order_count_text(page)
     if not text or re.search(r"\d", text) or not re.search(r"[^\W\d_]", text):
-        return False
+        return None
     if not _year_chosen(page, year):
-        return False
+        return None
     oldest = oldest_year_offered(page)
     if oldest is None or oldest > year:
-        return False
+        return None
     try:
         if (page.locator(FALLBACK["order_card"]).count() > 0
                 or page.locator(FALLBACK["order_link"]).count() > 0
                 or page.locator(FALLBACK["invoice_menu"]).count() > 0
                 or page.locator(FALLBACK["details_link"]).count() > 0):
-            return False
+            return None
         body = page.locator("body").inner_text(timeout=3000)
     except Exception:
-        return False
+        return None
     if ORDER_ID_RE.search(body or ""):
-        return False
-    return not looks_signed_out(page)
+        return None
+    return None if looks_signed_out(page) else oldest
 
 
 def count_says_none(page, year: Optional[int], start_index: int = 0) -> bool:
@@ -832,14 +844,28 @@ def count_says_none(page, year: Optional[int], start_index: int = 0) -> bool:
     doubt, is not a year with none.
 
     Such a year does not end the walk through the years by itself. The walk
-    goes on to the oldest year the menu offers (cmd_discover)."""
-    if not says_none_now(page, year, start_index):
+    goes on to the oldest year the menu offers (cmd_discover), which this
+    leaves in last_listed as both looks read it."""
+    first = _none_now(page, year, start_index)
+    if first is None:
         return False
     try:
         page.wait_for_timeout(EMPTY_RECHECK_MS)
     except Exception:
         return False
-    return says_none_now(page, year, start_index)
+    second = _none_now(page, year, start_index)
+    if second is None or second != first:
+        return False
+    last_listed["oldest"] = second
+    return True
+
+
+# How the last page orders_listed called a list was taken, so discovery
+# decides from that and never from a look of its own made later. "how" is
+# "orders", "count" (a count of none or fewer than come before this page)
+# or "words" (count_says_none), and "oldest" the menu's oldest year that
+# count_says_none read.
+last_listed: dict = {}
 
 
 def orders_listed(page, start_index: int = 0, year: Optional[int] = None) -> bool:
@@ -849,18 +875,22 @@ def orders_listed(page, start_index: int = 0, year: Optional[int] = None) -> boo
     more orders than come before this page, the way a year with none reads
     "0 orders", or says in words that the year asked for has none
     (count_says_none). A page with none of these never drew its list,
-    however signed in it looks."""
+    however signed in it looks. How it was taken is left in last_listed."""
+    last_listed.clear()
     try:
         if page.locator(FALLBACK["order_card"]).count() > 0:
+            last_listed["how"] = "orders"
             return True
     except Exception:
         pass
     count = order_count(page)
     if count is not None and count <= start_index:
+        last_listed["how"] = "count"
         return True
     # Orders drawn without a card the app knows, each found by its own
     # invoice menu or order-details link (#207).
     if invoice_menu_orders(page):
+        last_listed["how"] = "orders"
         return True
     # The orders read off the page's text, the way collect_cards falls back
     # to doing when the cards are drawn some other way.
@@ -869,8 +899,13 @@ def orders_listed(page, start_index: int = 0, year: Optional[int] = None) -> boo
     except Exception:
         body = ""
     if ORDER_ID_RE.search(body or ""):
+        last_listed["how"] = "orders"
         return True
-    return count is None and count_says_none(page, year, start_index)
+    if count is None and count_says_none(page, year, start_index):
+        last_listed["how"] = "words"
+        return True
+    last_listed.clear()
+    return False
 
 
 def challenge_after_a_moment(page, wait_ms: Optional[int] = None,

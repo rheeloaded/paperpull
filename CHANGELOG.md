@@ -19,10 +19,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   both saying so, with nothing on it naming an order and no sign of a
   sign-in page, and still so on a second look a moment later. A count with
   no number on a page for another year, or with no period menu, still stops
-  the run as before. Such a year can sit inside a history, so it does not
-  end the walk through the years. The walk goes on to the oldest year
-  Amazon's period menu offers, and only then is the list taken as read
-  whole.
+  the run as before. The walk back through the years now learns the oldest
+  year Amazon's period menu offers, the year the account opened, from the
+  first year's page whose menu it can read, never opens a year older than
+  that, and takes the list as read whole once it has read that year. A year
+  with none can sit inside a history, in any store, so once that oldest
+  year is known no year with none ends the walk early. Where the menu cannot
+  be read the walk ends as it always did.
 
 ### Changed
 - **Amazon's failure file says which year its order list stopped at and
