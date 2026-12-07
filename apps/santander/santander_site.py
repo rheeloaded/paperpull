@@ -38,12 +38,6 @@ class SessionExpired(ListStopped):
     """The portal shows its sign-in page."""
 
 
-class LeftAlone(RuntimeError):
-    """One document this app will not take, while the run goes on to the
-    next. Its title reads like an account action, so its row is not
-    pressed, and the person downloads it by hand."""
-
-
 def is_safe_url(url: str) -> bool:
     """True only for an https URL on one of this provider's own hosts.
 
@@ -327,6 +321,15 @@ def unread_rows(page) -> dict:
     return {"rows": rows.count(), "unread": marked.count()}
 
 
+def leaves_alone(title: str) -> bool:
+    """Whether a document is left for the person to download by hand, as its
+    title reads like an account action, "Änderung der Bedingungen" say. The
+    row's own download button is never pressed for it. Decided from the
+    title before any download, the same test download_document makes with
+    the Alle Dokumente tab it requires."""
+    return not is_safe_control(f"{ALL_DOCUMENTS} {title}")
+
+
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
     return [document for _, document in _documents(page)
             if keep is None or keep(document["date"])]
@@ -364,9 +367,9 @@ def download_document(page, title, date, path, *, occurrence=0, account="") -> b
     # row and the download-specific container observed in the recording.
     active_label = postbox.locator(f"{NAVIGATION} {ACTIVE} > button").inner_text()
     if not is_safe_control(f"{active_label} {title}"):
-        # One title, not the list. The documents after it are still taken.
-        raise LeftAlone("Its title reads like an account action, so its row was not pressed. "
-                        "Download it by hand from Postbox.")
+        # The run decides this before it asks (leaves_alone), so only a
+        # caller that did not reaches here, and nothing is pressed.
+        raise ListStopped("The Postbox row resembles an account action.")
     button = row.locator(DOWNLOAD + ":visible")
     if button.count() != 1 or not is_postbox(page):
         raise ListStopped("The document's download button changed.")

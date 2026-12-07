@@ -355,14 +355,31 @@ def test_an_oversized_download_is_refused_and_leaves_no_file(open_postbox, tmp_p
     assert not out.exists()
 
 
-def test_a_title_that_reads_like_an_account_action_is_left_alone(open_postbox, tmp_path):
+@pytest.mark.parametrize("title, left", [
+    ("Änderung der Bedingungen", True),
+    ("Bestätigung Kartenbestellung", True),
+    ("Kreditkartenabrechnung", False),
+])
+def test_a_title_that_reads_like_an_account_action_is_left_alone(title, left):
+    """Decided before any download, from the title alone, so a download
+    raises nothing but a stop (test_every_app_stops_when_its_list_stops_while_it_downloads)."""
+    assert site.leaves_alone(title) is left
+
+
+def test_a_download_asked_for_a_title_left_alone_presses_nothing_and_stops(open_postbox, tmp_path):
+    """The run never asks, as it decides first. Asked anyway, the download
+    stops rather than press the row."""
     page = open_postbox([group("20.11.2026",
                                row("Änderung der Bedingungen", "", "chg", product=""))])
     out = tmp_path / "c.pdf"
-    with pytest.raises(site.LeftAlone):
+    with pytest.raises(site.ListStopped):
         site.download_document(page, "Änderung der Bedingungen", "2026-11-20", out)
     assert page.evaluate("window.clicks") == []
     assert not out.exists()
+
+
+def test_no_download_raises_anything_but_a_stop_for_a_title():
+    assert not hasattr(site, "LeftAlone")
 
 
 # -- whole runs -------------------------------------------------------------

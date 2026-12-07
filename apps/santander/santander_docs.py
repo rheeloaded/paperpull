@@ -36,7 +36,7 @@ from storage import ensure_owner, PROJECT_DIR, set_filename_owner
 log = logging.getLogger("santander_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
-# The note on a document left for a download by hand (santander_site.LeftAlone).
+# The note on a document left for a download by hand (santander_site.leaves_alone).
 BY_HAND = "Left for a download by hand"
 
 
@@ -359,6 +359,18 @@ class App:
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
 
+    def _leave_by_hand(self, doc: Document) -> None:
+        """A document whose title reads like an account action, left for the
+        person (santander_site.leaves_alone). Nothing is pressed, the run
+        goes on, and it is held, not failed, so later runs say it and pass
+        it."""
+        doc.by_hand = True
+        self._record(doc, State.NO_RECEIPT_AVAILABLE, notes=BY_HAND)
+        self._write_row(doc, BY_HAND, State.NO_RECEIPT_AVAILABLE.value)
+        self.stats["by_hand"] += 1
+        print("  Left alone. Its title reads like an account action, so its row was not "
+              "pressed. Download it by hand from Postbox.")
+
     def _held_by_hand(self, doc: Document) -> bool:
         """Whether an earlier run left this document for a download by hand,
         which is said here every time. --redownload asks for it again."""
@@ -411,6 +423,9 @@ class App:
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
                 continue
+            if site.leaves_alone(doc.title):
+                self._leave_by_hand(doc)
+                continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
                 print(f"  DRY RUN - would save: {filename}")
@@ -430,15 +445,6 @@ class App:
                 raise
             except site.ListStopped as error:
                 self._stop_listing(error)
-            except site.LeftAlone as left:
-                # This one document is left and the run goes on, since a
-                # title is not the control and the next row is not like it.
-                # It is held, not failed, so later runs say it and pass it.
-                doc.by_hand = True
-                self._record(doc, State.NO_RECEIPT_AVAILABLE, notes=BY_HAND)
-                self._write_row(doc, BY_HAND, State.NO_RECEIPT_AVAILABLE.value)
-                self.stats["by_hand"] += 1
-                print(f"  Left alone. {left}")
             except Exception as e:
                 kind = failure.error_kind(e)
                 log.warning("Document failed (%s)", kind)
