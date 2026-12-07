@@ -15,9 +15,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   messages, so the second page and anything older were never read. The
   Postfach is now read in calendar half-years, newest first, with the same
   sent dates on every page of a half-year, from @MelleD's own fix. Every
-  half-year of BBVA's five-year retention is read, and past it the read
-  goes on while a half-year still holds messages, so an older archive is
-  never cut off without a word. Each half-year ends on the day the next
+  half-year of BBVA's five-year retention is read, and when the half-year
+  past it holds messages every older one is read too, back 25 years, so an
+  older archive is never cut off without a word. Each half-year ends on the day the next
   one starts, so a message sent on that day is read however the bank
   counts its end date. Only the dates narrow the list, so a co-holder's or
   an authorized person's documents are listed as before. A half-year that

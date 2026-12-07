@@ -779,9 +779,11 @@ async (args) => {
     // [fromSentDate, toSentDate, retained]. An older period ends on the day
     // the newer one starts, so a message sent that day is read whatever
     // the bank takes toSentDate to mean. Every retained period, the bank's
-    // five years, is read, an empty one too. Past them the read goes on
-    // while a period holds messages and ends at the first that holds none.
-    // One that still holds messages at the oldest period named stops.
+    // five years, is read, an empty one too. The first period past them
+    // that holds no message ends the read. One that holds messages says
+    // the bank kept more than five years, so every period after it is read
+    // too, an empty one as well, and messages in the oldest period named
+    // stop the list, since what is older is unknown.
     const day = /^\d{4}-\d{2}-\d{2}$/;
     const periods = Array.isArray(args.periods) ? args.periods : [];
     if (!periods.length || periods.some(p => !Array.isArray(p) || p.length !== 3 ||
@@ -791,6 +793,7 @@ async (args) => {
     const flagsById = new Map();
     const periodOf = new Map();
     let reached = null;
+    let older = false;
     for (const [index, period] of periods.entries()) {
       const first = await readList(pageSize, period);
       let again = null;
@@ -827,7 +830,11 @@ async (args) => {
         periodOf.set(id, index);
         fresh++;
       }
-      if (!period[2] && fresh === 0) { reached = period[0]; break; }
+      if (period[2]) continue;
+      if (index === periods.length - 1) {
+        if (!fresh) reached = period[0];
+      } else if (fresh) older = true;
+      else if (!older) { reached = period[0]; break; }
     }
     if (reached === null) fail("The Postfach goes back further than PaperPull reads");
     const items = new Map();
@@ -960,8 +967,10 @@ def _archive_periods(today=None):
     older one ends on the day the newer one starts, so a message sent that
     day is read whether the bank reads toSentDate as that whole day or as
     its midnight. Retained says the half-year reaches into the bank's five
-    years. The half-years go back to 1 January twenty-five years ago."""
-    today = today or date.today()
+    years. The half-years go back to 1 January twenty-five years ago.
+    Today is the bank's, central European standard time, so a run in a time
+    zone behind it does not end the newest half-year a day early."""
+    today = today or (datetime.now(timezone.utc) + timedelta(hours=1)).date()
     oldest = date(today.year - _RETAINED_YEARS, today.month, 1)
     floor = date(today.year - _OLDEST_YEARS, 1, 1)
     start = _half_start(today)

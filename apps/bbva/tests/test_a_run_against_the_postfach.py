@@ -638,16 +638,47 @@ def test_no_list_request_narrows_the_postfach_by_participant(home, monkeypatch):
     assert keys <= {"customerId", "paginationKey", "pageSize", "fromSentDate", "toSentDate"}
 
 
-def test_a_message_past_five_years_is_listed_and_the_read_stops_at_an_empty_half_year(
-        home, monkeypatch):
-    """A cap at five years left an older archive out without a word. The
-    read goes on while a half-year past the five holds messages, and ends at
-    the first one that holds none."""
+def test_a_message_past_five_years_has_every_older_half_year_read(home, monkeypatch):
+    """A cap at five years left an older archive out without a word. A
+    half-year past the five that holds messages says the bank kept more, so
+    every older one is read, a quiet one between too."""
     on_the_day(monkeypatch)
     home.bank.rows = [letter("NEW", day="2026-11-02"), letter("OLD", day="2021-03-03"),
                       letter("OLDER", day="2020-10-10"), letter("GAP", day="2010-10-10")]
-    assert listed_letters(home) == ["document:NEW", "document:OLD", "document:OLDER"]
-    assert min(start for start, _end, _key in home.bank.archive_queries) == "2020-01-01"
+    assert listed_letters(home) == ["document:GAP", "document:NEW", "document:OLD",
+                                    "document:OLDER"]
+    assert min(start for start, _end, _key in home.bank.archive_queries) == "2001-01-01"
+
+
+def test_the_read_ends_at_the_first_empty_half_year_past_five_years(home, monkeypatch):
+    """Every half-year of the five is read, an empty one too, and the first
+    one past them that holds nothing ends the read."""
+    on_the_day(monkeypatch)
+    home.bank.rows = [letter("NEW", day="2026-11-02"), letter("FIVE", day="2021-12-15")]
+    assert listed_letters(home) == ["document:FIVE", "document:NEW"]
+    starts = [start for start, _end, key in home.bank.archive_queries if key == "000000000-0"]
+    assert starts[-1] == "2021-01-01" and len(starts) == 12
+
+
+@pytest.mark.parametrize("today,newest,last_retained", [
+    (date(2026, 1, 1), ("2026-01-01", "2026-01-01"), ("2021-01-01", "2021-07-01")),
+    (date(2026, 6, 30), ("2026-01-01", "2026-06-30"), ("2021-01-01", "2021-07-01")),
+    (date(2026, 7, 1), ("2026-07-01", "2026-07-01"), ("2021-07-01", "2022-01-01")),
+    (date(2026, 12, 31), ("2026-07-01", "2026-12-31"), ("2021-07-01", "2022-01-01")),
+    (date(2028, 2, 29), ("2028-01-01", "2028-02-29"), ("2023-01-01", "2023-07-01")),
+])
+def test_the_half_years_meet_end_to_end_from_any_day(today, newest, last_retained):
+    periods = ARCHIVE_PERIODS(today)
+    assert periods[0] == (*newest, True)
+    # Each older half-year ends on the day the newer one starts.
+    assert all(older[1] == newer[0] for newer, older in zip(periods, periods[1:]))
+    retained = [p[:2] for p in periods if p[2]]
+    assert retained[-1] == last_retained
+    assert all(p[2] for p in periods[:len(retained)])
+    # Five years back from the 1st of today's month, and no further.
+    oldest = date(today.year - 5, today.month, 1).isoformat()
+    assert retained[-1][0] <= oldest < retained[-1][1]
+    assert periods[-1][0] == "%d-01-01" % (today.year - 25)
 
 
 def test_an_archive_that_reaches_the_oldest_period_read_stops_the_list(home, monkeypatch):
@@ -690,10 +721,13 @@ def test_a_bank_that_ignores_the_dates_stops_the_list(home, monkeypatch):
     assert "repeated a message" in said
 
 
-def test_a_period_that_will_not_load_is_never_read_as_empty(home, monkeypatch):
+@pytest.mark.parametrize("refused", ["2024-01-01", "2021-01-01"])
+def test_a_period_that_will_not_load_is_never_read_as_empty(home, monkeypatch, refused):
+    """One of the five years, and the first past them, whose emptiness
+    would end the read."""
     on_the_day(monkeypatch)
     home.bank.rows = [letter("D1", day="2026-11-02"), letter("D2", day="2024-03-03")]
-    home.bank.refuse_from = "2024-01-01"
+    home.bank.refuse_from = refused
     said = discover_stops(home)
     assert "could not be read whole" in said
 
