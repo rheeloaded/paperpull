@@ -81,11 +81,12 @@ test them ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
 [#54](https://github.com/rheeloaded/paperpull/issues/54), Trade Republic and Raisin have no issue yet), and Scalable Capital, Consorsbank,
-CIBC and MBNA are first shells waiting for a tester to Record a trip to a document
+CIBC, MBNA and Republic Services are first shells waiting for a tester to Record a trip to a document
 ([#170](https://github.com/rheeloaded/paperpull/issues/170),
 [#178](https://github.com/rheeloaded/paperpull/issues/178),
 [#204](https://github.com/rheeloaded/paperpull/issues/204),
-[#205](https://github.com/rheeloaded/paperpull/issues/205)):
+[#205](https://github.com/rheeloaded/paperpull/issues/205),
+[#286](https://github.com/rheeloaded/paperpull/issues/286)):
 
 <details>
 <summary>Every provider, with what it saves and how</summary>
@@ -166,6 +167,7 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`raisin`](apps/raisin) | Raisin (Weltsparen) | Germany | Deposit documents, statements, confirmations, contracts, tax certificates | **Untested, built without an account. Have one? [Help test it](apps/raisin/README.md#help-test-it-no-programming-needed)** The routes were first seen in [Habeas sources](https://github.com/habeas-dev/sources) (CC0). Every deposit's document list and each PDF are asked for from inside your signed-in dashboard with the page's own sign-in, nothing clicked, and each PDF is checked for Raisin and its own date before it is filed |
 | [`redcard`](apps/redcard) | Target RedCard / Circle Card (TD Bank) | United States | Billing statements | Statements table; per-year switcher |
 | [`renaultbank`](apps/renaultbank) | Renault Bank direkt | Germany | Statements, tax documents, confirmations and other Postfach and archive documents, and the PDF attachments of messages | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#212](https://github.com/rheeloaded/paperpull/pull/212)). The Postfach's own API from inside the page, nothing clicked. An archive document and a message attachment were saved, and a whole run has not been reported yet. Requested in [#172](https://github.com/rheeloaded/paperpull/issues/172) |
+| [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/republicservices/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to an invoice. Requested in [#286](https://github.com/rheeloaded/paperpull/issues/286) |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements, tax docs | "View More" pagination |
 | [`sba`](apps/sba) | SBA (MySBA Loan Portal) | United States | Loan statements, 1098 | **Untested, built without an account. Have an SBA loan? [Help test it](apps/sba/README.md#help-test-it-no-programming-needed)** |
 | [`scalable`](apps/scalable) | Scalable Capital | Germany | Statements, securities documents, tax certificates | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/scalable/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document, and a second recording that switches to a child's sub-account. Requested in [#170](https://github.com/rheeloaded/paperpull/issues/170) |
@@ -1015,9 +1017,9 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 ## Status & roadmap
 
-- ✅ All **one hundred eleven** apps pass their tests, the one hundred one that are
+- ✅ All **one hundred twelve** apps pass their tests, the one hundred one that are
   supported, the six still waiting for a tester and the Scalable Capital,
-  Consorsbank, CIBC and MBNA shells, 53,878 of them
+  Consorsbank, CIBC, MBNA and Republic Services shells, 53,878 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

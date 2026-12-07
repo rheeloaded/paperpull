@@ -493,6 +493,8 @@ EXEMPT = {
     ("cibc", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("cibc")),
     ("mbna", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("mbna")),
     ("mbna", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("mbna")),
+    ("republicservices", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("republicservices")),
+    ("republicservices", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("republicservices")),
     ("scalable", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("scalable")),
     ("scalable", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("scalable")),
     ("venmo", "collect_download_docs", "floor"): (
@@ -507,7 +509,8 @@ EXEMPT = {
 # so a census that compared fewer is not mistaken for one that passed.
 NAMED = {"netbenefits", "invest529", "amazonvisa", "dkb", "direkt1822", "renaultbank",
          "affirm", "fairfaxwater", "consorsbank", "fidelity", "sparkassepc", "ing",
-         "redcard", "irs", "venmo", "apple", "uber", "cibc", "mbna", "scalable"}
+         "redcard", "irs", "venmo", "apple", "uber", "cibc", "mbna", "scalable",
+         "republicservices"}
 # The apps whose report lists through a function its run reaches only
 # inside the site module, read by the setting that function takes.
 NAMED_TAKEN = {"ibkr", "vanguard"}

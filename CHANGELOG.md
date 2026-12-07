@@ -56,6 +56,20 @@ All notable changes to PaperPull are recorded here. Versioning follows
   run kept to some years reads an account's other years when none of its
   own names it, so an account with no statement that year does not stop
   it.
+### Added
+- **Republic Services, a first shell for a tester (#286, thanks
+  @crazyhorse90210).** Add it from the panel, sign in with Open sign-in
+  window, and press Record steps (More, then Get help) for one trip to an
+  invoice. That recording is what the real app is built from. The shell
+  opens www.republicservices.com, the address the request names, in a
+  browser profile of its own and does nothing more. It presses nothing on
+  the site and acts only on republicservices.com. Discover, Pilot and Run
+  All say it is not built yet and stop, and Resume says nothing has been
+  listed yet, so no invoice is listed or downloaded. Login names a sign-in
+  page or a check and never says you are signed in. Its guard refuses
+  paying a bill, autopay, scheduling a pickup, ordering a container,
+  changing service and switching how bills arrive. Port 9338, the person's
+  own Edge or Chrome first.
 
 ## [0.73.0] - 2026-11-30
 
