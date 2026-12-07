@@ -87,7 +87,7 @@
     "republicservices": {"gets": "Monthly trash and recycling invoices", "group": "bills", "tested": false, "shell": true, "note": "Not built yet, it opens the site for you to sign in and nothing more"},
     "robinhood": {"gets": "Statements for individual, retirement and crypto accounts and tax forms", "group": "investing"},
     "sba": {"gets": "Loan statements and 1098", "group": "loans", "tested": false},
-    "scalable": {"gets": "Statements, securities documents and tax certificates from the mailbox", "group": "investing", "tested": false, "note": "Built from a tester's recording, saves the documents you have already opened"},
+    "scalable": {"gets": "Statements, securities documents and tax certificates from the mailbox", "group": "investing", "tested": false, "note": "Saves only the documents you have already opened"},
     "schwab": {"gets": "Statements, tax forms, letters and trade confirmations", "group": "investing"},
     "sdge": {"gets": "Monthly bills, about two years online", "group": "bills", "note": "Reads the one account selected on the site"},
     "shelbycounty": {"gets": "Memphis property tax receipts and the current tax notice", "group": "bills", "note": "One parcel per setup, no sign-in needed"},
