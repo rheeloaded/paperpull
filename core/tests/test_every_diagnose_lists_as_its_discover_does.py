@@ -495,8 +495,6 @@ EXEMPT = {
     ("mbna", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("mbna")),
     ("republicservices", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("republicservices")),
     ("republicservices", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("republicservices")),
-    ("scalable", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("scalable")),
-    ("scalable", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("scalable")),
     ("venmo", "collect_download_docs", "floor"): (
         LOOK, _diagnose_caps("venmo", "collect_download_docs", "limit")),
     ("apple", "walk_purchases", "limit_date"): (

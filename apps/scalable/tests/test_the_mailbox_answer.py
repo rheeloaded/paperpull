@@ -1,0 +1,118 @@
+"""How Scalable Capital's GetMailbox answer is read, without a browser (#170).
+
+The shapes are the recording's, every value invented.
+"""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import scalable_site as site
+from standin_mailbox import PORTFOLIO, doc
+
+
+def answer(docs, **account):
+    acct = {"id": "ACCT-1234", "wealthPortfolios": [{"id": PORTFOLIO}], "savingsAccounts": []}
+    acct.update(account)
+    return {"data": {"documentMailbox": {"documents": docs, "__typename": "DocumentMailbox"},
+                     "account": acct}}
+
+
+@pytest.mark.parametrize("value, day", [
+    ("2031-03-04", "2031-03-04"),
+    ("2031-03-04T10:00:00", "2031-03-04"),
+    ("2031-03-04T10:00:00.123Z", "2031-03-04"),
+    ("2031-03-03T23:30:00Z", "2031-03-04"),       # winter, one hour ahead
+    ("2031-07-03T22:30:00Z", "2031-07-04"),       # summer, two hours ahead
+    ("2031-07-03T21:30:00Z", "2031-07-03"),
+    ("2031-07-04T00:30:00+02:00", "2031-07-04"),
+    ("04.03.2031", ""), ("2031-02-30", ""), ("", ""), (None, ""), (20310304, ""),
+])
+def test_a_date_is_read_as_the_day_it_was_in_germany(value, day):
+    assert site.parse_date(value) == day
+
+
+@pytest.mark.parametrize("value, state", [
+    (True, site.READ), (False, site.UNREAD), ("true", site.UNSAID), (1, site.UNSAID),
+    (None, site.UNSAID),
+])
+def test_only_a_json_boolean_says_read_or_unread(value, state):
+    assert site.read_state({"read": value}) == state
+    assert site.read_state({}) == site.UNSAID
+
+
+def test_the_mailbox_is_found_in_a_batch_or_alone():
+    batch = [{"operationName": "personIdentity"}, {"operationName": "GetMailbox"}]
+    assert site.mailbox_items(batch) == [1]
+    assert site.mailbox_items({"operationName": "GetMailbox"}) == [0]
+    assert site.mailbox_items([{"operationName": "markDocumentsRead"}]) == []
+
+
+def test_a_mailbox_answer_is_read_with_its_rows_and_counts():
+    box = site.read_mailbox(answer([doc("A", "2031-03-04"), doc("B", read=False),
+                                    doc("C", portfolio="PF-9"), doc("D", portfolio="")]))
+    assert box.account == "Account 1234"
+    assert box.counts["documents"] == 4 and box.counts["read"] == 3
+    assert box.counts["unread"] == 1 and box.counts["other_portfolio"] == 1
+    assert box.row("A")["title"] == "Wertpapierabrechnung Kauf"
+    assert box.row("D")["other_portfolio"] is False
+
+
+@pytest.mark.parametrize("docs", [[doc("A"), doc("A")], [doc("A"), {"date": "2031-01-01"}],
+                                  [doc("A"), "not an object"]])
+def test_a_row_with_no_id_of_its_own_stops_the_listing(docs):
+    with pytest.raises(site.ListStopped):
+        site.read_mailbox(answer(docs))
+
+
+def test_a_savings_account_counts_as_the_accounts_own():
+    box = site.read_mailbox(answer([doc("A", portfolio="SV-1")], savingsAccounts=[{"id": "SV-1"}]))
+    assert box.counts["other_portfolio"] == 0
+
+
+@pytest.mark.parametrize("docs", [
+    [doc("C", portfolio="PF-9")],
+    [doc("C", portfolio="PF-9"), doc("E", portfolio="PF-8"), doc("D", portfolio="")],
+])
+def test_a_mailbox_where_no_portfolio_is_the_accounts_own_stops(docs):
+    with pytest.raises(site.ListStopped) as stop:
+        site.read_mailbox(answer(docs))
+    assert "naming a portfolio names one of the account's own" in str(stop.value)
+
+
+@pytest.mark.parametrize("docs", [
+    [doc("D", portfolio="")],
+    [doc("A"), doc("C", portfolio="PF-9")],
+    [],
+])
+def test_a_mailbox_with_one_of_its_own_portfolios_or_none_named_reads(docs):
+    site.read_mailbox(answer(docs))
+
+
+class _Tab:
+    url = "https://de.scalable.capital/standin/mailbox"
+
+
+@pytest.mark.parametrize("path, ok", [
+    ("/standin/download/A", True),
+    ("download/A", True),
+    ("https://de.scalable.capital/x/A.pdf", True),
+    ("https://secure.scalable.capital/x/A.pdf", False),
+    ("https://de.scalable.capital.evil.example/x", False),
+    ("http://de.scalable.capital/x", False),
+    ("//evil.example/x", False),
+    ("javascript:alert(1)", False),
+    ("", False),
+])
+def test_a_file_is_asked_only_on_the_mailboxs_own_host(path, ok):
+    assert bool(site.file_address(_Tab(), path)) is ok
+
+
+def test_the_day_is_checked_day_first():
+    assert "04.03.2031" in site.date_forms("2031-03-04")
+    assert "03.04.2031" not in site.date_forms("2031-03-04")
+    assert "4. märz 2031" in site.date_forms("2031-03-04")

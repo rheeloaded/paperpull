@@ -1,18 +1,70 @@
 # Scalable Capital document downloader
 
-Will download your own **Scalable Capital documents** as PDFs, for your
-records. Read-only, delete-safe, and part of [PaperPull](../../README.md).
+Downloads your own **Scalable Capital documents** from the mailbox as
+PDFs, for your records. Read-only, delete-safe, and part of
+[PaperPull](../../README.md).
 
-**NOT BUILT YET.** This is a first shell, made for
-[issue #170](https://github.com/rheeloaded/paperpull/issues/170). It opens
-Scalable Capital's sign-in page in a browser profile of its own so you can
-sign in, and it lets Record and Diagnose watch the page you leave open.
-That is all it does. Discover, Pilot and Run All say it is not built yet
-and stop, Resume says nothing has been listed yet, and nothing is listed or
-downloaded. Which page lists your documents, how a child's sub-account is
-reached, and how a document's PDF arrives cannot be seen without an
-account, so the real app is built from a recording of one trip to a
-document, made by someone who invests there.
+**UNTESTED.** Built on 2026-12-07 from a recording a tester made on their
+own account ([issue #170](https://github.com/rheeloaded/paperpull/issues/170)),
+and not run on an account yet. A recording keeps the shapes of the
+mailbox's calls and never their values, so what it could not show is
+built the strictest way and named below. One Login, one Diagnose and one
+Pilot from you settle it, see [Help test it](#help-test-it-no-programming-needed).
+
+The default CDP port is **9309**.
+
+## How it reads the site
+
+Sign in, open your mailbox (Postfach) in that window, and leave it there.
+The app reloads that tab once and hears the page's own list of documents
+as the page asks for it, so nothing is clicked and the app sends no call
+of its own to read the list. The list holds every document of the account
+in one answer, each with its own id, its date, its file name and whether
+you have read it. A list that holds anything beside its documents that
+could mean it goes on past this answer, an error, a document with no id of
+its own, or a date the app does not read stops the run with a failure
+file, and the list is never taken as whole.
+
+**An unread document is never opened.** Opening a document in the mailbox
+marks it read, which the recording shows as a call of the page's own, and
+PaperPull never changes anything in your account. So a document is taken
+only when its own row says it is read, as a true or false value. An
+unread one is counted and said as waiting for you to open it in Scalable
+first, and the run after you have opened it saves it. A row that does not
+say is not taken either, and nor is one whose portfolio is not one of the
+account's own. When no document that names a portfolio names one of the
+account's own, the run stops with a failure file instead of saving
+nothing, since that match has not been seen with a real mailbox. A document is asked for only while the list heard in this
+run still says it is read, and the list is heard again after five minutes
+and for a Resume, so a document that is unread again by then is left as
+it is.
+
+**A document's file.** The recording shows a document opening in a tab of
+its own on Scalable's site, but not the file's own request. So the app
+asks for the address the list gives for the file from inside the mailbox
+tab, with the tab's own session, only on the mailbox's own host, with no
+redirect followed, and keeps only a PDF within PaperPull's size limit. A
+file refused with a sign-in or a redirect has the list heard again, which
+stops the run when you have been signed out and fails that document alone
+otherwise. After three documents in a row are refused this way, the run
+stops and asks for a recording of you opening one PDF, rather than reload
+your mailbox for every document. This is the part your first Pilot proves.
+
+**Each saved PDF prints its own day.** A document is filed only when its
+text prints the day the mailbox lists it for, written day first as German
+documents write it (04.03.2026, 4. März 2026 or 2026-03-04). One that does
+not, or whose text cannot be read, goes to Manual Review and is never
+filed. With `refuse_wrong_documents` set to true in config.json, one that
+prints another day is not kept at all.
+
+**One account at a time.** The mailbox answers for the account it shows,
+and a child's sub-account is chosen in the mailbox's own dropdown. The app
+reads whichever account the mailbox shows after its reload. Each document
+it lists is noted with a short tag of that account, and a run takes only
+the documents noted for the account the mailbox shows. The files of every
+account go into the same folders, so give an account whose files you want
+kept apart a config file of its own (`--config`). Whether that reload keeps
+a sub-account you chose has not been seen yet.
 
 ## Help test it, no programming needed
 
@@ -22,65 +74,48 @@ document, made by someone who invests there.
    its row to open it.
 3. Click **Open sign-in window**. Your own Edge or Chrome opens on
    Scalable Capital's sign-in page, with a separate profile. Sign in
-   yourself, answer any code it sends, and leave the window open.
-4. In that window, open the page with your documents on it, the way you
-   normally would.
-5. In PaperPull, open **More**, then **Get help**, and press **Record
-   steps**. Go back to the browser and click your way to one document's
-   PDF, at your normal pace, then come back and press **Stop recording**.
-   It writes `Diagnostics/recording.json`, records nothing you type and
-   reads no cookies. The whole walkthrough is
-   [Testing a provider](../../docs/testing-a-provider.md).
-6. **If your sign-in holds a child's sub-account**, record a second trip
-   too. Start where your own documents are, switch to the child's
-   sub-account and open one of its documents. Each recording replaces
-   `recording.json`, so rename the first one, to `recording-own.json` say,
-   before you start the second. If a child's account has a sign-in of its
-   own rather than a switch on the page, one recording is enough, and
-   please say so.
-7. Open each recording in TextEdit or Notepad and read it through. If
-   anything in it looks personal, delete that line.
-8. Attach them to [issue #170](https://github.com/rheeloaded/paperpull/issues/170),
-   with a sentence or two about anything a recording cannot show, such as
-   how far back the documents go.
-
-**If a run stops early, send the file it wrote.** Once this app is built,
-a run that fails leaves a `failure-*.json` in the `Diagnostics` folder and
-prints where it put it. It says which step broke and what the page looked
-like at the time, as counts and states, with no text from your account in
-it. Attach it to the issue the same way. This first build stops before it
-reads anything, so a Discover or Pilot that says it is not built yet
-writes none.
+   yourself, answer any code it sends, open your mailbox (Postfach) and
+   leave the window open there.
+4. Press **Try the newest few first**. It saves the five newest documents
+   you have already read and names the unread ones it left waiting.
+5. If it stops, it writes a `failure-*.json` in the `Diagnostics` folder
+   and prints where. Under **More**, then **Get help**, **Make the report**
+   (Diagnose) writes the mailbox's counts too. Read each file through,
+   then attach them to [issue #170](https://github.com/rheeloaded/paperpull/issues/170).
+   They hold counts and the page's own shape, with no text from your
+   account in them.
 
 ## Sign-in
 
 Sign-in uses your own installed Edge or Chrome, in a separate profile. You
 sign in yourself, answer your own code, and leave the window open. The app
-never sees your password. Login says what the window shows, a sign-in page
-or a check, and since this first build does not read your accounts it
-never says you are signed in. PaperPull starts no run by itself once you
-have signed in, since there is nothing to download yet.
+never sees your password. Login says you are signed in only when the
+mailbox answered, and otherwise names a sign-in page, a check, or a tab
+that is not on the mailbox.
 
 ## Safety
 
 Scalable Capital buys and sells, runs savings plans and moves money in and
-out, and its subscription costs money. This first build presses nothing on
-its pages at all. Login opens the sign-in page in a tab of its own only
-when no tab of yours is on the site, and Diagnose reads the page you left
-open and follows nothing. Every address it will act on is on
-`scalable.capital`.
+out, and its subscription costs money. This app presses nothing on its
+pages at all. Login opens the sign-in page in a tab of its own only when
+no tab of yours is on the site, and the only other navigation is the
+reload of your own tab while it is on the mailbox. Every address it acts on
+is on `scalable.capital`, and a document's file is asked for only on the
+mailbox's own host.
 
 ## Commands
 
 ```
 paperpull scalable setup
-paperpull scalable login        sign in yourself, leave the window open
+paperpull scalable login        sign in yourself, open the mailbox, leave the window open
+paperpull scalable discover     list the mailbox's read documents
+paperpull scalable pilot        download the 5 newest, then stop (--max-docs 1 for one)
+paperpull scalable all          download everything in scope
+paperpull scalable resume       continue an interrupted run
+paperpull scalable verify       re-validate every saved PDF
+paperpull scalable diagnose     survey the open page and count the mailbox, download nothing
 paperpull scalable record       record one trip to a document, press Enter to stop
-paperpull scalable diagnose     survey the page you left open, download nothing
 ```
-
-Discover, Pilot and All say this app is not built yet and stop, and Resume
-says nothing has been listed yet.
 
 ## Tests
 

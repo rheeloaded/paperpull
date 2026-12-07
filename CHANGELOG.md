@@ -105,6 +105,30 @@ All notable changes to PaperPull are recorded here. Versioning follows
   nothing is listed or downloaded. Login names a sign-in page or a check
   and never says you are signed in. The guard reads German and English.
   On port 9337, the person's own Edge or Chrome first.
+### Added
+- **Scalable Capital downloads the documents of its mailbox (#170, thanks
+  @MelleD).** Built from the recording @MelleD made on his own account, and
+  not run on an account yet. With the mailbox open in the signed-in window,
+  the tab is reloaded once and the page's own list of documents is heard
+  as the page asks for it, so nothing is clicked and no call of the app's
+  own reads the list. Only a document whose own row says it is read is
+  taken. Opening a document in the mailbox marks it read, and PaperPull
+  never changes anything in an account, so an unread one is never opened
+  or fetched, is said as waiting to be opened in Scalable first, and is
+  saved by the run after that. A row that does not say, or names a
+  portfolio of another account, is not taken either. A list holding
+  anything that may page it, an error, a document with no id of its own or
+  a date the app does not read stops the run with a failure file of counts
+  and is never taken as whole, and so does a list where no document naming
+  a portfolio names one of the account's own. Each file is asked for from inside the tab
+  at the address its own row gives, on the mailbox's own host only, with
+  no redirect followed and within the size limit, and a refusal has the
+  list heard again before it is taken for a sign-out. Three refused in a
+  row stop the run and ask for a recording of one PDF opening. A PDF is filed only
+  when it prints the day the mailbox lists it for, day first, and goes to
+  Manual Review otherwise. One account at a time, the one the mailbox
+  shows. The first shell's sign-in, Record and Diagnose stay, and Diagnose
+  now counts the mailbox too.
 
 ## [0.73.0] - 2026-11-30
 

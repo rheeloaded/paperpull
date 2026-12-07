@@ -144,9 +144,13 @@ def test_the_sign_in_address_is_the_one_the_request_names():
     assert site.is_safe_url(site.URLS["login"]) and site.is_safe_url(site.URLS["home"])
 
 
-def test_the_document_key_tells_a_childs_account_from_the_persons_own():
+def test_the_document_key_is_the_mailboxs_own_id():
+    """Two documents of one day, kind and account are two ids, and a
+    document keeps its key whatever its title or account says (#170)."""
     one = app_mod.Document(category="Statement", date="2026-03-31", title="Depotauszug",
-                           account="Depot 1111")
+                           account="Account 1111", document_id="ID-ONE")
     two = app_mod.Document(category="Statement", date="2026-03-31", title="Depotauszug",
-                           account="Depot 2222")
-    assert one.key != two.key
+                           account="Account 1111", document_id="ID-TWO")
+    again = app_mod.Document(category="Tax Document", date="2026-03-31", title="Other",
+                             account="Account 2222", document_id="ID-ONE")
+    assert one.key != two.key and one.key == again.key

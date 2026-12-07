@@ -1,43 +1,71 @@
-"""Scalable Capital's site, as far as this first shell knows it.
+"""Scalable Capital's site, as the tester's recording on #170 shows it.
 
 When the site changes, repair this file only.
 
-STATUS, NOT BUILT (#170). This is the shell a tester signs in with and
-Records in. It opens Scalable Capital's sign-in page in a browser profile of
-its own, the person signs in there themselves, and Record and Diagnose watch
-the tab they leave open. Which page lists documents, how a child's
-sub-account is reached from the same sign-in, and how a document's PDF
-arrives are not known, and nothing here guesses at them. Discover and every
-download raise NotBuilt, which says to Record one trip to a document, since a
-recording is what the real app is written from (docs/testing-a-provider.md).
+STATUS, BUILT FROM A RECORDING (#170), not yet run on an account. MelleD's
+recording of 2026-12-02 kept the shapes of every call the mailbox makes and
+never a value. What it shows, and all this file relies on:
 
-What this shell does know is how to tell a sign-in page, by its address or a
-password field. The sign-in address the request names, /secure-login on
-de.scalable.capital, hands over to secure.scalable.capital, where the form
-is. It knows no shape of a signed-in page, so it never says a session is
-signed in. That waits for the recording.
+  The mailbox is a page of its own on de.scalable.capital whose path ends in
+  /mailbox. Loading it makes POSTs to a /graphql path on the same host, each
+  a BATCH, a JSON list of {operationName, query, variables}, answered by a
+  list in the same order. One of them is GetMailbox, whose answer holds
+  data.documentMailbox.documents, every document of the account in one
+  answer (204 of them in the recording, no cursor, page or total beside
+  them), and data.account, the account the mailbox shows, its id and lists
+  of its portfolios, each with an id.
+
+  A document holds id, date, read (true or false), fileName, fileType,
+  fileDownloadPath and portfolioId, and two fields whose names the
+  recording kept only as shapes, which nothing here reads.
+
+  Opening a document in the mailbox opens a tab of its own on the site, and
+  the page then sends a call of its own whose name ends in Read, which marks
+  the document read, even one already read. So opening a document changes
+  the account. MelleD saw the unread mark go once a document was opened.
+
+How this reads it. The person leaves their tab on the mailbox. The tab is
+reloaded once and the page's own GetMailbox answer is heard, never asked
+for. No GraphQL call is ever sent from here, and no mutation. A document is
+taken only when its own row says read is true. An unread one is counted and
+said as waiting to be opened in Scalable first, and is never fetched, since
+whether fetching its file marks it read is not something the recording can
+show. A row that says neither is not fetched either.
+
+What the recording could not show, and is the likeliest reading, held to
+the strictest form: how a document's PDF arrives. Its tab opened on the
+site, so the file is asked for with a GET of the row's own fileDownloadPath
+from inside the mailbox tab, on that tab's own host only, with no redirect
+followed, and only PDF bytes within the core's size limit are kept. The
+first Pilot proves or refutes it.
 
 SAFETY. A broker, with buying and selling, savings plans, deposits and
 withdrawals, a cash account and a paid subscription.
-  Strictly READ-ONLY, and in this shell nothing is pressed at all. No
-  function here clicks, types, selects, submits a form or confirms a
-  dialog. The one navigation is opening the sign-in page, in a tab this run
-  opened itself, when no tab of the person's is on Scalable Capital's site.
-  The guard below is what Record marks each control a person pressed
-  against, and what the real build will hold every press to. Every host but
-  scalable.capital and its subdomains is refused.
+  Strictly READ-ONLY. No function here clicks, types, selects, submits a
+  form or confirms a dialog. The navigations are opening the sign-in page,
+  in a tab this run opened itself, when no tab of the person's is on
+  Scalable Capital's site, and reloading the person's own tab while it is
+  on the mailbox. The guard below is what Record marks each control a
+  person pressed against. Every host but scalable.capital and its
+  subdomains is refused, and a document's file is asked only of the
+  mailbox tab's own host.
 """
 from __future__ import annotations
 
 import logging
 import re
+import time
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
+from urllib.parse import urlsplit
 
+from paperpull_core import intake
+from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.run_reporting import after_sign_in
 from paperpull_core.urls import is_safe_url as _host_allows
+from paperpull_core.urls import join as _join
 
 log = logging.getLogger("scalable_docs.site")
 
@@ -52,42 +80,48 @@ URLS = {
     "login": BASE + "/secure-login",
 }
 
-# Diagnose writes this down, so a survey file says it came from a shell.
-NOT_MAPPED = ("Scalable Capital is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose.")
+# Built, so a survey file says it was made by a mapped app.
+NOT_MAPPED = ""
 
+# The mailbox, by the end of its path, the one part of it the recording
+# kept as a word. The part before it is kept only as a shape, so the app
+# never opens the mailbox by its address and the person leaves a tab there.
+MAILBOX_PATH_RE = re.compile(r"/mailbox/?$")
+# The page's GraphQL calls, by the end of their path, on the mailbox tab's
+# own host.
+GRAPHQL_PATH_RE = re.compile(r"/graphql/?$")
+# The one operation read. Every other one the page makes is left alone.
+MAILBOX_OPERATION = "GetMailbox"
+# What documentMailbox held beside its documents in the recording. Any
+# other key may be a page, a cursor or a count of a list that goes on, so
+# a mailbox with one is not called whole.
+MAILBOX_KEYS = {"documents", "__typename"}
+# How long the reloaded mailbox may take to answer.
+HEAR_MS = 30000
+# A mailbox heard longer ago than this is heard again before the next
+# document, since a person may have opened one meanwhile.
+FRESH_SECONDS = 300
 
-def not_built_words() -> str:
-    """What Discover, Pilot, Run All and every download say instead of
-    guessing, in the words of where the run is. Plain words, no address,
-    nothing from a page."""
-    return (
-        "Scalable Capital is not built yet, so this run lists and downloads "
-        "nothing. This first build opens the site for you to sign in, and "
-        f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
-        "and click your way to one document the way you always do, then stop "
-        "the recording. The recording.json it writes in this provider's "
-        "Diagnostics folder is what the real app is built from. Read it "
-        "through, then attach it to issue #170 on GitHub. Every run but the "
-        "sign-in, Record and the support report stops until it is built.")
-
-
-# The words as a terminal reads them, for anything that wants them without
-# asking where the run is.
-NOT_BUILT = not_built_words()
-
-
-class NotBuilt(RuntimeError):
-    """Asked for a list or a document this first build cannot read."""
-
-    def __init__(self, what: str = ""):
-        super().__init__(not_built_words())
-        self.what = what
+READ, UNREAD, UNSAID = "read", "unread", "unsaid"
 
 
 class SessionExpired(RuntimeError):
-    """Scalable Capital answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+    """Scalable Capital answered with a sign-in page or a refusal instead of
+    the mailbox or a document. The engine stops a run on it."""
+
+
+class NotThere(RuntimeError):
+    """The tab is not on the mailbox, so nothing was asked of it."""
+
+
+class ListStopped(RuntimeError):
+    """The mailbox did not answer the way the recording showed, so it was
+    not read whole and nothing was guessed. The message is fixed words and
+    counts only, and `reason` the same in the failure file's own words."""
+
+    def __init__(self, message: str, reason: str = ""):
+        super().__init__(message)
+        self.reason = reason or message
 
 
 def is_safe_url(url: str) -> bool:
@@ -260,18 +294,512 @@ def open_sign_in(page) -> bool:
         return False
 
 
-# -- what this first build cannot do yet ---------------------------------------
+# -- the mailbox -----------------------------------------------------------------
+
+def on_mailbox(page) -> bool:
+    """Whether the tab is on Scalable Capital's mailbox, by its address."""
+    try:
+        url = page.url or ""
+    except Exception:
+        return False
+    if not is_safe_url(url):
+        return False
+    try:
+        return bool(MAILBOX_PATH_RE.search(urlsplit(url).path or ""))
+    except ValueError:
+        return False
+
+
+def _host(url: str) -> str:
+    from paperpull_core.urls import host_of
+    return host_of(url)
+
+
+def mailbox_items(body) -> List[int]:
+    """Where in a GraphQL request body GetMailbox is asked, as places in its
+    batch. A body that is one call, not a batch, is a batch of one."""
+    items = body if isinstance(body, list) else [body]
+    return [i for i, item in enumerate(items)
+            if isinstance(item, dict) and item.get("operationName") == MAILBOX_OPERATION]
+
+
+def read_state(row: dict) -> str:
+    """READ only for a read field that is JSON true, UNREAD only for one
+    that is JSON false, and UNSAID for anything else, a missing field, a
+    string, a number or null among them."""
+    value = row.get("read") if isinstance(row, dict) else None
+    if value is True:
+        return READ
+    if value is False:
+        return UNREAD
+    return UNSAID
+
+
+_ISO_DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_ISO_TIME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?"
+                       r"(Z|[+-]\d{2}:?\d{2})?$")
+
+
+def _last_sunday(year: int, month: int) -> int:
+    last = (datetime(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1))
+    return last.day - (last.weekday() + 1) % 7
+
+
+def _berlin(when: datetime) -> datetime:
+    """A moment in UTC as the time in Germany, summer time from 01:00 UTC on
+    the last Sunday of March to 01:00 UTC on the last Sunday of October."""
+    y = when.year
+    start = datetime(y, 3, _last_sunday(y, 3), 1, tzinfo=timezone.utc)
+    end = datetime(y, 10, _last_sunday(y, 10), 1, tzinfo=timezone.utc)
+    return when + timedelta(hours=2 if start <= when < end else 1)
+
+
+def parse_date(value) -> str:
+    """A row's date as an ISO day, or "" when it is not a form the app
+    knows. A day alone, or a time with no zone, keeps its own day. A time in
+    UTC or with an offset is the day it was in Germany."""
+    text = value.strip() if isinstance(value, str) else ""
+    m = _ISO_DAY.match(text)
+    if m:
+        try:
+            return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).date().isoformat()
+        except ValueError:
+            return ""
+    m = _ISO_TIME.match(text)
+    if not m:
+        return ""
+    try:
+        when = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                        int(m.group(4)), int(m.group(5)), int(m.group(6) or 0))
+    except ValueError:
+        return ""
+    zone = m.group(7)
+    if not zone:
+        return when.date().isoformat()
+    if zone == "Z":
+        offset = timedelta(0)
+    else:
+        sign = 1 if zone[0] == "+" else -1
+        digits = zone[1:].replace(":", "")
+        offset = sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+    utc = (when - offset).replace(tzinfo=timezone.utc)
+    return _berlin(utc).date().isoformat()
+
+
+def title_of(file_name) -> str:
+    """A document's title from its file name, the extension and the
+    underscores gone."""
+    name = file_name.strip() if isinstance(file_name, str) else ""
+    name = re.sub(r"\.pdf$", "", name, flags=re.I)
+    return re.sub(r"\s+", " ", name.replace("_", " ")).strip()
+
+
+def account_label(account_id: str) -> str:
+    """How an account is named in this install's own records, its index and
+    an account folder, by the last four letters or digits of the id the
+    mailbox answers for it. Never written to a file that leaves."""
+    tail = re.sub(r"[^0-9A-Za-z]", "", account_id or "")[-4:]
+    return "Account %s" % tail if tail else ""
+
+
+class Mailbox:
+    """The mailbox as one GetMailbox answer gave it. `rows` holds every
+    document the answer named, as the app reads it. `counts` holds counts
+    only, for the run's output, Diagnose and a failure file."""
+
+    def __init__(self, account_id: str, portfolios: set, rows: List[dict], host: str):
+        self.account_id = account_id
+        self.account = account_label(account_id)
+        self.portfolios = portfolios
+        self.rows = rows
+        self.host = host
+        self.heard_at = time.monotonic()
+        self.counts = {
+            "documents": len(rows),
+            "read": sum(1 for r in rows if r["state"] == READ),
+            "unread": sum(1 for r in rows if r["state"] == UNREAD),
+            "unsaid": sum(1 for r in rows if r["state"] == UNSAID),
+            "other_portfolio": sum(1 for r in rows if r["other_portfolio"]),
+            "portfolios": len(portfolios),
+        }
+
+    def row(self, document_id: str) -> Optional[dict]:
+        found = [r for r in self.rows if r["document_id"] == document_id]
+        return found[0] if len(found) == 1 else None
+
+
+def _portfolio_ids(account: dict) -> set:
+    """The id of every object in every list the account holds, the
+    portfolios and savings accounts the recording showed under it."""
+    ids = set()
+    for value in account.values():
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
+                    ids.add(item["id"])
+    return ids
+
+
+def read_mailbox(item, host: str = "") -> Mailbox:
+    """One GetMailbox answer, read whole, or ListStopped naming why not.
+
+    Whole means data.documentMailbox holds documents, a list, and nothing
+    the recording did not show beside it, the answer holds no errors, every
+    row has an id of its own and a date this app reads, and data.account
+    has an id. A portfolioId that is set and is none of the account's own is
+    kept on its row as another portfolio's, and that row is never taken."""
+    if not isinstance(item, dict):
+        raise ListStopped("the mailbox answer was not an object", "the mailbox answer was not read")
+    if item.get("errors"):
+        raise ListStopped("the mailbox answered with an error", "the mailbox answered with an error")
+    data = item.get("data")
+    box = data.get("documentMailbox") if isinstance(data, dict) else None
+    account = data.get("account") if isinstance(data, dict) else None
+    if not isinstance(box, dict) or not isinstance(box.get("documents"), list):
+        raise ListStopped("the mailbox answer held no list of documents",
+                          "the mailbox answer held no list of documents")
+    unknown = set(box) - MAILBOX_KEYS
+    if unknown:
+        raise ListStopped("the mailbox answer held %d field(s) beside its documents that may "
+                          "page it" % len(unknown), "the mailbox may go on past this answer")
+    if not isinstance(account, dict) or not isinstance(account.get("id"), str) or not account["id"]:
+        raise ListStopped("the mailbox answer named no account", "the mailbox named no account")
+    portfolios = _portfolio_ids(account)
+    rows, seen, bad_dates, no_ids = [], set(), 0, 0
+    for doc in box["documents"]:
+        if not isinstance(doc, dict):
+            no_ids += 1
+            continue
+        ident = doc.get("id")
+        if not isinstance(ident, str) or not ident.strip() or ident in seen:
+            no_ids += 1
+            continue
+        seen.add(ident)
+        day = parse_date(doc.get("date"))
+        if not day:
+            bad_dates += 1
+            continue
+        portfolio = doc.get("portfolioId")
+        portfolio = portfolio if isinstance(portfolio, str) else ""
+        path = doc.get("fileDownloadPath")
+        rows.append({
+            "document_id": ident,
+            "date": day,
+            "title": title_of(doc.get("fileName")),
+            "path": path if isinstance(path, str) else "",
+            "state": read_state(doc),
+            "portfolio": portfolio,
+            "other_portfolio": bool(portfolio) and portfolio not in portfolios,
+        })
+    if no_ids:
+        raise ListStopped("%d document(s) in the mailbox had no id of their own" % no_ids,
+                          "a document in the mailbox had no id of its own")
+    if bad_dates:
+        raise ListStopped("%d document(s) in the mailbox had a date this app does not read"
+                          % bad_dates, "a document in the mailbox had a date this app does not read")
+    # Matching a row's portfolioId to the account's lists is this app's own
+    # reading, never seen with real values. When no row naming a portfolio
+    # names one of the account's own, that reading is likely wrong, so the
+    # mailbox is not taken as a whole one that holds nothing to save.
+    named = [r for r in rows if r["portfolio"]]
+    if named and all(r["other_portfolio"] for r in named):
+        raise ListStopped("none of the %d document(s) naming a portfolio names one of the "
+                          "account's own" % len(named),
+                          "no document in the mailbox named one of the account's own portfolios")
+    return Mailbox(account["id"], portfolios, rows, host)
+
+
+_heard: dict = {}
+
+
+def forget() -> None:
+    """Forget the mailbox heard, so the next ask hears it again."""
+    _heard.clear()
+
+
+def hear(page, wait_ms: Optional[int] = None) -> Mailbox:
+    """Reload the person's mailbox tab and read the page's own GetMailbox
+    answer. Nothing is pressed and nothing is sent from here. Raises
+    NotThere, SessionExpired or ListStopped."""
+    wait_ms = HEAR_MS if wait_ms is None else wait_ms
+    if looks_signed_out(page):
+        raise SessionExpired("the tab shows a sign-in page")
+    if not on_mailbox(page):
+        raise NotThere("the tab is not on the mailbox")
+    host = _host(page.url or "")
+    got = {}
+
+    def on_response(r):
+        if "answer" in got or "refused" in got:
+            return
+        try:
+            req = r.request
+            if req.method != "POST" or not is_safe_url(r.url or ""):
+                return
+            if _host(r.url) != host or not GRAPHQL_PATH_RE.search(urlsplit(r.url).path or ""):
+                return
+            places = mailbox_items(whole_json(req.post_data_json))
+        except Exception:
+            return
+        if not places:
+            return
+        if r.status in (401, 403):
+            got["refused"] = r.status
+            return
+        if r.status != 200:
+            got["status"] = r.status
+            return
+        try:
+            body = whole_json(intake.json_of(r))
+        except Exception as e:
+            got["unread"] = type(e).__name__
+            return
+        batch = body if isinstance(body, list) else [body]
+        sent = whole_json(req.post_data_json)
+        if isinstance(sent, list) != isinstance(body, list) or places[0] >= len(batch):
+            got["unread"] = "batch"
+            return
+        got["answer"] = batch[places[0]]
+
+    page.on("response", on_response)
+    try:
+        try:
+            page.reload(wait_until="domcontentloaded", timeout=wait_ms)
+        except Exception as e:
+            log.info("the mailbox did not reload: %s", type(e).__name__)
+        waited = 0
+        while waited < wait_ms and not any(k in got for k in ("answer", "refused", "status", "unread")):
+            page.wait_for_timeout(250)
+            waited += 250
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
+    if "refused" in got or looks_signed_out(page):
+        raise SessionExpired("the mailbox answered with a refusal")
+    if "answer" not in got:
+        if "status" in got:
+            raise ListStopped("the mailbox answered with status %s" % got["status"],
+                              "the mailbox answered with another status")
+        if "unread" in got:
+            raise ListStopped("the mailbox answer could not be read",
+                              "the mailbox answer could not be read")
+        raise ListStopped("the mailbox did not ask for its documents within %d seconds"
+                          % (wait_ms // 1000), "the mailbox did not ask for its documents")
+    if not on_mailbox(page):
+        raise NotThere("the tab left the mailbox")
+    box = read_mailbox(got["answer"], host)
+    _heard["box"] = box
+    return box
+
+
+def heard(page, fresh: bool = False) -> Mailbox:
+    """The mailbox heard in this run, heard again when it is older than
+    FRESH_SECONDS, when asked `fresh`, or when none was heard yet."""
+    box = _heard.get("box")
+    if fresh or box is None or time.monotonic() - box.heard_at > FRESH_SECONDS:
+        return hear(page)
+    return box
+
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """Every document the accounts list. Not built, so this refuses rather
-    than read a page it does not know."""
-    raise NotBuilt("the list of documents")
+    """Every document of the account the mailbox shows that its own row says
+    is read, within `keep`, a test of a year, when one is given. Unread
+    documents and ones whose row does not say are left out and counted
+    (last_counts), and so are another portfolio's. Raises NotThere,
+    SessionExpired or ListStopped."""
+    box = hear(page)
+    out = []
+    left_out = 0
+    for r in box.rows:
+        if r["state"] != READ or r["other_portfolio"]:
+            continue
+        if keep is not None and not keep(r["date"][:4]):
+            left_out += 1
+            continue
+        out.append({"document_id": r["document_id"], "date": r["date"], "title": r["title"],
+                    "account": box.account})
+    _heard["counts"] = dict(box.counts, out_of_scope=left_out, taken=len(out))
+    return out
 
 
-def download_document(page, *args, **kwargs) -> bool:
-    """Save one document. Not built, so this refuses rather than press or
-    fetch anything."""
-    raise NotBuilt("a document's PDF")
+def listed_account() -> str:
+    """The account the mailbox heard last answered for, as account_label
+    names it, or "" when none was heard."""
+    box = _heard.get("box")
+    return box.account if box is not None else ""
+
+
+def last_counts() -> dict:
+    """What the last mailbox read counted, numbers only."""
+    return dict(_heard.get("counts") or {})
+
+
+# -- a document's file -----------------------------------------------------------
+
+# A document's file asked from inside the mailbox tab, on that tab's own
+# host, https, with the tab's own session and no redirect followed.
+_FILE_JS = r"""async ([path, host]) => {
+  const t = new URL(path, location.href);
+  if (t.protocol !== 'https:' || t.hostname !== host || location.hostname !== host) {
+    throw new Error('PaperPull refused an address off the mailbox host');
+  }
+  const r = await fetch(t.href, {credentials: 'include', redirect: 'manual', cache: 'no-store'});
+  if (r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)) {
+    return {status: r.status, redirected: true, ct: '', b64: ''};
+  }
+  const ct = r.headers.get('content-type') || '';
+  if (r.status !== 200) {
+    try { if (r.body) await r.body.cancel(); } catch (e) {}
+    return {status: r.status, redirected: false, ct: ct, b64: ''};
+  }
+  const bytes = await ppRead(r);
+  let bin = ''; const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  }
+  return {status: r.status, redirected: false, ct: ct, b64: btoa(bin)};
+}"""
+
+# What a document's fetch came to, besides its bytes.
+SAVED, GONE, STILL_UNREAD, OTHER_ACCOUNT, OFF_HOST, REFUSED, TOO_LARGE, NOT_A_PDF, FAILED = (
+    "saved", "gone", "still_unread", "other_account", "off_host", "refused", "too_large",
+    "not_a_pdf", "failed")
+
+
+class Fetched:
+    def __init__(self, outcome: str, data: bytes = b""):
+        self.outcome = outcome
+        self.data = data
+
+
+def file_address(page, path: str) -> str:
+    """A row's fileDownloadPath as an address on the mailbox tab's own host,
+    or "" for one that would be anywhere else."""
+    try:
+        base = page.url or ""
+    except Exception:
+        return ""
+    url = _join(base, path or "") if path else ""
+    if not url or not is_safe_url(url) or _host(url) != _host(base):
+        return ""
+    return url
+
+
+def _ask_file(page, url: str) -> dict:
+    """One file asked from inside the tab. Raises SessionExpired on a 401, a
+    403 or a redirect, which document_bytes weighs against the mailbox heard
+    again, and intake.TooLarge for a file over the limit."""
+    r = intake.evaluate(page, _FILE_JS, [url, _host(page.url or "")])
+    if not isinstance(r, dict):
+        return {"status": 0, "b64": ""}
+    if r.get("redirected") or r.get("status") in (401, 403):
+        raise SessionExpired("Scalable Capital answered %s" % r.get("status"))
+    return r
+
+
+def document_bytes(page, *, document_id: str, date: str, account: str) -> Fetched:
+    """One read document's file, asked for only while the mailbox heard in
+    this run still lists it under its id, on its date, for its account, and
+    says it is read. Raises NotThere, SessionExpired or ListStopped for the
+    mailbox, which every later document reads too.
+
+    A file refused with a 401, a 403 or a redirect has the mailbox heard
+    again (paperpull_core.refused). A session that has ended is refused the
+    mailbox too and stops the run. A mailbox that still reads leaves the
+    refusal this document's own, and it fails alone."""
+    from paperpull_core import refused
+    box = heard(page)
+    if box.account != account:
+        return Fetched(OTHER_ACCOUNT)
+    row = box.row(document_id)
+    if row is None or row["date"] != date or row["other_portfolio"]:
+        return Fetched(GONE)
+    if row["state"] != READ:
+        # Opened nowhere and asked for nothing. Its file may mark it read.
+        return Fetched(STILL_UNREAD)
+    url = file_address(page, row["path"])
+    if not url:
+        return Fetched(OFF_HOST)
+    try:
+        r = _ask_file(page, url)
+    except intake.TooLarge:
+        return Fetched(TOO_LARGE)
+    except SessionExpired:
+        refused.list_again(lambda: hear(page).rows, SessionExpired, ListStopped, stops=(NotThere,))
+        log.info("a document was refused while the mailbox still reads")
+        return Fetched(REFUSED)
+    except Exception as e:
+        log.info("a document could not be asked for: %s", type(e).__name__)
+        return Fetched(FAILED)
+    if r.get("status") != 200 or not r.get("b64"):
+        return Fetched(FAILED)
+    try:
+        data = intake.decode(r["b64"], validate=True)
+    except intake.TooLarge:
+        return Fetched(TOO_LARGE)
+    except ValueError:
+        return Fetched(FAILED)
+    if not data.startswith(b"%PDF-"):
+        return Fetched(NOT_A_PDF)
+    return Fetched(SAVED, data)
+
+
+# -- what a document says ----------------------------------------------------------
+
+GERMAN_MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
+                 "September", "Oktober", "November", "Dezember")
+
+
+def date_forms(iso: str) -> list:
+    """The ways a German document prints one day, day first, lowercased."""
+    try:
+        day = datetime.strptime(iso, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return []
+    month = GERMAN_MONTHS[day.month - 1]
+    out = ["%02d.%02d.%04d" % (day.day, day.month, day.year),
+           "%d.%d.%04d" % (day.day, day.month, day.year),
+           "%02d.%02d.%02d" % (day.day, day.month, day.year % 100),
+           day.isoformat(),
+           "%d. %s %04d" % (day.day, month, day.year),
+           "%02d. %s %04d" % (day.day, month, day.year)]
+    if "ä" in month:
+        out += [v.replace("ä", "ae") for v in out[4:6]]
+    return list(dict.fromkeys(v.lower() for v in out))
+
+
+SHOWS_ITS_DAY, NOT_ITS_DAY, UNREADABLE = "shows_its_day", "not_its_day", "unreadable"
+
+
+def check_day(data: bytes, iso: str) -> str:
+    """Whether the PDF prints the row's own day, as a date of its own and
+    day first. UNREADABLE for a PDF with too little text to tell."""
+    from paperpull_core import identity, pdf_reader
+    from paperpull_core.characters import whole_characters
+    try:
+        text = whole_characters("\n".join(pdf_reader.page_texts(data, 5)))
+    except Exception:
+        return UNREADABLE
+    low = (text or "").lower()
+    if len(low.strip()) < identity.MIN_TEXT:
+        return UNREADABLE
+    if any(identity.on_its_own(v, low) for v in date_forms(iso)):
+        return SHOWS_ITS_DAY
+    return NOT_ITS_DAY
+
+
+def path_counts(page) -> dict:
+    """How many read documents of the mailbox heard last have a file on the
+    mailbox tab's own host, and how many elsewhere, for Diagnose."""
+    box = _heard.get("box")
+    if box is None:
+        return {}
+    paths = [r["path"] for r in box.rows if r["state"] == READ and not r["other_portfolio"]]
+    on_host = sum(1 for p in paths if file_address(page, p))
+    return {"paths_on_host": on_host, "paths_off_host": len(paths) - on_host,
+            "account_named": bool(box.account)}
 
 
 # ---------------------------------------------------------------------------
