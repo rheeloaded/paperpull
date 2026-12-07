@@ -711,8 +711,8 @@ class App:
             listed = site.goto_year_page(page, year, start_index)
         if listed:
             return True, site.detect_security_challenge(page)
-        challenge = site.challenge_after_a_moment(page, start_index=start_index)
-        return site.orders_listed(page, start_index), challenge
+        challenge = site.challenge_after_a_moment(page, start_index=start_index, year=year)
+        return site.orders_listed(page, start_index, year), challenge
 
     def _open_orders(self, page, year: int, start_index: int = 0) -> None:
         """Open one year's page of the order list and go on only once it is

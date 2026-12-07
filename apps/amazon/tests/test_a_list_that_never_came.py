@@ -709,3 +709,117 @@ def test_a_list_that_showed_fewer_orders_than_its_count_stops_after_what_it_read
     assert "showed fewer orders than Amazon's own count" in out, out
     assert list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
     assert touched() == []
+
+
+# -- a year whose own count has no number in it (#282, #207) ---------------------------
+
+def no_number_year(year: int, chosen=None, menu: bool = True, more: str = "",
+                   orders=()) -> str:
+    """A year's page as both testers' failure files count it on amazon.de.
+    Amazon's count is in bold in the period menu's label, sixteen
+    characters, and the same in every file from two accounts, so a phrase
+    rather than a number. Its words are not in any file, so these are
+    invented, letters and spaces with no digit. Under it are only products
+    Amazon suggests, and nothing names an order. `chosen` is the year the
+    period menu shows chosen, `menu` whether there is one at all, and
+    `orders` any (order id, day, total) drawn with an invoice menu."""
+    chosen = year if chosen is None else chosen
+    options = "".join('<option value="year-%d"%s>%d</option>' % (
+        y, " selected" if y == chosen else "", y)
+        for y in sorted({THIS_YEAR, LAST_YEAR, year, chosen}, reverse=True))
+    select = ('<select id="time-filter" name="timeFilter">'
+              '<option value="months-3">past three months</option>%s</select>' % options
+              if menu else "")
+    cards = "".join(NEW_CARD % {"day": day, "year": year, "total": total,
+                                "menu": INVOICE_MENU % oid}
+                    for oid, day, total in orders)
+    suggested = "".join('<a href="/dp/B00000000%d">Suggested product</a>' % n
+                        for n in range(1, 6))
+    return """<!doctype html><html><head><title>Your Orders</title></head><body>
+<section><form action="/your-orders/orders"><label class="time-filter__label" for="time-filter">
+<b>Nothing here yet</b> placed in</label>%s</form>
+%s<div>%s</div>%s</section>%s</body></html>""" % (select, cards, suggested, more, WATCHED)
+
+
+def orders_of(year: int) -> str:
+    return orders_page(2, CARD % (year, "23.41", FIRST_ORDER, FIRST_ORDER)
+                       + CARD % (year, "58.20", SECOND_ORDER, SECOND_ORDER))
+
+
+def test_a_year_whose_count_has_no_number_is_empty_and_the_walk_goes_on(attached, tmp_path,
+                                                                        capsys):
+    """#207's run, as its files show it. The newest year has no orders on
+    amazon.de, Amazon's count says so without a number, and the run used to
+    stop there as a list that never came, before the year that has orders."""
+    SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR), LAST_YEAR: orders_of(LAST_YEAR)}
+    SITE.other_years = DECIDING
+    cfg = de_config(tmp_path, attached)
+    assert app_mod.main(["--discover", "--start-date", "%d-01-01" % LAST_YEAR,
+                         "--config", str(cfg)]) == 0
+
+    out = printed(capsys)
+    assert "did not load" not in out and "Discovery complete" in out, out
+    records = known(tmp_path)
+    assert sorted(records) == ["Online:" + FIRST_ORDER, "Online:" + SECOND_ORDER], (records, out)
+    assert records["Online:" + FIRST_ORDER]["purchase_date"] == "%d-01-02" % LAST_YEAR
+    assert touched() == []
+
+
+def test_a_history_that_ends_in_such_a_year_finishes_clean(attached, tmp_path, capsys):
+    """#282's run. This year has orders, and last year's page says in words
+    that it has none, which is where the history starts. The run finishes
+    rather than stopping as though Amazon needed the person midway."""
+    SITE.years = {THIS_YEAR: orders_of(THIS_YEAR), LAST_YEAR: no_number_year(LAST_YEAR)}
+    SITE.other_years = DECIDING
+    cfg = de_config(tmp_path, attached)
+    assert app_mod.main(["--discover", "--config", str(cfg)]) == 0
+
+    out = printed(capsys)
+    assert "did not load" not in out and "Discovery complete" in out, out
+    assert sorted(known(tmp_path)) == ["Online:" + FIRST_ORDER, "Online:" + SECOND_ORDER], out
+    assert not any("year-%d" % (LAST_YEAR - 1) in s for s in SITE.seen), \
+        "the walk ends at the year with none"
+
+
+def test_such_a_count_on_a_page_for_another_year_still_stops(attached, tmp_path, capsys):
+    """The period menu shows another year chosen, so the page is not this
+    year's, and its count says nothing about this year."""
+    SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR, chosen=LAST_YEAR)}
+    SITE.other_years = DECIDING
+    out = stopped_run(tmp_path, attached, capsys, "--pilot", "--year", str(THIS_YEAR))
+
+    assert "orders did not load" in out, out
+    assert not known(tmp_path)
+
+
+def test_such_a_count_with_no_period_menu_still_stops(attached, tmp_path, capsys):
+    """Nothing on the page says which year it is, so it is not taken as
+    this year with none."""
+    SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR, menu=False)}
+    SITE.other_years = DECIDING
+    out = stopped_run(tmp_path, attached, capsys, "--pilot", "--year", str(THIS_YEAR))
+
+    assert "orders did not load" in out, out
+    assert not known(tmp_path)
+
+
+def test_such_a_count_beside_a_sign_in_field_is_not_an_empty_year(attached, tmp_path, capsys):
+    SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR, more='<input id="ap_email">')}
+    SITE.other_years = DECIDING
+    out = stopped_run(tmp_path, attached, capsys, "--pilot", "--year", str(THIS_YEAR))
+
+    assert "signed you out" in out or "orders did not load" in out, out
+    assert "Discovery complete" not in out
+    assert not known(tmp_path)
+
+
+def test_an_order_beside_such_a_count_is_still_read(attached, tmp_path, capsys):
+    """A count with no number never hides an order the page does name."""
+    SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR, orders=[(FIRST_ORDER, 2, "23,41")])}
+    SITE.other_years = no_number_year(LAST_YEAR)
+    cfg = de_config(tmp_path, attached)
+    assert app_mod.main(["--discover", "--config", str(cfg)]) == 0
+
+    out = printed(capsys)
+    assert sorted(known(tmp_path)) == ["Online:" + FIRST_ORDER], out
+    assert touched() == []

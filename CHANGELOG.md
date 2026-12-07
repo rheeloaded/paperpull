@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+- **Amazon reads a year with no orders on amazon.de as empty rather than
+  stopping the run (#282, thanks @OberstK).** amazon.de shows its own count
+  of such a year without a number, not as "0 orders", so the page read as an
+  order list that never came, and the run stopped as though Amazon needed
+  you midway. A count with no number in it now reads as a year with none,
+  and only on the page for that very year, its address and its period menu
+  both saying so, with nothing on it naming an order and no sign of a
+  sign-in page. A count with no number on a page for another year, or with
+  no period menu, still stops the run as before.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a

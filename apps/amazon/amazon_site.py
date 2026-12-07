@@ -663,40 +663,100 @@ def goto_year_page(page, year: int, start_index: int = 0) -> bool:
     """One year's page of the order list. True when it appeared, the same
     way, with the count read against where this page starts."""
     page.goto(orders_url(year, start_index), wait_until="domcontentloaded", timeout=60000)
-    return _wait_for_list(page, YEAR_WAIT_MS, YEAR_SETTLE_MS, start_index)
+    return _wait_for_list(page, YEAR_WAIT_MS, YEAR_SETTLE_MS, start_index, year)
 
 
-def _wait_for_list(page, wait_ms: int, settle_ms: int, start_index: int = 0) -> bool:
+def _wait_for_list(page, wait_ms: int, settle_ms: int, start_index: int = 0,
+                   year: Optional[int] = None) -> bool:
     try:
         page.wait_for_selector(FALLBACK["page_ready"], timeout=wait_ms)
     except Exception:
         log.warning("Order-history content did not appear within %gs", wait_ms / 1000)
     page.wait_for_timeout(settle_ms)
-    return orders_listed(page, start_index)
+    return orders_listed(page, start_index, year)
 
 
-def order_count(page) -> Optional[int]:
-    """Amazon's own count of the orders the period holds, or None when the
+def _order_count_text(page) -> Optional[str]:
+    """What Amazon's own count of the period's orders says, or None when the
     page shows no count."""
     try:
         loc = page.locator(FALLBACK["order_count"])
         if loc.count() == 0:
             return None
-        text = loc.first.text_content(timeout=2000) or ""
+        return loc.first.text_content(timeout=2000) or ""
     except Exception:
+        return None
+
+
+def order_count(page) -> Optional[int]:
+    """Amazon's own count of the orders the period holds, or None when the
+    page shows no count."""
+    text = _order_count_text(page)
+    if text is None:
         return None
     m = re.match(r"\s*(\d[\d,.\u00a0 ]*)", text)
     digits = re.sub(r"\D", "", m.group(1)) if m else ""
     return int(digits) if digits else None
 
 
-def orders_listed(page, start_index: int = 0) -> bool:
+def _year_chosen(page, year: int) -> bool:
+    """Whether the page is the one for `year`, by both the address it is on
+    and the period its own menu shows chosen. A page with no such menu says
+    nothing of its year."""
+    from urllib.parse import parse_qs, urlsplit
+    want = "year-%d" % year
+    try:
+        asked = parse_qs(urlsplit(page.url or "").query).get("timeFilter") or []
+        if asked != [want]:
+            return False
+        menu = page.locator("select[name='timeFilter']")
+        if menu.count() != 1:
+            return False
+        return (menu.first.input_value(timeout=2000) or "") == want
+    except Exception:
+        return False
+
+
+def count_says_none(page, year: Optional[int], start_index: int = 0) -> bool:
+    """Whether the first page of `year` is that year with no orders, said by
+    Amazon's own count in words rather than as "0 orders" (#282).
+
+    amazon.de draws the count of a year with none as a phrase, the same in
+    every tester's file, while a count of one order or more is always
+    written with its number. So a count with letters and no digit at all is
+    taken as none, and only on the page for this very year, its address and
+    its period menu both saying so, with nothing on it naming an order and
+    no sign of a sign-in page. A count missing, or any doubt, is not a year
+    with none."""
+    if year is None or start_index:
+        return False
+    text = _order_count_text(page)
+    if not text or re.search(r"\d", text) or not re.search(r"[^\W\d_]", text):
+        return False
+    if not _year_chosen(page, year):
+        return False
+    try:
+        if (page.locator(FALLBACK["order_card"]).count() > 0
+                or page.locator(FALLBACK["order_link"]).count() > 0
+                or page.locator(FALLBACK["invoice_menu"]).count() > 0
+                or page.locator(FALLBACK["details_link"]).count() > 0):
+            return False
+        body = page.locator("body").inner_text(timeout=3000)
+    except Exception:
+        return False
+    if ORDER_ID_RE.search(body or ""):
+        return False
+    return not looks_signed_out(page)
+
+
+def orders_listed(page, start_index: int = 0, year: Optional[int] = None) -> bool:
     """Whether the order list is on the page now. Nothing is waited for.
 
     Its orders are there, or Amazon's own count says the period holds no
     more orders than come before this page, the way a year with none reads
-    "0 orders". A page with neither never drew its list, however signed in
-    it looks."""
+    "0 orders", or says in words that the year asked for has none
+    (count_says_none). A page with none of these never drew its list,
+    however signed in it looks."""
     try:
         if page.locator(FALLBACK["order_card"]).count() > 0:
             return True
@@ -715,11 +775,13 @@ def orders_listed(page, start_index: int = 0) -> bool:
         body = page.locator("body").inner_text(timeout=3000)
     except Exception:
         body = ""
-    return bool(ORDER_ID_RE.search(body or ""))
+    if ORDER_ID_RE.search(body or ""):
+        return True
+    return count is None and count_says_none(page, year, start_index)
 
 
 def challenge_after_a_moment(page, wait_ms: Optional[int] = None,
-                             start_index: int = 0) -> Optional[str]:
+                             start_index: int = 0, year: Optional[int] = None) -> Optional[str]:
     """A security challenge on a page the order list never came to, looked
     for several times over a little while rather than once.
 
@@ -729,7 +791,7 @@ def challenge_after_a_moment(page, wait_ms: Optional[int] = None,
     deadline = time.monotonic() + wait_ms / 1000.0
     while True:
         found = detect_security_challenge(page)
-        if found or orders_listed(page, start_index) or time.monotonic() >= deadline:
+        if found or orders_listed(page, start_index, year) or time.monotonic() >= deadline:
             return found
         try:
             page.wait_for_timeout(500)
