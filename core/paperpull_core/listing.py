@@ -58,7 +58,8 @@ import logging
 import textwrap
 
 from .run_reporting import ListNotRead, under_panel
-from .storage import atomic_write_json, now_iso, spec, unmatched_account_folders
+from .storage import (atomic_write_json, now_iso, spec, unmapped_new_accounts,
+                      unmatched_account_folders)
 
 COMPLETE = "complete"
 STOPPED = "stopped"
@@ -151,15 +152,16 @@ def started(app) -> None:
     """A listing begins. Until read_whole() it is a listing that stopped.
     What the note said of the whole list before is kept, in the note for
     the next listing and on the app for this one's end to put back. The
-    discovery store notes from here which records the listing touches, for
-    the account map's check at its end (#201). A listing that stops never
-    reaches that check, and the next start begins the notes afresh."""
+    discovery store notes the account names its records hold, so that the
+    end can tell a name this listing gave for the first time (#201, #280).
+    A listing that stops never reaches that end, and the next start notes
+    the names afresh."""
     discovery = getattr(app, "discovery", None)
     if hasattr(discovery, "start_listing"):
         try:
             discovery.start_listing()
         except Exception as e:
-            log.info("could not start tracking listed accounts: %s", e)
+            log.info("could not note the account names before a listing: %s", e)
     before = _before(app)
     # Only a start that was noted may be put back at the end. A note that
     # could not be written leaves an older listing's on disk.
@@ -185,6 +187,7 @@ def read_whole(app) -> None:
     nothing about the rest, so a scoped listing puts back what the note
     said before it began, and no note when there was none."""
     _say_unmatched_folders(app)
+    _say_new_accounts(app)
     if not scoped(app):
         at = now_iso()
         _write(app, {"complete": True, "at": at, WHOLE_AT: at})
@@ -202,56 +205,6 @@ def read_whole(app) -> None:
         log.info("could not take away the note of a scoped listing: %s", e)
 
 
-# What narrows a run past its dates, --type, and --account in the apps that
-# take it, and Wells Fargo's only_accounts in its config.json, which its
-# listing reads (#221). test_every_app_lists_its_accounts_through_the_store
-# finds any other setting of accounts a listing reads.
-NARROWING_FLAGS = ("type", "account")
-ACCOUNT_SETTINGS = ("only_accounts",)
-
-
-def _some_accounts(app) -> bool:
-    """Whether this listing may leave out accounts the site lists, so that
-    an account it did not list says nothing of a rename."""
-    if scoped(app):
-        return True
-    args = getattr(app, "args", None)
-    if any(getattr(args, flag, None) for flag in NARROWING_FLAGS):
-        return True
-    config = getattr(app, "config", None)
-    return isinstance(config, dict) and any(config.get(key) for key in ACCOUNT_SETTINGS)
-
-
-def _out_of_reach(app, records) -> set:
-    """The accounts whose every record is one this listing would not have
-    listed, dated before the config's default_start_date or of a kind its
-    document_types leaves out. Such an account says nothing of a rename by
-    not being listed, an account with only yearly forms under a recent
-    floor say (review of #280), so it counts as listed, as its records made
-    it count before. An account with no record at all is not among them."""
-    config = getattr(app, "config", None)
-    config = config if isinstance(config, dict) else {}
-    floor = config.get("default_start_date")
-    floor = floor if isinstance(floor, str) and floor.strip() else None
-    narrowed = bool(config.get("document_types"))
-    if not floor and not narrowed:
-        return set()
-    from .doc_types import wanted
-    from .storage import account_name
-    reach: dict = {}
-    for record in records:
-        if not isinstance(record, dict) or not isinstance(record.get("account"), str):
-            continue
-        name = account_name(record["account"])
-        if not name:
-            continue
-        date, kind = record.get("date"), record.get("category")
-        out = ((floor and isinstance(date, str) and date and date < floor.strip())
-               or (narrowed and isinstance(kind, str) and kind and not wanted(kind, config)))
-        reach[name] = reach.get(name, False) or not out
-    return {name for name, reached in reach.items() if not reached}
-
-
 def _say_unmatched_folders(app) -> None:
     """Say when an entry of the account map (#201) names no account the
     app has listed, the sign of an account the site renamed, whose
@@ -260,18 +213,8 @@ def _say_unmatched_folders(app) -> None:
     whole through here, so every app says it, and nothing here is ever the
     reason a listing fails."""
     try:
-        discovery = getattr(app, "discovery", None)
-        seen = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
-        # A listing that touched no account, an empty list or records that
-        # carry none, says nothing of which accounts were listed, so the
-        # map is compared with every record as before (review of #280). So
-        # is a listing of part of the history, of a kind or of some accounts.
-        records = list((getattr(discovery, "data", None) or {}).values())
-        if isinstance(seen, set) and seen and not _some_accounts(app):
-            listed = seen | _out_of_reach(app, records)
-        else:
-            listed = records
-        unmatched, entries = unmatched_account_folders(app.paths, listed)
+        records = getattr(getattr(app, "discovery", None), "data", None) or {}
+        unmatched, entries = unmatched_account_folders(app.paths, records.values())
     except Exception as e:
         log.info("could not compare the account map with the list: %s", e)
         return
@@ -280,9 +223,39 @@ def _say_unmatched_folders(app) -> None:
                  "%d of the %d folders in account_documents_dirs name" % (unmatched, entries))
         _say("%s no account %s has listed, so the documents of such an account go to the "
              "documents folder. A site that renamed an account is the most likely reason. "
-             "Write each name in the map as the Account column of the document index has it. "
-             "An account the site no longer lists, as a closed one may be, is counted here too, "
-             "and its entry can stay as it is." % (which, spec().provider))
+             "Write each name in the map as the Account column of the document index has it."
+             % (which, spec().provider))
+
+
+def _say_new_accounts(app) -> None:
+    """Say once, on the run it first appears, when this listing gave its
+    records an account name that no record held before and that the
+    account map does not name (#201, #280). A site that renames an account
+    lists its documents under the new name, and the entry for the old name
+    matches the old records, so the check above stays quiet. An app that
+    keys a record by the document's id keeps the old name in the old
+    records, so only the new name shows the rename, and it shows in every
+    app however it keys its records. A name any record held before never
+    draws this, so a closed or quiet account says nothing, and neither does
+    a first listing, which has no name to compare with. By count, never by
+    name, and never the reason a listing fails."""
+    try:
+        discovery = getattr(app, "discovery", None)
+        new = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
+        if not isinstance(new, set) or not new:
+            return
+        count = unmapped_new_accounts(app.paths, new)
+    except Exception as e:
+        log.info("could not compare the new account names with the map: %s", e)
+        return
+    if count:
+        which = "An account" if count == 1 else "%d accounts" % count
+        _say("%s %s listed for the first time %s not named in account_documents_dirs, so "
+             "%s documents go to the documents folder. If the site renamed an account the map "
+             "names, write its new name in the map as the Account column of the document "
+             "index has it. Said once, on this run only."
+             % (which, spec().provider, "is" if count == 1 else "are",
+                "its" if count == 1 else "their"))
 
 
 def last(app) -> str:
