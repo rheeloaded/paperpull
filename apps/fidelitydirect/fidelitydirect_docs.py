@@ -340,7 +340,10 @@ class App:
         except site.SessionExpired:
             tabs.stop(self, ["Your Fidelity Direct session has expired. Sign in again and re-run Discover."])
         except Exception as exc:
-            self.write_failure("read the mailbox", failure.error_kind(exc))
+            # The answer's key names and its rows' field names, as shapes,
+            # so a list that stopped as maybe one page of more says why.
+            self.write_failure("read the mailbox", failure.error_kind(exc),
+                               extra=self._answer_extra())
             listing.read_again_stopped(self, "Fidelity Direct's mailbox could not be read.")
         n_new = 0
         for d in raw:
@@ -351,6 +354,14 @@ class App:
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
         return n_new
+
+    def _answer_extra(self) -> dict:
+        """The last search answer's shape for a failure file, each name as
+        a key so the file keeps it (failure._only_safe)."""
+        shape = site.answer_shape(words_for('Fidelity Direct', site))
+        return {"answer_keys": {k: True for k in shape["answer_keys"]},
+                "row_fields": {k: True for k in shape["row_fields"]},
+                "read_field": shape["read_field"]}
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -443,13 +454,18 @@ class App:
                                distinguisher=told_apart_by(doc.to_dict()))
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
-        if self._passive_accounts is None:
-            try:
-                self._passive_accounts = site.passive_accounts(page)
-            except site.MailboxUnread:
-                tabs.stop(self, ["Fidelity Direct did not say which of your accounts are passive,",
-                                 "so nothing was downloaded. Run Diagnose and attach its file."])
         try:
+            if self._passive_accounts is None:
+                try:
+                    self._passive_accounts = site.passive_accounts(page)
+                except (site.SessionExpired, site.MailboxUnavailable):
+                    raise
+                except Exception:
+                    # Once, before any download, rather than every
+                    # document failing on its own.
+                    tabs.stop(self, ["Fidelity Direct did not say which of your accounts are "
+                                     "passive,", "so nothing was downloaded. Run Diagnose and "
+                                     "attach its file."])
             saved = site.download_document(page, doc.document_id, doc.account in self._passive_accounts, out_path)
         except site.SessionExpired:
             print("\n  !! Fidelity Direct answered with a sign-in page instead of a document.")
@@ -728,6 +744,10 @@ class App:
                 # nothing (test_diagnose_counts_what_it_collected).
                 info["collected"] = 0
                 info["collect_error"] = type(e).__name__
+            # The search answer's key names and its rows' field names as
+            # shapes, and whether the rows carry a field that says a message
+            # was read, as yes or no and a count (fidelitydirect_site.answer_shape).
+            info.update(site.answer_shape(words))
             # No screenshot. Its pages show balances, and a PNG of one
             # would sit in Diagnostics where it is easy to attach to a bug
             # report by accident.

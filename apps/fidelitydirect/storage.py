@@ -29,7 +29,10 @@ TAX = "Tax Document"
 CONTRACT = "Contract Information"
 MESSAGE = "Message"
 OTHER = "Other Document"
-ALL_CATEGORIES = [STATEMENT, SECURITIES, TAX, CONTRACT, MESSAGE]
+# The kinds document_rules.json gives today. Securities, contract and
+# message documents keep their folders and routes for when the rules can
+# tell them apart, and until then file as statements.
+ALL_CATEGORIES = [STATEMENT, TAX]
 
 # The words a file name carries when document_rules.json has no better
 # ones for a title.

@@ -475,3 +475,119 @@ def test_a_passive_account_is_matched_as_its_document_record_spaces_it(monkeypat
         {"accountId": " DE 12  34 ", "accountType": "PASSIV"},
         {"accountId": "OTHER", "accountType": "AKTIV"}]})
     assert site.passive_accounts(None) == {"DE 12 34"}
+
+
+@pytest.mark.parametrize("url, cut", [
+    (site.SESSION_URL, True),
+    (site.API_BASE + "/search", False),
+    (site.API_BASE + "/download", False),
+])
+def test_only_the_session_answer_is_cut_to_its_accounts(monkeypatch, url, cut):
+    asked = []
+
+    def evaluate(tab, js, arg):
+        asked.append(arg["accountsOnly"])
+        return {"status": 200, "json": {"accounts": [], "documents": []}}
+    monkeypatch.setattr(site.intake, "evaluate", evaluate)
+    site._get_json(Page("https://direct.fidelity.de/secure/postfach"), url,
+                   {"id": "x"} if url.endswith("download") else None)
+    assert asked == [cut]
+
+
+# -- a list that may be one page of more ---------------------------------------
+
+@pytest.mark.parametrize("extra", [
+    {"totalCount": 2}, {"total": 5}, {"totalElements": 3}, {"count": 9},
+    {"numberOfElements": 2}, {"totalPages": 2},
+    {"hasMore": True}, {"hasNext": True}, {"hasNextPage": True}, {"last": False},
+    {"nextCursor": "c2"}, {"next": "/api/account-mailbox/search?page=2"},
+    {"page": 0}, {"pageable": {"pageNumber": 0}}, {"size": 50},
+    {"totalCount": "many"}, {"hasMore": "yes"},
+    {"somethingNew": 1},
+])
+def test_a_list_that_may_be_one_page_of_more_stops(monkeypatch, extra):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")], **extra})
+    with pytest.raises(site.MailboxUnread):
+        site.collect_documents(None)
+
+
+@pytest.mark.parametrize("extra", [
+    {}, {"totalCount": 1}, {"total": 1}, {"hasMore": False}, {"last": True},
+    {"totalPages": 1}, {"totalCount": None},
+])
+def test_a_list_that_says_it_is_whole_is_read(monkeypatch, extra):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")], **extra})
+    assert [d["document_id"] for d in site.collect_documents(None)] == ["one"]
+
+
+def test_a_total_counts_rows_before_the_date_scope(monkeypatch):
+    """A total says what the answer holds, so the rows a scope leaves out
+    still count toward it."""
+    monkeypatch.setattr(site, "_get_json", lambda *args: {
+        "documents": [entry("one"), entry("two", "2020-01-01")], "totalCount": 2})
+    assert len(site.collect_documents(None, keep=lambda day: day >= "2023")) == 1
+
+
+ANSWER = {"documents": [{**entry("one"), "isRead": True}, {**entry("two"), "isRead": False},
+                        entry("three")],
+          "nextCursor": "c2"}
+
+
+def test_diagnose_writes_the_answers_key_names_as_shapes_and_counts_read_fields(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, "--diagnose")
+    page = Page("https://direct.fidelity.de/secure/postfach")
+    monkeypatch.setattr(app_mod.App, "page", lambda self: page)
+    monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: {"pages": []})
+    monkeypatch.setattr(site, "_get_json", lambda *args: ANSWER)
+    app.cmd_diagnose()
+    written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(
+        encoding="utf-8")
+    info = json.loads(written)
+    assert info["collected"] == 0 and info["collect_error"]
+    # Shaped by the core's rule, so a name made of words on its fixed list
+    # (isRead, documentId) stays readable and any other is its shape.
+    from paperpull_core.words import shape_label, words_for
+    words = words_for("Fidelity Direct", site)
+    assert info["answer_keys"][0] == shape_label("documents", words)
+    assert len(info["answer_keys"]) == 2 and set(info["answer_keys"][1]) <= {"a", "9"}
+    assert len(info["row_fields"]) == 5 and "isRead" in info["row_fields"]
+    assert "nextCursor" not in written and "Cursor" not in written
+    assert info["read_field"] == {"rows_have_one": True, "rows_with_one": 2, "rows": 3}
+
+
+def test_diagnose_says_no_read_field_when_the_rows_carry_none(tmp_path, monkeypatch):
+    app = _app(tmp_path, "--diagnose")
+    monkeypatch.setattr(app_mod.App, "page",
+                        lambda self: Page("https://direct.fidelity.de/secure/postfach"))
+    monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: {"pages": []})
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")]})
+    app.cmd_diagnose()
+    info = json.loads((tmp_path / "out" / "Diagnostics" / "diagnose-documents.json")
+                      .read_text(encoding="utf-8"))
+    assert info["collected"] == 1
+    assert info["read_field"] == {"rows_have_one": False, "rows_with_one": 0, "rows": 1}
+
+
+def test_a_discover_that_stops_on_a_page_writes_the_key_names_as_shapes(tmp_path, monkeypatch):
+    app = _app(tmp_path, "--discover")
+    page = Page("https://direct.fidelity.de/secure/postfach")
+    app._work_page = None
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(site, "_get_json", lambda *args: ANSWER)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    files = list((tmp_path / "out" / "Diagnostics").glob("*.json"))
+    assert files
+    text = "\n".join(f.read_text(encoding="utf-8") for f in files)
+    assert "nextCursor" not in text and "Cursor" not in text
+    extra = json.loads(files[0].read_text(encoding="utf-8"))["extra"]
+    assert len(extra["answer_keys"]) == 2
+    assert extra["read_field"]["rows_with_one"] == 2
+
+
+def test_the_example_config_names_only_kinds_the_rules_give():
+    example = json.loads((Path(app_mod.__file__).parent / "config.example.json")
+                         .read_text(encoding="utf-8"))
+    assert example["document_types"] == ["Statement", "Tax Document", "Other Document"]

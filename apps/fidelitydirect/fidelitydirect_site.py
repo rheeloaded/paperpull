@@ -235,8 +235,13 @@ _GET_JSON = """async ({url, origin, accountsOnly}) => {
         json = JSON.parse(new TextDecoder().decode(await ppRead(response)));
         if (accountsOnly) {
             // Keep the remaining session profile in the user's browser.
-            json = {accounts: json?.accounts?.map(({accountId, accountType}) =>
-                ({accountId, accountType}))};
+            // What is not an account (a null, a string) is dropped here,
+            // since taking it apart would throw on every document.
+            const accounts = json?.accounts;
+            json = {accounts: Array.isArray(accounts)
+                ? accounts.filter((a) => a !== null && typeof a === 'object' && !Array.isArray(a))
+                          .map(({accountId, accountType}) => ({accountId, accountType}))
+                : null};
         }
     }
     return {status: response.status, json};
@@ -261,12 +266,99 @@ def _get_json(page, url: str, query=None) -> dict:
     return result["json"]
 
 
+# What the search answer may hold beside its rows, and what each must say for
+# the rows to be the whole mailbox. Any other key, a page number, a cursor, a
+# next link or a name never seen, stops the list, since the rows could then
+# be one page of more and Resume would call a part the whole (#285 review).
+LIST_KEY = "documents"
+TOTAL_KEYS = ("total", "totalCount", "totalElements", "totalItems", "totalDocuments",
+              "count", "numberOfElements")
+MORE_KEYS = ("hasMore", "hasNext", "hasNextPage", "moreAvailable")
+LAST_KEYS = ("last", "isLast", "lastPage")
+PAGES_KEYS = ("totalPages",)
+KNOWN_ANSWER_KEYS = frozenset((LIST_KEY,) + TOTAL_KEYS + MORE_KEYS + LAST_KEYS + PAGES_KEYS)
+
+# A row field whose name says whether a message was read, for Diagnose only.
+# Nothing is decided by it (see the app README, a download may mark a
+# message read).
+READ_FIELD_RE = re.compile(r"read|gelesen|seen|opened|^(is_?)?(new|neu)$", re.I)
+
+# The names in the last search answer and its rows, never their values, so
+# Diagnose and a failure file can say them as shapes (answer_shape).
+_last_answer = {"answer_keys": [], "row_fields": [], "rows": 0, "rows_with_read_field": 0}
+
+
+def _count(value) -> Optional[int]:
+    """A count the answer gave, None when it gave none. Anything else that
+    is not a whole number raises."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise MailboxUnread("The Fidelity Direct mailbox answer has a count it cannot read.")
+    return value
+
+
+def _note_answer(response: dict) -> None:
+    global _last_answer
+    rows = response.get(LIST_KEY)
+    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    fields = sorted({str(k) for r in rows for k in r})
+    _last_answer = {
+        "answer_keys": sorted(str(k) for k in response),
+        "row_fields": fields,
+        "rows": len(rows),
+        "rows_with_read_field": sum(1 for r in rows
+                                    if any(READ_FIELD_RE.search(str(k)) for k in r)),
+    }
+
+
+def _check_whole(response: dict, rows: int) -> None:
+    """Raise unless nothing in the answer says there is more than its rows."""
+    if set(map(str, response)) - KNOWN_ANSWER_KEYS:
+        raise MailboxUnread("The Fidelity Direct mailbox answer holds a key it does not know, "
+                            "so the list may be one page of more.")
+    for key in TOTAL_KEYS:
+        n = _count(response.get(key))
+        if n is not None and n > rows:
+            raise MailboxUnread("The Fidelity Direct mailbox says it holds more documents "
+                                "than it sent.")
+    for key in PAGES_KEYS:
+        n = _count(response.get(key))
+        if n is not None and n > 1:
+            raise MailboxUnread("The Fidelity Direct mailbox says it has more than one page.")
+    for key in MORE_KEYS:
+        value = response.get(key)
+        if value is not None and value is not False:
+            raise MailboxUnread("The Fidelity Direct mailbox says it has more documents.")
+    for key in LAST_KEYS:
+        value = response.get(key)
+        if value is not None and value is not True:
+            raise MailboxUnread("The Fidelity Direct mailbox says this is not its last page.")
+
+
+def answer_shape(words=()) -> dict:
+    """The last search answer's key names and its rows' field names as
+    shapes, and whether the rows carry a field whose name speaks of being
+    read, as a yes or no and a count. Never a value."""
+    from paperpull_core.words import shape_label
+    a = _last_answer
+    return {
+        "answer_keys": [shape_label(k, words) for k in a["answer_keys"]][:20],
+        "row_fields": [shape_label(k, words) for k in a["row_fields"]][:40],
+        "read_field": {"rows_have_one": a["rows_with_read_field"] > 0,
+                       "rows_with_one": a["rows_with_read_field"], "rows": a["rows"]},
+    }
+
+
 def collect_documents(page, keep=None) -> list[dict]:
-    """Read the entire mailbox and apply any date scope locally."""
+    """Read the entire mailbox and apply any date scope locally. Stops when
+    the answer may be one page of more (_check_whole)."""
     response = _get_json(page, API_BASE + "/search")
-    documents = response.get("documents")
+    _note_answer(response)
+    documents = response.get(LIST_KEY)
     if not isinstance(documents, list):
         raise MailboxUnread("The Fidelity Direct mailbox response has no document list.")
+    _check_whole(response, len(documents))
     found = {}
     for item in documents:
         if not isinstance(item, dict):
@@ -318,6 +410,9 @@ def download_document(page, document_id: str, is_passive: bool, out_path) -> boo
     try:
         # Held to the intake limit before it is decoded. TooLarge goes on
         # up and the document is counted as failed, with nothing written.
+        # The JSON that carries it was read in the page under the same
+        # limit, and base64 is four characters for three bytes, so a PDF
+        # over about 75 MB is refused there already.
         pdf = intake.decode(data.removeprefix("data:application/pdf;base64,"), validate=True)
     except ValueError:
         return False

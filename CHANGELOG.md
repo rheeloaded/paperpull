@@ -14,7 +14,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **Fidelity Direct (Germany), the mailbox of Fidelity International's German
   broker (#208).** It reads the whole Postfach through the portal's own
   mailbox API from inside the signed-in tab, not only the six months the
-  page shows, and saves each PDF once, with nothing pressed. Contributed by
+  page shows, and saves each PDF once, with nothing pressed. It is marked
+  untested, since asking the mailbox for a document may mark an unread
+  message read at Fidelity, which is not verified. A mailbox answer that
+  says it holds more than it sent, or could be one page of more, stops the
+  list, and Diagnose names its fields as shapes. Contributed by
   @MelleD and run on the contributor's own account. It is not the US Fidelity
   Investments app, which stays `fidelity`. Before merging, the PDF in each
   answer was held to the intake limit, two documents of one name were told

@@ -6,10 +6,7 @@
   "cdp_url": "http://127.0.0.1:9336",
   "document_types": [
     "Statement",
-    "Securities Document",
     "Tax Document",
-    "Contract Information",
-    "Message",
     "Other Document"
   ],
   "default_start_date": "",

@@ -49,7 +49,7 @@
     "fairfaxwater": {"gets": "Water bills, about a year online", "group": "bills"},
     "fedex": {"gets": "Shipping invoices from Billing Online", "group": "bills", "tested": false},
     "fidelity": {"gets": "Statements, trade confirmations and tax forms", "group": "investing", "note": "Fidelity Investments in the US. For Fidelity Direct in Germany, choose Fidelity Direct"},
-    "fidelitydirect": {"gets": "Postfach PDFs, the whole history", "group": "investing", "note": "Fidelity International in Germany. For the US Fidelity Investments, choose Fidelity"},
+    "fidelitydirect": {"gets": "Postfach PDFs, the whole history", "group": "investing", "tested": false, "note": "Fidelity International in Germany. For the US Fidelity Investments, choose Fidelity"},
     "invest529": {"gets": "Quarterly statements for each beneficiary, 1099-Q tax forms", "group": "investing"},
     "firsthorizon": {"gets": "Checking statements", "group": "banks"},
     "gap": {"gets": "Order receipts for Gap, Old Navy, Banana Republic and Athleta", "group": "shopping"},
