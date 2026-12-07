@@ -18,12 +18,16 @@ to an invoice, made by someone who holds an account.
 ## Help test it, no programming needed
 
 1. Install PaperPull from the [latest release](https://github.com/rheeloaded/paperpull/releases/latest)
-   and open it. On a Mac it opens in a window of its own.
+   and open it. On a Mac it opens in a window of its own. On PaperPull
+   Server, pull the new image and restart the container instead.
 2. On Accounts, click **Add a provider** and tick **Republic Services**.
    Then click its row to open it.
 3. Click **Open sign-in window**. Your own Edge or Chrome opens on
-   Republic Services' site, with a separate profile. Sign in yourself,
-   answer any code it sends, and leave the window open.
+   Republic Services' site, with a separate profile. On PaperPull Server
+   the sign-in window opens inside the panel instead. Sign in yourself,
+   answer any code it sends, and leave the window open. Use the site in
+   English while you record. Record keeps only the words on PaperPull's
+   list, and the list has no Spanish.
 4. In that window, open the page with your invoices or bills on it, the way
    you normally would.
 5. In PaperPull, open **More**, then **Get help**, and press **Record
@@ -33,7 +37,9 @@ to an invoice, made by someone who holds an account.
    no cookies. The whole walkthrough is
    [Testing a provider](../../docs/testing-a-provider.md).
 6. Open `recording.json` in TextEdit or Notepad and read it through. If
-   anything in it looks personal, delete that line.
+   anything in it looks personal, delete that line. On PaperPull Server the
+   file is on the server, so press **Download the file to attach** once the
+   recording has stopped, then read the downloaded copy.
 7. Attach it to [issue #286](https://github.com/rheeloaded/paperpull/issues/286),
    with a sentence or two about anything the recording cannot show, such
    as how far back the invoices go or whether you hold more than one

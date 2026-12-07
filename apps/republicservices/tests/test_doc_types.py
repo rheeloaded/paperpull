@@ -101,6 +101,10 @@ def test_invoice_titles_classify(title, category, summary):
     "Update", "Change", "Modify", "Set up", "Delete", "Remove", "Cancel", "Submit",
     "Confirm", "Accept", "Agree", "Mark as read", "Archive", "Sign out", "Sign off",
     "Log out", "Logout", "Log off",
+    # Printing, sending on and the paperless sign-up, found by the review
+    "Print invoice", "Print", "Resend invoice", "Re-send", "Forward invoice", "Share invoice",
+    "Share", "Email invoice", "Send invoice", "eBill", "E-bill", "eBills", "View eBill",
+    "QuickPay invoice", "Quick Pay", "Paybills", "ePay", "Payment history",
     "Download PDF | Pay now",
 ])
 def test_paying_scheduling_and_changing_service_are_never_safe(name):
@@ -111,7 +115,7 @@ def test_paying_scheduling_and_changing_service_are_never_safe(name):
 
 @pytest.mark.parametrize("name", [
     "Invoices", "Invoice", "View invoice", "Open invoice", "Download invoice",
-    "Bills", "View bill", "eBill", "Billing history", "Billing statements", "Statements",
+    "Bills", "View bill", "Billing history", "Billing statements", "Statements",
     "Documents", "Download", "Download PDF", "PDF", "View", "Open",
     "Open account invoice", "Open account bill", "Invoice details", "Show more",
     "Load more", "See all", "View older",
@@ -155,3 +159,8 @@ def test_the_document_key_tells_two_accounts_apart():
     two = app_mod.Document(category="Statement", date="2026-03-31", title="Invoice",
                            account="Account 2222")
     assert one.key != two.key
+
+
+def test_a_word_that_only_ends_in_pay_is_not_a_refusal():
+    assert site.is_safe_control("Display invoice")
+    assert not site.is_safe_control("Paybills invoice")

@@ -111,8 +111,10 @@ def is_safe_url(url: str) -> bool:
 # anything, never switch how bills arrive, never change a setting.
 # ---------------------------------------------------------------------------
 FORBIDDEN_CONTROL_RE = re.compile(
-    # Money moving
-    r"(transfer|\bwire\b|\bpay\b|\bpays\b|\bpaid\b|payment|autopay|auto\s*pay|"
+    # Money moving. "Pay" at the start of a word, as in Paybills, and in
+    # QuickPay and ePay, while a word that only ends in its letters,
+    # Display, stays allowed.
+    r"(transfer|\bwire\b|\bpay|quick\s*pay|\be-?pay|\bpaid\b|payment|autopay|auto\s*pay|"
     r"\bpayees?\b|\bdeposit|withdraw|\brefund|\bsend\b|\bstop\b|\bwallet\b|"
     r"\b(credit|debit)\s+cards?\b|\bbank\s+accounts?\b|\bsaved\s+(cards?|accounts?)\b|"
     r"\bpromise\s+to\s+pay|\bextension\b|\bbalance\s+due\b|"
@@ -139,6 +141,12 @@ FORBIDDEN_CONTROL_RE = re.compile(
     # paperless billing changes how they arrive.
     r"\border\b|\brequest|\bupload|\bsign\b|\be-?sign|\bpaper\b|\bpaperless|\bcop(y|ies)\b|"
     r"\bduplicate|\breprint|\bswitch\s+to\b|delivery\s+(preference|option)|\bgo\s+green\b|"
+    # eBill is as often the paperless sign-up as a document, so it is
+    # refused alone and beside any other word.
+    r"\be-?bills?\b|"
+    # Printing opens the browser's own print dialog, and resending,
+    # forwarding or sharing an invoice sends it somewhere.
+    r"\bprint|\bre-?send|\bforward|\bshar(e|es|ed|ing)\b|"
     # The account and the person's own data
     r"\balerts?\b|\bnotifications?\b|\breminders?\b|\btext\s+(alerts?|messages?)\b|"
     r"\benrol|\bregister|\bnickname|\bauthori[sz]|"
@@ -159,7 +167,7 @@ SAFE_DOC_CONTROL_RE = re.compile(
     # word they need a document's word too, since "Open a new account"
     # opens one.
     r"(download|\bpdf\b|^\s*view\s*$|^\s*open\s*$|"
-    r"invoices?\b|bills?\b|statements?\b|documents?\b|"
+    r"invoices?\b|\bbills?\b|statements?\b|documents?\b|"
     r"\bbilling\s+(history|statements?|documents?)\b|"
     r"(show|load|see|view)\s+(more|all|older))", re.I)
 
