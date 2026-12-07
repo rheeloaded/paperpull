@@ -497,6 +497,15 @@ def read_mailbox(item, host: str = "") -> Mailbox:
     if bad_dates:
         raise ListStopped("%d document(s) in the mailbox had a date this app does not read"
                           % bad_dates, "a document in the mailbox had a date this app does not read")
+    # Matching a row's portfolioId to the account's lists is this app's own
+    # reading, never seen with real values. When no row naming a portfolio
+    # names one of the account's own, that reading is likely wrong, so the
+    # mailbox is not taken as a whole one that holds nothing to save.
+    named = [r for r in rows if r["portfolio"]]
+    if named and all(r["other_portfolio"] for r in named):
+        raise ListStopped("none of the %d document(s) naming a portfolio names one of the "
+                          "account's own" % len(named),
+                          "no document in the mailbox named one of the account's own portfolios")
     return Mailbox(account["id"], portfolios, rows, host)
 
 

@@ -160,6 +160,9 @@ class App:
         self._context = None
         self._work_page = None
         self._cdp_mode = False
+        # Files refused one after another, each refusal a reload of the
+        # person's mailbox tab (REFUSED_IN_A_ROW).
+        self._refused_in_a_row = 0
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -606,6 +609,31 @@ class App:
         site.FAILED: ("The document's file could not be had", True),
     }
 
+    # Files refused one after another while the mailbox still reads before
+    # the run stops. Each refusal reloads the person's mailbox tab to weigh
+    # it, and the file request was never recorded, so a wrong guess would
+    # otherwise reload the tab once for every document.
+    REFUSED_IN_A_ROW = 3
+
+    def refusals_stop(self) -> None:
+        """Stop the run after REFUSED_IN_A_ROW refused files in a row, as one
+        that stopped, asking for the recording that would show the file."""
+        self.write_failure("take the document",
+                           "%d documents in a row were refused while the mailbox still reads"
+                           % self.REFUSED_IN_A_ROW,
+                           extra={"mailbox": site.last_counts()})
+        self.progress.save(backup=True)
+        text = ("Three documents in a row were refused while the mailbox still reads, so "
+                "this app most likely asks for a document's file differently from the way "
+                "the mailbox does. The run stopped here rather than reload your mailbox "
+                "for every document. Please attach a recording of you opening one PDF from "
+                "the mailbox to issue #170, with the failure file above. Everything saved "
+                "so far is kept.")
+        print()
+        for i, line in enumerate(textwrap.wrap(text, width=69)):
+            print(("!! " if i == 0 else "   ") + line)
+        raise SystemExit(0)
+
     def download_one(self, page, doc: Document, filename: str):
         """Ask for one read document's file from inside the mailbox tab, by
         its own row in the mailbox heard in this run, check it prints its own
@@ -627,6 +655,8 @@ class App:
             print("     browser, open the mailbox, then run Resume.")
             self.stats["session_expired"] = 1
             raise
+        self._refused_in_a_row = (self._refused_in_a_row + 1
+                                  if got.outcome == site.REFUSED else 0)
         if got.outcome != site.SAVED:
             note, failed = self._NOT_SAVED.get(got.outcome, self._NOT_SAVED[site.FAILED])
             print("  %s." % note)
@@ -640,6 +670,8 @@ class App:
                                extra={"outcome": got.outcome})
             self.stats["failed"] += 1
             print("  Nothing was saved, and the next run tries it again.")
+            if self._refused_in_a_row >= self.REFUSED_IN_A_ROW:
+                self.refusals_stop()
             return
         # The day the mailbox lists it for has to be printed in it, day
         # first. Anything else is never filed.

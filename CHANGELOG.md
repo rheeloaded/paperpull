@@ -23,10 +23,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   portfolio of another account, is not taken either. A list holding
   anything that may page it, an error, a document with no id of its own or
   a date the app does not read stops the run with a failure file of counts
-  and is never taken as whole. Each file is asked for from inside the tab
+  and is never taken as whole, and so does a list where no document naming
+  a portfolio names one of the account's own. Each file is asked for from inside the tab
   at the address its own row gives, on the mailbox's own host only, with
   no redirect followed and within the size limit, and a refusal has the
-  list heard again before it is taken for a sign-out. A PDF is filed only
+  list heard again before it is taken for a sign-out. Three refused in a
+  row stop the run and ask for a recording of one PDF opening. A PDF is filed only
   when it prints the day the mailbox lists it for, day first, and goes to
   Manual Review otherwise. One account at a time, the one the mailbox
   shows. The first shell's sign-in, Record and Diagnose stay, and Diagnose

@@ -250,6 +250,23 @@ def test_a_document_with_no_portfolio_belongs_to_the_account(home):
     assert home.filed() == ["D-0003"]
 
 
+def test_a_mailbox_where_no_document_names_the_accounts_own_portfolio_stops(home):
+    """The portfolio match is the app's own reading, not seen with real
+    values. When every document naming a portfolio names another one, the
+    run stops with a failure file and is never a clean, whole, empty run."""
+    home.box.docs = [doc("X-0003", "2031-03-03", portfolio=OTHER_PORTFOLIO),
+                     doc("X-0004", "2031-03-04", portfolio=OTHER_PORTFOLIO),
+                     doc("N-0005", "2031-03-05", portfolio="")]
+    home.open()
+    stop, said = home.stops("--discover")
+    assert "none of the 2 document(s) naming a portfolio names one of the account's own" in said
+    assert not home.listed_whole()
+    assert home.store("discovery.json") == {}
+    assert home.box.asked_files() == []
+    assert len(home.failure_files()) == 1
+    home.nothing_private(said, [ACCOUNT_ID, OTHER_PORTFOLIO, "X-0003", "/standin/"])
+
+
 # -- a mailbox that is not whole -------------------------------------------------
 
 @pytest.mark.parametrize("extra", [{"nextCursor": "c2"}, {"hasMore": True}, {"totalCount": 400}])
@@ -362,6 +379,39 @@ def test_a_refused_file_with_the_mailbox_refused_too_stops_as_signed_out(home):
     assert home.box.asked_files() == ["D-0004"]
     assert "Your session has expired" in said
     assert home.filed() == []
+
+
+def test_three_refused_files_in_a_row_stop_the_run_and_ask_for_a_recording(home):
+    """Each refused file reloads the person's mailbox tab to weigh the
+    refusal. Three in a row while the mailbox still reads means the file
+    request is likely not the one this app guessed, so the run stops
+    rather than reload the tab once for every document."""
+    home.box.docs = [doc("D-0%03d" % n, "2031-03-%02d" % n) for n in range(5, 0, -1)]
+    for n in range(5, 0, -1):
+        home.box.files["D-0%03d" % n] = (403, "text/html", "no", None)
+    home.open()
+    stop, said = home.stops("--all", "--yes")
+    assert stop.code == 0
+    assert home.box.asked_files() == ["D-0005", "D-0004", "D-0003"]
+    assert "Three documents in a row were refused" in said
+    assert "recording of you opening one PDF" in said
+    assert home.filed() == []
+    assert len(home.failure_files()) >= 1
+    # One reload to list, one for each refusal weighed, and no more.
+    assert sum(1 for ops in home.box.posts() if "GetMailbox" in ops) == 4
+    no_mutation(home)
+
+
+def test_a_file_saved_between_refusals_starts_the_count_again(home):
+    home.box.docs = [doc("D-0%03d" % n, "2031-03-%02d" % n) for n in range(5, 0, -1)]
+    for n in (5, 4, 2, 1):
+        home.box.files["D-0%03d" % n] = (403, "text/html", "no", None)
+    home.open()
+    code, said = home.run_all()
+    assert code == 1
+    assert sorted(home.box.asked_files()) == ["D-0001", "D-0002", "D-0003", "D-0004", "D-0005"]
+    assert home.filed() == ["D-0003"]
+    assert "in a row were refused" not in said
 
 
 def test_a_file_over_the_size_limit_is_refused(home, monkeypatch):

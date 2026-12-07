@@ -32,7 +32,9 @@ only when its own row says it is read, as a true or false value. An
 unread one is counted and said as waiting for you to open it in Scalable
 first, and the run after you have opened it saves it. A row that does not
 say is not taken either, and nor is one whose portfolio is not one of the
-account's own. A document is asked for only while the list heard in this
+account's own. When no document that names a portfolio names one of the
+account's own, the run stops with a failure file instead of saving
+nothing, since that match has not been seen with a real mailbox. A document is asked for only while the list heard in this
 run still says it is read, and the list is heard again after five minutes
 and for a Resume, so a document that is unread again by then is left as
 it is.
@@ -44,7 +46,9 @@ tab, with the tab's own session, only on the mailbox's own host, with no
 redirect followed, and keeps only a PDF within PaperPull's size limit. A
 file refused with a sign-in or a redirect has the list heard again, which
 stops the run when you have been signed out and fails that document alone
-otherwise. This is the part your first Pilot proves.
+otherwise. After three documents in a row are refused this way, the run
+stops and asks for a recording of you opening one PDF, rather than reload
+your mailbox for every document. This is the part your first Pilot proves.
 
 **Each saved PDF prints its own day.** A document is filed only when its
 text prints the day the mailbox lists it for, written day first as German
@@ -55,9 +59,12 @@ prints another day is not kept at all.
 
 **One account at a time.** The mailbox answers for the account it shows,
 and a child's sub-account is chosen in the mailbox's own dropdown. The app
-reads whichever account the mailbox shows after its reload and keeps each
-account's documents apart. Whether that reload keeps a sub-account you
-chose has not been seen yet.
+reads whichever account the mailbox shows after its reload. Each document
+it lists is noted with a short tag of that account, and a run takes only
+the documents noted for the account the mailbox shows. The files of every
+account go into the same folders, so give an account whose files you want
+kept apart a config file of its own (`--config`). Whether that reload keeps
+a sub-account you chose has not been seen yet.
 
 ## Help test it, no programming needed
 

@@ -74,6 +74,25 @@ def test_a_savings_account_counts_as_the_accounts_own():
     assert box.counts["other_portfolio"] == 0
 
 
+@pytest.mark.parametrize("docs", [
+    [doc("C", portfolio="PF-9")],
+    [doc("C", portfolio="PF-9"), doc("E", portfolio="PF-8"), doc("D", portfolio="")],
+])
+def test_a_mailbox_where_no_portfolio_is_the_accounts_own_stops(docs):
+    with pytest.raises(site.ListStopped) as stop:
+        site.read_mailbox(answer(docs))
+    assert "naming a portfolio names one of the account's own" in str(stop.value)
+
+
+@pytest.mark.parametrize("docs", [
+    [doc("D", portfolio="")],
+    [doc("A"), doc("C", portfolio="PF-9")],
+    [],
+])
+def test_a_mailbox_with_one_of_its_own_portfolios_or_none_named_reads(docs):
+    site.read_mailbox(answer(docs))
+
+
 class _Tab:
     url = "https://de.scalable.capital/standin/mailbox"
 
