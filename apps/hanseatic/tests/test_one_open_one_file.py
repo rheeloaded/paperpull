@@ -368,3 +368,23 @@ def test_two_documents_with_the_same_file_set_the_second_aside_and_go_on(
     second = [r for r in progress.values() if r.get("date") == "2026-11-02"][0]
     assert not second["downloaded_ok"] and not second["pdf_sha256"]
     assert "byte for byte" in second["notes"]
+
+
+def test_two_documents_sharing_the_last_saved_file_are_set_aside_once(
+        bank, tmp_path, monkeypatch, capsys):
+    """The oldest document C carries B's file, and B is a run's last saved
+    file, so every later run meets C against B (the round 6 review). C is set
+    aside once, and the next run's fresh open matching B again is saved as
+    C's own, so no run after that sets it aside again."""
+    results = []
+    page, _ = bank()
+    for n in range(3):
+        if n:
+            page.reload()
+        page.evaluate("PDFS[2] = PDFS[1]")
+        results.append(_run(page, tmp_path, monkeypatch, "--all", "--yes"))
+    assert results == [1, 0, 0]
+    progress = json.loads((tmp_path / "out" / "progress.json").read_text(encoding="utf-8"))
+    c = [r for r in progress.values() if r.get("date") == "2026-11-01"][0]
+    assert c["downloaded_ok"] and c["state"] == "Completed"
+    assert _set_aside(tmp_path) == ["2026-11-01"]
