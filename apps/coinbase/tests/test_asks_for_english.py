@@ -11,9 +11,7 @@ language each request asked for. Nothing reaches Coinbase.
 """
 import http.server
 import json
-import socket
 import sys
-import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -27,6 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import coinbase_site as site  # noqa: E402
 import coinbase_docs as docs  # noqa: E402
 from test_coinbase_site import built_app  # noqa: E402
+from paperpull_core import browser as browser_launcher  # noqa: E402
+from paperpull_core import testkit  # noqa: E402
 
 
 class Tab:
@@ -148,37 +148,53 @@ def server():
 
 
 @pytest.fixture()
-def german_browser():
+def german_browser(tmp_path_factory):
     """A Chromium profile whose language list puts German first, as
     OberstK's did. The list is the profile's own setting, as in a real
     browser, not Playwright's locale emulation, which a person's browser
-    never has. The full Chromium is used (channel "chromium"), since the
-    headless shell sends no language from a profile at all. It also
-    listens on a debugging port, as the browser a run attaches to does."""
+    never has. The full bundled Chromium is used, since the headless shell
+    sends no language from a profile at all. It is started as a program of
+    its own with a debugging port, as the browser a run attaches to is, and
+    handed over only once a tab has drawn a page (testkit.drawn_browser)."""
     pw = pytest.importorskip("playwright.sync_api")
-    td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-    (Path(td.name) / "Default").mkdir()
-    (Path(td.name) / "Default" / "Preferences").write_text(
-        json.dumps({"intl": {"accept_languages": "de-DE,de"}}), encoding="utf-8")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    driver = None
+    found = browser_launcher.browser_candidates(mode=browser_launcher.BUNDLED)
+    if not found:
+        pytest.skip("no browser to drive")
+
+    def german_profile():
+        folder = tmp_path_factory.mktemp("german-profile")
+        (folder / "Default").mkdir()
+        (folder / "Default" / "Preferences").write_text(
+            json.dumps({"intl": {"accept_languages": "de-DE,de"}}), encoding="utf-8")
+        return folder
+
     try:
-        driver = pw.sync_playwright().start()
-        ctx = driver.chromium.launch_persistent_context(
-            td.name, headless=True, channel="chromium",
-            args=["--lang=de-DE", "--remote-debugging-port=%d" % port])
-    except Exception as e:
-        if driver is not None:
-            driver.stop()
-        td.cleanup()
-        pytest.skip("no browser to drive: %s" % e)
-    ctx.driver, ctx.cdp_url = driver, "http://127.0.0.1:%d" % port
-    yield ctx
-    ctx.close()
-    driver.stop()
-    td.cleanup()
+        with testkit.drawn_browser(found[0][1], german_profile, args=("--lang=de-DE",)) as url:
+            driver = pw.sync_playwright().start()
+            try:
+                held = driver.chromium.connect_over_cdp(url)
+                yield _German(held.contexts[0], driver, url)
+                held.close()
+            finally:
+                driver.stop()
+    except testkit.NoDebugPort:
+        pytest.skip("the browser opened no debugging port")
+
+
+class _German:
+    """The German browser's first context as a test drives it, with the
+    Playwright that holds it and the address another connection attaches
+    to."""
+
+    def __init__(self, context, driver, cdp_url):
+        self.context, self.driver, self.cdp_url = context, driver, cdp_url
+
+    @property
+    def pages(self):
+        return self.context.pages
+
+    def new_page(self):
+        return self.context.new_page()
 
 
 def test_the_work_tab_asks_for_english_and_another_tab_still_asks_for_german(server, german_browser):
