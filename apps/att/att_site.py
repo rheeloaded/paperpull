@@ -167,16 +167,23 @@ BILLING_CANDIDATES = [
     f"{BASE}/acctmgmt/overview",
 ]
 # The bill history, read off the billing center's "See bill history" link
-# in the second survey, and the API the page calls to fill it.
+# in the second survey, and the API the page calls to fill it. By the
+# diagnose of 0.73.0 the call had moved under one more path segment, and
+# the pattern written for its September path heard nothing, so Discover
+# listed no bill at all (#287). Any path ending in v1/billandpaymenthistory
+# is taken now, read off the address's path alone (is_history_answer), so
+# a query value or a fragment carrying those words is never the call. The
+# page's own address has no v1, and the answer still has to carry
+# content.historyList to give a bill.
 HISTORY_URL = f"{BASE}/acctmgmt/billing/billandpaymenthistory?filter=bill"
-HISTORY_API_RE = re.compile(r"/msapi/webbillexpms/v1/billandpaymenthistory\b", re.I)
+HISTORY_API_RE = re.compile(r"/v1/billandpaymenthistory(?=/?$|;)", re.I)
 # The two buttons that fetch a bill's PDF, exact text from the survey. The
 # slash is written \/ because Playwright ends a pattern handed to a locator
 # at a bare one and the locator then raises, which kept View/print PDF from
 # ever being found here.
 PDF_BUTTON_RE = re.compile(r"^\s*(download\s+pdf|view\s*\/\s*print\s+pdf)\s*$", re.I)
-# A past bill on the history page, "Bill\nJul 23 - Aug 22\n$xx.xx".
-BILL_BUTTON_RE = re.compile(r"^\s*bill\s", re.I)
+# A past bill on the history page, "Bill\nJul 23 - Aug 22\n$xx.xx", is
+# found by its period (_period_buttons).
 _PERIOD_RE = re.compile(
     r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})\s*[-\u2013]\s*"
     r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})", re.I)
@@ -674,6 +681,7 @@ def _history_from_api(body: dict) -> List[dict]:
     out. The statement id and invoice index ride along as the download
     hint. They name a bill, not a person."""
     out = []
+    undated = rows = 0
     content = (body or {}).get("content") or {}
     for e in content.get("historyList") or []:
         if not isinstance(e, dict):
@@ -681,13 +689,34 @@ def _history_from_api(body: dict) -> List[dict]:
         kind = str(e.get("type") or "")
         if re.search(r"pay", kind, re.I) and not re.search(r"bill", kind, re.I):
             continue
+        rows += 1
         iso = parse_date(str(e.get("cycleEndDate") or "")) or parse_date(str(e.get("displayDate") or ""))
         if not iso:
+            undated += 1
             continue
         hint = "|".join(str(e.get(k) or "") for k in ("statementId", "invoiceIndex"))
         start = parse_date(str(e.get("cycleStartDate") or ""))
         out.append({"date": iso, "hint": hint, "start": start or ""})
+    if undated:
+        # Counts only. A service that writes its dates another way would
+        # otherwise leave the list to the eight buttons showing with
+        # nothing said (#287 review).
+        log.warning("the bill history answer had %d of %d bill rows with no date this could read, "
+                    "and those were left out", undated, rows)
     return out
+
+
+def is_history_answer(url: str) -> bool:
+    """Whether `url` is att.com's bill history call, read off the path
+    alone, never its query or fragment."""
+    from urllib.parse import urlsplit
+    if not is_safe_url(url or ""):
+        return False
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return False
+    return bool(HISTORY_API_RE.search(path))
 
 
 def _period_end(text: str, newest_year: int, prev_month: Optional[int]) -> Tuple[Optional[str], Optional[int]]:
@@ -706,30 +735,23 @@ def _period_end(text: str, newest_year: int, prev_month: Optional[int]) -> Tuple
     return f"{year:04d}-{month:02d}-{day:02d}", month
 
 
-def _history_from_buttons(page) -> List[dict]:
-    """The history page's own bill buttons, when the API was not seen."""
+def _history_from_buttons(page, today=None) -> List[dict]:
+    """The history page's own bill buttons, when the API was not seen.
+    Read and dated by the words on them, exactly as download_bill reads
+    and dates them, so a bill listed here is the one Download finds. This
+    used to match the buttons' accessible name, which round three found
+    reads nothing like their face, and in the diagnose of 0.73.0 it read
+    none of the eight showing (#287)."""
     from datetime import date as _date
-    out = []
-    today = _date.today()
-    year = today.year
-    prev = None
+    today = today or _date.today()
+    texts = []
     try:
-        loc = page.get_by_role("button", name=BILL_BUTTON_RE)
+        loc = _period_buttons(page)
         for i in range(min(loc.count(), 60)):
-            text = (loc.nth(i).inner_text(timeout=800) or "").strip()
-            if not _PERIOD_RE.search(text):
-                continue
-            if prev is None:
-                first = _MONTHS[_PERIOD_RE.search(text).group(3)[:3].lower()]
-                if first > today.month:
-                    year -= 1
-            iso, prev = _period_end(text, year, prev)
-            if iso:
-                year = int(iso[:4])
-                out.append({"date": iso, "hint": "", "start": ""})
+            texts.append((loc.nth(i).inner_text(timeout=800) or "").strip())
     except Exception as e:
         log.info("history buttons: %s", e)
-    return out
+    return [{"date": iso, "hint": "", "start": ""} for _, _, iso in _date_texts(texts, today)]
 
 
 def goto_history(page, capture: Optional[list] = None) -> bool:
@@ -739,7 +761,7 @@ def goto_history(page, capture: Optional[list] = None) -> bool:
     def on_response(res):
         try:
             url = res.url or ""
-            if capture is not None and is_safe_url(url) and HISTORY_API_RE.search(url):
+            if capture is not None and is_history_answer(url):
                 capture.append(whole_json(res.json()))
         except Exception:
             pass
