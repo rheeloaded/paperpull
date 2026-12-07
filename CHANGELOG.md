@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+- **Coinbase asks for its pages in English on its own (#257, thanks
+  @OberstK).** Coinbase shows its pages in the language the browser asks
+  for, so a browser set to German got the German Statements page and the
+  run stopped. The run's own Coinbase tab now asks Coinbase for English
+  while the run is attached to it, and a Statements page already open in
+  another language is loaded again. No browser setting is changed, no other
+  tab asks differently, and nothing changes in the Coinbase account. A page
+  that still comes in another language stops as before, with nothing
+  pressed or saved.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a

@@ -615,6 +615,40 @@ def page_language(page, rows_optional: bool = False) -> Tuple[bool, bool]:
     return False, _rows_read_as_english(rows)
 
 
+# What the run's own tab asks Coinbase for (#257). Coinbase shows its pages
+# in the language the browser asks for, which follows the computer's
+# language, and this app reads Coinbase's English words.
+ASK_FOR_LANGUAGE = "en-US,en;q=0.9"
+
+
+def ask_for_english(page) -> bool:
+    """Have this one tab ask Coinbase for English, and say whether it took.
+
+    Sent over the DevTools connection the run already holds, so it lasts
+    only while the run is attached and only for this tab. No browser
+    setting is written, no other tab asks differently, and nothing changes
+    at Coinbase. Not a launch switch, since a run usually attaches to a
+    browser it did not start, and a profile keeps the languages it was
+    made with. A tab that will not take it runs as before, and the
+    language check still stops a page that is not in English."""
+    try:
+        page.set_extra_http_headers({"Accept-Language": ASK_FOR_LANGUAGE})
+        return True
+    except Exception as e:
+        log.info("could not ask for English (%s)", type(e).__name__)
+        return False
+
+
+def _names_another_language(page) -> bool:
+    """Whether the page's lang names a language other than English. A lang
+    that is empty or cannot be read is not taken to name one."""
+    try:
+        lang = page.evaluate(_LANG_JS)
+    except Exception:
+        return False
+    return isinstance(lang, str) and bool(lang.strip()) and not is_english_lang(lang)
+
+
 def ensure_english(page, rows_optional: bool = False) -> None:
     """Raise NotEnglish unless the page reads as English (page_language).
     Called before anything is pressed or fetched on the statements page."""
@@ -651,10 +685,13 @@ def _wait_for_list(page, timeout_ms: int = 30000) -> bool:
 
 def goto_documents(page) -> bool:
     """Open the statements page by its address. No click, no banner
-    handling: a banner is for the account holder to close in the window."""
+    handling: a banner is for the account holder to close in the window.
+    A statements page already open in another language was loaded before
+    the tab asked for English (ask_for_english), so it is loaded again."""
     here = page.url or ""
     if here.split("?")[0].rstrip("/") == STATEMENTS_URL and is_safe_url(here) \
-            and not looks_signed_out(page) and _wait_for_list(page, 5000):
+            and not looks_signed_out(page) and _wait_for_list(page, 5000) \
+            and not _names_another_language(page):
         return True
     return reload_statements(page)
 

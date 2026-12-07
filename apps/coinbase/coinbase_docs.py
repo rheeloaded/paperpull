@@ -289,6 +289,9 @@ class App:
                                         self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        # This tab, and only this one, asks Coinbase for English while the
+        # run is attached, whatever language the browser asks for (#257).
+        site.ask_for_english(self._work_page)
         # A real Edge or Chrome attached over CDP saves a download itself,
         # into its own Downloads folder, and Playwright never sees it. So
         # the browser is pointed at a folder under the output and the site
@@ -587,8 +590,10 @@ class App:
         facts only and never the language the page named."""
         log.info("the page is not in English: %s", stop)
         print("\n!! Coinbase is showing its pages in a language other than English, so this")
-        print("   run stops here. PaperPull reads Coinbase in English only. Set Coinbase's")
-        print("   language to English in your Coinbase settings, then run this again.")
+        print("   run stops here. PaperPull reads Coinbase in English only, and this window")
+        print("   asked Coinbase for English. Set Coinbase's language to English in your")
+        print("   Coinbase settings, or put English (United States) at the top of this")
+        print("   browser's language list, then run this again.")
         print("   Nothing was pressed on that page, and nothing from it was saved.")
         self.write_failure("check the page language", "the page shows another language",
                            extra={"page_shows_another_language": True})
