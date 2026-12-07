@@ -335,7 +335,9 @@ def read_state(row: dict) -> str:
     return UNSAID
 
 
-_ISO_DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+# A day may carry a zone after it, as "2026-03-04Z" does. A day with no
+# time is that day wherever it was written, so the zone changes nothing.
+_ISO_DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:Z|[+-]\d{2}:?\d{2})?$")
 _ISO_TIME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?"
                        r"(Z|[+-]\d{2}:?\d{2})?$")
 
@@ -356,8 +358,9 @@ def _berlin(when: datetime) -> datetime:
 
 def parse_date(value) -> str:
     """A row's date as an ISO day, or "" when it is not a form the app
-    knows. A day alone, or a time with no zone, keeps its own day. A time in
-    UTC or with an offset is the day it was in Germany."""
+    knows. A day alone, with a zone or not, or a time with no zone, keeps
+    its own day. A time in UTC or with an offset is the day it was in
+    Germany."""
     text = value.strip() if isinstance(value, str) else ""
     m = _ISO_DAY.match(text)
     if m:
