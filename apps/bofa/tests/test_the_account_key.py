@@ -400,3 +400,50 @@ def test_a_run_on_two_accounts_and_a_mismatch_writes_the_new_counts(tmp_path, mo
 def test_the_new_facts_never_raise_either(body, answer):
     facts = site.account_key_facts(body, answer)
     assert isinstance(facts, dict) and shape_tree(facts) == facts
+
+
+# -- Every account selected and none sent (#276) ------------------------------
+
+ALL_SENT = "ALL-STANDIN"
+
+
+def combined(body_changes=None, **account_changes):
+    body = dict(GOOD_BODY, **{KEY: ALL_SENT})
+    body.update(body_changes or {})
+    return bank(body=body, listed_accounts=accounts(True, True, **account_changes))
+
+
+def test_every_account_selected_and_none_sent_is_read_one_by_one():
+    call = site.learn(combined())
+    assert call.account_key == KEY and call.verify_account_scope is True
+    assert not call.sent
+
+
+def test_one_account_selected_is_never_read_the_combined_way():
+    call = site.learn(bank())
+    assert call.verify_account_scope is False
+
+
+@pytest.mark.parametrize("why", ["a second body field", "one value for two accounts",
+                                 "the sent value is an account's", "one not selected",
+                                 "an account without the field", "the sent value is not text",
+                                 "the sent value is blank"])
+def test_the_combined_way_is_refused_when_the_field_is_not_sure(why):
+    if why == "a second body field":
+        page = combined({"zqxHandle": "ZZ-INVENTED-9"})
+    elif why == "one value for two accounts":
+        page = combined(a1={KEY: "K-ALPHA-0001"})
+    elif why == "the sent value is an account's":
+        page = combined({KEY: "K-BRAVO-0002"})
+    elif why == "one not selected":
+        page = combined(a1={"selected": False})
+    elif why == "an account without the field":
+        page = combined()
+        page.listed["accountList"][1].pop(KEY)
+    elif why == "the sent value is not text":
+        page = combined({KEY: None})
+    else:
+        page = combined({KEY: "   "})
+    with pytest.raises(site.NotLearned):
+        site.learn(page)
+    assert not page.lists

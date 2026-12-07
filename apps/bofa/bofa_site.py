@@ -1888,6 +1888,29 @@ def list_account_year(page, call: Call, account: dict, year: str) -> Tuple[List[
     return rows, years
 
 
+def _confirm_account(page, call: Call, account: dict, read: set, others: list) -> None:
+    """When every account was shown as selected (#276), an account whose
+    years in the run's scope named it nowhere is read for its other years
+    too, one at a time, until one names it alone or on its own statements.
+    Their rows are only looked at, never kept, so a run of one year does
+    not stop for an account with no statement that year. ListCut when no
+    year confirms it, or when one names another account."""
+    wanted = account[call.account_key]
+    waiting = list(others)
+    while wanted not in call.confirmed_accounts and waiting:
+        year = waiting.pop(0)
+        if year in read:
+            continue
+        read.add(year)
+        page.wait_for_timeout(PACE_MS)
+        answer = _account_year_answer(page, call, account, year)
+        named = [y for y in (str(v).strip() for v in answer.get("yearList") or [])
+                 if re.fullmatch(r"\d{4}", y)]
+        waiting.extend(y for y in named if y not in read and y not in waiting)
+    if wanted not in call.confirmed_accounts:
+        raise ListCut("the statements lists did not confirm every account")
+
+
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
     """Every account's statements, year by year. `keep` is the run's scope
     predicate over year labels. The years asked for an account are the
@@ -1903,23 +1926,24 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
     first = True
     for account in call.accounts:
         asked, waiting = set(), list(call.years)
-        read_any = False
+        read, skipped = set(), []
         while waiting:
             year = waiting.pop(0)
             if year in asked:
                 continue
             asked.add(year)
             if keep is not None and not keep(year):
+                skipped.append(year)
                 continue
             if not first:
                 page.wait_for_timeout(PACE_MS)
             first = False
-            read_any = True
+            read.add(year)
             got, years = list_account_year(page, call, account, year)
             rows.extend(got)
             waiting.extend(y for y in years if y not in asked and y not in waiting)
-        if call.verify_account_scope and read_any and account[call.account_key] not in call.confirmed_accounts:
-            raise ListCut("the statements lists did not confirm every account")
+        if call.verify_account_scope and read:
+            _confirm_account(page, call, account, read, skipped)
     rows.sort(key=lambda r: (r["account"], r["account_ref"], r["date"], r["title"], r["document_id"]))
     return rows
 

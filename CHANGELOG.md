@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+- **Bank of America reads a sign-in with several accounts again (#276 and
+  #288, thanks @GalmWing for the fix).** When the statements page showed
+  every account at once, Discover stopped, saying the list gives its
+  account in a form it cannot read. It now asks each account's statements
+  alone and takes them only when the answers prove they are that
+  account's, and a statement that names another account stops the run. A
+  run kept to some years reads an account's other years when none of its
+  own names it, so an account with no statement that year does not stop
+  it.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a
