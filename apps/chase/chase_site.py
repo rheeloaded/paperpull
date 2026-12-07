@@ -1793,7 +1793,10 @@ def _address_holds(before: str, after: str, card_id: str) -> bool:
         return False
     if new == PERSONAL_STATEMENTS_PATH:
         return old == new
-    return (now_route.endswith("/" + card_id)
+    # The route's last part, after its last slash, is the card. Read as a
+    # part of a path rather than as an ending, since it is not a host.
+    _, slash, last = now_route.rpartition("/")
+    return (slash == "/" and last == card_id
             and new == PERSONAL_STATEMENTS_PATH + "/" + card_id.lower())
 
 
