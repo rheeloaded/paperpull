@@ -794,7 +794,15 @@ async (args) => {
     const periodOf = new Map();
     let reached = null;
     let older = false;
+    // A wait of args.gap ms, a random time between its two ends, before
+    // every half-year after the first, so the list is not asked for in one
+    // burst. The pages of one half-year follow each other as before.
+    const gap = Array.isArray(args.gap) && args.gap.length === 2 &&
+      args.gap.every(ms => Number.isFinite(ms) && ms >= 0 && ms <= 10000) && args.gap[0] <= args.gap[1]
+      ? args.gap : [1000, 2000];
     for (const [index, period] of periods.entries()) {
+      if (index > 0 && gap[1] > 0)
+        await new Promise(resolve => setTimeout(resolve, gap[0] + Math.random() * (gap[1] - gap[0])));
       const first = await readList(pageSize, period);
       let again = null;
       if (first.full) {
@@ -955,6 +963,9 @@ _not_opened = {}
 # messages. An archive still holding messages that far back stops the list.
 _RETAINED_YEARS = 5
 _OLDEST_YEARS = 25
+# The wait between two half-years of one list read, in ms, a random time
+# between the two, measured on the page.
+_PERIOD_GAP_MS = (1000, 2000)
 
 
 def _half_start(day):
@@ -990,6 +1001,7 @@ def _execute(page, operation, stop=ListStopped, **values):
         raise SessionExpired("Open the signed-in BBVA tab.")
     if operation == "collect":
         values["periods"] = [list(period) for period in _archive_periods()]
+        values["gap"] = list(_PERIOD_GAP_MS)
     try:
         result = intake.evaluate(page, _API_JS, {"op": operation, "settle": _SETTLE_MS,
                                                  "bound": _SETTLE_BOUND_MS, "raised": _RAISED_BUFFER,

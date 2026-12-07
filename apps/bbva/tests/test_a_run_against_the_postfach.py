@@ -16,6 +16,7 @@ import base64
 import io
 import json
 import sys
+import time
 from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -172,6 +173,10 @@ class Bank:
         # A period's fromSentDate whose list request answers 500.
         self.refuse_from = None
         self.probes = 0
+        # Each list request's (fromSentDate, paginationKey, monotonic time).
+        self.times = []
+        # Changes a next page's query string before it is sent.
+        self.next_tamper = None
         self.asked = []
         self.fetched = []
         self.elsewhere = []
@@ -243,6 +248,8 @@ class Bank:
 
     def _list(self, route, query):
         self.queries.append(query)
+        self.times.append((query.get("fromSentDate", [None])[0], query["paginationKey"][0],
+                           time.monotonic()))
         # The run's read of WIDE's older period, which holds no row of these
         # tests, is counted here and not in asked or sizes, so a test counts
         # the reads of the period its rows are in.
@@ -304,6 +311,8 @@ class Bank:
         elif follows and self.paging in ("next", "repeat"):
             model["pagination"] = {"nextPage": "%s?customerId=%s&paginationKey=K%d&pageSize=%d"
                                    % (LIST, query["customerId"][0], start + size, size)}
+            if self.next_tamper:
+                model["pagination"]["nextPage"] = self.next_tamper(model["pagination"]["nextPage"])
         elif follows and self.paging == "foreign":
             model["pagination"] = {"nextPage": "https://example.invalid%s?customerId=%s"
                                    "&paginationKey=K%d&pageSize=%d"
@@ -372,6 +381,8 @@ class Home:
         # One retained period that holds every row here, and one past it
         # that holds none, so the list is read whole in two periods.
         monkeypatch.setattr(site, "_archive_periods", lambda: WIDE)
+        # No wait between half-years (one test keeps a wait of its own).
+        monkeypatch.setattr(site, "_PERIOD_GAP_MS", (0, 0))
         monkeypatch.setattr(site, "_cache", None)
         monkeypatch.setattr(site, "_summary", {})
         monkeypatch.setattr(site, "_remembered", site._Remembered())
@@ -404,6 +415,9 @@ class Home:
                 [c for c in self.bank.customers if c not in self.bank.late]), timeout=10000)
         self.bank.asked = []
         self.bank.sizes = []
+        # The portal's own list request, not one of the run's.
+        self.bank.queries = []
+        self.bank.times = []
         self.bank.loads = 1
 
     def run(self, *flags):
@@ -767,6 +781,46 @@ def test_a_list_whose_end_is_not_known_stops(home, paging, count):
     said = discover_stops(home)
     assert "could not be read whole" in said
     assert home.bank.elsewhere == []
+
+
+@pytest.mark.parametrize("tamper", [
+    # Another customer, another date, a key twice and a key of its own.
+    lambda url: url.replace("customerId=" + CUSTOMER, "customerId=C0000002"),
+    lambda url: url + "&toSentDate=2030-01-01",
+    lambda url: url + "&pageSize=20",
+    lambda url: url + "&participants.participantType=HOLDER",
+], ids=["customer", "date", "repeated_key", "extra_key"])
+def test_a_next_page_that_changes_the_query_stops_the_list(home, tamper):
+    home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(26)]
+    home.bank.next_tamper = tamper
+    said = discover_stops(home)
+    assert "unexpected address" in said
+    # Never asked for.
+    assert home.bank.asked.count("list") == 1
+
+
+def test_a_next_page_that_names_the_same_dates_is_read(home):
+    home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(26)]
+    home.bank.next_tamper = lambda url: url + "&fromSentDate=%s&toSentDate=%s" % WIDE[0][:2]
+    assert home.run("--discover")[0] == 0
+    assert len(home.store("discovery.json")) == 26
+    # The second page carries the half-year's dates once each.
+    second = [q for q in home.bank.queries if q["paginationKey"] == ["K20"]]
+    assert [(q["fromSentDate"], q["toSentDate"]) for q in second] == [
+        ([WIDE[0][0]], [WIDE[0][1]])]
+
+
+def test_half_years_are_asked_apart_and_pages_of_one_together(home, monkeypatch):
+    """No burst of list requests, a wait before each half-year after the
+    first and none between the pages of one."""
+    monkeypatch.setattr(site, "_PERIOD_GAP_MS", (600, 600))
+    home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(26)]
+    assert len(listed_letters(home)) == 26
+    times = home.bank.times
+    assert [(start, key) for start, key, _t in times] == [
+        (WIDE[0][0], "000000000-0"), (WIDE[0][0], "K20"), (WIDE[1][0], "000000000-0")]
+    assert times[1][2] - times[0][2] < 0.5
+    assert times[2][2] - times[1][2] >= 0.55
 
 
 def test_a_message_listed_twice_stops_the_list(home):

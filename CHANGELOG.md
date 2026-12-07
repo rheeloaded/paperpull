@@ -17,9 +17,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   sent dates on every page of a half-year, from @MelleD's own fix. Every
   half-year of BBVA's five-year retention is read, and when the half-year
   past it holds messages every older one is read too, back 25 years, so an
-  older archive is never cut off without a word. Each half-year ends on the day the next
-  one starts, so a message sent on that day is read however the bank
-  counts its end date. Only the dates narrow the list, so a co-holder's or
+  older archive is never cut off without a word. Each older half-year ends
+  on the day the newer one starts, so a message sent on that day is read
+  however the bank counts an end date. The newest ends today, so if the
+  bank leaves out what was sent on an end date, a message sent today is
+  read by the next run. Half-years are asked for one to two seconds apart,
+  never in one burst. Only the dates narrow the list, so a co-holder's or
   an authorized person's documents are listed as before. A half-year that
   does not load, a message named twice outside the day two half-years
   share and a sign-in with more than one customer each stop the listing.

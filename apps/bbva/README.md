@@ -87,10 +87,13 @@ years ends the read when it holds no message. When it holds messages the
 bank kept more than five years, so every older half-year is read too, an
 empty one as well, back 25 years, and an archive that still holds messages
 that far back stops the listing. The log says how far back the list was
-read. The newest half-year ends on today's date in central European
-standard time. Each half-year ends on the day the next one starts, so a message
-sent on that day is read however the bank counts its end date, and a
-message the bank names in both is listed once. Any other message named
+read. Each older half-year ends on the day the newer one starts, so a
+message sent on that day is read however the bank counts an end date, and
+a message the bank names in both is listed once. The newest half-year ends
+on today's date in central European standard time, so if the bank leaves
+out what was sent on an end date, a message sent today is read by the next
+run. The half-years are asked for one to two seconds apart, and the pages
+of one half-year one after another. Any other message named
 twice stops the listing. Each half-year is read 20 messages a page using
 the bank's next-page cursor, with the same dates on every page. A last
 page of exactly 20 with no next page is checked by reading that half-year
