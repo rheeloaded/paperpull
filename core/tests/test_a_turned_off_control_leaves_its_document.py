@@ -914,14 +914,14 @@ def _santander_row(off):
 
 
 def _how(app: str, function: str, monkeypatch):
+    """The app's own press path, the page that shows its control, and the
+    row it sits in, for each press that leaves its document."""
     if (app, function) == ("santander", "download_document"):
         def download(site, page, out, staging, trace):
             monkeypatch.setattr(site, "is_postbox", lambda page: True)
             return site.download_document(page, "Abrechnung 06/26", "2026-06-30", out)
 
         return "santander_site", download, _santander_row, "June 30, 2026"
-    """The app's own press path, the page that shows its control, and the
-    row it sits in, for each press that leaves its document."""
     if function == "_catch_pdf":
         return "%s_site" % app, _catch_pdf, _button, "June 30, 2026"
     if (app, function) == ("alpaca", "_press"):

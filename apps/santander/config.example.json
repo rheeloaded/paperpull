@@ -3,7 +3,7 @@
   "owner_in_filename": false,
   "output_dir": ".",
   "profile_dir": "./santander-browser-profile",
-  "cdp_url": "http://127.0.0.1:9333",
+  "cdp_url": "http://127.0.0.1:9335",
   "document_types": [
     "Statement",
     "Credit Card Statement",

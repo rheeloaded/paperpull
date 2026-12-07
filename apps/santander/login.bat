@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-rem  login.bat          -> your account (config.json, port 9333)
+rem  login.bat          -> your account (config.json, port 9335)
 rem  login.bat spouse   -> config.spouse.json (own folders, profile, port)
 if "%~1"=="" (set "CFG=") else (set "CFG=--config config.%~1.json")
 echo ============================================================
@@ -10,13 +10,14 @@ if not "%~1"=="" echo Account: %~1
 echo.
 echo A browser window with a profile of its own will open. Then:
 echo   1. Sign in to Santander 1Plus Visa Card (answer any code it sends yourself).
-echo   2. Open the page with your documents on it.
+echo   2. Open Postbox, select Alle Dokumente and clear any filter.
 echo   3. LEAVE THAT BROWSER WINDOW OPEN - do not close it.
-echo   4. Then press Record steps in the panel and click to one document.
+echo   4. Then run:  paperpull santander pilot --max-docs 1
 if not "%~1"=="" echo      For this account, add  --account %~1
 echo.
-echo READ-ONLY. This first build presses nothing on the bank's pages.
-echo It never pays, transfers money, trades, or changes any setting.
+echo READ-ONLY. The only thing it presses is a document's own download
+echo button in Postbox. It never pays, transfers money, trades, or changes
+echo any setting.
 echo.
 rem This app's own Python when setup.bat made one. Otherwise, in a
 rem checkout, the one setup-all.bat made for every app in gui\.venv, once

@@ -247,7 +247,7 @@ class App:
         saved session - so nothing is duplicated in the launcher scripts. You
         sign in, and the tool attaches afterwards.
         """
-        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9333")
+        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9335")
         profile = self.config["profile_dir"]
         url = site.URLS.get("login") or site.URLS["home"]
         name = browser_launcher.open_signin_browser(profile, port, url,
@@ -411,6 +411,12 @@ class App:
                 raise
             except site.ListStopped as error:
                 self._stop_listing(error)
+            except site.LeftAlone as left:
+                # This one document is left and the run goes on, since a
+                # title is not the control and the next row is not like it.
+                self._record(doc, State.FAILED, notes="Left for a download by hand")
+                self.stats["failed"] += 1
+                print(f"  Left alone. {left}")
             except Exception as e:
                 kind = failure.error_kind(e)
                 log.warning("Document failed (%s)", kind)
@@ -797,17 +803,17 @@ class App:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Local supervised Santander 1Plus Visa Card document downloader "
-                    "(read-only, not built yet)")
+                    "(read-only)")
     for name, help_text in [
             ("login", "check the connection to your browser"),
-            ("discover", "not built yet, says so and stops"),
-            ("pilot", "not built yet, says so and stops"),
-            ("all", "not built yet, says so and stops"),
-            ("resume", "nothing is listed yet, says so and stops"),
+            ("discover", "list the Postbox documents without downloading"),
+            ("pilot", "list, then download a few documents to check"),
+            ("all", "list, then download every document in scope"),
+            ("resume", "carry on with the documents a stopped run left"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
             ("diagnose", "survey the open page (no downloads, nothing pressed)"),
-            ("record", "record your own path to a document, so this app can be built (downloads nothing)"),
+            ("record", "record your own path to a document, so this app can be repaired (downloads nothing)"),
             ]:
         ap.add_argument(f"--{name}", action="store_true", help=help_text)
     ap.add_argument("--apply", action="store_true",

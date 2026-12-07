@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **Santander 1Plus Visa Card, the Openbank Postbox (#177).** It reads Alle
+  Dokumente in the Postbox at meine.openbank.de and saves each PDF by its
+  own row's download button, once the row's date, title and card still
+  match the list, so two cards with a statement on the same day each keep
+  their own. A Postbox with a further page or a show-more button stops the
+  list, and a document whose title reads like an account action is left
+  for a download by hand while the run goes on. It signs in on port 9335.
+  Thanks to @MelleD, who wrote it and ran it on their own account (#279).
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a

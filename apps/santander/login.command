@@ -28,8 +28,8 @@ echo 'Santander 1Plus Visa Card Documents - sign in'
 echo '============================================================'
 echo 'A browser window with a profile of its own will open. Then:'
 echo '1. Sign in to Santander 1Plus Visa Card (answer any code it sends yourself)'
-echo '2. Open the page with your documents on it'
+echo '2. Open Postbox, select Alle Dokumente and clear any filter'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then press Record steps in the panel and click to one document'
+echo '4. Then run:  ./paperpull santander pilot --max-docs 1'
 
 "$PY" santander_docs.py --open-browser $CFG

@@ -38,6 +38,12 @@ class SessionExpired(ListStopped):
     """The portal shows its sign-in page."""
 
 
+class LeftAlone(RuntimeError):
+    """One document this app will not take, while the run goes on to the
+    next. Its title reads like an account action, so its row is not
+    pressed, and the person downloads it by hand."""
+
+
 def is_safe_url(url: str) -> bool:
     """True only for an https URL on one of this provider's own hosts.
 
@@ -218,6 +224,14 @@ PRODUCT = 'div[class*="postboxItem__alephPostboxProductName___"]'
 ACCOUNT = 'div[class*="postboxItem__alephPostboxIBAN___"]'
 DOWNLOAD = 'div[class*="postboxItem__downloadIcon___"] > button'
 ALL_DOCUMENTS = "Alle Dokumente"
+# A control that would show more rows or a further page. This app presses
+# none of them, so a Postbox that shows one is not read whole and the list
+# stops, as ING's does.
+MORE_LABEL = re.compile(
+    r"^\s*(?:(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+\w+)?\s+(?:anzeigen|laden)|"
+    r"(?:load|show)\s+(?:more|older)(?:\s+\w+)?|"
+    r"weiter|n(?:ä|ae)chste(?:\s+seite)?|next(?:\s+page)?)\s*$", re.I)
+PAGER = '[class*="pagination" i], nav[aria-label*="seite" i], nav[aria-label*="page" i]'
 
 
 def is_postbox(page) -> bool:
@@ -241,6 +255,11 @@ def _postbox(page):
         raise ListStopped("Select Alle Dokumente in Postbox and clear any filters.")
     if postbox.get_by_role("checkbox", checked=True).count():
         raise ListStopped("Clear the Postbox checkbox filter before continuing.")
+    more = [control for role in ("button", "link")
+            for control in postbox.get_by_role(role, name=MORE_LABEL).all()]
+    if any(control.is_visible() for control in more + postbox.locator(PAGER).all()):
+        raise ListStopped("The Postbox shows a further page or a show-more control, "
+                          "which this app does not press, so its list is not read whole.")
     return postbox
 
 
@@ -309,7 +328,9 @@ def download_document(page, title, date, path, *, occurrence=0, account="") -> b
     # row and the download-specific container observed in the recording.
     active_label = postbox.locator(f"{NAVIGATION} {ACTIVE} > button").inner_text()
     if not is_safe_control(f"{active_label} {title}"):
-        raise ListStopped("The Postbox row resembles an account action.")
+        # One title, not the list. The documents after it are still taken.
+        raise LeftAlone("Its title reads like an account action, so its row was not pressed. "
+                        "Download it by hand from Postbox.")
     button = row.locator(DOWNLOAD + ":visible")
     if button.count() != 1 or not is_postbox(page):
         raise ListStopped("The document's download button changed.")
