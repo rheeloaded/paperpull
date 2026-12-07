@@ -16,6 +16,8 @@ import base64
 import io
 import json
 import sys
+import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -37,6 +39,11 @@ PORTAL = "https://web.bbva.de"
 API = "https://de-net.bbva.com"
 LIST = "/notifications/v0/virtual-mails"
 CUSTOMER = "C0000001"
+# The periods a run reads unless a test says otherwise (Home), one retained
+# period holding every row of these tests and one past it holding none.
+WIDE = [("1900-01-01", "2999-12-31", True), ("1800-01-01", "1900-01-01", False)]
+# The app's own periods, kept before Home replaces them.
+ARCHIVE_PERIODS = site._archive_periods
 
 # Playwright's own Chromium, never a browser installed on this computer,
 # with every name resolved to nowhere so a request the route does not
@@ -155,6 +162,21 @@ class Bank:
         self.unlisted = {}
         self.loads = 0
         self.sizes = []
+        # How the bank reads a list request's sent dates. "inclusive" keeps
+        # a row sent on either day, "exclusive" leaves out one sent on
+        # toSentDate (a date read as its midnight), and None ignores both.
+        self.dated = "inclusive"
+        # Every list request's (fromSentDate, toSentDate, paginationKey),
+        # and every list request's whole query.
+        self.archive_queries = []
+        self.queries = []
+        # A period's fromSentDate whose list request answers 500.
+        self.refuse_from = None
+        self.probes = 0
+        # Each list request's (fromSentDate, paginationKey, monotonic time).
+        self.times = []
+        # Changes a next page's query string before it is sent.
+        self.next_tamper = None
         self.asked = []
         self.fetched = []
         self.elsewhere = []
@@ -225,7 +247,18 @@ class Bank:
                              headers={"Access-Control-Allow-Origin": PORTAL})
 
     def _list(self, route, query):
+        self.queries.append(query)
+        self.times.append((query.get("fromSentDate", [None])[0], query["paginationKey"][0],
+                           time.monotonic()))
+        # The run's read of WIDE's older period, which holds no row of these
+        # tests, is counted here and not in asked or sizes, so a test counts
+        # the reads of the period its rows are in.
+        if query.get("fromSentDate") == [WIDE[1][0]] and "list" not in self.refuse:
+            self.probes += 1
+            return self._send(route, 200, "application/json", json.dumps({"data": []}))
         self.asked.append("list")
+        if self.refuse_from and query.get("fromSentDate") == [self.refuse_from]:
+            return self._send(route, 500, "text/html", "no")
         if "list" in self.refuse:
             return self._send(route, self.refuse["list"], "text/html", "no")
         key = query["paginationKey"][0]
@@ -242,6 +275,14 @@ class Bank:
         if reread == "ignore_size":
             size = 20
         rows = self.rows
+        if "fromSentDate" in query:
+            start_date, = query["fromSentDate"]
+            end_date, = query["toSentDate"]
+            self.archive_queries.append((start_date, end_date, key))
+            if self.dated == "inclusive":
+                rows = [row for row in rows if start_date <= row["sendDate"][:10] <= end_date]
+            elif self.dated == "exclusive":
+                rows = [row for row in rows if start_date <= row["sendDate"][:10] < end_date]
         if reread == "changed":
             rows = [dict(rows[0], id=rows[0]["id"] + "x")] + rows[1:]
         if reread == "grown":
@@ -270,6 +311,8 @@ class Bank:
         elif follows and self.paging in ("next", "repeat"):
             model["pagination"] = {"nextPage": "%s?customerId=%s&paginationKey=K%d&pageSize=%d"
                                    % (LIST, query["customerId"][0], start + size, size)}
+            if self.next_tamper:
+                model["pagination"]["nextPage"] = self.next_tamper(model["pagination"]["nextPage"])
         elif follows and self.paging == "foreign":
             model["pagination"] = {"nextPage": "https://example.invalid%s?customerId=%s"
                                    "&paginationKey=K%d&pageSize=%d"
@@ -335,6 +378,11 @@ class Home:
         monkeypatch.setattr(docs.App, "_on_its_site", lambda app: self.page)
         monkeypatch.setattr(docs.App, "close", lambda app: None)
         monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
+        # One retained period that holds every row here, and one past it
+        # that holds none, so the list is read whole in two periods.
+        monkeypatch.setattr(site, "_archive_periods", lambda: WIDE)
+        # No wait between half-years (one test keeps a wait of its own).
+        monkeypatch.setattr(site, "_PERIOD_GAP_MS", (0, 0))
         monkeypatch.setattr(site, "_cache", None)
         monkeypatch.setattr(site, "_summary", {})
         monkeypatch.setattr(site, "_remembered", site._Remembered())
@@ -367,6 +415,9 @@ class Home:
                 [c for c in self.bank.customers if c not in self.bank.late]), timeout=10000)
         self.bank.asked = []
         self.bank.sizes = []
+        # The portal's own list request, not one of the run's.
+        self.bank.queries = []
+        self.bank.times = []
         self.bank.loads = 1
 
     def run(self, *flags):
@@ -569,6 +620,132 @@ def test_a_named_photo_is_counted_and_never_fetched(home):
 
 # -- the list is whole or it is not called whole --------------------------------
 
+def on_the_day(monkeypatch, today=date(2026, 12, 7)):
+    """The app's own periods as a run on `today` reads them."""
+    monkeypatch.setattr(site, "_archive_periods", lambda: ARCHIVE_PERIODS(today))
+
+
+def listed_letters(home) -> list:
+    return sorted(row["item_id"] for row in site.collect_documents(home.page, details=False))
+
+
+def test_archive_keeps_filters_on_page_two_and_reads_past_an_empty_half_year(home, monkeypatch):
+    """MelleD's #209. The list without dates held only its newest messages,
+    and a later page must keep the period's dates."""
+    on_the_day(monkeypatch)
+    home.bank.rows = [letter("D%02d" % n, day="2026-09-01") for n in range(21)] + [
+        letter("OLD", day="2025-09-09")]
+    assert len(listed_letters(home)) == 22
+    newest = ("2026-07-01", "2026-12-07")
+    assert home.bank.archive_queries[:4] == [
+        (*newest, "000000000-0"), (*newest, "K20"),
+        ("2026-01-01", "2026-07-01", "000000000-0"), ("2025-07-01", "2026-01-01", "000000000-0")]
+
+
+def test_no_list_request_narrows_the_postfach_by_participant(home, monkeypatch):
+    """A participant filter could leave out a co-holder's or an authorized
+    person's documents, so a list request carries only its dates."""
+    on_the_day(monkeypatch)
+    home.bank.rows = [letter("D1", day="2026-11-02"), letter("D2", day="2026-03-03")]
+    assert listed_letters(home) == ["document:D1", "document:D2"]
+    keys = {key for query in home.bank.queries for key in query}
+    assert keys <= {"customerId", "paginationKey", "pageSize", "fromSentDate", "toSentDate"}
+
+
+def test_a_message_past_five_years_has_every_older_half_year_read(home, monkeypatch):
+    """A cap at five years left an older archive out without a word. A
+    half-year past the five that holds messages says the bank kept more, so
+    every older one is read, a quiet one between too."""
+    on_the_day(monkeypatch)
+    home.bank.rows = [letter("NEW", day="2026-11-02"), letter("OLD", day="2021-03-03"),
+                      letter("OLDER", day="2020-10-10"), letter("GAP", day="2010-10-10")]
+    assert listed_letters(home) == ["document:GAP", "document:NEW", "document:OLD",
+                                    "document:OLDER"]
+    assert min(start for start, _end, _key in home.bank.archive_queries) == "2001-01-01"
+
+
+def test_the_read_ends_at_the_first_empty_half_year_past_five_years(home, monkeypatch):
+    """Every half-year of the five is read, an empty one too, and the first
+    one past them that holds nothing ends the read."""
+    on_the_day(monkeypatch)
+    home.bank.rows = [letter("NEW", day="2026-11-02"), letter("FIVE", day="2021-12-15")]
+    assert listed_letters(home) == ["document:FIVE", "document:NEW"]
+    starts = [start for start, _end, key in home.bank.archive_queries if key == "000000000-0"]
+    assert starts[-1] == "2021-01-01" and len(starts) == 12
+
+
+@pytest.mark.parametrize("today,newest,last_retained", [
+    (date(2026, 1, 1), ("2026-01-01", "2026-01-01"), ("2021-01-01", "2021-07-01")),
+    (date(2026, 6, 30), ("2026-01-01", "2026-06-30"), ("2021-01-01", "2021-07-01")),
+    (date(2026, 7, 1), ("2026-07-01", "2026-07-01"), ("2021-07-01", "2022-01-01")),
+    (date(2026, 12, 31), ("2026-07-01", "2026-12-31"), ("2021-07-01", "2022-01-01")),
+    (date(2028, 2, 29), ("2028-01-01", "2028-02-29"), ("2023-01-01", "2023-07-01")),
+])
+def test_the_half_years_meet_end_to_end_from_any_day(today, newest, last_retained):
+    periods = ARCHIVE_PERIODS(today)
+    assert periods[0] == (*newest, True)
+    # Each older half-year ends on the day the newer one starts.
+    assert all(older[1] == newer[0] for newer, older in zip(periods, periods[1:]))
+    retained = [p[:2] for p in periods if p[2]]
+    assert retained[-1] == last_retained
+    assert all(p[2] for p in periods[:len(retained)])
+    # Five years back from the 1st of today's month, and no further.
+    oldest = date(today.year - 5, today.month, 1).isoformat()
+    assert retained[-1][0] <= oldest < retained[-1][1]
+    assert periods[-1][0] == "%d-01-01" % (today.year - 25)
+
+
+def test_an_archive_that_reaches_the_oldest_period_read_stops_the_list(home, monkeypatch):
+    """Messages in every half-year down to the oldest one the app reads say
+    nothing of what is older, so the list is not called whole."""
+    on_the_day(monkeypatch)
+    home.bank.rows = [letter("D%d%d" % (year, half), day="%d-%s" % (year, ("03-03", "09-09")[half]))
+                      for year in range(2026, 2000, -1) for half in (1, 0)]
+    said = discover_stops(home)
+    assert "goes back further" in said
+
+
+def test_a_message_sent_on_a_periods_last_day_is_listed_when_the_bank_ends_before_it(
+        home, monkeypatch):
+    """A bank that reads toSentDate as that day's midnight left out every
+    message sent on a half-year's last day, on every run."""
+    on_the_day(monkeypatch)
+    home.bank.dated = "exclusive"
+    home.bank.rows = [letter("D1", day="2026-12-01"), letter("D2", day="2026-06-30"),
+                      letter("D3", day="2025-12-31"), letter("D4", day="2025-06-30")]
+    assert listed_letters(home) == ["document:D1", "document:D2", "document:D3", "document:D4"]
+
+
+def test_a_message_on_the_day_two_periods_share_is_listed_once(home, monkeypatch):
+    on_the_day(monkeypatch)
+    home.bank.rows = [letter("D1", day="2026-07-01"),
+                      message("M1", day="2026-01-01T09:15:00Z", attachments=[inline("F1")]),
+                      letter("D3", day="2025-07-01")]
+    code, _said = home.run("--discover")
+    assert code == 0
+    assert home.listed_whole()
+    assert len(home.store("discovery.json")) == 3
+
+
+def test_a_bank_that_ignores_the_dates_stops_the_list(home, monkeypatch):
+    on_the_day(monkeypatch)
+    home.bank.dated = None
+    home.bank.rows = [letter("D1", day="2026-11-02"), letter("D2", day="2026-03-03")]
+    said = discover_stops(home)
+    assert "repeated a message" in said
+
+
+@pytest.mark.parametrize("refused", ["2024-01-01", "2021-01-01"])
+def test_a_period_that_will_not_load_is_never_read_as_empty(home, monkeypatch, refused):
+    """One of the five years, and the first past them, whose emptiness
+    would end the read."""
+    on_the_day(monkeypatch)
+    home.bank.rows = [letter("D1", day="2026-11-02"), letter("D2", day="2024-03-03")]
+    home.bank.refuse_from = refused
+    said = discover_stops(home)
+    assert "could not be read whole" in said
+
+
 def test_a_list_of_two_pages_is_read_to_its_end(home):
     """The contributor's own shape, 26 documents on two pages."""
     home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(26)]
@@ -576,6 +753,8 @@ def test_a_list_of_two_pages_is_read_to_its_end(home):
     assert code == 0
     assert len(home.store("discovery.json")) == 26
     assert home.bank.asked.count("list") == 2
+    # Then the period past it, empty, which ends the read.
+    assert home.bank.probes == 1
     assert home.listed_whole()
 
 
@@ -602,6 +781,46 @@ def test_a_list_whose_end_is_not_known_stops(home, paging, count):
     said = discover_stops(home)
     assert "could not be read whole" in said
     assert home.bank.elsewhere == []
+
+
+@pytest.mark.parametrize("tamper", [
+    # Another customer, another date, a key twice and a key of its own.
+    lambda url: url.replace("customerId=" + CUSTOMER, "customerId=C0000002"),
+    lambda url: url + "&toSentDate=2030-01-01",
+    lambda url: url + "&pageSize=20",
+    lambda url: url + "&participants.participantType=HOLDER",
+], ids=["customer", "date", "repeated_key", "extra_key"])
+def test_a_next_page_that_changes_the_query_stops_the_list(home, tamper):
+    home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(26)]
+    home.bank.next_tamper = tamper
+    said = discover_stops(home)
+    assert "unexpected address" in said
+    # Never asked for.
+    assert home.bank.asked.count("list") == 1
+
+
+def test_a_next_page_that_names_the_same_dates_is_read(home):
+    home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(26)]
+    home.bank.next_tamper = lambda url: url + "&fromSentDate=%s&toSentDate=%s" % WIDE[0][:2]
+    assert home.run("--discover")[0] == 0
+    assert len(home.store("discovery.json")) == 26
+    # The second page carries the half-year's dates once each.
+    second = [q for q in home.bank.queries if q["paginationKey"] == ["K20"]]
+    assert [(q["fromSentDate"], q["toSentDate"]) for q in second] == [
+        ([WIDE[0][0]], [WIDE[0][1]])]
+
+
+def test_half_years_are_asked_apart_and_pages_of_one_together(home, monkeypatch):
+    """No burst of list requests, a wait before each half-year after the
+    first and none between the pages of one."""
+    monkeypatch.setattr(site, "_PERIOD_GAP_MS", (600, 600))
+    home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(26)]
+    assert len(listed_letters(home)) == 26
+    times = home.bank.times
+    assert [(start, key) for start, key, _t in times] == [
+        (WIDE[0][0], "000000000-0"), (WIDE[0][0], "K20"), (WIDE[1][0], "000000000-0")]
+    assert times[1][2] - times[0][2] < 0.5
+    assert times[2][2] - times[1][2] >= 0.55
 
 
 def test_a_message_listed_twice_stops_the_list(home):
@@ -1776,14 +1995,16 @@ def test_one_settled_customer_with_an_empty_postfach_is_listed_whole(home):
 
 
 def test_the_settle_wait_sends_no_request(home):
-    """N1, N2. The list pages are the only requests to the API, as before."""
+    """N1, N2. The list pages are the only requests to the API, as before,
+    the period's one page and the empty period past it."""
     home.bank.rows = [letter("D3", "Kontoauszug 3", "2031-04-02"),
                       letter("D2", "Kontoauszug 2", "2031-03-02"), letter("D1")]
     home.bank.requests = []
     assert home.run("--discover")[0] == 0
     assert home.bank.sizes == [(20, "000000000-0")]
     assert [path for method, host, path in home.bank.requests
-            if host == "de-net.bbva.com"] == [LIST]
+            if host == "de-net.bbva.com"] == [LIST, LIST]
+    assert home.bank.probes == 1
     assert {method for method, host, path in home.bank.requests} == {"GET"}
     assert home.bank.elsewhere == []
 

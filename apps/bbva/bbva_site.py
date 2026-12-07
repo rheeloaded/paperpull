@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import random
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import re
 from typing import Optional
@@ -593,7 +593,7 @@ async (args) => {
     // held still (settled above). One sign-in may hold several, and only
     // one has been seen, so more than one is refused rather than read the
     // first alone, and an empty one is never asked for.
-    const firstPage = (size = pageSize) => {
+    const firstPage = (size = pageSize, period = null) => {
       const customers = settled || [];
       if (!customers.length) fail("Open the BBVA Postfach and wait for the list");
       if (customers.length > 1) fail("The sign-in shows more than one customer");
@@ -601,6 +601,12 @@ async (args) => {
       const first = new URL(listPath, api);
       first.search = new URLSearchParams({customerId: customers[0],
         paginationKey: "000000000-0", pageSize: String(size)});
+      // A period's sent dates and nothing else. A participant filter could
+      // leave out what a co-holder or an authorized person was sent.
+      if (period) {
+        first.searchParams.set("fromSentDate", period[0]);
+        first.searchParams.set("toSentDate", period[1]);
+      }
       return first;
     };
     const readPdf = async model => {
@@ -732,9 +738,9 @@ async (args) => {
     if (args.op !== "collect") fail("Unknown Postfach operation");
     // The whole list read from its start, `size` messages a page, with
     // whether it ended on a page as full as asked (true) or a short one.
-    const readList = async size => {
-      let url = firstPage(size);
-      const customer = url.searchParams.get("customerId");
+    const readList = async (size, period) => {
+      const first = firstPage(size, period);
+      let url = first;
       const seen = new Set();
       const found = new Map();
       for (let n = 0; ; n++) {
@@ -755,30 +761,90 @@ async (args) => {
         // Only a short page is known to be the last. A full one with no
         // next page could be a renamed field as well as the end.
         if (!next) return {found, full: model.data.length === size};
-        url = new URL(next, api);
-        if (url.pathname !== listPath || !allowed(url) ||
-            url.searchParams.get("customerId") !== customer ||
-            !url.searchParams.get("paginationKey") ||
-            [...url.searchParams.keys()].some(key => !["customerId", "paginationKey", "pageSize"].includes(key)))
+        const nextUrl = new URL(next, api);
+        const cursor = nextUrl.searchParams.get("paginationKey");
+        if (nextUrl.pathname !== listPath || !allowed(nextUrl) || !cursor ||
+            nextUrl.searchParams.getAll("paginationKey").length !== 1 ||
+            nextUrl.searchParams.get("customerId") !== first.searchParams.get("customerId") ||
+            [...nextUrl.searchParams].some(([key, value]) => key !== "paginationKey" &&
+              (nextUrl.searchParams.getAll(key).length !== 1 || first.searchParams.get(key) !== value)))
           fail("The next Postfach page has an unexpected address");
+        // Some pagination links omit the active filters. Every request
+        // after the first keeps the original query and changes only its cursor.
+        url = new URL(first);
+        url.searchParams.set("paginationKey", cursor);
       }
     };
-    const first = await readList(pageSize);
-    const messages = first.found;
-    let again = null;
-    if (first.full) {
-      // A last page of exactly 20 with no next page. The list is read once
-      // more from its start, 19 a page, which ends on a short page unless
-      // the list holds a multiple of 380. That short page is the end, and
-      // only when the second read holds the very same messages. A bank
-      // that ignores 19 sends a page longer than asked, a renamed next
-      // field leaves a full page of 19 with no next, and a list that
-      // changed between the reads differs, and each stops as before.
-      again = await readList(pageSize - 1);
-      if (again.full) fail("The Postfach did not say whether its list goes on");
-      if (again.found.size !== messages.size || [...messages.keys()].some(id => !again.found.has(id)))
-        fail("The Postfach list changed while it was read");
+    // The periods Python names (_archive_periods), newest first, each
+    // [fromSentDate, toSentDate, retained]. An older period ends on the day
+    // the newer one starts, so a message sent that day is read whatever
+    // the bank takes toSentDate to mean. Every retained period, the bank's
+    // five years, is read, an empty one too. The first period past them
+    // that holds no message ends the read. One that holds messages says
+    // the bank kept more than five years, so every period after it is read
+    // too, an empty one as well, and messages in the oldest period named
+    // stop the list, since what is older is unknown.
+    const day = /^\d{4}-\d{2}-\d{2}$/;
+    const periods = Array.isArray(args.periods) ? args.periods : [];
+    if (!periods.length || periods.some(p => !Array.isArray(p) || p.length !== 3 ||
+        !day.test(p[0]) || !day.test(p[1]) || typeof p[2] !== "boolean"))
+      fail("The Postfach did not return a complete list");
+    const messages = new Map();
+    const flagsById = new Map();
+    const periodOf = new Map();
+    let reached = null;
+    let older = false;
+    // A wait of args.gap ms, a random time between its two ends, before
+    // every half-year after the first, so the list is not asked for in one
+    // burst. The pages of one half-year follow each other as before.
+    const gap = Array.isArray(args.gap) && args.gap.length === 2 &&
+      args.gap.every(ms => Number.isFinite(ms) && ms >= 0 && ms <= 10000) && args.gap[0] <= args.gap[1]
+      ? args.gap : [1000, 2000];
+    for (const [index, period] of periods.entries()) {
+      if (index > 0 && gap[1] > 0)
+        await new Promise(resolve => setTimeout(resolve, gap[0] + Math.random() * (gap[1] - gap[0])));
+      const first = await readList(pageSize, period);
+      let again = null;
+      if (first.full) {
+        // A last page of exactly 20 with no next page. The period is read
+        // once more from its start, 19 a page, which ends on a short page
+        // unless the period holds a multiple of 380. That short page is
+        // the end, and only when the second read holds the very same
+        // messages. A bank that ignores 19, a renamed next field and a
+        // list that changed between the reads each stop.
+        again = await readList(pageSize - 1, period);
+        if (again.full) fail("The Postfach did not say whether its list goes on");
+        if (again.found.size !== first.found.size ||
+            [...first.found.keys()].some(id => !again.found.has(id)))
+          fail("The Postfach list changed while it was read");
+      }
+      let fresh = 0;
+      for (const [id, row] of first.found) {
+        const reads = again ? [row, again.found.get(id)] : [row];
+        if (messages.has(id)) {
+          // Read again only on the day this period shares with the newer
+          // one, give or take a day for the bank's time zone. Any other
+          // repeat is a bank that did not filter by these dates.
+          const sent = typeof row?.sendDate === "string" && day.test(row.sendDate.slice(0, 10))
+            ? Date.parse(row.sendDate.slice(0, 10) + "T00:00:00Z") : NaN;
+          const edge = Date.parse(period[1] + "T00:00:00Z");
+          if (periodOf.get(id) !== index - 1 || !(Math.abs(sent - edge) <= 86400000))
+            fail("The Postfach repeated a message");
+          flagsById.get(id).push(...reads);
+          continue;
+        }
+        messages.set(id, row);
+        flagsById.set(id, reads);
+        periodOf.set(id, index);
+        fresh++;
+      }
+      if (period[2]) continue;
+      if (index === periods.length - 1) {
+        if (!fresh) reached = period[0];
+      } else if (fresh) older = true;
+      else if (!older) { reached = period[0]; break; }
     }
+    if (reached === null) fail("The Postfach goes back further than PaperPull reads");
     const items = new Map();
     const rows = [];
     const listed = [];
@@ -786,10 +852,9 @@ async (args) => {
     // Each row's flags from every read of the list, so Python opens only a
     // row every read says is read, and the names of the rows' fields, never
     // their values, for Diagnose.
-    const reads = again ? [messages, again.found] : [messages];
     const fieldNames = new Set();
-    for (const read of reads)
-      for (const row of read.values())
+    for (const reads of flagsById.values())
+      for (const row of reads)
         for (const key of Object.keys(row && typeof row === "object" ? row : {}))
           if (/^[A-Za-z0-9_]{1,64}$/.test(key) && fieldNames.size < 200) fieldNames.add(key);
     // Python's FLAG_CANDIDATES, in lower case (test_read_flag holds the two
@@ -816,7 +881,7 @@ async (args) => {
       }
     }
     for (const [id, row] of messages) {
-      const flags = reads.map(read => flagsOf(read.get(id)));
+      const flags = flagsById.get(id).map(flagsOf);
       if (row.origin === "CORRESPONDENCE") {
         const doc = segment(row.document?.id);
         const key = "document:" + doc;
@@ -847,7 +912,8 @@ async (args) => {
       }
     }
     window[stateKey] = {items, messages: new Set(listed.map(m => m.id)), opened: new Set()};
-    return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), candidates: flagSeen};
+    return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), candidates: flagSeen,
+      reached};
   } catch (error) {
     if (ppRefused(error)) throw error;
     const message = String(error?.message || "");
@@ -863,7 +929,8 @@ async (args) => {
       "The Postfach did not say whether its list goes on", "The Postfach refused this document",
       "The Postfach list changed while it was read", "The Postfach does not show this message as read",
       "The Postfach list did not hold still on one customer",
-      "The page holds too many loaded files to count its customers"
+      "The page holds too many loaded files to count its customers",
+      "The Postfach goes back further than PaperPull reads"
     ];
     return {ok: false, expired: message === "SESSION_EXPIRED",
       error: fixed.includes(message) ? message : "The BBVA Postfach request failed"};
@@ -891,12 +958,50 @@ _candidates = {}
 _not_opened = {}
 
 
+# The years BBVA keeps the Postfach, every one of them read on every run,
+# and the years back the read may go while older half-years still hold
+# messages. An archive still holding messages that far back stops the list.
+_RETAINED_YEARS = 5
+_OLDEST_YEARS = 25
+# The wait between two half-years of one list read, in ms, a random time
+# between the two, measured on the page.
+_PERIOD_GAP_MS = (1000, 2000)
+
+
+def _half_start(day):
+    return date(day.year, 1 if day.month <= 6 else 7, 1)
+
+
+def _archive_periods(today=None):
+    """The calendar half-years the Postfach is read in, newest first, each
+    (fromSentDate, toSentDate, retained). The newest ends today, and each
+    older one ends on the day the newer one starts, so a message sent that
+    day is read whether the bank reads toSentDate as that whole day or as
+    its midnight. Retained says the half-year reaches into the bank's five
+    years. The half-years go back to 1 January twenty-five years ago.
+    Today is the bank's, central European standard time, so a run in a time
+    zone behind it does not end the newest half-year a day early."""
+    today = today or (datetime.now(timezone.utc) + timedelta(hours=1)).date()
+    oldest = date(today.year - _RETAINED_YEARS, today.month, 1)
+    floor = date(today.year - _OLDEST_YEARS, 1, 1)
+    start = _half_start(today)
+    periods = [(start.isoformat(), today.isoformat(), True)]
+    while start > floor:
+        older = _half_start(start - timedelta(days=1))
+        periods.append((older.isoformat(), start.isoformat(), start > oldest))
+        start = older
+    return periods
+
+
 def _execute(page, operation, stop=ListStopped, **values):
     """The in-page bridge's answer to one operation. A signed-out answer
     raises SessionExpired, and any other failure raises `stop`, ListStopped
     for the list and NoFile for one document's download."""
     if not is_safe_url(page.url or ""):
         raise SessionExpired("Open the signed-in BBVA tab.")
+    if operation == "collect":
+        values["periods"] = [list(period) for period in _archive_periods()]
+        values["gap"] = list(_PERIOD_GAP_MS)
     try:
         result = intake.evaluate(page, _API_JS, {"op": operation, "settle": _SETTLE_MS,
                                                  "bound": _SETTLE_BOUND_MS, "raised": _RAISED_BUFFER,
@@ -1381,6 +1486,12 @@ def listed_rows(page, config=None, fresh=False, scope=None):
             raise ListStopped("the document list could not be read")
         if not all(isinstance(r, dict) for r in raw + messages):
             raise ListStopped("the document list could not be read")
+        # How far back the list was read, where a half-year past the bank's
+        # five years held no message (_archive_periods).
+        reached = result.get("reached")
+        if isinstance(reached, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", reached):
+            log.info("The Postfach was read back to %s, where a half-year past BBVA's "
+                     "five years held no message.", reached)
         names = result.get("fields")
         _fields = sorted({n for n in names if isinstance(n, str)}) if isinstance(names, list) else []
         _candidates = result.get("candidates") if isinstance(result.get("candidates"), dict) else {}
