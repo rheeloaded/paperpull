@@ -382,17 +382,12 @@ class App:
             # opened is sent to the sign-in page.
             site.open_sign_in(page)
         challenge = site.detect_security_challenge(page)
-        box, why = None, None
-        if not challenge and site.on_mailbox(page) and not site.looks_signed_out(page):
-            try:
-                box = site.hear(page)
-            except (site.NotThere, site.SessionExpired, site.ListStopped) as e:
-                why = e
+        listed, why = self._login_look(page, challenge)
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
-        elif box is not None:
+        elif listed:
             print("Success: the mailbox answered, with %d document(s), %d of them read."
-                  % (box.counts["documents"], box.counts["read"]))
+                  % (listed.counts["documents"], listed.counts["read"]))
             print(f"Keep that window OPEN on the mailbox, then {after_sign_in()}.")
         elif not site.is_safe_url(page.url or ""):
             print("Connected, but no tab is on scalable.capital. Open it in that")
@@ -409,6 +404,18 @@ class App:
             print("whether you are signed in. Open the mailbox (Postfach) in that")
             print("window, then run Login again.")
         self.close()
+
+    def _login_look(self, page, challenge):
+        """Login's one look at the mailbox, as (the mailbox the page's own
+        list call answered with, or None, and why it did not answer, or
+        None). The mailbox is not asked for at all on a check, off the
+        mailbox or on a sign-in page."""
+        if challenge or not site.on_mailbox(page) or site.looks_signed_out(page):
+            return None, None
+        try:
+            return site.hear(page), None
+        except (site.NotThere, site.SessionExpired, site.ListStopped) as e:
+            return None, e
 
     def _in_scope(self, doc: Document) -> bool:
         a = self.args
