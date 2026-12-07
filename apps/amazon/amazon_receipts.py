@@ -747,7 +747,14 @@ class App:
             print("them. Look at the browser window. If Amazon is asking you to type")
             print("characters or solve a puzzle, or asking you to sign in, answer it")
             print("there yourself. I will NOT attempt to bypass it.")
-            self.write_failure("open the order list", "the order list did not appear")
+            # Which year it was and what Amazon's own count showed, as yes
+            # or no and counts, which #207's files could not say.
+            try:
+                counted = {"order_count": site.order_count_facts(page, year)}
+            except Exception:
+                counted = None
+            self.write_failure("open the order list", "the order list did not appear",
+                               extra=counted)
             if browser_launcher.ask_or_none(
                     "Press Enter once the page shows your orders (or Ctrl+C to quit)... ") is None:
                 print("Once it shows your orders, run this again.")

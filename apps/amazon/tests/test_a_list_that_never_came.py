@@ -823,3 +823,37 @@ def test_an_order_beside_such_a_count_is_still_read(attached, tmp_path, capsys):
     out = printed(capsys)
     assert sorted(known(tmp_path)) == ["Online:" + FIRST_ORDER], out
     assert touched() == []
+
+
+def failure_file(tmp_path) -> dict:
+    found = sorted((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
+    assert found, "a failure file is written"
+    return json.loads(found[-1].read_text(encoding="utf-8"))
+
+
+def test_the_failure_file_says_what_the_count_and_the_year_showed(attached, tmp_path, capsys):
+    """#207's files could not say which year the run stopped at, or whether
+    Amazon's count had a number in it. The file now says both, as yes or no
+    and counts, and nothing of the count's own words."""
+    SITE.years = {THIS_YEAR: no_number_year(THIS_YEAR, chosen=LAST_YEAR)}
+    SITE.other_years = DECIDING
+    stopped_run(tmp_path, attached, capsys, "--pilot", "--year", str(THIS_YEAR))
+
+    report = failure_file(tmp_path)
+    said = report["extra"]["order_count"]
+    assert said == {"shown": True, "has_a_number": False, "starts_with_a_number": False,
+                    "length": len("Nothing here yet"), "year": THIS_YEAR,
+                    "year_in_address": True, "period_menu": True,
+                    "year_chosen": False}, said
+    text = json.dumps(report)
+    assert "Nothing" not in text and "here yet" not in text
+
+
+def test_the_failure_file_on_a_page_with_no_count_says_so(attached, tmp_path, capsys):
+    out = stopped_run(tmp_path, attached, capsys, "--pilot", "--year", str(THIS_YEAR))
+
+    assert "orders did not load" in out, out
+    said = failure_file(tmp_path)["extra"]["order_count"]
+    assert said["shown"] is False and said["period_menu"] is False, said
+    assert said["year"] == THIS_YEAR and said["year_in_address"] is True, said
+    assert "has_a_number" not in said

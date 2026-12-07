@@ -717,6 +717,37 @@ def _year_chosen(page, year: int) -> bool:
         return False
 
 
+def order_count_facts(page, year: Optional[int] = None) -> dict:
+    """What Amazon's own count and the page's year showed, for a failure
+    file, as yes or no and counts and never the count's words (#207). Each
+    is read on its own, and one that cannot be read is left out."""
+    from urllib.parse import parse_qs, urlsplit
+    facts: dict = {}
+    text = _order_count_text(page)
+    facts["shown"] = text is not None
+    if text is not None:
+        facts["has_a_number"] = bool(re.search(r"\d", text))
+        facts["starts_with_a_number"] = bool(re.match(r"\s*\d", text))
+        facts["length"] = len(text.strip())
+    if year is None:
+        return facts
+    facts["year"] = int(year)
+    want = "year-%d" % year
+    try:
+        asked = parse_qs(urlsplit(page.url or "").query).get("timeFilter") or []
+        facts["year_in_address"] = asked == [want]
+    except Exception:
+        pass
+    try:
+        menu = page.locator("select[name='timeFilter']")
+        facts["period_menu"] = menu.count() > 0
+        if facts["period_menu"]:
+            facts["year_chosen"] = (menu.first.input_value(timeout=2000) or "") == want
+    except Exception:
+        pass
+    return facts
+
+
 def count_says_none(page, year: Optional[int], start_index: int = 0) -> bool:
     """Whether the first page of `year` is that year with no orders, said by
     Amazon's own count in words rather than as "0 orders" (#282).

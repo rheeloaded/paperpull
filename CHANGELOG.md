@@ -20,6 +20,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   sign-in page. A count with no number on a page for another year, or with
   no period menu, still stops the run as before.
 
+### Changed
+- **Amazon's failure file says which year its order list stopped at and
+  whether Amazon's own count had a number in it (#207, thanks @MelleD).**
+  It says so as yes or no and counts, never the count's own words, so the
+  next file from a run that stops at the order list shows whether the page
+  was a year with no orders or a list the app cannot read.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a
