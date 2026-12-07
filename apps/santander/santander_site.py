@@ -226,16 +226,24 @@ DOWNLOAD = 'div[class*="postboxItem__downloadIcon___"] > button'
 ALL_DOCUMENTS = "Alle Dokumente"
 # A control that would show more rows or a further page. This app presses
 # none of them, so a Postbox that shows one is not read whole and the list
-# stops, as ING's does. "Mehr" alone, "Weitere Dokumente", "Ältere
-# Dokumente", "Alle anzeigen", and any of them with a count after it, as in
-# "Mehr anzeigen (12)". "Alle Dokumente", the Postbox's own tab, is not one.
+# stops, as ING's does. "Mehr", "Weitere Dokumente", "Ältere Dokumente",
+# "Alle anzeigen", "Nächste Seite", and any of them with a count after it,
+# as in "Mehr anzeigen (12)". After mehr, weitere or ältere only a word for
+# documents may follow, so "Mehr erfahren", "Weitere Informationen" or
+# "Mehr Optionen" on a banner or a menu is not one, and "Weiter" alone is
+# not either. "Alle Dokumente", the Postbox's own tab, is not one.
+MORE_WORDS = (r"(?:dokumente|nachrichten|eintr(?:ä|ae)ge|seiten|mitteilungen|"
+              r"documents|messages|entries|items)")
 MORE_LABEL = re.compile(
-    r"^\s*(?:(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+\w+)?(?:\s+(?:anzeigen|laden))?|"
-    r"alle(?:\s+\w+)?\s+(?:anzeigen|laden)|"
-    r"(?:load|show)\s+(?:more|older|all)(?:\s+\w+)?|"
-    r"weiter|n(?:ä|ae)chste(?:\s+seite)?|next(?:\s+page)?)"
+    r"^\s*(?:(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+" + MORE_WORDS + r")?"
+    r"(?:\s+(?:anzeigen|laden))?|"
+    r"alle(?:\s+" + MORE_WORDS + r")?\s+(?:anzeigen|laden)|"
+    r"(?:load|show)\s+(?:more|older|all)(?:\s+" + MORE_WORDS + r")?|"
+    r"n(?:ä|ae)chste\s+seite|next\s+page)"
     r"(?:\s*\(\s*\d+\s*\))?\s*$", re.I)
 PAGER = '[class*="pagination" i], nav[aria-label*="seite" i], nav[aria-label*="page" i]'
+# The document row a control sits in, if it sits in one.
+IN_A_ROW = 'xpath=ancestor::li[contains(@class, "postboxItem__wrapper___")]'
 # Where a further page is looked for, the main area holding the Postbox, so a
 # pager drawn just beside its wrapper is seen too.
 POSTBOX_AREA = 'main:has(div[class*="MainPage__postboxMainWrapper___"])'
@@ -269,8 +277,11 @@ def _postbox(page):
     if postbox.get_by_role("checkbox", checked=True).count():
         raise ListStopped("Clear the Postbox checkbox filter before continuing.")
     area = page.locator(POSTBOX_AREA)
+    # A control inside a document row belongs to that document, its own
+    # menu say, and says nothing of a further page.
     more = [control for role in ("button", "link")
-            for control in area.get_by_role(role, name=MORE_LABEL).all()]
+            for control in area.get_by_role(role, name=MORE_LABEL).all()
+            if not control.locator(IN_A_ROW).count()]
     if any(control.is_visible() for control in more + area.locator(PAGER).all()):
         raise ListStopped("The Postbox shows a further page or a show-more control, "
                           "which this app does not press, so its list is not read whole.")

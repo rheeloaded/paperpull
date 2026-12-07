@@ -230,6 +230,44 @@ def test_a_further_page_control_just_outside_the_postbox_stops_the_list(open_pos
         site.collect_documents(open_postbox(outside=outside))
 
 
+@pytest.mark.parametrize("label", [
+    "Weitere Informationen", "Mehr erfahren", "Weitere Aktionen", "Mehr Optionen",
+    "Weitere Produkte", "Weiter",
+])
+@pytest.mark.parametrize("where", ["postbox", "outside"])
+def test_an_ordinary_control_of_the_page_is_not_a_further_page(open_postbox, label, where):
+    """A banner, a help link or a menu beside the list says nothing of a
+    further page, so it must not stop every run."""
+    control = f'<button type="button">{label}</button>'
+    page = (open_postbox(extra=control) if where == "postbox"
+            else open_postbox(outside=control))
+    assert len(site.collect_documents(page)) == 3
+
+
+@pytest.mark.parametrize("label", ["Mehr anzeigen", "Weitere Dokumente", "Mehr", "Mehr Optionen"])
+def test_a_control_inside_a_document_row_is_not_a_further_page(open_postbox, label):
+    """A row's own overflow menu belongs to that document, not to the list."""
+    page = open_postbox()
+    page.evaluate("""label => {
+      for (const row of document.querySelectorAll('li[data-key]')) {
+        const menu = document.createElement('button');
+        menu.type = 'button';
+        menu.textContent = label;
+        row.append(menu);
+      }
+    }""", label)
+    assert len(site.collect_documents(page)) == 3
+
+
+@pytest.mark.parametrize("label", [
+    "Mehr Dokumente", "Weitere Nachrichten", "Ältere Einträge", "Weitere Seiten",
+    "Weitere Mitteilungen anzeigen", "Mehr (5)", "Ältere Dokumente laden (40)",
+])
+def test_more_document_words_stop_the_list(open_postbox, label):
+    with pytest.raises(site.ListStopped, match="not read whole"):
+        site.collect_documents(open_postbox(extra=f'<button type="button">{label}</button>'))
+
+
 def test_the_tab_named_alle_dokumente_is_not_a_further_page(open_postbox):
     """The Postbox's own tabs, Alle Dokumente among them, stand beside every
     list and say nothing of a further page."""
