@@ -18,9 +18,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   records no longer hides the rename. It still says how many entries match
   nothing and never which. A run set to part of the history, a type, an
   account, or Wells Fargo's `only_accounts`, and a listing that names no
-  account at all, compare with every record as before. An account the site
-  no longer lists, a closed one for example, is now counted too, and the
-  notice says its entry can stay.
+  account at all, compare with every record as before, and an account whose
+  every record falls before `default_start_date` or outside
+  `document_types` still counts as listed. An account the site no longer
+  lists, a closed one for example, is now counted too, and the notice says
+  its entry can stay.
 
 ## [0.73.0] - 2026-11-30
 

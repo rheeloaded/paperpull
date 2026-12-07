@@ -193,7 +193,8 @@ has it. A name typed with a composed or a decomposed accent is one name.
   its old name. An account the site no longer lists, a closed one for
   example, is counted the same way, and its entry can stay. A run set to
   part of the history, a type or some accounts compares the map with every
-  account ever listed.
+  account ever listed, and an account whose every record falls before
+  `default_start_date` or outside `document_types` counts as listed.
 * The map stays on the computer it was written on. Import history leaves
   it out, and a person added with Add a person starts without it.
 
