@@ -983,8 +983,11 @@ class App:
             # pressed or downloaded, and no document is opened
             # (scalable_site.survey, collect_documents).
             info["survey"] = site.survey(page)
+            info["on_mailbox"] = site.on_mailbox(page)
             try:
-                info["collected"] = len(site.collect_documents(
+                # Nothing is counted off the mailbox, where there is no list
+                # to read (scalable_site.documents_on_the_mailbox).
+                info["collected"] = len(site.documents_on_the_mailbox(
                     page, keep=scope.period_filter(self.args, self.config), config=self.config))
                 info["mailbox"] = dict(site.last_counts(), **site.path_counts(page))
             except Exception as e:

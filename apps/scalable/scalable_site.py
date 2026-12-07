@@ -627,6 +627,16 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
     return out
 
 
+def documents_on_the_mailbox(page, keep=None, config: Optional[dict] = None) -> List[dict]:
+    """What collect_documents reads, for Diagnose, and nothing when the tab
+    is not on the mailbox, a security check or any other page, since there
+    is no list there to read. Raises SessionExpired or ListStopped as
+    collect_documents does once the tab is on the mailbox."""
+    if not on_mailbox(page):
+        return []
+    return collect_documents(page, keep=keep, config=config)
+
+
 def listed_account() -> str:
     """The account the mailbox heard last answered for, as account_label
     names it, or "" when none was heard."""
