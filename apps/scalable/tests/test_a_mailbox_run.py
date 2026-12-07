@@ -29,6 +29,7 @@ import scalable_docs as docs
 import scalable_site as site
 from paperpull_core import intake
 from paperpull_core import storage as core_storage
+from paperpull_core import testkit
 from paperpull_core.run_reporting import ListNotRead
 from standin_mailbox import (ACCOUNT_ID, ARGS, MAILBOX, ORIGIN, OTHER_PORTFOLIO, SIGN_IN,
                              Mailbox, doc, pdf_for)
@@ -432,6 +433,32 @@ def test_an_answer_that_is_no_pdf_is_not_saved(home):
     assert code == 1
     assert home.filed() == []
     assert "was not a PDF" in said
+
+
+# -- the download path ------------------------------------------------------------
+
+def test_the_download_path_hands_delivery_what_its_real_functions_take(home, monkeypatch):
+    """The run's real path into delivery, held to delivery's own signatures
+    by testkit.StrictDelivery. A document that prints its own day is placed
+    strictly in its folder, and one that prints another day is placed for
+    Manual Review, never strictly. Nothing is ever delivered from a page or
+    drawn, since the file is taken from inside the page as bytes."""
+    spy = testkit.StrictDelivery().install(monkeypatch)
+    home.box.docs = [doc("D-0003", "2031-03-03"), doc("D-0002", "2031-02-02")]
+    home.box.files["D-0002"] = (200, "application/pdf", pdf_for("D-0002", "2031-02-09"), None)
+    home.open()
+    home.run_all()
+    assert [c.name for c in spy.calls] == ["place", "place"]
+    by_strict = {c.arguments["strict"]: c.arguments for c in spy.calls}
+    filed, review = by_strict[True], by_strict[False]
+    assert filed["data"] == pdf_for("D-0003", "2031-03-03")
+    assert Path(filed["out_path"]).is_relative_to(home.out)
+    assert "Manual Review" not in Path(filed["out_path"]).parts
+    assert filed["journal"] is not None
+    assert review["data"] == pdf_for("D-0002", "2031-02-09")
+    assert "Manual Review" in Path(review["out_path"]).parts
+    assert home.filed() == ["D-0003"]
+    assert len(home.in_review()) == 1
 
 
 # -- identity ---------------------------------------------------------------------
