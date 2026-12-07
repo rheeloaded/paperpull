@@ -9,6 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **comdirect, a first shell for a tester (#259, thanks @OberstK).** Add
+  it from the panel, sign in with Open sign-in window, and press Record
+  steps (More, then Get help) for one trip to a document. That recording
+  is what the real app is built from. The shell opens the sign-in page the
+  request names, kunde.comdirect.de/lp/wt/login, in a browser profile of
+  its own and does nothing more. It presses nothing on the bank's pages
+  and acts only on comdirect.de. Discover, Pilot and Run All say it is not
+  built yet and stop, and Resume says nothing has been listed yet, so
+  nothing is listed or downloaded. Login names a sign-in page or a check
+  and never says you are signed in. The guard reads German and English.
+  On port 9337, the person's own Edge or Chrome first.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a
