@@ -75,13 +75,14 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Eight more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital and Consorsbank, are built and
+Nine more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank and Santander, are built and
 waiting for someone with an account to
 test them ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
 [#54](https://github.com/rheeloaded/paperpull/issues/54),
 [#170](https://github.com/rheeloaded/paperpull/issues/170),
+[#177](https://github.com/rheeloaded/paperpull/issues/177),
 [#178](https://github.com/rheeloaded/paperpull/issues/178), Trade Republic and Raisin have no issue yet), and CIBC,
 MBNA, comdirect and Republic Services are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
@@ -1020,8 +1021,8 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 ## Status & roadmap
 
-- ✅ All **one hundred thirteen** apps pass their tests, the one hundred one that are
-  supported, the eight still waiting for a tester and the CIBC, MBNA,
+- ✅ All **one hundred fourteen** apps pass their tests, the one hundred one that are
+  supported, the nine still waiting for a tester and the CIBC, MBNA,
   comdirect and Republic Services shells, 53,878 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
