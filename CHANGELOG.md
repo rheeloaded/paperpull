@@ -9,6 +9,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+- **Ziply Fiber reads statement ids of capitals and digits (#251, thanks
+  @crazyhorse90210).** Some accounts number their bills with 8 capitals and
+  digits rather than digits alone, and the run stopped on the first one.
+  Such an id is now read, and its bill is saved under it. An id of any
+  other form, with small letters, a dash, a dot or another length, still
+  stops the list as before, and bills already saved keep their keys.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a

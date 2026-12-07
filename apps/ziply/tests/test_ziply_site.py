@@ -1285,7 +1285,9 @@ class IdShape(unittest.TestCase):
                           ("abcd1234", (True, False, True, False, False)),
                           ("1234-5678", (False, False, False, True, False)),
                           ("1234_5678", (False, False, False, False, True))):
-            s = self.shape([odd_row(inv, more="")])
+            # A capital id is read since #251, so its row stops on the
+            # address instead, and says the same shape.
+            s = self.shape([odd_row(inv, more="&zqvxkw=1")])
             self.assertEqual(tuple(s[n] for n in names), want, inv)
         stop = self.stop([odd_row("12345678", more="&zqvxkw=1")])
         self.assertEqual(stop.facts["check"], site.NOT_ITS_PDF)
@@ -1558,6 +1560,55 @@ class IdShape(unittest.TestCase):
         self.assertEqual(got[0], got[1])
         names = list(got[0]["shape"]["other_address_key_names"])
         self.assertEqual(names, sorted(names))
+
+
+# An invented id of the tester's shape (#251), 8 capitals and digits.
+CAPS_ID = "K7Q2M9X4"
+
+
+class CapitalIds(unittest.TestCase):
+    """The 0.73.0 failure file said the tester's statement ids are 8
+    characters of capitals with no small letter, dash or underscore (#251).
+    Such an id is read, and nothing else refused before is."""
+
+    def setUp(self):
+        site._RUN.clear()
+        self.out = Path(tempfile.mkdtemp()) / "Statements" / "bill.pdf"
+
+    def rows(self):
+        return [stmt("2026-10-13", CAPS_ID, "OPEN"), stmt("2026-09-13", "Z0Z0Z0Z0"), stmt("2026-08-13", "0000ABCD")]
+
+    def test_a_list_of_capital_ids_reads_whole(self):
+        got = site.bills_of(answer(self.rows()), FAKE_ACCOUNT)
+        self.assertEqual([d.document_id for d in got],
+                         [f"bill-1234-{CAPS_ID}", "bill-1234-Z0Z0Z0Z0", "bill-1234-0000ABCD"])
+        self.assertEqual([d.date_text for d in got], ["2026-10-13", "2026-09-13", "2026-08-13"])
+
+    def test_a_capital_id_bill_is_fetched_at_its_own_address(self):
+        page = Page(rows=self.rows())
+        self.assertTrue(site.download_bill(page, None, "2026-10-13", self.out, href=site.DOWNLOAD_PATH,
+                                           document_id=f"bill-1234-{CAPS_ID}"))
+        self.assertEqual(self.out.read_bytes(), PDF)
+        self.assertEqual(page.bills_asked(), [PDF_AT + CAPS_ID])
+
+    def test_stored_number_ids_still_read(self):
+        for doc_id in ("bill-1234-50000003", "bill-1234-1234", "bill-1234-123456789012"):
+            self.assertIsNotNone(site.BILL_ID_RE.fullmatch(doc_id), doc_id)
+        self.assertEqual(site.invoice_url("50000003"), PDF_AT + "50000003")
+
+    def test_a_capital_id_names_a_file_apart_as_itself(self):
+        rec = {"document_id": f"bill-1234-{CAPS_ID}"}
+        self.assertEqual(docs.told_apart_by(rec), CAPS_ID)
+
+    def test_no_other_id_form_is_read(self):
+        for inv in ("AB12cd34", "abcd1234", "K7Q2M9X", "K7Q2M9X4A", "ABCD", "ABC", "ABCDEFGHIJKLM", "K7Q2-M9X", "K7Q2_M9X",
+                    "K7Q2.M9X", "K7Q2/M9X", "K7Q2\\M9X", "..", "K7Q2 M9X", "ＫＱＭＸ1234", "K7Q2M9X4\n",
+                    "ÄBCD1234"):
+            self.assertEqual(site.invoice_url(inv), "", repr(inv))
+            self.assertIsNone(site.BILL_ID_RE.fullmatch(f"bill-1234-{inv}"), repr(inv))
+            with self.assertRaises(site.ListStopped, msg=repr(inv)) as stop:
+                site.bills_of(answer([stmt("2026-07-13", inv)] + ROWS), FAKE_ACCOUNT)
+            self.assertEqual(stop.exception.facts["check"], site.UNREADABLE_ID, repr(inv))
 
 
 if __name__ == "__main__":

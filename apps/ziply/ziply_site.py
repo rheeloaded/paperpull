@@ -314,9 +314,15 @@ def is_safe_control(name: str) -> bool:
 # ---------------------------------------------------------------------------
 ALLOWED_HOSTS = {"ziplyfiber.com"}
 BILLS_ASKED = 100
-INVOICE_ID_RE = re.compile(r"[0-9]{4,12}")
+# A statement's invoice id. On one account it is 4 to 12 digits, and on
+# another it is 8 capitals and digits (#251), the one length seen. ASCII
+# only, with no small letter, so no two ids differ only by case on a disk
+# that ignores it, and no dash, dot, slash or space, since the id goes into
+# the PDF address, the record's key and a file's name.
+_INVOICE_ID = r"[0-9]{4,12}|[0-9A-Z]{8}"
+INVOICE_ID_RE = re.compile(_INVOICE_ID)
 # A bill's document_id, its account's last four digits and its invoice id.
-BILL_ID_RE = re.compile(r"bill-([0-9]{4})-([0-9]{4,12})")
+BILL_ID_RE = re.compile(rf"bill-([0-9]{{4}})-({_INVOICE_ID})")
 _ISO_DAY_RE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
 _ACCOUNT_RE = re.compile(r"[0-9]{6,20}")
 # How long Billing is given, once it has asked about one account, to ask
