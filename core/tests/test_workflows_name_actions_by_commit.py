@@ -2,7 +2,7 @@
 it is beside it, and Dependabot proposes their updates.
 
 A tag is whatever its owner points it at today, and these workflows sign
-the Windows package with the release environment's Azure credential, sign
+the Windows package with the release environment's SignPath token, sign
 and notarize the Mac bundle with its certificate, and push the server image.
 A commit cannot be moved. The workflows are read as text, since the Python
 that runs this suite may have no YAML parser.
@@ -12,7 +12,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((REPO / ".github" / "workflows").glob("*.yml"))
-PINNED = re.compile(r"[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40} # v\d+\.\d+\.\d+")
+# SignPath tags its action v3.2, two parts, so the third is optional.
+PINNED = re.compile(r"[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40} # v\d+\.\d+(\.\d+)?")
 
 
 def _uses():

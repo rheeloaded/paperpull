@@ -1,51 +1,94 @@
-# Builds the Windows package on a clean runner, so a release never depends on
-# something that only exists on one machine, and signs it with Azure Artifact
-# Signing when the repository is set up for it.
+# Builds the Windows package for a release on a clean GitHub-hosted runner
+# and has SignPath Foundation sign it, so a release never depends on
+# something that only exists on one machine.
 #
-# Signing happens in two places. PaperPull.exe and the bundled Python's own
-# programs and libraries are signed in the staged folder, before it is
-# zipped, packed into the MSIX and wrapped by the installer, so every copy
-# of them that ships carries the signature. Then the installer itself is
-# signed. The MSIX is left for the Store, which signs it on submission.
+# Only a version tag pushed to this repository runs it, and it signs with
+# the SignPath "release-signing" policy, whose certificate is issued to
+# SignPath Foundation. The test policy runs in a workflow of its own,
+# signpath-test.yml, with its own token, and nothing it makes is ever named
+# like a release file.
 #
-# Signing runs only when the repository variable ARTIFACT_SIGNING_ENDPOINT is
-# set. Without it the job builds the same package unsigned, as a local build
-# does. When it is set, a file that comes out unsigned stops the job, so an
-# unsigned build can never pass for a signed one. The Azure sign-in is by
-# OpenID Connect through the "release" environment, with no password stored
-# anywhere. See docs/code-signing.md for the one-time setup.
+# Signing happens twice. PaperPull.exe, the one program this project
+# compiles, is signed in the staged folder before anything is packed, so
+# the zip, the MSIX and the installer all carry the signed copy. Then the
+# finished installer is signed. Nothing else is sent to SignPath. The
+# bundled Python is python-build-standalone's, which SignPath Foundation's
+# rules leave to its own publisher, so its programs and libraries ship
+# exactly as the checked archive held them and every copy is checked
+# against that record. The MSIX goes to the Store unsigned, and the Store
+# signs it on submission.
+#
+# It fails closed. Until the release environment's SIGNPATH_RELEASE_SIGNING
+# variable is "true" and its token, expected subject and expected issuer are
+# set, a tag push stops at the first step, so no Windows package can be
+# built for a release without the production signature. Each file SignPath
+# returns must carry a timestamp and a certificate with exactly the expected
+# subject and issuer, trusted by Windows itself, and the checks run before
+# any artifact is uploaded or checksummed. Each signing request waits for a
+# person to approve it in SignPath, as the Foundation requires for every
+# release, two requests a build.
 #
 # Nothing here publishes. The artifacts sit on the workflow run and
 # tools/release.sh attaches them to a release, so a tag push cannot ship
-# anything on its own.
+# anything on its own. See docs/code-signing.md.
 
 name: Windows package
 
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.repository == 'rheeloaded/paperpull' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
-    # The environment is what the Azure federated credential trusts. Its
-    # secrets and variables hold the signing details.
+    # Approving two signing requests by hand can take a while.
+    timeout-minutes: 150
+    # The environment holds the production token and the expected signer.
     environment: release
     permissions:
+      actions: read
       contents: read
-      id-token: write
     env:
-      SIGNING: ${{ vars.ARTIFACT_SIGNING_ENDPOINT != '' }}
+      MODE: production
+      EXPECTED_SUBJECT: ${{ vars.SIGNPATH_RELEASE_SUBJECT }}
+      EXPECTED_ISSUER: ${{ vars.SIGNPATH_RELEASE_ISSUER }}
     steps:
+      - name: Refuse to build a release without production signing
+        shell: pwsh
+        env:
+          RELEASE_SIGNING: ${{ vars.SIGNPATH_RELEASE_SIGNING }}
+          TOKEN_SET: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -notlike 'refs/tags/v*') {
+            throw 'A release package is built only from a pushed version tag.'
+          }
+          if ($env:RELEASE_SIGNING -cne 'true') {
+            throw 'Production signing is not switched on (SIGNPATH_RELEASE_SIGNING in the release environment), so no Windows package is built for this tag.'
+          }
+          if ($env:TOKEN_SET -ne 'true') { throw 'The release environment has no SIGNPATH_API_TOKEN.' }
+          if (-not $env:EXPECTED_SUBJECT -or -not $env:EXPECTED_ISSUER) {
+            throw 'Set SIGNPATH_RELEASE_SUBJECT and SIGNPATH_RELEASE_ISSUER in the release environment to the production certificate''s exact subject and issuer.'
+          }
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
+
+      # Before anyone is asked to approve a signature. The installed copies
+      # of this release check every later update's signer with this code.
+      - name: Check the update check accepts the production signer
+        shell: pwsh
+        run: |
+          python packaging/signpath/updater_accepts.py $env:EXPECTED_SUBJECT $env:EXPECTED_ISSUER
+          if ($LASTEXITCODE -ne 0) { throw 'gui/updater.py would refuse the production signer' }
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
@@ -53,123 +96,41 @@ jobs:
       - name: Stage the package
         run: python packaging/build_windows.py --stage-only
 
-      - name: Sign in to Azure
-        if: env.SIGNING == 'true'
-        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          # The app holds a role on the signing account only, not on the
-          # subscription, so the sign-in names no subscription and the Azure
-          # CLI is told not to look for one. Signing needs none.
-          allow-no-subscriptions: true
-
-      # PaperPull.exe, the one program the build compiles, and the bundled
-      # Python's own programs and libraries, which python-build-standalone
-      # ships unsigned. Their archive was checked against its pinned SHA-256
-      # before anything was built from it, and the build recorded each of
-      # these files' SHA-256 as the archive held it in
-      # dist\python-files.sha256. The packages were installed into the same
-      # folder since, so a file that no longer matches its record stops the
-      # job here, before anything is signed. Everything else under
-      # dist\PaperPull keeps whatever signature its publisher gave it. The
-      # two Visual C++ runtime DLLs keep Microsoft's, and the packages from
-      # the hashed lock and their Scripts launchers keep theirs or none.
-      # Each listed file is moved aside under the same relative path, so
-      # nothing else can be signed by mistake, signed in one call and put
-      # back. That is 30 signatures a build, 31 with the installer, against
-      # the 5,000 a month of the Basic plan. A new python-build-standalone
-      # release can add a file, so putting them back also checks that no
-      # program or library is left unsigned in python\ or python\DLLs, and
-      # core/tests holds the list.
-      - name: Set PaperPull.exe and the interpreter aside for signing
-        if: env.SIGNING == 'true'
+      - name: Check the stage
+        id: stage
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $sign = @(
-            'PaperPull.exe'
-            'python\python.exe'
-            'python\pythonw.exe'
-            'python\python3.dll'
-            'python\python312.dll'
-            'python\DLLs\libcrypto-3-x64.dll'
-            'python\DLLs\libffi-8.dll'
-            'python\DLLs\libssl-3-x64.dll'
-            'python\DLLs\sqlite3.dll'
-            'python\DLLs\_asyncio.pyd'
-            'python\DLLs\_bz2.pyd'
-            'python\DLLs\_ctypes.pyd'
-            'python\DLLs\_decimal.pyd'
-            'python\DLLs\_elementtree.pyd'
-            'python\DLLs\_hashlib.pyd'
-            'python\DLLs\_lzma.pyd'
-            'python\DLLs\_msi.pyd'
-            'python\DLLs\_multiprocessing.pyd'
-            'python\DLLs\_overlapped.pyd'
-            'python\DLLs\_queue.pyd'
-            'python\DLLs\_socket.pyd'
-            'python\DLLs\_sqlite3.pyd'
-            'python\DLLs\_ssl.pyd'
-            'python\DLLs\_uuid.pyd'
-            'python\DLLs\_wmi.pyd'
-            'python\DLLs\_zoneinfo.pyd'
-            'python\DLLs\pyexpat.pyd'
-            'python\DLLs\select.pyd'
-            'python\DLLs\unicodedata.pyd'
-            'python\DLLs\winsound.pyd'
-          )
-          $came = @{}
-          foreach ($line in Get-Content dist\python-files.sha256) {
-            $hash, $rel = $line -split '  ', 2
-            if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path dist\PaperPull $rel)).Hash -ne $hash) {
-              throw "$rel is no longer the file the checked archive held"
-            }
-            $came[$rel] = $hash
-          }
-          foreach ($rel in $sign) {
-            if ($rel -ne 'PaperPull.exe' -and -not $came.ContainsKey($rel)) { throw "$rel did not come from the checked archive" }
-            $to = Join-Path to-sign\stage $rel
-            New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
-            Move-Item -LiteralPath (Join-Path dist\PaperPull $rel) -Destination $to
-          }
-          $sign | Set-Content -Encoding ascii to-sign\signed.txt
-          Write-Output ("{0} files set aside for signing" -f $sign.Count)
+        run: ./packaging/signpath/prepare.ps1 -Tag $env:GITHUB_REF_NAME
 
-      - name: Sign PaperPull.exe and the interpreter
-        if: env.SIGNING == 'true'
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      - name: Upload the launcher for SignPath
+        id: unsigned-launcher
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-          files-folder: ${{ github.workspace }}\to-sign\stage
-          files-folder-filter: exe,dll,pyd
-          files-folder-recurse: true
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
+          name: signpath-release-launcher
+          path: dist/PaperPull/PaperPull.exe
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Put the signed files back
-        if: env.SIGNING == 'true'
+      - name: Sign the launcher
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: e94693a6-814c-4136-a0ed-7a1baa6cae54
+          project-slug: paperpull
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: launcher
+          github-artifact-id: ${{ steps.unsigned-launcher.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.stage.outputs.version }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signpath-output/launcher
+
+      - name: Put the signed launcher in the stage
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $signed = @(Get-Content to-sign\signed.txt)
-          $signer = $null
-          foreach ($rel in $signed) {
-            $at = Join-Path dist\PaperPull $rel
-            Move-Item -LiteralPath (Join-Path to-sign\stage $rel) -Destination $at
-            $sig = Get-AuthenticodeSignature -LiteralPath $at
-            if ($sig.Status -ne 'Valid') { throw "$rel is not validly signed: $($sig.Status)" }
-            if (-not $signer) { $signer = $sig.SignerCertificate.Subject }
-            if ($sig.SignerCertificate.Subject -ne $signer) { throw "$rel is signed by $($sig.SignerCertificate.Subject), not $signer" }
-          }
-          $unsigned = @(Get-ChildItem dist\PaperPull\python, dist\PaperPull\python\DLLs -File |
-            Where-Object { $_.Extension -in '.exe', '.dll', '.pyd' } |
-            Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' })
-          if ($unsigned) { throw "not signed and not on the list to sign: $($unsigned.Name -join ', ')" }
-          Write-Output ("{0} files signed by {1}, PaperPull.exe and the interpreter" -f $signed.Count, $signer)
+        run: >-
+          ./packaging/signpath/place-launcher.ps1 -Signed signpath-output/launcher -Mode $env:MODE
+          -ExpectedSubject $env:EXPECTED_SUBJECT -ExpectedIssuer $env:EXPECTED_ISSUER
+          -Version ${{ steps.stage.outputs.version }}
 
       - name: Build the zip, installer and MSIX from the stage
         env:
@@ -179,46 +140,42 @@ jobs:
           MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
         run: python packaging/build_windows.py --package-only --installer --msix
 
-      - name: Refuse to continue without an installer
+      - name: Check the installer before signing
         shell: pwsh
-        run: |
-          $exe = Get-ChildItem dist -Filter "PaperPull-*-setup.exe"
-          if (-not $exe) { throw "Inno Setup produced no installer" }
-          Write-Output $exe.Name
-          New-Item -ItemType Directory -Force to-sign\installer | Out-Null
-          Copy-Item $exe.FullName to-sign\installer\
+        run: ./packaging/signpath/stage-installer.ps1 -Version ${{ steps.stage.outputs.version }}
+
+      - name: Upload the installer for SignPath
+        id: unsigned-installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signpath-release-installer
+          path: signpath-input/installer/PaperPull-setup.exe
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Sign the installer
-        if: env.SIGNING == 'true'
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
-          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-          files-folder: ${{ github.workspace }}\to-sign\installer
-          files-folder-filter: exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: e94693a6-814c-4136-a0ed-7a1baa6cae54
+          project-slug: paperpull
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: ${{ steps.stage.outputs.installer-configuration }}
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.stage.outputs.version }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signpath-output/installer
 
-      - name: Check every shipped program is signed
-        if: env.SIGNING == 'true'
+      - name: Verify the signed packages and launch them
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $exe = Get-ChildItem to-sign\installer -Filter "PaperPull-*-setup.exe" | Select-Object -First 1
-          Copy-Item $exe.FullName dist\ -Force
-          $zip = Get-ChildItem dist -Filter "PaperPull-*.zip" | Select-Object -First 1
-          $unzipped = Join-Path $env:RUNNER_TEMP "zipcheck"
-          Expand-Archive $zip.FullName -DestinationPath $unzipped -Force
-          $inZip = Get-ChildItem $unzipped -Recurse -Filter PaperPull.exe | Select-Object -First 1
-          $zipRoot = Split-Path $inZip.FullName
-          $check = @(Join-Path dist $exe.Name) + @(Get-Content to-sign\signed.txt | ForEach-Object { Join-Path $zipRoot $_ })
-          foreach ($f in $check) {
-            $sig = Get-AuthenticodeSignature -LiteralPath $f
-            if ($sig.Status -ne 'Valid') { throw "$f is not validly signed: $($sig.Status)" }
-            Write-Output ("{0} signed by {1}" -f $f.Replace($zipRoot, "zip"), $sig.SignerCertificate.Subject)
-          }
+        timeout-minutes: 10
+        run: >-
+          ./packaging/signpath/verify-packages.ps1 -Mode $env:MODE
+          -ExpectedSubject $env:EXPECTED_SUBJECT -ExpectedIssuer $env:EXPECTED_ISSUER
+          -Version ${{ steps.stage.outputs.version }}
+          -SignedInstaller signpath-output/installer -RunnerTemp $env:RUNNER_TEMP
 
       # The Store signs the real package. To prove this one installs, it is
       # signed here with a certificate made for the job and thrown away, then
@@ -228,6 +185,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          Import-Module ./packaging/signpath/PaperPullSigning.psm1 -Force
           $msix = Get-ChildItem dist -Filter "PaperPull-*.msix" | Select-Object -First 1
           if (-not $msix) { throw "no .msix was built" }
           $publisher = ([xml](Get-Content dist/msix/AppxManifest.xml)).Package.Identity.Publisher
@@ -249,6 +207,9 @@ jobs:
           if (-not $pkg) { throw "the package did not install" }
           Write-Output ("installed: " + $pkg.PackageFullName + " version " + $pkg.Version)
           Write-Output ("install location: " + $pkg.InstallLocation)
+          Assert-SameFile -Path (Join-Path $pkg.InstallLocation "PaperPull.exe") -Sha256 (Get-Content signpath-work/launcher.sha256).Trim()
+          $count = Assert-UpstreamFiles -Root $pkg.InstallLocation -Manifest (Resolve-Path dist/python-files.sha256).Path
+          Write-Output "the installed package carries the signed launcher and $count upstream Python files as the checked archive held them"
           $want = python -c "import sys; sys.path.insert(0, 'packaging'); import build_windows; print(build_windows.PY_VERSION)"
           # A program inside WindowsApps starts only through the package, as
           # PaperPull.exe does below, never by its path with its output read,
@@ -278,7 +239,8 @@ jobs:
           Remove-Item $pfx, $signed -Force
           Write-Output "removed again"
 
-      # After signing, so the checksums are of the files that ship.
+      # After signing and every check, so the checksums are of the files
+      # that ship.
       - name: Checksums
         shell: pwsh
         run: |
@@ -305,8 +267,7 @@ jobs:
           if-no-files-found: error
 
       # Unsigned as a package, as the Store wants it. The Store signs on
-      # submission. The PaperPull.exe and the interpreter files inside it are
-      # already signed.
+      # submission. The PaperPull.exe inside it is already signed.
       - name: Upload the MSIX for the Store
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

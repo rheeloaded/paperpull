@@ -9,6 +9,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Changed
+- **Windows releases are signed by SignPath Foundation.** Free code signing
+  is provided by SignPath.io, with a certificate by SignPath Foundation,
+  which Windows now names as the publisher. The release workflow sends
+  SignPath only PaperPull.exe, before it is packed, and then the finished
+  installer, and checks the signer, the timestamp and every packaged copy
+  before anything is uploaded. The bundled Python ships exactly as
+  python-build-standalone published it, checked byte for byte in the zip,
+  the installed folder and the MSIX. A tag builds no Windows package until
+  production signing is switched on, so no unsigned release is built. The
+  SignPath configuration for the installer is made for each length of
+  version text, since Inno Setup pads its version strings to fixed slots.
+  The launcher and the installer keep the release's own version, 0.74.0
+  say, as their product version, which the update check compares.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a

@@ -1,22 +1,26 @@
+# After SignPath returns the installer. Nothing is uploaded or checksummed
+# before this passes.
+#
+# It checks the signed installer and launcher (signer, timestamp, metadata),
+# that the zip and an installed copy carry the signed launcher byte for byte
+# and the upstream Python exactly as the checked archive held it, that
+# PaperPull starts from both and serves its providers, and then puts the
+# signed installer in dist\ in place of the unsigned one, so the checksums
+# taken after this are of the files that ship.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$ExpectedThumbprint,
-    [Parameter(Mandatory)][string]$ExpectedVersion,
+    [Parameter(Mandatory)][ValidateSet('test', 'production')][string]$Mode,
+    [string]$ExpectedThumbprint = '',
+    [string]$ExpectedSubject = '',
+    [string]$ExpectedIssuer = '',
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$SignedInstaller,
     [Parameter(Mandatory)][string]$RunnerTemp
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+Import-Module (Join-Path $PSScriptRoot 'PaperPullSigning.psm1') -Force
 
-function Assert-Signature([string]$Path) {
-    $signature = Get-AuthenticodeSignature -LiteralPath $Path
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $ExpectedThumbprint) {
-        throw "Expected a valid SignPath test signature for $Path. $($signature.StatusMessage)"
-    }
-    $metadata = (Get-Item -LiteralPath $Path).VersionInfo
-    if ($metadata.ProductName.TrimEnd() -ne 'PaperPull' -or $metadata.ProductVersion.TrimEnd() -ne $ExpectedVersion) {
-        throw "Unexpected product metadata in $Path"
-    }
-}
 function Test-Panel([string]$Launcher, [int]$Port) {
     $env:PAPERPULL_PORT = "$Port"
     $app = Start-Process -FilePath $Launcher -PassThru -WindowStyle Hidden
@@ -27,7 +31,7 @@ function Test-Panel([string]$Launcher, [int]$Port) {
             try {
                 $result = Invoke-RestMethod "$origin/api/providers" -Headers @{ Origin = $origin } -TimeoutSec 2
                 if ($result.providers.Count -gt 0) {
-                    Write-Host "$Launcher served $($result.providers.Count) providers."
+                    Write-Output "$Launcher served $($result.providers.Count) providers."
                     return
                 }
             } catch {
@@ -42,29 +46,40 @@ function Test-Panel([string]$Launcher, [int]$Port) {
     }
 }
 
-$launcher = (Get-Item dist/PaperPull/PaperPull.exe).FullName
-$setup = (Get-Item signpath-output/installer/PaperPull-setup.exe).FullName
-$zip = @(Get-ChildItem dist -File -Filter 'PaperPull-*.zip')
-if ($zip.Count -ne 1) { throw 'Expected exactly one portable archive.' }
-$cert = (Get-AuthenticodeSignature -LiteralPath $launcher).SignerCertificate
-if (!$cert -or $cert.Thumbprint -ne $ExpectedThumbprint -or $cert.Subject -ne $cert.Issuer) {
-    throw 'The launcher did not use the pinned self-signed SignPath test certificate.'
+$check = @{ Mode = $Mode; ExpectedThumbprint = $ExpectedThumbprint
+            ExpectedSubject = $ExpectedSubject; ExpectedIssuer = $ExpectedIssuer }
+$launcherSha = (Get-Content signpath-work/launcher.sha256).Trim()
+$launcher = (Resolve-Path dist/PaperPull/PaperPull.exe).Path
+Assert-SameFile -Path $launcher -Sha256 $launcherSha
+$returned = @(Get-ChildItem -LiteralPath $SignedInstaller -Recurse -File)
+if ($returned.Count -ne 1 -or $returned[0].Name -ne 'PaperPull-setup.exe') {
+    throw "SignPath returned $($returned.Count) files, and only PaperPull-setup.exe was sent"
 }
+$setup = $returned[0].FullName
+$unsigned = @(Get-ChildItem dist -File -Filter 'PaperPull-*-setup.exe')
+$zip = @(Get-ChildItem dist -File -Filter 'PaperPull-*.zip')
+if ($unsigned.Count -ne 1 -or $zip.Count -ne 1) { throw 'Expected exactly one installer and one portable archive in dist' }
+$manifest = (Resolve-Path dist/python-files.sha256).Path
 
-$roots = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
-$roots.Open('ReadWrite')
-$added = $false
-$installedTo = Join-Path $RunnerTemp 'paperpull-trial-installed'
-$log = Join-Path $RunnerTemp 'paperpull-trial-install.log'
+$trusted = $null
+if ($Mode -eq 'test') { $trusted = & (Join-Path $PSScriptRoot 'trust-test-certificate.ps1') -Path $launcher -ExpectedThumbprint $ExpectedThumbprint }
+$installedTo = Join-Path $RunnerTemp 'paperpull-installed'
+$log = Join-Path $RunnerTemp 'paperpull-install.log'
 try {
-    if (!$roots.Certificates.Find('FindByThumbprint', $ExpectedThumbprint, $false).Count) {
-        $roots.Add($cert)
-        $added = $true
+    foreach ($file in @($launcher, $setup)) {
+        $signer = Assert-PaperPullSignature -Path $file @check
+        $signer | Format-List | Out-String | Write-Output
+        if ($Mode -eq 'production') {
+            # The release's own update check must take this signer, or its
+            # installed copies would refuse every later update.
+            python packaging/signpath/updater_accepts.py $signer.Subject $signer.Issuer
+            if ($LASTEXITCODE -ne 0) { throw 'The in-app update check would refuse this signature' }
+        }
     }
-    Assert-Signature $launcher
-    Assert-Signature $setup
-    $archiveTo = Join-Path $RunnerTemp 'paperpull-trial-portable'
-    Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $archiveTo
+    Assert-InstallerMetadata -Path $setup -Version $Version
+
+    $archiveTo = Join-Path $RunnerTemp 'paperpull-portable'
+    Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $archiveTo -Force
     $portable = Join-Path $archiveTo 'PaperPull'
     $install = Start-Process -FilePath $setup -ArgumentList @(
         '/VERYSILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART',
@@ -72,27 +87,23 @@ try {
     ) -PassThru -Wait -WindowStyle Hidden
     if ($install.ExitCode -ne 0) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 30 }
-        throw "PaperPull installer failed with exit code $($install.ExitCode)."
+        throw "The PaperPull installer failed with exit code $($install.ExitCode)."
     }
-    $launcherHash = (Get-FileHash -LiteralPath $launcher).Hash
-    $manifest = Get-Content -LiteralPath dist/python-files.sha256
     foreach ($directory in @($portable, $installedTo)) {
         $copy = Join-Path $directory 'PaperPull.exe'
-        Assert-Signature $copy
-        if ((Get-FileHash -LiteralPath $copy).Hash -ne $launcherHash) {
-            throw "The signed launcher changed in $directory"
-        }
-        foreach ($line in $manifest) {
-            $digest, $relative = $line -split '  ', 2
-            if ((Get-FileHash -LiteralPath (Join-Path $directory $relative)).Hash -ne $digest) {
-                throw "An upstream runtime binary changed in $directory. File $relative"
-            }
-        }
+        Assert-SameFile -Path $copy -Sha256 $launcherSha
+        Assert-PaperPullSignature -Path $copy @check | Out-Null
+        $count = Assert-UpstreamFiles -Root $directory -Manifest $manifest
+        Write-Output "$directory carries the signed launcher and $count upstream Python files as the checked archive held them"
     }
     Test-Panel (Join-Path $portable 'PaperPull.exe') 8791
     Test-Panel (Join-Path $installedTo 'PaperPull.exe') 8792
-    Write-Host "PASS. Installer and launcher signatures verified. Both package copies preserved the signed launcher and $($manifest.Count) upstream runtime binaries."
 } finally {
-    if ($added) { $roots.Remove($cert) }
-    $roots.Dispose()
+    if ($trusted) { $trusted.Invoke() }
 }
+
+# The signed installer takes the unsigned one's place under its release name.
+$signedSha = Get-Sha256 $setup
+Copy-Item -LiteralPath $setup -Destination $unsigned[0].FullName -Force
+Assert-SameFile -Path $unsigned[0].FullName -Sha256 $signedSha
+Write-Output "PASS. $($unsigned[0].Name) and PaperPull.exe signed and timestamped in the $Mode mode, both packages carry them."

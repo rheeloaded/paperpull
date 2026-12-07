@@ -139,7 +139,7 @@ using System.Threading;
 [assembly: AssemblyProduct("PaperPull")]
 [assembly: AssemblyCompany("TNE Enterprises LLC")]
 [assembly: AssemblyFileVersion("__PAPERPULL_FILE_VERSION__")]
-[assembly: AssemblyInformationalVersion("__PAPERPULL_FILE_VERSION__")]
+[assembly: AssemblyInformationalVersion("__PAPERPULL_PRODUCT_VERSION__")]
 
 static class PaperPull
 {
@@ -203,9 +203,13 @@ def compile_launcher(stage: Path, icon: Path | None, say) -> bool:
         return False
     src = stage.parent / "cache" / "launcher.cs"
     src.parent.mkdir(parents=True, exist_ok=True)
-    file_version = store_version((REPO / "VERSION").read_text(encoding="utf-8"))
+    # The product version is the release's own, 0.74.0, as the installer's
+    # is and as the update check compares it, and the file version is its
+    # four-part form, 0.74.0.0. SignPath checks both against the release.
+    product_version = (REPO / "VERSION").read_text(encoding="utf-8").strip()
     src.write_text(
-        LAUNCHER_CS.replace("__PAPERPULL_FILE_VERSION__", file_version),
+        LAUNCHER_CS.replace("__PAPERPULL_FILE_VERSION__", store_version(product_version))
+        .replace("__PAPERPULL_PRODUCT_VERSION__", product_version),
         encoding="utf-8",
     )
     args = [str(csc), "/nologo", "/target:exe", "/optimize+",

@@ -1,0 +1,210 @@
+# The Windows package signed with SignPath's "test-signing" policy, whose
+# certificate is self-signed and pinned here by thumbprint. It proves the
+# whole signing path of build-windows.yml (the same scripts, in the same
+# order) without the production certificate and without a release.
+#
+# Kept apart from the release on purpose. It never runs on a tag, its token
+# is SIGNPATH_TEST_API_TOKEN and never the release environment's, its
+# workflow name is not one tools/release.sh takes, and it uploads only the
+# two files SignPath needs, for a day, never a file named like a release
+# download.
+#
+# The "Installer metadata" job compiles the release's installer script for
+# versions of every length the SignPath installer configurations cover and
+# checks Inno Setup wrote exactly the padded strings each configuration
+# requires, so a new Inno Setup or a new version length fails here first.
+
+name: SignPath test signing
+
+on:
+  push:
+    branches: ["signpath-production", "trial/signpath"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer-metadata:
+    if: github.repository == 'rheeloaded/paperpull' && !startsWith(github.ref, 'refs/tags/')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Compile installers for every version length and compare
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module ./packaging/signpath/PaperPullSigning.psm1 -Force
+          python packaging/signpath/installer_config.py check
+          if ($LASTEXITCODE -ne 0) { throw 'The installer configurations are not what installer_config.py makes' }
+          $iscc = Get-ChildItem 'C:\Program Files (x86)\Inno Setup *\ISCC.exe', 'C:\Program Files\Inno Setup *\ISCC.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $iscc) { throw 'No Inno Setup compiler' }
+          Write-Output "Inno Setup $((Get-Item $iscc.FullName).VersionInfo.ProductVersion)"
+          $built = @{}
+          foreach ($v in '1.0.0', '0.73.0', '0.74.0', '0.100.0', '0.73.12', '10.10.10', '0.100.100') {
+            $root = Join-Path $env:RUNNER_TEMP "probe-$v"
+            $iss = python packaging/signpath/probe_installer.py $root $v
+            if ($LASTEXITCODE -ne 0) { throw "Could not write the script for $v" }
+            & $iscc.FullName /Q $iss
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup could not compile $v" }
+            $setup = Join-Path $root "PaperPull-$v-setup.exe"
+            Assert-InstallerMetadata -Path $setup -Version $v
+            $slug = python packaging/signpath/installer_config.py slug $v
+            Write-Output "$v ($($v.Length) characters) matches $slug"
+            $built[$v] = $setup
+          }
+          # The control. An installer checked against another version, of
+          # another length or of the same length, must fail.
+          foreach ($pair in @(@('1.0.0', '0.73.0'), @('0.73.0', '0.74.0'), @('0.100.0', '0.73.12'))) {
+            $failed = $false
+            try { Assert-InstallerMetadata -Path $built[$pair[0]] -Version $pair[1] } catch { $failed = $true }
+            if (-not $failed) { throw "The installer for $($pair[0]) passed as $($pair[1])" }
+          }
+          Write-Output 'Every length matches its configuration, and a wrong version fails'
+
+  sign-packages:
+    if: github.repository == 'rheeloaded/paperpull' && !startsWith(github.ref, 'refs/tags/')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    env:
+      MODE: test
+      EXPECTED_THUMBPRINT: ${{ vars.SIGNPATH_TEST_CERT_THUMBPRINT }}
+    steps:
+      - name: Refuse to run without the test signing configuration
+        shell: pwsh
+        env:
+          TOKEN_SET: ${{ secrets.SIGNPATH_TEST_API_TOKEN != '' }}
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/*') { throw 'The test policy never signs a tag.' }
+          if ($env:TOKEN_SET -ne 'true' -or $env:EXPECTED_THUMBPRINT -notmatch '^[0-9A-Fa-f]{40}$') {
+            throw 'Set SIGNPATH_TEST_API_TOKEN and SIGNPATH_TEST_CERT_THUMBPRINT before running.'
+          }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Stage the package
+        run: python packaging/build_windows.py --stage-only
+
+      - name: Check the stage
+        id: stage
+        shell: pwsh
+        run: ./packaging/signpath/prepare.ps1
+
+      - name: Upload the launcher for SignPath
+        id: unsigned-launcher
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signpath-test-launcher
+          path: dist/PaperPull/PaperPull.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the launcher
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_TEST_API_TOKEN }}
+          organization-id: e94693a6-814c-4136-a0ed-7a1baa6cae54
+          project-slug: paperpull
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: launcher
+          github-artifact-id: ${{ steps.unsigned-launcher.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.stage.outputs.version }}"
+          wait-for-completion: true
+          output-artifact-directory: signpath-output/launcher
+
+      - name: Put the signed launcher in the stage
+        shell: pwsh
+        run: >-
+          ./packaging/signpath/place-launcher.ps1 -Signed signpath-output/launcher -Mode $env:MODE
+          -ExpectedThumbprint $env:EXPECTED_THUMBPRINT
+          -Version ${{ steps.stage.outputs.version }}
+
+      - name: Build the zip, installer and MSIX from the stage
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY: ${{ vars.MSIX_PUBLISHER_DISPLAY }}
+          MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
+        run: python packaging/build_windows.py --package-only --installer --msix
+
+      - name: Check the installer before signing
+        shell: pwsh
+        run: ./packaging/signpath/stage-installer.ps1 -Version ${{ steps.stage.outputs.version }}
+
+      - name: Upload the installer for SignPath
+        id: unsigned-installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signpath-test-installer
+          path: signpath-input/installer/PaperPull-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the installer
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_TEST_API_TOKEN }}
+          organization-id: e94693a6-814c-4136-a0ed-7a1baa6cae54
+          project-slug: paperpull
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: ${{ steps.stage.outputs.installer-configuration }}
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.stage.outputs.version }}"
+          wait-for-completion: true
+          output-artifact-directory: signpath-output/installer
+
+      - name: Verify the signed packages and launch them
+        shell: pwsh
+        timeout-minutes: 10
+        run: >-
+          ./packaging/signpath/verify-packages.ps1 -Mode $env:MODE
+          -ExpectedThumbprint $env:EXPECTED_THUMBPRINT
+          -Version ${{ steps.stage.outputs.version }}
+          -SignedInstaller signpath-output/installer -RunnerTemp $env:RUNNER_TEMP
+
+      - name: Check the MSIX carries the signed launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module ./packaging/signpath/PaperPullSigning.psm1 -Force
+          $msix = @(Get-ChildItem dist -Filter "PaperPull-*.msix")
+          if ($msix.Count -ne 1) { throw "Expected one MSIX" }
+          $identity = ([xml](Get-Content dist/msix/AppxManifest.xml)).Package.Identity
+          if ($identity.Name -cne $env:MSIX_IDENTITY_NAME -or $identity.Publisher -cne $env:MSIX_PUBLISHER) {
+            throw "The MSIX identity is $($identity.Name) $($identity.Publisher)"
+          }
+          $out = Join-Path $env:RUNNER_TEMP 'msix-content'
+          Copy-Item $msix[0].FullName (Join-Path $env:RUNNER_TEMP 'p.zip')
+          Expand-Archive (Join-Path $env:RUNNER_TEMP 'p.zip') -DestinationPath $out
+          Assert-SameFile -Path (Join-Path $out 'PaperPull.exe') -Sha256 (Get-Content signpath-work/launcher.sha256).Trim()
+          $count = Assert-UpstreamFiles -Root $out -Manifest (Resolve-Path dist/python-files.sha256).Path
+          Write-Output "The MSIX ($($identity.Name)) carries the signed launcher and $count upstream Python files as the checked archive held them"
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}

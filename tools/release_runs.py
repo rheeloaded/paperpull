@@ -12,6 +12,11 @@ build of the tag itself, as the package workflows run on a tag push. A Tests
 run may be the one on main or the one on the tag, since both test the
 commit, but never a pull request's, which tests that commit merged with
 another.
+
+The Windows package must also be a tag push's build. Its workflow runs on
+nothing else and is signed with the production policy, while the SignPath
+test workflow has another name and never runs on a tag, so a run started
+any other way is not one a release takes.
 """
 from __future__ import annotations
 
@@ -19,12 +24,15 @@ import json
 import sys
 
 FIELDS = "databaseId,name,headSha,headBranch,event,status,conclusion"
-PACKAGES = ("Windows package", "macOS package")
+WINDOWS = "Windows package"
+PACKAGES = (WINDOWS, "macOS package")
 TESTS = "Tests"
 
 
 def candidates(runs: list, name: str, sha: str, tag: str) -> list:
     mine = [r for r in runs if r.get("name") == name and r.get("headSha") == sha]
+    if name == WINDOWS:
+        return [r for r in mine if r.get("headBranch") == tag and r.get("event") == "push"]
     if name in PACKAGES:
         return [r for r in mine if r.get("headBranch") == tag]
     return [r for r in mine if r.get("event") in ("push", "workflow_dispatch")]

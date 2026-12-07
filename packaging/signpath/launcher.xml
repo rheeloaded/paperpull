@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- version is the release's own, such as 0.74.0. The launcher's product
+     version is that, as the installer's is, and its file version is the
+     four-part form. -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <parameters>
     <parameter name="version" required="true" />
   </parameters>
   <zip-file>
     <pe-file path="PaperPull.exe" product-name="PaperPull" company-name="TNE Enterprises LLC"
-             product-version="${version}" file-version="${version}">
+             product-version="${version}" file-version="${version}.0">
       <authenticode-sign />
     </pe-file>
   </zip-file>

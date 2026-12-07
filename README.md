@@ -733,7 +733,7 @@ own, with a Dock icon and a menu bar, and no Terminal or browser tab. Quit it
 with Cmd-Q, which stops the panel once any Rename or Move under way has
 finished. A panel already running from a terminal is shown in the window and
 left running. The Windows installer and the program inside it are
-code-signed with Azure Artifact Signing. SmartScreen can still show its
+code-signed, by SignPath Foundation from the release after 0.73.0. SmartScreen can still show its
 prompt while the certificate is new, since it learns to trust a publisher
 from downloads over time. See [Code signing policy](#code-signing-policy)
 below.
@@ -1055,6 +1055,11 @@ unless specifically requested by the user. The only sites it contacts are the
 providers you sign in to yourself, and the only download it ever offers is a
 browser, at sign-in, with your agreement. The full statement is
 [PRIVACY.md](PRIVACY.md).
+
+Free code signing is provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org). Only
+PaperPull's own programs are signed, and the bundled Python ships exactly
+as python-build-standalone published it.
 
 Team roles, current status and the full policy are in
 [docs/code-signing.md](docs/code-signing.md).

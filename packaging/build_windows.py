@@ -447,8 +447,10 @@ def write_inno_script() -> Path:
     """The installer definition. Compiled only when Inno Setup is present."""
     iss = DIST / "PaperPull.iss"
     iss.write_text(r"""; PaperPull installer. Compile with Inno Setup 6.
-; The release workflow signs this installer and PaperPull.exe inside it with
-; Azure Artifact Signing. A local build is unsigned.
+; The release workflow has SignPath sign PaperPull.exe and then this
+; installer. A local build is unsigned. The product version stays the
+; release's own (0.74.0), which the update check compares, and the file
+; version is its four-part form.
 
 #define AppVersion "%(ver)s"
 
@@ -462,6 +464,7 @@ VersionInfoCompany=TNE Enterprises LLC
 VersionInfoProductName=PaperPull
 VersionInfoVersion=%(pe_ver)s
 VersionInfoProductVersion=%(pe_ver)s
+VersionInfoProductTextVersion=%(ver)s
 DefaultDirName={localappdata}\PaperPull
 DefaultGroupName=PaperPull
 DisableProgramGroupPage=yes

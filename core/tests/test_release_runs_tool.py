@@ -52,6 +52,20 @@ def test_a_package_run_must_be_the_build_of_the_tag():
     assert release_runs.pick(runs, "macOS package", SHA, TAG)[0] == "stop"
 
 
+def test_only_a_tag_push_s_windows_build_is_taken():
+    """The production-signed Windows package comes from a tag push and
+    nothing else. A run started by hand on the tag's ref, or a SignPath test
+    run under its own name, is never one a release takes, however new."""
+    for event in ("workflow_dispatch", "pull_request", "release", "repository_dispatch"):
+        runs = [run(9, "Windows package", event=event)]
+        assert release_runs.pick(runs, "Windows package", SHA, TAG)[0] == "stop", event
+    runs = [run(9, "Windows package", event="workflow_dispatch"), run(8, "Windows package")]
+    assert release_runs.pick(runs, "Windows package", SHA, TAG) == ("take", "8")
+    test = [run(10, "SignPath test signing")]
+    assert release_runs.pick(test, "Windows package", SHA, TAG)[0] == "stop"
+    assert release_runs.pick(test, "SignPath test signing", SHA, TAG)[0] == "stop"
+
+
 def test_tests_on_main_or_on_the_tag_count_and_a_pull_requests_do_not():
     assert release_runs.pick([run(3, "Tests", branch="main")], "Tests", SHA, TAG) == ("take", "3")
     pr = [run(4, "Tests", branch="some-branch", event="pull_request")]

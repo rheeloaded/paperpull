@@ -7,18 +7,18 @@ signed with the maintainer's Developer ID, notarized by Apple, and stapled,
 so they open on any Mac with no warning. There is one for Apple Silicon
 and one for Intel.
 
-**Windows is signed with Azure Artifact Signing.** From the first release
-built after it was set up, the installer and the `PaperPull.exe` inside the
-installer, the portable zip and the MSIX are signed with the maintainer's
-Artifact Signing certificate and timestamped, so Windows names the publisher
-instead of calling it unknown. The bundled Python's own programs and
-libraries are signed the same way, from the first release built on
-python-build-standalone. SmartScreen builds its trust in a publisher
-from downloads over time, so a new certificate can still meet its prompt for
-a while, and that fades as the signed releases are used. The certificates
-Artifact Signing issues last a few days each and are replaced for every
-signing, and the timestamp keeps a signature valid after its certificate
-has expired.
+**Windows is signed by SignPath Foundation.** Free code signing is
+provided by [SignPath.io](https://about.signpath.io), with a certificate by
+[SignPath Foundation](https://signpath.org). From the first release built
+after the move, the installer and the `PaperPull.exe` inside the installer,
+the portable zip and the MSIX are signed and timestamped, and Windows names
+the publisher as SignPath Foundation. Releases up to 0.73.0 were signed with
+the maintainer's Azure Artifact Signing certificate, which has been retired.
+The bundled Python's own programs and libraries are not signed by this
+project, see below. SmartScreen builds its trust in a publisher from
+downloads over time, so a new certificate can still meet its prompt for a
+while, and the timestamp keeps a signature valid after its certificate has
+expired.
 
 **The Microsoft Store edition is signed by the Store.** The same build
 produces an unsigned `.msix`, and the Store signs it with Microsoft's
@@ -39,18 +39,30 @@ Nothing that ships is built on a developer's machine.
    config, download history, browser profile or PDF is found in the stage,
    runs a smoke test under the packaged interpreter that also asks it which
    Python it is, and compiles the installer with Inno Setup.
-3. Between staging and packaging, the workflow signs `PaperPull.exe` and
-   the bundled Python's own programs and libraries with Azure Artifact
-   Signing, then builds the zip, the MSIX and the installer from the signed
-   stage, and signs the installer. It signs in to Azure through OpenID
-   Connect from the repository's `release` environment, so no password or
-   key is stored anywhere, and only a workflow run of this repository in
-   that environment can ask for a signature. If signing is set up and any
-   file it signs comes out unsigned, or any program or library of the
-   bundled Python is left without a valid signature, the job fails.
-4. The workflow uploads the signed installer, the portable zip, the MSIX and
+3. Between staging and packaging, the workflow sends `PaperPull.exe`, the
+   one program this project compiles, to SignPath, then builds the zip, the
+   MSIX and the installer around the signed copy, and sends the installer.
+   Nothing else is sent. Each signing request names the release's version,
+   and SignPath refuses a file whose name, product, company or version
+   differs from what the project's artifact configuration requires. A
+   maintainer approves each request in SignPath by hand. The request goes
+   out from the repository's `release` environment with a token kept there,
+   and SignPath checks that it came from a GitHub-hosted run of this
+   repository.
+4. Before anything is uploaded, the workflow checks that both files carry a
+   valid signature, trusted by Windows itself, with exactly the expected
+   subject and issuer and a timestamp, that the zip, the installed copy and
+   the MSIX carry the signed `PaperPull.exe` byte for byte, that the bundled
+   Python is still exactly what its checked archive held, and that
+   PaperPull starts from the zip and from the installed copy. It also
+   checks that the release's own update check accepts the signer. Any
+   failure stops the job. Production signing is switched on by a variable
+   in the `release` environment, and until it is, a tag's build stops at
+   its first step, so no unsigned Windows package is ever built for a
+   release.
+5. The workflow uploads the signed installer, the portable zip, the MSIX and
    a `SHA256SUMS.txt` taken after signing, as run artifacts.
-5. The [macOS package](../.github/workflows/build-macos.yml) workflow runs
+6. The [macOS package](../.github/workflows/build-macos.yml) workflow runs
    on the same tag, twice side by side, on a clean GitHub-hosted Apple
    Silicon runner for the arm64 dmg and an Intel one for the x86_64 dmg.
    Each builds the bundle from the same commit, signs every binary in it
@@ -60,9 +72,9 @@ Nothing that ships is built on a developer's machine.
    for that job and is deleted when it ends. The Python inside the bundle
    is checked against the SHA-256 its publisher lists before it is used,
    and its packages against the hashes in the Mac lock.
-6. A maintainer runs `tools/release.sh`, which waits for a passing Tests
+7. A maintainer runs `tools/release.sh`, which waits for a passing Tests
    run of the tag's own commit, takes only package runs built from that
-   commit, checks each artifact against the checksums its run published,
+   commit by a tag push, checks each artifact against the checksums its run published,
    and makes the GitHub release only when every download is there. No step
    in the workflow publishes on its own. Every action a workflow runs is
    named by its full commit, so nobody can change one by moving its tag.
@@ -81,20 +93,22 @@ The packages are pinned in `packaging/requirements.in`, and
 every file. There is no proprietary code and nothing that is not also in
 this repository, on PyPI or in python-build-standalone's releases.
 
-This project's certificate signs its own programs, the installer and
-`PaperPull.exe`, and the bundled Python's own programs and libraries,
-`python.exe`, `pythonw.exe`, `python312.dll`, `python3.dll` and the files
-in `python\DLLs`. python-build-standalone does not sign those, where the
-builds from python.org came signed by the Python Software Foundation, and
-Windows features such as Smart App Control trust a signed file more
-readily. The archive they come in is checked against its pinned SHA-256,
+Only this project's own programs are signed, the installer and
+`PaperPull.exe`. SignPath Foundation signs only what a project builds from
+its own source, so the bundled Python's own programs and libraries,
+`python.exe`, `pythonw.exe`, `python312.dll`, `python3.dll`, the Visual C++
+runtime DLLs and the files in `python\DLLs`, ship exactly as
+python-build-standalone published them, unsigned, inside the signed
+installer. The archive they come in is checked against its pinned SHA-256,
 the build records the SHA-256 of each of these files as the archive held
-it, and the workflow signs them only while every one still matches its
-record, so the signature goes on exactly the files python-build-standalone
-published. Everything else keeps whatever
-signature its publisher gave it. The Visual C++ runtime DLLs keep
-Microsoft's, and the packages installed from PyPI, with their small
-launchers in `python\Scripts`, carry their own or none.
+it, and every copy that ships, in the zip, in the installed folder and in
+the MSIX, is checked against that record before a release can be made. A
+file that is missing, changed or not from the archive stops the build.
+`packaging/signpath/upstream-files.txt` lists them. Everything else keeps
+whatever signature its publisher gave it, and the packages installed from
+PyPI, with their small launchers in `python\Scripts`, carry their own or
+none. Releases up to 0.73.0 signed the Python files with the maintainer's
+own certificate.
 
 ## Privacy
 
@@ -109,8 +123,8 @@ user has turned that check on in Settings and then presses the button for
 it, and never at launch or in the background. On a Mac, and on Windows when
 it was installed with the installer, it downloads a newer version from
 GitHub only when the user then presses the button for that, and on Windows
-it runs the new installer only if it carries the maintainer's Artifact
-Signing signature described above. The one other download it may
+it runs the new installer only if it carries the publisher's signature
+described above. The one other download it may
 offer is a browser, at sign-in time, only if no usable browser is already on
 the machine, and only after the user agrees on screen. Everything it saves stays
 on the user's own computer.
@@ -125,35 +139,46 @@ requires a pull request.
 |------|-----|---------------|
 | Authors | [rheeloaded](https://github.com/rheeloaded) | May change source code without a separate review |
 | Reviewers | [rheeloaded](https://github.com/rheeloaded) | Review every change from anyone who is not an Author before it merges |
-| Approvers | [rheeloaded](https://github.com/rheeloaded) | Push the version tags whose builds are signed, and hold the Azure account that signs them |
+| Approvers | [rheeloaded](https://github.com/rheeloaded) | Push the version tags whose builds are signed, and approve each signing request in SignPath |
 
 Contributors whose providers are in the repository, David Rudnick, David
 Riordan and Champ, hold none of these roles. Their work is reviewed and
 merged by the maintainer.
 
-All roles use multi-factor authentication for GitHub and for Azure.
+All roles use multi-factor authentication for GitHub and for SignPath.
 
 ## Setting up Windows signing (maintainer, once)
 
-The workflow signs only when the repository is set up for it, and builds
-unsigned otherwise, so a fork builds without any of this.
+A fork builds nothing for a release without its own SignPath project, since
+the release workflow stops at its first step until production signing is
+switched on.
 
-1. In Azure, the Artifact Signing account and a Public Trust certificate
-   profile, with the identity validation they need.
-2. In Microsoft Entra ID, an app registration for the workflow. On it, a
-   federated credential of the GitHub Actions kind for this repository with
-   the entity type Environment and the environment name `release`. No client
-   secret.
-3. On the Artifact Signing account, the role Artifact Signing Certificate
-   Profile Signer for that app registration.
-4. In the GitHub repository, an environment named `release`, holding the
-   secrets `AZURE_CLIENT_ID` (the app registration's client id) and
-   `AZURE_TENANT_ID`, and the repository
-   variables `ARTIFACT_SIGNING_ENDPOINT` (the account's URI from its
-   Overview page, such as `https://eus.codesigning.azure.net/`),
-   `ARTIFACT_SIGNING_ACCOUNT` and `ARTIFACT_SIGNING_PROFILE`.
-5. Run the Windows package workflow by hand once and check that its step
-   named "Check every shipped program is signed" names the certificate.
+1. In SignPath, the project `paperpull` with the GitHub trusted build
+   system, the SignPath GitHub App installed for this repository only, and
+   the signing policies `test-signing` and `release-signing`.
+2. Artifact configurations of these names, each pasted from the file of
+   the same name in `packaging/signpath`. `launcher` signs `PaperPull.exe`.
+   `installer-len5` to `installer-len9` sign the installer, one for each
+   length of the version text, since Inno Setup pads the installer's
+   version strings with spaces to fixed slots and SignPath compares them
+   exactly. `python packaging/signpath/installer_config.py write` makes
+   those files, and the SignPath test workflow checks them against
+   installers Inno Setup builds for every length.
+3. For the test policy, the repository secret `SIGNPATH_TEST_API_TOKEN`
+   and the repository variable `SIGNPATH_TEST_CERT_THUMBPRINT`, the
+   thumbprint of SignPath's self-signed test certificate. The
+   [SignPath test signing](../.github/workflows/signpath-test.yml)
+   workflow uses only these, never runs on a tag and uploads nothing a
+   release could take.
+4. For production, in the `release` environment, the secret
+   `SIGNPATH_API_TOKEN` of a submitter allowed only the `release-signing`
+   policy, and the variables `SIGNPATH_RELEASE_SUBJECT` and
+   `SIGNPATH_RELEASE_ISSUER`, the production certificate's exact subject
+   and issuer as Windows shows them. `gui/updater.py` must accept that
+   signer before a release is built, and the workflow checks it does.
+5. Last, the variable `SIGNPATH_RELEASE_SIGNING` set to `true` in the
+   `release` environment, which is what lets a tag's build ask for a
+   production signature.
 
 ## Reporting a problem
 

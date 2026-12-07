@@ -1,0 +1,37 @@
+# The interpreter's programs and libraries, as python-build-standalone
+# 20261026 ships CPython 3.12.16 for x64. They ship unsigned, exactly as the
+# checked archive held them, since SignPath Foundation signs only this
+# project's own programs. The Windows workflows stop when the build's record
+# (dist\python-files.sha256) names any other file. core/tests holds the
+# same list as UPSTREAM.
+python\DLLs\_asyncio.pyd
+python\DLLs\_bz2.pyd
+python\DLLs\_ctypes.pyd
+python\DLLs\_decimal.pyd
+python\DLLs\_elementtree.pyd
+python\DLLs\_hashlib.pyd
+python\DLLs\_lzma.pyd
+python\DLLs\_msi.pyd
+python\DLLs\_multiprocessing.pyd
+python\DLLs\_overlapped.pyd
+python\DLLs\_queue.pyd
+python\DLLs\_socket.pyd
+python\DLLs\_sqlite3.pyd
+python\DLLs\_ssl.pyd
+python\DLLs\_uuid.pyd
+python\DLLs\_wmi.pyd
+python\DLLs\_zoneinfo.pyd
+python\DLLs\libcrypto-3-x64.dll
+python\DLLs\libffi-8.dll
+python\DLLs\libssl-3-x64.dll
+python\DLLs\pyexpat.pyd
+python\DLLs\select.pyd
+python\DLLs\sqlite3.dll
+python\DLLs\unicodedata.pyd
+python\DLLs\winsound.pyd
+python\python.exe
+python\python3.dll
+python\python312.dll
+python\pythonw.exe
+python\vcruntime140.dll
+python\vcruntime140_1.dll
