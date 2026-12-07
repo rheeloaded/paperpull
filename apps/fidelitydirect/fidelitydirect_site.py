@@ -6,7 +6,6 @@ Both requests use the session in the browser the user signed in to.
 """
 from __future__ import annotations
 
-import base64
 from codecs import BOM_UTF8
 import logging
 import re
@@ -23,6 +22,9 @@ from paperpull_core.urls import is_safe_url as _host_allows
 log = logging.getLogger("fidelitydirect_docs.site")
 
 ALLOWED_HOSTS = ("direct.fidelity.de",)
+# The mailbox API the portal itself calls. Asked from inside a tab on
+# direct.fidelity.de and never from anywhere else (_get_json).
+API_HOSTS = ("xapi.direct.fidelity.de",)
 
 BASE = "https://direct.fidelity.de"
 URLS = {"home": BASE + "/", "login": BASE + "/secure/login",
@@ -52,6 +54,11 @@ def is_safe_url(url: str) -> bool:
     The check itself lives in the core, so all of them answer the same way.
     This app keeps the hosts, which is the part that really is its own."""
     return _host_allows(url, ALLOWED_HOSTS, subdomains=False)
+
+
+def is_api_url(url: str) -> bool:
+    """True only for an https URL on the mailbox API's own host."""
+    return _host_allows(url, API_HOSTS, subdomains=False)
 
 
 # ---------------------------------------------------------------------------
@@ -237,6 +244,8 @@ _GET_JSON = """async ({url, origin, accountsOnly}) => {
 
 
 def _get_json(page, url: str, query=None) -> dict:
+    if not is_api_url(url):
+        raise MailboxUnread("A request to a host other than Fidelity Direct's own was refused.")
     if not is_safe_url(page.url) or looks_signed_out(page):
         raise SessionExpired("Sign in to Fidelity Direct in the browser window.")
     accounts_only = url == SESSION_URL
@@ -284,7 +293,17 @@ def passive_accounts(page) -> set[str]:
     accounts = _get_json(page, SESSION_URL).get("accounts")
     if not isinstance(accounts, list):
         raise MailboxUnread("Fidelity Direct did not return the account types.")
-    return {account["accountId"] for account in accounts if account.get("accountType") == "PASSIV"}
+    passive = set()
+    for account in accounts:
+        # An entry the run cannot read stops it once, rather than every
+        # document failing on its own.
+        if not isinstance(account, dict) or not isinstance(account.get("accountId"), str):
+            raise MailboxUnread("Fidelity Direct returned an account without its id.")
+        if account.get("accountType") == "PASSIV":
+            # Spaced as the document's own record spaces its account
+            # (fidelitydirect_docs._record_document), so the two compare.
+            passive.add(re.sub(r"\s+", " ", account["accountId"]).strip())
+    return passive
 
 
 def download_document(page, document_id: str, is_passive: bool, out_path) -> bool:
@@ -297,7 +316,9 @@ def download_document(page, document_id: str, is_passive: bool, out_path) -> boo
     if not isinstance(data, str):
         return False
     try:
-        pdf = base64.b64decode(data.removeprefix("data:application/pdf;base64,"), validate=True)
+        # Held to the intake limit before it is decoded. TooLarge goes on
+        # up and the document is counted as failed, with nothing written.
+        pdf = intake.decode(data.removeprefix("data:application/pdf;base64,"), validate=True)
     except ValueError:
         return False
     pdf = pdf.removeprefix(BOM_UTF8)

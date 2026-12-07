@@ -8,6 +8,7 @@ from __future__ import annotations
 from paperpull_core import failure
 from paperpull_core import listing
 from paperpull_core import renaming
+from paperpull_core.renaming import told_apart_by
 from paperpull_core import saved_copy
 from paperpull_core import tabs
 from paperpull_core.journal import Journal
@@ -254,7 +255,7 @@ class App:
         saved session - so nothing is duplicated in the launcher scripts. You
         sign in, and the tool attaches afterwards.
         """
-        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9333")
+        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9336")
         profile = self.config["profile_dir"]
         url = site.URLS.get("login") or site.URLS["home"]
         name = browser_launcher.open_signin_browser(profile, port, url,
@@ -435,14 +436,20 @@ class App:
         """Download a document and validate the PDF before marking it saved."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
-        # Use a stable suffix when two documents would have the same filename.
+        # Two documents of one name are told apart by the end of the
+        # provider's document id, as the core's Rename reads it back
+        # (renaming.told_apart_by), so a Rename after a download moves nothing.
         out_path = unique_path(folder, filename, self.config["max_path_length"],
-                               distinguisher=doc.key[:8])
+                               distinguisher=told_apart_by(doc.to_dict()))
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
-        try:
-            if self._passive_accounts is None:
+        if self._passive_accounts is None:
+            try:
                 self._passive_accounts = site.passive_accounts(page)
+            except site.MailboxUnread:
+                tabs.stop(self, ["Fidelity Direct did not say which of your accounts are passive,",
+                                 "so nothing was downloaded. Run Diagnose and attach its file."])
+        try:
             saved = site.download_document(page, doc.document_id, doc.account in self._passive_accounts, out_path)
         except site.SessionExpired:
             print("\n  !! Fidelity Direct answered with a sign-in page instead of a document.")

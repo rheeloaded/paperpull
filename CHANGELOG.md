@@ -11,8 +11,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
-- Fidelity Direct (Germany) downloads mailbox PDFs using the unlimited date
-  range after manual sign-in ([#208](https://github.com/rheeloaded/paperpull/issues/208)).
+- **Fidelity Direct (Germany), the mailbox of Fidelity International's German
+  broker (#208).** It reads the whole Postfach through the portal's own
+  mailbox API from inside the signed-in tab, not only the six months the
+  page shows, and saves each PDF once, with nothing pressed. Contributed by
+  @MelleD and run on the contributor's own account. It is not the US Fidelity
+  Investments app, which stays `fidelity`. Before merging, the PDF in each
+  answer was held to the intake limit, two documents of one name were told
+  apart by the end of the document id as Rename tells them apart, the
+  requests were held to the portal's own API host, and its browser port
+  moved to 9336, since 9333 is another app's. Thanks @MelleD.
 
 ## [0.73.0] - 2026-11-30
 

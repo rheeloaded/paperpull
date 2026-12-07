@@ -237,9 +237,9 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_pilot(tmp_path
     monkeypatch.setattr(app_mod.browser_launcher, "open_signin_browser", open_signin_browser)
     monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
     app = _app(tmp_path, "--open-browser")
-    app.config["cdp_url"] = "http://127.0.0.1:9333"
+    app.config["cdp_url"] = "http://127.0.0.1:9336"
     app.cmd_open_browser()
-    assert opened == [("9333", "https://direct.fidelity.de/secure/login", True)]
+    assert opened == [("9336", "https://direct.fidelity.de/secure/login", True)]
     said = " ".join(capsys.readouterr().out.split())
     assert "Try the newest few first" in said
 
@@ -377,3 +377,101 @@ def test_same_document_id_in_two_accounts_keeps_distinct_records():
     first = app_mod.Document(account="one", document_id="id")
     second = app_mod.Document(account="two", document_id="id")
     assert first.key != second.key
+
+
+def test_the_download_is_decoded_through_its_intake_limit(monkeypatch, tmp_path):
+    """The base64 PDF in the answer is held to the intake limit before it is
+    decoded, and nothing is written when it is over."""
+    pdf = b"%PDF-1.7\n" + b"x" * 4000
+    monkeypatch.setattr(site, "_get_json",
+                        lambda *args: {"data": base64.b64encode(pdf).decode()})
+    monkeypatch.setattr(site.intake, "DOCUMENT_BYTES", 1000)
+    target = tmp_path / "test.pdf"
+    with pytest.raises(site.intake.TooLarge):
+        site.download_document(None, "doc", False, target)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.test/api/account-mailbox/search",
+    "https://direct.fidelity.de.evil.test/api/account-mailbox/search",
+    "http://xapi.direct.fidelity.de/api/account-mailbox/search",
+])
+def test_a_request_goes_only_to_the_mailbox_api_host(monkeypatch, url):
+    def should_not_evaluate(*args):
+        pytest.fail("A request was made to another host")
+
+    monkeypatch.setattr(site.intake, "evaluate", should_not_evaluate)
+    with pytest.raises(site.MailboxUnread):
+        site._get_json(Page("https://direct.fidelity.de/secure/postfach"), url)
+
+
+def test_the_api_host_is_its_own_and_no_other():
+    assert site.is_api_url(site.API_BASE + "/search")
+    assert site.is_api_url(site.SESSION_URL)
+    assert not site.is_api_url("https://direct.fidelity.de/api/account-mailbox/search")
+    assert not site.is_api_url("https://xapi.direct.fidelity.de.example/api")
+
+
+def test_a_second_document_of_one_name_is_told_apart_as_rename_tells_it(monkeypatch, tmp_path):
+    """The download hands unique_path what the core's Rename reads back
+    (renaming.told_apart_by), so a Rename after it offers nothing."""
+    from paperpull_core.renaming import told_apart_by
+    app = _app(tmp_path, "--all")
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(site, "passive_accounts", lambda page: set())
+    pdf = b"%PDF-1.4\n" + b"0" * 3000
+
+    def download_document(page, document_id, is_passive, out_path):
+        out_path.write_bytes(pdf)
+        return True
+    monkeypatch.setattr(site, "download_document", download_document)
+    monkeypatch.setattr(app_mod.receipt_pdf, "validate_pdf",
+                        lambda path, n: type("R", (), {"ok": True, "size_bytes": 3009,
+                                                       "page_count": 1})())
+    names = []
+    for ident in ("AB12CD34EF", "ZZ98YY76XX"):
+        doc = app_mod.Document(title="Depotauszug", category="Statement",
+                               summary="Depotauszug", date="2023-02-01",
+                               account="test/account+1", document_id=ident)
+        filename = app_mod.build_pdf_filename(doc.date, doc.summary, "", record=doc)
+        app.download_one(None, doc, filename)
+        names.append(Path(doc.pdf_path).name)
+    assert names[0] == filename
+    assert names[1] == filename[:-len(".pdf")] + " " + told_apart_by(
+        {"document_id": "ZZ98YY76XX"}) + ".pdf"
+
+
+def test_the_sign_in_window_falls_back_to_its_own_port(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(app_mod.browser_launcher, "open_signin_browser",
+                        lambda profile, port, url, **k: opened.append(port) or "Chromium")
+    app = _app(tmp_path, "--open-browser")
+    app.config["cdp_url"] = ""
+    app.cmd_open_browser()
+    assert opened == ["9336"]
+    example = json.loads((Path(app_mod.__file__).parent / "config.example.json")
+                         .read_text(encoding="utf-8"))
+    assert example["cdp_url"] == "http://127.0.0.1:9336"
+
+
+@pytest.mark.parametrize("accounts", [None, ["x"], [{"accountType": "PASSIV"}]])
+def test_an_account_list_it_cannot_read_stops_before_any_download(monkeypatch, tmp_path, accounts):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"accounts": accounts})
+    with pytest.raises(site.MailboxUnread):
+        site.passive_accounts(None)
+    app = _app(tmp_path, "--all")
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(site, "download_document",
+                        lambda *a: pytest.fail("downloaded without the account types"))
+    doc = app_mod.Document(title="Depotauszug", category="Statement", summary="Depotauszug",
+                           date="2023-02-01", account="A1", document_id="D1")
+    with pytest.raises(SystemExit):
+        app.download_one(None, doc, "x.pdf")
+
+
+def test_a_passive_account_is_matched_as_its_document_record_spaces_it(monkeypatch):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"accounts": [
+        {"accountId": " DE 12  34 ", "accountType": "PASSIV"},
+        {"accountId": "OTHER", "accountType": "AKTIV"}]})
+    assert site.passive_accounts(None) == {"DE 12 34"}
