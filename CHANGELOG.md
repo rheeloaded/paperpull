@@ -24,29 +24,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
   paying a bill, autopay, scheduling a pickup, ordering a container,
   changing service and switching how bills arrive. Port 9338, the person's
   own Edge or Chrome first.
-- **Ziply Fiber reads statement ids of capitals and digits (#251, thanks
-  @crazyhorse90210).** Some accounts number their bills with capitals and
-  digits rather than digits alone, and the run stopped on the first one.
-  Such an id of 6 to 12 characters is now read, and its bill is saved
-  under it. An id of any other form, with small letters, a dash, a dot or
-  another length, still stops the list as before, and bills already saved
-  keep their keys.
-- **Ziply Fiber takes a bill's PDF address that names its source (#251,
-  thanks @crazyhorse90210).** The same accounts write one more part in
-  each bill's PDF address, its source. An address with exactly one source,
-  its name in any case and its value of letters, digits, dots, dashes,
-  underscores or tildes, is now taken as the bill's own, and the PDF is
-  asked for with that source as the page wrote it. Any other added part
-  still stops the list. A source this cannot read asks for the failure
-  file on #251, which says what the source looks like, never what it is.
-- **AT&T lists your bills again (#287, thanks @watling777).** AT&T moved
-  the call its bill history page makes for the list of bills, and
-  PaperPull was still listening at the old address, so Discover found no
-  bill at all and new bills were not saved. It now hears the call at its
-  new address, and says in the log how many bills it could not date. When that call is not heard, the
-  bills showing on the history page are read by the words on them, as
-  Download reads them, where before they were read by a label these
-  buttons do not carry.
 - **comdirect, a first shell for a tester (#259, thanks @OberstK).** Add
   it from the panel, sign in with Open sign-in window, and press Record
   steps (More, then Get help) for one trip to a document. That recording
@@ -101,7 +78,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   panel OberstK sent shows that ING draws its "Post-Box | Benachrichtigungen"
   switch with its own button elements and links that run a script, which
   were never read as a row of tabs. So the second row that kept his
-  children's accounts unread is something else, and 0.73.0's change to the
+  other accounts unread is something else, and 0.73.0's change to the
   switch's labels could not reach it. Discover now says when the Postbox
   shows no account tabs at all, rather than read your own account in
   silence, and says that with one account nothing is wrong. The failure
@@ -140,22 +117,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
   apart by the end of the document id as Rename tells them apart, the
   requests were held to the portal's own API host, and its browser port
   moved to 9336, since 9333 is another app's. Thanks @MelleD.
-- **Amazon reads a year with no orders on amazon.de as empty rather than
-  stopping the run (#282, thanks @OberstK).** amazon.de shows its own count
-  of such a year without a number, not as "0 orders", so the page read as an
-  order list that never came, and the run stopped as though Amazon needed
-  you midway. A count with no number in it now reads as a year with none,
-  and only on the page for that very year, its address and its period menu
-  both saying so, with nothing on it naming an order and no sign of a
-  sign-in page, and still so on a second look a moment later. A count with
-  no number on a page for another year, or with no period menu, still stops
-  the run as before. The walk back through the years now learns the oldest
-  year Amazon's period menu offers, the year the account opened, from the
-  first year's page whose menu it can read, never opens a year older than
-  that, and takes the list as read whole once it has read that year. A year
-  with none can sit inside a history, in any store, so once that oldest
-  year is known no year with none ends the walk early. Where the menu cannot
-  be read the walk ends as it always did.
 - **A run says when an account it lists for the first time has no entry in
   the account map (#280, closes #201, thanks @appchamp).** A site that
   renames an account lists its new documents under the new name, and the
@@ -226,6 +187,45 @@ All notable changes to PaperPull are recorded here. Versioning follows
   run kept to some years reads an account's other years when none of its
   own names it, so an account with no statement that year does not stop
   it.
+- **Ziply Fiber reads statement ids of capitals and digits (#251, thanks
+  @crazyhorse90210).** Some accounts number their bills with capitals and
+  digits rather than digits alone, and the run stopped on the first one.
+  Such an id of 6 to 12 characters is now read, and its bill is saved
+  under it. An id of any other form, with small letters, a dash, a dot or
+  another length, still stops the list as before, and bills already saved
+  keep their keys.
+- **Ziply Fiber takes a bill's PDF address that names its source (#251,
+  thanks @crazyhorse90210).** The same accounts write one more part in
+  each bill's PDF address, its source. An address with exactly one source,
+  its name in any case and its value of letters, digits, dots, dashes,
+  underscores or tildes, is now taken as the bill's own, and the PDF is
+  asked for with that source as the page wrote it. Any other added part
+  still stops the list. A source this cannot read asks for the failure
+  file on #251, which says what the source looks like, never what it is.
+- **AT&T lists your bills again (#287, thanks @watling777).** AT&T moved
+  the call its bill history page makes for the list of bills, and
+  PaperPull was still listening at the old address, so Discover found no
+  bill at all and new bills were not saved. It now hears the call at its
+  new address, and says in the log how many bills it could not date. When that call is not heard, the
+  bills showing on the history page are read by the words on them, as
+  Download reads them, where before they were read by a label these
+  buttons do not carry.
+- **Amazon reads a year with no orders on amazon.de as empty rather than
+  stopping the run (#282, thanks @OberstK).** amazon.de shows its own count
+  of such a year without a number, not as "0 orders", so the page read as an
+  order list that never came, and the run stopped as though Amazon needed
+  you midway. A count with no number in it now reads as a year with none,
+  and only on the page for that very year, its address and its period menu
+  both saying so, with nothing on it naming an order and no sign of a
+  sign-in page, and still so on a second look a moment later. A count with
+  no number on a page for another year, or with no period menu, still stops
+  the run as before. The walk back through the years now learns the oldest
+  year Amazon's period menu offers, the year the account opened, from the
+  first year's page whose menu it can read, never opens a year older than
+  that, and takes the list as read whole once it has read that year. A year
+  with none can sit inside a history, in any store, so once that oldest
+  year is known no year with none ends the walk early. Where the menu cannot
+  be read the walk ends as it always did.
 
 ## [0.73.0] - 2026-11-30
 
