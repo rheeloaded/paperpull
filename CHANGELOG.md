@@ -9,6 +9,23 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **Consorsbank, the Online-Archiv (#178).** The first shell is now a
+  downloader, built from a recording of the Online-Archiv and one direct
+  download. Thanks to @MelleD for the recordings, the screenshots and the
+  answers that made it possible. It reads the list call the archive page
+  made itself, for each account whose archive the open tab has shown, with
+  every filter and the date range the page set, one page at a time until
+  the bank's own total is reached, and takes each PDF through the archive's
+  direct download from inside the signed-in tab, only from
+  www.consorsbank.de, no redirect followed and within the core's size
+  limit. Nothing is pressed. A document the bank does not show as read is
+  never opened, since that may mark it read, and is said as waiting for you
+  to open it. Each PDF must be the file the list named, and one that does
+  not print its account's number goes to Manual Review. The run says which
+  accounts and dates it read. It has not been run against the bank yet, and
+  the archive's Persönliche and Kostenausweise tabs are not read.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a

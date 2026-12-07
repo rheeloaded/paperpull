@@ -1,46 +1,90 @@
-"""Consorsbank's site, as far as this first shell knows it.
+"""ALL Consorsbank page behavior lives here.
 
 When the site changes, repair this file only.
 
-STATUS, NOT BUILT (#178). This is the shell a tester signs in with and
-Records in. It opens Consorsbank's sign-in form in a browser profile of its
-own, the person signs in there themselves, and Record and Diagnose watch the
-tab they leave open. Which page lists documents, how a current account, a
-depot and a card are told apart, and how a document's PDF arrives are not
-known, and nothing here guesses at them. Discover and every download raise
-NotBuilt, which says to Record one trip to a document, since a recording is
-what the real app is written from (docs/testing-a-provider.md).
+STATUS, built 2026-12-07 from MelleD's recording of the Online-Archiv and
+one direct download (#178), without an account. Not run against the bank
+yet, so the first Pilot is the first time any of this meets it.
 
-What this shell does know is how to tell a sign-in page, by its address or a
-password field. The sign-in form the request names is drawn over the home
-page when its address asks for it. It knows no shape of a signed-in page,
-so it never says a session is signed in. That waits for the recording.
+  THE ONLINE-ARCHIV. Mein Konto, then the Online-Archiv, opens a page whose
+  own address names the account, a page size and number, the archive's
+  filters and a date range. While it loads, the page asks the bank for the
+  account's documents, one GET on https://www.consorsbank.de:
 
-SAFETY. A bank and a broker, with transfers, standing orders, direct debits,
-buying and selling, savings plans, cards and credit.
-  Strictly READ-ONLY, and in this shell nothing is pressed at all. No
-  function here clicks, types, selects, submits a form or confirms a
-  dialog. The one navigation is opening the sign-in form, in a tab this run
-  opened itself, when no tab of the person's is on Consorsbank's site. The
-  guard below is what Record marks each control a person pressed against,
-  and what the real build will hold every press to. Every host but
-  consorsbank.de and its subdomains is refused.
+    list      /web-document-service/api/users/{user}/documents/
+              account-documents/v1?pageSize&pageNo&backendOwnerNumber
+              &accounts&dateFrom&dateTo&docTypeId, and two flags whose names
+              the recording did not keep
+              -> {size, totalSize, documents[] of {docId, docName,
+                 docFileName, docStatus, docDate, docAccountDesc,
+                 docReadTimestamp, docFirstReadTimestamp, postDate, ...}}
+              ONE account a call, ISO dates in dateFrom and dateTo.
+    download  /web-document-service/api/users/{user}/documents/
+              downloads/v1?backendOwnerNumber&documents
+              -> the PDF. The row's download button opens it in a tab
+              that closes at once, a plain GET with the session cookies.
+              The button also sends redirectOnError, whose value the
+              recording did not keep, so it is not sent here.
+
+  WHAT THIS APP DOES WITH IT. Nothing is pressed and no page is opened. The
+  list call is read from the browser's own record of the calls the
+  Consorsbank tab made (performance timing), so the app knows only what the
+  page asked for. Each account whose Online-Archiv the tab has shown is read
+  with every parameter the page set, its date range and filters included,
+  and only pageNo moves, one page at a time from the page's own. A list is
+  whole when its rows, told apart by docId, reach totalSize. Anything else
+  stops the listing (ListStopped). The PDF is fetched by the download call
+  above, from inside the page, so the session never leaves the browser.
+
+  NOT KNOWN, and so not done. The values of the two flags and of
+  redirectOnError, whether a larger page or a wider date range is accepted,
+  the fields of an account in the accounts call (so the app cannot list the
+  person's accounts by itself), whether either call needs a header beyond
+  the cookies, the Persoenliche and Kostenausweise tabs, and whether a
+  download marks an unread document read.
+
+  READ OR UNREAD. The bank keeps when each document was first and last
+  read. A document is fetched only when its row carries both, so a
+  document nobody has opened stays unread at the bank. One with neither is
+  unread and waits for the person to open it in the Online-Archiv. Any
+  other shape waits too.
+
+  IDENTITY. The account is the one the list call asked for, never read off
+  a row. The day is the row's docDate. A download is asked for by docId,
+  answered only from www.consorsbank.de with no redirect followed, must be
+  a PDF, and when the answer names a file that name must be the row's
+  docFileName. The run then checks the PDF's text for the account number
+  (paperpull_core.identity), and one it cannot place goes to Manual Review.
+
+SAFETY. A bank and a broker, with transfers, standing orders, direct
+debits, buying and selling, savings plans, cards and credit.
+  Strictly READ-ONLY, and nothing is pressed at all. No function here
+  clicks, types, selects, submits a form or confirms a dialog. The one
+  navigation is opening the sign-in form, in a tab this run opened itself,
+  when no tab of the person's is on Consorsbank's site. Every request is a
+  GET to one of the two calls above on www.consorsbank.de, checked here and
+  again inside the page. Every page host but consorsbank.de and its
+  subdomains is refused.
 """
 from __future__ import annotations
 
 import logging
 import re
-from typing import List, Optional
+import time as _time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Dict, List, Optional
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
+from paperpull_core import intake, shared_folder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.run_reporting import after_sign_in
 from paperpull_core.urls import is_safe_url as _host_allows
 
 log = logging.getLogger("consorsbank_docs.site")
 
-# Every host this app will read from. Anything else is refused.
+# Every host this app will read a page from. Anything else is refused.
 ALLOWED_HOSTS = ("consorsbank.de",)
 
 BASE = "https://www.consorsbank.de"
@@ -50,42 +94,106 @@ URLS = {
     "login": BASE + "/home?showEVLoginForm=true",
 }
 
-# Diagnose writes this down, so a survey file says it came from a shell.
-NOT_MAPPED = ("Consorsbank is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose.")
+# The one origin every request goes to, the host the recording named for
+# both the list and the download (#178).
+API_ORIGIN = BASE
+_API_HOST = "www.consorsbank.de"
+LIST_PATH_RE = re.compile(
+    r"^/web-document-service/api/users/(\d{1,20})/documents/account-documents/v1$")
+LIST_PATH = "/web-document-service/api/users/%s/documents/account-documents/v1"
+DOWNLOAD_PATH = "/web-document-service/api/users/%s/documents/downloads/v1"
 
+# The most pages one account's list is read to. The recording's account
+# held 17 documents on one page.
+MAX_PAGES = 200
 
-def not_built_words() -> str:
-    """What Discover, Pilot, Run All and every download say instead of
-    guessing, in the words of where the run is. Plain words, no address,
-    nothing from a page."""
-    return (
-        "Consorsbank is not built yet, so this run lists and downloads "
-        "nothing. This first build opens the site for you to sign in, and "
-        f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
-        "and click your way to one document the way you always do, then stop "
-        "the recording. The recording.json it writes in this provider's "
-        "Diagnostics folder is what the real app is built from. Read it "
-        "through, then attach it to issue #178 on GitHub. Every run but the "
-        "sign-in, Record and the support report stops until it is built.")
-
-
-# The words as a terminal reads them, for anything that wants them without
-# asking where the run is.
-NOT_BUILT = not_built_words()
-
-
-class NotBuilt(RuntimeError):
-    """Asked for a list or a document this first build cannot read."""
-
-    def __init__(self, what: str = ""):
-        super().__init__(not_built_words())
-        self.what = what
+# A docId, a user and an account are digits or letters and nothing else.
+_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_DIGITS_RE = re.compile(r"\d{1,20}")
+_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class SessionExpired(RuntimeError):
-    """Consorsbank answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+    """Consorsbank answered the list as signed out, or the tab is not on a
+    signed-in page. The engine stops a run on it."""
+
+
+class ListStopped(RuntimeError):
+    """A list could not be read whole. A run that reads the list again while
+    it downloads stops once with the list unread
+    (listing.read_again_stopped), since every document after it reads the
+    same list."""
+
+
+class NoListCall(ListStopped):
+    """The Consorsbank tab has made no list call this app can read, so
+    there is nothing to read the list by. Discover says to open the
+    Online-Archiv."""
+
+
+class NoReadFlag(ListStopped):
+    """No row of the list says whether it was read, so no document was
+    opened. A list stop, so every reader of the list stops at it."""
+
+
+class NoFile(RuntimeError):
+    """The bank lists a document and gives no PDF for it, an HTTP error for
+    that one file, a redirect, or an answer that is not a PDF. Only that
+    document fails, and the run goes on to the next."""
+
+
+class NotToldApart(RuntimeError):
+    """A fresh list cannot surely name the document, or the bank answered
+    with another file, so nothing is saved for it."""
+
+
+class NotOpened(NotToldApart):
+    """A document whose row does not show it as read, so it is not fetched,
+    said in words of its own."""
+
+
+# What a listed document not opened says, in its record's notes once.
+NOT_OPENED_UNREAD = ("The Online-Archiv shows this document as unread, so it is not opened. "
+                     "Open it yourself in the Consorsbank Online-Archiv, then run again.")
+NOT_OPENED_UNKNOWN = ("The Online-Archiv list does not say this document was read, so it is "
+                      "not opened. Open it yourself in the Consorsbank Online-Archiv, then "
+                      "run again.")
+
+READ = "read"
+UNREAD = "unread"
+UNKNOWN = "unknown"
+
+# The two fields that say when a document was first and last read.
+FIRST_READ = "docFirstReadTimestamp"
+LAST_READ = "docReadTimestamp"
+
+
+def _stamp_set(value) -> Optional[bool]:
+    """True for a time the bank wrote, False for none, None for anything
+    this app cannot read as either."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return False
+        return True if re.search(r"\d{4}", text) else None
+    return None
+
+
+def read_state(row) -> str:
+    """READ, UNREAD or UNKNOWN for one row of the list. READ only when the
+    bank wrote both when it was first read and when it was last read, and
+    UNREAD only when it wrote neither and both fields are there. Never
+    raises."""
+    if not isinstance(row, dict) or FIRST_READ not in row or LAST_READ not in row:
+        return UNKNOWN
+    first, last = _stamp_set(row.get(FIRST_READ)), _stamp_set(row.get(LAST_READ))
+    if first is True and last is True:
+        return READ
+    if first is False and last is False:
+        return UNREAD
+    return UNKNOWN
 
 
 def is_safe_url(url: str) -> bool:
@@ -94,6 +202,13 @@ def is_safe_url(url: str) -> bool:
     The check itself lives in the core, so all of them answer the same way.
     This app keeps the hosts, which is the part that really is its own."""
     return _host_allows(url, ALLOWED_HOSTS)
+
+
+def is_api_url(url: str) -> bool:
+    """True only for an https address on www.consorsbank.de itself, the one
+    host the recording named for the list and the download."""
+    return (_host_allows(url, (_API_HOST,), subdomains=False)
+            and urlsplit(url).netloc.lower() == _API_HOST)
 
 
 # ---------------------------------------------------------------------------
@@ -262,25 +377,513 @@ def open_sign_in(page) -> bool:
     try:
         page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
     except Exception as e:
-        log.info("sign-in page failed: %s", e)
+        log.info("sign-in page failed: %s", type(e).__name__)
     try:
         return is_safe_url(page.url or "")
     except Exception:
         return False
 
 
-# -- what this first build cannot do yet ---------------------------------------
+# -- kinds and dates ------------------------------------------------------------
+
+STATEMENT = "Statement"
+CARD = "Credit Card Statement"
+SECURITIES = "Securities Document"
+TAX = "Tax Document"
+CONTRACT = "Contract Information"
+MESSAGE = "Message"
+OTHER = "Other Document"
+ALL_CATEGORIES = [STATEMENT, CARD, SECURITIES, TAX, CONTRACT, MESSAGE]
+
+# Checked in order, the first that matches wins, over the document's name
+# and file name. A Steuerbescheinigung for the depot is a tax document, a
+# Kreditkartenabrechnung is not a Kontoauszug, and a Wertpapierabrechnung
+# is not a statement. Finanzreport is Consorsbank's account statement.
+_KIND_RULES = [
+    (TAX, re.compile(r"steuer|\btax\b|freistellung|verlustbescheinigung|"
+                     r"jahresbescheinigung|ertr(ae|ä)gnisaufstellung", re.I)),
+    (CARD, re.compile(r"kreditkarte|credit\s*card|\bvisa\b", re.I)),
+    (SECURITIES, re.compile(r"depot|wertpapier|dividend|aussch(ue|ü)ttung|ertragsabrechnung|"
+                            r"\b(ver)?kauf\b|sparplan|kapitalma(ss|ß)nahme|"
+                            r"kosteninformation|ex-?ante|ex-?post|fonds|securit", re.I)),
+    (STATEMENT, re.compile(r"kontoausz|finanzreport|statement|tagesgeld|festgeld|"
+                           r"zinsabrechnung|rechnungsabschluss", re.I)),
+    (CONTRACT, re.compile(r"vertrag|bedingung|vereinbarung|kontoer(oe|ö)ffnung|"
+                          r"preis-?\s*und\s*leistung|contract", re.I)),
+    (MESSAGE, re.compile(r"mitteilung|nachricht|information|message", re.I)),
+]
+
+
+def classify(*texts: str) -> str:
+    hay = " ".join(str(t or "") for t in texts)
+    for category, rx in _KIND_RULES:
+        if rx.search(hay):
+            return category
+    return OTHER
+
+
+def filed_category(row: dict) -> str:
+    """The category a listed row's document is recorded under. The row's
+    own, or the one its title names, except that an Other Document whose
+    title says it is a statement is recorded as one, as DKB's is. Discover
+    numbers the rows by it and a download finds its row by it, so the two
+    read a row as the record holds it."""
+    category = row.get("category") or classify(row.get("title"))
+    title = re.sub(r"\s+", " ", str(row.get("title") or "")).strip() or "Statement"
+    if category == OTHER and re.search(r"statement|kontoauszug|finanzreport", title, re.I):
+        return STATEMENT
+    return category
+
+
+def title_category(title) -> str:
+    """The category a listed title is recorded under."""
+    return filed_category({"title": title})
+
+
+def _last_sunday(year: int, month: int) -> int:
+    day = 31
+    while datetime(year, month, day).weekday() != 6:
+        day -= 1
+    return day
+
+
+def _berlin(when):
+    """A moment in Berlin time, by the EU rule, summer time from 01:00 UTC
+    on the last Sunday of March to 01:00 UTC on the last Sunday of October.
+    Worked out here because Windows' Python has no time zone data without
+    an extra package (DKB's own)."""
+    u = when.astimezone(timezone.utc)
+    start = datetime(u.year, 3, _last_sunday(u.year, 3), 1, tzinfo=timezone.utc)
+    end = datetime(u.year, 10, _last_sunday(u.year, 10), 1, tzinfo=timezone.utc)
+    return u + timedelta(hours=2 if start <= u < end else 1)
+
+
+_STAMP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}(?::\d{2})?)(\.\d+)?([Zz]|[+-]\d{2}:?\d{2})$")
+
+
+def parse_date(value) -> str:
+    """A day as the bank means it, YYYY-MM-DD, or "" when it names none.
+    The recording kept docDate as a string and not its form, so the forms a
+    German bank writes are read. A timestamp with a zone is read in Berlin
+    time, and a plain day is taken as it is."""
+    value = str(value or "").strip()
+    stamp = _STAMP_RE.match(value)
+    if stamp:
+        zone = stamp.group(4)
+        if zone in ("Z", "z"):
+            zone = "+00:00"
+        elif ":" not in zone:
+            zone = zone[:3] + ":" + zone[3:]
+        try:
+            when = datetime.fromisoformat(stamp.group(1) + "T" + stamp.group(2) + zone)
+            return _berlin(when).strftime("%Y-%m-%d")
+        except (ValueError, OverflowError):
+            return ""
+    for fmt, pattern in (("%Y-%m-%d", r"^\d{4}-\d{2}-\d{2}(?!\d)"),
+                         ("%d.%m.%Y", r"^\d{2}\.\d{2}\.\d{4}(?!\d)")):
+        match = re.match(pattern, value)
+        if not match:
+            continue
+        try:
+            return datetime.strptime(match.group(), fmt).date().isoformat()
+        except ValueError:
+            continue
+    return ""
+
+
+# -- the page's own list calls ---------------------------------------------------
+
+# The list calls the Online-Archiv made itself, read from the browser's own
+# record of them. Nothing is pressed and nothing is guessed.
+_LIST_CALLS_JS = r"""() => performance.getEntriesByType('resource')
+  .map(entry => entry.name)
+  .filter(name => typeof name === 'string'
+    && name.startsWith('https://www.consorsbank.de/web-document-service/api/users/')
+    && name.includes('/documents/account-documents/v1?'))"""
+
+
+def parse_list_call(url: str) -> dict:
+    """One list call as {url, user, owner, account, page_no, pairs,
+    date_from, date_to}, or ValueError saying what in it this app does not
+    read. Every parameter is kept as the page sent it."""
+    if not is_api_url(url):
+        raise ValueError("a list call off www.consorsbank.de")
+    parts = urlsplit(url)
+    m = LIST_PATH_RE.match(parts.path)
+    if not m or parts.fragment:
+        raise ValueError("a list call of another shape")
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    names = [k for k, _ in pairs]
+    if len(set(names)) != len(names):
+        raise ValueError("a list call naming one parameter twice")
+    q = dict(pairs)
+    for name in ("pageNo", "pageSize", "backendOwnerNumber", "accounts"):
+        if not _DIGITS_RE.fullmatch(q.get(name, "")):
+            # Several accounts, or none, in one call is a shape the
+            # recording did not show.
+            raise ValueError("a list call whose %s this app does not read" % name)
+    days = [q.get(k, "") for k in ("dateFrom", "dateTo")]
+    return {"url": url, "user": m.group(1), "owner": q["backendOwnerNumber"],
+            "account": q["accounts"], "page_no": int(q["pageNo"]), "pairs": pairs,
+            "date_from": days[0] if _DAY_RE.fullmatch(days[0]) else "",
+            "date_to": days[1] if _DAY_RE.fullmatch(days[1]) else ""}
+
+
+def _calls_in(page) -> list:
+    try:
+        names = page.evaluate(_LIST_CALLS_JS)
+    except Exception as e:
+        raise SessionExpired("the Consorsbank tab could not be read (%s)" % type(e).__name__) from None
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+def has_list_call(page) -> bool:
+    """Whether the tab's record holds a list call, without raising."""
+    try:
+        return bool(_calls_in(page))
+    except Exception:
+        return False
+
+
+def list_calls(page) -> List[dict]:
+    """The newest list call the tab made for each account, in the order the
+    accounts were first shown. NoListCall when there is none, and
+    ListStopped when one is of a shape this app does not read, since the
+    list would not be whole without it."""
+    if not is_api_url(page.url or "") or looks_signed_out(page):
+        raise SessionExpired("the Consorsbank tab is not on a signed-in www.consorsbank.de page")
+    by_account: Dict[str, dict] = {}
+    for url in _calls_in(page):
+        try:
+            call = parse_list_call(url)
+        except ValueError as e:
+            raise ListStopped("the Online-Archiv made %s" % e) from None
+        by_account[call["account"]] = call
+    if not by_account:
+        raise NoListCall("the Consorsbank tab has made no Online-Archiv list call")
+    tails = [a[-4:] for a in by_account]
+    if len(set(tails)) != len(tails):
+        raise ListStopped("two accounts end in the same four digits, so their files "
+                          "could not be told apart")
+    return list(by_account.values())
+
+
+def with_page(call: dict, n: int) -> str:
+    """The call's address with only pageNo changed to n."""
+    pairs = [(k, str(n) if k == "pageNo" else v) for k, v in call["pairs"]]
+    return API_ORIGIN + LIST_PATH % call["user"] + "?" + urlencode(pairs)
+
+
+# -- requests, from inside the page ----------------------------------------------
+
+# Runs inside the page. One GET with the session cookies the browser already
+# holds and no header of the page's. A redirect is not followed. JSON comes
+# back parsed, a 200 of anything else as base64, read within the core's
+# limit (intake.evaluate). Nothing about the session enters this process.
+_GET_JS = r"""async ({url, accept}) => {
+  const target = new URL(url);
+  if (target.protocol !== 'https:' || target.host !== 'www.consorsbank.de') {
+    throw new Error('Refusing an off-host request');
+  }
+  const r = await fetch(target.href, {method: 'GET', credentials: 'include',
+                                      headers: {'Accept': accept}, redirect: 'manual'});
+  if (r.type === 'opaqueredirect') return {status: 0, redirected: true, ct: '', cd: ''};
+  const ct = r.headers.get('content-type') || '';
+  const cd = r.headers.get('content-disposition') || '';
+  if (r.status !== 200) {
+    try { if (r.body) await r.body.cancel(); } catch (e) {}
+    return {status: r.status, ct, cd};
+  }
+  const buf = await ppRead(r);
+  if (ct.includes('json')) {
+    let j = null;
+    try { j = JSON.parse(new TextDecoder().decode(buf)); } catch (e) {}
+    return {status: r.status, ct, cd, json: j};
+  }
+  let s = '';
+  for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return {status: r.status, ct, cd, b64: btoa(s)};
+}"""
+
+
+def _get(page, url: str, accept: str) -> dict:
+    """One GET from inside the tab, or ValueError for an address off
+    www.consorsbank.de, which is never asked for. SessionExpired when the
+    tab is not on a signed-in page there. intake.TooLarge for an answer
+    over the core's limit."""
+    if not is_api_url(url):
+        raise ValueError("refusing an off-host request")
+    if not is_api_url(page.url or "") or looks_signed_out(page):
+        raise SessionExpired("the Consorsbank tab is not on a signed-in www.consorsbank.de page")
+    res = intake.evaluate(page, _GET_JS, {"url": url, "accept": accept})
+    return res if isinstance(res, dict) else {}
+
+
+def _list_page(page, url: str, what: str):
+    """(documents, totalSize) of one page of one account's list. A signed-
+    out answer stops the run as one, anything else that is not that list
+    stops the listing."""
+    try:
+        res = _get(page, url, "application/json")
+    except SessionExpired:
+        raise
+    except Exception as e:
+        raise ListStopped("%s could not be read (%s)" % (what, type(e).__name__)) from None
+    status = res.get("status")
+    ct = str(res.get("ct") or "").lower()
+    if res.get("redirected") or status in (401, 403) or ct.startswith("text/html"):
+        raise SessionExpired("Consorsbank answered %s as signed out (%s)" % (what, status))
+    if status != 200:
+        raise ListStopped("%s answered %s" % (what, status))
+    j = res.get("json")
+    docs = j.get("documents") if isinstance(j, dict) else None
+    total = j.get("totalSize") if isinstance(j, dict) else None
+    if not isinstance(docs, list) or not all(isinstance(d, dict) for d in docs):
+        raise ListStopped("%s holds no list this app can read" % what)
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        raise ListStopped("%s gives no total this app can read" % what)
+    return docs, total
+
+
+def read_account(page, call: dict) -> List[dict]:
+    """Every document of one account, from the page's own page on, one
+    page at a time. Whole only when its rows, told apart by docId, reach the
+    answer's total. A page that repeats every id, ends early, changes the
+    total or passes it stops the listing (ListStopped)."""
+    what = "the Online-Archiv list of one account"
+    seen: Dict[str, dict] = {}
+    total = None
+    n = call["page_no"]
+    for _ in range(MAX_PAGES):
+        docs, t = _list_page(page, with_page(call, n), what)
+        if total is None:
+            total = t
+        elif t != total:
+            raise ListStopped("%s changed its total while it was read" % what)
+        fresh = 0
+        for d in docs:
+            ident = d.get("docId")
+            ident = str(ident) if isinstance(ident, (str, int)) and not isinstance(ident, bool) else ""
+            if not _ID_RE.fullmatch(ident):
+                raise ListStopped("%s names a document by an id this app cannot read" % what)
+            if ident in seen:
+                continue
+            seen[ident] = d
+            fresh += 1
+        if len(seen) > total:
+            raise ListStopped("%s held more documents than its total" % what)
+        if len(seen) == total:
+            return list(seen.values())
+        if not docs:
+            raise ListStopped("%s ended before its total" % what)
+        if not fresh:
+            raise ListStopped("%s gave a page it had given already" % what)
+        n += 1
+    raise ListStopped("%s ran past %d pages" % (what, MAX_PAGES))
+
+
+def _text(value) -> str:
+    return re.sub(r"\s+", " ", value).strip() if isinstance(value, str) else ""
+
+
+def _row(d: dict, call: dict) -> dict:
+    """One listed document as a row. The account is the call's, never read
+    off the row. A row whose date cannot be read carries "" for it."""
+    file_name = _text(d.get("docFileName"))
+    title = _text(d.get("docName")) or re.sub(r"\.pdf$", "", file_name, flags=re.I).strip()
+    title = title or "Dokument"
+    return {
+        "title": title, "date": parse_date(d.get("docDate")),
+        "account": call["account"][-4:], "account_number": call["account"],
+        "category": classify(title, file_name), "item_id": str(d.get("docId")),
+        "file_name": file_name, "state": read_state(d),
+        "user": call["user"], "owner": call["owner"], "href": "",
+    }
+
+
+# One listing serves a run's downloads for a while, rather than every list
+# being asked for again before every document.
+LISTING_SECONDS = 600
+_listing: dict = {}
+_summary: dict = {}
+
+
+def _all_rows(page, fresh: bool = False) -> List[dict]:
+    """Every account's rows, read whole or not at all. A row with no date
+    this app can read is left out and counted (undated). A list where no
+    row says whether it was read stops (NoReadFlag)."""
+    now = _time.monotonic()
+    if not fresh and _listing.get("rows") is not None and now - _listing.get("at", 0) < LISTING_SECONDS:
+        return _listing["rows"]
+    calls = list_calls(page)
+    rows: List[dict] = []
+    for call in calls:
+        rows.extend(_row(d, call) for d in read_account(page, call))
+    if rows and not any(r["state"] in (READ, UNREAD) for r in rows):
+        raise NoReadFlag("no row of the Online-Archiv list says whether it was read")
+    dated = [r for r in rows if r["date"]]
+    if rows and not dated:
+        raise ListStopped("no document in the list carries a date this app can read")
+    _summary.clear()
+    _summary.update({
+        "accounts": len(calls), "listed": len(dated), "undated": len(rows) - len(dated),
+        "unread": sum(r["state"] == UNREAD for r in dated),
+        "not_told_read": sum(r["state"] == UNKNOWN for r in dated),
+        "ranges": [(c["account"][-4:], c["date_from"], c["date_to"]) for c in calls],
+    })
+    _listing.update(rows=dated, at=now)
+    return dated
+
+
+def summary() -> dict:
+    """What the last listing read, as counts, the last four digits of each
+    account and the date range the page asked for."""
+    return dict(_summary)
+
+
+def read_ids() -> set:
+    """The docIds the last listing shows as read."""
+    return {r["item_id"] for r in (_listing.get("rows") or []) if r["state"] == READ}
+
+
+def undated() -> int:
+    """How many documents the last listing left out for carrying no date
+    this app can read."""
+    return int(_summary.get("undated") or 0)
+
+
+def _wanted(config: Optional[dict]) -> set:
+    return set((config or {}).get("document_types") or ALL_CATEGORIES) | {OTHER}
+
+
+def listed_rows(page, config: Optional[dict] = None, fresh: bool = False) -> List[dict]:
+    """The rows of the kinds document_types keeps, in the listing's order.
+    Discover numbers these, and so does each download's look at a recent
+    listing, so the two agree on which row is which document."""
+    wanted = _wanted(config)
+    return [r for r in _all_rows(page, fresh=fresh) if filed_category(r) in wanted]
+
+
+def answers_its_list(page) -> bool:
+    """True when Consorsbank answers the first page of the tab's own list
+    call as a list. That is what proves a session, never a page without a
+    sign-in form."""
+    call = list_calls(page)[0]
+    _list_page(page, with_page(call, call["page_no"]), "the Online-Archiv list")
+    return True
+
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """Every document the accounts list. Not built, so this refuses rather
-    than read a page it does not know."""
-    raise NotBuilt("the list of documents")
+    """Every listed document, newest first. `keep` is the run's scope
+    predicate over year labels. Which kinds are kept follows document_types
+    in the config."""
+    rows = [r for r in listed_rows(page, config, fresh=True)
+            if keep is None or keep(r["date"][:4])]
+    rows.sort(key=lambda r: r["date"], reverse=True)
+    log.info("Online-Archiv: %d document(s)", len(rows))
+    return rows
 
 
-def download_document(page, *args, **kwargs) -> bool:
-    """Save one document. Not built, so this refuses rather than press or
-    fetch anything."""
-    raise NotBuilt("a document's PDF")
+def resolve_item(page, title: str, date: str, account: str, occurrence: int = 0,
+                 item_id: str = "", *, category: str, number_rows, twins: int = 1,
+                 config: Optional[dict] = None) -> dict:
+    """The document's own row of a recent listing. DKB's matching, without
+    a fall back to a stored id, since only a listed row says whether it was
+    read. NotToldApart when the listing does not surely name it."""
+    rows = listed_rows(page, config)
+    numbers = number_rows(rows)
+    alike = [i for i, r in enumerate(rows)
+             if (r["title"], r["date"], r["account"], filed_category(r)) ==
+             (title, date, account, category)]
+    mine = [i for i in alike if numbers[i][0] == occurrence]
+    if not mine:
+        if item_id and any(r["item_id"] == item_id for r in rows):
+            raise NotToldApart("Its stored id is now another document's.")
+        raise NotToldApart("The Online-Archiv list no longer shows this document.")
+    if len(mine) != 1:
+        raise NotToldApart("The list does not uniquely identify this document.")
+    row, sure = rows[mine[0]], numbers[mine[0]][1]
+    if sum(r["item_id"] == row["item_id"] for r in rows) > 1:
+        raise NotToldApart("Two rows of the list carry its id.")
+    if not sure or (row["item_id"] != item_id and len(alike) != twins):
+        raise NotToldApart("The list does not say which of the documents alike this is.")
+    return row
+
+
+_CD_STAR_RE = re.compile(r"filename\*\s*=\s*[A-Za-z0-9_-]*'[^']*'([^;]+)", re.I)
+_CD_RE = re.compile(r'filename\s*=\s*(?:"([^"]*)"|([^;]+))', re.I)
+
+
+def file_name_of(disposition: str) -> str:
+    """The file name a Content-Disposition names, or ""."""
+    from urllib.parse import unquote
+    text = str(disposition or "")
+    m = _CD_STAR_RE.search(text)
+    if m:
+        return unquote(m.group(1).strip())
+    m = _CD_RE.search(text)
+    if m:
+        return (m.group(1) if m.group(1) is not None else m.group(2)).strip()
+    return ""
+
+
+def download_url(row: dict) -> str:
+    """The direct download address of one listed document."""
+    user, owner, doc = str(row.get("user") or ""), str(row.get("owner") or ""), str(row.get("item_id") or "")
+    if not (_DIGITS_RE.fullmatch(user) and _DIGITS_RE.fullmatch(owner) and _ID_RE.fullmatch(doc)):
+        raise ValueError("refusing a document address this app cannot build")
+    return (API_ORIGIN + DOWNLOAD_PATH % quote(user, safe="") + "?"
+            + urlencode([("backendOwnerNumber", owner), ("documents", doc)]))
+
+
+def fetch_pdf(page, row: dict):
+    """(bytes, the file name the answer gives) of one document, through the
+    page. (b"", "") when the bank gives no PDF for it or the answer was
+    refused for its size."""
+    try:
+        res = _get(page, download_url(row), "application/pdf, application/octet-stream")
+    except intake.TooLarge:
+        return b"", ""
+    if res.get("redirected") or res.get("status") != 200 or not res.get("b64"):
+        log.info("no PDF for one document (status %s)", res.get("status"))
+        return b"", ""
+    try:
+        data = intake.decode(res["b64"], validate=True)
+    except (intake.TooLarge, ValueError):
+        return b"", ""
+    return data, file_name_of(res.get("cd") or "")
+
+
+def download_document(page, title: str, date: str, out_path: Path, occurrence: int = 0,
+                      item_hint: str = "", account: str = "", *, category: str,
+                      number_rows, twins: int = 1, config: Optional[dict] = None):
+    """Save one document, and answer its listed row, or None when the bank
+    gave no PDF for it, which fails that document alone. Which row is its
+    own is resolve_item's to say. A row the list does not show as read is
+    never fetched (NotOpened). An answer naming another file than the row
+    is refused (NotToldApart). A signed-out list raises SessionExpired and
+    a list that cannot be read again ListStopped."""
+    row = resolve_item(page, title, date, account, occurrence, item_id=item_hint,
+                       category=category, number_rows=number_rows, twins=twins,
+                       config=config)
+    if row["state"] == UNREAD:
+        raise NotOpened(NOT_OPENED_UNREAD)
+    if row["state"] != READ:
+        raise NotOpened(NOT_OPENED_UNKNOWN)
+    data, name = fetch_pdf(page, row)
+    if not data.startswith(b"%PDF"):
+        # The list is the proof of a session, so it is read again, and an
+        # answer as signed out or a list that stops ends the run with
+        # nothing recorded against this document. Only a list that still
+        # answers makes this one document's failure.
+        answers_its_list(page)
+        return None
+    if name and row["file_name"] and name != row["file_name"]:
+        raise NotToldApart("Consorsbank answered with another file than the one listed.")
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    shared_folder.write_bytes(out_path, data)
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -339,13 +942,18 @@ def _page_summary(page) -> dict:
         out["visible_password_fields"] = page.locator(PASSWORD_FIELD).count()
     except Exception:
         pass
+    # How many list calls the tab's record holds, a count and nothing more.
+    try:
+        out["list_calls"] = len(_calls_in(page)) if out["on_site"] else 0
+    except Exception:
+        out["list_calls"] = 0
     return out
 
 
 def survey(page, dwell_ms: int = 2000) -> dict:
     """What the page the person left open looks like, without following,
     pressing or downloading anything."""
-    report = {"pages": [], "responses": [], "mapped": False}
+    report = {"pages": [], "responses": [], "mapped": True}
     try:
         page.wait_for_timeout(dwell_ms)
     except Exception:

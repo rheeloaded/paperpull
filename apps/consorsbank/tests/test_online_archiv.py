@@ -1,0 +1,547 @@
+"""Consorsbank reads the Online-Archiv by the list call the page made itself,
+and saves only documents the bank already shows as read (#178).
+
+Built from MelleD's recording, whose shapes these fakes follow. Every value
+here is invented, of the same length and kind as the recording's: a user of
+nine digits, an owner of ten, accounts of nine, document ids of ten, ISO
+days in the list call and file names of the archive's own pattern.
+
+No browser is started. The tab is a stand-in that answers the two scripts
+the app runs in it, the browser's record of the page's calls and one GET,
+from a fake bank that writes down every address it is asked for.
+"""
+import base64
+import json
+import sys
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import consorsbank_docs as app_mod
+import consorsbank_site as site
+from paperpull_core import intake, listing, testkit
+from paperpull_core.run_reporting import ListNotRead
+
+USER = "481516234"
+OWNER = "7300194825"
+ACCOUNT = "520734619"
+OTHER_ACCOUNT = "520734877"
+ORIGIN = "https://www.consorsbank.de"
+ARCHIVE = ORIGIN + "/web/Mein-Konto-und-Depot/Online-Archiv?accountNo=" + ACCOUNT
+FLAGS = [("onlyUnreadDocs", "N"), ("excludeArchived", "N")]  # invented names
+
+
+def list_call(account=ACCOUNT, page_no=0, page_size=2, start="2024-01-01", end="2026-11-30"):
+    from urllib.parse import urlencode
+    pairs = [("pageSize", str(page_size)), ("pageNo", str(page_no)),
+             ("backendOwnerNumber", OWNER), ("accounts", account), *FLAGS,
+             ("dateFrom", start), ("dateTo", end), ("docTypeId", "0")]
+    return (ORIGIN + "/web-document-service/api/users/%s/documents/account-documents/v1?" % USER
+            + urlencode(pairs))
+
+
+def doc(n, name="Finanzreport", day="2026-10-31", read=True, account=ACCOUNT):
+    ident = "40219384%02d" % n
+    stamp = "2026-11-02T09:14:00" if read else None
+    return {"docId": ident, "docName": name,
+            "docFileName": "%s_Nr_%s_per%s_id%s.pdf" % (name, account, day.replace("-", ""), ident),
+            "docStatus": "X", "docDate": day, "docAccountDesc": "Girokonto",
+            "docReadTimestamp": stamp, "docFirstReadTimestamp": stamp,
+            "postDate": day, "docEntryDate": day}
+
+
+def pdf_for(d, account=ACCOUNT):
+    return testkit.text_pdf(["Consorsbank Finanzreport", "Kontonummer %s" % account,
+                             "Datum %s" % d["docDate"]])
+
+
+class Bank:
+    """The bank's two calls. `accounts` maps an account to its documents in
+    list order, `pdfs` a docId to (bytes, content-disposition, status)."""
+
+    def __init__(self, accounts, page_size=2):
+        self.accounts, self.page_size = accounts, page_size
+        self.asked = []
+        self.pdfs = {}
+        self.list_status = 200
+        self.total = {}
+        self.pages = None  # a list of pages to answer in place of the real ones
+
+    def answer(self, url):
+        self.asked.append(url)
+        parts = urlsplit(url)
+        q = dict(parse_qsl(parts.query))
+        if parts.path.endswith("/account-documents/v1"):
+            if self.list_status != 200:
+                return {"status": self.list_status, "ct": "application/json", "cd": ""}
+            docs = self.accounts[q["accounts"]]
+            n, size = int(q["pageNo"]), int(q["pageSize"])
+            start = (n - self.first) * size
+            page = docs[start:start + size] if self.pages is None else self.pages[n - self.first]
+            total = self.total.get(q["accounts"], len(docs))
+            return {"status": 200, "ct": "application/json", "cd": "",
+                    "json": {"size": len(page), "totalSize": total, "documents": page}}
+        if parts.path.endswith("/downloads/v1"):
+            data, cd, status = self.pdfs.get(q["documents"], (b"", "", 404))
+            if status != 200:
+                return {"status": status, "ct": "text/plain", "cd": ""}
+            return {"status": 200, "ct": "application/pdf", "cd": cd,
+                    "b64": base64.b64encode(data).decode("ascii")}
+        raise AssertionError("asked for an address the bank does not have")
+
+    first = 0
+
+    def downloads(self):
+        return [u for u in self.asked if "/downloads/v1" in u]
+
+
+class Locator:
+    def __init__(self, n=0, text=""):
+        self.n, self.text = n, text
+
+    def count(self):
+        return self.n
+
+    def inner_text(self, timeout=None):
+        return self.text
+
+    def all_inner_texts(self):
+        return []
+
+    def nth(self, i):
+        return self
+
+
+class Tab:
+    def __init__(self, bank, calls, url=ARCHIVE, password=0):
+        self.bank, self.calls, self.url, self.password = bank, list(calls), url, password
+        self.scripts = []
+
+    def is_closed(self):
+        return False
+
+    def title(self):
+        return "Online-Archiv"
+
+    def locator(self, selector):
+        if "password" in selector:
+            return Locator(self.password)
+        return Locator(1, "Online-Archiv")
+
+    def get_by_role(self, role, **k):
+        return Locator(0)
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def on(self, *a):
+        pass
+
+    def remove_listener(self, *a):
+        pass
+
+    def goto(self, url, **k):
+        raise AssertionError("the app navigated")
+
+    def evaluate(self, js, arg=None):
+        self.scripts.append(js)
+        if js == site._LIST_CALLS_JS:
+            return list(self.calls)
+        if "Refusing an off-host request" in js:
+            return self.bank.answer(arg["url"])
+        return None
+
+
+def _config(tmp_path, **more):
+    cfg = tmp_path / "config.json"
+    data = {
+        "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
+        "document_types": ["Statement", "Securities Document", "Tax Document",
+                           "Other Document"],
+        "default_start_date": "", "min_pdf_bytes": 2000, "max_path_length": 240,
+        "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5,
+    }
+    data.update(more)
+    cfg.write_text(json.dumps(data), encoding="utf-8")
+    return cfg
+
+
+@pytest.fixture(autouse=True)
+def fresh_listing(monkeypatch):
+    for name in ("_listing", "_summary"):
+        getattr(site, name, {}).clear()
+    monkeypatch.setattr(app_mod.tabs, "is_own", lambda tab: False)
+    yield
+    for name in ("_listing", "_summary"):
+        getattr(site, name, {}).clear()
+
+
+def _app(tmp_path, tab, *argv):
+    args = app_mod.build_parser().parse_args([*argv, "--config", str(_config(tmp_path))])
+    app = app_mod.App(args)
+    app._work_page = tab
+    app._cdp_mode = True
+    app._context = object()
+    return app
+
+
+def _say(capsys):
+    return " ".join(capsys.readouterr().out.split())
+
+
+# -- the list ----------------------------------------------------------------------
+
+def test_the_list_is_read_page_by_page_with_every_parameter_the_page_set():
+    docs = [doc(1), doc(2, day="2026-09-30"), doc(3, day="2026-08-31")]
+    bank = Bank({ACCOUNT: docs})
+    rows = site.collect_documents(Tab(bank, [list_call()]))
+    assert [r["item_id"] for r in rows] == [d["docId"] for d in docs]
+    asked = [dict(parse_qsl(urlsplit(u).query)) for u in bank.asked]
+    assert [a["pageNo"] for a in asked] == ["0", "1"]
+    page_set = dict(parse_qsl(urlsplit(list_call()).query))
+    for a in asked:
+        assert {k: v for k, v in a.items() if k != "pageNo"} == \
+            {k: v for k, v in page_set.items() if k != "pageNo"}
+    assert all(u.startswith(ORIGIN + "/web-document-service/api/users/%s/" % USER)
+               for u in bank.asked)
+    assert {r["account"] for r in rows} == {ACCOUNT[-4:]}
+    assert site.summary()["ranges"] == [(ACCOUNT[-4:], "2024-01-01", "2026-11-30")]
+
+
+def test_the_walk_starts_at_the_pages_own_page_number():
+    bank = Bank({ACCOUNT: [doc(1), doc(2), doc(3)]})
+    bank.first = 1
+    site.collect_documents(Tab(bank, [list_call(page_no=1)]))
+    assert [dict(parse_qsl(urlsplit(u).query))["pageNo"] for u in bank.asked] == ["1", "2"]
+
+
+def test_each_account_the_archive_has_shown_is_read_by_its_newest_call():
+    bank = Bank({ACCOUNT: [doc(1)], OTHER_ACCOUNT: [doc(7, account=OTHER_ACCOUNT)]})
+    calls = [list_call(start="2020-01-01"), list_call(account=OTHER_ACCOUNT), list_call()]
+    rows = site.collect_documents(Tab(bank, calls))
+    assert sorted(r["account"] for r in rows) == sorted([ACCOUNT[-4:], OTHER_ACCOUNT[-4:]])
+    dates = {dict(parse_qsl(urlsplit(u).query))["accounts"]:
+             dict(parse_qsl(urlsplit(u).query))["dateFrom"] for u in bank.asked}
+    assert dates[ACCOUNT] == "2024-01-01"
+
+
+@pytest.mark.parametrize("break_it, said", [
+    ("repeat", "gave a page it had given already"),
+    ("short", "ended before its total"),
+    ("over", "more documents than its total"),
+    ("total", "changed its total"),
+])
+def test_a_list_that_is_not_whole_stops(break_it, said):
+    docs = [doc(1), doc(2), doc(3)]
+    bank = Bank({ACCOUNT: docs})
+    if break_it == "repeat":
+        bank.pages = [docs[:2], docs[:2]]
+    elif break_it == "short":
+        bank.pages = [docs[:2], []]
+    elif break_it == "over":
+        bank.total[ACCOUNT] = 1
+    elif break_it == "total":
+        class Changing(Bank):
+            def answer(self, url):
+                res = Bank.answer(self, url)
+                if len(self.asked) > 1:
+                    res["json"]["totalSize"] += 1
+                return res
+        bank = Changing({ACCOUNT: docs})
+    with pytest.raises(site.ListStopped) as stop:
+        site.collect_documents(Tab(bank, [list_call()]))
+    assert said in str(stop.value)
+
+
+@pytest.mark.parametrize("url", [
+    list_call().replace("accounts=" + ACCOUNT, "accounts=%s%%2C%s" % (ACCOUNT, OTHER_ACCOUNT)),
+    list_call().replace("pageNo=0", "pageNo=0&pageNo=1"),
+    list_call().replace("backendOwnerNumber=" + OWNER, "backendOwnerNumber="),
+])
+def test_a_list_call_of_a_shape_not_seen_stops_the_list(url):
+    with pytest.raises(site.ListStopped):
+        site.list_calls(Tab(Bank({}), [url]))
+
+
+def test_with_no_list_call_discover_says_to_open_the_archive_and_records_nothing(tmp_path, capsys):
+    tab = Tab(Bank({}), [])
+    app = _app(tmp_path, tab, "--discover")
+    with pytest.raises(SystemExit) as stop:
+        app.cmd_discover()
+    assert stop.value.code == 0
+    said = _say(capsys)
+    assert "open Mein Konto and then the Online-Archiv" in said
+    assert not app.discovery.data
+    assert listing.last(app) != listing.COMPLETE
+
+
+def test_discover_says_which_accounts_and_dates_it_read(tmp_path, capsys):
+    bank = Bank({ACCOUNT: [doc(1)]})
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--discover")
+    app.cmd_discover()
+    said = _say(capsys)
+    assert "account ending %s, documents dated 2024-01-01 to 2026-11-30" % ACCOUNT[-4:] in said
+    assert "An account whose Online-Archiv the tab has not opened is not read" in said
+    assert listing.last(app) == listing.COMPLETE
+
+
+# -- read and unread ------------------------------------------------------------
+
+@pytest.mark.parametrize("first, last, state", [
+    ("2026-11-02T09:14:00", "2026-11-03T10:00:00", "read"),
+    (None, None, "unread"),
+    ("", "", "unread"),
+    ("2026-11-02T09:14:00", None, "unknown"),
+    (None, "2026-11-02T09:14:00", "unknown"),
+    (True, True, "unknown"),
+    ("ja", "ja", "unknown"),
+])
+def test_read_state(first, last, state):
+    assert site.read_state({site.FIRST_READ: first, site.LAST_READ: last}) == state
+
+
+def test_a_row_without_either_field_is_unknown():
+    assert site.read_state({"docId": "1"}) == site.UNKNOWN
+    assert site.read_state({site.FIRST_READ: "2026-11-02T09:14:00"}) == site.UNKNOWN
+
+
+def test_an_unread_document_is_listed_as_waiting_and_never_fetched(tmp_path, capsys):
+    read, unread = doc(1), doc(2, name="Wertpapierabrechnung Kauf", day="2026-10-15", read=False)
+    bank = Bank({ACCOUNT: [read, unread]})
+    bank.pdfs[read["docId"]] = (pdf_for(read), 'attachment; filename="%s"' % read["docFileName"], 200)
+    bank.pdfs[unread["docId"]] = (pdf_for(unread), "", 200)
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--all", "--yes")
+    app.cmd_run("all")
+    said = _say(capsys)
+    assert "1 document(s) wait to be opened first in the Online-Archiv" in said
+    assert site.NOT_OPENED_UNREAD in said
+    fetched = [dict(parse_qsl(urlsplit(u).query))["documents"] for u in bank.downloads()]
+    assert fetched == [read["docId"]]
+    waiting = [r for r in app.discovery.data.values() if r["item_id"] == unread["docId"]]
+    assert waiting and site.NOT_OPENED_UNREAD in waiting[0]["notes"]
+    assert app.stats["failed"] == 0 and app.stats["waiting"] == 1
+
+
+def test_a_pilot_is_not_spent_on_documents_that_wait(tmp_path, capsys):
+    newest = doc(1, day="2026-11-30", read=False)
+    older = doc(2, day="2026-10-31")
+    bank = Bank({ACCOUNT: [newest, older]})
+    bank.pdfs[older["docId"]] = (pdf_for(older), "", 200)
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--pilot", "--max-docs", "1")
+    app.cmd_pilot()
+    fetched = [dict(parse_qsl(urlsplit(u).query))["documents"] for u in bank.downloads()]
+    assert fetched == [older["docId"]]
+    assert "1 document(s) wait to be opened first" in _say(capsys)
+
+
+def test_a_list_where_no_row_says_whether_it_was_read_opens_nothing(tmp_path, capsys):
+    rows = [doc(1), doc(2)]
+    for r in rows:
+        del r["docReadTimestamp"]
+    bank = Bank({ACCOUNT: rows})
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--discover")
+    with pytest.raises(SystemExit) as stop:
+        app.cmd_discover()
+    assert stop.value.code == 1
+    assert "did not say which documents were read" in _say(capsys)
+    assert not app.discovery.data and not bank.downloads()
+
+
+# -- the download and identity ------------------------------------------------
+
+def _one_saved(tmp_path, d, data, cd, status=200):
+    bank = Bank({ACCOUNT: [d]})
+    bank.pdfs[d["docId"]] = (data, cd, status)
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--all", "--yes")
+    app.cmd_run("all")
+    return app, bank
+
+
+def test_a_read_document_is_saved_by_its_own_direct_download(tmp_path):
+    d = doc(1)
+    app, bank = _one_saved(tmp_path, d, pdf_for(d), 'attachment; filename="%s"' % d["docFileName"])
+    (url,) = bank.downloads()
+    parts = urlsplit(url)
+    assert parts.scheme == "https" and parts.netloc == "www.consorsbank.de"
+    assert parts.path == "/web-document-service/api/users/%s/documents/downloads/v1" % USER
+    assert parse_qsl(parts.query) == [("backendOwnerNumber", OWNER), ("documents", d["docId"])]
+    (rec,) = app.progress.data.values()
+    assert rec["state"] == "Completed"
+    saved = list((tmp_path / "out" / "Kontoauszuege").glob("*.pdf"))
+    assert len(saved) == 1 and saved[0].name.startswith("2026-10-31 Consorsbank")
+    assert ACCOUNT[-4:] in saved[0].name and ACCOUNT not in saved[0].name
+
+
+def test_a_pdf_that_does_not_show_its_account_goes_to_review(tmp_path):
+    d = doc(1)
+    app, _ = _one_saved(tmp_path, d, pdf_for(d, account="999888777"), "")
+    (rec,) = app.progress.data.values()
+    assert rec["state"] == "Needs Manual Review"
+    assert not list((tmp_path / "out" / "Kontoauszuege").glob("*.pdf"))
+    assert list((tmp_path / "out" / "Manual Review").glob("*.pdf"))
+
+
+def test_an_answer_naming_another_file_is_never_saved(tmp_path):
+    d = doc(1)
+    app, _ = _one_saved(tmp_path, d, pdf_for(d),
+                        'attachment; filename="Finanzreport_Nr_%s_per20260930_id4021938499.pdf"'
+                        % ACCOUNT)
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+    (rec,) = app.progress.data.values()
+    assert rec["state"] == "Failed"
+
+
+@pytest.mark.parametrize("data, status", [(b"<html>Fehler</html>", 200), (b"", 500)])
+def test_an_answer_that_is_not_a_pdf_saves_nothing(tmp_path, data, status):
+    d = doc(1)
+    app, _ = _one_saved(tmp_path, d, data, "", status)
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+    assert app.stats["failed"] == 1
+
+
+def test_an_answer_over_the_size_limit_is_refused_unread(tmp_path, monkeypatch):
+    d = doc(1)
+    monkeypatch.setattr(intake, "DOCUMENT_BYTES", 1000)
+    app, _ = _one_saved(tmp_path, d, pdf_for(d), "")
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+    assert app.stats["failed"] == 1
+
+
+def test_an_answer_the_page_refused_for_its_size_saves_nothing(tmp_path):
+    d = doc(1)
+    bank = Bank({ACCOUNT: [d]})
+
+    class Refusing(Tab):
+        def evaluate(self, js, arg=None):
+            if arg and "/downloads/v1" in arg.get("url", ""):
+                assert intake.READ_MARK in js  # read within the core's limit
+                raise RuntimeError("Error: %s of 1000 bytes, 5000" % intake.READ_MARK)
+            return Tab.evaluate(self, js, arg)
+    app = _app(tmp_path, Refusing(bank, [list_call()]), "--all", "--yes")
+    app.cmd_run("all")
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+    assert app.stats["failed"] == 1
+
+
+@pytest.mark.parametrize("url", [
+    "https://consorsbank.de/web-document-service/api/users/1/documents/downloads/v1",
+    "https://cdn.consorsbank.de/x",
+    "https://www.consorsbank.de.example.test/x",
+    "http://www.consorsbank.de/x",
+    "https://www.elsewhere.test/x",
+])
+def test_no_request_leaves_www_consorsbank_de(url):
+    assert not site.is_api_url(url)
+    tab = Tab(Bank({}), [])
+    with pytest.raises(ValueError):
+        site._get(tab, url, "application/pdf")
+    assert not tab.scripts
+
+
+def test_the_page_refuses_another_host_itself():
+    assert "target.host !== 'www.consorsbank.de'" in site._GET_JS
+    assert "redirect: 'manual'" in site._GET_JS
+    assert "ppRead(r)" in site._GET_JS
+
+
+def test_a_document_id_that_is_not_one_is_never_asked_for():
+    with pytest.raises(ValueError):
+        site.download_url({"user": USER, "owner": OWNER, "item_id": "1&documents=2"})
+    with pytest.raises(ValueError):
+        site.download_url({"user": "../x", "owner": OWNER, "item_id": "4021938401"})
+
+
+@pytest.mark.parametrize("cd, name", [
+    ('attachment; filename="a_b.pdf"', "a_b.pdf"),
+    ("attachment; filename=a_b.pdf", "a_b.pdf"),
+    ("attachment; filename*=UTF-8''a%20b.pdf", "a b.pdf"),
+    ("inline", ""),
+    ("", ""),
+])
+def test_the_answers_file_name(cd, name):
+    assert site.file_name_of(cd) == name
+
+
+# -- sign-in, Login and Resume --------------------------------------------------
+
+def test_a_signed_out_tab_is_never_asked_anything():
+    tab = Tab(Bank({}), [list_call()], url=site.URLS["login"])
+    with pytest.raises(site.SessionExpired):
+        site.collect_documents(tab)
+    assert not tab.bank.asked
+    tab = Tab(Bank({}), [list_call()], url=ARCHIVE, password=1)
+    with pytest.raises(site.SessionExpired):
+        site.collect_documents(tab)
+    assert not tab.bank.asked
+
+
+def test_a_tab_on_another_consorsbank_host_is_not_read():
+    tab = Tab(Bank({}), [list_call()], url="https://login.consorsbank.de/x")
+    with pytest.raises(site.SessionExpired):
+        site.collect_documents(tab)
+    assert not tab.bank.asked
+
+
+def test_a_list_answered_as_signed_out_stops_the_run(tmp_path, capsys):
+    bank = Bank({ACCOUNT: [doc(1)]})
+    bank.list_status = 401
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert "answered the list as signed out" in _say(capsys)
+    assert not app.discovery.data and app.stats["session_expired"] == 1
+
+
+def test_login_says_success_only_when_the_list_answers(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(app_mod.App, "close", lambda self: None)
+    app = _app(tmp_path, Tab(Bank({ACCOUNT: [doc(1)]}), [list_call()]), "--login")
+    app.cmd_login()
+    assert "Success: connected, and Consorsbank answers" in _say(capsys)
+    app = _app(tmp_path, Tab(Bank({}), []), "--login")
+    app.cmd_login()
+    said = _say(capsys)
+    assert "Success" not in said and "open Mein Konto and then the Online-Archiv" in said.replace(
+        "Open Mein Konto", "open Mein Konto")
+
+
+def test_resume_carries_on_without_fetching_a_saved_document_again(tmp_path):
+    docs = [doc(1), doc(2, day="2026-09-30")]
+    bank = Bank({ACCOUNT: docs})
+    for d in docs:
+        bank.pdfs[d["docId"]] = (pdf_for(d), "", 200)
+    tab = Tab(bank, [list_call()])
+    app = _app(tmp_path, tab, "--pilot", "--max-docs", "1")
+    app.cmd_pilot()
+    assert len(bank.downloads()) == 1
+    app = _app(tmp_path, tab, "--resume")
+    app.cmd_resume()
+    fetched = [dict(parse_qsl(urlsplit(u).query))["documents"] for u in bank.downloads()]
+    assert sorted(fetched) == sorted(d["docId"] for d in docs)
+
+
+def test_resume_with_nothing_listed_stops_as_a_list_not_read(tmp_path):
+    app = _app(tmp_path, Tab(Bank({}), []), "--resume")
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+
+
+# -- what a failure file holds --------------------------------------------------
+
+def test_a_failure_file_names_no_account_user_owner_document_or_title(tmp_path):
+    d = doc(1, name="Kontoauszug Sondertilgung")
+    bank = Bank({ACCOUNT: [d, doc(2)]})
+    bank.pages = [[d, doc(2)], [d, doc(2)]]
+    bank.total[ACCOUNT] = 3
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    files = list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
+    assert files
+    text = files[0].read_text(encoding="utf-8")
+    for value in (ACCOUNT, ACCOUNT[-4:], USER, OWNER, d["docId"], "Sondertilgung", "Dana"):
+        assert value not in text

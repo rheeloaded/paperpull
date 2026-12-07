@@ -75,15 +75,15 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Six more, SBA, American Family, Stripe, FedEx, Trade Republic and Raisin, are built and
+Seven more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin and Consorsbank, are built and
 waiting for someone with an account to
 test them ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
-[#54](https://github.com/rheeloaded/paperpull/issues/54), Trade Republic and Raisin have no issue yet), and Scalable Capital, Consorsbank,
+[#54](https://github.com/rheeloaded/paperpull/issues/54),
+[#178](https://github.com/rheeloaded/paperpull/issues/178), Trade Republic and Raisin have no issue yet), and Scalable Capital,
 CIBC and MBNA are first shells waiting for a tester to Record a trip to a document
 ([#170](https://github.com/rheeloaded/paperpull/issues/170),
-[#178](https://github.com/rheeloaded/paperpull/issues/178),
 [#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205)):
 
@@ -119,7 +119,7 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`citi`](apps/citi) | Citi (credit cards) | United States | Monthly card statements | Statements API from inside the page, nothing clicked; the site lists about two years online |
 | [`cloudflare`](apps/cloudflare) | Cloudflare | United States, may work elsewhere | Billing invoice PDFs | **Contributed by [@solkennedy](https://github.com/solkennedy), a full run saved the supported history on the contributor's account** ([#238](https://github.com/rheeloaded/paperpull/pull/238)). Reads the selected Dashboard account's paginated invoice history, nothing clicked. Checks the invoice number and date before filing each PDF. Invoices of Cloudflare's older billing system are counted, not saved |
 | [`coinbase`](apps/coinbase) | Coinbase | United States, may work elsewhere | Monthly account statements, Coinbase One Card statements, tax forms, gain and loss reports | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 66 statements and 2 tax documents saved on a full run.** Each month's own PDF button on the Statements page pressed once and the download taken only from Coinbase's statements bucket, and tax PDFs from the list calls the Taxes page makes, nothing pressed. One Card statements from the Credit Card tab, each row's own PDF button pressed once, 13 saved on a full run on one account |
-| [`consorsbank`](apps/consorsbank) | Consorsbank | Germany | Statements, securities documents, tax certificates | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/consorsbank/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document. Requested in [#178](https://github.com/rheeloaded/paperpull/issues/178) |
+| [`consorsbank`](apps/consorsbank) | Consorsbank | Germany | Statements, securities documents, tax certificates from the Online-Archiv | **Untested, built from [@MelleD](https://github.com/MelleD)'s recording without an account. Have one? [Help test it](apps/consorsbank/README.md#help-test-it-no-programming-needed)** Reads the list call the Online-Archiv page made itself, for each account whose archive the tab has shown, and each PDF through the archive's own direct download from inside the signed-in tab, nothing clicked. A document the bank does not show as read is never opened and waits for you. Each PDF is checked for its account number before it is filed. Requested in [#178](https://github.com/rheeloaded/paperpull/issues/178) |
 | [`costco`](apps/costco) | Costco Wholesale | United States | Receipts, in-warehouse, gas, pharmacy and costco.com orders | **Written from a member's recording and run against their account, 34 purchases back to July 2024** ([#47](https://github.com/rheeloaded/paperpull/issues/47)). Each receipt names its part of Costco, Warehouse or Gas Station, for a file name pattern ([#60](https://github.com/rheeloaded/paperpull/issues/60)). One membership so far, so a second Pilot is welcome. Two tabs, quarters walked, the warehouse receipt is a dialog rendered with printToPDF, real Edge/Chrome |
 | [`direkt1822`](apps/direkt1822) | 1822direkt | Germany | Account and card statements, securities documents, tax certificates and other Postbox PDFs | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#213](https://github.com/rheeloaded/paperpull/pull/213)). The Postbox's own API from inside the page, nothing clicked. A conversation is never opened, since opening one marks it read at the bank, so a thread's further attachments are left out and counted. A Pilot saved five documents, and a whole run has not been reported yet. Requested in [#174](https://github.com/rheeloaded/paperpull/issues/174) |
 | [`discoverbank`](apps/discoverbank) | Discover Bank | United States | Checking and savings statements | **Contributed by [@appchamp](https://github.com/appchamp), 100 checking and 100 savings statements saved on a full run** ([#151](https://github.com/rheeloaded/paperpull/pull/151)). The statements page's own list call for each account its account menu holds, read from inside the page, nothing clicked but the inactivity dialog's keep-alive. A list of exactly 100 statements, which looks like the most one answer holds, may have older statements this app cannot reach, and the run says so. Money market and CD accounts are untested |
@@ -1016,8 +1016,8 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 ## Status & roadmap
 
 - ✅ All **one hundred eleven** apps pass their tests, the one hundred one that are
-  supported, the six still waiting for a tester and the Scalable Capital,
-  Consorsbank, CIBC and MBNA shells, 53,878 of them
+  supported, the seven still waiting for a tester and the Scalable Capital,
+  CIBC and MBNA shells, 53,878 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

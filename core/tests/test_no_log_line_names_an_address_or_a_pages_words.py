@@ -321,8 +321,6 @@ LEFT = {
     "apps/citi/citi_site.py": 1,
     "apps/coinbase/coinbase_docs.py": 2,
     "apps/coinbase/coinbase_site.py": 5,
-    "apps/consorsbank/consorsbank_docs.py": 1,
-    "apps/consorsbank/consorsbank_site.py": 1,
     "apps/costco/costco_receipts.py": 6,
     "apps/costco/costco_site.py": 8,
     "apps/discovercard/discovercard_docs.py": 1,
