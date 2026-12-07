@@ -503,7 +503,9 @@ def test_only_the_session_answer_is_cut_to_its_accounts(monkeypatch, url, cut):
     {"nextCursor": "c2"}, {"next": "/api/account-mailbox/search?page=2"},
     {"page": 0}, {"pageable": {"pageNumber": 0}}, {"size": 50},
     {"totalCount": "many"}, {"hasMore": "yes"},
-    {"somethingNew": 1},
+    {"nextPageToken": "t2"}, {"offset": 0}, {"pageSize": 50}, {"next_page_token": "t2"},
+    {"continuationToken": "c"}, {"scrollId": "s"}, {"limit": 100}, {"after": "x"},
+    {"resultCount": 1}, {"isLastPage": False},
 ])
 def test_a_list_that_may_be_one_page_of_more_stops(monkeypatch, extra):
     monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")], **extra})
@@ -514,6 +516,8 @@ def test_a_list_that_may_be_one_page_of_more_stops(monkeypatch, extra):
 @pytest.mark.parametrize("extra", [
     {}, {"totalCount": 1}, {"total": 1}, {"hasMore": False}, {"last": True},
     {"totalPages": 1}, {"totalCount": None},
+    {"status": "OK"}, {"timestamp": "2026-12-07T10:00:00Z"}, {"somethingNew": 1},
+    {"status": "OK", "timestamp": 1765101600},
 ])
 def test_a_list_that_says_it_is_whole_is_read(monkeypatch, extra):
     monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")], **extra})
@@ -591,3 +595,20 @@ def test_the_example_config_names_only_kinds_the_rules_give():
     example = json.loads((Path(app_mod.__file__).parent / "config.example.json")
                          .read_text(encoding="utf-8"))
     assert example["document_types"] == ["Statement", "Tax Document", "Other Document"]
+
+
+def test_a_key_that_does_not_stop_the_list_is_still_named_as_its_shape(tmp_path, monkeypatch):
+    app = _app(tmp_path, "--diagnose")
+    monkeypatch.setattr(app_mod.App, "page",
+                        lambda self: Page("https://direct.fidelity.de/secure/postfach"))
+    monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: {"pages": []})
+    monkeypatch.setattr(site, "_get_json", lambda *args: {
+        "documents": [entry("one")], "zqxStamp": "2026-12-07"})
+    app.cmd_diagnose()
+    written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(
+        encoding="utf-8")
+    info = json.loads(written)
+    assert info["collected"] == 1
+    assert len(info["answer_keys"]) == 2 and "zqxStamp" not in written
+    assert "2026-12-07" not in written
+    assert set(app._answer_extra()["answer_keys"]) and len(app._answer_extra()["answer_keys"]) == 2

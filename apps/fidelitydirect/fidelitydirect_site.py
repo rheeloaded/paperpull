@@ -267,9 +267,11 @@ def _get_json(page, url: str, query=None) -> dict:
 
 
 # What the search answer may hold beside its rows, and what each must say for
-# the rows to be the whole mailbox. Any other key, a page number, a cursor, a
-# next link or a name never seen, stops the list, since the rows could then
-# be one page of more and Resume would call a part the whole (#285 review).
+# the rows to be the whole mailbox. Any other key whose name speaks of paging,
+# a page number, a cursor, a next link, an offset, stops the list, since the
+# rows could then be one page of more and Resume would call a part the whole
+# (#285 review). Any other key, a status or a timestamp, does not stop it, and
+# Diagnose and a failure file name it as its shape (answer_shape).
 LIST_KEY = "documents"
 TOTAL_KEYS = ("total", "totalCount", "totalElements", "totalItems", "totalDocuments",
               "count", "numberOfElements")
@@ -277,6 +279,15 @@ MORE_KEYS = ("hasMore", "hasNext", "hasNextPage", "moreAvailable")
 LAST_KEYS = ("last", "isLast", "lastPage")
 PAGES_KEYS = ("totalPages",)
 KNOWN_ANSWER_KEYS = frozenset((LIST_KEY,) + TOTAL_KEYS + MORE_KEYS + LAST_KEYS + PAGES_KEYS)
+# Read in a key's name lowercased with only its letters kept, so
+# next_page_token and nextPageToken read alike.
+PAGING_WORDS = ("page", "next", "cursor", "more", "offset", "limit", "size", "total",
+                "count", "last", "continuation", "token", "scroll", "after", "before")
+
+
+def _speaks_of_paging(key) -> bool:
+    letters = re.sub(r"[^a-z]", "", str(key).lower())
+    return any(word in letters for word in PAGING_WORDS)
 
 # A row field whose name says whether a message was read, for Diagnose only.
 # Nothing is decided by it (see the app README, a download may mark a
@@ -314,9 +325,9 @@ def _note_answer(response: dict) -> None:
 
 def _check_whole(response: dict, rows: int) -> None:
     """Raise unless nothing in the answer says there is more than its rows."""
-    if set(map(str, response)) - KNOWN_ANSWER_KEYS:
-        raise MailboxUnread("The Fidelity Direct mailbox answer holds a key it does not know, "
-                            "so the list may be one page of more.")
+    if any(_speaks_of_paging(k) for k in set(map(str, response)) - KNOWN_ANSWER_KEYS):
+        raise MailboxUnread("The Fidelity Direct mailbox answer holds a key that may name "
+                            "a next page, so the list may be one page of more.")
     for key in TOTAL_KEYS:
         n = _count(response.get(key))
         if n is not None and n > rows:
