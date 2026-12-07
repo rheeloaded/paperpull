@@ -86,6 +86,7 @@
     "renaultbank": {"gets": "Statements, tax documents, confirmations and message attachments", "group": "banks", "note": "Tested on one account so far"},
     "republicservices": {"gets": "Monthly trash and recycling invoices", "group": "bills", "tested": false, "shell": true, "note": "Not built yet, it opens the site for you to sign in and nothing more"},
     "robinhood": {"gets": "Statements for individual, retirement and crypto accounts and tax forms", "group": "investing"},
+    "santander": {"gets": "Card statements and other account documents", "group": "banks", "tested": false, "note": "Open Postbox, Alle Dokumente. A download may mark an unread document read"},
     "sba": {"gets": "Loan statements and 1098", "group": "loans", "tested": false},
     "scalable": {"gets": "Statements, securities documents and tax certificates from the mailbox", "group": "investing", "tested": false, "note": "Saves only the documents you have already opened"},
     "schwab": {"gets": "Statements, tax forms, letters and trade confirmations", "group": "investing"},

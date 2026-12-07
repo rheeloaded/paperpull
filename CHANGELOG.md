@@ -162,6 +162,20 @@ All notable changes to PaperPull are recorded here. Versioning follows
   class or an address. Which account is read has not changed. The README
   now says that one contributor reports a download leaves an unread
   document unread in ING.
+### Added
+- **Santander 1Plus Visa Card, the Openbank Postbox (#177).** It reads Alle
+  Dokumente in the Postbox at meine.openbank.de and saves each PDF by its
+  own row's download button, once the row's date, title and card still
+  match the list, so a statement is never taken from the row of another
+  card with the same date and title. The file names do not say which card,
+  and a second one of the same day gets a number. A Postbox with a further
+  page or a show-more button stops the list, and a document whose title
+  reads like an account action is left for a download by hand, said on
+  each run, while the rest are taken. It is untested beyond the
+  contributor's own run, and downloading an unread Postbox document may
+  mark it read at the bank, which has not been checked. Diagnose counts
+  the rows that look unread, as numbers only. It signs in on port 9335.
+  Thanks to @MelleD, who wrote it and ran it on their own account (#279).
 
 ## [0.73.0] - 2026-11-30
 
