@@ -9,6 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Changed
+- **The account map's check catches an account the site renamed after
+  documents were saved under its old name (#280, closes #201, thanks
+  @appchamp).** A run with no year, dates, type or account set now compares
+  `"account_documents_dirs"` with the accounts that run listed, where it
+  compared it with every account ever listed, so the old name kept in the
+  records no longer hides the rename. It still says how many entries match
+  nothing and never which. A run set to part of the history, a type, an
+  account, or Wells Fargo's `only_accounts`, and a listing that names no
+  account at all, compare with every record as before. An account the site
+  no longer lists, a closed one for example, is now counted too, and the
+  notice says its entry can stay.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a

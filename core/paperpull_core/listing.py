@@ -150,7 +150,10 @@ def _before(app):
 def started(app) -> None:
     """A listing begins. Until read_whole() it is a listing that stopped.
     What the note said of the whole list before is kept, in the note for
-    the next listing and on the app for this one's end to put back."""
+    the next listing and on the app for this one's end to put back. The
+    discovery store notes from here which records the listing touches, for
+    the account map's check at its end (#201). A listing that stops never
+    reaches that check, and the next start begins the notes afresh."""
     discovery = getattr(app, "discovery", None)
     if hasattr(discovery, "start_listing"):
         try:
@@ -199,6 +202,26 @@ def read_whole(app) -> None:
         log.info("could not take away the note of a scoped listing: %s", e)
 
 
+# What narrows a run past its dates, --type, and --account in the apps that
+# take it, and Wells Fargo's only_accounts in its config.json, which its
+# listing reads (#221). test_every_app_lists_its_accounts_through_the_store
+# finds any other setting of accounts a listing reads.
+NARROWING_FLAGS = ("type", "account")
+ACCOUNT_SETTINGS = ("only_accounts",)
+
+
+def _some_accounts(app) -> bool:
+    """Whether this listing may leave out accounts the site lists, so that
+    an account it did not list says nothing of a rename."""
+    if scoped(app):
+        return True
+    args = getattr(app, "args", None)
+    if any(getattr(args, flag, None) for flag in NARROWING_FLAGS):
+        return True
+    config = getattr(app, "config", None)
+    return isinstance(config, dict) and any(config.get(key) for key in ACCOUNT_SETTINGS)
+
+
 def _say_unmatched_folders(app) -> None:
     """Say when an entry of the account map (#201) names no account the
     app has listed, the sign of an account the site renamed, whose
@@ -209,8 +232,11 @@ def _say_unmatched_folders(app) -> None:
     try:
         discovery = getattr(app, "discovery", None)
         seen = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
-        sliced = scoped(app) or bool(getattr(getattr(app, "args", None), "type", None))
-        if seen is not None and not sliced:
+        # A listing that touched no account, an empty list or records that
+        # carry none, says nothing of which accounts were listed, so the
+        # map is compared with every record as before (review of #280). So
+        # is a listing of part of the history, of a kind or of some accounts.
+        if isinstance(seen, set) and seen and not _some_accounts(app):
             listed = seen
         else:
             listed = (getattr(discovery, "data", None) or {}).values()
@@ -223,8 +249,9 @@ def _say_unmatched_folders(app) -> None:
                  "%d of the %d folders in account_documents_dirs name" % (unmatched, entries))
         _say("%s no account %s has listed, so the documents of such an account go to the "
              "documents folder. A site that renamed an account is the most likely reason. "
-             "Write each name in the map as the Account column of the document index has it."
-             % (which, spec().provider))
+             "Write each name in the map as the Account column of the document index has it. "
+             "An account the site no longer lists, as a closed one may be, is counted here too, "
+             "and its entry can stay as it is." % (which, spec().provider))
 
 
 def last(app) -> str:

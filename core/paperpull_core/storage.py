@@ -22,6 +22,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 from . import shared_folder
 from .characters import json_escaped, whole_characters, whole_json
+from .models import State
 from .run_reporting import on_one_line, one_line
 from .sheets import read_stored, read_stored_row, store_value
 from .spec import INFRASTRUCTURE_FOLDERS, RECEIPT
@@ -2806,6 +2807,10 @@ def _whole_records(raw: dict) -> dict:
     return out
 
 
+# The state of a record its app's listing no longer finds (models.State).
+_NO_LONGER_LISTED = State.NO_LONGER_LISTED.value
+
+
 class JsonStore:
     """A dict-of-records JSON file with atomic writes, backups, and
     corrupt-file recovery.
@@ -2836,26 +2841,45 @@ class JsonStore:
         # when that is not known. The save on the way out writes nothing
         # when the records are still these.
         self._as_written: Optional[str] = None
-        # Accounts touched by get() or update() during an active listing
-        # (#201), or None outside a listing.
-        self._listing_accounts: Optional[set] = None
+        # The keys of the records get() found or update() wrote while a
+        # listing runs (#201), or None outside one, and those of them this
+        # listing marked No Longer Listed.
+        self._listing_keys: Optional[set] = None
+        self._listing_retired: set = set()
 
     def start_listing(self) -> None:
-        """Begin recording which accounts this listing touches (#201)."""
-        self._listing_accounts = set()
+        """Begin noting which records this listing touches (#201)."""
+        self._listing_keys = set()
+        self._listing_retired = set()
 
     def finish_listing(self) -> Optional[set]:
-        """Return the accounts touched since start_listing(), or None if
-        start_listing() was not called, and stop recording."""
-        seen = self._listing_accounts
-        self._listing_accounts = None
+        """The accounts of the records touched since start_listing(), or
+        None when it was not called, and stop noting. Each account is read
+        from the record as it is now, so a known record the listing only
+        refreshed counts by its stored account. A record the listing
+        marked No Longer Listed, or took away, was not listed."""
+        keys, retired = self._listing_keys, self._listing_retired
+        self._listing_keys, self._listing_retired = None, set()
+        if keys is None:
+            return None
+        seen = set()
+        for key in keys - retired:
+            record = self.data.get(key)
+            if isinstance(record, dict) and isinstance(record.get("account"), str):
+                name = account_name(record["account"])
+                if name:
+                    seen.add(name)
         return seen
 
-    def _note_listed(self, record) -> None:
-        if self._listing_accounts is not None and isinstance(record, dict):
-            acc = record.get("account")
-            if isinstance(acc, str) and acc:
-                self._listing_accounts.add(account_name(acc))
+    def _note_listed(self, key, record=None) -> None:
+        if self._listing_keys is None:
+            return
+        self._listing_keys.add(key)
+        if isinstance(record, dict) and "state" in record:
+            if record["state"] == _NO_LONGER_LISTED:
+                self._listing_retired.add(key)
+            else:
+                self._listing_retired.discard(key)
 
     def _canonical(self) -> str:
         return json.dumps(self.data, sort_keys=True, ensure_ascii=False, default=str)
@@ -2952,16 +2976,18 @@ class JsonStore:
         if found is None and made is not key:
             # Put into data straight under the key as given, not by update.
             found = self.data.get(key)
-        if found is not None:
-            self._note_listed(found)
+            if found is not None:
+                self._note_listed(key)
+        elif found is not None:
+            self._note_listed(made)
         return found
 
     def update(self, key: str, record: dict, save: bool = True) -> None:
         if not self._loaded:
             self.load()
         cleaned = whole_json(record)
-        self._note_listed(cleaned)
         made = _whole_key(key)
+        self._note_listed(made, cleaned)
         existing = self.data.get(made, {})
         if made is not key and key in self.data:
             # A record put into data straight under the key as given, not

@@ -907,6 +907,7 @@ def test_retiring_an_unlisted_record_does_not_mask_a_renamed_account(tmp_path, c
     SimpleNamespace(start_date="2026-11-01"),
     SimpleNamespace(end_date="2026-10-01"),
     SimpleNamespace(type="Tax Document"),
+    SimpleNamespace(account="5678"),
 ])
 def test_scoped_listing_does_not_flag_an_account_absent_from_the_slice(tmp_path, capsys, args):
     from paperpull_core import listing
@@ -934,4 +935,137 @@ def test_listing_seen_resets_between_runs(tmp_path, capsys):
     listing.read_whole(app)
     said = " ".join(capsys.readouterr().out.split())
     assert "The folder in account_documents_dirs names no account" in said, said
+
+
+# A false word that an account was renamed could lead someone to take away the
+# folder of an account that is still listed, so each way a listing touches a
+# record it lists counts, and a listing that touched none says what it said
+# before (review of #280).
+
+def test_a_known_record_the_listing_refreshes_without_its_account_is_listed(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    # The row of a statement already known, its link refreshed, as several
+    # apps do, with no account in what is written.
+    app.discovery.update("k0", {"href": "https://example.test/s/1"}, save=False)
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("stored", [["Card 1234", "Checking 5678"], []])
+def test_a_listing_that_touched_no_account_compares_with_every_record(tmp_path, capsys, stored):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, stored, ["Card 1234"])
+    listing.started(app)
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    if stored:
+        assert "account_documents_dirs" not in said, said
+    else:
+        assert "The folder in account_documents_dirs names no account" in said, said
+
+
+def test_a_record_retired_after_it_was_looked_up_does_not_mask_a_rename(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    app.discovery.update("k2", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    # A sweep over every record, as Anthem's retires the rows it no longer
+    # lists, reads each before it marks it.
+    for key in list(app.discovery.data):
+        if app.discovery.get(key) is not None and key == "k0":
+            app.discovery.update(key, {"state": "No Longer Listed"}, save=False)
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "The folder in account_documents_dirs names no account" in said, said
+
+
+def test_a_record_retired_by_an_earlier_run_and_listed_again_is_listed(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    app.discovery.update("k0", {"state": "No Longer Listed"}, save=False)
+    listing.started(app)
+    assert app.discovery.get("k0") is not None
+    assert app.discovery.get("k1") is not None
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in capsys.readouterr().out
+
+
+def test_a_record_retired_and_then_listed_again_in_one_listing_is_listed(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    listing.started(app)
+    app.discovery.update("k0", {"state": "No Longer Listed"}, save=False)
+    app.discovery.update("k0", {"state": "Discovered"}, save=False)
+    assert app.discovery.get("k1") is not None
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in capsys.readouterr().out
+
+
+def test_a_listing_that_stopped_leaves_nothing_for_the_next(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    listing.started(app)
+    assert app.discovery.get("k0") is not None
+    # It stopped here, read_whole never came. The next listing starts afresh.
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    app.discovery.update("k2", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "The folder in account_documents_dirs names no account" in said, said
+
+
+def test_a_record_the_listing_takes_away_is_not_listed(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    listing.started(app)
+    assert app.discovery.get("k0") is not None
+    assert app.discovery.get("k1") is not None
+    app.discovery.update("k2", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    # Set aside as a leftover, as Golden 1 and Meijer take records away.
+    del app.discovery.data["k0"]
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "The folder in account_documents_dirs names no account" in said, said
+
+
+def test_a_listing_of_some_accounts_by_config_compares_with_every_record(tmp_path, capsys):
+    # Wells Fargo's only_accounts lists the accounts it names alone (#221).
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    app.config = {"only_accounts": ["5678"]}
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in capsys.readouterr().out
+
+
+def test_the_notice_says_a_closed_account_may_be_the_reason(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    listing.started(app)
+    assert app.discovery.get("k1") is not None
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "The folder in account_documents_dirs names no account" in said, said
+    assert "closed" in said and "can stay" in said, said
+
+
+def test_the_tracking_changes_nothing_get_and_update_answer_or_keep(tmp_path):
+    plain = storage.JsonStore(tmp_path / "a.json")
+    tracked = storage.JsonStore(tmp_path / "b.json")
+    tracked.start_listing()
+    for store in (plain, tracked):
+        store.update("k0", {"account": "Card 1234", "date": DATE}, save=False)
+        store.update("k0", {"href": "x"}, save=False)
+        assert store.get("k0")["account"] == "Card 1234"
+        assert store.get("missing") is None
+    strip = lambda d: {k: {f: v for f, v in r.items() if f != "updated_at"} for k, r in d.items()}
+    assert strip(plain.data) == strip(tracked.data)
+    assert tracked.finish_listing() == {"Card 1234"}
+    assert tracked.finish_listing() is None
 
