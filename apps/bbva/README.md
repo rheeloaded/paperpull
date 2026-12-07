@@ -80,13 +80,23 @@ are counted and said. An attachment that cannot be read is listed and fails
 with a note, and the next run asks for it again. The session and request
 headers stay in the browser.
 
-The Postfach is read in calendar half-years, newest first, through BBVA's
-five-year retention period. Each period is read 20 messages a page using
-the bank's next-page cursor and the same date filters on every page. An
-empty period does not end the archive search. A last page of exactly 20
-with no next page is checked by reading that period again at 19 per page.
-The second read must end on a short page and return the same message IDs
-before the list is considered complete.
+The Postfach is read in calendar half-years, newest first, filtered by
+sent date and nothing else. Every half-year of BBVA's five-year retention
+period is read, an empty one too. Past those five years the read goes on
+while a half-year still holds messages and ends at the first one that
+holds none, and the log says how far back it read. An archive that still
+holds messages 25 years back stops the listing, and the next run tries
+again. Each half-year ends on the day the next one starts, so a message
+sent on that day is read however the bank counts its end date, and a
+message the bank names in both is listed once. Any other message named
+twice stops the listing. Each half-year is read 20 messages a page using
+the bank's next-page cursor, with the same dates on every page. A last
+page of exactly 20 with no next page is checked by reading that half-year
+again at 19 per page. The second read must end on a short page and return
+the same messages before the list is taken as whole. A half-year that does
+not load stops the listing and is never read as empty. A sign-in that
+shows more than one customer stops the listing too, since only one has
+been seen.
 
 The portal's client is found among the `/js/icon-*.js` files the page
 loaded, and only when exactly one of them exports it. The portal loads more

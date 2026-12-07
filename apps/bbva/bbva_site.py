@@ -601,10 +601,11 @@ async (args) => {
       const first = new URL(listPath, api);
       first.search = new URLSearchParams({customerId: customers[0],
         paginationKey: "000000000-0", pageSize: String(size)});
+      // A period's sent dates and nothing else. A participant filter could
+      // leave out what a co-holder or an authorized person was sent.
       if (period) {
         first.searchParams.set("fromSentDate", period[0]);
         first.searchParams.set("toSentDate", period[1]);
-        first.searchParams.set("participants.participantType", "HOLDER");
       }
       return first;
     };
@@ -774,26 +775,61 @@ async (args) => {
         url.searchParams.set("paginationKey", cursor);
       }
     };
+    // The periods Python names (_archive_periods), newest first, each
+    // [fromSentDate, toSentDate, retained]. An older period ends on the day
+    // the newer one starts, so a message sent that day is read whatever
+    // the bank takes toSentDate to mean. Every retained period, the bank's
+    // five years, is read, an empty one too. Past them the read goes on
+    // while a period holds messages and ends at the first that holds none.
+    // One that still holds messages at the oldest period named stops.
+    const day = /^\d{4}-\d{2}-\d{2}$/;
+    const periods = Array.isArray(args.periods) ? args.periods : [];
+    if (!periods.length || periods.some(p => !Array.isArray(p) || p.length !== 3 ||
+        !day.test(p[0]) || !day.test(p[1]) || typeof p[2] !== "boolean"))
+      fail("The Postfach did not return a complete list");
     const messages = new Map();
     const flagsById = new Map();
-    for (const period of args.periods) {
+    const periodOf = new Map();
+    let reached = null;
+    for (const [index, period] of periods.entries()) {
       const first = await readList(pageSize, period);
       let again = null;
       if (first.full) {
-        // A full final page needs a second read at a different page size
-        // to distinguish the end from a missing pagination link.
+        // A last page of exactly 20 with no next page. The period is read
+        // once more from its start, 19 a page, which ends on a short page
+        // unless the period holds a multiple of 380. That short page is
+        // the end, and only when the second read holds the very same
+        // messages. A bank that ignores 19, a renamed next field and a
+        // list that changed between the reads each stop.
         again = await readList(pageSize - 1, period);
         if (again.full) fail("The Postfach did not say whether its list goes on");
         if (again.found.size !== first.found.size ||
             [...first.found.keys()].some(id => !again.found.has(id)))
           fail("The Postfach list changed while it was read");
       }
+      let fresh = 0;
       for (const [id, row] of first.found) {
-        if (messages.has(id)) fail("The Postfach repeated a message");
+        const reads = again ? [row, again.found.get(id)] : [row];
+        if (messages.has(id)) {
+          // Read again only on the day this period shares with the newer
+          // one, give or take a day for the bank's time zone. Any other
+          // repeat is a bank that did not filter by these dates.
+          const sent = typeof row?.sendDate === "string" && day.test(row.sendDate.slice(0, 10))
+            ? Date.parse(row.sendDate.slice(0, 10) + "T00:00:00Z") : NaN;
+          const edge = Date.parse(period[1] + "T00:00:00Z");
+          if (periodOf.get(id) !== index - 1 || !(Math.abs(sent - edge) <= 86400000))
+            fail("The Postfach repeated a message");
+          flagsById.get(id).push(...reads);
+          continue;
+        }
         messages.set(id, row);
-        flagsById.set(id, again ? [row, again.found.get(id)] : [row]);
+        flagsById.set(id, reads);
+        periodOf.set(id, index);
+        fresh++;
       }
+      if (!period[2] && fresh === 0) { reached = period[0]; break; }
     }
+    if (reached === null) fail("The Postfach goes back further than PaperPull reads");
     const items = new Map();
     const rows = [];
     const listed = [];
@@ -861,7 +897,8 @@ async (args) => {
       }
     }
     window[stateKey] = {items, messages: new Set(listed.map(m => m.id)), opened: new Set()};
-    return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), candidates: flagSeen};
+    return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), candidates: flagSeen,
+      reached};
   } catch (error) {
     if (ppRefused(error)) throw error;
     const message = String(error?.message || "");
@@ -877,7 +914,8 @@ async (args) => {
       "The Postfach did not say whether its list goes on", "The Postfach refused this document",
       "The Postfach list changed while it was read", "The Postfach does not show this message as read",
       "The Postfach list did not hold still on one customer",
-      "The page holds too many loaded files to count its customers"
+      "The page holds too many loaded files to count its customers",
+      "The Postfach goes back further than PaperPull reads"
     ];
     return {ok: false, expired: message === "SESSION_EXPIRED",
       error: fixed.includes(message) ? message : "The BBVA Postfach request failed"};
@@ -905,15 +943,34 @@ _candidates = {}
 _not_opened = {}
 
 
+# The years BBVA keeps the Postfach, every one of them read on every run,
+# and the years back the read may go while older half-years still hold
+# messages. An archive still holding messages that far back stops the list.
+_RETAINED_YEARS = 5
+_OLDEST_YEARS = 25
+
+
+def _half_start(day):
+    return date(day.year, 1 if day.month <= 6 else 7, 1)
+
+
 def _archive_periods(today=None):
-    """Cover the bank's five-year retention with inclusive half-years."""
+    """The calendar half-years the Postfach is read in, newest first, each
+    (fromSentDate, toSentDate, retained). The newest ends today, and each
+    older one ends on the day the newer one starts, so a message sent that
+    day is read whether the bank reads toSentDate as that whole day or as
+    its midnight. Retained says the half-year reaches into the bank's five
+    years. The half-years go back to 1 January twenty-five years ago."""
     today = today or date.today()
-    oldest = date(today.year - 5, today.month, 1)
-    end = today
-    while end >= oldest:
-        start = date(end.year, 1 if end.month <= 6 else 7, 1)
-        yield max(start, oldest).isoformat(), end.isoformat()
-        end = start - timedelta(days=1)
+    oldest = date(today.year - _RETAINED_YEARS, today.month, 1)
+    floor = date(today.year - _OLDEST_YEARS, 1, 1)
+    start = _half_start(today)
+    periods = [(start.isoformat(), today.isoformat(), True)]
+    while start > floor:
+        older = _half_start(start - timedelta(days=1))
+        periods.append((older.isoformat(), start.isoformat(), start > oldest))
+        start = older
+    return periods
 
 
 def _execute(page, operation, stop=ListStopped, **values):
@@ -922,9 +979,9 @@ def _execute(page, operation, stop=ListStopped, **values):
     for the list and NoFile for one document's download."""
     if not is_safe_url(page.url or ""):
         raise SessionExpired("Open the signed-in BBVA tab.")
+    if operation == "collect":
+        values["periods"] = [list(period) for period in _archive_periods()]
     try:
-        if operation == "collect":
-            values["periods"] = list(_archive_periods())
         result = intake.evaluate(page, _API_JS, {"op": operation, "settle": _SETTLE_MS,
                                                  "bound": _SETTLE_BOUND_MS, "raised": _RAISED_BUFFER,
                                                  **values})
@@ -1408,6 +1465,12 @@ def listed_rows(page, config=None, fresh=False, scope=None):
             raise ListStopped("the document list could not be read")
         if not all(isinstance(r, dict) for r in raw + messages):
             raise ListStopped("the document list could not be read")
+        # How far back the list was read, where a half-year past the bank's
+        # five years held no message (_archive_periods).
+        reached = result.get("reached")
+        if isinstance(reached, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", reached):
+            log.info("The Postfach was read back to %s, where a half-year past BBVA's "
+                     "five years held no message.", reached)
         names = result.get("fields")
         _fields = sorted({n for n in names if isinstance(n, str)}) if isinstance(names, list) else []
         _candidates = result.get("candidates") if isinstance(result.get("candidates"), dict) else {}
