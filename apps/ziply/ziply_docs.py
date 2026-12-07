@@ -506,8 +506,9 @@ class App:
             elif self._asks_for_251(stop):
                 # A statement id of a form this app does not read yet. Its
                 # shape is in the failure file, and #251 is where it is read.
+                what = "id" if self._form_251(stop) == "id" else "PDF address"
                 print(f"\n!! The Ziply Fiber bill list stopped partway, since {stop}.")
-                print("   The statement's id is in a form this app does not read yet.")
+                print(f"   The statement's {what} is in a form this app does not read yet.")
                 print(f"   The {len(stop.docs)} bill(s) listed before it stopped are kept,")
                 print("   and this run stops rather than call the list read.")
             else:
@@ -675,18 +676,33 @@ class App:
         ])
 
     @staticmethod
+    def _form_251(stop) -> str:
+        """"id" when the list stopped on a statement id this app does not
+        read yet, "address" when it stopped on a PDF address carrying a
+        source it does not read yet, which issue #251 asks for the failure
+        file of, or "" for any other stop."""
+        facts = getattr(stop, "facts", None) or {}
+        if facts.get("check") == site.UNREADABLE_ID:
+            return "id"
+        shape = facts.get("shape")
+        if facts.get("check") == site.NOT_ITS_PDF and isinstance(shape, dict) \
+                and shape.get("address has a source") is True:
+            return "address"
+        return ""
+
+    @staticmethod
     def _asks_for_251(stop) -> bool:
-        """Whether the list stopped on a statement id this app does not read
-        yet, which issue #251 asks for the failure file of."""
-        return (getattr(stop, "facts", None) or {}).get("check") == site.UNREADABLE_ID
+        """Whether the stop is one issue #251 asks for the failure file of."""
+        return bool(App._form_251(stop))
 
     @staticmethod
     def _issue_ask(stop) -> dict:
         """What the failure file and Diagnose say beside such a stop, in
         words a failure file keeps and the issue's number as a count."""
-        if not App._asks_for_251(stop):
+        form = App._form_251(stop)
+        if not form:
             return {}
-        return {Fixed("id form"): Fixed("a form this app does not read yet"),
+        return {Fixed(f"{form} form"): Fixed("a form this app does not read yet"),
                 Fixed("asked"): Fixed("please send this file to report"),
                 Fixed("report number"): 251}
 
@@ -702,9 +718,11 @@ class App:
         """Ask for the failure file on #251 when the list stopped on a
         statement id this app does not read yet. When this run wrote no file
         of that stop, the file to send is the next Discover's."""
-        if not self._asks_for_251(stop):
+        form = self._form_251(stop)
+        if not form:
             return
-        print("  A statement's id is in a form this app does not read yet.")
+        what = "id" if form == "id" else "PDF address"
+        print(f"  A statement's {what} is in a form this app does not read yet.")
         if wrote:
             print("  Please attach that file to issue #251 on GitHub, so a later version")
             print("  can read statements like this one.")

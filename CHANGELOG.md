@@ -70,6 +70,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
   paying a bill, autopay, scheduling a pickup, ordering a container,
   changing service and switching how bills arrive. Port 9338, the person's
   own Edge or Chrome first.
+- **Ziply Fiber reads statement ids of capitals and digits (#251, thanks
+  @crazyhorse90210).** Some accounts number their bills with capitals and
+  digits rather than digits alone, and the run stopped on the first one.
+  Such an id of 6 to 12 characters is now read, and its bill is saved
+  under it. An id of any other form, with small letters, a dash, a dot or
+  another length, still stops the list as before, and bills already saved
+  keep their keys.
+- **Ziply Fiber takes a bill's PDF address that names its source (#251,
+  thanks @crazyhorse90210).** The same accounts write one more part in
+  each bill's PDF address, its source. An address with exactly one source,
+  its name in any case and its value of letters, digits, dots, dashes,
+  underscores or tildes, is now taken as the bill's own, and the PDF is
+  asked for with that source as the page wrote it. Any other added part
+  still stops the list. A source this cannot read asks for the failure
+  file on #251, which says what the source looks like, never what it is.
 
 ## [0.73.0] - 2026-11-30
 

@@ -314,9 +314,26 @@ def is_safe_control(name: str) -> bool:
 # ---------------------------------------------------------------------------
 ALLOWED_HOSTS = {"ziplyfiber.com"}
 BILLS_ASKED = 100
-INVOICE_ID_RE = re.compile(r"[0-9]{4,12}")
+# A statement's invoice id. On one account it is 4 to 12 digits, and on
+# another it is capitals and digits (#251), 8 long on the one statement
+# described, read here at 6 to 12. ASCII only, with no small letter, so no
+# two ids differ only by case on a disk that ignores it, and no dash, dot,
+# slash or space, since the id goes into the PDF address, the record's key
+# and a file's name.
+_INVOICE_ID = r"[0-9]{4,12}|[0-9A-Z]{6,12}"
+INVOICE_ID_RE = re.compile(_INVOICE_ID)
 # A bill's document_id, its account's last four digits and its invoice id.
-BILL_ID_RE = re.compile(r"bill-([0-9]{4})-([0-9]{4,12})")
+BILL_ID_RE = re.compile(rf"bill-([0-9]{{4}})-({_INVOICE_ID})")
+# The one key a bill's PDF address may carry besides invoiceId, seen on the
+# account whose ids hold capitals (#251), and the value it may hold. A
+# failure file writes a key's name in small letters, so the name is source
+# in any case of its six ASCII letters (never by re.I, which would let a
+# long s or a Kelvin sign through), and the page's own spelling is kept.
+# The value was not seen, so it is held to letters, digits and the marks an
+# address carries as they are, never %, +, &, #, /, = or a space.
+SOURCE_KEY = "source"
+SOURCE_NAME_RE = re.compile(r"[Ss][Oo][Uu][Rr][Cc][Ee]")
+SOURCE_RE = re.compile(r"[A-Za-z0-9._~-]{1,64}")
 _ISO_DAY_RE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
 _ACCOUNT_RE = re.compile(r"[0-9]{6,20}")
 # How long Billing is given, once it has asked about one account, to ask
@@ -354,27 +371,79 @@ def is_safe_url(url: str) -> bool:
     return _host_allows(url, ALLOWED_HOSTS, subdomains=False)
 
 
-def invoice_url(invoice_id: str) -> str:
-    """A bill's own PDF address, or "" when the id is not one."""
+def invoice_url(invoice_id: str, source: str = "", source_name: str = SOURCE_KEY) -> str:
+    """A bill's own PDF address, with its source under the page's own
+    spelling of its name when the list gave one, or "" when the id, the
+    source or the name is not one."""
     if not INVOICE_ID_RE.fullmatch(invoice_id or ""):
         return ""
+    if source and not (SOURCE_RE.fullmatch(source) and SOURCE_NAME_RE.fullmatch(source_name or "")):
+        return ""
     url = f"{BASE}{DOWNLOAD_PATH}?invoiceId={invoice_id}"
+    if source:
+        url += f"&{source_name}={source}"
     return url if is_download_url(url) else ""
+
+
+def _source_names(q: dict) -> list:
+    """The names in a query that are source in some case."""
+    return [k for k in q if SOURCE_NAME_RE.fullmatch(k)]
 
 
 def is_download_url(url: str) -> bool:
     """True only for a bill's PDF address: this host, the invoice path, and
-    a query that is exactly one invoiceId of the right shape."""
+    a query that is exactly one invoiceId of the right shape, with at most
+    one source beside it, every part written as name=value."""
     if not is_safe_url(url):
         return False
     try:
         parts = urlsplit(url)
     except ValueError:
         return False
+    if "%" in parts.query or "+" in parts.query:
+        # Neither an id nor a source is ever escaped, so one written escaped
+        # is not this app's own address.
+        return False
+    if any(part.count("=") != 1 for part in parts.query.split("&")):
+        return False
     q = parse_qs(parts.query, keep_blank_values=True)
+    names = _source_names(q)
+    if len(names) > 1 or any(not (len(q[n]) == 1 and SOURCE_RE.fullmatch(q[n][0])) for n in names):
+        return False
     return (parts.netloc == "ziplyfiber.com" and parts.path == DOWNLOAD_PATH and not parts.fragment
-            and set(q) == {"invoiceId"} and len(q["invoiceId"]) == 1
+            and set(q) == {"invoiceId", *names} and len(q["invoiceId"]) == 1
             and bool(INVOICE_ID_RE.fullmatch(q["invoiceId"][0])))
+
+
+def _own_writings(invoice_id: str, source: str, source_name: str) -> tuple:
+    """Every way this app takes a bill's own PDF address to be written, the
+    source after or before the id, or () when the parts are not one."""
+    own = invoice_url(invoice_id, source, source_name)
+    if not own:
+        return ()
+    if not source:
+        return (own,)
+    return (own, f"{BASE}{DOWNLOAD_PATH}?{source_name}={source}&invoiceId={invoice_id}")
+
+
+def listed_source(url, invoice_id: str):
+    """The source a statement's address carries, as (name, value), ("", "")
+    when it carries none, or None when the address is not that bill's own
+    PDF. The address must be written as this app writes it, with the source
+    after or before the id, so an escape, a fragment or another key is
+    never taken."""
+    url = str(url or "")
+    if url and url == invoice_url(invoice_id):
+        return ("", "")
+    try:
+        q = parse_qs(urlsplit(url).query, keep_blank_values=True)
+    except ValueError:
+        return None
+    names = _source_names(q)
+    if len(names) != 1 or len(q[names[0]]) != 1 or not q[names[0]][0]:
+        return None
+    name, source = names[0], q[names[0]][0]
+    return (name, source) if url in _own_writings(invoice_id, source, name) else None
 
 
 @dataclass
@@ -387,6 +456,11 @@ class RawDoc:
     row_index: int = -1
     kind: str = "doc"
     document_id: str = ""
+    # The source the bill's PDF address carries, "" for none, and the
+    # page's spelling of its name (#251). In memory for the run only, never
+    # recorded.
+    source: str = ""
+    source_name: str = SOURCE_KEY
 
 
 # Words a failure file keeps as they are, lowercase letters and spaces
@@ -661,6 +735,23 @@ _MONTH_FIRST_RE = re.compile(r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}")
 _NAMES_KEPT = 12
 
 
+def _source_shape(q: dict) -> dict:
+    """Whether an address carries a source, whether its name has capitals,
+    and which kinds of character its one value holds, and its length, never
+    the value (#251). No source, or more than one, holds none of them."""
+    names = _source_names(q)
+    got = q.get(names[0]) if len(names) == 1 else []
+    value = got[0] if len(got) == 1 else ""
+    return {Fixed("address has a source"): bool(names),
+            Fixed("source name has letters not small"): len(names) == 1 and any(c.isupper() for c in names[0]),
+            Fixed("source value length"): len(value),
+            Fixed("source value has letters"): any(c.isalpha() for c in value),
+            Fixed("source value has letters not small"): any(c.isupper() for c in value),
+            Fixed("source value has small letters"): any(c.islower() for c in value),
+            Fixed("source value is a number"): value.isascii() and value.isdigit(),
+            Fixed("source value has other"): any(not (c.isascii() and c.isalnum()) for c in value)}
+
+
 def _id_shape(value) -> dict:
     """Which kinds of character an id holds, yes or no each, never the id.
     An id that is neither text nor a number holds none of them."""
@@ -734,16 +825,24 @@ def statement_facts(row, check: str, at: int, of: int) -> dict:
         "date has a time": bool(_WITH_TIME_RE.match(day)),
         "date is month first": bool(_MONTH_FIRST_RE.match(day)),
     })
+    # With a source, the address is written otherwise when its one source is
+    # of a form this reads and the address is still none of the writings
+    # this app takes, a trailing & or the source escaped say.
+    names = _source_names(q)
+    one = q.get(names[0]) if len(names) == 1 else None
+    writings = (_own_writings(inv, one[0], names[0]) if one and len(one) == 1 and one[0]
+                else () if names else _own_writings(inv, "", SOURCE_KEY))
     facts["address written otherwise"] = bool(
         parts and parts.scheme == "https" and parts.netloc == "ziplyfiber.com"
         and parts.path == DOWNLOAD_PATH and facts["address names this id"]
-        and set(q) == {"invoiceId"} and url != invoice_url(inv))
+        and set(q) == {"invoiceId", *names} and writings and url not in writings)
     # The names come from the page, so they stay plain strings, never
     # Fixed, and every file shapes them again on the way out.
     names = _key_names(q, inv)
     shape = _id_shape(row.get("id"))
     shape[Fixed("other address keys")] = len({n for n in q if n and n != "invoiceId"})
     shape[Fixed("other address key names")] = names
+    shape.update(_source_shape(q))
     facts["shape"] = shape
     return facts
 
@@ -807,7 +906,8 @@ def bills_of(answer, account: str) -> List[RawDoc]:
         inv = str(r.get("id") or "")
         if not INVOICE_ID_RE.fullmatch(inv):
             raise _row_stop("a statement's id is not one this can read", UNREADABLE_ID, r, at, len(rows), docs)
-        if str(r.get("url") or "") != invoice_url(inv):
+        listed = listed_source(r.get("url"), inv)
+        if listed is None:
             raise _row_stop("a statement's address is not its own PDF", NOT_ITS_PDF, r, at, len(rows), docs)
         iso = bill_day(r.get("date"))
         if not iso:
@@ -818,7 +918,8 @@ def bills_of(answer, account: str) -> List[RawDoc]:
         title = f"Ziply Fiber Bill {iso}"
         docs.append(RawDoc(title=title, account=f"XXXX-{last4}", date_text=iso, href=DOWNLOAD_PATH,
                            text=title, row_index=len(docs), kind="statement",
-                           document_id=f"bill-{last4}-{inv}"))
+                           document_id=f"bill-{last4}-{inv}", source=listed[1],
+                           source_name=listed[0] or SOURCE_KEY))
     if len(rows) >= BILLS_ASKED:
         raise ListStopped(f"the bill list holds all {BILLS_ASKED} asked for, so there may be more", docs,
                           {"check": "the list holds as many as were asked for", "statements": len(rows)})
@@ -913,13 +1014,14 @@ _PDF_JS = r"""async ([url, limit]) => {
 }"""
 
 
-def _fetch(page, invoice_id: str, out_path: Path, trace: Optional[list]) -> bool:
+def _fetch(page, invoice_id: str, out_path: Path, trace: Optional[list], source: str = "",
+           source_name: str = SOURCE_KEY) -> bool:
     """GET the bill's PDF address from inside the signed-in page, the way
     its View PDF link opens it, and keep the body only when it is a PDF. A
     401, a 403, a redirect or a page where the PDF should be raises
     SessionExpired, which download_bill weighs against the list read again.
     Any other answer that is not a PDF fails this bill alone."""
-    url = invoice_url(invoice_id)
+    url = invoice_url(invoice_id, source, source_name)
     if not url:
         return False
     try:
@@ -998,7 +1100,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
         found = [d for d in bills if d.document_id == m.group(0) and d.date_text == (iso_date or "")]
         if len(found) == 1:
             try:
-                return _fetch(page, inv, out_path, trace)
+                return _fetch(page, inv, out_path, trace, found[0].source, found[0].source_name)
             except SessionExpired:
                 # A refusal may be the session ending or this one bill. The
                 # list is read again, and a session that ended shows there

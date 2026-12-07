@@ -1186,7 +1186,10 @@ PDF_AT = "https://ziplyfiber.com/api/myacc/billinginvoice?invoiceId="
 # The id shape facts and the address key facts a stop carries, grouped
 # under one key so the failure file's 20 keys of a dict keep them all.
 SHAPE_KEYS = {"id has letters", "id has letters not small", "id has small letters", "id has a minus",
-              "id has an under line", "other address keys", "other address key names"}
+              "id has an under line", "other address keys", "other address key names",
+              "source value length", "source value has letters", "source value has letters not small",
+              "source value has small letters", "source value is a number", "source value has other",
+              "address has a source", "source name has letters not small"}
 ODD_ID = "AB12cd34"
 
 
@@ -1285,7 +1288,9 @@ class IdShape(unittest.TestCase):
                           ("abcd1234", (True, False, True, False, False)),
                           ("1234-5678", (False, False, False, True, False)),
                           ("1234_5678", (False, False, False, False, True))):
-            s = self.shape([odd_row(inv, more="")])
+            # A capital id is read since #251, so its row stops on the
+            # address instead, and says the same shape.
+            s = self.shape([odd_row(inv, more="&zqvxkw=1")])
             self.assertEqual(tuple(s[n] for n in names), want, inv)
         stop = self.stop([odd_row("12345678", more="&zqvxkw=1")])
         self.assertEqual(stop.facts["check"], site.NOT_ITS_PDF)
@@ -1558,6 +1563,244 @@ class IdShape(unittest.TestCase):
         self.assertEqual(got[0], got[1])
         names = list(got[0]["shape"]["other_address_key_names"])
         self.assertEqual(names, sorted(names))
+
+
+# An invented id of the tester's shape (#251), 8 capitals and digits.
+CAPS_ID = "K7Q2M9X4"
+
+
+class CapitalIds(unittest.TestCase):
+    """The 0.73.0 failure file said the tester's statement ids are 8
+    characters of capitals with no small letter, dash or underscore (#251).
+    Such an id is read, and nothing else refused before is."""
+
+    def setUp(self):
+        site._RUN.clear()
+        self.out = Path(tempfile.mkdtemp()) / "Statements" / "bill.pdf"
+
+    def rows(self):
+        return [stmt("2026-10-13", CAPS_ID, "OPEN"), stmt("2026-09-13", "Z0Z0Z0Z0"), stmt("2026-08-13", "0000ABCD")]
+
+    def test_a_list_of_capital_ids_reads_whole(self):
+        got = site.bills_of(answer(self.rows()), FAKE_ACCOUNT)
+        self.assertEqual([d.document_id for d in got],
+                         [f"bill-1234-{CAPS_ID}", "bill-1234-Z0Z0Z0Z0", "bill-1234-0000ABCD"])
+        self.assertEqual([d.date_text for d in got], ["2026-10-13", "2026-09-13", "2026-08-13"])
+
+    def test_a_capital_id_bill_is_fetched_at_its_own_address(self):
+        page = Page(rows=self.rows())
+        self.assertTrue(site.download_bill(page, None, "2026-10-13", self.out, href=site.DOWNLOAD_PATH,
+                                           document_id=f"bill-1234-{CAPS_ID}"))
+        self.assertEqual(self.out.read_bytes(), PDF)
+        self.assertEqual(page.bills_asked(), [PDF_AT + CAPS_ID])
+
+    def test_stored_number_ids_still_read(self):
+        for doc_id in ("bill-1234-50000003", "bill-1234-1234", "bill-1234-123456789012"):
+            self.assertIsNotNone(site.BILL_ID_RE.fullmatch(doc_id), doc_id)
+        self.assertEqual(site.invoice_url("50000003"), PDF_AT + "50000003")
+
+    def test_a_capital_id_names_a_file_apart_as_itself(self):
+        rec = {"document_id": f"bill-1234-{CAPS_ID}"}
+        self.assertEqual(docs.told_apart_by(rec), CAPS_ID)
+
+    def test_no_other_id_form_is_read(self):
+        for inv in ("AB12cd34", "abcd1234", "K7Q2M", "ABCD", "ABC", "ABCDEFGHIJKLM", "K7Q2M9X4AB12C", "K7Q2-M9X", "K7Q2_M9X",
+                    "K7Q2.M9X", "K7Q2/M9X", "K7Q2\\M9X", "..", "K7Q2 M9X", "ＫＱＭＸ1234", "K7Q2M9X4\n",
+                    "ÄBCD1234"):
+            self.assertEqual(site.invoice_url(inv), "", repr(inv))
+            self.assertIsNone(site.BILL_ID_RE.fullmatch(f"bill-1234-{inv}"), repr(inv))
+            with self.assertRaises(site.ListStopped, msg=repr(inv)) as stop:
+                site.bills_of(answer([stmt("2026-07-13", inv)] + ROWS), FAKE_ACCOUNT)
+            self.assertEqual(stop.exception.facts["check"], site.UNREADABLE_ID, repr(inv))
+
+
+
+# An invented source value of a plain word's shape (#251).
+SOURCE = "QX7src"
+
+
+def sourced(inv=CAPS_ID, more=f"&source={SOURCE}", day="2026-10-13"):
+    return dict(stmt(day, inv), url=PDF_AT + inv + more)
+
+
+class SourceKey(unittest.TestCase):
+    """The 0.73.0 failure file said the tester's PDF address carries one
+    key besides invoiceId, named source (#251). An address with exactly one
+    source of letters and digits is the bill's own, and the PDF is asked
+    with that source. Any other key, value or writing still stops the list,
+    and the stop says the value's shape, never the value."""
+
+    def setUp(self):
+        site._RUN.clear()
+        site.set_private_words([])
+        self.out = Path(tempfile.mkdtemp()) / "Statements" / "bill.pdf"
+
+    def stop(self, rows):
+        with self.assertRaises(site.ListStopped) as stop:
+            site.bills_of(answer(rows), FAKE_ACCOUNT)
+        return stop.exception
+
+    def test_the_tester_list_reads_whole(self):
+        rows = [sourced(), sourced("Z0Z0Z0Z0", day="2026-09-13"), sourced("50000001", day="2026-08-13")]
+        got = site.bills_of(answer(rows), FAKE_ACCOUNT)
+        self.assertEqual([d.document_id for d in got],
+                         [f"bill-1234-{CAPS_ID}", "bill-1234-Z0Z0Z0Z0", "bill-1234-50000001"])
+        self.assertEqual({d.source for d in got}, {SOURCE})
+
+    def test_source_written_first_reads_too(self):
+        row = dict(stmt("2026-10-13", CAPS_ID),
+                   url=f"https://ziplyfiber.com/api/myacc/billinginvoice?source={SOURCE}&invoiceId={CAPS_ID}")
+        self.assertEqual([d.document_id for d in site.bills_of(answer([row]), FAKE_ACCOUNT)],
+                         [f"bill-1234-{CAPS_ID}"])
+
+    def test_the_bill_is_asked_with_its_source(self):
+        page = Page(rows=[sourced(), sourced("Z0Z0Z0Z0", day="2026-09-13")])
+        self.assertTrue(site.download_bill(page, None, "2026-10-13", self.out, href=site.DOWNLOAD_PATH,
+                                           document_id=f"bill-1234-{CAPS_ID}"))
+        self.assertEqual(self.out.read_bytes(), PDF)
+        self.assertEqual(page.bills_asked(), [PDF_AT + CAPS_ID + f"&source={SOURCE}"])
+
+    def test_a_plain_address_is_asked_without_one(self):
+        page = Page()
+        self.assertTrue(site.download_bill(page, None, "2026-09-13", self.out, href=site.DOWNLOAD_PATH,
+                                           document_id="bill-1234-50000002"))
+        self.assertEqual(page.bills_asked(), [PDF_AT + "50000002"])
+
+    ODD_SOURCES = ("&source=", "&source=QX7&source=QX8", "&source=QX/7", "&source=QX%2F7", "&source=%51X7",
+                   "&source=QX+7", "&source=QX%207", "&source=QX 7", "&source=QX=7", "&source=QX;7",
+                   "&source=" + "Q" * 65, "&source=QX7&zqvxkw=1", "&source=QX7#x", "&Source=QX7&source=QX7",
+                   "&source=ＱX7", "&source=QXé7", "&source=QX7&invoiceId=50000009", "&source", "&SoUrCe1=QX7",
+                   "&sourcé=QX7", "&source=QX7&")
+
+    def test_every_other_source_still_stops(self):
+        for more in self.ODD_SOURCES:
+            stop = self.stop([sourced(more=more)] + ROWS)
+            self.assertEqual(stop.facts["check"], site.NOT_ITS_PDF, repr(more))
+            self.assertEqual(stop.docs, [], repr(more))
+            self.assertFalse(site.is_download_url(PDF_AT + CAPS_ID + more), repr(more))
+
+    def test_no_odd_source_makes_a_pdf_address(self):
+        for value in ("", "QX/7", "QX 7", "Q" * 65, "ＱX7", "QX7&a=1", "QX7#x", "QX=7", "QX+7", "QX%7"):
+            self.assertEqual(site.invoice_url(CAPS_ID, value) if value else "", "", repr(value))
+        self.assertEqual(site.invoice_url("x1", SOURCE), "")
+        self.assertEqual(site.invoice_url(CAPS_ID, SOURCE), PDF_AT + CAPS_ID + f"&source={SOURCE}")
+
+    def test_a_refused_source_says_its_shape_never_its_value(self):
+        stop = self.stop([sourced(more="&source=zqvx/kw44")])
+        s = plain(stop.facts["shape"])
+        self.assertEqual(s["other address key names"], {"source": 1})
+        self.assertEqual((s["source value length"], s["source value has letters"],
+                          s["source value has letters not small"], s["source value has small letters"],
+                          s["source value is a number"], s["source value has other"]),
+                         (9, True, False, True, False, True))
+        flat = json.dumps(stop.facts, default=str)
+        for word in ("zqvx", "kw44", CAPS_ID):
+            self.assertNotIn(word, flat, word)
+        stop = self.stop([sourced("50000009", more="&zqvxkw=1")])
+        s = plain(stop.facts["shape"])
+        self.assertEqual((s["source value length"], s["source value has letters"], s["source value has other"]),
+                         (0, False, False))
+
+    def test_a_refused_source_writes_every_fact_whole(self):
+        app = make_app(tempfile.mkdtemp(), "--discover")
+        app.check_session = lambda p: None
+        app._on_its_site = lambda: Page(rows=[sourced(more="&source=zqvx/kw44")])
+        with redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit):
+            app.cmd_discover()
+        files = list(app.paths.diagnostics.glob("failure-*.json"))
+        self.assertEqual(len(files), 1)
+        text = files[0].read_text(encoding="utf-8")
+        got = json.loads(text)["extra"]["list_stop"]
+        self.assertEqual(set(got["shape"]), {k.replace(" ", "_") for k in SHAPE_KEYS})
+        self.assertEqual(got["shape"]["source_value_length"], 9)
+        self.assertIn("is not its own PDF", " ".join(said.getvalue().split()))
+        for word in ("zqvx", "kw44", CAPS_ID):
+            self.assertNotIn(word, text + said.getvalue(), word)
+
+
+class SourceReview(unittest.TestCase):
+    """Review of the #251 fix. The failure file writes a key name in small
+    letters, so the key may be Source or SOURCE on the page. Its value was
+    never seen, so the plain marks an address carries as they are, dot,
+    dash, underscore and tilde, are taken too. A source the app still
+    cannot read asks for the file on #251. Ids of 6 to 12 capitals and
+    digits are read, since only one of the 18 statements was described."""
+
+    def setUp(self):
+        site._RUN.clear()
+        site.set_private_words([])
+        self.out = Path(tempfile.mkdtemp()) / "Statements" / "bill.pdf"
+
+    def stop(self, rows):
+        with self.assertRaises(site.ListStopped) as stop:
+            site.bills_of(answer(rows), FAKE_ACCOUNT)
+        return stop.exception
+
+    def test_a_source_key_in_capitals_is_read_and_asked_as_written(self):
+        for name in ("Source", "SOURCE", "sOURCE"):
+            site._RUN.clear()
+            page = Page(rows=[sourced(more=f"&{name}={SOURCE}")])
+            self.assertTrue(site.download_bill(page, None, "2026-10-13", self.out, href=site.DOWNLOAD_PATH,
+                                               document_id=f"bill-1234-{CAPS_ID}"), name)
+            self.assertEqual(page.bills_asked(), [PDF_AT + CAPS_ID + f"&{name}={SOURCE}"], name)
+        row = dict(stmt("2026-10-13", CAPS_ID),
+                   url=f"https://ziplyfiber.com/api/myacc/billinginvoice?Source={SOURCE}&invoiceId={CAPS_ID}")
+        self.assertEqual(len(site.bills_of(answer([row]), FAKE_ACCOUNT)), 1)
+
+    def test_the_source_name_says_whether_it_had_capitals(self):
+        for name, want in (("Source", True), ("source", False)):
+            stop = self.stop([sourced(more=f"&{name}=zqvx/kw44")])
+            s = plain(stop.facts["shape"])
+            self.assertEqual((s["address has a source"], s["source name has letters not small"]), (True, want), name)
+        s = plain(self.stop([sourced("50000009", more="&zqvxkw=1")]).facts["shape"])
+        self.assertEqual((s["address has a source"], s["source name has letters not small"]), (False, False))
+
+    def test_plain_marks_in_a_source_value_are_read(self):
+        for value in ("bill-history", "my_account", "web.portal", "a~b", "Q" * 64, "..", "-"):
+            site._RUN.clear()
+            got = site.bills_of(answer([sourced(more=f"&source={value}")]), FAKE_ACCOUNT)
+            self.assertEqual([d.document_id for d in got], [f"bill-1234-{CAPS_ID}"], value)
+            self.assertEqual(site.invoice_url(CAPS_ID, value), PDF_AT + CAPS_ID + f"&source={value}", value)
+
+    def test_a_source_this_cannot_read_asks_for_the_file_on_251(self):
+        app = make_app(tempfile.mkdtemp(), "--discover")
+        app.check_session = lambda p: None
+        app._on_its_site = lambda: Page(rows=[sourced(more="&source=zqvx/kw44")])
+        with redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit):
+            app.cmd_discover()
+        folded = " ".join(said.getvalue().split())
+        self.assertIn("PDF address is in a form this app does not read yet", folded)
+        self.assertIn("issue #251", folded)
+        self.assertNotIn("id is in a form", folded)
+        extra = json.loads(next(app.paths.diagnostics.glob("failure-*.json")).read_text(encoding="utf-8"))["extra"]
+        self.assertEqual(extra["report_number"], 251)
+        self.assertEqual(extra["address_form"], "a form this app does not read yet")
+        self.assertNotIn("id_form", extra)
+        self.assertNotIn("zqvx", json.dumps(extra))
+
+    def test_the_ask_words_are_on_the_list_unchanged(self):
+        from paperpull_core import words
+        stop = self.stop([sourced(more="&Source=zqvx/kw44")])
+        ask = docs.App._issue_ask(stop)
+        said = list(stop.facts["shape"]) + list(ask) + [v for v in ask.values() if isinstance(v, str)]
+        for text in said:
+            self.assertEqual(words.shape(text), text, text)
+
+    def test_ids_of_6_to_12_capitals_and_digits_are_read(self):
+        for inv in ("K7Q2M9", "K7Q2M9X", "K7Q2M9X4A", "K7Q2M9X4AB12", "ABCDEF"):
+            site._RUN.clear()
+            got = site.bills_of(answer([stmt("2026-10-13", inv)]), FAKE_ACCOUNT)
+            self.assertEqual([d.document_id for d in got], [f"bill-1234-{inv}"], inv)
+            self.assertIsNotNone(site.BILL_ID_RE.fullmatch(f"bill-1234-{inv}"), inv)
+        for inv in ("K7Q2M", "K7Q2M9X4AB12C", "k7q2m9"):
+            self.assertEqual(site.invoice_url(inv), "", inv)
+
+    def test_a_source_address_written_otherwise_says_so(self):
+        stop = self.stop([sourced(more=f"&source={SOURCE}&")])
+        self.assertEqual(stop.facts["check"], site.NOT_ITS_PDF)
+        self.assertIs(plain(stop.facts)["address written otherwise"], True)
+        stop = self.stop([sourced(more="&source=zqvx/kw44")])
+        self.assertIs(plain(stop.facts)["address written otherwise"], False)
 
 
 if __name__ == "__main__":
