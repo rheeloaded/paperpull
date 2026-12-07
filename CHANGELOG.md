@@ -11,6 +11,20 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Hanseatic Bank, the signed-in Postbox (#176).** It reads the Postbox
+  rows from the page, shows older ones with the Postbox's own Mehr
+  anzeigen, and saves the PDF the bank's page hands over when a row is
+  opened, taken only from the bank's own site. Hanseatic asks you to
+  confirm it is you again after the first document. You approve that
+  yourself in the Hanseatic Bank Secure app or the browser, PaperPull
+  presses nothing for it and waits up to three minutes, and a wait that
+  runs out stops the run so that Resume carries on with the next document.
+  Two entries of one day that look the same are left for you to save by
+  hand, and the rest are taken. Monthly card statements file as card
+  statements. It is untested beyond that one PDF, and opening a Postbox
+  message to save it may mark it read at the bank. Run All asks for YES
+  first, as the other apps do. Contributed by @MelleD, who verified a
+  PDF on the contributor's own account (PR #277). Thank you!
 - **Republic Services, a first shell for a tester (#286, thanks
   @crazyhorse90210).** Add it from the panel, sign in with Open sign-in
   window, and press Record steps (More, then Get help) for one trip to an

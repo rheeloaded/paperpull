@@ -1,0 +1,28 @@
+{
+  "_comment": "Starting rules for Hanseatic Bank. Verify titles against a recording from the Postbox.",
+  "tax_rules": [
+    {
+      "pattern": "jahressteuerbescheinigung",
+      "summary": "Jahressteuerbescheinigung"
+    },
+    {
+      "pattern": "steuerbescheinigung",
+      "summary": "Steuerbescheinigung"
+    }
+  ],
+  "insurance_rules": [],
+  "statement_rules": [
+    {
+      "pattern": "monatsabrechnung",
+      "summary": "Monatsabrechnung"
+    },
+    {
+      "pattern": "kreditkarten?abrechnung",
+      "summary": "Kreditkartenabrechnung"
+    },
+    {
+      "pattern": "kontoauszug",
+      "summary": "Kontoauszug"
+    }
+  ]
+}

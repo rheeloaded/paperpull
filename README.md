@@ -75,12 +75,14 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Ten more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander and Fidelity Direct, are built and
+Eleven more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct and
+Hanseatic Bank, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
 [#54](https://github.com/rheeloaded/paperpull/issues/54),
 [#170](https://github.com/rheeloaded/paperpull/issues/170),
+[#176](https://github.com/rheeloaded/paperpull/issues/176),
 [#177](https://github.com/rheeloaded/paperpull/issues/177),
 [#178](https://github.com/rheeloaded/paperpull/issues/178),
 [#208](https://github.com/rheeloaded/paperpull/issues/208), Trade Republic and Raisin have no issue yet), and CIBC,
@@ -133,6 +135,7 @@ MBNA, comdirect and Republic Services are first shells waiting for a tester to R
 | [`ebay`](apps/ebay) | eBay | United States | Order receipts, ten years of purchase history | **Confirmed by [@jpfieber](https://github.com/jpfieber), every order back to 2017.** Order-details page rendered to PDF, nothing clicked but the order list's Show more, real Edge/Chrome. Requested in [#44](https://github.com/rheeloaded/paperpull/issues/44) |
 | [`ing`](apps/ing) | ING (ING-DiBa) | Germany | Kontoauszüge, Kreditkartenabrechnungen, Wertpapierdokumente, Steuerbescheinigungen, Vertragsinformationen and Mitteilungen, from the Postbox and its archive | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#203](https://github.com/rheeloaded/paperpull/pull/203)). The Postbox rows are read from the page and each PDF fetched from inside it, nothing clicked. A populated archive and some document types have not been checked. Requested in [#169](https://github.com/rheeloaded/paperpull/issues/169) |
 | [`lowes`](apps/lowes) | Lowe's Home Improvement | United States | Store and online receipts, and returns | **Built on the maintainer's own account.** The purchase history read by address, each purchase's details page saved as the receipt, nothing clicked, real Edge/Chrome |
+| [`hanseatic`](apps/hanseatic) | Hanseatic Bank | Germany | Account and card statements, tax and other account documents | **Untested across all products.** One PDF verified in a live run. Reads the signed-in Postbox and expands older entries. Manual verification may be required. Requested in [#176](https://github.com/rheeloaded/paperpull/issues/176) |
 | [`homedepot`](apps/homedepot) | The Home Depot | United States | Order receipts, with model and store SKU numbers | **Built on the maintainer's own account.** The history through the page's own request, Home Depot's own print receipt taken without opening the print dialog, nothing clicked, real Edge/Chrome. Home Depot keeps two years online |
 | [`etrade`](apps/etrade) | E*TRADE | United States | Statements, trade confirmations, tax forms | **Confirmed by [@watling777](https://github.com/watling777)**, whose Pilot and full run saved every statement ([#36](https://github.com/rheeloaded/paperpull/issues/36)). No tax form seen yet |
 | [`ezpassva`](apps/ezpassva) | E-ZPass Virginia | United States | Monthly and quarterly toll statements | **Built on the maintainer's own account.** The portal's own statements list read from inside the page, nothing clicked; about a year is online, so run it at least once a year |
@@ -1022,8 +1025,8 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 ## Status & roadmap
 
-- ✅ All **one hundred fifteen** apps pass their tests, the one hundred one that are
-  supported, the ten still waiting for a tester and the CIBC, MBNA,
+- ✅ All **one hundred sixteen** apps pass their tests, the one hundred one that are
+  supported, the eleven still waiting for a tester and the CIBC, MBNA,
   comdirect and Republic Services shells, 53,878 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above

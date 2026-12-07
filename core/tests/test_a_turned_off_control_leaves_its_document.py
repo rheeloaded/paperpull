@@ -57,6 +57,8 @@ HELPERS = {"press_once", "click", "check", "click_when_clear"}
 # many presses there are of that, so another press added beside one is not
 # taken for it.
 STOPS = {
+    ("hanseatic", "collect_documents", "click", "show more documents"): (1,
+        "an unavailable history control leaves older documents unread"),
     ("united", "_row", "click", "show more receipts"): (1,
         "a table of the receipts page shows eight rows until Load more results is pressed, "
         "so a turned off Load more would leave every receipt after them"),
@@ -913,6 +915,17 @@ def _santander_row(off):
     )
 
 
+def _hanseatic(site, page, out, staging, trace):
+    return site._press_document(page, page.locator("#get"))
+
+
+def _hanseatic_row(off: bool) -> str:
+    return ('<a id="get" class="ctl" href="#"%s '
+            'onclick="window.presses++; return false;">'
+            '<span data-test-id="list-entry-subtitle">Kontoauszug</span> 30.06.2026</a>'
+            % (' aria-disabled="true"' if off else ""))
+
+
 def _how(app: str, function: str, monkeypatch):
     """The app's own press path, the page that shows its control, and the
     row it sits in, for each press that leaves its document."""
@@ -922,6 +935,8 @@ def _how(app: str, function: str, monkeypatch):
             return site.download_document(page, "Abrechnung 06/26", "2026-06-30", out)
 
         return "santander_site", download, _santander_row, "June 30, 2026"
+    if (app, function) == ("hanseatic", "_press_document"):
+        return "hanseatic_site", _hanseatic, _hanseatic_row, "30.06.2026"
     if function == "_catch_pdf":
         return "%s_site" % app, _catch_pdf, _button, "June 30, 2026"
     if (app, function) == ("alpaca", "_press"):
