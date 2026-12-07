@@ -37,7 +37,7 @@
     "cloudflare": {"gets": "Billing invoice PDFs from the Cloudflare Dashboard", "group": "bills", "note": "One account at a time"},
     "coinbase": {"gets": "Monthly statements, One Card statements and tax documents", "group": "investing", "note": "One Card statements tested on one account"},
     "comdirect": {"gets": "Account statements, securities documents and tax certificates", "group": "banks", "tested": false, "shell": true, "note": "Not built yet, it opens the site for you to sign in and nothing more"},
-    "consorsbank": {"gets": "Statements, securities documents and tax certificates", "group": "banks", "tested": false, "shell": true, "note": "Not built yet, it opens the site for you to sign in and nothing more"},
+    "consorsbank": {"gets": "Statements, securities documents and tax certificates", "group": "banks", "tested": false, "note": "Not run on an account yet. Reads the accounts whose Online-Archiv you open. Unread documents wait for you to open them"},
     "costco": {"gets": "Warehouse, gas, pharmacy and costco.com receipts", "group": "shopping", "note": "Tested on one membership so far"},
     "direkt1822": {"gets": "Account and card statements, tax documents and confirmations", "group": "banks", "note": "Tested on one account so far. Conversations stay unopened, as opening marks them read"},
     "discoverbank": {"gets": "Checking and savings statements", "group": "banks", "note": "Tested on checking and savings. For a Discover credit card, choose Discover"},
