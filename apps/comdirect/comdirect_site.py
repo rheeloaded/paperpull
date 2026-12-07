@@ -124,7 +124,11 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"\bfreigeb|\bfreigabe|\bbest(ae|ä)tig|\bzustimm|\bakzeptier|"
     r"\b(ae|ä)nder|\bbearbeit|\bl(oe|ö)sch|\bentfern|\barchivier|\beinricht|"
     r"\baktivier|deaktivier|\babschlie(ss|ß)|\bhinzuf(ue|ü)g|\banlegen\b|"
-    r"als\s+gelesen|gelesen\s+markier|\bfreistellungsauftrag\s+(erteilen|anlegen|(ae|ä)ndern)|"
+    # A document's read mark, folder and whether it is shown are the
+    # bank's state, so marking it read or unread, hiding it and moving it
+    # are refused, beside a document's own word too (review of #259).
+    r"als\s+(un)?gelesen|(un)?gelesen\s+(markier|kennzeichn)|\bausblend|\bverberg|"
+    r"\bverschieb|\bfreistellungsauftrag\s+(erteilen|anlegen|(ae|ä)ndern)|"
     r"\bkontowecker|\bbenachrichtigung|"
     r"\babmeld|\bpasswort|\bkennwort|\bger(ae|ä)t|\badresse\b|\be-?mail\b|"
     r"\btelefon|\bhandynummer|pers(oe|ö)nliche\s+daten|\beinstellung|"
@@ -150,7 +154,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     # "Exchange" stay allowed.
     r"\bchang(e|es|ed|ing)\b|\bedit(s|ed|ing)?\b|\bupdat(e|es|ed|ing)\b|"
     r"\bdelet|\bremov(e|es|ed|ing|al)\b|\bsubmit|\bconfirm\b|\baccept\b|"
-    r"\bmark\s+as\s+read\b|\barchive\b|log\s*out|logout|sign\s*out)",
+    r"\bmark\b.{0,40}?\b(un)?read\b|\bhide\b|\bmove\b|\barchive\b|log\s*out|logout|sign\s*out)",
     re.I)
 
 # What a document control may look like. A control must match this AND not

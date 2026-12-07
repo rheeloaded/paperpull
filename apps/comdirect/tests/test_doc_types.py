@@ -153,3 +153,31 @@ def test_the_document_key_tells_two_accounts_apart():
     two = app_mod.Document(category="Statement", date="2026-03-31", title="Finanzreport",
                            account="Tagesgeld 2222")
     assert one.key != two.key
+
+
+@pytest.mark.parametrize("name", [
+    # Read state, German
+    "Als gelesen markieren", "Als ungelesen markieren", "Dokument als gelesen markieren",
+    "Dokument als ungelesen markieren", "Alle als gelesen markieren",
+    "Alle Dokumente als gelesen markieren", "Gelesen markieren", "Ungelesen markieren",
+    "Als ungelesen kennzeichnen", "Kontoauszug als ungelesen markieren",
+    # Read state, English
+    "Mark as read", "Mark as unread", "Mark document as unread", "Mark all documents as read",
+    "Mark statement as read", "Mark read", "Mark unread", "Mark all as read",
+    # Hiding and moving, German
+    "Ausblenden", "Dokument ausblenden", "Verbergen", "Dokument verbergen", "Verschieben",
+    "Dokument verschieben", "In Ordner verschieben",
+    # Hiding and moving, English
+    "Hide", "Hide document", "Move", "Move document", "Move to folder",
+    # Archiving and deleting, German and English
+    "Archivieren", "Dokument archivieren", "Löschen", "Dokument löschen", "Loeschen",
+    "Archive", "Archive document", "Delete", "Delete document", "Delete statement",
+])
+def test_changing_a_documents_read_state_place_or_presence_is_never_safe(name):
+    """A PostBox document's read mark, its folder and whether it is shown
+    are the bank's state, so a label that changes one is refused, beside a
+    document's own word too, which the allowlist alone would let through
+    (review of #259)."""
+    assert not site.is_safe_control(name), name
+    assert not site.is_safe_control("Dokumente " + name), name
+    assert not site.is_safe_control(name + " PDF"), name
