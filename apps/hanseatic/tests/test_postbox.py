@@ -76,10 +76,11 @@ def test_discovers_older_rows_and_matches_the_pdf_by_identity(postbox, tmp_path)
     assert output.read_bytes() == b"%PDF-fixture"
 
 
-def test_duplicate_rows_are_refused(postbox):
+def test_duplicate_rows_are_left_out_and_the_rest_listed(postbox):
     postbox.evaluate("append('Monatsabrechnung 2026/10 Karte A', '01.11.2026')")
-    with pytest.raises(site.ListStopped, match="same visible identity"):
-        site.collect_documents(postbox)
+    docs = site.collect_documents(postbox)
+    assert [doc["date"] for doc in docs] == ["2025-11-01"]
+    assert docs.alike == {"2026-11-01": 2}
 
 
 def test_an_external_document_link_is_refused(postbox):

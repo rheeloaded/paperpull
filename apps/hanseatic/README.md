@@ -5,6 +5,12 @@ Postbox. It expands the Postbox history when the bank offers **Mehr
 anzeigen**. Support for separate product views still needs a live check.
 See [issue #176](https://github.com/rheeloaded/paperpull/issues/176).
 
+**Untested, and it may mark messages read.** To save a document, PaperPull
+opens its Postbox message the way you would, and Hanseatic may then show
+that message as read. An unread message you have not looked at yet can
+lose its unread mark. A later version is meant to leave unread messages
+alone, once it is known how the Postbox marks them.
+
 ## Run a pilot
 
 1. Set up this checkout using the
@@ -29,8 +35,7 @@ From the checkout, the equivalent commands are:
 ./paperpull --root apps hanseatic all
 ```
 
-PaperPull opens Postbox entries as you would in the browser. The bank may
-mark opened entries as read. PaperPull does not handle credentials, issue
+PaperPull does not handle credentials, issue
 payments or change account settings. It validates PDFs before marking them
 complete. After a successful download, later runs skip that document.
 

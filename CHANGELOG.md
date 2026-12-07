@@ -18,7 +18,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   yourself in the Hanseatic Bank Secure app or the browser, PaperPull
   presses nothing for it and waits up to three minutes, and a wait that
   runs out stops the run so that Resume carries on with the next document.
-  Opening a row may mark it read at the bank. Run All asks for YES
+  Two entries of one day that look the same are left for you to save by
+  hand, and the rest are taken. Monthly card statements file as card
+  statements. It is untested beyond that one PDF, and opening a Postbox
+  message to save it may mark it read at the bank. Run All asks for YES
   first, as the other apps do. Contributed by @MelleD, who verified a
   PDF on the contributor's own account (PR #277). Thank you!
 

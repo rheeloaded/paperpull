@@ -17,7 +17,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from paperpull_core import intake, pressing, recorder, urls
-from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE, escape_for_locator
+from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.words import words_for
@@ -196,14 +196,21 @@ def _bank_path(page) -> str:
 POSTBOX_PATH = re.compile(r"/de/postbox(?:/.*)?")
 
 
+def _dialog_texts(page) -> list:
+    """The text of each dialog the page shows, never the page around them,
+    whose Postbox rows are message titles."""
+    dialogs = page.get_by_role("dialog")
+    return dialogs.all_inner_texts() if dialogs.count() else []
+
+
 def postbox_approval_pending(page) -> bool:
+    """True when the bank's own verification dialog is up on the Postbox.
+    Only a dialog is read, since a message title such as one about the
+    Hanseatic Bank Secure app is no prompt."""
     if not POSTBOX_PATH.fullmatch(_bank_path(page)):
         return False
     try:
-        # Keep message titles out of the decision when an accessible modal exists.
-        dialogs = page.get_by_role("dialog")
-        text = dialogs.all_inner_texts() if dialogs.count() else [
-            page.locator("body").inner_text(timeout=1000)]
+        text = _dialog_texts(page)
     except Exception:
         return False
     return any(SECURE_APPROVAL_TEXT.search(part) for part in text)
@@ -258,7 +265,12 @@ def detect_security_challenge(page) -> Optional[str]:
     except Exception:
         title = ""
     try:
-        body = page.locator("body").inner_text(timeout=5000).lower()
+        if POSTBOX_PATH.fullmatch(_bank_path(page)) and page.locator(ROW + ":visible").count():
+            # On a Postbox that shows its rows, the page's text is message
+            # titles, so only its dialogs are read.
+            body = "\n".join(_dialog_texts(page)).lower()
+        else:
+            body = page.locator("body").inner_text(timeout=5000).lower()
     except Exception:
         body = ""
     hay = title + "\n" + body[:2000]
@@ -287,7 +299,8 @@ def open_sign_in(page) -> bool:
         return False
 
 
-ROW = 'a:has([data-test-id="list-entry-subtitle"])'
+SUBTITLE = '[data-test-id="list-entry-subtitle"]'
+ROW = "a:has(%s)" % SUBTITLE
 MORE = re.compile(r"^(?:Mehr anzeigen|Mehr laden|Weitere Nachrichten anzeigen)$", re.I)
 ROW_DATE = re.compile(r"(?<!\d)\d{2}\.\d{2}\.\d{4}(?!\d)")
 EMPTY = re.compile(r"^(?:Keine Nachrichten(?: vorhanden)?|Ihr Postfach ist leer)\.?$", re.I)
@@ -313,34 +326,98 @@ def await_approval(page) -> None:
     print(APPROVAL_BACK, flush=True)
 
 
-def _read_rows(page):
-    found = {}
-    rows = page.locator(ROW + ":visible")
-    for row in rows.all():
-        text = " ".join(row.inner_text(timeout=3000).split())
-        dates = list(ROW_DATE.finditer(text))
-        if not dates:
-            raise ListStopped("A Postbox entry has no recognizable date.")
-        date_match = dates[-1]
-        try:
-            date = datetime.strptime(date_match.group(), "%d.%m.%Y").date().isoformat()
-        except ValueError:
-            raise ListStopped("A Postbox entry has an invalid date.") from None
-        title = (text[:date_match.start()] + " " + text[date_match.end():]).strip()
-        if not title:
-            raise ListStopped("A Postbox entry has no recognizable title.")
-        href = row.get_attribute("href", timeout=3000) or ""
-        address = urlsplit(urls.join(page.url, href))
-        if (address.scheme != "https" or address.netloc != "meine.hanseaticbank.de"
-                or not POSTBOX_PATH.fullmatch(address.path)):
-            raise ListStopped("A Postbox link points outside the known document area.")
-        # Keep the entire row title (including any product reference) in
-        # the identity, and use only a path for a document-specific link.
-        identity = hashlib.sha256(f"{address.path}\n{text}".encode()).hexdigest()
-        if identity in found:
-            raise ListStopped("Two Postbox entries have the same visible identity.")
-        found[identity] = ({"title": title, "date": date, "document_id": identity}, text)
+# A row the Postbox marks unread, by a selector inside the row, once a
+# recording shows what Hanseatic draws for it. None means not known, and
+# then every row is read alike. A row marked unread is told by _unread().
+UNREAD_MARK = None
+
+
+def _unread(row) -> Optional[bool]:
+    """True or False when UNREAD_MARK says, None while it is not known."""
+    if UNREAD_MARK is None:
+        return None
+    try:
+        return row.locator(UNREAD_MARK).count() > 0
+    except Exception:
+        return None
+
+
+def _link_of(page, row):
+    """The row's own Postbox address, or ListStopped. A row is a document
+    link when it is an https link on the bank's host inside the Postbox and
+    its address names no action, which is what is checked instead of its
+    title, since a document's title is no control's label (#277)."""
+    href = row.get_attribute("href", timeout=3000) or ""
+    address = urlsplit(urls.join(page.url, href))
+    if (address.scheme != "https" or address.netloc != "meine.hanseaticbank.de"
+            or not POSTBOX_PATH.fullmatch(address.path)):
+        raise ListStopped("A Postbox link points outside the known document area.")
+    words = re.sub(r"[/_.~-]+", " ", address.path)
+    if FORBIDDEN_CONTROL_RE.search(words) or SETTINGS_CONTROL_RE.search(words):
+        raise ListStopped("A Postbox link names an action rather than a document.")
+    if row.evaluate("(a) => Boolean(a.closest('form'))"):
+        raise ListStopped("A Postbox link sits inside a form.")
+    return address
+
+
+def _entry(page, row):
+    """One row as (record, identity text). The identity is the link's path,
+    the row's date and the text of its subtitle, never the whole row, whose
+    text can carry a mark such as Neu that goes once it is opened."""
+    text = " ".join(row.inner_text(timeout=3000).split())
+    dates = list(ROW_DATE.finditer(text))
+    if not dates:
+        raise ListStopped("A Postbox entry has no recognizable date.")
+    date_match = dates[-1]
+    try:
+        date = datetime.strptime(date_match.group(), "%d.%m.%Y").date().isoformat()
+    except ValueError:
+        raise ListStopped("A Postbox entry has an invalid date.") from None
+    title = (text[:date_match.start()] + " " + text[date_match.end():]).strip()
+    subtitle = " ".join(row.locator(SUBTITLE).first.inner_text(timeout=3000).split())
+    if not title or not subtitle:
+        raise ListStopped("A Postbox entry has no recognizable title.")
+    address = _link_of(page, row)
+    identity = hashlib.sha256(f"{address.path}\n{date}\n{subtitle}".encode()).hexdigest()
+    return {"title": title, "date": date, "document_id": identity,
+            "unread": _unread(row)}
+
+
+class Rows(dict):
+    """The rows on the page by identity, each (record, position). `alike`
+    holds the identities two or more rows share, with how many, rows that
+    nothing tells apart and so are taken by none (#277)."""
+
+    def __init__(self):
+        super().__init__()
+        self.alike = {}
+        self.shown = 0
+
+
+def _read_rows(page) -> Rows:
+    found = Rows()
+    seen = {}
+    rows = page.locator(ROW + ":visible").all()
+    found.shown = len(rows)
+    for index, row in enumerate(rows):
+        record = _entry(page, row)
+        key = record["document_id"]
+        seen.setdefault(key, []).append((record, index))
+    for key, entries in seen.items():
+        if len(entries) == 1:
+            found[key] = entries[0]
+        else:
+            found.alike[key] = (entries[0][0], len(entries))
     return found
+
+
+class Listed(list):
+    """The listed records, and `alike`, {date: count} of the rows in scope
+    that nothing tells apart and that no run takes."""
+
+    def __init__(self, records, alike):
+        super().__init__(records)
+        self.alike = alike
 
 
 def collect_documents(page, keep=None, config=None, *, expand=True):
@@ -351,23 +428,30 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
     elif postbox_approval_pending(page):
         raise SessionExpired("Complete the Postbox verification in the browser.")
     words = words_for("Hanseatic Bank")
-    previous = set()
+    previous = None
     for _ in range(100):
         _require_postbox(page)
         rows = _read_rows(page)
-        if not rows and not page.get_by_text(EMPTY).count():
+        if not rows.shown and not page.get_by_text(EMPTY).count():
             raise ListStopped("The Postbox document list is absent or unfamiliar.")
-        if previous and not (previous < rows.keys()):
+        if previous is not None and not (
+                rows.shown > previous.shown
+                and set(previous) | set(previous.alike) <= set(rows) | set(rows.alike)):
             raise ListStopped("The Postbox did not append older documents as expected.")
         more = page.get_by_role("button", name=MORE)
         if not expand or not more.count() or (more.count() == 1 and not more.is_visible()):
-            return [record for record, _ in rows.values() if keep is None or keep(record["date"])]
+            wanted = (lambda r: keep is None or keep(r["date"]))
+            alike = {}
+            for record, n in rows.alike.values():
+                if wanted(record):
+                    alike[record["date"]] = alike.get(record["date"], 0) + n
+            return Listed([record for record, _ in rows.values() if wanted(record)], alike)
         if more.count() != 1:
             raise ListStopped("The Postbox history control is ambiguous.")
         history_label = more.inner_text(timeout=3000)
         if not is_safe_control(history_label) or more.evaluate("(button) => Boolean(button.form)"):
             raise ListStopped("The Postbox history control could not be verified.")
-        previous = set(rows)
+        previous = rows
         try:
             pressing.click(page, more, css="button", what="Show older Postbox documents",
                            words=words, step="show more documents")
@@ -380,7 +464,7 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
             if postbox_approval_pending(page):
                 await_approval(page)
                 deadline = time.monotonic() + 15
-            if page.locator(ROW + ":visible").count() > len(previous):
+            if page.locator(ROW + ":visible").count() > previous.shown:
                 break
             page.wait_for_timeout(250)
         else:
@@ -397,26 +481,36 @@ def _press_document(page, row):
     return True
 
 
-def download_document(page, document_id, path):
-    """Open the currently matched document and accept its bank-origin blob."""
-    _require_postbox(page)
-    await_approval(page)
+def _row_now(page, document_id):
+    """The one row on the page with this identity, read again just before it
+    is pressed, or None. Resume can start on a fresh Postbox, before its
+    history is expanded, so a row not shown is looked for once more after
+    the history is."""
     match = _read_rows(page).get(document_id)
     if match is None:
-        # Resume can start on a fresh Postbox, before its history is expanded.
         collect_documents(page)
         match = _read_rows(page).get(document_id)
     if match is None:
-        raise ListStopped("The previously listed document is missing from the Postbox.")
-    record, text = match
-    label = "Postbox " + record["title"]
-    if not is_safe_control(label):
-        raise ListStopped("The Postbox entry resembles an account action.")
-    # A text-filtered locator stays tied to the same entry if rows reorder.
-    row = page.locator(ROW + ":visible").filter(has_text=re.compile(
-        r"^\s*" + r"\s*".join(map(escape_for_locator, text.split())) + r"\s*$"))
-    if row.count() != 1:
+        return None
+    _record, index = match
+    row = page.locator(ROW + ":visible").nth(index)
+    # The row at that place must still be the one identified.
+    if _entry(page, row)["document_id"] != document_id:
         raise ListStopped("The Postbox document changed before it could be opened.")
+    return row
+
+
+def download_document(page, document_id, path):
+    """Open the currently matched document and accept its bank-origin blob.
+
+    Hanseatic asks the person to confirm again after the first document, and
+    the open that brought the prompt up delivers nothing. Once the person has
+    approved it in time, the row is opened once more, and only once."""
+    _require_postbox(page)
+    await_approval(page)
+    row = _row_now(page, document_id)
+    if row is None:
+        raise ListStopped("The previously listed document is missing from the Postbox.")
     downloads = []
 
     def on_download(download):
@@ -427,11 +521,21 @@ def download_document(page, document_id, path):
     try:
         if not _press_document(page, row):
             return False
+        pressed_again = False
         deadline = time.monotonic() + 15
         while not downloads and time.monotonic() < deadline:
             _require_postbox(page)
             if postbox_approval_pending(page):
                 await_approval(page)
+                page.wait_for_timeout(500)
+                if not downloads and not pressed_again:
+                    pressed_again = True
+                    row = _row_now(page, document_id)
+                    if row is None:
+                        raise ListStopped(
+                            "The previously listed document is missing from the Postbox.")
+                    if not _press_document(page, row):
+                        return False
                 deadline = time.monotonic() + 15
             page.wait_for_timeout(250)
         if (len(downloads) != 1

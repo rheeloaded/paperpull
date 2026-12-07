@@ -32,10 +32,14 @@ from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
 
-from storage import ensure_owner, PROJECT_DIR, set_filename_owner
+from storage import CARD, ensure_owner, PROJECT_DIR, set_filename_owner
 log = logging.getLogger("hanseatic_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
+
+# The titles of a card's statements, "Monatsabrechnung" and
+# "Kreditkartenabrechnung" (the rules in document_rules.json name them).
+CARD_TITLE = re.compile(r"monatsabrechnung|kreditkarten?abrechnung", re.I)
 
 
 def ask(prompt: str) -> str:
@@ -314,6 +318,9 @@ class App:
             self.stats["skipped_out_of_scope"] += 1
             return 0
         category, summary, confidence = doc_types.classify_document(title, self.rules)
+        # A card's monthly statement is a card statement, filed with them.
+        if CARD_TITLE.search(title):
+            category = CARD
         if not doc_types.wanted(category, self.config):
             self.stats["skipped_out_of_scope"] += 1
             return 0
@@ -342,6 +349,14 @@ class App:
             print(f"\n!! {e}")
             self.stats["session_expired"] = 1
             raise SystemExit(2) from e
+        # Rows that nothing tells apart are taken by none, and the rest of
+        # the run goes on (run_reporting, "alike").
+        alike = getattr(raw, "alike", None) or {}
+        if alike:
+            self.stats["alike"] = sum(alike.values())
+        for day, n in sorted(alike.items()):
+            print(f"  !! The Postbox lists {n} entries dated {day} that look the same, so "
+                  "this run takes none of them. Save them by hand from the Postbox.")
         n_new = 0
         for d in raw:
             n_new += self._record_document(d)
