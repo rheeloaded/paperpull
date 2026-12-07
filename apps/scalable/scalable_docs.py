@@ -626,8 +626,9 @@ class App:
         """Stop the run after REFUSED_IN_A_ROW refused files in a row, as one
         that stopped, asking for the recording that would show the file."""
         self.write_failure("take the document",
-                           "%d documents in a row were refused while the mailbox still reads"
-                           % self.REFUSED_IN_A_ROW,
+                           # REFUSED_IN_A_ROW written as a word, in a step's lowercase
+                           # words, since a format's %d would leave as its shape (core words.py).
+                           "three documents in a row were refused",
                            extra={"mailbox": site.last_counts()})
         self.progress.save(backup=True)
         text = ("Three documents in a row were refused while the mailbox still reads, so "
