@@ -209,8 +209,27 @@ def postbox_approval_pending(page) -> bool:
     return any(SECURE_APPROVAL_TEXT.search(part) for part in text)
 
 
-def wait_for_postbox_approval(page, timeout_seconds: float = 180) -> bool:
+# How long a run waits for the person to approve the bank's second
+# verification, which the bank asks for after the first document (#277).
+APPROVAL_WAIT_SECONDS = 180
+
+# What the run says while it waits, and when the wait runs out. The person
+# approves it, PaperPull never answers a verification itself.
+APPROVAL_ASKED = (
+    "Hanseatic Bank asks you to confirm it is you again. Approve it in the "
+    "Hanseatic Bank Secure app, or type the code the bank sends into the browser "
+    "window yourself. PaperPull presses nothing for it and waits up to three minutes.")
+APPROVAL_BACK = "The Postbox is back. Carrying on."
+APPROVAL_TIMED_OUT = (
+    "The confirmation was not approved within three minutes, so the run stopped here. "
+    "Everything saved is kept and is not downloaded again. Approve it in the browser, "
+    "then press Resume to carry on from where this stopped.")
+
+
+def wait_for_postbox_approval(page, timeout_seconds: Optional[float] = None) -> bool:
     """Wait for the user's approval and the visible Postbox to return."""
+    if timeout_seconds is None:
+        timeout_seconds = APPROVAL_WAIT_SECONDS
     deadline = time.monotonic() + timeout_seconds
     while not page.is_closed() and time.monotonic() < deadline:
         path = _bank_path(page)
@@ -282,12 +301,16 @@ def _require_postbox(page):
         raise ListStopped("Open the Postbox in the Hanseatic Bank browser and run again.")
 
 
-def _await_approval(page):
-    if postbox_approval_pending(page):
-        print("Complete Hanseatic Bank verification in the browser. Waiting for the Postbox.",
-              flush=True)
-        if not wait_for_postbox_approval(page):
-            raise SessionExpired("Complete the Postbox verification and run again.")
+def await_approval(page) -> None:
+    """Wait while the bank's verification prompt is up on the Postbox, for
+    the person to approve it. Raises SessionExpired, saying to press Resume,
+    when it is not approved in time or the Postbox does not come back."""
+    if not postbox_approval_pending(page):
+        return
+    print(APPROVAL_ASKED, flush=True)
+    if not wait_for_postbox_approval(page):
+        raise SessionExpired(APPROVAL_TIMED_OUT)
+    print(APPROVAL_BACK, flush=True)
 
 
 def _read_rows(page):
@@ -324,7 +347,7 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
     """Read the visible Postbox and expand its history when requested."""
     _require_postbox(page)
     if expand:
-        _await_approval(page)
+        await_approval(page)
     elif postbox_approval_pending(page):
         raise SessionExpired("Complete the Postbox verification in the browser.")
     words = words_for("Hanseatic Bank")
@@ -355,7 +378,7 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
         while time.monotonic() < deadline:
             _require_postbox(page)
             if postbox_approval_pending(page):
-                _await_approval(page)
+                await_approval(page)
                 deadline = time.monotonic() + 15
             if page.locator(ROW + ":visible").count() > len(previous):
                 break
@@ -377,7 +400,7 @@ def _press_document(page, row):
 def download_document(page, document_id, path):
     """Open the currently matched document and accept its bank-origin blob."""
     _require_postbox(page)
-    _await_approval(page)
+    await_approval(page)
     match = _read_rows(page).get(document_id)
     if match is None:
         # Resume can start on a fresh Postbox, before its history is expanded.
@@ -408,7 +431,7 @@ def download_document(page, document_id, path):
         while not downloads and time.monotonic() < deadline:
             _require_postbox(page)
             if postbox_approval_pending(page):
-                _await_approval(page)
+                await_approval(page)
                 deadline = time.monotonic() + 15
             page.wait_for_timeout(250)
         if (len(downloads) != 1

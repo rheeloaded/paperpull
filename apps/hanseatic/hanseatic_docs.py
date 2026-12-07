@@ -213,27 +213,19 @@ class App:
 
     # -- session safety ----------------------------------------------------
 
-    def _wait_for_postbox_approval(self, page) -> bool:
-        if not site.postbox_approval_pending(page):
-            return True
-        print("Hanseatic Bank requires another verification for the Postbox.", flush=True)
-        print("Complete it yourself using the bank's browser prompt. "
-              "PaperPull will wait up to three minutes.", flush=True)
-        if site.wait_for_postbox_approval(page):
-            print("The Postbox is available again.", flush=True)
-            return True
-        print("The Postbox did not return. Complete verification and run again.", flush=True)
-        return False
-
     def check_session(self, page) -> None:
         # Both of these used to wait at a prompt. Under the panel there is
         # nobody to answer, and waiting there took the run down with an
         # end-of-file rather than saying what had happened, so when there
         # is no console the run stops on its own terms and says what to do
         # about it. Progress is already saved either way (#48).
-        if not self._wait_for_postbox_approval(page):
+        # The bank's second verification is approved by the person, and a
+        # wait that runs out stops the run with words that say Resume.
+        try:
+            site.await_approval(page)
+        except site.SessionExpired:
             self.progress.save(backup=True)
-            raise site.SessionExpired()
+            raise
         challenge = site.detect_security_challenge(page)
         if challenge:
             self.progress.save(backup=True)
@@ -316,8 +308,7 @@ class App:
         return True
 
     def _record_document(self, d: dict) -> int:
-        """Record one listed document {title, date, account}. Returns 1 if new.
-        Nothing reaches here until collect_documents is built."""
+        """Record one listed Postbox row {title, date, document_id}. Returns 1 if new."""
         title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Statement"
         if doc_types.should_skip(title, self.rules):
             self.stats["skipped_out_of_scope"] += 1
@@ -590,8 +581,13 @@ class App:
 
     def cmd_run(self, mode_name: str):
         self.stats["mode"] = mode_name
-        # Not built, so there is nothing to ask YES for. Discover says so
-        # and stops before anything is asked of the browser.
+        if mode_name == "all" and not self.args.yes:
+            scope = ", ".join(self.config.get("document_types", []))
+            print(f"This downloads ALL available Hanseatic Bank documents ({scope}).")
+            print("Type YES to continue:")
+            if ask("> ").strip().upper() != "YES":
+                print("Aborted. (Run the pilot first if you haven't: --pilot)")
+                return
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -771,8 +767,11 @@ class App:
         self.stats["mode"] = "record"
         from paperpull_core.recorder import record_session
         page = self.page()
-        if not self._wait_for_postbox_approval(page):
-            raise SystemExit(NOTHING_RECORDED)
+        try:
+            site.await_approval(page)
+        except site.SessionExpired as e:
+            print(f"\n!! {e}")
+            raise SystemExit(NOTHING_RECORDED) from e
         if record_session(page, site, self.paths.diagnostics,
                           provider='Hanseatic Bank',
                           owner=self.config.get("owner", "")) is None:

@@ -13,8 +13,12 @@ See [issue #176](https://github.com/rheeloaded/paperpull/issues/176).
    Sign in and open the **Postbox**. Leave that tab open.
 3. Run **Discover** and compare the list with the Postbox. Use **Try the newest few first**
    to download a few PDFs and open them to verify the contents.
-4. If Hanseatic asks for verification again, complete it yourself in the
-   bank prompt. PaperPull waits for the Postbox to return.
+4. Hanseatic usually asks you to confirm it is you again after the first
+   document. Approve it yourself in the Hanseatic Bank Secure app, or type
+   the code the bank sends into the browser window. PaperPull presses
+   nothing for it and waits up to three minutes for the Postbox to come
+   back. If it is not approved in time the run stops, keeps everything it
+   saved, and **Resume** carries on from the next document.
 
 From the checkout, the equivalent commands are:
 
