@@ -506,8 +506,9 @@ class App:
             span = f"{start or '?'} to {end or '?'}"
             print(f"  account ending {tail}, documents dated {span}")
         print("An account whose Online-Archiv the tab has not opened is not read, and only")
-        print("the dates the archive's own filter asks for are. Open another account's")
-        print("archive, or change the filter there, then run this again to read more.")
+        print("the dates, the document type and the other filters the archive tab is set to")
+        print("are. Open another account's archive, or change the filters there, then run")
+        print("this again to read more.")
         if counts.get("undated"):
             self.stats["undated"] = counts["undated"]
             print(f"\n!! {counts['undated']} document(s) carry no date this app can read, so they")
@@ -748,7 +749,7 @@ class App:
         again, is kept and said as such. The run does not fail for it."""
         if saved_copy.holding(self, doc.key):
             print("  This document is already saved, left as it is. The Online-Archiv does not")
-            print("  show it as read now, so it is not opened again.")
+            print("  offer it as read this time, so it is not opened again.")
             self.stats["skipped_completed"] += 1
             return
         print(f"  {why}")
@@ -759,7 +760,7 @@ class App:
         if not isinstance(rec, dict):
             return
         kept = [n for n in str(rec.get("notes") or "").split("; ")
-                if n and n not in (site.NOT_OPENED_UNREAD, site.NOT_OPENED_UNKNOWN)]
+                if n and n not in site.NOT_OPENED]
         notes = "; ".join(kept + [note])
         if notes != rec.get("notes"):
             store.update(doc.key, {**rec, "notes": notes})

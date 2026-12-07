@@ -158,6 +158,10 @@ NOT_OPENED_UNREAD = ("The Online-Archiv shows this document as unread, so it is 
 NOT_OPENED_UNKNOWN = ("The Online-Archiv list does not say this document was read, so it is "
                       "not opened. Open it yourself in the Consorsbank Online-Archiv, then "
                       "run again.")
+NOT_OPENED_NOT_SHOWN = ("The tab does not show the Online-Archiv of this document's account "
+                        "this time, so it waits. Open that account's archive in the tab, "
+                        "then run again.")
+NOT_OPENED = (NOT_OPENED_UNREAD, NOT_OPENED_UNKNOWN, NOT_OPENED_NOT_SHOWN)
 
 READ = "read"
 UNREAD = "unread"
@@ -494,12 +498,21 @@ def parse_date(value) -> str:
 # -- the page's own list calls ---------------------------------------------------
 
 # The list calls the Online-Archiv made itself, read from the browser's own
-# record of them. Nothing is pressed and nothing is guessed.
-_LIST_CALLS_JS = r"""() => performance.getEntriesByType('resource')
-  .map(entry => entry.name)
-  .filter(name => typeof name === 'string'
-    && name.startsWith('https://www.consorsbank.de/web-document-service/api/users/')
-    && name.includes('/documents/account-documents/v1?'))"""
+# record of them. Nothing is pressed and nothing is guessed. A fetch the app
+# makes from inside the page lands in the same record, so the app counts the
+# addresses it fetched in the tab itself (_GET_JS), under a symbol no page
+# script names, and those are taken off again here (_calls_in). The count
+# lives as long as the record does, across runs, and goes with it when the
+# tab loads another page.
+_LIST_CALLS_JS = r"""() => {
+  const own = window[Symbol.for('paperpull.consorsbank.own')] || {};
+  const names = performance.getEntriesByType('resource')
+    .map(entry => entry.name)
+    .filter(name => typeof name === 'string'
+      && name.startsWith('https://www.consorsbank.de/web-document-service/api/users/')
+      && name.includes('/documents/account-documents/v1?'));
+  return {names, own: Object.assign({}, own)};
+}"""
 
 
 def parse_list_call(url: str) -> dict:
@@ -530,11 +543,29 @@ def parse_list_call(url: str) -> dict:
 
 
 def _calls_in(page) -> list:
+    """The list calls in the tab's record, oldest first, less the ones the
+    app made itself. Each address the app fetched takes off as many of its
+    newest entries as the app fetched it."""
     try:
-        names = page.evaluate(_LIST_CALLS_JS)
+        got = page.evaluate(_LIST_CALLS_JS)
     except Exception as e:
         raise SessionExpired("the Consorsbank tab could not be read (%s)" % type(e).__name__) from None
-    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+    names = got.get("names") if isinstance(got, dict) else None
+    own = got.get("own") if isinstance(got, dict) else None
+    if not isinstance(names, list):
+        return []
+    left = {k: v for k, v in (own if isinstance(own, dict) else {}).items()
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v > 0}
+    kept = []
+    for name in reversed(names):
+        if not isinstance(name, str):
+            continue
+        if left.get(name, 0) > 0:
+            left[name] -= 1
+            continue
+        kept.append(name)
+    kept.reverse()
+    return kept
 
 
 def has_list_call(page) -> bool:
@@ -545,20 +576,33 @@ def has_list_call(page) -> bool:
         return False
 
 
+def _filters(call: dict) -> list:
+    return [(k, v) for k, v in call["pairs"] if k != "pageNo"]
+
+
 def list_calls(page) -> List[dict]:
     """The newest list call the tab made for each account, in the order the
-    accounts were first shown. NoListCall when there is none, and
+    accounts were first shown, started at the lowest page the tab asked for
+    with that call's filters. A person who paged forward in the archive is
+    still read from its first page. NoListCall when there is none, and
     ListStopped when one is of a shape this app does not read, since the
     list would not be whole without it."""
     if not is_api_url(page.url or "") or looks_signed_out(page):
         raise SessionExpired("the Consorsbank tab is not on a signed-in www.consorsbank.de page")
     by_account: Dict[str, dict] = {}
+    seen: List[dict] = []
     for url in _calls_in(page):
         try:
             call = parse_list_call(url)
         except ValueError as e:
             raise ListStopped("the Online-Archiv made %s" % e) from None
         by_account[call["account"]] = call
+        seen.append(call)
+    for account, call in by_account.items():
+        first = min(c["page_no"] for c in seen
+                    if c["account"] == account and c["user"] == call["user"]
+                    and _filters(c) == _filters(call))
+        by_account[account] = dict(call, page_no=first)
     if not by_account:
         raise NoListCall("the Consorsbank tab has made no Online-Archiv list call")
     tails = [a[-4:] for a in by_account]
@@ -587,6 +631,9 @@ _GET_JS = r"""async ({url, accept}) => {
   }
   const r = await fetch(target.href, {method: 'GET', credentials: 'include',
                                       headers: {'Accept': accept}, redirect: 'manual'});
+  const key = Symbol.for('paperpull.consorsbank.own');
+  const own = window[key] || (window[key] = {});
+  own[target.href] = (own[target.href] || 0) + 1;
   if (r.type === 'opaqueredirect') return {status: 0, redirected: true, ct: '', cd: ''};
   const ct = r.headers.get('content-type') || '';
   const cd = r.headers.get('content-disposition') || '';
@@ -791,6 +838,9 @@ def resolve_item(page, title: str, date: str, account: str, occurrence: int = 0,
     a fall back to a stored id, since only a listed row says whether it was
     read. NotToldApart when the listing does not surely name it."""
     rows = listed_rows(page, config)
+    if account not in {tail for tail, _, _ in _summary.get("ranges") or []}:
+        # An account not read this time is not a document gone from it.
+        raise NotOpened(NOT_OPENED_NOT_SHOWN)
     numbers = number_rows(rows)
     alike = [i for i, r in enumerate(rows)
              if (r["title"], r["date"], r["account"], filed_category(r)) ==

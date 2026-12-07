@@ -117,9 +117,15 @@ class Locator:
 
 
 class Tab:
+    """The browser's record of the tab's list calls holds the app's own as
+    well, as a real one does, since a fetch from page.evaluate is recorded
+    like the page's. `own` is the count the app keeps in the tab of the
+    addresses it fetched itself."""
+
     def __init__(self, bank, calls, url=ARCHIVE, password=0):
         self.bank, self.calls, self.url, self.password = bank, list(calls), url, password
         self.scripts = []
+        self.own = {}
 
     def is_closed(self):
         return False
@@ -150,9 +156,15 @@ class Tab:
     def evaluate(self, js, arg=None):
         self.scripts.append(js)
         if js == site._LIST_CALLS_JS:
+            if "names" in js:
+                return {"names": list(self.calls), "own": dict(self.own)}
             return list(self.calls)
         if "Refusing an off-host request" in js:
-            return self.bank.answer(arg["url"])
+            url = arg["url"]
+            if "/documents/account-documents/v1?" in url:
+                self.calls.append(url)
+                self.own[url] = self.own.get(url, 0) + 1
+            return self.bank.answer(url)
         return None
 
 
@@ -228,6 +240,76 @@ def test_each_account_the_archive_has_shown_is_read_by_its_newest_call():
     dates = {dict(parse_qsl(urlsplit(u).query))["accounts"]:
              dict(parse_qsl(urlsplit(u).query))["dateFrom"] for u in bank.asked}
     assert dates[ACCOUNT] == "2024-01-01"
+
+
+def test_a_second_listing_in_the_same_tab_reads_the_whole_list_again():
+    # The app's own list pages land in the tab's record. The next listing
+    # still starts at the page's first page, not at the last one read.
+    docs = [doc(n, day="2026-%02d-28" % (11 - n)) for n in range(1, 6)]
+    bank = Bank({ACCOUNT: docs})
+    tab = Tab(bank, [list_call()])
+    assert len(site.collect_documents(tab)) == 5
+    asked = len(bank.asked)
+    assert len(site.collect_documents(tab)) == 5
+    again = [dict(parse_qsl(urlsplit(u).query))["pageNo"] for u in bank.asked[asked:]]
+    assert again == ["0", "1", "2"]
+
+
+def test_a_listing_after_a_pilot_in_the_same_tab_is_whole(tmp_path):
+    docs = [doc(n, day="2026-%02d-28" % (11 - n)) for n in range(1, 6)]
+    bank = Bank({ACCOUNT: docs})
+    for d in docs:
+        bank.pdfs[d["docId"]] = (pdf_for(d), "", 200)
+    tab = Tab(bank, [list_call()])
+    app = _app(tmp_path, tab, "--pilot", "--max-docs", "1")
+    app.cmd_pilot()
+    site._listing.clear()
+    app = _app(tmp_path, tab, "--all", "--yes")
+    app.cmd_run("all")
+    assert len(bank.downloads()) == 5
+    assert app.stats["failed"] == 0
+
+
+def test_a_person_who_paged_forward_is_read_from_the_first_page():
+    docs = [doc(n, day="2026-%02d-28" % (11 - n)) for n in range(1, 6)]
+    bank = Bank({ACCOUNT: docs})
+    rows = site.collect_documents(Tab(bank, [list_call(page_no=0), list_call(page_no=1),
+                                             list_call(page_no=2)]))
+    assert len(rows) == 5
+    assert [dict(parse_qsl(urlsplit(u).query))["pageNo"] for u in bank.asked] == ["0", "1", "2"]
+
+
+def test_the_first_page_is_of_the_newest_calls_own_filter():
+    # A page the person read under another date filter is not where the
+    # newest filter's list starts.
+    bank = Bank({ACCOUNT: [doc(1), doc(2), doc(3)]})
+    bank.first = 1
+    calls = [list_call(page_no=0, start="2020-01-01"), list_call(page_no=1),
+             list_call(page_no=2)]
+    site.collect_documents(Tab(bank, calls))
+    asked = [dict(parse_qsl(urlsplit(u).query)) for u in bank.asked]
+    assert [a["pageNo"] for a in asked] == ["1", "2"]
+    assert {a["dateFrom"] for a in asked} == {"2024-01-01"}
+
+
+def test_the_apps_own_list_calls_are_not_taken_for_the_pages():
+    page_call = list_call()
+    own_call = list_call(page_no=1)
+
+    class Record(Tab):
+        def evaluate(self, js, arg=None):
+            assert js == site._LIST_CALLS_JS
+            return {"names": [page_call, own_call, page_call],
+                    "own": {page_call: 1, own_call: 1}}
+
+    calls = site.list_calls(Record(Bank({}), []))
+    assert [c["page_no"] for c in calls] == [0]
+    assert site._calls_in(Record(Bank({}), [])) == [page_call]
+
+
+def test_the_app_counts_its_own_fetches_in_the_tab():
+    mark = "Symbol.for('paperpull.consorsbank.own')"
+    assert mark in site._GET_JS and mark in site._LIST_CALLS_JS
 
 
 @pytest.mark.parametrize("break_it, said", [
@@ -325,6 +407,33 @@ def test_an_unread_document_is_listed_as_waiting_and_never_fetched(tmp_path, cap
     waiting = [r for r in app.discovery.data.values() if r["item_id"] == unread["docId"]]
     assert waiting and site.NOT_OPENED_UNREAD in waiting[0]["notes"]
     assert app.stats["failed"] == 0 and app.stats["waiting"] == 1
+
+
+def test_a_document_of_an_account_the_tab_does_not_show_now_waits(tmp_path, capsys):
+    mine = doc(1)
+    other = doc(7, account=OTHER_ACCOUNT)
+    bank = Bank({ACCOUNT: [mine], OTHER_ACCOUNT: [other]})
+    bank.pdfs[other["docId"]] = (pdf_for(other, account=OTHER_ACCOUNT), "", 200)
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--discover")
+    app.cmd_discover()
+    site._listing.clear()
+    app = _app(tmp_path, Tab(bank, [list_call(account=OTHER_ACCOUNT)]), "--all", "--yes")
+    app.cmd_run("all")
+    said = _say(capsys)
+    assert site.NOT_OPENED_NOT_SHOWN in said
+    fetched = [dict(parse_qsl(urlsplit(u).query))["documents"] for u in bank.downloads()]
+    assert fetched == [other["docId"]]
+    assert app.stats["failed"] == 0 and app.stats["waiting"] == 1
+    waiting = [r for r in app.discovery.data.values() if r["item_id"] == mine["docId"]]
+    assert waiting and waiting[0]["state"] != "Failed"
+    assert site.NOT_OPENED_NOT_SHOWN in waiting[0]["notes"]
+
+
+def test_discover_says_the_archives_own_filters_are_kept(tmp_path, capsys):
+    bank = Bank({ACCOUNT: [doc(1)]})
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--discover")
+    app.cmd_discover()
+    assert "the document type and the other filters the archive tab is set to" in _say(capsys)
 
 
 def test_a_pilot_is_not_spent_on_documents_that_wait(tmp_path, capsys):

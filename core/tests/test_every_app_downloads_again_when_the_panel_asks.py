@@ -55,6 +55,12 @@ OWN_REASON = {
         "for it may mark it read (#218). So under Download again a copy saved before "
         "is kept rather than fetched, and a later Download again, once the person "
         "has opened the message in the Postfach, fetches it.",
+    ("consorsbank", "_not_opened"):
+        "A document the Online-Archiv does not show as read, or one of an account "
+        "the tab does not show this time, is never fetched, since asking for it may "
+        "mark it read (#178). So under Download again a copy saved before is kept "
+        "rather than fetched, and a later Download again, once the person has "
+        "opened it in the Online-Archiv, fetches it.",
     ("robinhood", "_settle_tax_form"):
         "A tax form listed without a date that prints the year of a form already "
         "saved is that same form listed twice, so its copy is not kept. The dated "
