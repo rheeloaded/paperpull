@@ -1,0 +1,17 @@
+{
+  "_comment": "Editable rules mapping Republic Services document titles to filename summaries. Case-insensitive regexes matched against the title. A waste and recycling hauler's monthly invoices, in English. Repair once the app is built from a recording of a real billing page (#286).",
+  "tax_rules": [],
+  "insurance_rules": [],
+  "statement_rules": [
+    {
+      "pattern": "\\binvoices?\\b|\\b(e-?)?bills?\\b|\\bstatements?\\b",
+      "summary": "Invoice"
+    }
+  ],
+  "skip_patterns": [
+    "privacy\\s+(notice|policy)",
+    "terms\\s+(of\\s+service|and\\s+conditions)",
+    "marketing",
+    "\\boffers?\\b"
+  ]
+}
