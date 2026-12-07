@@ -99,6 +99,7 @@ def four_cards(monkeypatch):
 def test_id628s_login_of_two_cards_opened_late_is_read_whole(open_statements, monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
     rows, answers = four_cards(monkeypatch)
+    monkeypatch.setattr(base, "SECRETS", base.SECRETS + base.IDS[2:] + ("0003", "0004"))
     page = open_statements(rows, answers, address="own")
     got = site.chase_collect_via_api(page)
     assert got.passed_over == ()
@@ -217,9 +218,14 @@ def test_discover_of_such_a_login_notes_the_list_whole(open_statements, make_app
     "/dashboard/documents/myDocs/index",       # the older center
     ROUTE + "X/71000002",                      # a lookalike route
     "/dashboard/mydocs/documents/TAX/71000002",  # another tab by its path
-], ids=["other id", "other route", "deeper", "trailing slash", "tax tab",
-        "query", "older center", "lookalike", "tax path"])
+], ids=["held on another id", "other route", "held deeper", "held with a trailing slash",
+        "tax tab", "held with a query", "older center", "lookalike", "tax path"])
 def test_a_move_anywhere_else_leaves_the_year_not_read(open_statements, caplog, fragment):
+    """Only card TWO's press moves the address, so from the second year on
+    its looks start and end on the same address. The cases marked "held"
+    are refused by the rule for an address that did not move, which must
+    name the request's own card and nothing deeper. The isolating case for
+    a move follows."""
     caplog.set_level(logging.DEBUG)
     rows, answers = late_second_card()
     page = open_statements(rows, answers, address={1: fragment})
@@ -230,6 +236,19 @@ def test_a_move_anywhere_else_leaves_the_year_not_read(open_statements, caplog, 
     assert (base.CARDS[1], "2030") not in proven(got)
     read_only(page)
     no_secret_in(caplog)
+
+
+def test_every_look_of_a_card_moving_to_another_cards_id_proves_nothing(open_statements):
+    """Card ONE's press sets the bare route and card TWO's press moves it to
+    card ONE's id, so every look of card TWO is a real move, from the bare
+    route to the wrong id. A rule that took any move to one statements
+    segment would prove 2030 here."""
+    rows, answers = late_second_card()
+    page = open_statements(rows, answers, address={0: ROUTE, 1: ROUTE + "/" + base.IDS[0]})
+    got = site.chase_collect_via_api(page)
+    assert got.passed_over != ()
+    assert (base.CARDS[1], "2030") not in proven(got)
+    read_only(page)
 
 
 def test_a_reload_during_the_look_is_still_not_proof(open_statements, monkeypatch):
@@ -305,6 +324,9 @@ HOME = "https://secure.chase.com/web/auth/dashboard"
     (HOME + at_card("999"), "", "123", False),
     # An address that did not move still has to name the request's card,
     # when it names one (plan 6, decided stricter than 0.73.0).
+    # Plan 34, decided. Only the start and the end are compared, so a round
+    # trip through another route that ends on the card's own address is
+    # taken as unchanged, as in 0.73.0. The next row pins that choice.
     (HOME + at_card("123"), HOME + at_card("123"), "123", True),
     (HOME + at_card("999"), HOME + at_card("999"), "123", False),
     # With no card in the address, nothing may move, as in 0.73.0.

@@ -12,12 +12,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ### Fixed
 - **Chase reads a card year with no statement as empty on the newer
   statements page, years before a card was opened included (#256, #124).**
-  0.73.0 meant to, but on the newer page it never did for anyone. Pressing
-  a card moves the page's address to one ending in that card's own id, and
-  the app took any move of the address for a page that had left, so it set
-  aside every answer from Chase and each run still stopped. Now an address
-  that ends in the id of the card the page just asked Chase about counts,
-  and nothing else does. Every other check from 0.73.0 still holds. Thanks
+  0.73.0 meant to, but on the newer page it almost never did for a login
+  with more than one card. Pressing a card moves the page's address to one
+  ending in that card's own id, and the app took any move of the address
+  for a page that had left, so it set aside the answers from Chase and each
+  run still stopped. Now a move to the address that ends in the id of the
+  card the page just asked Chase about counts, as does an address that did
+  not move. An address naming another card, a deeper path or a query does
+  not. Every other check from 0.73.0 still holds. Thanks
   to @id628 for the clear report of cards opened late, and to
   @crazyhorse90210 for the files.
 

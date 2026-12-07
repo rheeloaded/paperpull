@@ -1855,9 +1855,11 @@ class _DocrefLook:
     def tie(self, year: str, newest: str):
         """(card id, documents) when the look saw exactly one docref/list
         request, sent while it looked, for the year chosen, and that
-        request's own answer, with the page still on the same statements
-        route, or moved on it only to the pressed card's own address, the
-        one ending in the id the request names (_address_holds).
+        request's own answer, with the address as _address_holds allows,
+        either unchanged or moved only to the pressed card's own address,
+        the one ending in the id the request names. An unchanged address
+        that names another card's id, or holds a deeper path or a query, is
+        refused too.
         documents is how many the answer holds, None for a failed answer or
         one of an unknown shape. None when the answer cannot be tied to
         that year and that one request."""
