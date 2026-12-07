@@ -24,13 +24,22 @@ function of the module it reaches. In it
   never read or written by key, except where KNOWN says why,
 * discovery.data handed to a function goes to one HELPERS names, each
   with what it does with the records, and
+* the store handed to a function goes to one of the script's own, which
+  is read as part of the listing, or to one STORE_HELPERS names, and
 * the store an app lists into is the one it made in __init__, never
   swapped for another, since the notes live on the store.
 
-What it cannot see. Whether a row the site lists is left out before the
-store is asked, by a config that wants other kinds of document or by the
-configured floor. Such an account's documents are never taken, and it had
-no record before #280 either, so the map's check said the same of it then.
+A name the listing gives the store, "store = self.discovery" or a loop over
+(self.progress, self.discovery), is the store too.
+
+What it cannot see. A walk over every record that builds a set of what is
+known and then skips a listed row found in it, since walking the records
+whole is allowed. Nor does it prove that each row is asked for, only that
+the store is asked at all. Nor does it read the site module. None of the
+111 did any of these when this was written, measured by reading each
+listing's walks. A row the config leaves out before the store is asked,
+by its floor or its document_types, is the core's to weigh
+(listing._out_of_reach), not this census's.
 
 Measured 2026-12-07 across all 111 apps. Every listing asks get() of each
 row it records (most as "if self.discovery.get(doc.key) is None"), and
@@ -87,19 +96,43 @@ KNOWN = {
     ("robinhood", "_adopt_legacy"): "reads the record under a statement's old key to take it "
                                     "away, and the statement is then written under its new "
                                     "key through update()",
+    ("golden1", "_carry_over"): "moves a statement's record from its old key to the key its "
+                                "panel gives now, and _record_rawdoc then asks get() of that key",
 }
 
 WALKS = {"values", "items", "keys", "pop"}
 
 
-def _is_store(node) -> bool:
+# Functions of another module handed the store itself in a listing.
+STORE_HELPERS = {
+    "set": "the keys",
+    "list": "the keys",
+}
+
+
+def _is_store(node, names=frozenset()) -> bool:
     if isinstance(node, ast.Attribute) and node.attr == "discovery":
         return True
-    return isinstance(node, ast.Name) and node.id == "discovery"
+    return isinstance(node, ast.Name) and (node.id == "discovery" or node.id in names)
 
 
-def _is_data(node) -> bool:
-    return isinstance(node, ast.Attribute) and node.attr == "data" and _is_store(node.value)
+def _is_data(node, names=frozenset()) -> bool:
+    return (isinstance(node, ast.Attribute) and node.attr == "data"
+            and _is_store(node.value, names))
+
+
+def store_names(fn) -> frozenset:
+    """Names a function gives the store, by assignment or as the target of
+    a loop over several stores."""
+    names = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and _is_store(node.value):
+            names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+        if (isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name)
+                and isinstance(node.iter, (ast.Tuple, ast.List))
+                and any(_is_store(e) for e in node.iter.elts)):
+            names.add(node.target.id)
+    return frozenset(names)
 
 
 def _callee(call: ast.Call) -> str:
@@ -193,14 +226,22 @@ def test_the_listing_asks_the_store_for_the_rows_it_lists(app):
 @pytest.mark.parametrize("app", APPS, ids=lambda p: p.name)
 def test_the_listing_reads_no_record_past_the_store(app):
     wrong = []
+    _, methods, functions = _script(app)
     for name, fn in listing_path(app).items():
-        up = _parents(fn)
+        up, names = _parents(fn), store_names(fn)
         for node in ast.walk(fn):
-            if not _is_data(node):
-                continue
-            what = _use(node, up)
-            if what and (app.name, name) not in KNOWN:
-                wrong.append("%s line %d %s" % (name, node.lineno, what))
+            if _is_data(node, names):
+                what = _use(node, up)
+                if what and (app.name, name) not in KNOWN:
+                    wrong.append("%s line %d %s" % (name, node.lineno, what))
+            if isinstance(node, ast.Call):
+                callee = _callee(node)
+                handed = [a for a in list(node.args) + [k.value for k in node.keywords]
+                          if _is_store(a, names)]
+                if (handed and callee not in functions and callee not in methods
+                        and callee not in STORE_HELPERS):
+                    wrong.append("%s line %d hands the store to %s, which STORE_HELPERS does "
+                                 "not name" % (name, node.lineno, callee or "a call"))
     assert not wrong, ("%s's listing reaches discovery.data past get() and update(), so the "
                        "account map's check could miss an account it lists. %s"
                        % (app.name, "; ".join(wrong)))
@@ -255,8 +296,8 @@ def test_every_known_read_is_still_there():
     for (app, name) in KNOWN:
         fn = listing_path(REPO / "apps" / app).get(name)
         assert fn is not None, (app, name)
-        up = _parents(fn)
-        assert any(_is_data(n) and _use(n, up) for n in ast.walk(fn)), (app, name)
+        up, names = _parents(fn), store_names(fn)
+        assert any(_is_data(n, names) and _use(n, up) for n in ast.walk(fn)), (app, name)
 
 
 # The census at work, on scripts written for it.
@@ -267,8 +308,8 @@ def _judge(source: str, tmp_path: Path):
     (app / "fake_docs.py").write_text(source, encoding="utf-8")
     wrong = []
     for name, fn in listing_path(app).items():
-        up = _parents(fn)
-        wrong += [_use(n, up) for n in ast.walk(fn) if _is_data(n) and _use(n, up)]
+        up, names = _parents(fn), store_names(fn)
+        wrong += [_use(n, up) for n in ast.walk(fn) if _is_data(n, names) and _use(n, up)]
     return wrong
 
 
@@ -321,8 +362,19 @@ class App:
 '''
 
 
+WRITES_THROUGH_A_NAME = '''
+class App:
+    def cmd_discover(self):
+        for store in (self.progress, self.discovery):
+            store.data["k"] = {}
+        held = self.discovery
+        if "k" in held.data:
+            return
+'''
+
+
 @pytest.mark.parametrize("source", [SKIPS_A_KNOWN_ROW, READS_BY_KEY, WRITES_BY_KEY,
-                                    HANDS_TO_A_STRANGER])
+                                    HANDS_TO_A_STRANGER, WRITES_THROUGH_A_NAME])
 def test_a_listing_that_reads_past_the_store_is_found(source, tmp_path):
     assert _judge(source, tmp_path)
 

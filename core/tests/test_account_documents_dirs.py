@@ -1044,6 +1044,39 @@ def test_a_listing_of_some_accounts_by_config_compares_with_every_record(tmp_pat
     assert "account_documents_dirs" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("config, record", [
+    # Only yearly forms, the last before the floor the config sets.
+    ({"default_start_date": "2026-06-01"}, {"date": "2026-01-31", "category": "Tax Document"}),
+    # Only statements, saved before the config came to want tax forms alone.
+    ({"document_types": ["Tax Document"]}, {"date": DATE, "category": "Statement"}),
+])
+def test_an_account_whose_records_the_config_leaves_out_is_not_flagged(
+        tmp_path, capsys, config, record):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Checking 5678"], ["Savings 4321"])
+    app.discovery.update("k9", dict(record, account="Savings 4321"), save=False)
+    app.config = config
+    listing.started(app)
+    assert app.discovery.get("k0") is not None
+    listing.read_whole(app)
+    assert "account_documents_dirs" not in capsys.readouterr().out
+
+
+def test_a_renamed_account_with_records_the_config_still_wants_is_caught(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Checking 5678"], ["Savings 4321"])
+    app.discovery.update("k8", {"account": "Savings 4321", "date": "2026-01-31",
+                                "category": "Tax Document"}, save=False)
+    app.discovery.update("k9", {"account": "Savings 4321", "date": "2026-07-31",
+                                "category": "Tax Document"}, save=False)
+    app.config = {"default_start_date": "2026-06-01", "document_types": ["Tax Document"]}
+    listing.started(app)
+    assert app.discovery.get("k0") is not None
+    listing.read_whole(app)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "The folder in account_documents_dirs names no account" in said, said
+
+
 def test_the_notice_says_a_closed_account_may_be_the_reason(tmp_path, capsys):
     from paperpull_core import listing
     app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])

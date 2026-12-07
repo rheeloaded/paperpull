@@ -222,6 +222,36 @@ def _some_accounts(app) -> bool:
     return isinstance(config, dict) and any(config.get(key) for key in ACCOUNT_SETTINGS)
 
 
+def _out_of_reach(app, records) -> set:
+    """The accounts whose every record is one this listing would not have
+    listed, dated before the config's default_start_date or of a kind its
+    document_types leaves out. Such an account says nothing of a rename by
+    not being listed, an account with only yearly forms under a recent
+    floor say (review of #280), so it counts as listed, as its records made
+    it count before. An account with no record at all is not among them."""
+    config = getattr(app, "config", None)
+    config = config if isinstance(config, dict) else {}
+    floor = config.get("default_start_date")
+    floor = floor if isinstance(floor, str) and floor.strip() else None
+    narrowed = bool(config.get("document_types"))
+    if not floor and not narrowed:
+        return set()
+    from .doc_types import wanted
+    from .storage import account_name
+    reach: dict = {}
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("account"), str):
+            continue
+        name = account_name(record["account"])
+        if not name:
+            continue
+        date, kind = record.get("date"), record.get("category")
+        out = ((floor and isinstance(date, str) and date and date < floor.strip())
+               or (narrowed and isinstance(kind, str) and kind and not wanted(kind, config)))
+        reach[name] = reach.get(name, False) or not out
+    return {name for name, reached in reach.items() if not reached}
+
+
 def _say_unmatched_folders(app) -> None:
     """Say when an entry of the account map (#201) names no account the
     app has listed, the sign of an account the site renamed, whose
@@ -236,10 +266,11 @@ def _say_unmatched_folders(app) -> None:
         # carry none, says nothing of which accounts were listed, so the
         # map is compared with every record as before (review of #280). So
         # is a listing of part of the history, of a kind or of some accounts.
+        records = list((getattr(discovery, "data", None) or {}).values())
         if isinstance(seen, set) and seen and not _some_accounts(app):
-            listed = seen
+            listed = seen | _out_of_reach(app, records)
         else:
-            listed = (getattr(discovery, "data", None) or {}).values()
+            listed = records
         unmatched, entries = unmatched_account_folders(app.paths, listed)
     except Exception as e:
         log.info("could not compare the account map with the list: %s", e)
