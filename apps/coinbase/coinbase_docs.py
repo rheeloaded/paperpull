@@ -217,6 +217,9 @@ class App:
         self._context = None
         self._work_page = None
         self._cdp_mode = False
+        # Whether the work tab took the ask for English (#257), so the stop
+        # on a page in another language says only what happened.
+        self._asked_english = False
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -291,7 +294,7 @@ class App:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         # This tab, and only this one, asks Coinbase for English while the
         # run is attached, whatever language the browser asks for (#257).
-        site.ask_for_english(self._work_page)
+        self._asked_english = site.ask_for_english(self._work_page)
         # A real Edge or Chrome attached over CDP saves a download itself,
         # into its own Downloads folder, and Playwright never sees it. So
         # the browser is pointed at a folder under the output and the site
@@ -590,10 +593,13 @@ class App:
         facts only and never the language the page named."""
         log.info("the page is not in English: %s", stop)
         print("\n!! Coinbase is showing its pages in a language other than English, so this")
-        print("   run stops here. PaperPull reads Coinbase in English only, and this window")
-        print("   asked Coinbase for English. Set Coinbase's language to English in your")
-        print("   Coinbase settings, or put English (United States) at the top of this")
-        print("   browser's language list, then run this again.")
+        print("   run stops here. PaperPull reads Coinbase in English only.")
+        if self._asked_english:
+            print("   This window asked Coinbase for English, and the page came in another")
+            print("   language anyway.")
+        print("   Set Coinbase's language to English in your Coinbase settings, or put")
+        print("   English (United States) at the top of this browser's language list,")
+        print("   then run this again.")
         print("   Nothing was pressed on that page, and nothing from it was saved.")
         self.write_failure("check the page language", "the page shows another language",
                            extra={"page_shows_another_language": True})

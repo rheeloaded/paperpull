@@ -11,6 +11,7 @@ language each request asked for. Nothing reaches Coinbase.
 """
 import http.server
 import json
+import socket
 import sys
 import tempfile
 import threading
@@ -152,22 +153,28 @@ def german_browser():
     OberstK's did. The list is the profile's own setting, as in a real
     browser, not Playwright's locale emulation, which a person's browser
     never has. The full Chromium is used (channel "chromium"), since the
-    headless shell sends no language from a profile at all."""
+    headless shell sends no language from a profile at all. It also
+    listens on a debugging port, as the browser a run attaches to does."""
     pw = pytest.importorskip("playwright.sync_api")
     td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
     (Path(td.name) / "Default").mkdir()
     (Path(td.name) / "Default" / "Preferences").write_text(
         json.dumps({"intl": {"accept_languages": "de-DE,de"}}), encoding="utf-8")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
     driver = None
     try:
         driver = pw.sync_playwright().start()
         ctx = driver.chromium.launch_persistent_context(
-            td.name, headless=True, channel="chromium", args=["--lang=de-DE"])
+            td.name, headless=True, channel="chromium",
+            args=["--lang=de-DE", "--remote-debugging-port=%d" % port])
     except Exception as e:
         if driver is not None:
             driver.stop()
         td.cleanup()
         pytest.skip("no browser to drive: %s" % e)
+    ctx.driver, ctx.cdp_url = driver, "http://127.0.0.1:%d" % port
     yield ctx
     ctx.close()
     driver.stop()
@@ -186,3 +193,48 @@ def test_the_work_tab_asks_for_english_and_another_tab_still_asks_for_german(ser
     said = dict(heard)
     assert said["/work"] == site.ASK_FOR_LANGUAGE, heard
     assert said["/other"].lower().startswith("de"), heard
+
+
+def test_the_ask_goes_when_the_run_detaches(server, german_browser):
+    """The ask lasts only while the run is attached. Once the run lets go
+    of the browser, which stays open as the person's own, the same tab asks
+    for German again, so nothing of it is left in the tab or profile."""
+    url, heard = server
+    german_browser.pages[0].goto(url + "/start")
+    run = german_browser.driver.chromium.connect_over_cdp(german_browser.cdp_url)
+    tab = [p for p in run.contexts[0].pages if p.url.endswith("/start")][0]
+    assert site.ask_for_english(tab) is True
+    tab.goto(url + "/attached")
+    run.close()
+    again = german_browser.driver.chromium.connect_over_cdp(german_browser.cdp_url)
+    try:
+        tab = [p for p in again.contexts[0].pages if p.url.endswith("/attached")][0]
+        tab.goto(url + "/detached")
+    finally:
+        again.close()
+    said = dict(heard)
+    assert said["/attached"] == site.ASK_FOR_LANGUAGE, heard
+    assert said["/detached"].lower().startswith("de"), heard
+
+
+class StopSaysOnlyWhatHappened(unittest.TestCase):
+    """The stop on a page in another language says the window asked for
+    English only when it did."""
+
+    def said(self, asked):
+        import contextlib
+        import io
+        app, _ = built_app(self)
+        app._asked_english = asked
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            app.not_english(site.NotEnglish("invented"))
+        return out.getvalue()
+
+    def test_a_tab_that_took_the_ask_says_so(self):
+        self.assertIn("asked Coinbase for English", self.said(True))
+
+    def test_a_tab_that_refused_it_does_not_claim_it(self):
+        said = self.said(False)
+        self.assertNotIn("asked Coinbase for English", said)
+        self.assertIn("browser's language list", said)
