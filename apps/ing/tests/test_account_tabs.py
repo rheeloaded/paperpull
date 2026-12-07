@@ -1181,7 +1181,8 @@ def test_a_name_beside_a_section_word_and_a_capped_count_is_still_mixed():
 # What the second row is was not told, so the failure file now says per row
 # what settles it, by number only.
 
-NO_TABS = "ING showed no account tabs above the Postbox, so only the account it opens on was read."
+NO_TABS = ("ING showed no account tabs above the Postbox, so the account it opens on was read, "
+           "as always. With one account in ING that is all there is and nothing is wrong.")
 
 
 def test_a_postbox_with_no_account_tabs_says_only_its_own_account_was_read(home):

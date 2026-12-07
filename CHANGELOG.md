@@ -18,12 +18,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   children's accounts unread is something else, and 0.73.0's change to the
   switch's labels could not reach it. Discover now says when the Postbox
   shows no account tabs at all, rather than read your own account in
-  silence. The failure file and Diagnose now count, for each row in page
+  silence, and says that with one account nothing is wrong. The failure
+  file, Diagnose and the support report now count, for each row in page
   order, its links, those marked selected, labels that are empty or only a
   count, links and labels another row shows too, and how many rows share
   its classes, with which list they were read on and how many buttons and
   script links point at the list. These are numbers only, never a label, a
-  class or an address. Which account is read has not changed.
+  class or an address. Which account is read has not changed. The README
+  now says that one contributor reports a download leaves an unread
+  document unread in ING.
 
 ## [0.73.0] - 2026-11-30
 

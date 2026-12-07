@@ -142,9 +142,9 @@ card, never the whole number and never the subject.
   the ones you do not want, for example keep only `"Statement"` and
   `"Tax Document"`.
 - `include_unread`, `true` by default, so rows the Postbox marks unread are
-  downloaded too. Whether downloading an unread document marks it read in
-  ING has not been checked on a real account, and it may. Set this to
-  `false` to leave unread rows alone.
+  downloaded too. One contributor reports that a download leaves the
+  document unread in ING, which has not been checked again after a reload.
+  Set this to `false` to leave unread rows alone.
 - `read_archive`, `true` by default. `false` reads the Postbox only.
 - `pilot_count`, how many documents a pilot downloads, 5 by default.
 - `delay_min_seconds` and `delay_max_seconds`, the pause between documents.
@@ -197,7 +197,8 @@ The single-account test does not cover every case.
 - The row, cell and link structures and ING's document-type words have been
   checked on one account only, and not all document types have been seen.
 - Whether downloading an unread document marks it read (hence
-  `include_unread`).
+  `include_unread`). One contributor reports that it stays unread (#169),
+  not yet checked after a reload.
 - A populated archive. An empty archive has been seen, and when its layout
   differs, the run stops there. `read_archive: false` leaves it out.
 - Account tabs (#169) were mapped from one account's recordings, which do
@@ -256,8 +257,8 @@ log or run file is written into the repository. For the first test, set
 6. `./paperpull --root apps ing all`, then compare the folders with the
    Postbox and the archive.
 
-Optionally, to answer whether a download marks a document read, when the
-newest document in the Postbox is unread, set `pilot_count` to `1`, run
+Optionally, to check the report that a download leaves a document unread,
+when the newest document in the Postbox is unread, set `pilot_count` to `1`, run
 `pilot`, and see whether ING now shows it as read.
 
 When a step stops, its message says which list and why, and it writes a

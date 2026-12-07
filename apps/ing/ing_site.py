@@ -13,8 +13,8 @@ the difference.
 
 It never moves money, trades, changes settings, submits forms or confirms
 dialogs. A row the Postbox marks unread is downloaded too unless
-include_unread is false, and whether fetching a document marks it read in
-ING has not been checked. Record observes the account holder's own
+include_unread is false. One contributor reports that fetching a document
+leaves it unread in ING (#169), not yet checked after a reload. Record observes the account holder's own
 actions, and Diagnose is passive.
 """
 from __future__ import annotations
@@ -618,9 +618,16 @@ _TABS_JS = r"""(a) => {
   // are drawn that way shows here rather than as no tabs at all.
   let buttons = 0, buttonRows = 0, scripts = 0;
   const buttonBoxes = new Map();
+  // A count can never cost a read, so whatever goes wrong here leaves the
+  // counts unanswered (null) and the bars as read above.
+  try {
   for (const el of document.querySelectorAll("[href]")) {
     if (!outside(el) || !above(el)) continue;
     const raw = String(el.getAttribute("href") || "");
+    // An icon's <use href="#..."> and any other link to a fragment.
+    if (el.namespaceURI !== "http://www.w3.org/1999/xhtml" || raw.trim().startsWith("#")) {
+      continue;
+    }
     if (el.tagName === "A") {
       if (/^\s*javascript:/i.test(raw)) scripts += 1;
       continue;
@@ -637,6 +644,9 @@ _TABS_JS = r"""(a) => {
     }
   }
   for (const n of buttonBoxes.values()) if (n >= 2) buttonRows += 1;
+  } catch (e) {
+    return {list: true, loose, found, bars, buttons: null, buttonRows: null, scripts: null};
+  }
   return {list: true, loose, found, bars, buttons, buttonRows, scripts};
 }"""
 
@@ -1058,6 +1068,26 @@ def _tabs_or_why(page) -> tuple:
         return None, _noted("two account tabs carry the same name")
     return {"list": True, "labels": labels, "hrefs": [t["href"] for t in tabs],
             "selected": _selected_of(tabs)}, ""
+
+
+def survey_tab_facts(page) -> dict:
+    """The tab facts a failure file keeps (_bar_facts and read_on), of the
+    page on screen, for the support report Diagnose writes (#169). Numbers
+    and fixed words only, under failure's twenty keys a level. Nothing is
+    decided from them, and {} when the tabs cannot be read at all."""
+    try:
+        read = _read_bars(_evaluate_tabs(page))
+    except Exception:
+        return {}
+    if read is None:
+        return {}
+    facts = _bar_facts(read)
+    try:
+        area = _list_area(page.url or "")
+    except Exception:
+        area = None
+    facts["read_on"] = Fixed(area or "other")
+    return facts
 
 
 def account_tabs(page) -> dict:

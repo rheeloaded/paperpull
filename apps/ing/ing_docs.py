@@ -612,11 +612,15 @@ class App:
         # A Postbox with no row of account tabs at all is read for the
         # account it opens on, which is said too, so a person whose other
         # accounts ING draws some other way is never left to guess (#169).
-        if site.no_account_tabs() and len(per_account) <= 1 and not site.tabs_not_read():
-            print("\nING showed no account tabs above the Postbox, so only the account it "
-                  "opens on was read.")
-            print("   If you hold other accounts in ING, a child's say, run Diagnose with the")
-            print("   Postbox open and attach its support report to the ING issue.")
+        # With one account in ING that is all there is, which the notice
+        # says first, so it never reads as a fault.
+        if (not quiet and site.no_account_tabs() and len(per_account) <= 1
+                and not site.tabs_not_read()):
+            print("\nING showed no account tabs above the Postbox, so the account it opens on")
+            print("   was read, as always. With one account in ING that is all there is and")
+            print("   nothing is wrong. If you hold other accounts in ING, a child's say, run")
+            print("   Diagnose with the Postbox open and attach its support report to the")
+            print("   ING issue.")
         # Tabs shown that this run could not read leave the other accounts
         # unread, which is said, never passed over (#169).
         for why in site.tabs_not_read():
@@ -1122,13 +1126,18 @@ class App:
         So this is written beside it, on the same list of what may leave
         that the failure file uses, and it is the one to send.
         """
+        page = getattr(self, "_work_page", None)
+        # The account tab facts a failure file keeps, numbers only, since
+        # this is the file a person whose tabs were not found sends (#169).
+        tabs = site.survey_tab_facts(page) if page is not None else {}
         failure.write_survey(
             self.paths.diagnostics,
-            page=getattr(self, "_work_page", None),
+            page=page,
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
-            provider='ING')
+            provider='ING',
+            extra={"tabs": tabs} if tabs else None)
 
     def cmd_diagnose(self):
         self.stats["mode"] = "diagnose"

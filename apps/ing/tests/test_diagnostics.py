@@ -364,3 +364,56 @@ def test_the_count_of_section_labels_per_row_is_numbers_only_and_kept_whole():
     assert facts["section_labels_per_row"] == [2, 0, 0]
     assert failure._only_safe(facts) == facts
     assert shape_tree(facts, words_for("ING"), full_list=True) == facts
+
+
+# -- the support report carries the tab facts (#169) -----------------------------------
+#
+# The panel's support report is the survey Diagnose writes, which is the
+# file a person with no account tabs found is told to attach. So it carries
+# the same numbers the failure file does, and no word of the page.
+
+class SurveyedPage:
+    """The Postbox on screen as the survey sees it. Only the tab script is
+    answered, every other script fails, as a page may."""
+    url = POSTBOX
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def evaluate(self, js, arg=None):
+        if js == site._TABS_JS:
+            return self.answer
+        raise RuntimeError("not answered here")
+
+    def __getattr__(self, name):
+        raise AttributeError(name)
+
+
+def test_the_support_report_carries_the_tab_facts_by_number_only(app):
+    answer = {"list": True, "loose": 0, "found": 0, "bars": [],
+              "buttons": 3, "buttonRows": 1, "scripts": 2}
+    app._work_page = SurveyedPage(answer)
+    app.write_survey()
+    found = sorted(app.paths.diagnostics.glob("survey-*.json"))
+    assert found
+    text = found[-1].read_text(encoding="utf-8")
+    tabs = json.loads(text)["extra"]["tabs"]
+    assert tabs["button_links"] == 3 and tabs["button_rows"] == 1
+    assert tabs["script_links"] == 2 and tabs["rows"] == 0
+    assert tabs["read_on"] == "postbox"
+    for leak in ("x=", "pill", "May", "Price"):
+        assert leak not in text
+
+
+def test_the_support_report_names_no_tab_beside_two_rows(app):
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0, "scripts": 0,
+              "bars": [_bar("Ana Beispiel", "Ben Beispiel", "Cleo Beispiel"),
+                       _bar("Ben Beispiel", "Cleo Beispiel")]}
+    app._work_page = SurveyedPage(answer)
+    app.write_survey()
+    text = sorted(app.paths.diagnostics.glob("survey-*.json"))[-1].read_text(encoding="utf-8")
+    tabs = json.loads(text)["extra"]["tabs"]
+    assert tabs["links_in_each_row"] == [3, 2]
+    assert tabs["same_labels_in_each_row"] == [2, 2]
+    for leak in ("Ana", "Ben", "Cleo", "Beispiel", "x=t1", "pill"):
+        assert leak not in text
