@@ -82,8 +82,8 @@ a sub-account you chose has not been seen yet.
    and prints where. Under **More**, then **Get help**, **Make the report**
    (Diagnose) writes the mailbox's counts too. Read each file through,
    then attach them to [issue #170](https://github.com/rheeloaded/paperpull/issues/170).
-   They hold counts and the page's own shape, with no text from your
-   account in them.
+   They hold counts and the page's own shape, with
+   no text from your account in them.
 
 ## Sign-in
 

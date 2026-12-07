@@ -46,6 +46,15 @@ in pages. Both can be answered without sending anything private.
    [issue #208](https://github.com/rheeloaded/paperpull/issues/208), with a
    sentence on what step 4 showed.
 
+**If a run stops early, send the file it wrote.** Every failed run leaves a
+`failure-*.json` in the `Diagnostics` folder and prints where it put it. It
+says which step broke and what the page looked like at the time, as counts and
+states, with no text from your account in it. Attach it to the issue the same
+way. It is what keeps the rounds after the first one short, and it is
+described in full on the
+[Testing a provider](../../docs/testing-a-provider.md#if-a-run-fails-send-the-file-it-wrote)
+page.
+
 ## Run it
 
 In the PaperPull panel, add **Fidelity Direct**, open its sign-in window,
