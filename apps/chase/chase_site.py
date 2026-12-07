@@ -1759,6 +1759,44 @@ def _impl(obj):
     return getattr(obj, "_impl_obj", obj)
 
 
+def _one_card_or_none(path: str) -> bool:
+    """Whether a statements route is the newer route alone or with one
+    segment after it."""
+    if not path.startswith(PERSONAL_STATEMENTS_PATH):
+        return False
+    rest = path[len(PERSONAL_STATEMENTS_PATH):]
+    return rest == "" or (rest.startswith("/") and "/" not in rest[1:] and rest[1:] != "")
+
+
+def _address_holds(before: str, after: str, card_id: str) -> bool:
+    """Whether the page's address at the end of a look still stands for
+    the look's one request, for the card its id names.
+
+    Chase's newer route moves the address, when a card is pressed, to the
+    same route ending in that card's id, the id the look's one request
+    names (#256, measured live on 2026-12-06 in every look). So an address
+    that ends in a card id must end in exactly that id, whether it moved
+    in the look or not. An address with no card id must not have moved,
+    as before. Any other address is a page that moved."""
+    try:
+        was, now = urlsplit(before or ""), urlsplit(after or "")
+    except ValueError:
+        return False
+    if (was.scheme, was.netloc, was.path, was.query) != (now.scheme, now.netloc, now.path, now.query):
+        return False
+    was_route, _, was_query = was.fragment.partition("?")
+    now_route, _, now_query = now.fragment.partition("?")
+    if was_query or now_query or not card_id or "/" in card_id:
+        return False
+    old, new = _statements_path(before), _statements_path(after)
+    if not (_one_card_or_none(old) and _one_card_or_none(new)):
+        return False
+    if new == PERSONAL_STATEMENTS_PATH:
+        return old == new
+    return (now_route.endswith("/" + card_id)
+            and new == PERSONAL_STATEMENTS_PATH + "/" + card_id.lower())
+
+
 class _DocrefLook:
     """The page's own docref/list traffic while one card is opened and its
     rows are waited for. It is listened to only, and every listener comes
@@ -1770,6 +1808,7 @@ class _DocrefLook:
         self.responses: list = []
         self.left = False
         self.route = ""
+        self.address = ""
         self._added: list = []
 
     def _on_request(self, request):
@@ -1791,7 +1830,8 @@ class _DocrefLook:
 
     def __enter__(self):
         try:
-            self.route = _statements_path(self.page.url or "")
+            self.address = self.page.url or ""
+            self.route = _statements_path(self.address)
             for event, handler in (("request", self._on_request),
                                    ("response", self._on_response),
                                    ("domcontentloaded", self._on_left),
@@ -1816,15 +1856,16 @@ class _DocrefLook:
         """(card id, documents) when the look saw exactly one docref/list
         request, sent while it looked, for the year chosen, and that
         request's own answer, with the page still on the same statements
-        route. documents is how many the answer holds, None for a failed
-        answer or one of an unknown shape. None when the answer cannot be
-        tied to that year and that one request."""
+        route, or moved on it only to the pressed card's own address, the
+        one ending in the id the request names (_address_holds).
+        documents is how many the answer holds, None for a failed answer or
+        one of an unknown shape. None when the answer cannot be tied to
+        that year and that one request."""
         try:
             page = self.page
             if self.left or page.is_closed():
                 return None
-            if (not self.route.startswith(PERSONAL_STATEMENTS_PATH)
-                    or _statements_path(page.url or "") != self.route):
+            if not self.route.startswith(PERSONAL_STATEMENTS_PATH):
                 return None
             if len(self.requests) != 1 or len(self.responses) != 1:
                 return None
@@ -1837,6 +1878,8 @@ class _DocrefLook:
             ids = form.get("accountFilter", [])
             filters = form.get("dateFilter.idalDateFilterType", [])
             if len(ids) != 1 or not ids[0].strip() or len(filters) != 1:
+                return None
+            if not _address_holds(self.address, page.url or "", ids[0]):
                 return None
             if not _filter_names_year(filters[0], year, newest):
                 return None

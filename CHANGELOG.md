@@ -9,6 +9,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+- **Chase reads a card year with no statement as empty on the newer
+  statements page, years before a card was opened included (#256, #124).**
+  0.73.0 meant to, but on the newer page it never did for anyone. Pressing
+  a card moves the page's address to one ending in that card's own id, and
+  the app took any move of the address for a page that had left, so it set
+  aside every answer from Chase and each run still stopped. Now an address
+  that ends in the id of the card the page just asked Chase about counts,
+  and nothing else does. Every other check from 0.73.0 still holds. Thanks
+  to @id628 for the clear report of cards opened late, and to
+  @crazyhorse90210 for the files.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a

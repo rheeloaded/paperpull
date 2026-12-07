@@ -80,10 +80,13 @@ def pdf_key(i, date):
 
 
 def fixture_page(rows, *, stale=False, ignore_picker=False, no_filter=False,
-                 open_on_load=None, extra=None):
+                 open_on_load=None, extra=None, address=None):
     """rows, {(card, year): rows drawn}. extra, {card: [ids]} also fetched
     when that card opens. open_on_load, a card open when the page loads,
-    whose fetch the page sends then."""
+    whose fetch the page sends then. address, what opening a card does to
+    the address. None leaves it, "own" moves it to the statements route
+    ending in the card's id as Chase's newer route does (#256), and
+    {card: fragment} moves it to that fragment."""
     pdfs, items = {}, []
     for i, card in enumerate(CARDS):
         tables = []
@@ -105,7 +108,9 @@ def fixture_page(rows, *, stale=False, ignore_picker=False, no_filter=False,
     options = "".join(f'<div role="option">{y}</div>' for y in YEARS)
     cfg = {"ids": list(IDS), "filters": FILTERS, "stale": stale, "ignorePicker": ignore_picker,
            "noFilter": no_filter, "openOnLoad": open_on_load,
-           "extra": {str(k): v for k, v in (extra or {}).items()}, "docref": DOCREF}
+           "extra": {str(k): v for k, v in (extra or {}).items()}, "docref": DOCREF,
+           "address": ({str(k): v for k, v in address.items()}
+                       if isinstance(address, dict) else address)}
     return f"""<!doctype html><main>
       <mds-data-table-action-bar><mds-select>
         <button type="button" aria-haspopup="listbox" aria-expanded="false">{YEARS[0]}</button>
@@ -155,7 +160,11 @@ def fixture_page(rows, *, stale=False, ignore_picker=False, no_filter=False,
           const open = header.getAttribute('aria-expanded') === 'false';
           header.setAttribute('aria-expanded', String(open));
           header.nextElementSibling.hidden = !open;
-          if (open) fetchFor(i);
+          if (open) {{
+            if (cfg.address === 'own') location.hash = '/dashboard/mydocs/documents/STATEMENTS/' + cfg.ids[i];
+            else if (cfg.address && cfg.address[String(i)] !== undefined) location.hash = cfg.address[String(i)];
+            fetchFor(i);
+          }}
         }});
       }});
       if (cfg.openOnLoad !== null) fetchFor(cfg.openOnLoad);
@@ -215,8 +224,15 @@ class Chase:
             self.fulfill(route, ans)
 
 
-@pytest.fixture
-def open_statements(monkeypatch):
+@pytest.fixture(params=[None, "own"], ids=["address fixed", "address follows the card"])
+def open_statements(monkeypatch, request):
+    """Every case here runs twice, on a page whose address stays put and on
+    one whose address moves to each pressed card's id as Chase's newer
+    route does (#256, 2026-12-06)."""
+    yield from drive_statements(monkeypatch, request.param)
+
+
+def drive_statements(monkeypatch, follow):
     pw = pytest.importorskip("playwright.sync_api")
     monkeypatch.setattr(site, "_PERSONAL_ROWS_TIMEOUT_MS", 300)
     monkeypatch.setattr(site, "_local_day", lambda: (int(YEARS[0]), 6, 15), raising=False)
@@ -240,13 +256,14 @@ def open_statements(monkeypatch):
         wait = page.wait_for_timeout
         page.wait_for_timeout = lambda ms: wait(min(ms, 25))
 
-        def open_page(rows, answers, **shape):
+        def open_page(rows, answers, at=PERSONAL, **shape):
+            shape.setdefault("address", follow)
             chase.table.clear()
             chase.table.update(answers)
             context.unroute(DASHBOARD)
             context.route(DASHBOARD, lambda r: r.fulfill(
                 content_type="text/html", body=fixture_page(rows, **shape)))
-            page.goto(DASHBOARD + PERSONAL)
+            page.goto(DASHBOARD + at)
             page.chase = chase
             return page
 
