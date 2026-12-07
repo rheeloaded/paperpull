@@ -512,6 +512,8 @@ class Call:
         # the list names it by, when the two differ (#248). The listed value
         # stays the account's identity and the sent one is only ever sent.
         self.sent = {}
+        self.verify_account_scope = False
+        self.confirmed_accounts: set[str] = set()
 
     def sent_for(self, account: dict) -> str:
         """What the page's own call sends for this account when the list
@@ -610,6 +612,29 @@ def sent_key_of(body, answer) -> Tuple[str, str]:
     if not (isinstance(sent, str) and sent.strip() and isinstance(listed, str) and listed.strip()):
         return "", ""
     return k, sent
+
+
+def combined_account_key(body: dict, answer: dict) -> str:
+    """Find a field to try when every account is marked selected but the
+    page's own request names none of them. The scoped replies must prove
+    the listed values work; the value in the first request is not reused."""
+    others = [k for k in body if k not in BODY_NAMES]
+    if len(others) != 1:
+        return ""
+    k = others[0]
+    sent = body[k]
+    accounts = answer["accountList"]
+    if not isinstance(sent, str) or not sent.strip() or len(accounts) < 2:
+        return ""
+    keys: set[str] = set()
+    for account in accounts:
+        if not isinstance(account, dict) or account.get("selected") is not True:
+            return ""
+        key = account.get(k)
+        if not isinstance(key, str) or not key.strip() or key == sent or key in keys:
+            return ""
+        keys.add(key)
+    return k
 
 
 def sent_and_listed_facts(sent: str, listed: str, rows, k: str) -> dict:
@@ -1491,6 +1516,10 @@ def learn(page, wait_ms: int = 25000, form: bool = True, press_link: bool = True
             # One account only, named one way in the list and sent another
             # by the page's own call (#248).
             key, sent = sent_key_of(got["body"], got["answer"])
+        verify_account_scope = False
+        if not key and got.get("status") == 200:
+            key = combined_account_key(got["body"], got["answer"])
+            verify_account_scope = bool(key)
         if not key:
             # Which of the four ways it was, in counts, so the failure file
             # and Diagnose say what the next round needs (#248).
@@ -1540,6 +1569,7 @@ def learn(page, wait_ms: int = 25000, form: bool = True, press_link: bool = True
                  links_with_no_row=len(links) - matched, **pressed)
     call = Call(got["url"], got["headers"], got["body"], key, got["answer"], template, len(links),
                 link_host=hosts.pop() if len(hosts) == 1 else "", facts=facts)
+    call.verify_account_scope = verify_account_scope
     if sent:
         call.sent = {call.accounts[0][key]: sent}
     if call.template is not None and not call.link_host:
@@ -1808,11 +1838,39 @@ def _still_the_one_account(call: Call, answer: dict) -> None:
         raise ListCut("a list answer named another account than the page's own")
 
 
+def _account_year_answer(page, call: Call, account: dict, year: str, *,
+                         require_scope: bool = False) -> dict:
+    answer = _post_list(page, call, _body_for(call, account, year))
+    _still_the_one_account(call, answer)
+    if not call.verify_account_scope:
+        return answer
+    k = call.account_key
+    wanted = account[k]
+    accounts = [a for a in answer["accountList"] if isinstance(a, dict)]
+    named = [a for a in accounts if a.get(k) == wanted]
+    selected = [a for a in accounts if a.get("selected") is True]
+    if len(named) != 1 or named[0].get("selected") is not True:
+        raise ListCut("a list answer did not name the account asked for")
+    category = call.statements_category
+    has_statements = False
+    for row in answer["documentList"]:
+        if not isinstance(row, dict) or not row.get("docCategoryId"):
+            raise ListCut("a list answer has a row without a category")
+        if str(row["docCategoryId"]) == category:
+            if row.get(k) != wanted:
+                raise ListCut("a list answer has a statement that does not name the account asked for")
+            has_statements = True
+    if has_statements or len(selected) == 1:
+        call.confirmed_accounts.add(wanted)
+    elif require_scope:
+        raise ListCut("the list read again did not confirm the account asked for")
+    return answer
+
+
 def list_account_year(page, call: Call, account: dict, year: str) -> Tuple[List[dict], list]:
     """One account's statements of one year, read whole or ListCut, and the
     years that answer names, which can be the account's own."""
-    answer = _post_list(page, call, _body_for(call, account, year))
-    _still_the_one_account(call, answer)
+    answer = _account_year_answer(page, call, account, year)
     rows, unread = [], 0
     for row in answer.get("documentList") or []:
         try:
@@ -1830,6 +1888,29 @@ def list_account_year(page, call: Call, account: dict, year: str) -> Tuple[List[
     return rows, years
 
 
+def _confirm_account(page, call: Call, account: dict, read: set, others: list) -> None:
+    """When every account was shown as selected (#276), an account whose
+    years in the run's scope named it nowhere is read for its other years
+    too, one at a time, until one names it alone or on its own statements.
+    Their rows are only looked at, never kept, so a run of one year does
+    not stop for an account with no statement that year. ListCut when no
+    year confirms it, or when one names another account."""
+    wanted = account[call.account_key]
+    waiting = list(others)
+    while wanted not in call.confirmed_accounts and waiting:
+        year = waiting.pop(0)
+        if year in read:
+            continue
+        read.add(year)
+        page.wait_for_timeout(PACE_MS)
+        answer = _account_year_answer(page, call, account, year)
+        named = [y for y in (str(v).strip() for v in answer.get("yearList") or [])
+                 if re.fullmatch(r"\d{4}", y)]
+        waiting.extend(y for y in named if y not in read and y not in waiting)
+    if wanted not in call.confirmed_accounts:
+        raise ListCut("the statements lists did not confirm every account")
+
+
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
     """Every account's statements, year by year. `keep` is the run's scope
     predicate over year labels. The years asked for an account are the
@@ -1845,19 +1926,24 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
     first = True
     for account in call.accounts:
         asked, waiting = set(), list(call.years)
+        read, skipped = set(), []
         while waiting:
             year = waiting.pop(0)
             if year in asked:
                 continue
             asked.add(year)
             if keep is not None and not keep(year):
+                skipped.append(year)
                 continue
             if not first:
                 page.wait_for_timeout(PACE_MS)
             first = False
+            read.add(year)
             got, years = list_account_year(page, call, account, year)
             rows.extend(got)
             waiting.extend(y for y in years if y not in asked and y not in waiting)
+        if call.verify_account_scope and read:
+            _confirm_account(page, call, account, read, skipped)
     rows.sort(key=lambda r: (r["account"], r["account_ref"], r["date"], r["title"], r["document_id"]))
     return rows
 
@@ -1871,8 +1957,7 @@ def fresh_row(page, call: Call, account_ref: str, year: str, document_id: str) -
     for account in call.accounts:
         if account.get(call.account_key) != account_ref:
             continue
-        answer = _post_list(page, call, _body_for(call, account, year))
-        _still_the_one_account(call, answer)
+        answer = _account_year_answer(page, call, account, year, require_scope=True)
         for row in answer.get("documentList") or []:
             if isinstance(row, dict) and row.get("docId") == document_id:
                 try:
