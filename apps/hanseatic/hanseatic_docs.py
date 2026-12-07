@@ -129,6 +129,8 @@ class App:
         self._context = None
         self._work_page = None
         self._cdp_mode = False
+        # One download catcher per tab for this run (hanseatic_site.Catcher).
+        self._catchers = {}
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -357,6 +359,9 @@ class App:
         for day, n in sorted(alike.items()):
             print(f"  !! The Postbox lists {n} entries dated {day} that look the same, so "
                   "this run takes none of them. Save them by hand from the Postbox.")
+        for day, n in sorted((getattr(raw, "refused", None) or {}).items()):
+            print(f"  !! The Postbox entry dated {day} links to an address that names an "
+                  "action, so it is not opened. Save it by hand from the Postbox.")
         n_new = 0
         for d in raw:
             n_new += self._record_document(d)
@@ -434,6 +439,12 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
+            except site.LeftForYou as e:
+                # This one document is left with a note and the run goes on.
+                if isinstance(e, site.LookAlike):
+                    self.stats["alike"] = self.stats.get("alike", 0) + 1
+                print(f"  !! The Postbox entry dated {doc.date} {e}, so it is not "
+                      "opened. Save it by hand from the Postbox.")
             except site.ListStopped as e:
                 listing.read_again_stopped(self, str(e))
             except site.SessionExpired as e:
@@ -459,7 +470,11 @@ class App:
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         try:
-            saved = site.download_document(page, doc.document_id, out_path)
+            catcher = self._catchers.get(id(page))
+            if catcher is None or catcher[0] is not page:
+                catcher = self._catchers[id(page)] = (page, site.Catcher(page))
+            saved = site.download_document(page, doc.document_id, out_path,
+                                           catcher=catcher[1])
         except (Exception, KeyboardInterrupt):
             out_path.unlink(missing_ok=True)
             raise

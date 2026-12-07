@@ -43,6 +43,20 @@ class SessionExpired(RuntimeError):
     """The bank requires the user to restore access to the Postbox."""
 
 
+class LeftForYou(ListStopped):
+    """One listed document this run does not take, said in a note naming
+    its date, while the run goes on with the rest."""
+
+
+class LookAlike(LeftForYou):
+    """The document's row now has a twin on the page that nothing tells
+    apart, so neither is taken."""
+
+
+class LinkRefused(LeftForYou):
+    """The row's link names an action rather than a document."""
+
+
 def is_safe_url(url: str) -> bool:
     """True only for an https URL on one of this provider's own hosts.
 
@@ -353,10 +367,9 @@ def _link_of(page, row):
             or not POSTBOX_PATH.fullmatch(address.path)):
         raise ListStopped("A Postbox link points outside the known document area.")
     words = re.sub(r"[/_.~-]+", " ", address.path)
-    if FORBIDDEN_CONTROL_RE.search(words) or SETTINGS_CONTROL_RE.search(words):
-        raise ListStopped("A Postbox link names an action rather than a document.")
-    if row.evaluate("(a) => Boolean(a.closest('form'))"):
-        raise ListStopped("A Postbox link sits inside a form.")
+    if (FORBIDDEN_CONTROL_RE.search(words) or SETTINGS_CONTROL_RE.search(words)
+            or row.evaluate("(a) => Boolean(a.closest('form'))")):
+        raise LinkRefused("names an action rather than a document")
     return address
 
 
@@ -377,10 +390,16 @@ def _entry(page, row):
     subtitle = " ".join(row.locator(SUBTITLE).first.inner_text(timeout=3000).split())
     if not title or not subtitle:
         raise ListStopped("A Postbox entry has no recognizable title.")
-    address = _link_of(page, row)
+    refused = False
+    try:
+        address = _link_of(page, row)
+    except LinkRefused:
+        # This one row is left, with a note, and the list goes on.
+        refused = True
+        address = urlsplit(urls.join(page.url, row.get_attribute("href", timeout=3000) or ""))
     identity = hashlib.sha256(f"{address.path}\n{date}\n{subtitle}".encode()).hexdigest()
     return {"title": title, "date": date, "document_id": identity,
-            "unread": _unread(row)}
+            "unread": _unread(row), "refused": refused}
 
 
 class Rows(dict):
@@ -391,7 +410,11 @@ class Rows(dict):
     def __init__(self):
         super().__init__()
         self.alike = {}
+        self.refused = {}
         self.shown = 0
+
+    def every(self) -> set:
+        return set(self) | set(self.alike) | set(self.refused)
 
 
 def _read_rows(page) -> Rows:
@@ -402,6 +425,9 @@ def _read_rows(page) -> Rows:
     for index, row in enumerate(rows):
         record = _entry(page, row)
         key = record["document_id"]
+        if record.pop("refused"):
+            found.refused[key] = record
+            continue
         seen.setdefault(key, []).append((record, index))
     for key, entries in seen.items():
         if len(entries) == 1:
@@ -412,12 +438,14 @@ def _read_rows(page) -> Rows:
 
 
 class Listed(list):
-    """The listed records, and `alike`, {date: count} of the rows in scope
-    that nothing tells apart and that no run takes."""
+    """The listed records, `alike`, {date: count} of the rows in scope that
+    nothing tells apart and that no run takes, and `refused`, {date: count}
+    of the rows whose link names an action, which no run opens."""
 
-    def __init__(self, records, alike):
+    def __init__(self, records, alike, refused=None):
         super().__init__(records)
         self.alike = alike
+        self.refused = refused or {}
 
 
 def collect_documents(page, keep=None, config=None, *, expand=True):
@@ -436,7 +464,7 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
             raise ListStopped("The Postbox document list is absent or unfamiliar.")
         if previous is not None and not (
                 rows.shown > previous.shown
-                and set(previous) | set(previous.alike) <= set(rows) | set(rows.alike)):
+                and previous.every() <= rows.every()):
             raise ListStopped("The Postbox did not append older documents as expected.")
         more = page.get_by_role("button", name=MORE)
         if not expand or not more.count() or (more.count() == 1 and not more.is_visible()):
@@ -445,7 +473,12 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
             for record, n in rows.alike.values():
                 if wanted(record):
                     alike[record["date"]] = alike.get(record["date"], 0) + n
-            return Listed([record for record, _ in rows.values() if wanted(record)], alike)
+            refused = {}
+            for record in rows.refused.values():
+                if wanted(record):
+                    refused[record["date"]] = refused.get(record["date"], 0) + 1
+            return Listed([record for record, _ in rows.values() if wanted(record)],
+                          alike, refused)
         if more.count() != 1:
             raise ListStopped("The Postbox history control is ambiguous.")
         history_label = more.inner_text(timeout=3000)
@@ -485,11 +518,17 @@ def _row_now(page, document_id):
     """The one row on the page with this identity, read again just before it
     is pressed, or None. Resume can start on a fresh Postbox, before its
     history is expanded, so a row not shown is looked for once more after
-    the history is."""
-    match = _read_rows(page).get(document_id)
-    if match is None:
+    the history is. A row that now has a twin, or whose link now names an
+    action, is left with a note (LeftForYou), never taken for missing."""
+    rows = _read_rows(page)
+    if document_id not in rows.every():
         collect_documents(page)
-        match = _read_rows(page).get(document_id)
+        rows = _read_rows(page)
+    if document_id in rows.alike:
+        raise LookAlike("now has an entry beside it that looks the same")
+    if document_id in rows.refused:
+        raise LinkRefused("names an action rather than a document")
+    match = rows.get(document_id)
     if match is None:
         return None
     _record, index = match
@@ -500,51 +539,126 @@ def _row_now(page, document_id):
     return row
 
 
-def download_document(page, document_id, path):
+# How long an open is given to deliver its PDF, and, after the person
+# approves the bank's prompt, how long the open the prompt held is given to
+# finish before the row is opened once more.
+DELIVERY_WINDOW_SECONDS = 15
+
+STRAY = ("A download arrived from the Postbox that no open was waiting for, so the "
+         "run stopped rather than save it under the wrong name. Everything saved is "
+         "kept. Run Pilot or Run All to carry on.")
+HELD = ("Hanseatic Bank may still send the document it held for the confirmation, "
+        "so the run stopped before opening another, to keep it from being saved "
+        "under the wrong name. Everything saved is kept. Press Resume to carry on "
+        "from where this stopped.")
+
+
+class Catcher:
+    """Every download the work page starts, for the whole run.
+
+    A download is taken only while exactly one open is waiting for it, the
+    first that comes. Any other, one that comes with no open waiting or a
+    second for the same open, is never saved and stops the run at the next
+    document (STRAY). A run never opens the next row while an earlier open
+    may still deliver (HELD), so one document's PDF cannot reach another's
+    name (#277)."""
+
+    def __init__(self, page):
+        self.waiting = False
+        self.taken = []
+        self.unanswered = 0
+        self.stray = False
+        page.on("download", self._heard)
+
+    def _heard(self, download):
+        self.unanswered = max(0, self.unanswered - 1)
+        if self.waiting and not self.taken:
+            self.waiting = False
+            intake.follow(download)
+            self.taken.append(download)
+            return
+        # Never saved. It is not cancelled either, since another listener
+        # on the same tab may be the one waiting for it.
+        self.stray = True
+
+    def ready(self):
+        if self.stray:
+            raise ListStopped(STRAY)
+        if self.unanswered:
+            raise SessionExpired(HELD)
+
+    def expect(self):
+        self.taken = []
+        self.waiting = True
+
+    def pressed(self):
+        self.unanswered += 1
+
+
+_CATCHERS = {}
+
+
+def catcher_for(page) -> Catcher:
+    """The page's catcher, made once (for callers that do not keep one)."""
+    found = _CATCHERS.get(id(page))
+    if found is None or found[0] is not page:
+        found = _CATCHERS[id(page)] = (page, Catcher(page))
+    return found[1]
+
+
+def download_document(page, document_id, path, catcher=None):
     """Open the currently matched document and accept its bank-origin blob.
 
-    Hanseatic asks the person to confirm again after the first document, and
-    the open that brought the prompt up delivers nothing. Once the person has
-    approved it in time, the row is opened once more, and only once."""
+    Hanseatic asks the person to confirm again after the first document.
+    Once the person approves in time, the open the prompt held is given the
+    whole delivery window to finish. Only when it has not is the row opened
+    once more, once only, and the run then stops before the next document,
+    since the held open may still deliver (Catcher)."""
+    catcher = catcher or catcher_for(page)
     _require_postbox(page)
+    catcher.ready()
     await_approval(page)
     row = _row_now(page, document_id)
     if row is None:
         raise ListStopped("The previously listed document is missing from the Postbox.")
-    downloads = []
-
-    def on_download(download):
-        intake.follow(download)
-        downloads.append(download)
-
-    page.on("download", on_download)
+    catcher.expect()
     try:
+        # Counted before the press, since its download can arrive while the
+        # press is still returning.
+        catcher.pressed()
         if not _press_document(page, row):
+            catcher.unanswered -= 1
             return False
-        pressed_again = False
-        deadline = time.monotonic() + 15
-        while not downloads and time.monotonic() < deadline:
+        approved = pressed_again = False
+        deadline = time.monotonic() + DELIVERY_WINDOW_SECONDS
+        while not catcher.taken:
             _require_postbox(page)
             if postbox_approval_pending(page):
                 await_approval(page)
-                page.wait_for_timeout(500)
-                if not downloads and not pressed_again:
-                    pressed_again = True
-                    row = _row_now(page, document_id)
-                    if row is None:
-                        raise ListStopped(
-                            "The previously listed document is missing from the Postbox.")
-                    if not _press_document(page, row):
-                        return False
-                deadline = time.monotonic() + 15
+                approved = True
+                deadline = time.monotonic() + DELIVERY_WINDOW_SECONDS
+            elif time.monotonic() >= deadline:
+                if not approved or pressed_again:
+                    break
+                pressed_again = True
+                row = _row_now(page, document_id)
+                if row is None:
+                    raise ListStopped(
+                        "The previously listed document is missing from the Postbox.")
+                catcher.pressed()
+                if not _press_document(page, row):
+                    catcher.unanswered -= 1
+                    return False
+                deadline = time.monotonic() + DELIVERY_WINDOW_SECONDS
+                continue
             page.wait_for_timeout(250)
-        if (len(downloads) != 1
-                or not downloads[0].url.startswith("blob:https://meine.hanseaticbank.de/")):
-            raise ListStopped("The Postbox did not deliver a single bank PDF.")
-        intake.save_download_as(downloads[0], path)
-        return True
     finally:
-        page.remove_listener("download", on_download)
+        catcher.waiting = False
+    if (len(catcher.taken) != 1
+            or not catcher.taken[0].url.startswith("blob:https://meine.hanseaticbank.de/")):
+        raise ListStopped("The Postbox did not deliver a single bank PDF.")
+    intake.save_download_as(catcher.taken[0], path)
+    return True
 
 
 # ---------------------------------------------------------------------------

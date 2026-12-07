@@ -167,8 +167,9 @@ def test_a_postbox_row_link_that_names_an_action_is_not_pressed(bank, tmp_path, 
     page, _ = bank(TWO)
     page.locator(site.ROW).first.evaluate(
         "(row) => row.setAttribute('href', '/de/postbox/loeschen')")
-    with pytest.raises(site.ListStopped):
-        site.collect_documents(page)
+    docs = site.collect_documents(page)
+    assert [doc["date"] for doc in docs] == ["2026-10-01"]
+    assert docs.refused == {"2026-11-01": 1}
     assert page.evaluate("window.clicks") == 0
 
 
