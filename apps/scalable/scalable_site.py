@@ -606,12 +606,20 @@ def heard(page, fresh: bool = False) -> Mailbox:
     return box
 
 
-def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
+def collect_documents(page, keep=None, config: Optional[dict] = None,
+                      none_off_the_mailbox: bool = False) -> List[dict]:
     """Every document of the account the mailbox shows that its own row says
     is read, within `keep`, a test of a year, when one is given. Unread
     documents and ones whose row does not say are left out and counted
     (last_counts), and so are another portfolio's. Raises NotThere,
-    SessionExpired or ListStopped."""
+    SessionExpired or ListStopped.
+
+    With none_off_the_mailbox, as Diagnose asks, a tab that is not on the
+    mailbox, a security check or any other page, finds nothing rather than
+    raising NotThere, since there is no list there to read. A run leaves it
+    off and stops there."""
+    if none_off_the_mailbox and not on_mailbox(page):
+        return []
     box = hear(page)
     out = []
     left_out = 0
@@ -625,16 +633,6 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
                     "account": box.account})
     _heard["counts"] = dict(box.counts, out_of_scope=left_out, taken=len(out))
     return out
-
-
-def documents_on_the_mailbox(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """What collect_documents reads, for Diagnose, and nothing when the tab
-    is not on the mailbox, a security check or any other page, since there
-    is no list there to read. Raises SessionExpired or ListStopped as
-    collect_documents does once the tab is on the mailbox."""
-    if not on_mailbox(page):
-        return []
-    return collect_documents(page, keep=keep, config=config)
 
 
 def listed_account() -> str:

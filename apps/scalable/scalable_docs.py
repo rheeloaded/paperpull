@@ -987,9 +987,10 @@ class App:
             info["on_mailbox"] = site.on_mailbox(page)
             try:
                 # Nothing is counted off the mailbox, where there is no list
-                # to read (scalable_site.documents_on_the_mailbox).
-                info["collected"] = len(site.documents_on_the_mailbox(
-                    page, keep=scope.period_filter(self.args, self.config), config=self.config))
+                # to read (scalable_site.collect_documents).
+                info["collected"] = len(site.collect_documents(
+                    page, keep=scope.period_filter(self.args, self.config), config=self.config,
+                    none_off_the_mailbox=True))
                 info["mailbox"] = dict(site.last_counts(), **site.path_counts(page))
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
