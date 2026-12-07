@@ -9,7 +9,177 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Republic Services, a first shell for a tester (#286, thanks
+  @crazyhorse90210).** Add it from the panel, sign in with Open sign-in
+  window, and press Record steps (More, then Get help) for one trip to an
+  invoice. That recording is what the real app is built from. The shell
+  opens www.republicservices.com, the address the request names, in a
+  browser profile of its own and does nothing more. It presses nothing on
+  the site and acts only on republicservices.com. Discover, Pilot and Run
+  All say it is not built yet and stop, and Resume says nothing has been
+  listed yet, so no invoice is listed or downloaded. Login names a sign-in
+  page or a check and never says you are signed in. Its guard refuses
+  paying a bill, autopay, scheduling a pickup, ordering a container,
+  changing service and switching how bills arrive. Port 9338, the person's
+  own Edge or Chrome first.
+- **Ziply Fiber reads statement ids of capitals and digits (#251, thanks
+  @crazyhorse90210).** Some accounts number their bills with capitals and
+  digits rather than digits alone, and the run stopped on the first one.
+  Such an id of 6 to 12 characters is now read, and its bill is saved
+  under it. An id of any other form, with small letters, a dash, a dot or
+  another length, still stops the list as before, and bills already saved
+  keep their keys.
+- **Ziply Fiber takes a bill's PDF address that names its source (#251,
+  thanks @crazyhorse90210).** The same accounts write one more part in
+  each bill's PDF address, its source. An address with exactly one source,
+  its name in any case and its value of letters, digits, dots, dashes,
+  underscores or tildes, is now taken as the bill's own, and the PDF is
+  asked for with that source as the page wrote it. Any other added part
+  still stops the list. A source this cannot read asks for the failure
+  file on #251, which says what the source looks like, never what it is.
+- **AT&T lists your bills again (#287, thanks @watling777).** AT&T moved
+  the call its bill history page makes for the list of bills, and
+  PaperPull was still listening at the old address, so Discover found no
+  bill at all and new bills were not saved. It now hears the call at its
+  new address, and says in the log how many bills it could not date. When that call is not heard, the
+  bills showing on the history page are read by the words on them, as
+  Download reads them, where before they were read by a label these
+  buttons do not carry.
+- **comdirect, a first shell for a tester (#259, thanks @OberstK).** Add
+  it from the panel, sign in with Open sign-in window, and press Record
+  steps (More, then Get help) for one trip to a document. That recording
+  is what the real app is built from. The shell opens the sign-in page the
+  request names, kunde.comdirect.de/lp/wt/login, in a browser profile of
+  its own and does nothing more. It presses nothing on the bank's pages
+  and acts only on comdirect.de. Discover, Pilot and Run All say it is not
+  built yet and stop, and Resume says nothing has been listed yet, so
+  nothing is listed or downloaded. Login names a sign-in page or a check
+  and never says you are signed in. The guard reads German and English.
+  On port 9337, the person's own Edge or Chrome first.
+- **Scalable Capital downloads the documents of its mailbox (#170, thanks
+  @MelleD).** Built from the recording @MelleD made on his own account, and
+  not run on an account yet. With the mailbox open in the signed-in window,
+  the tab is reloaded once and the page's own list of documents is heard
+  as the page asks for it, so nothing is clicked and no call of the app's
+  own reads the list. Only a document whose own row says it is read is
+  taken. Opening a document in the mailbox marks it read, and PaperPull
+  never changes anything in an account, so an unread one is never opened
+  or fetched, is said as waiting to be opened in Scalable first, and is
+  saved by the run after that. A row that does not say, or names a
+  portfolio of another account, is not taken either. A list holding
+  anything that may page it, an error, a document with no id of its own or
+  a date the app does not read stops the run with a failure file of counts
+  and is never taken as whole, and so does a list where no document naming
+  a portfolio names one of the account's own. Each file is asked for from inside the tab
+  at the address its own row gives, on the mailbox's own host only, with
+  no redirect followed and within the size limit, and a refusal has the
+  list heard again before it is taken for a sign-out. Three refused in a
+  row stop the run and ask for a recording of one PDF opening. A PDF is filed only
+  when it prints the day the mailbox lists it for, day first, and goes to
+  Manual Review otherwise. One account at a time, the one the mailbox
+  shows. The first shell's sign-in, Record and Diagnose stay, and Diagnose
+  now counts the mailbox too.
+- **Consorsbank, the Online-Archiv (#178).** The first shell is now a
+  downloader, built from a recording of the Online-Archiv and one direct
+  download. Thanks to @MelleD for the recordings, the screenshots and the
+  answers that made it possible. It reads the list call the archive page
+  made itself, for each account whose archive the open tab has shown, with
+  every filter and the date range the page set, one page at a time until
+  the bank's own total is reached, and takes each PDF through the archive's
+  direct download from inside the signed-in tab, only from
+  www.consorsbank.de, no redirect followed and within the core's size
+  limit. Nothing is pressed. A document the bank does not show as read is
+  never opened, since that may mark it read, and is said as waiting for you
+  to open it. Each PDF must be the file the list named, and one that does
+  not print its account's number goes to Manual Review. The run says which
+  accounts and dates it read. It has not been run against the bank yet, and
+  the archive's Persönliche and Kostenausweise tabs are not read.
+- **ING says when it finds no account tabs, and its failure file says what
+  each row of tabs is (#169, thanks @OberstK and @MelleD).** The function
+  panel OberstK sent shows that ING draws its "Post-Box | Benachrichtigungen"
+  switch with its own button elements and links that run a script, which
+  were never read as a row of tabs. So the second row that kept his
+  children's accounts unread is something else, and 0.73.0's change to the
+  switch's labels could not reach it. Discover now says when the Postbox
+  shows no account tabs at all, rather than read your own account in
+  silence, and says that with one account nothing is wrong. The failure
+  file, Diagnose and the support report now count, for each row in page
+  order, its links, those marked selected, labels that are empty or only a
+  count, links and labels another row shows too, and how many rows share
+  its classes, with which list they were read on and how many buttons and
+  script links point at the list. These are numbers only, never a label, a
+  class or an address. Which account is read has not changed. The README
+  now says that one contributor reports a download leaves an unread
+  document unread in ING.
+- **Santander 1Plus Visa Card, the Openbank Postbox (#177).** It reads Alle
+  Dokumente in the Postbox at meine.openbank.de and saves each PDF by its
+  own row's download button, once the row's date, title and card still
+  match the list, so a statement is never taken from the row of another
+  card with the same date and title. The file names do not say which card,
+  and a second one of the same day gets a number. A Postbox with a further
+  page or a show-more button stops the list, and a document whose title
+  reads like an account action is left for a download by hand, said on
+  each run, while the rest are taken. It is untested beyond the
+  contributor's own run, and downloading an unread Postbox document may
+  mark it read at the bank, which has not been checked. Diagnose counts
+  the rows that look unread, as numbers only. It signs in on port 9335.
+  Thanks to @MelleD, who wrote it and ran it on their own account (#279).
+- **Fidelity Direct (Germany), the mailbox of Fidelity International's German
+  broker (#208).** It reads the whole Postfach through the portal's own
+  mailbox API from inside the signed-in tab, not only the six months the
+  page shows, and saves each PDF once, with nothing pressed. It is marked
+  untested, since asking the mailbox for a document may mark an unread
+  message read at Fidelity, which is not verified. A mailbox answer that
+  says it holds more than it sent, or could be one page of more, stops the
+  list, and Diagnose names its fields as shapes. Contributed by
+  @MelleD and run on the contributor's own account. It is not the US Fidelity
+  Investments app, which stays `fidelity`. Before merging, the PDF in each
+  answer was held to the intake limit, two documents of one name were told
+  apart by the end of the document id as Rename tells them apart, the
+  requests were held to the portal's own API host, and its browser port
+  moved to 9336, since 9333 is another app's. Thanks @MelleD.
+- **Amazon reads a year with no orders on amazon.de as empty rather than
+  stopping the run (#282, thanks @OberstK).** amazon.de shows its own count
+  of such a year without a number, not as "0 orders", so the page read as an
+  order list that never came, and the run stopped as though Amazon needed
+  you midway. A count with no number in it now reads as a year with none,
+  and only on the page for that very year, its address and its period menu
+  both saying so, with nothing on it naming an order and no sign of a
+  sign-in page, and still so on a second look a moment later. A count with
+  no number on a page for another year, or with no period menu, still stops
+  the run as before. The walk back through the years now learns the oldest
+  year Amazon's period menu offers, the year the account opened, from the
+  first year's page whose menu it can read, never opens a year older than
+  that, and takes the list as read whole once it has read that year. A year
+  with none can sit inside a history, in any store, so once that oldest
+  year is known no year with none ends the walk early. Where the menu cannot
+  be read the walk ends as it always did.
+- **A run says when an account it lists for the first time has no entry in
+  the account map (#280, closes #201, thanks @appchamp).** A site that
+  renames an account lists its new documents under the new name, and the
+  map's entry for the old name went on matching the old records, so nothing
+  was said and the new documents went to `documents_dir`. Now, when a
+  listing gives its records an account name no record had before and
+  `"account_documents_dirs"` does not name it, the run says so, by how many
+  and never by name, once, on that run only. It works however an app keys
+  its records. A name seen before never draws it again, so a closed or
+  quiet account says nothing, and neither does a first run with no
+  history. A newly opened account the map does not name is told once the
+  same way. A listing that stops before its end says nothing, and the name
+  it gave counts as seen on the next run.
+
+### Changed
+
+- **Amazon's failure file says which year its order list stopped at and
+  whether Amazon's own count had a number in it (#207, thanks @MelleD).**
+  It says so as yes or no and counts, never the count's own words, so the
+  next file from a run that stops at the order list shows whether the page
+  was a year with no orders or a list the app cannot read.
+
 ### Fixed
+
 - **Chase reads a card year with no statement as empty on the newer
   statements page, years before a card was opened included (#256, #124).**
   0.73.0 meant to, but on the newer page it almost never did for a login
@@ -56,179 +226,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
   run kept to some years reads an account's other years when none of its
   own names it, so an account with no statement that year does not stop
   it.
-### Added
-- **Republic Services, a first shell for a tester (#286, thanks
-  @crazyhorse90210).** Add it from the panel, sign in with Open sign-in
-  window, and press Record steps (More, then Get help) for one trip to an
-  invoice. That recording is what the real app is built from. The shell
-  opens www.republicservices.com, the address the request names, in a
-  browser profile of its own and does nothing more. It presses nothing on
-  the site and acts only on republicservices.com. Discover, Pilot and Run
-  All say it is not built yet and stop, and Resume says nothing has been
-  listed yet, so no invoice is listed or downloaded. Login names a sign-in
-  page or a check and never says you are signed in. Its guard refuses
-  paying a bill, autopay, scheduling a pickup, ordering a container,
-  changing service and switching how bills arrive. Port 9338, the person's
-  own Edge or Chrome first.
-- **Ziply Fiber reads statement ids of capitals and digits (#251, thanks
-  @crazyhorse90210).** Some accounts number their bills with capitals and
-  digits rather than digits alone, and the run stopped on the first one.
-  Such an id of 6 to 12 characters is now read, and its bill is saved
-  under it. An id of any other form, with small letters, a dash, a dot or
-  another length, still stops the list as before, and bills already saved
-  keep their keys.
-- **Ziply Fiber takes a bill's PDF address that names its source (#251,
-  thanks @crazyhorse90210).** The same accounts write one more part in
-  each bill's PDF address, its source. An address with exactly one source,
-  its name in any case and its value of letters, digits, dots, dashes,
-  underscores or tildes, is now taken as the bill's own, and the PDF is
-  asked for with that source as the page wrote it. Any other added part
-  still stops the list. A source this cannot read asks for the failure
-  file on #251, which says what the source looks like, never what it is.
-- **AT&T lists your bills again (#287, thanks @watling777).** AT&T moved
-  the call its bill history page makes for the list of bills, and
-  PaperPull was still listening at the old address, so Discover found no
-  bill at all and new bills were not saved. It now hears the call at its
-  new address, and says in the log how many bills it could not date. When that call is not heard, the
-  bills showing on the history page are read by the words on them, as
-  Download reads them, where before they were read by a label these
-  buttons do not carry.
-### Added
-- **comdirect, a first shell for a tester (#259, thanks @OberstK).** Add
-  it from the panel, sign in with Open sign-in window, and press Record
-  steps (More, then Get help) for one trip to a document. That recording
-  is what the real app is built from. The shell opens the sign-in page the
-  request names, kunde.comdirect.de/lp/wt/login, in a browser profile of
-  its own and does nothing more. It presses nothing on the bank's pages
-  and acts only on comdirect.de. Discover, Pilot and Run All say it is not
-  built yet and stop, and Resume says nothing has been listed yet, so
-  nothing is listed or downloaded. Login names a sign-in page or a check
-  and never says you are signed in. The guard reads German and English.
-  On port 9337, the person's own Edge or Chrome first.
-### Added
-- **Scalable Capital downloads the documents of its mailbox (#170, thanks
-  @MelleD).** Built from the recording @MelleD made on his own account, and
-  not run on an account yet. With the mailbox open in the signed-in window,
-  the tab is reloaded once and the page's own list of documents is heard
-  as the page asks for it, so nothing is clicked and no call of the app's
-  own reads the list. Only a document whose own row says it is read is
-  taken. Opening a document in the mailbox marks it read, and PaperPull
-  never changes anything in an account, so an unread one is never opened
-  or fetched, is said as waiting to be opened in Scalable first, and is
-  saved by the run after that. A row that does not say, or names a
-  portfolio of another account, is not taken either. A list holding
-  anything that may page it, an error, a document with no id of its own or
-  a date the app does not read stops the run with a failure file of counts
-  and is never taken as whole, and so does a list where no document naming
-  a portfolio names one of the account's own. Each file is asked for from inside the tab
-  at the address its own row gives, on the mailbox's own host only, with
-  no redirect followed and within the size limit, and a refusal has the
-  list heard again before it is taken for a sign-out. Three refused in a
-  row stop the run and ask for a recording of one PDF opening. A PDF is filed only
-  when it prints the day the mailbox lists it for, day first, and goes to
-  Manual Review otherwise. One account at a time, the one the mailbox
-  shows. The first shell's sign-in, Record and Diagnose stay, and Diagnose
-  now counts the mailbox too.
-### Added
-- **Consorsbank, the Online-Archiv (#178).** The first shell is now a
-  downloader, built from a recording of the Online-Archiv and one direct
-  download. Thanks to @MelleD for the recordings, the screenshots and the
-  answers that made it possible. It reads the list call the archive page
-  made itself, for each account whose archive the open tab has shown, with
-  every filter and the date range the page set, one page at a time until
-  the bank's own total is reached, and takes each PDF through the archive's
-  direct download from inside the signed-in tab, only from
-  www.consorsbank.de, no redirect followed and within the core's size
-  limit. Nothing is pressed. A document the bank does not show as read is
-  never opened, since that may mark it read, and is said as waiting for you
-  to open it. Each PDF must be the file the list named, and one that does
-  not print its account's number goes to Manual Review. The run says which
-  accounts and dates it read. It has not been run against the bank yet, and
-  the archive's Persönliche and Kostenausweise tabs are not read.
-- **ING says when it finds no account tabs, and its failure file says what
-  each row of tabs is (#169, thanks @OberstK and @MelleD).** The function
-  panel OberstK sent shows that ING draws its "Post-Box | Benachrichtigungen"
-  switch with its own button elements and links that run a script, which
-  were never read as a row of tabs. So the second row that kept his
-  children's accounts unread is something else, and 0.73.0's change to the
-  switch's labels could not reach it. Discover now says when the Postbox
-  shows no account tabs at all, rather than read your own account in
-  silence, and says that with one account nothing is wrong. The failure
-  file, Diagnose and the support report now count, for each row in page
-  order, its links, those marked selected, labels that are empty or only a
-  count, links and labels another row shows too, and how many rows share
-  its classes, with which list they were read on and how many buttons and
-  script links point at the list. These are numbers only, never a label, a
-  class or an address. Which account is read has not changed. The README
-  now says that one contributor reports a download leaves an unread
-  document unread in ING.
-### Added
-- **Santander 1Plus Visa Card, the Openbank Postbox (#177).** It reads Alle
-  Dokumente in the Postbox at meine.openbank.de and saves each PDF by its
-  own row's download button, once the row's date, title and card still
-  match the list, so a statement is never taken from the row of another
-  card with the same date and title. The file names do not say which card,
-  and a second one of the same day gets a number. A Postbox with a further
-  page or a show-more button stops the list, and a document whose title
-  reads like an account action is left for a download by hand, said on
-  each run, while the rest are taken. It is untested beyond the
-  contributor's own run, and downloading an unread Postbox document may
-  mark it read at the bank, which has not been checked. Diagnose counts
-  the rows that look unread, as numbers only. It signs in on port 9335.
-  Thanks to @MelleD, who wrote it and ran it on their own account (#279).
-### Added
-
-- **Fidelity Direct (Germany), the mailbox of Fidelity International's German
-  broker (#208).** It reads the whole Postfach through the portal's own
-  mailbox API from inside the signed-in tab, not only the six months the
-  page shows, and saves each PDF once, with nothing pressed. It is marked
-  untested, since asking the mailbox for a document may mark an unread
-  message read at Fidelity, which is not verified. A mailbox answer that
-  says it holds more than it sent, or could be one page of more, stops the
-  list, and Diagnose names its fields as shapes. Contributed by
-  @MelleD and run on the contributor's own account. It is not the US Fidelity
-  Investments app, which stays `fidelity`. Before merging, the PDF in each
-  answer was held to the intake limit, two documents of one name were told
-  apart by the end of the document id as Rename tells them apart, the
-  requests were held to the portal's own API host, and its browser port
-  moved to 9336, since 9333 is another app's. Thanks @MelleD.
-- **Amazon reads a year with no orders on amazon.de as empty rather than
-  stopping the run (#282, thanks @OberstK).** amazon.de shows its own count
-  of such a year without a number, not as "0 orders", so the page read as an
-  order list that never came, and the run stopped as though Amazon needed
-  you midway. A count with no number in it now reads as a year with none,
-  and only on the page for that very year, its address and its period menu
-  both saying so, with nothing on it naming an order and no sign of a
-  sign-in page, and still so on a second look a moment later. A count with
-  no number on a page for another year, or with no period menu, still stops
-  the run as before. The walk back through the years now learns the oldest
-  year Amazon's period menu offers, the year the account opened, from the
-  first year's page whose menu it can read, never opens a year older than
-  that, and takes the list as read whole once it has read that year. A year
-  with none can sit inside a history, in any store, so once that oldest
-  year is known no year with none ends the walk early. Where the menu cannot
-  be read the walk ends as it always did.
-
-### Changed
-- **Amazon's failure file says which year its order list stopped at and
-  whether Amazon's own count had a number in it (#207, thanks @MelleD).**
-  It says so as yes or no and counts, never the count's own words, so the
-  next file from a run that stops at the order list shows whether the page
-  was a year with no orders or a list the app cannot read.
-### Added
-- **A run says when an account it lists for the first time has no entry in
-  the account map (#280, closes #201, thanks @appchamp).** A site that
-  renames an account lists its new documents under the new name, and the
-  map's entry for the old name went on matching the old records, so nothing
-  was said and the new documents went to `documents_dir`. Now, when a
-  listing gives its records an account name no record had before and
-  `"account_documents_dirs"` does not name it, the run says so, by how many
-  and never by name, once, on that run only. It works however an app keys
-  its records. A name seen before never draws it again, so a closed or
-  quiet account says nothing, and neither does a first run with no
-  history. A newly opened account the map does not name is told once the
-  same way. A listing that stops before its end says nothing, and the name
-  it gave counts as seen on the next run.
 
 ## [0.73.0] - 2026-11-30
 
