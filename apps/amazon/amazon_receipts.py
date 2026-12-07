@@ -711,8 +711,8 @@ class App:
             listed = site.goto_year_page(page, year, start_index)
         if listed:
             return True, site.detect_security_challenge(page)
-        challenge = site.challenge_after_a_moment(page, start_index=start_index)
-        return site.orders_listed(page, start_index), challenge
+        challenge = site.challenge_after_a_moment(page, start_index=start_index, year=year)
+        return site.orders_listed(page, start_index, year), challenge
 
     def _open_orders(self, page, year: int, start_index: int = 0) -> None:
         """Open one year's page of the order list and go on only once it is
@@ -747,7 +747,14 @@ class App:
             print("them. Look at the browser window. If Amazon is asking you to type")
             print("characters or solve a puzzle, or asking you to sign in, answer it")
             print("there yourself. I will NOT attempt to bypass it.")
-            self.write_failure("open the order list", "the order list did not appear")
+            # Which year it was and what Amazon's own count showed, as yes
+            # or no and counts, which #207's files could not say.
+            try:
+                counted = {"order_count": site.order_count_facts(page, year)}
+            except Exception:
+                counted = None
+            self.write_failure("open the order list", "the order list did not appear",
+                               extra=counted)
             if browser_launcher.ask_or_none(
                     "Press Enter once the page shows your orders (or Ctrl+C to quit)... ") is None:
                 print("Once it shows your orders, run this again.")
@@ -836,12 +843,31 @@ class App:
         floor = self.args.start_date or self.config.get("default_start_date")
 
         found_any = False
+        # The oldest year Amazon's period menu offers, the account's first,
+        # learned from the first year's page whose menu can be read, whatever
+        # that year held (#282). Once it is known no older year is opened, and
+        # a year with none never ends the walk, which ends once that oldest
+        # year is read. While it is not known the walk ends as it always did.
+        menu_oldest = None
         for year in self._discover_years():
+            if menu_oldest is not None and year < menu_oldest:
+                log.info("Year %s is older than any the period menu offers, "
+                         "ending the year scan", year)
+                break
             start_index = 0
             seen_ids_this_year = set()
             year_cards = 0
             for _ in range(YEAR_PAGES):
                 self._open_orders(page, year, start_index)
+                if start_index == 0:
+                    # How this year's first page was taken, as it was taken,
+                    # never from a look of its own made now.
+                    taken = dict(site.last_listed)
+                    said_none = taken.get("how") == "words"
+                    learned = taken.get("oldest") if said_none else site.oldest_year_offered(page)
+                    if learned is not None:
+                        menu_oldest = (learned if menu_oldest is None
+                                       else min(menu_oldest, learned))
                 cards = site.collect_cards(page, ONLINE)
                 log.info("Year %s startIndex=%s: %d order cards",
                          year, start_index, len(cards))
@@ -918,7 +944,9 @@ class App:
                                        "the order list ran past the page limit")
             # Amazon order history is contiguous; once we pass the account's
             # first year (an order-less year), all older years are empty too.
-            if year_cards == 0 and found_any and not self.args.year:
+            # Only while the menu's oldest year is not known, since a year
+            # with none can sit inside a history.
+            if year_cards == 0 and found_any and not self.args.year and menu_oldest is None:
                 log.info("Year %s has no orders; stopping older-year scan", year)
                 break
             if year_cards:

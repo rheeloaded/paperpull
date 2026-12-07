@@ -192,6 +192,29 @@ All notable changes to PaperPull are recorded here. Versioning follows
   apart by the end of the document id as Rename tells them apart, the
   requests were held to the portal's own API host, and its browser port
   moved to 9336, since 9333 is another app's. Thanks @MelleD.
+- **Amazon reads a year with no orders on amazon.de as empty rather than
+  stopping the run (#282, thanks @OberstK).** amazon.de shows its own count
+  of such a year without a number, not as "0 orders", so the page read as an
+  order list that never came, and the run stopped as though Amazon needed
+  you midway. A count with no number in it now reads as a year with none,
+  and only on the page for that very year, its address and its period menu
+  both saying so, with nothing on it naming an order and no sign of a
+  sign-in page, and still so on a second look a moment later. A count with
+  no number on a page for another year, or with no period menu, still stops
+  the run as before. The walk back through the years now learns the oldest
+  year Amazon's period menu offers, the year the account opened, from the
+  first year's page whose menu it can read, never opens a year older than
+  that, and takes the list as read whole once it has read that year. A year
+  with none can sit inside a history, in any store, so once that oldest
+  year is known no year with none ends the walk early. Where the menu cannot
+  be read the walk ends as it always did.
+
+### Changed
+- **Amazon's failure file says which year its order list stopped at and
+  whether Amazon's own count had a number in it (#207, thanks @MelleD).**
+  It says so as yes or no and counts, never the count's own words, so the
+  next file from a run that stops at the order list shows whether the page
+  was a year with no orders or a list the app cannot read.
 
 ## [0.73.0] - 2026-11-30
 
