@@ -9,6 +9,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+- **ING says when it finds no account tabs, and its failure file says what
+  each row of tabs is (#169, thanks @OberstK and @MelleD).** The function
+  panel OberstK sent shows that ING draws its "Post-Box | Benachrichtigungen"
+  switch with its own button elements and links that run a script, which
+  were never read as a row of tabs. So the second row that kept his
+  children's accounts unread is something else, and 0.73.0's change to the
+  switch's labels could not reach it. Discover now says when the Postbox
+  shows no account tabs at all, rather than read your own account in
+  silence. The failure file and Diagnose now count, for each row in page
+  order, its links, those marked selected, labels that are empty or only a
+  count, links and labels another row shows too, and how many rows share
+  its classes, with which list they were read on and how many buttons and
+  script links point at the list. These are numbers only, never a label, a
+  class or an address. Which account is read has not changed.
+
 ## [0.73.0] - 2026-11-30
 
 One new app, BBVA Germany's web Postfach, from @MelleD. It never opens a
