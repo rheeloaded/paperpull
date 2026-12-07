@@ -61,6 +61,9 @@ class Site:
         # OberstK's 0.72.0 failure file counted it. A label is raw markup,
         # so it may carry a visually hidden span (HIDDEN).
         self.section_mark = "class"
+        # Markup drawn above the account tabs as it stands, ING's function
+        # panel say (OberstK, #169), with "%d" for the page's version.
+        self.above = ""
 
     def switch(self, version):
         links = "".join('<a class="btn%s" href="/app/postbox/postbox?x=s%d-%d">%s</a>' % (
@@ -95,10 +98,18 @@ class Site:
         elif self.bar == "two":
             bar = ('<div class="box"><div class="pills">%s</div></div>'
                    '<div class="box"><div class="pills">%s</div></div>') % (tabs, tabs)
+        elif self.bar == "ing-buttons":
+            # The account tabs drawn the way ING draws its section switch,
+            # as ing-button elements with an href, no link among them.
+            bar = '<div class="box"><span slot="primary">%s</span></div>' % "".join(
+                '<ing-button role="link" href="./postbox?x=t%d-%d" tabindex="0">%s</ing-button>'
+                % (version, i, self.accounts[i]) for i in range(len(self.accounts)))
         elif self.bar == "with-a-button":
             bar = '<div class="box"><div class="pills">%s<button>+</button></div></div>' % tabs
         else:
             bar = ""
+        if self.above:
+            bar = self.above.replace("%d", str(version)) + bar
         if self.sections and (self.sections_on_child or not account):
             bar = (self.switch(version) + bar if self.sections == "before"
                    else bar + self.switch(version))
@@ -481,3 +492,59 @@ def test_thirty_variant_switches_are_counted_within_the_census_limit(bank):
     per_bar = census["account_tab_section_labels_per_bar"]
     assert all(type(n) is int and 0 <= n <= site._CENSUS_LIMIT for n in per_bar)
     assert {r["tab"] for r in listing(bank)} == {"", "Mia Muster"}
+
+
+# -- the function panel OberstK pasted on 0.73.0 (#169) ---------------------------------
+#
+# An invented copy of the structure, every id and token made up. The section
+# switch is two ing-button elements carrying an href, one to the Postbox
+# and one to another page, and two delegate links to javascript. None is a
+# link to the list's own page, so the panel is never a row of tabs, and
+# 0.72.0's second row was something else.
+
+PANEL = (
+    '<function-panel class="u-b2gcontext--hidden" id="id4f2a9c71e" aria-label="Funktionsleiste">'
+    '<span slot="primary">'
+    '<ing-button role="link" outline="" font16="" indigo="" href="./postbox?x=Zq7Lp2Vb%d" '
+    'id="id3c81d07aa" tabindex="0" type="submit">Post-Box</ing-button>'
+    '<ing-button role="link" outline="" font16="" indigo="" '
+    'href="./postbox_benachrichtigungen?x=Zq7Lp2Vb%d" id="id9b25e6f10" tabindex="0" '
+    'type="submit">Benachrichtigungen</ing-button>'
+    '</span>'
+    '<span slot="secondary" role="listitem"><span class="function-panel__close">'
+    '<button class="panel__close u-visible-sm" type="button" aria-label="Schliessen">x</button>'
+    '</span><span class="function-panel__delegates">'
+    '<a href="javascript:;"> Post-Box </a><a href="javascript:;"> Benachrichtigungen </a>'
+    '</span></span></function-panel>')
+
+
+def test_oberstks_function_panel_is_no_row_and_every_account_is_read(bank):
+    bank.above = PANEL
+    every_account_read(bank)
+    assert not any("Zq7Lp2Vb" in url for _m, url in bank.requests)
+
+
+def test_oberstks_function_panel_is_counted_as_buttons_and_script_links(bank):
+    bank.above = PANEL
+    bank.tab_page.goto(site.URLS["documents"])
+    census = site.postbox_census(bank.tab_page)
+    assert census["account_tab_bars"] == 1 and census["account_tab_section_bars"] == 0
+    # Only the Post-Box button links to the list's own page.
+    assert census["account_tab_button_links"] == 1
+    assert census["account_tab_button_rows"] == 0
+    assert census["account_tab_script_links"] == 2
+    text = str(census)
+    for word in ACCOUNTS + ["Post-Box", "Zq7Lp2Vb", "ing-button", "javascript"]:
+        assert word not in text
+
+
+def test_account_tabs_drawn_as_ing_buttons_are_said_and_counted(bank):
+    bank.bar = "ing-buttons"
+    rows = listing(bank)
+    assert {r["tab"] for r in rows} == {""}
+    assert site.no_account_tabs() == ["postbox"]
+    assert bank.tab_page.evaluate("window.clicked") is False
+    census = site.postbox_census(bank.tab_page)
+    assert census["account_tab_bars"] == 0
+    assert census["account_tab_button_links"] == 3
+    assert census["account_tab_button_rows"] == 1

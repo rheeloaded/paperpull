@@ -13,8 +13,8 @@ the difference.
 
 It never moves money, trades, changes settings, submits forms or confirms
 dialogs. A row the Postbox marks unread is downloaded too unless
-include_unread is false, and whether fetching a document marks it read in
-ING has not been checked. Record observes the account holder's own
+include_unread is false. One contributor reports that fetching a document
+leaves it unread in ING (#169), not yet checked after a reload. Record observes the account holder's own
 actions, and Diagnose is passive.
 """
 from __future__ import annotations
@@ -612,7 +612,42 @@ _TABS_JS = r"""(a) => {
       loose += 1;
     }
   }
-  return {list: true, loose, found, bars};
+  // Counted only, never read as tabs (#169). ING draws its section switch
+  // with ing-button elements carrying an href, and delegate links to
+  // javascript, which no row above holds. So a page whose account tabs
+  // are drawn that way shows here rather than as no tabs at all.
+  let buttons = 0, buttonRows = 0, scripts = 0;
+  const buttonBoxes = new Map();
+  // A count can never cost a read, so whatever goes wrong here leaves the
+  // counts unanswered (null) and the bars as read above.
+  try {
+  for (const el of document.querySelectorAll("[href]")) {
+    if (!outside(el) || !above(el)) continue;
+    const raw = String(el.getAttribute("href") || "");
+    // An icon's <use href="#..."> and any other link to a fragment.
+    if (el.namespaceURI !== "http://www.w3.org/1999/xhtml" || raw.trim().startsWith("#")) {
+      continue;
+    }
+    if (el.tagName === "A") {
+      if (/^\s*javascript:/i.test(raw)) scripts += 1;
+      continue;
+    }
+    if (["LINK", "AREA", "BASE"].includes(el.tagName)) continue;
+    let u;
+    try { u = new URL(raw, location.href); } catch (e) { continue; }
+    if (u.origin !== location.origin || pathOf(u.pathname) !== here || u.search.length < 2) {
+      continue;
+    }
+    buttons += 1;
+    if (el.parentElement && shown(el)) {
+      buttonBoxes.set(el.parentElement, (buttonBoxes.get(el.parentElement) || 0) + 1);
+    }
+  }
+  for (const n of buttonBoxes.values()) if (n >= 2) buttonRows += 1;
+  } catch (e) {
+    return {list: true, loose, found, bars, buttons: null, buttonRows: null, scripts: null};
+  }
+  return {list: true, loose, found, bars, buttons, buttonRows, scripts};
 }"""
 
 # The words of ING's sections, which it draws as a row of links like the
@@ -879,6 +914,12 @@ def _read_bars(seen) -> Optional[dict]:
                      "mixed": held > 0 and any(k != _SECTION for k in kinds)})
     accounts = [b for b in bars if not b["section"]]
     return {"list": seen.get("list") is not False, "loose": seen["loose"],
+            # Facts of every row read, for the failure file only, never a
+            # decision (_row_facts), and the other links counted beside.
+            "row_facts": _row_facts(bars),
+            "buttons": _count_or_none(seen.get("buttons")),
+            "button_rows": _count_or_none(seen.get("buttonRows")),
+            "scripts": _count_or_none(seen.get("scripts")),
             "sections": len(bars) - len(accounts), "accounts": accounts,
             "mixed": sum(1 for b in bars if b["mixed"]),
             # Each row's labels holding a section word, in page order, and
@@ -888,6 +929,48 @@ def _read_bars(seen) -> Optional[dict]:
                                if is_section(t["label"])],
             # Bars past _MAX_BARS, not read, so maybe accounts.
             "bars": len(accounts) + seen["found"] - len(bars)}
+
+
+# A label that is a badge count alone, "2", "99+" or "(3)".
+_COUNT_LABEL = re.compile(r"[(\[]?\s*\d+\+?\s*[)\]]?")
+
+
+def _count_or_none(n) -> Optional[int]:
+    """A count the script answered, or None when it answered none, which
+    leaves only that fact out and never the read."""
+    return min(n, _CENSUS_LIMIT) if _whole(n) else None
+
+
+def _row_facts(bars: list) -> List[dict]:
+    """What each row read says of itself beside the others, in page order,
+    as numbers only (#169). Its links, those marked, its labels that are
+    empty or a badge count alone, its links and labels that another row
+    also shows, and how many other rows share the classes all its links
+    carry. Two rows of the same accounts, or a row of counts, then show
+    for what they are without a word of the page."""
+    shown = bars[:20]
+    hrefs = [{t["href"] for t in b["tabs"] if t["href"]} for b in bars]
+    labels = [{t["label"].casefold() for t in b["tabs"] if t["label"]} for b in bars]
+    common = []
+    for b in bars:
+        sets = [frozenset(t["classes"]) for t in b["tabs"]]
+        common.append(frozenset.intersection(*sets) if sets else frozenset())
+    facts = []
+    for i, b in enumerate(shown):
+        others = [j for j in range(len(bars)) if j != i]
+        other_hrefs = set().union(*(hrefs[j] for j in others)) if others else set()
+        other_labels = set().union(*(labels[j] for j in others)) if others else set()
+        facts.append({
+            "links": min(b["count"], _CENSUS_LIMIT),
+            "marked": sum(1 for t in b["tabs"] if t["marked"]),
+            "empty": sum(1 for t in b["tabs"] if not t["label"]),
+            "counts": sum(1 for t in b["tabs"] if _COUNT_LABEL.fullmatch(t["label"])),
+            "repeated_links": sum(1 for t in b["tabs"] if t["href"] in other_hrefs),
+            "repeated_labels": sum(1 for t in b["tabs"]
+                                   if t["label"] and t["label"].casefold() in other_labels),
+            "same_classes": sum(1 for j in others if common[i] and common[j] == common[i]),
+        })
+    return facts
 
 
 def _bar_facts(read: dict) -> dict:
@@ -900,7 +983,18 @@ def _bar_facts(read: dict) -> dict:
             "marked_per_row": [sum(1 for t in b["tabs"] if t["marked"]) for b in shown],
             # Every row read, section rows too, so a switch whose words are
             # not known shows as rows of noughts. Numbers only.
-            "section_labels_per_row": [min(n, _CENSUS_LIMIT) for n in read["held"][:20]]}
+            "section_labels_per_row": [min(n, _CENSUS_LIMIT) for n in read["held"][:20]],
+            # Every row read, section rows too, in page order (_row_facts).
+            "rows_not_read": min(read["loose"], _CENSUS_LIMIT),
+            **{f"{name}_in_each_row": [r[key] for r in read["row_facts"]]
+               for name, key in (("links", "links"), ("marked", "marked"),
+                                 ("empty_labels", "empty"), ("count_labels", "counts"),
+                                 ("same_links", "repeated_links"),
+                                 ("same_labels", "repeated_labels"),
+                                 ("same_classes", "same_classes"))},
+            "button_links": read["buttons"],
+            "button_rows": read["button_rows"],
+            "script_links": read["scripts"]}
 
 
 def _set_aside_home(read: dict) -> None:
@@ -940,6 +1034,12 @@ def _tabs_or_why(page) -> tuple:
     if read is None:
         return None, _noted(_STRANGE)
     _last_facts.update(_bar_facts(read))
+    # Which list the bars were read on, a fixed word (_list_area).
+    try:
+        area = _list_area(page.url or "")
+    except Exception:
+        area = None
+    _last_facts["read_on"] = Fixed(area or "other")
     _set_aside_home(read)
     if read["mixed"]:
         # Never read as accounts, a section link among them, and never
@@ -968,6 +1068,26 @@ def _tabs_or_why(page) -> tuple:
         return None, _noted("two account tabs carry the same name")
     return {"list": True, "labels": labels, "hrefs": [t["href"] for t in tabs],
             "selected": _selected_of(tabs)}, ""
+
+
+def survey_tab_facts(page) -> dict:
+    """The tab facts a failure file keeps (_bar_facts and read_on), of the
+    page on screen, for the support report Diagnose writes (#169). Numbers
+    and fixed words only, under failure's twenty keys a level. Nothing is
+    decided from them, and {} when the tabs cannot be read at all."""
+    try:
+        read = _read_bars(_evaluate_tabs(page))
+    except Exception:
+        return {}
+    if read is None:
+        return {}
+    facts = _bar_facts(read)
+    try:
+        area = _list_area(page.url or "")
+    except Exception:
+        area = None
+    facts["read_on"] = Fixed(area or "other")
+    return facts
 
 
 def account_tabs(page) -> dict:
@@ -1286,6 +1406,11 @@ def _accounts(page, source: str) -> List[str]:
     list by its plain address."""
     _open_area(page, source, again=True)
     bar = _home_bar(page)
+    if bar is not None and not bar["labels"]:
+        # No row of account tabs at all, which Discover says rather than
+        # pass over (no_account_tabs). Tabs seen and not read are noted
+        # by why instead (tabs_not_read).
+        _listing.setdefault("no_tabs", []).append(source)
     if not bar or not bar["labels"]:
         return [""]
     return [""] + [label for i, label in enumerate(bar["labels"]) if i != bar["selected"]]
@@ -1350,7 +1475,7 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     if (navigate and not fresh and _listing.get("rows") is not None
             and _listing.get("key") == key and now - _listing.get("at", 0) < LISTING_SECONDS):
         return _listing["rows"]
-    _listing.update(undated=0, skipped=dict.fromkeys(SKIPS, 0), accounts=[])
+    _listing.update(undated=0, skipped=dict.fromkeys(SKIPS, 0), accounts=[], no_tabs=[])
     if navigate:
         _listing.pop("rows", None)
         sources = ["postbox", "archive"] if key[1] else ["postbox"]
@@ -1403,6 +1528,13 @@ def accounts_read() -> List[int]:
     account first and then each tab in the order the page shows them. One
     number for a Postbox with no account tabs."""
     return [int(n) for n in (_listing.get("accounts") or [])]
+
+
+def no_account_tabs() -> List[str]:
+    """The lists ("postbox", "archive") the last listing found no row of
+    account tabs on at all, so only the account they open on was read
+    there. A page with tabs this app could not read is not one of them."""
+    return list(_listing.get("no_tabs") or [])
 
 
 def skipped() -> dict:
@@ -1879,6 +2011,11 @@ def _tab_census(page) -> dict:
             Fixed("account_tab_links_per_bar"): facts["links_per_row"],
             Fixed("account_tab_marked_per_bar"): facts["marked_per_row"],
             Fixed("account_tab_section_labels_per_bar"): facts["section_labels_per_row"],
+            **{Fixed("account_tab_" + key): facts[key] for key in (
+                "links_in_each_row", "marked_in_each_row", "empty_labels_in_each_row",
+                "count_labels_in_each_row", "same_links_in_each_row",
+                "same_labels_in_each_row", "same_classes_in_each_row",
+                "button_links", "button_rows", "script_links")},
             Fixed("account_tabs"): min(one["count"], _CENSUS_LIMIT) if one else 0,
             Fixed("account_tabs_marked"): (sum(1 for t in one["tabs"] if t["marked"])
                                            if one else 0),

@@ -1171,3 +1171,98 @@ def test_a_capped_count_badge_beside_a_section_word_is_a_count(label):
 def test_a_name_beside_a_section_word_and_a_capped_count_is_still_mixed():
     label = site.tab_label("Postbox Mia 99+")
     assert not site.is_section(label) and site.holds_section_word(label)
+
+
+# -- a Postbox with no account tabs says so, and the bar facts say enough (#169) -------
+#
+# OberstK's 0.72.0 file counted a row of three links, one marked, and a row
+# of two, none marked, that was not his section switch (that switch is
+# drawn with ing-button elements and javascript links, which are no row).
+# What the second row is was not told, so the failure file now says per row
+# what settles it, by number only.
+
+NO_TABS = ("ING showed no account tabs above the Postbox, so the account it opens on was read, "
+           "as always. With one account in ING that is all there is and nothing is wrong.")
+
+
+def test_a_postbox_with_no_account_tabs_says_only_its_own_account_was_read(home):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    code, said = home.run("--discover")
+    assert code == 0 and home.stopped is None, said
+    assert NO_TABS in said
+    assert "Only the account the Postbox opens on was read, since" not in said
+    assert not list((home.out / "Diagnostics").glob("failure-*.json"))
+    assert names_said(said) == []
+
+
+def test_no_notice_of_missing_tabs_when_every_tab_is_read(home):
+    three_accounts(home)
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert "ING shows 3 accounts as tabs" in said
+    assert NO_TABS not in said
+
+
+def test_no_notice_of_missing_tabs_when_tabs_are_seen_but_not_read(home):
+    three_accounts(home)
+    home.bank.bars = 2
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert "Only the account the Postbox opens on was read, since" in said
+    assert NO_TABS not in said
+
+
+def _pill(label, href, marked=False, classes=("pill",)):
+    return {"label": label, "href": href, "marked": marked, "classes": list(classes)}
+
+
+def test_the_failure_file_says_per_row_what_settles_a_second_row(home):
+    """A row of the three accounts and a second row repeating the two the
+    Postbox does not open on, drawn another way, as OberstK's counts fit."""
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    own, mia, leo = (POSTBOX + "?x=Qa8zR3", POSTBOX + "?x=Wm4kP9", POSTBOX + "?x=Tc7nB2")
+    home.bank.answer = {"list": True, "loose": 1, "found": 2, "bars": [
+        {"count": 3, "tabs": [_pill(OWN, own, True, ("pill", "pill--active")),
+                              _pill(MIA, mia), _pill(LEO, leo)]},
+        {"count": 2, "tabs": [_pill(MIA, mia, classes=("menu-entry",)),
+                              _pill(LEO, leo, classes=("menu-entry",))]}]}
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    tabs = failure_file(home)["extra"]["tabs"]
+    assert tabs["why"] == "two rows of account tabs"
+    assert tabs["read_on"] == "postbox"
+    assert tabs["rows_not_read"] == 1
+    assert tabs["links_in_each_row"] == [3, 2]
+    assert tabs["marked_in_each_row"] == [1, 0]
+    assert tabs["empty_labels_in_each_row"] == [0, 0]
+    assert tabs["count_labels_in_each_row"] == [0, 0]
+    assert tabs["same_links_in_each_row"] == [2, 2]
+    assert tabs["same_labels_in_each_row"] == [2, 2]
+    assert tabs["same_classes_in_each_row"] == [0, 0]
+    # The stand-in answers no other links, so those facts are left out alone.
+    assert (tabs["button_links"], tabs["button_rows"], tabs["script_links"]) == (None,) * 3
+    text = json.dumps(failure_file(home))
+    for leak in ("Qa8zR3", "Wm4kP9", "Tc7nB2", "pill", "menu-entry", "x="):
+        assert leak not in text
+    assert names_said(text) == []
+
+
+def test_the_failure_file_counts_empty_and_count_only_labels_and_alike_rows(home):
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.answer = {"list": True, "loose": 0, "found": 2, "buttons": 3, "buttonRows": 1,
+                        "scripts": 2, "bars": [
+        {"count": 3, "tabs": [_pill(OWN, POSTBOX + "?x=a1", True), _pill(MIA, POSTBOX + "?x=a2"),
+                              _pill(LEO, POSTBOX + "?x=a3")]},
+        {"count": 2, "tabs": [_pill("", POSTBOX + "?x=b1"), _pill("99+", POSTBOX + "?x=b2")]}]}
+    code, said = home.run("--discover")
+    assert code == 0, said
+    tabs = failure_file(home)["extra"]["tabs"]
+    assert tabs["why"] == "two rows of account tabs"
+    assert tabs["empty_labels_in_each_row"] == [0, 1]
+    assert tabs["count_labels_in_each_row"] == [0, 1]
+    assert tabs["same_links_in_each_row"] == [0, 0]
+    assert tabs["same_labels_in_each_row"] == [0, 0]
+    assert tabs["same_classes_in_each_row"] == [1, 1]
+    assert (tabs["button_links"], tabs["button_rows"], tabs["script_links"]) == (3, 1, 2)

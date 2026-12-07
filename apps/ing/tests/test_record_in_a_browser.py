@@ -117,6 +117,14 @@ def test_postbox_census_counts_shapes_without_clicking_or_returning_values(page)
         "account_tab_links_per_bar": [],
         "account_tab_marked_per_bar": [],
         "account_tab_section_labels_per_bar": [],
+        "account_tab_links_in_each_row": [], "account_tab_marked_in_each_row": [],
+        "account_tab_empty_labels_in_each_row": [],
+        "account_tab_count_labels_in_each_row": [],
+        "account_tab_same_links_in_each_row": [],
+        "account_tab_same_labels_in_each_row": [],
+        "account_tab_same_classes_in_each_row": [],
+        "account_tab_button_links": 0, "account_tab_button_rows": 0,
+        "account_tab_script_links": 0,
     }
     assert page.url == before and page.evaluate("window.clicked") is False
     assert "May Price" not in str(census) and "private-account-id" not in str(census)
