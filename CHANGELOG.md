@@ -16,6 +16,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Such an id is now read, and its bill is saved under it. An id of any
   other form, with small letters, a dash, a dot or another length, still
   stops the list as before, and bills already saved keep their keys.
+- **Ziply Fiber takes a bill's PDF address that names its source (#251,
+  thanks @crazyhorse90210).** The same accounts write one more part in
+  each bill's PDF address, its source. An address with exactly one source
+  of letters and digits is now taken as the bill's own, and the PDF is
+  asked for with that source. Any other added part still stops the list,
+  and the failure file then says what the source looks like, never what
+  it is.
 
 ## [0.73.0] - 2026-11-30
 
