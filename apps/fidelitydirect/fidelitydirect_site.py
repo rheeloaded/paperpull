@@ -244,7 +244,11 @@ _GET_JSON = """async ({url, origin, accountsOnly}) => {
                 : null};
         }
     }
-    return {status: response.status, json};
+    // Only whether a paging header came, never its value. The API must
+    // expose a header for the page to see it, so false can mean hidden.
+    const paging = {link: response.headers.get('link') !== null,
+                    total: response.headers.get('x-total-count') !== null};
+    return {status: response.status, json, paging};
 }"""
 
 
@@ -254,6 +258,7 @@ def _get_json(page, url: str, query=None) -> dict:
     if not is_safe_url(page.url) or looks_signed_out(page):
         raise SessionExpired("Sign in to Fidelity Direct in the browser window.")
     accounts_only = url == SESSION_URL
+    is_list = url == API_BASE + "/search"
     if query:
         url += "?" + urlencode(query)
     result = intake.evaluate(page, _GET_JSON, {"url": url, "origin": BASE, "accountsOnly": accounts_only})
@@ -263,6 +268,12 @@ def _get_json(page, url: str, query=None) -> dict:
         raise MailboxUnavailable("Fidelity Direct is temporarily unavailable.")
     if result["status"] != 200 or not isinstance(result["json"], dict):
         raise MailboxUnread("Fidelity Direct did not return a usable response.")
+    if is_list:
+        # A Link or X-Total-Count header says the list pages, and an
+        # answer that does not say whether one came is not taken as whole.
+        paging = result.get("paging")
+        if not isinstance(paging, dict) or paging.get("link") is not False                 or paging.get("total") is not False:
+            raise MailboxUnread("The Fidelity Direct mailbox answer may be one page of more.")
     return result["json"]
 
 
@@ -281,13 +292,25 @@ PAGES_KEYS = ("totalPages",)
 KNOWN_ANSWER_KEYS = frozenset((LIST_KEY,) + TOTAL_KEYS + MORE_KEYS + LAST_KEYS + PAGES_KEYS)
 # Read in a key's name lowercased with only its letters kept, so
 # next_page_token and nextPageToken read alike.
-PAGING_WORDS = ("page", "next", "cursor", "more", "offset", "limit", "size", "total",
-                "count", "last", "continuation", "token", "scroll", "after", "before")
+# "pag" for pagination and paging, "link" for a next link (HAL's _links).
+PAGING_WORDS = ("pag", "next", "cursor", "more", "offset", "limit", "size", "total",
+                "last", "continuation", "token", "scroll", "after", "before", "link")
+# "count" only as a word of the name's own, count, itemCount or result_count,
+# never inside accounts, accountId or discount. A count of unread or new
+# messages counts messages, not pages.
+NOT_A_PAGE_COUNT = {"unread", "read", "unseen", "new", "neu"}
+
+
+def _words_of(key) -> list:
+    return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", str(key))]
 
 
 def _speaks_of_paging(key) -> bool:
     letters = re.sub(r"[^a-z]", "", str(key).lower())
-    return any(word in letters for word in PAGING_WORDS)
+    if any(word in letters for word in PAGING_WORDS):
+        return True
+    words = _words_of(key)
+    return "count" in words and not NOT_A_PAGE_COUNT & set(words)
 
 # A row field whose name says whether a message was read, for Diagnose only.
 # Nothing is decided by it (see the app README, a download may mark a
@@ -323,11 +346,21 @@ def _note_answer(response: dict) -> None:
     }
 
 
-def _check_whole(response: dict, rows: int) -> None:
-    """Raise unless nothing in the answer says there is more than its rows."""
-    if any(_speaks_of_paging(k) for k in set(map(str, response)) - KNOWN_ANSWER_KEYS):
-        raise MailboxUnread("The Fidelity Direct mailbox answer holds a key that may name "
-                            "a next page, so the list may be one page of more.")
+def _check_whole(response: dict, rows: int, inside: bool = False) -> None:
+    """Raise unless nothing in the answer says there is more than its rows.
+    An unknown key whose value is an object, or a list of objects, is read
+    the same way one level down, since paging often sits in a pagination,
+    meta or _links object."""
+    for key in set(map(str, response)) - KNOWN_ANSWER_KEYS:
+        if _speaks_of_paging(key):
+            raise MailboxUnread("The Fidelity Direct mailbox answer holds a key that may name "
+                                "a next page, so the list may be one page of more.")
+        if inside:
+            continue
+        value = response.get(key)
+        for held in (value if isinstance(value, list) else [value]):
+            if isinstance(held, dict):
+                _check_whole(held, rows, inside=True)
     for key in TOTAL_KEYS:
         n = _count(response.get(key))
         if n is not None and n > rows:

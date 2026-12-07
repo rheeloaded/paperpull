@@ -85,3 +85,23 @@ def test_any_other_answer_comes_back_whole(page):
                           {"url": API + "/api/account-mailbox/search", "origin": PORTAL,
                            "accountsOnly": False})
     assert got["json"]["firstName"] == "Dana"
+
+
+def test_the_page_says_whether_a_paging_header_came(page):
+    """Only yes or no for Link and X-Total-Count, read where the API lets
+    the page see them, never their values."""
+    def headed(route):
+        if route.request.method == "OPTIONS":
+            route.fulfill(status=204, headers=CORS)
+        else:
+            route.fulfill(status=200, headers={
+                **CORS, "Content-Type": "application/json", "Link": '</x?page=2>; rel="next"',
+                "X-Total-Count": "500", "Access-Control-Expose-Headers": "Link, X-Total-Count"},
+                body=json.dumps({"documents": []}))
+    page.context.route(API + "/headed", headed)
+    got = intake.evaluate(page, site._GET_JSON, {"url": API + "/headed", "origin": PORTAL,
+                                                 "accountsOnly": False})
+    assert got["paging"] == {"link": True, "total": True}
+    plain = intake.evaluate(page, site._GET_JSON, {"url": API + "/api/x", "origin": PORTAL,
+                                                   "accountsOnly": False})
+    assert plain["paging"] == {"link": False, "total": False}

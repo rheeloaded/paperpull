@@ -319,7 +319,8 @@ def test_discovery_uses_the_unlimited_endpoint_and_keeps_same_title_documents(tm
         assert arg["url"] == site.API_BASE + "/search"
         assert arg["origin"] == site.BASE
         assert "credentials: 'include'" in js and "redirect: 'error'" in js
-        return {"status": 200, "json": {"documents": docs}}
+        return {"status": 200, "json": {"documents": docs},
+                "paging": {"link": False, "total": False}}
 
     monkeypatch.setattr(site.intake, "evaluate", evaluate)
     assert app.cmd_discover() == 2
@@ -487,7 +488,8 @@ def test_only_the_session_answer_is_cut_to_its_accounts(monkeypatch, url, cut):
 
     def evaluate(tab, js, arg):
         asked.append(arg["accountsOnly"])
-        return {"status": 200, "json": {"accounts": [], "documents": []}}
+        return {"status": 200, "json": {"accounts": [], "documents": []},
+                "paging": {"link": False, "total": False}}
     monkeypatch.setattr(site.intake, "evaluate", evaluate)
     site._get_json(Page("https://direct.fidelity.de/secure/postfach"), url,
                    {"id": "x"} if url.endswith("download") else None)
@@ -612,3 +614,69 @@ def test_a_key_that_does_not_stop_the_list_is_still_named_as_its_shape(tmp_path,
     assert len(info["answer_keys"]) == 2 and "zqxStamp" not in written
     assert "2026-12-07" not in written
     assert set(app._answer_extra()["answer_keys"]) and len(app._answer_extra()["answer_keys"]) == 2
+
+
+# -- paging said inside another object, or in a header -------------------------
+
+@pytest.mark.parametrize("extra", [
+    {"pagination": {"page": 0, "totalPages": 5}},
+    {"paging": {"next": "/x"}},
+    {"meta": {"total": 500}},
+    {"_links": {"next": {"href": "/x"}}},
+    {"links": {"next": "/x"}},
+    {"result": {"hasMore": True}},
+    {"result": [{"hasMore": True}]},
+    {"meta": {"cursor": "c2"}},
+    {"meta": {"last": False}},
+    {"meta": {"itemCount": 7}},
+])
+def test_paging_said_one_level_inside_another_key_stops(monkeypatch, extra):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")], **extra})
+    with pytest.raises(site.MailboxUnread):
+        site.collect_documents(None)
+
+
+@pytest.mark.parametrize("extra", [
+    {"meta": {"total": 1, "status": "OK"}},
+    {"result": {"hasMore": False}},
+    {"info": [{"code": "A1"}]},
+    {"accounts": [{"accountId": "A1"}]},
+    {"accountId": "A1"},
+    {"discount": 0},
+    {"unreadCount": 4},
+    {"meta": {"unreadCount": 4}},
+])
+def test_a_key_that_only_holds_count_inside_a_word_is_read(monkeypatch, extra):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")], **extra})
+    assert [d["document_id"] for d in site.collect_documents(None)] == ["one"]
+
+
+@pytest.mark.parametrize("extra", [{"itemCount": 3}, {"resultCount": 1}, {"count": 2}])
+def test_a_count_as_a_word_of_its_own_stops(monkeypatch, extra):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")], **extra})
+    with pytest.raises(site.MailboxUnread):
+        site.collect_documents(None)
+
+
+@pytest.mark.parametrize("headers, stops", [
+    ({"link": False, "total": False}, False),
+    ({"link": True, "total": False}, True),
+    ({"link": False, "total": True}, True),
+])
+def test_a_paging_header_on_the_list_stops_it(monkeypatch, headers, stops):
+    page = Page("https://direct.fidelity.de/secure/postfach")
+    monkeypatch.setattr(site.intake, "evaluate", lambda tab, js, arg: {
+        "status": 200, "json": {"documents": [entry("one")]}, "paging": headers})
+    if stops:
+        with pytest.raises(site.MailboxUnread):
+            site.collect_documents(page)
+    else:
+        assert len(site.collect_documents(page)) == 1
+
+
+def test_a_list_answer_that_says_nothing_of_its_headers_stops(monkeypatch):
+    page = Page("https://direct.fidelity.de/secure/postfach")
+    monkeypatch.setattr(site.intake, "evaluate", lambda tab, js, arg: {
+        "status": 200, "json": {"documents": [entry("one")]}})
+    with pytest.raises(site.MailboxUnread):
+        site.collect_documents(page)
