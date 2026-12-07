@@ -167,9 +167,14 @@ BILLING_CANDIDATES = [
     f"{BASE}/acctmgmt/overview",
 ]
 # The bill history, read off the billing center's "See bill history" link
-# in the second survey, and the API the page calls to fill it.
+# in the second survey, and the API the page calls to fill it. By the
+# diagnose of 0.73.0 the call had moved under one more path segment, and
+# the pattern written for its September path heard nothing, so Discover
+# listed no bill at all (#287). Any path ending in v1/billandpaymenthistory
+# is taken now. The page's own address has no v1, and the answer still has
+# to carry content.historyList to give a bill.
 HISTORY_URL = f"{BASE}/acctmgmt/billing/billandpaymenthistory?filter=bill"
-HISTORY_API_RE = re.compile(r"/msapi/webbillexpms/v1/billandpaymenthistory\b", re.I)
+HISTORY_API_RE = re.compile(r"/v1/billandpaymenthistory(?=$|[?#])", re.I)
 # The two buttons that fetch a bill's PDF, exact text from the survey. The
 # slash is written \/ because Playwright ends a pattern handed to a locator
 # at a bare one and the locator then raises, which kept View/print PDF from
@@ -706,30 +711,23 @@ def _period_end(text: str, newest_year: int, prev_month: Optional[int]) -> Tuple
     return f"{year:04d}-{month:02d}-{day:02d}", month
 
 
-def _history_from_buttons(page) -> List[dict]:
-    """The history page's own bill buttons, when the API was not seen."""
+def _history_from_buttons(page, today=None) -> List[dict]:
+    """The history page's own bill buttons, when the API was not seen.
+    Read and dated by the words on them, exactly as download_bill reads
+    and dates them, so a bill listed here is the one Download finds. This
+    used to match the buttons' accessible name, which round three found
+    reads nothing like their face, and in the diagnose of 0.73.0 it read
+    none of the eight showing (#287)."""
     from datetime import date as _date
-    out = []
-    today = _date.today()
-    year = today.year
-    prev = None
+    today = today or _date.today()
+    texts = []
     try:
-        loc = page.get_by_role("button", name=BILL_BUTTON_RE)
+        loc = _period_buttons(page)
         for i in range(min(loc.count(), 60)):
-            text = (loc.nth(i).inner_text(timeout=800) or "").strip()
-            if not _PERIOD_RE.search(text):
-                continue
-            if prev is None:
-                first = _MONTHS[_PERIOD_RE.search(text).group(3)[:3].lower()]
-                if first > today.month:
-                    year -= 1
-            iso, prev = _period_end(text, year, prev)
-            if iso:
-                year = int(iso[:4])
-                out.append({"date": iso, "hint": "", "start": ""})
+            texts.append((loc.nth(i).inner_text(timeout=800) or "").strip())
     except Exception as e:
         log.info("history buttons: %s", e)
-    return out
+    return [{"date": iso, "hint": "", "start": ""} for _, _, iso in _date_texts(texts, today)]
 
 
 def goto_history(page, capture: Optional[list] = None) -> bool:
