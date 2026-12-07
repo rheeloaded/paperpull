@@ -242,7 +242,13 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"\bfreigeb|\bfreigabe|\bbest(ae|ä)tig|\bzustimm|\bakzeptier|"
     r"\b(ae|ä)nder|\bbearbeit|\bl(oe|ö)sch|\bentfern|\barchivier|\beinricht|"
     r"\baktivier|deaktivier|\babschlie(ss|ß)|\bhinzuf(ue|ü)g|\banlegen\b|"
-    r"als\s+gelesen|gelesen\s+markier|\bfreistellungsauftrag\s+(erteilen|anlegen|(ae|ä)ndern)|"
+    r"als\s+gelesen|gelesen\s+markier|"
+    # A document's read state, whether it is shown and where it is kept,
+    # German and English, in any order and form. Marking anything is
+    # refused, since a mark is a state the bank keeps.
+    r"markier|kennzeichn|\b(un)?gelesen|\bunread\b|\bmark(s|ed|ing)?\b|"
+    r"ausblend|\bhid(e|es|den|ing)\b|verschieb|\bmov(e|es|ed|ing)\b|"
+    r"\bfreistellungsauftrag\s+(erteilen|anlegen|(ae|ä)ndern)|"
     r"\bkontowecker|\bbenachrichtigung|"
     r"\babmeld|\bpasswort|\bkennwort|\bger(ae|ä)t|\badresse\b|\be-?mail\b|"
     r"\btelefon|\bhandynummer|pers(oe|ö)nliche\s+daten|\beinstellung|"
@@ -501,7 +507,9 @@ def parse_date(value) -> str:
 # record of them. Nothing is pressed and nothing is guessed. A fetch the app
 # makes from inside the page lands in the same record, so the app counts the
 # addresses it fetched in the tab itself (_GET_JS), under a symbol no page
-# script names, and those are taken off again here (_calls_in). The count
+# script names, and those are taken off again here (_calls_in). A fetch is
+# counted only when the record grew by its entry, since a full record adds
+# none and the count would then take off one of the page's calls. The count
 # lives as long as the record does, across runs, and goes with it when the
 # tab loads another page.
 _LIST_CALLS_JS = r"""() => {
@@ -629,19 +637,36 @@ _GET_JS = r"""async ({url, accept}) => {
   if (target.protocol !== 'https:' || target.host !== 'www.consorsbank.de') {
     throw new Error('Refusing an off-host request');
   }
+  // This fetch is counted as the app's own only once the record holds one
+  // more entry of its address than before it. A full record adds none, and
+  // a count with no entry behind it would take off one of the page's.
+  const before = performance.getEntriesByName(target.href).length;
+  const counted = async () => {
+    for (let i = 0; i < 3; i++) {
+      if (performance.getEntriesByName(target.href).length > before) {
+        const key = Symbol.for('paperpull.consorsbank.own');
+        const own = window[key] || (window[key] = {});
+        own[target.href] = (own[target.href] || 0) + 1;
+        return;
+      }
+      await new Promise(done => setTimeout(done, 0));
+    }
+  };
   const r = await fetch(target.href, {method: 'GET', credentials: 'include',
                                       headers: {'Accept': accept}, redirect: 'manual'});
-  const key = Symbol.for('paperpull.consorsbank.own');
-  const own = window[key] || (window[key] = {});
-  own[target.href] = (own[target.href] || 0) + 1;
-  if (r.type === 'opaqueredirect') return {status: 0, redirected: true, ct: '', cd: ''};
+  if (r.type === 'opaqueredirect') {
+    await counted();
+    return {status: 0, redirected: true, ct: '', cd: ''};
+  }
   const ct = r.headers.get('content-type') || '';
   const cd = r.headers.get('content-disposition') || '';
   if (r.status !== 200) {
     try { if (r.body) await r.body.cancel(); } catch (e) {}
+    await counted();
     return {status: r.status, ct, cd};
   }
   const buf = await ppRead(r);
+  await counted();
   if (ct.includes('json')) {
     let j = null;
     try { j = JSON.parse(new TextDecoder().decode(buf)); } catch (e) {}

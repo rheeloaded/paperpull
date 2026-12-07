@@ -125,6 +125,29 @@ def test_a_control_that_names_no_document_is_refused(name):
     assert not site.is_safe_control(name)
 
 
+@pytest.mark.parametrize("name", [
+    # English, read state
+    "Mark document as unread", "Mark all documents as read", "Mark statement as read",
+    "Mark as unread", "Mark documents read", "Mark this statement unread",
+    "Mark all as read", "Mark selected documents as unread",
+    # German, read state, in any order and form
+    "Als gelesen markieren", "Als ungelesen markieren", "Dokument als gelesen markieren",
+    "Alle Dokumente als gelesen markieren", "Dokument als ungelesen markieren",
+    "Gelesen markieren", "Ungelesen markieren", "Als ungelesen kennzeichnen",
+    "Markieren als gelesen", "Markierung als ungelesen", "Dokument markieren",
+    # Hide, move, archive, delete
+    "Dokument ausblenden", "Dokumente ausblenden", "Ausblenden", "Hide document",
+    "Hide statement", "Hide", "Dokument verschieben", "In Ordner verschieben",
+    "Move document", "Move to folder", "Dokument archivieren", "Archivieren",
+    "Archive document", "Archive statement", "Dokument löschen", "Dokument loeschen",
+    "Löschen", "Delete document", "Delete statement",
+])
+def test_a_control_that_changes_a_documents_state_or_place_is_refused(name):
+    assert not site.is_safe_control(name), name
+    assert not site.is_safe_control("Dokumente " + name), name
+    assert not site.is_safe_control(name + " PDF"), name
+
+
 def test_a_verb_stem_inside_another_word_is_not_a_refusal():
     assert site.is_safe_control("Kreditkartenabrechnung")   # "kredit" not alone
     assert site.is_safe_control("Wertpapierabrechnung Kauf")  # "Kauf" not alone
