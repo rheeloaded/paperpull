@@ -1,22 +1,30 @@
-"""Scalable Capital document downloader, a first shell for a tester (#170).
+"""Scalable Capital document downloader (local, supervised, #170).
 
 Usage:
     python scalable_docs.py --open-browser  open a sign-in window of its own
-    python scalable_docs.py --login         check the connection to that browser
-    python scalable_docs.py --record        record your own path to a document
+    python scalable_docs.py --login         check the mailbox answers
+    python scalable_docs.py --discover      list the mailbox's read documents
+    python scalable_docs.py --pilot         download the 5 newest, then stop
+    python scalable_docs.py --all           download everything in scope
+    python scalable_docs.py --resume        continue an interrupted run
+    python scalable_docs.py --verify        re-validate every saved PDF
     python scalable_docs.py --diagnose      survey the open page (no downloads)
+    python scalable_docs.py --record        record your own path to a document
 
-NOT BUILT YET. This first build opens Scalable Capital's site for you to sign
-in, and lets Record and Diagnose watch the page you leave open. Discover,
-Pilot and Run All say it is not built yet and stop, Resume says nothing has
-been listed yet, and nothing is listed or downloaded. A recording of one
-trip to a document is what the real app is built from
-(docs/testing-a-provider.md).
+Filters: --year YYYY  --start-date YYYY-MM-DD  --end-date YYYY-MM-DD
+         --max-docs N  --type "Tax Document"
 
-READ-ONLY. This build presses nothing on the broker's pages. It never buys
-or sells, pays, transfers or withdraws money, or changes any account
-setting. Everything stays on this machine. Nothing is sent to any external
-service.
+The documents of Scalable Capital's mailbox, built from a tester's recording
+and not run on an account yet. Sign in, open the mailbox in that window,
+and leave it open.
+
+READ-ONLY. This presses nothing on the broker's pages. It reloads the
+mailbox to hear the page's own list, and asks for a document's file from
+inside the signed-in page. A document the mailbox shows as unread is never
+opened or fetched, since opening one marks it read, and is left waiting
+for you to open it in Scalable first. It never buys or sells, pays,
+transfers or withdraws money, or changes any account setting. Everything
+stays on this machine. Nothing is sent to any external service.
 
 See the STATUS block in scalable_site.py for what is known.
 """
@@ -44,11 +52,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
-from paperpull_core import doc_types, receipt_pdf, scope
+from paperpull_core import delivery, doc_types, receipt_pdf, scope
 from paperpull_core import browser as browser_launcher
 import scalable_site as site
 from paperpull_core.models import State
-from paperpull_core.keys import account_component as _account_component
 from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
@@ -101,15 +108,17 @@ class Document:
 
     @property
     def key(self) -> str:
-        """Category, date, title and account. One Scalable Capital
-        sign-in can hold the person's own account and a child's
-        sub-account, whose documents can share a day, so the account is
-        what tells one from another. Which id, if any, a document
-        carries, and how two of one account and one day are told apart,
-        wait on the recording, so neither is keyed on yet. Nothing is
-        listed in this first build, so no key has been written."""
-        acct = _account_component(sanitize_component(self.account or ""))
-        return f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
+        """The mailbox's own id for the document, which the recording shows
+        on every row (#170). Two documents of one day, kind and account are
+        two ids, and a document keeps its id from run to run, so nothing
+        saved is taken again. Kept in this install's own records only, and
+        never printed, logged or written to a file that leaves. A record
+        written without an id falls back to its category, date, title and
+        account."""
+        if self.document_id:
+            return f"id:{self.document_id}"
+        return (f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:"
+                f"{sanitize_component(self.account or '')}")
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -208,13 +217,14 @@ class App:
             return self._work_page
         if self._cdp_mode:
             # Reuse the person's own tab on Scalable Capital's site, the page
-            # they left open for this. With none open, a tab of this run's
-            # own is opened, never a tab of another site (tabs.new_tab).
-            # Matched on the parsed host, never a substring, since
-            # "provider.com" in an address also matches
-            # "provider.com.phish.example".
+            # they left open for this, a tab on the mailbox before any other.
+            # With none open, a tab of this run's own is opened, never a tab
+            # of another site (tabs.new_tab). Matched on the parsed host,
+            # never a substring, since "provider.com" in an address also
+            # matches "provider.com.phish.example".
             live = [p for p in ctx.pages if not p.is_closed()]
             mine = [p for p in live if site.is_safe_url(p.url or "")]
+            mine = [p for p in mine if site.on_mailbox(p)] or mine
             self._work_page = tabs.pick(ctx, mine,
                                         site.looks_signed_out, self.config.get("cdp_url"))
         else:
@@ -264,14 +274,74 @@ class App:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
 
-    def not_built(self, e: Exception) -> None:
-        """Say that this first build reads nothing, and stop the run as one
-        that stopped, never as a clean run that found nothing. Nothing was
-        asked of the broker's pages (scalable_site.NotBuilt)."""
+    def stop_with(self, step: str, e: Exception) -> None:
+        """Say why the mailbox could not be read, write the failure file when
+        the page did something this app does not know, and stop the run as
+        one that stopped, never as a clean run that found nothing."""
+        self.progress.save(backup=True)
+        if isinstance(e, site.NotThere):
+            lines = ["The Scalable Capital tab is not on your mailbox, so nothing was "
+                     "asked of it. In that window, open the mailbox (Postfach), leave "
+                     "it there, and run this again."]
+        elif isinstance(e, site.SessionExpired):
+            self.stats["session_expired"] = 1
+            lines = ["Scalable Capital answered with a sign-in instead of your "
+                     "mailbox, so the session has ended. Sign in again in the open "
+                     "window, open the mailbox, and run this again."]
+        else:
+            # The page did something the recording did not show. Nothing
+            # was guessed at, and the failure file says what, in counts.
+            self.write_failure(step, getattr(e, "reason", "") or str(e),
+                               extra={"mailbox": site.last_counts()})
+            lines = ["The mailbox did not answer the way this app knows, because %s. "
+                     "Nothing was guessed at and nothing was saved for it. The failure "
+                     "file above says what the page did, as counts. Attach it to issue "
+                     "#170." % e]
         print()
-        for line in textwrap.wrap(str(e) or site.NOT_BUILT, width=72):
-            print(line)
+        for text in lines:
+            for line in textwrap.wrap(text, width=72):
+                print(line)
         raise SystemExit(0)
+
+    def list_changed(self, e: Exception) -> None:
+        """Stop the run because the mailbox, heard again for a document, did
+        not answer the way this app knows (ListStopped). Nothing is recorded
+        against the document. A Resume reads no list of its own, so it would
+        hear the same mailbox for its first document and stop again (#124),
+        and the run leaves as one whose list did not end whole, which only a
+        run that lists carries on from (listing.read_again_stopped)."""
+        self.write_failure("read the mailbox again",
+                           getattr(e, "reason", "") or "the mailbox did not answer",
+                           extra={"mailbox": site.last_counts()})
+        text = ("Scalable Capital's mailbox did not answer the way this app knows when "
+                "it was heard again for a document, because %s. Nothing was guessed at "
+                "and nothing was saved for it. The failure file above says what the page "
+                "did, as counts. Attach it to issue #170." % e)
+        print()
+        for i, line in enumerate(textwrap.wrap(text, width=69)):
+            print(("!! " if i == 0 else "   ") + line)
+        listing.read_again_stopped(self)
+
+    def say_waiting(self) -> None:
+        """Say what the mailbox holds that this run did not take, by count."""
+        c = site.last_counts()
+        unread, unsaid, other = c.get("unread", 0), c.get("unsaid", 0), c.get("other_portfolio", 0)
+        self.stats["unread_waiting"] = unread
+        if unread:
+            print()
+            for line in textwrap.wrap(
+                    "%d document(s) are unread in your Scalable Capital mailbox, so they "
+                    "wait for you. Opening one there marks it read, and PaperPull never "
+                    "changes anything in your account, so it never opens or fetches an "
+                    "unread document. Open them in the mailbox yourself, and the next "
+                    "run saves them." % unread, width=72):
+                print(line)
+        if unsaid:
+            print("%d document(s) were not taken, since the mailbox does not say whether "
+                  "they are read." % unsaid)
+        if other:
+            print("%d document(s) name a portfolio the mailbox's account does not list, "
+                  "so they were not taken." % other)
 
     # -- commands ----------------------------------------------------------
 
@@ -295,15 +365,13 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        # This first build downloads nothing, so the step after signing in
-        # is a recording of one trip to a document.
-        print("Sign in, keep the window OPEN, then")
-        print(f"{after_sign_in(record=True)}, and click your way to one document.")
+        print("Sign in, open your mailbox (Postfach), keep the window OPEN, then")
+        print(f"{after_sign_in()}.")
 
     def cmd_login(self):
-        """What the browser shows, and never a claim of a session. This first
-        build knows no shape of a signed-in Scalable Capital page, so it can
-        name a sign-in page or a check, and otherwise says it cannot tell."""
+        """Says a session is signed in only when the mailbox answered with
+        its account. Otherwise names a check, a sign-in page, a tab off the
+        site or off the mailbox, and claims nothing."""
         print("Checking the connection to your Scalable Capital browser...\n")
         page = self.page()
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
@@ -311,20 +379,32 @@ class App:
             # opened is sent to the sign-in page.
             site.open_sign_in(page)
         challenge = site.detect_security_challenge(page)
+        box, why = None, None
+        if not challenge and site.on_mailbox(page) and not site.looks_signed_out(page):
+            try:
+                box = site.hear(page)
+            except (site.NotThere, site.SessionExpired, site.ListStopped) as e:
+                why = e
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
+        elif box is not None:
+            print("Success: the mailbox answered, with %d document(s), %d of them read."
+                  % (box.counts["documents"], box.counts["read"]))
+            print(f"Keep that window OPEN on the mailbox, then {after_sign_in()}.")
         elif not site.is_safe_url(page.url or ""):
             print("Connected, but no tab is on scalable.capital. Open it in that")
             print("window and sign in yourself, then run Login again.")
         elif site.looks_signed_out(page):
             print("Connected, and the tab shows a sign-in page. Sign in there")
             print("yourself, answer any code it sends, and keep the window OPEN.")
+        elif why is not None:
+            print("Connected, but the mailbox did not answer, so this cannot say")
+            print("whether you are signed in (%s)." % why)
+            print("Look at the window, answer anything it asks, and run Login again.")
         else:
-            print("Connected to the browser, on scalable.capital. This first build")
-            print("does not read your accounts yet, so it cannot tell whether you are")
-            print("signed in. If the window shows your accounts, open the page with")
-            print(f"your documents, then {after_sign_in(record=True)}, and click")
-            print("your way to one.")
+            print("Connected, but the tab is not on your mailbox, so this cannot say")
+            print("whether you are signed in. Open the mailbox (Postfach) in that")
+            print("window, then run Login again.")
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:
@@ -343,9 +423,13 @@ class App:
         return True
 
     def _record_document(self, d: dict) -> int:
-        """Record one listed document {title, date, account}. Returns 1 if new.
-        Nothing reaches here until collect_documents is built."""
-        title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Statement"
+        """Record one listed read document {document_id, title, date,
+        account}. Returns 1 if new. A record already kept has its title and
+        account brought up to date, its state left as it is."""
+        ident = (d.get("document_id") or "").strip()
+        if not ident:
+            return 0
+        title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Document"
         if doc_types.should_skip(title, self.rules):
             self.stats["skipped_out_of_scope"] += 1
             return 0
@@ -353,10 +437,14 @@ class App:
         if not doc_types.wanted(category, self.config):
             self.stats["skipped_out_of_scope"] += 1
             return 0
-        doc = Document(title=title, category=category, summary=summary,
-                       date=(d.get("date") or "").strip(), confidence=confidence,
-                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
-                       href=d.get("href", ""))
+        date = (d.get("date") or "").strip()
+        floor = self.args.start_date or self.config.get("default_start_date")
+        if floor and (not date or date < floor):
+            self.stats["skipped_out_of_scope"] += 1
+            return 0
+        doc = Document(title=title, category=category, summary=summary, date=date,
+                       confidence=confidence, document_id=ident,
+                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip())
         if self.discovery.get(doc.key) is not None:
             return 0
         rec = doc.to_dict()
@@ -368,16 +456,18 @@ class App:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
-        # The browser is attached as every Discover attaches it, so a run
-        # with none open says to sign in first. No tab is opened, read or
-        # pressed. This first build cannot read the list, so it says so and
-        # stops here (scalable_site.NotBuilt), and the list is never noted whole.
-        self.browser()
+        page = self.page()
+        if not site.on_mailbox(page):
+            self.check_session(page)
+        # The mailbox tab is reloaded to hear the page's own list, and only
+        # documents its rows say are read are recorded. Nothing is pressed.
+        # A mailbox that does not answer as the recording showed stops the
+        # run (scalable_site.ListStopped) and is never noted whole.
         try:
-            raw = site.collect_documents(None, keep=scope.period_filter(self.args, self.config),
+            raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
-        except site.NotBuilt as e:
-            self.not_built(e)
+        except (site.NotThere, site.SessionExpired, site.ListStopped) as e:
+            self.stop_with("read the mailbox", e)
         n_new = 0
         for d in raw:
             n_new += self._record_document(d)
@@ -385,12 +475,32 @@ class App:
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
+        self._listed_account = site.listed_account()
         self.stats["discovered"] = len(self.discovery.data)
+        if not quiet:
+            counts = site.last_counts()
+            print(f"\nDiscovery complete. The mailbox lists {counts.get('documents', 0)} "
+                  f"document(s), {counts.get('read', 0)} of them read.")
+            print(f"  Documents known: {len(self.discovery.data)}   new this run: {n_new}")
+            dates = sorted(v.get("date", "") for v in self.discovery.data.values()
+                           if isinstance(v, dict) and v.get("date"))
+            if dates:
+                print(f"  Date range: {dates[0]} .. {dates[-1]}")
+            if self.stats["skipped_out_of_scope"] or counts.get("out_of_scope"):
+                print("  Skipped as out of scope: %d"
+                      % (self.stats["skipped_out_of_scope"] + counts.get("out_of_scope", 0)))
+        self.say_waiting()
         return n_new
+
+    _listed_account = None
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
+        if self._listed_account is not None:
+            # The account the mailbox showed on this run's own reading. Another
+            # account's documents wait for a run that lists that account.
+            docs = [d for d in docs if d.account == self._listed_account]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
@@ -424,10 +534,11 @@ class App:
 
     def _on_its_site(self):
         """The tab the next document is taken in, on Scalable Capital's own
-        site and never a tab of another site. How the site keeps a session is
-        not known yet, so no page is opened by its address, and with no tab
-        of the person's on the site the run stops and says so
-        (tabs.on_its_site)."""
+        site and never a tab of another site. The session is in the tab the
+        person signed in with, so no page is opened by its address, and with
+        no tab of the person's on the site the run stops and says so
+        (tabs.on_its_site). A tab on the site but off the mailbox stops at
+        the first ask (scalable_site.NotThere)."""
         return tabs.on_its_site(self, site.is_safe_url, "Scalable Capital", None)
 
     def process(self, docs: List[Document], dry_run: bool = False):
@@ -455,9 +566,14 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
-            except site.NotBuilt as e:
+            except site.ListStopped as e:
+                # The mailbox, heard again for this document, did not answer
+                # the way this app knows, and every later document hears it
+                # the same way.
+                self.list_changed(e)
+            except site.NotThere as e:
                 # Every document would say the same, so the run stops here.
-                self.not_built(e)
+                self.stop_with("read the mailbox again", e)
             except site.SessionExpired:
                 # Already explained by download_one. Stop rather than grind
                 # through the rest producing empty "manual review" entries.
@@ -467,14 +583,34 @@ class App:
                 # the run clean, with documents still to download.
                 raise SystemExit(0)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
-                self._record(doc, State.FAILED, notes=str(e))
+                log.exception("Failed on the document dated %s", doc.date)
+                self._record(doc, State.FAILED, notes=type(e).__name__)
                 self.stats["failed"] += 1
             self._delay()
 
+    # What a fetch that saved nothing says, and whether it counts as failed.
+    _NOT_SAVED = {
+        site.GONE: ("The mailbox no longer lists this document under its id and day, so "
+                    "nothing was asked for. A Discover first lists it again", False),
+        site.STILL_UNREAD: ("The mailbox now shows this document as unread, so it was not "
+                            "opened. Open it in the mailbox yourself, and the next run saves it",
+                            False),
+        site.OTHER_ACCOUNT: ("The mailbox shows another account now, so this document waits "
+                             "for a run while its own account is shown", False),
+        site.OFF_HOST: ("The document's file is not on the mailbox's own address, so nothing "
+                        "was asked for", True),
+        site.REFUSED: ("Scalable Capital refused this document while the mailbox still "
+                       "reads", True),
+        site.TOO_LARGE: ("The document's file was larger than PaperPull takes in", True),
+        site.NOT_A_PDF: ("The document's file was not a PDF", True),
+        site.FAILED: ("The document's file could not be had", True),
+    }
+
     def download_one(self, page, doc: Document, filename: str):
-        """Download one document PDF straight to its final path. This first
-        build has no way to, and site.download_document says so."""
+        """Ask for one read document's file from inside the mailbox tab, by
+        its own row in the mailbox heard in this run, check it prints its own
+        day, and file it. Anything else is kept in Manual Review or not
+        saved, and an unread document is never asked for."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
@@ -483,22 +619,40 @@ class App:
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         try:
-            saved = site.download_document(page, doc.title, doc.date, out_path,
-                                           occurrence=doc.occurrence,
-                                           account=doc.account)
+            got = site.document_bytes(page, document_id=doc.document_id, date=doc.date,
+                                      account=doc.account)
         except site.SessionExpired:
             print("\n  !! Scalable Capital answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")
-            print("     browser, then run Resume.")
+            print("     browser, open the mailbox, then run Resume.")
             self.stats["session_expired"] = 1
             raise
-        if not saved:
-            self._record(doc, State.FAILED,
-                         notes="Could not capture the document PDF")
-            self._write_row(doc, "Capture failed", State.FAILED.value)
-            self.write_failure('capture the document', 'the document would not render')
+        if got.outcome != site.SAVED:
+            note, failed = self._NOT_SAVED.get(got.outcome, self._NOT_SAVED[site.FAILED])
+            print("  %s." % note)
+            if not failed:
+                # Left as it was listed, for the run that can take it.
+                self.stats["waiting"] = self.stats.get("waiting", 0) + 1
+                return
+            self._record(doc, State.FAILED, notes=note)
+            self._write_row(doc, "Not saved", State.FAILED.value)
+            self.write_failure("take the document", "the document's file was not taken",
+                               extra={"outcome": got.outcome})
             self.stats["failed"] += 1
-            print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
+            print("  Nothing was saved, and the next run tries it again.")
+            return
+        # The day the mailbox lists it for has to be printed in it, day
+        # first. Anything else is never filed.
+        day = site.check_day(got.data, doc.date)
+        if day != site.SHOWS_ITS_DAY:
+            self._to_review(doc, got.data, filename, day)
+            return
+        placed = delivery.place(got.data, out_path, journal=self.journal, strict=True)
+        if not placed.ok:
+            self._record(doc, State.FAILED, notes="The document could not be put in its folder")
+            self._write_row(doc, "Not saved", State.FAILED.value)
+            self.stats["failed"] += 1
+            print("  The document could not be put in its folder. The next run tries it again.")
             return
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
@@ -537,6 +691,28 @@ class App:
         else:
             self.stats["other"] += 1
         print(f"  Saved: {out_path.name}")
+
+    def _to_review(self, doc: Document, data: bytes, filename: str, day: str) -> None:
+        """Keep a document whose text does not print its own day for a person
+        in Manual Review, never filed. With refuse_wrong_documents set, one
+        that can be read and prints another day is not kept at all."""
+        why = ("The document's text could not be read to check its day" if day == site.UNREADABLE
+               else "The document does not print the day the mailbox lists it for")
+        strict = bool(self.config.get("refuse_wrong_documents", False))
+        if not (strict and day == site.NOT_ITS_DAY):
+            review = unique_path(self.paths.manual_review, filename,
+                                 self.config["max_path_length"])
+            kept = delivery.place(data, review, journal=self.journal, strict=False)
+            if kept.ok:
+                doc.pdf_path, doc.pdf_filename = str(review), review.name
+        self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
+        self._write_row(doc, "Day not checked", "Needs Manual Review")
+        self.stats["manual_review"] += 1
+        if day == site.NOT_ITS_DAY:
+            self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
+            self.write_failure("check the saved document", "the document does not print its day")
+        print("  %s. %s" % (why, "It is in Manual Review, not filed." if doc.pdf_filename
+                            else "Nothing was kept."))
 
     # -- records -----------------------------------------------------------
 
@@ -607,9 +783,9 @@ class App:
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
             if saved_copy.tried(self, d.key):
-                problems.append(f"{d.key}: {saved_copy.tried(self, d.key)}")
+                problems.append(f"{d.date} {d.summary}: {saved_copy.tried(self, d.key)}")
             if state != State.COMPLETED.value:
-                problems.append(f"{d.key}: {state} - {rec.get('notes', '')}")
+                problems.append(f"{d.date} {d.summary}: {state} - {rec.get('notes', '')}")
         print("\n" + "-" * 70)
         if problems:
             print("Needs attention:")
@@ -622,8 +798,12 @@ class App:
 
     def cmd_run(self, mode_name: str):
         self.stats["mode"] = mode_name
-        # Not built, so there is nothing to ask YES for. Discover says so
-        # and stops before anything is asked of the browser.
+        if mode_name == "all" and not self.args.yes:
+            print("This downloads ALL read documents in your Scalable Capital mailbox.")
+            print("Type YES to continue:")
+            if ask("> ").strip().upper() != "YES":
+                print("Aborted. (Run the pilot first if you haven't: --pilot)")
+                return
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -631,9 +811,11 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume reads no list of its own. This first build never lists, so
-        # with nothing listed it says so and stops as a run that stopped,
-        # and Pilot then says it is not built yet (paperpull_core.listing).
+        # Resume reads no list of its own. With nothing listed, or after a
+        # run that stopped before it had the whole list, it says so and stops
+        # as a run that stopped (paperpull_core.listing). Each document is
+        # still asked for only while the mailbox, heard again for it, says
+        # it is read.
         docs = [d for d in self._select() if not self._already_done(d)]
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
 
@@ -757,11 +939,15 @@ class App:
             site.set_private_words([self.config.get("owner", "")])
             info["challenge"] = site.detect_security_challenge(page)
             info["mapped"] = not getattr(site, "NOT_MAPPED", "")
-            # The page the person left open, read and nothing else. Nothing
-            # is followed or pressed (scalable_site.survey).
+            # The page the person left open, and on the mailbox what the
+            # page's own list answers, as counts. Nothing is followed,
+            # pressed or downloaded, and no document is opened
+            # (scalable_site.survey, collect_documents).
             info["survey"] = site.survey(page)
             try:
-                info["collected"] = len(site.collect_documents(page))
+                info["collected"] = len(site.collect_documents(
+                    page, keep=scope.period_filter(self.args, self.config), config=self.config))
+                info["mailbox"] = dict(site.last_counts(), **site.path_counts(page))
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
                 # report made on a sign-in page reads as one that collected
@@ -785,11 +971,15 @@ class App:
         print(f"Pages surveyed: {len(pages)}   "
               f"on scalable.capital: {sum(1 for p in pages if p.get('on_site'))}")
         print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
-        # Fixed words, as the census of what Diagnose prints reads any
-        # answer of a core function as a page's.
-        print("This first build lists nothing yet. A recording of one trip to a")
-        print("document is what it needs, Record steps in the panel (More, then")
-        print("Get help), or the record command in a terminal.")
+        box = info.get("mailbox") or {}
+        if box:
+            print(f"Mailbox: {shape_tree(box.get('documents', '?'), words)} document(s), "
+                  f"{shape_tree(box.get('read', '?'), words)} read, "
+                  f"{shape_tree(box.get('unread', '?'), words)} unread and waiting, "
+                  f"files on the mailbox's own address {shape_tree(box.get('paths_on_host', '?'), words)}")
+        elif info.get("collect_error"):
+            print("Mailbox: not read. Open the mailbox (Postfach) in the signed-in window")
+            print("and run this again.")
 
     def cmd_record(self):
         """Record the path a person takes to a document, so this app can be
@@ -852,18 +1042,17 @@ class App:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Local supervised Scalable Capital document downloader "
-                    "(read-only, not built yet)")
+        description="Local supervised Scalable Capital document downloader (read-only)")
     for name, help_text in [
-            ("login", "check the connection to your browser"),
-            ("discover", "not built yet, says so and stops"),
-            ("pilot", "not built yet, says so and stops"),
-            ("all", "not built yet, says so and stops"),
-            ("resume", "nothing is listed yet, says so and stops"),
+            ("login", "check that the mailbox answers"),
+            ("discover", "list the mailbox's read documents; writes discovery.json"),
+            ("pilot", "download the 5 newest in-scope documents, then stop"),
+            ("all", "download everything in scope (asks for confirmation)"),
+            ("resume", "continue an interrupted run"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
-            ("diagnose", "survey the open page (no downloads, nothing pressed)"),
-            ("record", "record your own path to a document, so this app can be built (downloads nothing)"),
+            ("diagnose", "survey the open page and its mailbox (no downloads, nothing pressed)"),
+            ("record", "record your own path to a document, so this app can be repaired (downloads nothing)"),
             ]:
         ap.add_argument(f"--{name}", action="store_true", help=help_text)
     ap.add_argument("--apply", action="store_true",

@@ -21,7 +21,7 @@ app_module = pytest.importorskip("app")
 
 REPO = Path(__file__).resolve().parents[2]
 CARDS = json.loads((REPO / "gui" / "providers.json").read_text(encoding="utf-8"))["providers"]
-SHELL, BUILT = "Scalable Capital Statements", "Bank Statements"
+SHELL, BUILT = "Consorsbank Statements", "Bank Statements"
 
 
 # -- what the panel is told ---------------------------------------------------------
@@ -37,7 +37,7 @@ def root(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "_is_packaged", lambda: True)
     monkeypatch.setattr(app_module, "_STATUS_MOD", None)
     app_module._RUNS.clear()
-    for folder, script, provider in ((SHELL, "scalable_docs.py", "Scalable Capital"),
+    for folder, script, provider in ((SHELL, "consorsbank_docs.py", "Consorsbank"),
                                      (BUILT, "chase_docs.py", "Bank")):
         d = apps / folder
         d.mkdir(parents=True)
@@ -55,14 +55,14 @@ def _rows():
 
 def test_the_cards_mark_the_four_shells_and_nothing_else():
     assert sorted(s for s, c in CARDS.items() if c.get("shell") is True) == \
-        ["cibc", "consorsbank", "mbna", "scalable"]
+        ["cibc", "consorsbank", "mbna"]
 
 
 def test_each_row_says_whether_it_is_a_shell(root):
     rows = _rows()
     assert rows[SHELL]["shell"] is True and rows[BUILT]["shell"] is False
     # Said from the panel's own cards, never from a file in the person's folder.
-    assert app_module._provider_notes()["scalable"]["shell"] is True
+    assert app_module._provider_notes()["consorsbank"]["shell"] is True
     assert app_module._provider_notes()["chase"]["shell"] is False
 
 
@@ -82,7 +82,7 @@ def test_a_row_that_cannot_be_read_still_says_whether_it_is_a_shell(root, monkey
 
 
 @pytest.mark.parametrize("content", ["", "{", '{"groups": {}}', '{"groups": {}, "providers": []}',
-                                     '{"groups": {}, "providers": {"scalable": {"shell": "yes"}}}'])
+                                     '{"groups": {}, "providers": {"consorsbank": {"shell": "yes"}}}'])
 def test_a_broken_card_file_calls_nothing_a_shell(content, tmp_path, monkeypatch):
     cards = tmp_path / "providers.json"
     cards.write_text(content, encoding="utf-8")
@@ -124,7 +124,7 @@ def panel():
             META = {apps: {[shell]: {}, [built]: {}}, apps_root: 'C:/PaperPull', documents_root: ''};
             window.row = (app, provider, state, more) => Object.assign({}, base, {app, provider, account: 'primary',
                 state, shell: app === shell}, more || {});
-            ROWS = [row(shell, 'Scalable Capital', 'not_started'), row(built, 'Bank', 'not_started')];
+            ROWS = [row(shell, 'Consorsbank', 'not_started'), row(built, 'Bank', 'not_started')];
             loadAccounts = () => Promise.resolve();
             window.opened = [];
             window.EventSource = class {
@@ -165,7 +165,7 @@ def test_after_a_shells_sign_in_the_step_is_record_steps(panel):
     panel.evaluate("() => ended(%s, 'login', '0')" % json.dumps(SHELL))
     assert _steps(panel) == [["Record steps", "record"]]
     assert panel.evaluate("() => RUN.outcome.say") == (
-        "Sign in to Scalable Capital in the window that opened and leave it open, then record steps.")
+        "Sign in to Consorsbank in the window that opened and leave it open, then record steps.")
     # A recording opens its dialog, so nothing starts by itself.
     assert panel.evaluate("() => SIGNIN_WAIT") is None and panel.evaluate("() => opened.length") == 0
     assert panel.evaluate("() => asked") == []
@@ -207,7 +207,7 @@ def test_a_shells_run_that_stopped_offers_record_steps_never_continue(panel, act
     body = "() => ended(%s, %s, '0', {result: %s}).textContent" % (json.dumps(SHELL), json.dumps(action),
                                                                     json.dumps(result))
     shown = panel.evaluate(body)
-    assert panel.evaluate("() => RUN.outcome.title") == "Scalable Capital is not built yet"
+    assert panel.evaluate("() => RUN.outcome.title") == "Consorsbank is not built yet"
     assert "nothing was lost" in shown
     assert _steps(panel) == [["Record steps", "record"]]
     assert panel.evaluate("() => document.querySelector('#r-body [data-action=\"resume\"]')") is None
@@ -236,7 +236,7 @@ def test_a_built_providers_run_that_stopped_still_offers_continue(panel):
 
 def test_a_shells_get_new_with_nobody_signed_in_offers_record_steps_after_the_sign_in(panel):
     panel.evaluate("() => ended(%s, 'all', '7')" % json.dumps(SHELL))
-    assert _steps(panel) == [["Sign in to Scalable Capital", "run:login"], ["Record steps", "record"]]
+    assert _steps(panel) == [["Sign in to Consorsbank", "run:login"], ["Record steps", "record"]]
 
 
 @pytest.mark.parametrize("state, more", [
@@ -246,7 +246,7 @@ def test_a_shells_get_new_with_nobody_signed_in_offers_record_steps_after_the_si
 ])
 def test_a_shell_is_left_out_of_get_new_for_all_and_never_continued(panel, state, more):
     names = panel.evaluate("""([shell, built, state, more]) => {
-        ROWS = [row(shell, 'Scalable Capital', state, more), row(built, 'Bank', state, more)];
+        ROWS = [row(shell, 'Consorsbank', state, more), row(built, 'Bank', state, more)];
         return [queueTargets().map(r => r.provider), continues(ROWS[0]), groupOf(ROWS[0]), present(ROWS[0])];
     }""", [SHELL, BUILT, state, more])
     targets, carried_on, group, said = names
@@ -261,7 +261,7 @@ def test_a_round_of_get_new_for_all_never_reaches_a_stopped_shell(panel):
     round started from it holds no shell."""
     shown = panel.evaluate("""([shell, built]) => {
         const stopped = {last_outcome: 'stopped', last_run: {action: 'all', result: {stopped: 1}}};
-        ROWS = [row(shell, 'Scalable Capital', 'stopped', stopped), row(built, 'Bank', 'due'),
+        ROWS = [row(shell, 'Consorsbank', 'stopped', stopped), row(built, 'Bank', 'due'),
                 row('Card Statements', 'Card', 'overdue')];
         META.apps['Card Statements'] = {};
         VIEW = 'home'; renderHome();
@@ -271,16 +271,16 @@ def test_a_round_of_get_new_for_all_never_reaches_a_stopped_shell(panel):
                   [...s.querySelectorAll('.acct .who a')].map(a => a.textContent)])];
     }""", [SHELL, BUILT])
     summary, round_, sections = shown
-    assert summary.startswith("2 accounts may have something new") and "Scalable" not in summary
+    assert summary.startswith("2 accounts may have something new") and "Consorsbank" not in summary
     assert "Get new for all 2, one by one" in summary
     assert round_ == ["Bank", "Card"]
     assert ["Needs a look", ["Bank", "Card"]] in sections
-    assert ["Not started (1)", ["Scalable Capital"]] in sections
+    assert ["Not started (1)", ["Consorsbank"]] in sections
 
 
 def test_a_shells_own_page_offers_record_steps_in_place_of_get_new(panel):
     shown = panel.evaluate("""(shell) => {
-        ROWS = [row(shell, 'Scalable Capital', 'stopped', {last_outcome: 'stopped',
+        ROWS = [row(shell, 'Consorsbank', 'stopped', {last_outcome: 'stopped',
                     last_run: {action: 'all', result: {stopped: 1}}})];
         location.hash = '#/a/' + encodeURIComponent(shell) + '/primary';
         route();
@@ -304,7 +304,7 @@ def test_a_shells_own_page_after_a_restore_stopped_offers_no_restore_of_the_rest
     """A restore downloads again, which a shell cannot either."""
     shown = panel.evaluate("""([shell, built]) => {
         const left = {last_outcome: 'stopped', last_run: {action: 'all', redownload: true, result: {stopped: 1}}};
-        ROWS = [row(shell, 'Scalable Capital', 'stopped', left), row(built, 'Bank', 'stopped', left)];
+        ROWS = [row(shell, 'Consorsbank', 'stopped', left), row(built, 'Bank', 'stopped', left)];
         const restores = app => {
             location.hash = '#/a/' + encodeURIComponent(app) + '/primary';
             route();

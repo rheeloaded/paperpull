@@ -297,6 +297,12 @@ ITS_OWN = {
         "read stops it with the list unread, and a list that still reads leaves the "
         "refusal that statement's alone, so one statement Bank of America will not give "
         "never stops every later run at it",
+    ("scalable", "document_bytes", ("_ask_file",)):
+        "a refusal of one document's file, a 401, a 403 or a redirect, after which the "
+        "mailbox is heard again. A sign-out shows there and reaches the run, a mailbox "
+        "that cannot be read stops it with the list unread, and a mailbox that still "
+        "reads leaves the refusal that document's alone, so one document Scalable "
+        "Capital will not give never stops every later run at it",
     ("anthem", "download_document", ("_fetch_eob",)):
         "a refusal of one EOB's PDF, after which its claim type's list is read again. A "
         "sign-out shows there and reaches the run, and a list that still reads, or one "
@@ -375,9 +381,8 @@ NOT_A_LIST = {
     ("bofa", "ListCut"):
         "in a download, one statement's own PDF the page could not ask for. The list "
         "read again raises ListUnread",
-    ("scalable", "NotBuilt"):
-        "a first shell, which lists and downloads nothing until it is built, so no list "
-        "read again changes it",
+    ("scalable", "NotThere"):
+        "a tab that left the mailbox, which the person opens again",
     ("consorsbank", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",

@@ -75,15 +75,15 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Six more, SBA, American Family, Stripe, FedEx, Trade Republic and Raisin, are built and
+Seven more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin and Scalable Capital, are built and
 waiting for someone with an account to
 test them ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
-[#54](https://github.com/rheeloaded/paperpull/issues/54), Trade Republic and Raisin have no issue yet), and Scalable Capital, Consorsbank,
+[#54](https://github.com/rheeloaded/paperpull/issues/54),
+[#170](https://github.com/rheeloaded/paperpull/issues/170), Trade Republic and Raisin have no issue yet), and Consorsbank,
 CIBC and MBNA are first shells waiting for a tester to Record a trip to a document
-([#170](https://github.com/rheeloaded/paperpull/issues/170),
-[#178](https://github.com/rheeloaded/paperpull/issues/178),
+([#178](https://github.com/rheeloaded/paperpull/issues/178),
 [#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205)):
 
@@ -168,7 +168,7 @@ CIBC and MBNA are first shells waiting for a tester to Record a trip to a docume
 | [`renaultbank`](apps/renaultbank) | Renault Bank direkt | Germany | Statements, tax documents, confirmations and other Postfach and archive documents, and the PDF attachments of messages | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#212](https://github.com/rheeloaded/paperpull/pull/212)). The Postfach's own API from inside the page, nothing clicked. An archive document and a message attachment were saved, and a whole run has not been reported yet. Requested in [#172](https://github.com/rheeloaded/paperpull/issues/172) |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements, tax docs | "View More" pagination |
 | [`sba`](apps/sba) | SBA (MySBA Loan Portal) | United States | Loan statements, 1098 | **Untested, built without an account. Have an SBA loan? [Help test it](apps/sba/README.md#help-test-it-no-programming-needed)** |
-| [`scalable`](apps/scalable) | Scalable Capital | Germany | Statements, securities documents, tax certificates | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/scalable/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document, and a second recording that switches to a child's sub-account. Requested in [#170](https://github.com/rheeloaded/paperpull/issues/170) |
+| [`scalable`](apps/scalable) | Scalable Capital | Germany | Statements, securities documents, tax certificates and the other documents of the mailbox | **Untested, built from a tester's recording. Have an account? [Help test it](apps/scalable/README.md#help-test-it-no-programming-needed)** The mailbox's own list is heard when the page loads it, nothing clicked, and each document's file is asked for from inside the signed-in page. A document the mailbox shows as unread is never opened, since opening one marks it read, so it waits until you open it in Scalable yourself. One account at a time, the one the mailbox shows. Requested in [#170](https://github.com/rheeloaded/paperpull/issues/170) |
 | [`schwab`](apps/schwab) | Charles Schwab | United States | Statements, tax forms, letters, trade confirmations | Ported by [@davidrudnick](https://github.com/davidrudnick); fresh live pilot pending |
 | [`sdge`](apps/sdge) | SDG&E (San Diego Gas & Electric) | United States | Monthly bills, about two years online | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 8 bills saved on a full run.** Each bill fetched by its own address from Billing History, nothing clicked. One account per run, the one selected on the site |
 | [`shelbycounty`](apps/shelbycounty) | Shelby County Trustee (Memphis, TN) | United States | Property tax receipts, one per payment, and the current tax notice while a balance is due | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 17 receipts across 16 tax years saved on a full run.** A public lookup with no sign-in, the parcel ID goes in config.json. The page builds each PDF itself and the app keeps it, one guarded press per document |
@@ -1016,8 +1016,8 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 ## Status & roadmap
 
 - ✅ All **one hundred eleven** apps pass their tests, the one hundred one that are
-  supported, the six still waiting for a tester and the Scalable Capital,
-  Consorsbank, CIBC and MBNA shells, 53,878 of them
+  supported, the seven still waiting for a tester and the Consorsbank,
+  CIBC and MBNA shells, 53,878 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

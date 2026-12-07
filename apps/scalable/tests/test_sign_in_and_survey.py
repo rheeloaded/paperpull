@@ -1,13 +1,11 @@
-"""This first build of Scalable Capital reads nothing and presses nothing.
+"""Scalable Capital's sign-in, Login and Diagnose's survey, on stand-in tabs.
 
-Discover, Pilot, Run All and Resume say it is not built yet, to Record
-instead, and stop as a run that stopped, never as a clean run that found
-nothing. Discover attaches to the browser as every app's does and asks it
-for no tab, and Resume, with nothing listed, never reaches it. Login names a
-sign-in page or a check and otherwise says it cannot tell, and never says a
-session is signed in. Diagnose reads the page the person left open and
-follows, presses and fetches nothing. The sign-in window says to record one
-trip, in the panel's words under the panel.
+Login says a session is signed in only when the mailbox answered (that case
+is in test_a_mailbox_run.py, in a browser). On any other tab it names a
+sign-in page or a check, or says the tab is not on the mailbox, and moves
+no tab of the person's. Discover with no browser open says to sign in
+first. Diagnose reads the page the person left open and follows, presses
+and fetches nothing there. The sign-in window says to open the mailbox.
 
 No browser is started. The page is a stand-in that writes down everything
 asked of it, and every address and title in it is invented.
@@ -25,7 +23,6 @@ import scalable_docs as app_mod
 import scalable_site as site
 from paperpull_core import run_reporting
 from paperpull_core.recorder import Recorder
-from paperpull_core.run_reporting import PREFIX
 
 # What a page can be asked that does something rather than read.
 PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "set_checked", "fill", "type",
@@ -122,72 +119,8 @@ def _config(tmp_path):
 
 
 @pytest.fixture
-def no_browser(monkeypatch):
-    """Discover attaches to the browser as every app's does, and asks it for
-    no tab. The attach is counted, and asking for a tab fails the test."""
-    attached = []
-
-    def attach(self):
-        attached.append(self)
-
-    def no_tab(self):
-        raise AssertionError("a tab was asked for")
-    monkeypatch.setattr(app_mod.App, "browser", attach)
-    monkeypatch.setattr(app_mod.App, "page", no_tab)
-    return attached
-
-
-@pytest.fixture
 def in_a_terminal(monkeypatch):
     monkeypatch.delenv(run_reporting.MARK_ENV, raising=False)
-
-
-@pytest.mark.parametrize("command", ["--discover", "--pilot", "--all", "--resume", "--dry-run"])
-def test_a_run_says_it_is_not_built_and_stops(command, tmp_path, capsys, no_browser, in_a_terminal):
-    cfg = _config(tmp_path)
-    with pytest.raises(SystemExit) as stop:
-        app_mod.main([command, "--config", str(cfg)])
-    assert stop.value.code == 0
-    out = capsys.readouterr().out
-    said = " ".join(out.split())
-    if command == "--resume":
-        # Resume reads no list, and none was ever read, which the core says
-        # in its own words, pointing at Pilot.
-        assert "have been listed yet" in said and "Pilot" in said
-        assert not no_browser
-    else:
-        assert "Scalable Capital is not built yet" in said
-        assert "then run record," in said and "issue #170" in said
-        assert len(no_browser) == 1
-    result = [line for line in out.splitlines() if line.startswith(PREFIX)]
-    assert result, out
-    payload = result[-1][len(PREFIX):]
-    # The panel's mark comes first when the panel started the run.
-    got = json.loads(payload if payload.startswith("{") else payload.split(" ", 1)[1])
-    assert got["stopped"] == 1 and got["new_files"] == 0, got
-    out_dir = tmp_path / "out"
-    assert not list(out_dir.rglob("*.pdf"))
-    discovery = out_dir / "discovery.json"
-    assert not discovery.exists() or json.loads(discovery.read_text(encoding="utf-8")) in ({}, [])
-
-
-def test_under_the_panel_a_run_names_the_panels_record_button(tmp_path, capsys, no_browser,
-                                                               monkeypatch):
-    monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
-    with pytest.raises(SystemExit):
-        app_mod.main(["--pilot", "--config", str(_config(tmp_path))])
-    said = " ".join(capsys.readouterr().out.split())
-    assert "then press Record steps (More, then Get help), and click" in said
-    assert "run record" not in said
-
-
-@pytest.mark.parametrize("command", ["--discover", "--pilot"])
-def test_a_listing_is_never_noted_whole(command, tmp_path, capsys, no_browser):
-    cfg = _config(tmp_path)
-    with pytest.raises(SystemExit):
-        app_mod.main([command, "--config", str(cfg)])
-    note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
-    assert note["complete"] is False
 
 
 def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, capsys, monkeypatch,
@@ -218,31 +151,6 @@ def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, capsys, m
     assert note["complete"] is False
 
 
-def test_the_site_refuses_a_list_and_a_document():
-    page = Page("https://de.scalable.capital/a")
-    with pytest.raises(site.NotBuilt):
-        site.collect_documents(page)
-    with pytest.raises(site.NotBuilt):
-        site.download_document(page, "Kontoauszug", "2026-03-31", Path("x.pdf"))
-    assert not page.asked
-
-
-def test_a_document_already_listed_stops_the_run_and_nothing_is_pressed(tmp_path, capsys, monkeypatch):
-    cfg = _config(tmp_path)
-    args = app_mod.build_parser().parse_args(["--pilot", "--config", str(cfg)])
-    app = app_mod.App(args)
-    page = Page("https://de.scalable.capital/a")
-    monkeypatch.setattr(app, "_on_its_site", lambda: page)
-    doc = app_mod.Document(title="Depotauszug", category="Statement", summary="Depotauszug",
-                           date="2026-03-31", account="Depot 1111")
-    with pytest.raises(SystemExit) as stop:
-        app.process([doc])
-    assert stop.value.code == 0
-    assert "Scalable Capital is not built yet" in " ".join(capsys.readouterr().out.split())
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
-    assert not list((tmp_path / "out").rglob("*.pdf"))
-
-
 def _login(tmp_path, monkeypatch, page, own):
     cfg = _config(tmp_path)
     args = app_mod.build_parser().parse_args(["--login", "--config", str(cfg)])
@@ -257,12 +165,12 @@ def _login(tmp_path, monkeypatch, page, own):
     Page("https://de.scalable.capital/a"),
     Page("https://de.scalable.capital/", text="Willkommen"),
 ])
-def test_login_never_says_a_session_is_signed_in(page, tmp_path, capsys, monkeypatch):
+def test_login_off_the_mailbox_never_says_a_session_is_signed_in(page, tmp_path, capsys,
+                                                                 monkeypatch):
     _login(tmp_path, monkeypatch, page, own=False)
     said = " ".join(capsys.readouterr().out.split()).lower()
-    assert "cannot tell whether you are signed in" in said
-    assert "success" not in said and "you are signed in" not in said.replace(
-        "whether you are signed in", "")
+    assert "the tab is not on your mailbox, so this cannot say whether you are signed in" in said
+    assert "success" not in said
     assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
 
 
@@ -355,8 +263,8 @@ def _app(tmp_path, *argv):
     return app_mod.App(args)
 
 
-def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_path, capsys,
-                                                                         monkeypatch):
+def test_the_sign_in_window_opens_the_request_address_and_says_to_open_the_mailbox(
+        tmp_path, capsys, monkeypatch):
     opened = []
 
     def open_signin_browser(profile, port, url, prefer_real=False, mode="auto"):
@@ -369,8 +277,8 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_pat
     app.cmd_open_browser()
     assert opened == [("9309", "https://de.scalable.capital/secure-login", True)]
     said = " ".join(capsys.readouterr().out.split())
-    assert "press Record steps (More, then Get help), and click your way to one document" in said
-    assert "pilot" not in said.lower() and "newest few" not in said
+    assert "open your mailbox (Postfach), keep the window OPEN" in said
+    assert "press Try the newest few first" in said
 
 
 def test_a_sign_in_window_that_never_opened_says_so_to_the_panel(tmp_path, monkeypatch):
