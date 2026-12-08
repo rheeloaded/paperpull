@@ -697,7 +697,7 @@ class App:
                 return
             self._record(doc, State.FAILED, notes=note)
             self._write_row(doc, "Not saved", State.FAILED.value)
-            self.write_failure("take the document", "the document's file was not taken",
+            self.write_failure("take the document", "the document file was not taken",
                                extra={"outcome": got.outcome})
             self.stats["failed"] += 1
             print("  Nothing was saved, and the next run tries it again.")

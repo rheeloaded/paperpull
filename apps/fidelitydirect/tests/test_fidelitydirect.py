@@ -707,3 +707,17 @@ def test_last_and_link_that_may_name_a_page_still_stop(monkeypatch, key):
                                                          "meta": {key: "x"}})
     with pytest.raises(site.MailboxUnread):
         site.collect_documents(None)
+
+
+@pytest.mark.parametrize("key", ["lastSeenId", "last_seen_id", "lastSeenKey", "lastAccessedKey",
+                                 "lastActivityId", "lastViewedId", "lastUpdatedId",
+                                 "lastLoginToken", "lastModifiedMarker", "lastSyncedCursor",
+                                 "skip", "$skip", "startIndex", "marker", "since", "seek"])
+def test_a_cursor_after_a_time_word_and_other_paging_names_stop(monkeypatch, key):
+    """A last-seen id or key can be where the next page starts, and skip,
+    startIndex, marker, since and seek can each name a next page."""
+    for answer in ({"documents": [entry("one")], key: "x"},
+                   {"documents": [entry("one")], "meta": {key: "x"}}):
+        monkeypatch.setattr(site, "_get_json", lambda *args, a=answer: a)
+        with pytest.raises(site.MailboxUnread):
+            site.collect_documents(None)

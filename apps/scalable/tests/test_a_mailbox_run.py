@@ -621,3 +621,16 @@ def test_a_record_kept_before_refs_is_given_one_and_taken(home):
     records = json.loads(kept.read_text(encoding="utf-8"))
     assert all(rec.get("account_ref") == site.account_ref(ACCOUNT_ID)
                for rec in records.values())
+
+
+def test_a_document_not_taken_leaves_a_readable_reason_in_the_failure_file(home):
+    """The reason has to pass the failure file's own check of a step's
+    words, or it leaves as "unnamed step"."""
+    home.box.docs = [doc("D-0004", "2031-03-04"), doc("D-0003", "2031-03-03")]
+    home.box.files["D-0004"] = (403, "text/html", "no", None)
+    home.open()
+    code, said = home.run_all()
+    assert code == 1
+    reasons = [json.loads(f.read_text(encoding="utf-8")).get("reason")
+               for f in home.failure_files()]
+    assert reasons == ["the document file was not taken"], reasons
