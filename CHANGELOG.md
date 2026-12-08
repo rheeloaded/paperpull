@@ -9,6 +9,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A shared file shapes every kind of identifier whole (#254, thanks
+  @dertbv for spotting the "be" a GUID kept).** 0.72.0 shaped a hex group
+  and a GUID whole, but other identifiers were still shaped word by word,
+  so a word of the list inside one was kept, "X7statementQ9" as
+  a9statementa9 and "acct-be-99" as it was. A run of letters and digits
+  mixed, a long run of digits glued to a word, a base64 token and a token
+  joined by - _ or . that holds a digit now leave as their shape whole,
+  keeping only their separators, in every recording, Diagnose file,
+  failure file and log line. Words and a short number, page2,
+  statement_2031-02.pdf, 30000ms and eob.v1.summary, read as before. A
+  host label that is a hex id, be99, now leaves as its shape in a log line
+  too.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,

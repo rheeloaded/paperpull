@@ -190,8 +190,11 @@ def _label_said(label: str, keep: bool = True) -> str:
     9 (paperpull_core.words), so a page's words or an id in a host leave
     nothing of themselves but their length. A host with any label that is
     not plain is no host name but words, and each of its labels leaves as
-    its shape (keep False)."""
-    if keep and _PLAIN_LABEL.fullmatch(label) and not _ID_IN_LABEL.search(label):
+    its shape (keep False). A part of it that is a hex id, be99 or a GUID's
+    group, is an id too, as paperpull_core.words reads one (#254)."""
+    from .words import is_hex_id
+    if (keep and _PLAIN_LABEL.fullmatch(label) and not _ID_IN_LABEL.search(label)
+            and not any(is_hex_id(part) for part in label.split("-"))):
         return label
     return "".join("9" if ch.isdigit() else "a" if ch.isalpha() else "-" if ch == "-" else "_"
                    for ch in label[:63])
