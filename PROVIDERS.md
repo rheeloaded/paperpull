@@ -10,7 +10,7 @@ telecoms, payroll systems, and retailers real people actually use.
   [provider request](https://github.com/rheeloaded/paperpull/issues/new/choose)
   so someone with that account can pick it up.
 
-## Supported (101, plus eleven built and waiting for a tester, and four first shells)
+## Supported (101, plus eleven built and waiting for a tester, and five first shells)
 
 | App | Provider | Country | Documents | Category |
 |-----|----------|---------|-----------|----------|
@@ -37,6 +37,7 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`bofa`](apps/bofa) | Bank of America | United States | Checking, savings and credit card statements. Checking and credit card statements confirmed on a real account by @appchamp (#121). Savings statements are untested. Statements & Documents' own list and PDF links, read from inside the page, with its Statements heading opened, and when the links have no address, one pressed to learn the page's own call for a PDF | Bank |
 | [`chase`](apps/chase) | Chase (credit cards) | United States | Card statements | Card |
 | [`chasebusiness`](apps/chasebusiness) | Chase Business (business document center) | United States | Business checking and business card statements, up to the seven years Chase keeps online, from the document center's account menu and year picker, then a checking row's two-step Save as PDF or a card row's own Saves document link, each control pressed through the guard. Live-run on one profile: 10 Business Checking statements saved, every PDF opened, and the business card's first statement saved once the card had cycled. That profile's debit account showed no statements in the center, so it is untested | Bank / card |
+| [`check24`](apps/check24) | CHECK24 (Kundenbereich) | Germany | Contracts, insurance policies, invoices and confirmations. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, Record one trip to a document and attach the recording to issue #290 | Contracts and insurance |
 | [`cibc`](apps/cibc) | CIBC (Canadian Imperial Bank of Commerce, CIBC Online Banking) | Canada | Bank account, credit card and line of credit statements. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, Record one trip to a document and attach the recording to issue #204. A credit card or line of credit whose statements open somewhere else takes a second recording of its own | Bank |
 | [`citi`](apps/citi) | Citi (credit cards) | United States | Monthly card statements, the roughly two years the site lists online; statements API, nothing clicked | Card |
 | [`cloudflare`](apps/cloudflare) | Cloudflare | United States, may work elsewhere | Dashboard invoice PDFs for the selected account, including distinct invoices issued on the same date, each PDF's invoice number and date checked before it is filed, read through the Dashboard's own billing history with nothing clicked. Invoices of Cloudflare's older billing system are counted and said, not saved. Contributed by @solkennedy. Run on the contributor's own account, where a full run saved the supported history and a second run skipped it (#238) | Cloud services |

@@ -315,6 +315,8 @@ LEFT = {
     "apps/cetera/cetera_site.py": 2,
     "apps/chase/chase_docs.py": 1,
     "apps/chasebusiness/chasebusiness_site.py": 3,
+    "apps/check24/check24_docs.py": 1,
+    "apps/check24/check24_site.py": 1,
     "apps/cibc/cibc_docs.py": 1,
     "apps/cibc/cibc_site.py": 1,
     "apps/citi/citi_docs.py": 1,

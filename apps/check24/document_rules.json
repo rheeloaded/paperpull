@@ -1,0 +1,73 @@
+{
+  "_comment": "Editable rules mapping CHECK24 document titles to filename summaries. Case-insensitive regexes matched against the title, checked in order: tax, then insurance, then statement. Written from the kinds the request lists (#290) in the words German contract documents usually carry, none of them seen on CHECK24's site yet. Repair once the app is built from a recording of a real documents page.",
+  "tax_rules": [
+    {
+      "pattern": "beitragsbescheinigung",
+      "summary": "Beitragsbescheinigung"
+    },
+    {
+      "pattern": "zinsbescheinigung",
+      "summary": "Zinsbescheinigung"
+    },
+    {
+      "pattern": "steuerbescheinigung|steuer",
+      "summary": "Steuerbescheinigung"
+    }
+  ],
+  "insurance_rules": [
+    {
+      "pattern": "versicherungsschein|\\bpolicen?\\b",
+      "summary": "Versicherungsschein"
+    },
+    {
+      "pattern": "nachtrag",
+      "summary": "Nachtrag"
+    },
+    {
+      "pattern": "versicherungsbedingungen|\\bavb\\b",
+      "summary": "Versicherungsbedingungen"
+    },
+    {
+      "pattern": "beitragsrechnung|beitragsmitteilung",
+      "summary": "Beitragsrechnung"
+    }
+  ],
+  "statement_rules": [
+    {
+      "pattern": "k(ue|ü)ndigungsbest(ae|ä)tigung",
+      "summary": "Kuendigungsbestaetigung"
+    },
+    {
+      "pattern": "wechselbest(ae|ä)tigung",
+      "summary": "Wechselbestaetigung"
+    },
+    {
+      "pattern": "(ae|ä)nderungsbest(ae|ä)tigung|vertrags(ae|ä)nderung",
+      "summary": "Vertragsaenderung"
+    },
+    {
+      "pattern": "auftragsbest(ae|ä)tigung|vertragsbest(ae|ä)tigung|buchungsbest(ae|ä)tigung|bestellbest(ae|ä)tigung",
+      "summary": "Vertragsbestaetigung"
+    },
+    {
+      "pattern": "zahlungsbest(ae|ä)tigung|zahlungs(ue|ü)bersicht",
+      "summary": "Zahlungsbestaetigung"
+    },
+    {
+      "pattern": "kreditvertrag|darlehensvertrag|finanzierung",
+      "summary": "Kreditvertrag"
+    },
+    {
+      "pattern": "jahresabrechnung|schlussrechnung|abschlagsrechnung|rechnung|abrechnung",
+      "summary": "Rechnung"
+    },
+    {
+      "pattern": "widerrufsbelehrung|bedingungen|vertragsunterlagen|vertrag|vereinbarung",
+      "summary": "Vertragsunterlagen"
+    },
+    {
+      "pattern": "mitteilung|information|schreiben",
+      "summary": "Mitteilung"
+    }
+  ]
+}

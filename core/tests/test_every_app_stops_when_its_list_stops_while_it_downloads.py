@@ -397,6 +397,9 @@ NOT_A_LIST = {
     ("republicservices", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
+    ("check24", "NotBuilt"):
+        "a first shell, which lists and downloads nothing until it is built, so no list "
+        "read again changes it",
     ("fedex", "NeedsPerson"):
         "something only the account holder may do, connecting Billing Online among them",
     ("venmo", "ProfileChanged"):

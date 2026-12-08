@@ -9,6 +9,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+- **CHECK24, a first shell for a tester (#290, thanks @GiuseppeGroth).**
+  Add it from the panel, sign in with Open sign-in window, and press Record
+  steps (More, then Get help) for one trip to a document. That recording is
+  what the real app is built from. The shell opens the Kundenbereich the
+  request names, kundenbereich.check24.de, in a browser profile of its own
+  and does nothing more. It presses nothing on the site and acts only on
+  check24.de. Discover, Pilot and Run All say it is not built yet and stop,
+  and Resume says nothing has been listed yet, so nothing is listed or
+  downloaded. Login names a sign-in page or a check and never says you are
+  signed in. Its guard reads German and English and refuses canceling a
+  contract, switching a tariff or a provider, taking out or booking a new
+  one, paying or changing how a contract is paid, reporting a claim, and
+  changing settings. Port 9339, the person's own Edge or Chrome first.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,
