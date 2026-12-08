@@ -398,15 +398,26 @@ class App:
         the absence of a sign-in page). When a business account's list did
         not come, why not is kept in _unlisted."""
         self._unlisted = None
-        # PayPal's own error page at the statements address is a signed-in
-        # paypal.com page, and Login used to call it a success (#284).
-        if site.goto_documents(page) and not site.error_page(page):
-            return True
-        where = site.error_page(page)
-        if where:
-            self._unlisted = site.PageUnavailable(where)
-            return False
+        if site.goto_documents(page):
+            # PayPal's own error page at the statements address is a
+            # signed-in paypal.com page, and Login used to call it a success
+            # (#284). Its words alone prove nothing, since a working page can
+            # carry them in a notice, so the list is asked for once and
+            # decides. goto_documents has already given the page its wait.
+            where = site.error_page(page)
+            if not where:
+                return True
+            try:
+                site.list_statements(page)
+                return True
+            except Exception:
+                self._unlisted = site.PageUnavailable(where)
+                return False
+        # In the order Discover reads them (collect_download_docs).
         if not site.is_business_page(page.url or ""):
+            where = site.error_page(page)
+            if where:
+                self._unlisted = site.PageUnavailable(where)
             return False
         self._business = True
         landed = page.url or ""
@@ -517,8 +528,8 @@ class App:
         print("\n!! PayPal's statements page did not load. PayPal showed its own")
         print(f"   error page at {e.where}, which says the page cannot be loaded")
         print("   for now. That is not a sign-in page or a security check.")
-        print("   The address is said as its shape only, with ... for any part")
-        print("   of it that is not one of PayPal's plain words.")
+        print("   Parts of the address that could come from your account are shown")
+        print("   as ..., so nothing from your account is repeated.")
         if stopping:
             print("   So the run stops here rather than load it again. Nothing was")
             print("   downloaded.")
@@ -1025,13 +1036,15 @@ class App:
             if not site.goto_documents(page):
                 self.check_session(page)
                 site.goto_documents(page)
-            where = site.error_page(page)
-            if where:
-                raise site.PageUnavailable(where)
             try:
                 saved = site.download_bill(page, self._dl_dir, doc.date, out_path,
                                            href=doc.href, title=doc.title)
             except site.SessionExpired:
+                # PayPal's own error page in the tab, rather than a sign-in
+                # page, is said as that and stops the run the same way (#284).
+                where = site.error_page(page)
+                if where:
+                    raise site.PageUnavailable(where) from None
                 # Stop the whole run. Continuing would file every remaining
                 # statement as "manual review" and finish looking successful
                 # while having saved nothing.
@@ -1045,6 +1058,15 @@ class App:
                                   or out_path.read_bytes()[:5] != b"%PDF-"):
             out_path.unlink()
             saved = False
+        if not saved and ref is None:
+            # A statement that did not come while the tab shows PayPal's own
+            # error page is put down to that page, and the run stops once
+            # rather than fail every statement after it. A page that only
+            # carries the words and still hands over its statements is never
+            # stopped here (#284).
+            where = site.error_page(page)
+            if where:
+                raise site.PageUnavailable(where)
         if not saved:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")

@@ -53,6 +53,10 @@ PAGES = {
     "german_elsewhere": _page("<main><p>%s</p></main>" % GERMAN,
                               path="/de/webapps/Q7Z3K9/error?token=Q1W2E3R4"),
     "statements": _page("<main><h1>Statements</h1></main>", title="Statements"),
+    # A working statements page that carries a notice with a marker in it.
+    "notice": _page("<main><h1>Statements</h1><p>Some features are temporarily "
+                    "unavailable.</p></main>", title="Statements"),
+    "somewhere_else": _page("<main><h1>Help Center</h1></main>", path="/smarthelp/home"),
     "sign_in": _page("<form><input type='email'><input type='password'></form>",
                      path="/signin?returnUri=%2Fmyaccount%2Fstatements%2Fmonthly"),
 }
@@ -74,6 +78,8 @@ class FakePayPal:
         self.list_status = 503
         self.loads = 0
         self.list_asked = 0
+        self.pdf_status = 503
+        self.pdf_asked = 0
         self.routed, self.requested = [], []
         context.on("request", lambda r: self.requested.append(r.url))
         context.route("**/*", self._answer)
@@ -89,6 +95,14 @@ class FakePayPal:
             self.list_asked += 1
             route.fulfill(status=self.list_status, content_type="application/json",
                           body=json.dumps(LIST if self.list_status == 200 else {}))
+        elif url.startswith(site.BASE + site.DOWNLOAD_PATH + "?"):
+            self.pdf_asked += 1
+            if self.pdf_status == 200:
+                route.fulfill(status=200, content_type="application/pdf",
+                              body=b"%PDF-1.4 invented statement\n%%EOF\n")
+            else:
+                route.fulfill(status=self.pdf_status, content_type="text/html",
+                              body="<html><body>invented</body></html>")
         else:
             route.abort()
 
@@ -216,7 +230,7 @@ def test_login_on_the_error_page_does_not_say_success_and_writes_a_file(paypal, 
     assert "PayPal's statements page did not load" in said
     assert "not a sign-in page or a security check" in said
     assert "Statements & Taxes" in said and "by hand" in said
-    assert "shape" in said
+    assert "nothing from your account is repeated" in said
     assert "rate limiting" not in said.lower()
     assert len(_files(tmp_path, "failure")) == 1
     assert fake.loads == 1
@@ -293,4 +307,81 @@ def test_a_download_that_finds_the_error_page_stops_the_run(paypal, tmp_path,
     said = _said(capsys)
     assert "PayPal's statements page did not load" in said
     assert said.count("[2/2]") == 0
+    assert len(_files(tmp_path, "failure")) == 1
+
+
+# -- from the review of this change ------------------------------------------
+# A page that carries the words but whose list or statement still comes is
+# read as it always was. Only a list or a statement that did not come is put
+# down to PayPal's error page.
+
+def _statements(*keys):
+    names = {"02": "February", "01": "January"}
+    return [paypal_docs.Document(title="Monthly Statement - %s %s" % (names[k[4:6]], k[:4]),
+                                 category="Statement",
+                                 date=site.month_end(int(k[:4]), int(k[4:6])),
+                                 summary="Monthly Statement", href=site.download_href(k))
+            for k in keys]
+
+
+@pytest.mark.parametrize("lands", ["german", "notice"])
+def test_the_words_with_a_list_that_comes_are_read_at_discover(paypal, tmp_path,
+                                                                monkeypatch, capsys, lands):
+    fake, context, _ = paypal
+    fake.lands, fake.list_status = lands, 200
+    app = _app(tmp_path, monkeypatch, context, "--discover")
+    app.stats["mode"] = "discover"
+    app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 2
+    assert "did not load" not in _said(capsys)
+    assert _files(tmp_path, "failure") == []
+
+
+@pytest.mark.parametrize("lands", ["german", "notice"])
+def test_the_words_with_a_list_that_comes_are_a_success_at_login(paypal, tmp_path,
+                                                                  monkeypatch, capsys, lands):
+    """Only the list proves a session, and here the list came."""
+    fake, context, _ = paypal
+    fake.lands, fake.list_status = lands, 200
+    app = _app(tmp_path, monkeypatch, context, "--login")
+    app.cmd_login()
+    said = _said(capsys)
+    assert "Success" in said and "did not load" not in said
+    assert fake.list_asked == 1
+    assert _files(tmp_path, "failure") == []
+
+
+@pytest.mark.parametrize("lands", ["german", "notice"])
+def test_a_statement_that_still_comes_is_taken_on_a_page_with_the_words(paypal, tmp_path,
+                                                                         monkeypatch, capsys,
+                                                                         lands):
+    fake, context, page = paypal
+    fake.lands, fake.pdf_status = lands, 200
+    page.goto(STATEMENTS)
+    app = _app(tmp_path, monkeypatch, context, "--resume")
+    monkeypatch.setattr(app, "_already_done", lambda d: False)
+    app.process(_statements("20310201", "20310101"))
+    said = _said(capsys)
+    assert "did not load" not in said
+    assert fake.pdf_asked == 2
+    assert "[2/2]" in said
+
+
+def test_discover_on_another_paypal_page_writes_a_failure_file(paypal, tmp_path,
+                                                               monkeypatch, capsys):
+    fake, context, _ = paypal
+    fake.lands = "somewhere_else"
+    app = _app(tmp_path, monkeypatch, context, "--discover")
+    app.stats["mode"] = "discover"
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert "instead of the statements page" in _said(capsys)
+    assert len(_files(tmp_path, "failure-discover")) == 1
+
+
+def test_logins_failure_file_is_named_for_login(paypal, tmp_path, monkeypatch, capsys):
+    fake, context, _ = paypal
+    app = _app(tmp_path, monkeypatch, context, "--login")
+    app.cmd_login()
+    assert len(_files(tmp_path, "failure-login")) == 1
     assert len(_files(tmp_path, "failure")) == 1

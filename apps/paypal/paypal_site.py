@@ -285,10 +285,9 @@ def on_myaccount(page) -> bool:
             and u.path.startswith("/myaccount") and not looks_signed_out(page))
 
 
-def detect_security_challenge(page) -> Optional[str]:
-    """Names the passcode, CAPTCHA or throttling prompt on screen, or None.
-    Visible text only. A page's source can carry every string its scripts
-    could ever show, "verification code" included, on a normal day."""
+def _visible_text(page) -> str:
+    """The tab's title and the first of its visible text, lowercased, read
+    once for every marker list that is looked for in it."""
     try:
         title = (page.title() or "").lower()
     except Exception:
@@ -297,7 +296,18 @@ def detect_security_challenge(page) -> Optional[str]:
         body = page.locator("body").inner_text(timeout=5000).lower()
     except Exception:
         body = ""
-    hay = title + "\n" + body[:1500]
+    return title + "\n" + body[:1500]
+
+
+def detect_security_challenge(page) -> Optional[str]:
+    """Names the passcode, CAPTCHA or throttling prompt on screen, or None.
+    Visible text only. A page's source can carry every string its scripts
+    could ever show, "verification code" included, on a normal day."""
+    return _challenge_in(_visible_text(page))
+
+
+def _challenge_in(hay: str) -> Optional[str]:
+    """detect_security_challenge's answer for text already read."""
     for m in SECURITY_CHALLENGE_MARKERS:
         if m in hay:
             return f"Security challenge detected: '{m}'"
@@ -414,22 +424,18 @@ def error_page(page) -> str:
     page for a page that could not be loaded, and "" for anything else. A
     sign-in page or a security check is never this page, and neither is a
     page off paypal.com. Visible text only, as detect_security_challenge
-    reads it."""
+    reads it. The page's text is read once.
+
+    A page can carry these words and still work, a notice on the statements
+    page say. So this is asked only once a list or a statement did not
+    come, never as proof on its own that the page failed."""
     url = page.url or ""
-    if not is_safe_url(url) or looks_signed_out(page) or detect_security_challenge(page):
+    if not is_safe_url(url) or looks_signed_out(page):
         return ""
-    try:
-        title = (page.title() or "").lower()
-    except Exception:
-        title = ""
-    try:
-        body = page.locator("body").inner_text(timeout=5000).lower()
-    except Exception:
-        body = ""
-    hay = title + "\n" + body[:1500]
-    if any(m in hay for m in ERROR_PAGE_MARKERS):
-        return page_named(url)
-    return ""
+    hay = _visible_text(page)
+    if _challenge_in(hay) or not any(m in hay for m in ERROR_PAGE_MARKERS):
+        return ""
+    return page_named(url)
 
 
 # ---------------------------------------------------------------------------
