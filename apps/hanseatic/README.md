@@ -25,8 +25,9 @@ once it is known how the Postbox marks them.
    document. Approve it yourself in the Hanseatic Bank Secure app, or type
    the code the bank sends into the browser window, and sign in again if
    the bank asks. PaperPull presses nothing for it and waits up to three
-   minutes. When the bank shows another page afterward, the run opens the
-   Postbox again itself and carries on. If it is not approved in time the
+   minutes. When the bank shows another page afterward, or opening a
+   document takes you to its sign-in or a code page, the run waits for
+   you, opens the Postbox again itself and carries on. If it is not approved in time the
    run stops, keeps everything it saved, and **Resume** carries on from the
    next document.
 
@@ -49,7 +50,8 @@ runs skip that document.
 
 A Servicemitteilung or other Mitteilung is saved as a message, in
 Mitteilungen, named by its kind and date and never by the number in its
-title. Only Kontoauszug and Kreditkartenabrechnung or Monatsabrechnung
+title. A Mitteilung about taxes, an Ertragsmitteilung say, stays a tax
+document. Only Kontoauszug and Kreditkartenabrechnung or Monatsabrechnung
 documents count as a monthly series, so notices never show a Possible gap
 in the panel.
 

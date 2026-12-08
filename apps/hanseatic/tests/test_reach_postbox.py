@@ -21,15 +21,18 @@ import hanseatic_site as site
 
 PROMPT = "Bitte bestätigen Sie die Anmeldung in der App Hanseatic Bank Secure."
 
-# Where the bank lands once the person approves: postbox, start or signin.
+# AFTER, where the bank lands once the person approves: postbox, start,
+# signin, verify (a code page, then the start page) or route (the start page
+# by the page's own router, no page loaded). DIRECT, where opening a row
+# after the first sends the tab, with no prompt first: signin or verify.
 POSTBOX = """
-<nav><a href="/de/start">Übersicht</a> <a href="/de/postbox">Postbox</a></nav>
-<div role="tablist"><button role="tab" aria-selected="true">Alle</button></div>
-<main id="rows"></main>
+<div id="app"></div>
 <script>
 const PDF = "%(pdf)s";
 const ASK = %(ask)s;
 const AFTER = "%(after)s";
+const DIRECT = "%(direct)s";
+const ROWS = %(rows)s;
 const store = window.sessionStorage;
 function bump(name) { store[name] = String(Number(store[name] || 0) + 1); }
 function deliver(tag) {
@@ -44,6 +47,22 @@ function deliver(tag) {
   link.click();
   bump('delivered');
 }
+function showStart() {
+  document.querySelector('#app').innerHTML =
+    '<header><a href="/de/postbox" id="pb">Postbox</a></header><h1>Willkommen</h1>';
+  document.querySelector('#pb').onclick = event => {
+    event.preventDefault();
+    history.pushState({}, '', '/de/postbox');
+    showPostbox();
+  };
+}
+function leave() {
+  store.approved = '1';
+  if (AFTER === 'start') location.href = '/de/start';
+  if (AFTER === 'signin') location.href = '/de/register/sign-in';
+  if (AFTER === 'verify') location.href = '/de/verify';
+  if (AFTER === 'route') { history.pushState({}, '', '/de/start'); showStart(); }
+}
 function prompt() {
   if (document.querySelector('[role=dialog]')) return;
   const dialog = document.createElement('div');
@@ -51,12 +70,7 @@ function prompt() {
   dialog.textContent = "%(prompt)s";
   document.body.append(dialog);
   // The person approves, and the bank leaves the Postbox.
-  setTimeout(() => {
-    dialog.remove();
-    store.approved = '1';
-    if (AFTER === 'start') location.href = '/de/start';
-    if (AFTER === 'signin') location.href = '/de/register/sign-in';
-  }, 600);
+  setTimeout(() => { dialog.remove(); leave(); }, 600);
 }
 function append(title, date) {
   const row = document.createElement('a');
@@ -69,28 +83,56 @@ function append(title, date) {
     event.preventDefault();
     bump('opens');
     // The bank asks again after the first document, and the open that
-    // brings the prompt up delivers nothing.
-    if (ASK && store.first && !store.approved) { prompt(); return; }
+    // brings it up delivers nothing.
+    if (store.first && !store.approved) {
+      if (DIRECT === 'signin') { store.approved = '1'; location.href = '/de/register/sign-in'; return; }
+      if (DIRECT === 'verify') { store.approved = '1'; location.href = '/de/verify'; return; }
+      if (ASK) { prompt(); return; }
+    }
     deliver(title);
     store.first = '1';
   };
   document.querySelector('#rows').append(row);
 }
-append('Kontoauszug 10/2026', '03.11.2026');
-append('Kontoauszug 09/2026', '03.10.2026');
+function showPostbox() {
+  document.querySelector('#app').innerHTML =
+    '<nav><a href="/de/start">Übersicht</a> <a href="/de/postbox">Postbox</a></nav>' +
+    '<div role="tablist"><button role="tab" aria-selected="true">Alle</button></div>' +
+    '<main id="rows"></main>';
+  ROWS.forEach(row => append(row[0], row[1]));
+}
+showPostbox();
 </script>
 """
 
 START = """
-<header><a href="/de/start">Übersicht</a> <a href="%(link)s">%(label)s</a></header>
+<header id="nav"><a href="/de/start">Übersicht</a></header>
 %(form)s
 <h1>Willkommen</h1>
+<script>
+// A start page whose menu is drawn a moment after the page, when SLOW.
+function add() {
+  const link = document.createElement('a');
+  link.href = "%(link)s";
+  link.textContent = "%(label)s";
+  document.querySelector('#nav').append(' ', link);
+}
+if (%(slow)s) setTimeout(add, %(slow)s); else add();
+</script>
 """
 
 # The person signs in again after a moment, and the bank shows its start page.
 SIGN_IN = """
 <form><input type="text" name="user"><input type="password" name="pw"></form>
-<script>setTimeout(() => { location.href = '/de/start'; }, 800);</script>
+<script>if (%(forward)s) setTimeout(() => { location.href = '/de/start'; }, 800);</script>
+"""
+
+# The bank asks for a code, with no password field, and after the person
+# types it, shows its start page.
+VERIFY = """
+<h1>Bitte geben Sie den Code ein</h1>
+<input type="text" name="code">
+<script>setTimeout(() => { location.href = '/de/start'; }, 1500);</script>
 """
 
 
@@ -105,8 +147,11 @@ def _pdf() -> str:
 
 @pytest.fixture
 def bank():
-    state = {"pdf": _pdf(), "ask": False, "after": "postbox", "link": "/de/postbox",
-             "label": "Postbox", "form": "", "served": []}
+    state = {"pdf": _pdf(), "ask": False, "after": "postbox", "direct": "",
+             "rows": [["Kontoauszug 10/2026", "03.11.2026"],
+                      ["Kontoauszug 09/2026", "03.10.2026"]],
+             "link": "/de/postbox", "label": "Postbox", "form": "", "slow": 0,
+             "forward": True, "served": []}
 
     def serve(route):
         path = urlsplit(route.request.url).path
@@ -114,11 +159,17 @@ def bank():
         if path == "/de/postbox":
             body = POSTBOX % {"pdf": state["pdf"], "prompt": PROMPT,
                               "ask": "true" if state["ask"] else "false",
-                              "after": state["after"]}
+                              "after": state["after"], "direct": state["direct"],
+                              "rows": json.dumps(state["rows"])}
         elif path == "/de/register/sign-in":
-            body = SIGN_IN
+            body = SIGN_IN % {"forward": "true" if state["forward"] else "false"}
+        elif path == "/de/verify":
+            body = VERIFY
         else:
-            body = START % state
+            # A slow menu only on a start page after the first, the one the
+            # bank shows once the person has approved.
+            later = state["served"].count(path) > 1
+            body = START % dict(state, slow=state["slow"] if later else 0)
         route.fulfill(content_type="text/html; charset=utf-8", body=body)
 
     with sync_playwright() as pw:
@@ -205,30 +256,93 @@ def test_a_sign_in_page_is_never_moved(bank):
     assert state["served"] == ["/de/register/sign-in"]
 
 
-@pytest.mark.parametrize("after", ["start", "signin"])
-def test_a_run_carries_on_when_the_approval_leaves_the_postbox(bank, tmp_path, capsys,
-                                                               monkeypatch, after):
-    """The person approves the second confirmation, or signs in again, and
-    the bank shows its start page. The run opens the Postbox itself and
-    saves every document, with no Resume."""
-    page, state = bank
-    state.update(ask=True, after=after)
+THREE = [["Kontoauszug 10/2026", "03.11.2026"], ["Kontoauszug 09/2026", "03.10.2026"],
+         ["Kontoauszug 08/2026", "03.09.2026"]]
+
+
+def _run_all(page, tmp_path, monkeypatch):
     monkeypatch.setattr(hanseatic_docs.App, "page", lambda self: page)
     monkeypatch.setattr(site, "APPROVAL_WAIT_SECONDS", 20)
-    page.goto("https://meine.hanseaticbank.de/de/start")
+    return hanseatic_docs.main(["--all", "--yes", "--config", str(_config(tmp_path))])
 
-    assert hanseatic_docs.main(["--all", "--yes", "--config", str(_config(tmp_path))]) == 0
+
+def _all_saved_once(page, tmp_path, rows):
+    saved = _saved(tmp_path)
+    assert len(saved) == len(rows)
+    assert {p.read_bytes().rsplit(b"%", 1)[1].strip() for p in saved} == {
+        r[0].encode() for r in rows}
+    assert not list((tmp_path / "out").rglob("Manual Review/*.pdf"))
+    # The held open died with its page, so its row was opened once more,
+    # and nothing else was.
+    assert _opened(page) == len(rows) + 1
+    assert int(page.evaluate("Number(sessionStorage.delivered)")) == len(rows)
+
+
+@pytest.mark.parametrize("after, slow", [
+    ("start", 0),
+    ("signin", 0),
+    # A code page first, with no password field, then a start page whose
+    # menu is drawn a moment late. Neither spends the one press.
+    ("verify", 1200),
+    # The start page by the page's own router, no page loaded, and the
+    # Postbox by it again. The held open is gone all the same.
+    ("route", 0),
+])
+def test_a_run_carries_on_when_the_approval_leaves_the_postbox(bank, tmp_path, capsys,
+                                                               monkeypatch, after, slow):
+    """The person approves the second confirmation, or signs in again, and
+    the bank shows its start page. The run opens the Postbox itself and
+    saves every document, with no Resume and no stop before the next."""
+    page, state = bank
+    state.update(ask=True, after=after, slow=slow, rows=THREE)
+    page.goto("https://meine.hanseaticbank.de/de/start")
+    assert _run_all(page, tmp_path, monkeypatch) == 0
     said = capsys.readouterr().out
     assert "Hanseatic Bank Secure" in said and "presses nothing" in said
+    _all_saved_once(page, tmp_path, THREE)
+
+
+@pytest.mark.parametrize("direct", ["signin", "verify"])
+def test_an_open_that_goes_straight_to_a_sign_in_or_code_page_is_waited_for(
+        bank, tmp_path, capsys, monkeypatch, direct):
+    """Opening a row sends the tab to the bank's sign-in or a code page with
+    no prompt on the Postbox first. The person is waited for, nothing is
+    typed or pressed there, and the run goes on from the Postbox."""
+    page, state = bank
+    state.update(direct=direct, rows=THREE)
+    page.goto("https://meine.hanseaticbank.de/de/postbox")
+    assert _run_all(page, tmp_path, monkeypatch) == 0
+    said = capsys.readouterr().out
+    assert "presses nothing" in said
+    _all_saved_once(page, tmp_path, THREE)
+
+
+def test_a_run_that_starts_on_the_sign_in_page_stops_as_before(bank, tmp_path):
+    page, state = bank
+    state.update(forward=False)
+    page.goto("https://meine.hanseaticbank.de/de/register/sign-in")
+    with pytest.raises(site.SessionExpired):
+        site.download_document(page, "any", tmp_path / "x.pdf")
+    assert state["served"] == ["/de/register/sign-in"]
+    assert not (tmp_path / "x.pdf").exists()
+
+
+def test_two_service_notices_of_one_day_are_both_kept_without_their_numbers(
+        bank, tmp_path, monkeypatch):
+    page, state = bank
+    rows = [["Servicemitteilung_31415926", "26.04.2023"],
+            ["Servicemitteilung_27182818", "26.04.2023"]]
+    state.update(rows=rows)
+    page.goto("https://meine.hanseaticbank.de/de/postbox")
+    assert _run_all(page, tmp_path, monkeypatch) == 0
     saved = _saved(tmp_path)
-    assert len(saved) == 2
+    assert len(saved) == 2 and len({p.name for p in saved}) == 2
+    assert {p.parent.name for p in saved} == {"Mitteilungen"}
+    for p in saved:
+        assert p.name.startswith("2023-04-26 ") and "Servicemitteilung" in p.name
+        assert "31415926" not in p.name and "27182818" not in p.name
     assert {p.read_bytes().rsplit(b"%", 1)[1].strip() for p in saved} == {
-        b"Kontoauszug 10/2026", b"Kontoauszug 09/2026"}
-    assert not list((tmp_path / "out").rglob("Manual Review/*.pdf"))
-    # The held open died with its page, so the row was opened once more,
-    # and nothing else was.
-    assert _opened(page) == 3
-    assert int(page.evaluate("Number(sessionStorage.delivered)")) == 2
+        r[0].encode() for r in rows}
 
 
 def test_diagnose_presses_nothing_on_the_start_page(bank):

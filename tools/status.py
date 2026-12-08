@@ -374,7 +374,13 @@ def group_gaps(gaps):
     return out
 
 
-def scan_install(install: Path):
+def scan_install(install: Path, series=None):
+    """One archive's row. `series` is the categories its app says come as
+    a regular series (_gap_series), read by the caller from the app's own
+    code folder, which for a second person's account or an output_dir of
+    its own is not this folder, and on PaperPull Server is the shipped
+    template, never the shared data folder. None reads it from this folder,
+    for this tool run over installs on its own."""
     # Nobody holds an account with every provider, so this reports the archives
     # that EXIST rather than the providers that could exist. A folder with no
     # progress.json, or one that has never recorded anything, is a provider
@@ -455,7 +461,7 @@ def scan_install(install: Path):
     else:
         status = OVERDUE
 
-    gaps = find_gaps(records, kind, _gap_series(install))
+    gaps = find_gaps(records, kind, _gap_series(install) if series is None else series)
 
     run_at, run_mode = _last_run(install)
     return {

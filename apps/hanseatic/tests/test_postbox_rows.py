@@ -201,7 +201,7 @@ def test_approved_in_time_opens_the_row_once_more(bank, tmp_path, monkeypatch):
 def test_a_row_title_is_no_approval_prompt(bank, tmp_path, monkeypatch):
     waits = []
     monkeypatch.setattr(site, "wait_for_postbox_approval",
-                        lambda page, timeout_seconds=None: waits.append(1) or False)
+                        lambda page, timeout_seconds=None, **kw: waits.append(1) or False)
     page, _ = bank([["Freigabe per Hanseatic Bank Secure, so geht es", "02.11.2026", False],
                     ["Bitte TAN eingeben, Hinweise zum Verfahren", "01.11.2026", False]])
     assert not site.postbox_approval_pending(page)

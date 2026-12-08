@@ -345,7 +345,8 @@ class App:
         category, summary, confidence = doc_types.classify_document(title, self.rules)
         # A message is filed with the messages, and a card's monthly
         # statement is a card statement, filed with them.
-        if MESSAGE_TITLE.search(title):
+        if MESSAGE_TITLE.search(title) and category != doc_types.TAX:
+            # Tax words win, so an Ertragsmitteilung stays a tax document.
             category = MESSAGE
         elif CARD_TITLE.search(title):
             category = CARD

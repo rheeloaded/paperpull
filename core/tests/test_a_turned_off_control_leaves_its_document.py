@@ -59,7 +59,7 @@ HELPERS = {"press_once", "click", "check", "click_when_clear"}
 STOPS = {
     ("hanseatic", "collect_documents", "click", "show more documents"): (1,
         "an unavailable history control leaves older documents unread"),
-    ("hanseatic", "reach_postbox", "click", "open the postbox"): (1,
+    ("hanseatic", "_reach", "click", "open the postbox"): (1,
         "the Postbox link reaches the list every document is taken from, so a turned "
         "off link there would leave every document"),
     ("united", "_row", "click", "show more receipts"): (1,

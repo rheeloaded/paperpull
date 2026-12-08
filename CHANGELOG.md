@@ -147,13 +147,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
   sign-in, the bank shows a page other than the Postbox, and a run stopped
   there until you opened the Postbox and started it again. A run now presses
   the page's own Postbox link, only a link to the Postbox itself on the
-  bank's site that the app's guard passes, and carries on. A Servicemitteilung
+  bank's site that the app's guard passes, and carries on. When opening a
+  document takes the browser to the bank's sign-in or a code page, the run
+  waits up to three minutes for you to finish it, typing and pressing
+  nothing there, and then goes on from the Postbox. A Servicemitteilung
   or other Mitteilung is saved as a message, in Mitteilungen, named by its
   kind and date, never by the number in its title. Only Kontoauszug and card
   statement series are looked at for a Possible gap, so a run of notices no
   longer shows months missing. Any app can now name the kinds that come as a
   series (`gap_series` in its AppSpec), and an app that names none is checked
-  as before. The README now says that opening a message marks it read.
+  as before, for every person's account. Tax words win over Mitteilung, so
+  an Ertragsmitteilung stays a tax document. The README now says that
+  opening a message marks it read.
 - **Sparkasse Pforzheim Calw presses a Postfach page button once more when
   the first press never began, and every press that does not go through
   says what it was waiting on (#175).** On 0.71.0, with the longer press

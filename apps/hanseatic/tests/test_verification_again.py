@@ -119,9 +119,9 @@ def short_wait(monkeypatch):
     waits = []
     real = site.wait_for_postbox_approval
 
-    def wait(page, timeout_seconds=None):
+    def wait(page, timeout_seconds=None, **kw):
         waits.append(timeout_seconds)
-        return real(page, 1)
+        return real(page, 1, **kw)
     monkeypatch.setattr(site, "wait_for_postbox_approval", wait)
     return waits
 

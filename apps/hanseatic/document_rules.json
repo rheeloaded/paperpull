@@ -8,6 +8,14 @@
     {
       "pattern": "steuerbescheinigung",
       "summary": "Steuerbescheinigung"
+    },
+    {
+      "pattern": "ertragsmitteilung|ertr(ae|ä)gnis",
+      "summary": "Ertragsmitteilung"
+    },
+    {
+      "pattern": "steuer",
+      "summary": "Steuermitteilung"
     }
   ],
   "insurance_rules": [],

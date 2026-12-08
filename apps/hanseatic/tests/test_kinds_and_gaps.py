@@ -127,3 +127,13 @@ def test_a_statement_series_with_a_hole_still_shows_its_gap(tmp_path):
     row = status.scan_install(_install(tmp_path, records))
     assert [(g["summary"], g["after"], g["before"], g["missing"]) for g in row["gaps"]] == [
         ("Monatsabrechnung", date(2023, 4, 26), date(2023, 9, 26), 4)]
+
+
+@pytest.mark.parametrize("title, summary", [
+    ("Ertragsmitteilung 2025", "Ertragsmitteilung"),
+    ("Steuermitteilung 2025", "Steuermitteilung"),
+    ("Steuerbescheinigung Mitteilung", "Steuerbescheinigung"),
+    ("Jahressteuerbescheinigung Mitteilung 2025", "Jahressteuerbescheinigung"),
+])
+def test_tax_words_win_over_mitteilung(tmp_path, title, summary):
+    assert _filed(_app(tmp_path), title) == (storage.TAX, summary)
