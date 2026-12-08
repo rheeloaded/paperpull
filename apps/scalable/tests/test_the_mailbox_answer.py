@@ -135,3 +135,55 @@ def test_two_accounts_whose_ids_end_alike_are_told_apart():
     finally:
         site._heard.pop("box", None)
     assert got.outcome == site.OTHER_ACCOUNT
+
+
+# -- the days a document may print (#170, MelleD's 0.74.0 test) -----------------
+
+@pytest.mark.parametrize("value, days", [
+    # A day alone is that day and no other.
+    ("2031-03-04", ["2031-03-04"]),
+    ("2031-03-04Z", ["2031-03-04"]),
+    # A time is the day it was in Germany first, then the day the same
+    # moment was in UTC, when that is another.
+    ("2031-03-03T23:30:00Z", ["2031-03-04", "2031-03-03"]),
+    ("2031-07-03T22:30:00.000Z", ["2031-07-04", "2031-07-03"]),
+    ("2031-03-04T00:30:00+01:00", ["2031-03-04", "2031-03-03"]),
+    ("2031-03-04T10:00:00Z", ["2031-03-04"]),
+    # A time with no zone is the day it says, then the day it would be in
+    # Germany were it UTC.
+    ("2031-03-03T23:30:00", ["2031-03-03", "2031-03-04"]),
+    ("2031-03-04T10:00:00", ["2031-03-04"]),
+    ("04.03.2031", []), (None, []),
+])
+def test_a_rows_date_can_be_printed_as_the_day_its_moment_was_in_germany_or_utc(value, days):
+    assert site.row_days(value) == days
+    assert (site.row_days(value) or [""])[0] == site.parse_date(value)
+
+
+def _pdf(*lines):
+    from paperpull_core.testkit import text_pdf
+    return text_pdf(["Scalable Capital Musterbank", "Seite 1 von 1", *lines])
+
+
+@pytest.mark.parametrize("line", [
+    "Datum 03.03.2031", "M\u00fcnchen, 03.03.2031", "M\u00fcnchen,03.03.2031",
+    "Berlin,3. M\u00e4rz 2031", "3. M\u00e4r. 2031", "03. Mrz. 2031", "3. Maerz 2031",
+    "3 March 2031", "03 Mar 2031", "March 3, 2031", "Mar 03, 2031", "2031-03-03",
+])
+def test_a_pdf_printing_its_day_in_any_form_a_letter_uses_shows_it(line):
+    assert site.check_day(_pdf(line), "2031-03-03") == site.SHOWS_ITS_DAY
+
+
+@pytest.mark.parametrize("line", [
+    "Datum 13.03.2031", "Betrag 1,03.03.2031", "M\u00fcnchen,03.03.20312",
+    "03.04.2031", "3 March 2032", "March 13, 2031", "Datum 02.03.2031",
+])
+def test_a_pdf_printing_another_day_does_not_show_it(line):
+    assert site.check_day(_pdf(line), "2031-03-03") == site.NOT_ITS_DAY
+
+
+def test_a_pdf_may_print_any_day_its_rows_moment_is_and_no_other():
+    pdf = _pdf("Datum 03.03.2031")
+    assert site.check_day(pdf, "2031-03-04") == site.NOT_ITS_DAY
+    assert site.check_day(pdf, "2031-03-04", also=["2031-03-03"]) == site.SHOWS_ITS_DAY
+    assert site.check_day(pdf, "2031-03-05", also=["2031-03-04"]) == site.NOT_ITS_DAY

@@ -25,6 +25,13 @@ ORIGIN = "https://" + HOST
 MAILBOX = "/standin/mailbox"
 GRAPHQL = "/standin/graphql"
 SIGN_IN = ORIGIN + "/secure-login"
+# A signed-in page of the site that is not the mailbox, with the site's
+# navigation on it, as every recording's first step pressed a link of.
+OVERVIEW = "/standin/overview"
+# A signed-in page showing a code prompt, with the same navigation.
+CHECK = "/standin/check"
+NAV = [("Overview", OVERVIEW), ("Transactions", "/standin/transactions"),
+       ("Mailbox", MAILBOX)]
 ACCOUNT_ID = "ACCT-7Q2W-9X4Z"
 PORTFOLIO = "PF-3K8L-1M5N"
 OTHER_PORTFOLIO = "PF-0000-ZZZZ"
@@ -102,6 +109,19 @@ class Mailbox:
         self.account_id = ACCOUNT_ID
         self.portfolios = [PORTFOLIO]
         self.requests = []
+        # The links of the site's navigation, each (words, href). The menu
+        # may be closed, as in the first recording, so the list is hidden.
+        self.nav = list(NAV)
+        # What the mailbox's own address answers with in place of the
+        # mailbox, a sign-in page say, when set.
+        self.mailbox_page = None
+
+    def nav_page(self, body: str = "") -> str:
+        links = "".join('<li><a href="%s"><div></div><div>%s</div></a></li>' % (href, words)
+                        for words, href in self.nav)
+        return ("<!doctype html><meta charset=\"utf-8\"><title>Scalable</title>"
+                '<nav aria-label="main"><ul style="display:none">%s</ul></nav>'
+                "<h1>Overview</h1>%s" % (links, body))
 
     def mailbox_item(self):
         if self.answer_override is not None:
@@ -128,7 +148,13 @@ class Mailbox:
         if url.hostname != HOST:
             return route.fulfill(status=404, body="")
         if url.path == MAILBOX:
-            return route.fulfill(status=200, content_type="text/html", body=PAGE)
+            return route.fulfill(status=200, content_type="text/html",
+                                 body=self.mailbox_page or PAGE)
+        if url.path == OVERVIEW:
+            return route.fulfill(status=200, content_type="text/html", body=self.nav_page())
+        if url.path == CHECK:
+            return route.fulfill(status=200, content_type="text/html", body=self.nav_page(
+                "<p>Enter the code we sent to your phone.</p><input type=text>"))
         if url.path == "/secure-login":
             return route.fulfill(status=200, content_type="text/html",
                                  body="<title>Login</title><input type=password>")
@@ -158,6 +184,10 @@ class Mailbox:
     def asked_files(self):
         return [p.rsplit("/", 1)[1] for m, h, p, o in self.requests
                 if p.startswith("/standin/download/")]
+
+    def loads(self, path=MAILBOX) -> int:
+        """How many times a page was loaded, by its path."""
+        return sum(1 for m, h, p, o in self.requests if m == "GET" and p == path)
 
     def posts(self):
         return [o for m, h, p, o in self.requests if m == "POST"]
