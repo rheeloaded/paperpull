@@ -9,17 +9,24 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
-### Changed
+### Fixed
 
-- **A press that does not go through says what it was waiting on, so
-  Sparkasse Pforzheim Calw's stopped page turn can be told apart (#175).**
-  On 0.71.0, with the longer press from #244, a Postfach page turn still
-  did not go through in 30 seconds, and both files said only that time ran
-  out. Playwright says more than that, a button not shown, one still
-  moving, one turned off, or something over it, and each wants a different
-  fix. The failure file and the Diagnose survey now carry that as one word
-  of PaperPull's own, never anything the page wrote. Nothing is pressed
-  differently. Thanks to @MelleD for both files and for the earlier fix.
+- **Sparkasse Pforzheim Calw presses a Postfach page button once more when
+  the first press never began, and every press that does not go through
+  says what it was waiting on (#175).** On 0.71.0, with the longer press
+  from #244, a page turn still did not go through in 30 seconds, and the
+  listing stopped before any download. Playwright had not pressed yet, as
+  it was still waiting for the button to show, hold still, turn on, come on
+  screen or come out from under something. Now the button is scrolled to,
+  the page gets a few seconds, and the button is pressed once more with
+  every check of the first press, but only while the page still shows the
+  page it showed before. A page that by then shows the page asked for is
+  read as it is, so a first press that landed late never skips a page. A
+  press Playwright may have begun is never made again. In every app, the
+  failure file and the Diagnose survey of a press that does not go through
+  now name what Playwright waited on in one word of PaperPull's own, never
+  anything the page wrote. Thanks to @MelleD for both files and for the
+  earlier fix.
 
 ## [0.74.0] - 2026-12-07
 
