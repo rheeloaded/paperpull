@@ -21,6 +21,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   refused document already wrote the run's one failure file, so the stop
   that asks for a recording never reached one. It now replaces it.
 
+- **Consorsbank no longer counts on several accounts adding up in one tab
+  (#178, thanks @MelleD).** Whether opening a second account's Online-Archiv
+  keeps the first one's has not been seen, so the run's advice now says to
+  run once for each account when it names fewer accounts than were opened.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,

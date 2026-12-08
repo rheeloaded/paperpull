@@ -446,8 +446,9 @@ class App:
             # The listing stays noted as one that stopped.
             print("\n!! The Consorsbank tab has not opened the Online-Archiv, so there is no list")
             print("   to read. In the Consorsbank window, open Mein Konto and then the")
-            print("   Online-Archiv (do it for each account you want saved), keep that tab")
-            print("   open, then run this again. Nothing is pressed or opened for you.")
+            print("   Online-Archiv of an account you want saved, keep that tab open, then")
+            print("   run this again. For more than one account, run once for each account")
+            print("   with its own archive open. Nothing is pressed or opened for you.")
             raise SystemExit(0)
         except site.NoReadFlag:
             print("\n!! The Online-Archiv list did not say which documents were read, so none")
@@ -508,7 +509,9 @@ class App:
         print("An account whose Online-Archiv the tab has not opened is not read, and only")
         print("the dates, the document type and the other filters the archive tab is set to")
         print("are. Open another account's archive, or change the filters there, then run")
-        print("this again to read more.")
+        print("this again to read more. If the run names fewer accounts than you opened,")
+        print("opening one archive replaced the other, so run once for each account with")
+        print("its own archive open.")
         if counts.get("undated"):
             self.stats["undated"] = counts["undated"]
             print(f"\n!! {counts['undated']} document(s) carry no date this app can read, so they")
