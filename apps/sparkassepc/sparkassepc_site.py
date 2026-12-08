@@ -600,10 +600,12 @@ def _turn(page, target, config=None, shown=None):
     try:
         _press_turn(page, target, path)
     except pressing.NotPressed as stop:
-        if shown is None or _waited_on(stop) not in _PRESSED_AGAIN_FOR:
+        # One word of the fixed list, never what the error or the page said.
+        why = _waited_on(stop)
+        if shown is None or why not in _PRESSED_AGAIN_FOR:
             raise
         log.info("the press on the Postfach's page %d button did not begin (%s), "
-                 "trying it once more", target, _waited_on(stop))
+                 "trying it once more", target, why)
         now = _after_a_press_not_made(page, target)
         if now["number"] == target:
             # The first press landed late. Its page is read once it has
