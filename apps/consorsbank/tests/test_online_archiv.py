@@ -654,3 +654,23 @@ def test_a_failure_file_names_no_account_user_owner_document_or_title(tmp_path):
     text = files[0].read_text(encoding="utf-8")
     for value in (ACCOUNT, ACCOUNT[-4:], USER, OWNER, d["docId"], "Sondertilgung", "Dana"):
         assert value not in text
+
+
+def test_the_advice_on_accounts_holds_if_opening_another_account_reloads_the_page(tmp_path, capsys):
+    """Whether opening a second account's archive keeps the first one's list
+    call in the tab is not known from the recording (#178). If it is a page
+    load, only the last account opened is read, so the advice may not count
+    on several accounts adding up in one tab. It says to run once for each
+    account when the run names fewer than were opened."""
+    app = _app(tmp_path, Tab(Bank({}), []), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = _say(capsys)
+    assert "do it for each account you want saved" not in said
+    assert "run once for each account" in said
+    bank = Bank({ACCOUNT: [doc(1)]})
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--discover")
+    app.cmd_discover()
+    said = _say(capsys)
+    assert "If the run names fewer accounts than you opened" in said
+    assert "run once for each account" in said

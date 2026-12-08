@@ -46,6 +46,28 @@ All notable changes to PaperPull are recorded here. Versioning follows
   that ended, whatever words the tab shows. A list refused
   on a signed-in page and a stop on another PayPal page now write a failure
   file too. Thanks to @OberstK for the report.
+- **Scalable Capital tells apart two accounts whose ids end alike, and its
+  stop after three refused documents leaves its own reason in the failure
+  file (#170, thanks @MelleD).** Each listed document was noted with a tag
+  of the last four letters of its account's id, so two accounts of one
+  sign-in ending alike looked like one. Documents are now noted with a hash
+  of the whole id, kept in this install's own records, and one noted before
+  this is given the hash the next time the mailbox lists it. The first
+  refused document already wrote the run's one failure file, so the stop
+  that asks for a recording never reached one. That stop now writes its own
+  failure file, and the failure file of a document not taken says why in
+  words it can hold rather than as an unnamed step.
+- **Consorsbank no longer counts on several accounts adding up in one tab
+  (#178, thanks @MelleD).** Whether opening a second account's Online-Archiv
+  keeps the first one's has not been seen, so the run's advice now says to
+  run once for each account when it names fewer accounts than were opened.
+- **Fidelity Direct no longer stops on a timestamp or a linked account in
+  the mailbox answer (#208, PR #285, thanks @MelleD).** A key such as
+  lastUpdated, lastLogin or linkedAccount was read as one that may name a
+  next page, so a harmless answer stopped every run. A key that may name a
+  page, lastPage, isLast, lastSeenId, lastUpdatedId, links or nextLink,
+  still stops the list, and now so do skip, startIndex, marker, since and
+  seek.
 
 ## [0.74.0] - 2026-12-07
 

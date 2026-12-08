@@ -117,3 +117,21 @@ def test_the_day_is_checked_day_first():
     assert "04.03.2031" in site.date_forms("2031-03-04")
     assert "03.04.2031" not in site.date_forms("2031-03-04")
     assert "4. märz 2031" in site.date_forms("2031-03-04")
+
+
+def test_two_accounts_whose_ids_end_alike_are_told_apart():
+    """The tag shown for an account keeps the last four of its id, so two
+    accounts can share it. Which account a document is of is held by the
+    whole id, as a hash kept in this install's own records."""
+    one = site.read_mailbox(answer([doc("A", "2031-03-04")], id="ACCT-ONE-1234"))
+    two = site.read_mailbox(answer([doc("A", "2031-03-04")], id="ACCT-TWO-1234"))
+    assert one.account == two.account
+    assert one.account_ref and one.account_ref != two.account_ref
+    assert "ACCT-ONE-1234" not in one.account_ref
+    site._heard["box"] = two
+    try:
+        got = site.document_bytes(None, document_id="A", date="2031-03-04",
+                                  account=one.account, account_ref=one.account_ref)
+    finally:
+        site._heard.pop("box", None)
+    assert got.outcome == site.OTHER_ACCOUNT
