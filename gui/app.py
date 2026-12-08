@@ -5784,6 +5784,10 @@ async def api_naming_preview(request: Request):
     problem = naming.check(pattern) if pattern else None
     kind = _naming_kind(d)
     cfg = _read_json(d / "config.json") or {}
+    aliases, refused = _aliases_of(naming, cfg)
+    # A map every run refuses renames nothing, so the names stay as they
+    # are and the page says why, rather than show the site's names.
+    problem = problem or refused or None
     provider = _provider_name(d)
     out = _naming_output(d)
     names = []
@@ -5802,7 +5806,7 @@ async def api_naming_preview(request: Request):
                     receipts=(kind == "receipts"),
                     document_type=(str(r.get("document_type") or "Receipt")
                                    if kind == "receipts" else ""),
-                    aliases=_aliases_of(naming, cfg))
+                    aliases=aliases)
             except Exception:
                 new = current
         names.append({"current": current, "new": new})
@@ -6468,19 +6472,31 @@ def _kind_folders_of(meta: dict, account: str) -> bool:
     return _config_of(meta, account).get("kind_folders", True) is not False
 
 
-def _aliases_of(naming, cfg: dict) -> dict:
+def _aliases_of(naming, cfg: dict) -> tuple:
     """The names a config's account_aliases gives its accounts' files, as a
     run takes them (core naming.read_account_aliases, #281), so a preview
-    and the folder a document belongs in are the ones a run names. {} for
-    a map a run refuses, and for a core from before it."""
+    and the folder a document belongs in are the ones a run names, and
+    what the page says of a map every saving run refuses, "" for one it
+    takes. The entry is said by its place, never by a name. ({}, "") for a
+    core from before it."""
     read = getattr(naming, "read_account_aliases", None)
     if read is None or not isinstance(cfg, dict):
-        return {}
+        return {}, ""
     try:
-        aliases, _entry, why = read(cfg.get(getattr(naming, "ALIASES_KEY", "account_aliases")))
+        aliases, entry, why = read(cfg.get(getattr(naming, "ALIASES_KEY", "account_aliases")))
     except Exception:
-        return {}
-    return {} if why else aliases
+        return {}, ""
+    if not why:
+        return aliases, ""
+    which = ("Entry %d of account_aliases" % entry) if entry else "account_aliases"
+    return {}, (ALIASES_REFUSED % (which, why))
+
+
+# What the File names and Documents pages say of an account_aliases map a
+# run refuses (core storage.set_account_aliases).
+ALIASES_REFUSED = ("%s in this config.json cannot be used, since %s. Every run that saves or "
+                   "moves documents stops until it is changed in config.json, and nothing is "
+                   "renamed or moved before then.")
 
 
 def _pattern_folder(meta: dict, account: str, record: dict) -> Optional[str]:
@@ -6504,13 +6520,17 @@ def _pattern_folder(meta: dict, account: str, record: dict) -> Optional[str]:
             break
     if not pattern or naming.check(pattern):
         return ""
+    aliases, refused = _aliases_of(naming, cfg)
+    if refused:
+        # Where a run would file it cannot be told while every run stops.
+        return None
     try:
         named = naming.preview(
             pattern, record, provider=_provider_name(d), owner=cfg.get("owner") or "",
             receipts=(kind == "receipts"),
             document_type=(str(record.get("document_type") or "Receipt")
                            if kind == "receipts" else ""),
-            aliases=_aliases_of(naming, cfg))
+            aliases=aliases)
     except Exception:
         return None
     return named.rpartition("/")[0]
@@ -6683,8 +6703,19 @@ def _documents_answer(meta: dict, account: str, root: Path, apps: dict = None) -
             "unfollowed": len(own),
             "own": own,
             "left": _documents_left(meta, account),
+            "aliases_refused": _aliases_refused(meta, account),
             "kind_folders": _kind_folders_of(meta, account),
             "kept": list(KEPT_FOLDERS)}
+
+
+def _aliases_refused(meta: dict, account: str) -> str:
+    """What the Documents page says of the account's account_aliases when
+    every run that saves or moves documents refuses it, "" otherwise. The
+    count of documents left to move cannot see where they belong then."""
+    naming = _naming()
+    if naming is None:
+        return ""
+    return _aliases_of(naming, _config_of(meta, account))[1]
 
 
 async def _folder_body(request: Request) -> dict:

@@ -382,10 +382,31 @@ def test_the_preview_names_an_account_by_its_alias(apps):
     assert d["names"][0]["new"] == "Chase/Everyday Card/2026-02-28 Statement.pdf"
 
 
-def test_a_preview_under_a_map_a_run_refuses_names_the_account_as_listed(apps):
+def test_a_preview_under_a_map_a_run_refuses_says_so_and_renames_nothing(apps):
+    """Every saving run stops on such a map, so the page says why, by the
+    entry's place, and shows no new name."""
     _alias(apps["chase"], {"x1234": "Card", "y5678": "card"})
     d = preview({"app": "chase", "pattern": "{provider}/{account}/{date} {kind}"})
-    assert d["names"][0]["new"] == "Chase/x1234/2026-02-28 Statement.pdf"
+    assert d["problem"] and "Entry 2 of account_aliases" in d["problem"], d
+    assert "stops until it is changed" in d["problem"]
+    assert "Card" not in d["problem"] and "x1234" not in d["problem"], d["problem"]
+    assert all(n["new"] == n["current"] for n in d["names"]), d["names"]
+
+
+def test_the_documents_page_says_a_refused_map_and_where_a_document_belongs_is_not_told(apps):
+    d = apps["chase"]
+    written = cfg(d)
+    written.update(filename_pattern="{account}/{date} {kind}",
+                   account_aliases={"x1234": "Card", "y5678": "card"})
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    meta = {"dir": str(d)}
+    record = {"date": "2026-02-28", "category": "Statement", "account": "x1234"}
+    assert app_module._pattern_folder(meta, "primary", record) is None
+    said = app_module._aliases_refused(meta, "primary")
+    assert "Entry 2 of account_aliases" in said and "Card" not in said, said
+    written["account_aliases"] = {"x1234": "Card"}
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    assert app_module._aliases_refused(meta, "primary") == ""
 
 
 def test_the_folder_a_document_belongs_in_is_the_one_its_alias_names(apps):

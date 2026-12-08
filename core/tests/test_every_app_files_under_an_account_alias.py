@@ -15,7 +15,9 @@ the app's own Rename moving the file each time, the index and the run
 state following, the other account's file never moved, and every record
 kept under its key, done, with the account as the site lists it.
 
-A purchase carries no account, so a receipt app has nothing to alias.
+A purchase carries no account, so a receipt app has nothing to alias. An
+app that keys a document by its date and title alone (Wealthfront) never
+holds two of one day, and is held with one.
 
 The census at the end holds that no app builds a name from a pattern's
 fields itself, so build_pdf_filename stays the one way to {account}.
@@ -94,8 +96,11 @@ def test_a_download_and_rename_name_an_account_by_its_alias(home):
     app = home.build()
     pair = census.two_documents(home)
     if pair is None:
-        pytest.skip("its key is the date and the title alone, so it never "
-                    "holds two documents of one date and title")
+        # Its key is the date and the title alone (Wealthfront), so it
+        # never holds two documents of one date and title. One is enough
+        # to hold its {account} to the alias.
+        one_document_by_its_alias(home, app)
+        return
     for doc in pair:
         census.downloaded(app, doc)
     census.saved(app)
@@ -128,6 +133,55 @@ def test_a_download_and_rename_name_an_account_by_its_alias(home):
     # what they were, so no document is downloaded again.
     assert records(home) == before, home.app.name
     assert all(done for _, done in before.values()), before
+    assert home.browser.asked == 0, "Rename reached for a browser"
+
+
+def one_document_by_its_alias(home, app):
+    """One document of the first account, downloaded under the alias, then
+    the alias taken out and put back, Rename moving it each time, its
+    ledgers following and its record kept."""
+    Document = home.mod.Document
+    category = (home.config.get("document_types") or ["Statement"])[0]
+    doc = Document(title=census.TITLE, category=category, summary="Monthly Statement",
+                   date=census.DATE, account=ACCOUNTS[0])
+    assert doc.account == ACCOUNTS[0], home.app.name
+    # Wealthfront plans the path with no folder made and makes it once the
+    # file has arrived (unique_path make=False), so the folder the planned
+    # path names is made here, as its arrival makes it.
+    real = census.where_its_download_saves
+
+    def saves_into_its_folder(app, doc, filename):
+        path = real(app, doc, filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(census, "where_its_download_saves", saves_into_its_folder)
+        census.downloaded(app, doc)
+    census.saved(app)
+
+    def at():
+        app = home.build()
+        files = home.files()
+        assert list(files) == [census.body_of(ACCOUNTS[0])], (home.app.name, files)
+        path = files[census.body_of(ACCOUNTS[0])]
+        record = app.progress.get(doc.key)
+        assert record and Path(record["pdf_path"]) == path, (home.app.name, record)
+        assert [r for r in app.index_csv.read_all() if Path(r["PDF Full Path"]) == path]
+        return folders.filed_in(app, path), path.name
+
+    assert at()[0] == [ALIAS] and ALIAS in at()[1], (home.app.name, at())
+    before = records(home)
+    assert census.NAMED_ALREADY in home.rename(), home.app.name
+    set_aliases(home, None)
+    said = home.rename("--apply")
+    assert RENAMED_ONE in said, said[-1500:]
+    assert at()[0] == [ACCOUNTS[0]], (home.app.name, at())
+    set_aliases(home, {ACCOUNTS[0]: ALIAS})
+    said = home.rename("--apply")
+    assert RENAMED_ONE in said, said[-1500:]
+    assert at()[0] == [ALIAS], (home.app.name, at())
+    assert records(home) == before and list(before.values()) == [(ACCOUNTS[0], True)], before
     assert home.browser.asked == 0, "Rename reached for a browser"
 
 

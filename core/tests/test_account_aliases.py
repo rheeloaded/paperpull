@@ -138,6 +138,21 @@ REFUSED = [
      "entry 1 gives another account"),
     ({"Épargne": "Card A", unicodedata.normalize("NFD", "Épargne"): "Savings"}, 2,
      "the same account as entry 1"),
+    # Two aliases for one account that differ only in their capitals.
+    ({"Épargne": "Savings", unicodedata.normalize("NFD", "Épargne "): "savings"}, 2,
+     "the same account as entry 1"),
+    # Every name Windows keeps for a device, the newer ones too.
+    ({"Blue Card 1111": "COM\u00b9"}, 1, "one Windows keeps for a device"),
+    ({"Blue Card 1111": "lpt\u00b2.pdf"}, 1, "one Windows keeps for a device"),
+    ({"Blue Card 1111": "COM\u00b3"}, 1, "one Windows keeps for a device"),
+    ({"Blue Card 1111": "CONIN$"}, 1, "one Windows keeps for a device"),
+    ({"Green 2222": "Savings", "Blue Card 1111": "conout$"}, 2,
+     "one Windows keeps for a device"),
+    ({"Blue Card 1111": "COM0"}, 1, "one Windows keeps for a device"),
+    # An invisible character that changes how text is shown.
+    ({"Blue Card 1111": "Card\u202eA"}, 1, "an invisible character"),
+    ({"Blue Card 1111": "Card\u200bA"}, 1, "an invisible character"),
+    ({"Blue Card 1111": "\u2066Card A"}, 1, "an invisible character"),
 ]
 
 
@@ -180,7 +195,7 @@ def test_a_map_that_is_no_mapping_stops_the_run(tmp_path, raw):
 
 
 def test_one_account_written_twice_with_one_alias_is_taken(tmp_path, capsys):
-    load(tmp_path, {"Épargne": "Savings", unicodedata.normalize("NFD", "Épargne "): "savings"})
+    load(tmp_path, {"Épargne": "Savings", unicodedata.normalize("NFD", "Épargne "): "Savings"})
     assert named("Épargne").startswith("Savings/")
     assert capsys.readouterr().out == ""
 
@@ -263,17 +278,40 @@ def _tool(name: str):
     return module
 
 
-def test_the_aliases_never_travel_to_another_computer(tmp_path):
+def test_the_aliases_travel_with_the_naming_pattern(tmp_path):
+    """Names, not paths, so Import history carries them with the pattern
+    that uses them, and the new computer names the folders the old one
+    did."""
     migrate = _tool("migrate")
     install = tmp_path / "Testco Statements"
     install.mkdir()
-    # Even listed in an example config, as a setting somebody chose would be.
-    (install / "config.example.json").write_text(
-        json.dumps({"account_aliases": {}, "owner": ""}), encoding="utf-8")
-    assert "account_aliases" in migrate.MACHINE_KEYS
-    assert "account_aliases" not in migrate.settings_allowed(install)
-    assert migrate.settings_to_apply(
-        install, {}, {"account_aliases": {"Card 1234": "Everyday"}}) == {}
+    (install / "config.example.json").write_text(json.dumps({"owner": ""}), encoding="utf-8")
+    assert "account_aliases" not in migrate.MACHINE_KEYS
+    assert "account_aliases" in migrate.settings_allowed(install)
+    aliases = {"Card 1234": "Everyday", "Checking 5678": "Bills"}
+    cfg = {"account_aliases": aliases, "filename_pattern": "{account}/{date} {summary}",
+           "output_dir": str(tmp_path / "out")}
+    exported = migrate.settings_of(install, cfg)
+    assert exported["account_aliases"] == aliases
+    assert migrate.settings_to_apply(install, {}, exported,
+                                     check_pattern=naming.check) == {
+        "account_aliases": aliases, "filename_pattern": "{account}/{date} {summary}"}
+
+
+@pytest.mark.parametrize("aliases", [
+    {"Card 1234": "Everyday", "Checking 5678": "everyday"},
+    {"Card 1234": "Every/day"},
+    {"Card 1234": ""},
+    ["Card 1234", "Everyday"],
+    {},
+])
+def test_an_import_takes_no_alias_map_a_run_would_refuse(tmp_path, aliases):
+    """It would stop every download run on the new computer."""
+    migrate = _tool("migrate")
+    install = tmp_path / "Testco Statements"
+    install.mkdir()
+    (install / "config.example.json").write_text(json.dumps({"owner": ""}), encoding="utf-8")
+    assert migrate.settings_to_apply(install, {}, {"account_aliases": aliases}) == {}
 
 
 def test_a_second_person_starts_with_no_aliases(tmp_path):
@@ -285,3 +323,85 @@ def test_a_second_person_starts_with_no_aliases(tmp_path):
         "account_aliases": {"Card 1234": "Everyday"}}), encoding="utf-8")
     made = add_account.make_config(install, "spouse")
     assert "account_aliases" not in json.loads(made.read_text(encoding="utf-8"))
+
+
+# -- the notices of #281's review ----------------------------------------------------
+
+def _said(capsys) -> str:
+    return " ".join(capsys.readouterr().out.split())
+
+
+def _listing(app, gets=(), writes=()):
+    from paperpull_core import listing
+    listing.started(app)
+    for key in gets:
+        assert app.discovery.get(key) is not None
+    for key, account in writes:
+        app.discovery.update(key, {"account": account, "date": DATE}, save=False)
+    listing.read_whole(app)
+
+
+def test_a_renamed_account_whose_old_records_stay_is_caught_by_its_new_name(tmp_path, capsys):
+    """The records keep every name ever listed, so the entry for the old
+    name goes on matching them, and only the new name shows the rename."""
+    load(tmp_path, {"Card 1234": "Everyday"})
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"])
+    capsys.readouterr()
+    _listing(app, gets=["k0"], writes=[("k9", "Sapphire 1234")])
+    said = _said(capsys)
+    assert "An account Testco listed for the first time has no name in account_aliases" \
+        in said, said
+    for name in ("Card 1234", "Sapphire", "1234", "Everyday", "Checking"):
+        assert name not in said, (name, said)
+
+
+def test_a_name_seen_before_or_with_no_map_draws_no_new_name_notice(tmp_path, capsys):
+    load(tmp_path, {"Card 1234": "Everyday"})
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"])
+    _listing(app, gets=["k0", "k1"], writes=[("k2", "Checking 5678")])
+    assert "account_aliases" not in _said(capsys)
+    load(tmp_path)
+    app = _Listed(tmp_path / "two", ["Card 1234"])
+    _listing(app, writes=[("k9", "Sapphire 1234")])
+    assert "account_aliases" not in _said(capsys)
+
+
+def test_the_account_maps_new_name_notice_still_says_its_own(tmp_path, capsys):
+    """The two notices share one reading of the new names."""
+    from paperpull_core import listing
+    load(tmp_path, {"Card 1234": "Everyday"})
+    app = _Listed(tmp_path, ["Card 1234"])
+    app.paths = Paths(tmp_path / "out", documents_dir=str(tmp_path / "Docs"),
+                      account_documents_dirs={"Card 1234": str(tmp_path / "Cards")})
+    capsys.readouterr()
+    listing.started(app)
+    app.discovery.update("k9", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    listing.read_whole(app)
+    said = _said(capsys)
+    assert "not named in account_documents_dirs" in said, said
+    assert "no name in account_aliases" in said, said
+
+
+@pytest.mark.parametrize("alias", ["Checking 5678", "CHECKING 5678"])
+def test_an_alias_that_is_another_unaliased_accounts_name_is_said_by_count(
+        tmp_path, capsys, alias):
+    from paperpull_core import listing
+    load(tmp_path, {"Card 1234": alias})
+    capsys.readouterr()
+    listing.read_whole(_Listed(tmp_path, ["Card 1234", "Checking 5678"]))
+    said = _said(capsys)
+    assert "A name in account_aliases is also the name Testco gives another account" in said, said
+    assert "share a folder" in said
+    for name in ("Card 1234", "Checking", "5678", "CHECKING"):
+        assert name not in said, (name, said)
+
+
+@pytest.mark.parametrize("aliases", [{"Card 1234": "Checking 5678", "Checking 5678": "Bills"},
+                                     {"Card 1234": "Everyday"}])
+def test_an_alias_that_is_an_aliased_or_no_accounts_name_says_nothing(
+        tmp_path, capsys, aliases):
+    from paperpull_core import listing
+    load(tmp_path, aliases)
+    capsys.readouterr()
+    listing.read_whole(_Listed(tmp_path, ["Card 1234", "Checking 5678"]))
+    assert "account_aliases" not in _said(capsys)

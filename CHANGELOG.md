@@ -20,7 +20,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   with an entry that cannot be a folder's name, or that gives two accounts
   one name, stops the run and says which entry by its place, never by
   name. A run says by count when an entry names no account the provider
-  listed. The map stays on its computer and with its person. See
+  listed, when an account it lists for the first time has no alias, and
+  when an alias is also another unaliased account's name. Import history
+  carries the map with the file naming pattern, and a person added later
+  starts without it. See
   [file naming](docs/file-naming.md#a-name-of-your-own-for-each-account).
 
 ## [0.74.0] - 2026-12-07

@@ -661,6 +661,32 @@ def unmatched_account_aliases(records) -> Tuple[int, int]:
     return sum(1 for account in aliases if account not in listed), len(aliases)
 
 
+def aliases_on_unaliased_accounts(records) -> int:
+    """How many aliases in account_aliases (#281) are, without regard to
+    capitals, the name the site gives an account among `records` that has
+    no alias of its own. Its files and the aliased account's would share a
+    folder. Every file keeps a name of its own there (unique_path) and
+    Rename follows each record, so nothing is lost, but it is the merging
+    of two accounts the map itself is refused for. load_config cannot see
+    the listed accounts, so a listing says it."""
+    from . import naming
+    aliases = naming.account_aliases()
+    if not aliases:
+        return 0
+    bare = {name.casefold() for name in account_names(records) if name not in aliases}
+    return sum(1 for alias in aliases.values() if alias.casefold() in bare)
+
+
+def unaliased_new_accounts(new) -> int:
+    """How many of the account names `new`, each listed for the first time,
+    account_aliases (#281) does not name, or 0 when there is no map."""
+    from . import naming
+    aliases = naming.account_aliases()
+    if not aliases:
+        return 0
+    return sum(1 for name in (new or ()) if account_name(name) not in aliases)
+
+
 def account_names(records) -> set:
     """The account names of `records`, as the account map compares them,
     each once, records of no account left out."""

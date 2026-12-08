@@ -84,6 +84,12 @@ _FOLDER = "\x00"
 # again, and Rename moves each file to its new name.
 ALIASES_KEY = "account_aliases"
 _ACCOUNT_ALIASES: dict = {}
+# Every name Windows keeps for a device, which an alias may not be, with or
+# without an ending (read_account_aliases).
+_DEVICE_NAMES = frozenset(
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+    + ["%s%s" % (port, n) for port in ("COM", "LPT")
+       for n in list("0123456789") + ["¹", "²", "³"]])
 
 
 class PatternError(ValueError):
@@ -393,7 +399,16 @@ def read_account_aliases(raw) -> tuple:
     become one name. So are two accounts given one alias, compared without
     case as Windows and a Mac compare folder names, since their documents
     would share a folder and Rename could not tell whose a file is, and
-    one account named twice with two aliases."""
+    one account named twice with two aliases, even two that differ only in
+    their capitals, since which one a run used would depend on the map's
+    order.
+
+    The device names are Windows' whole list, COM0 to COM9 and LPT0 to
+    LPT9 with the superscript ¹ ² ³ forms, and CONIN$ and CONOUT$ beside
+    CON, PRN, AUX and NUL. storage.sanitize_component knows only the older
+    part of it. Taking the rest there would rename a file a Mac or Linux
+    already holds under such a name, so it is refused here, for aliases,
+    which are new."""
     if raw is None or raw == {}:
         return {}, 0, ""
     if not isinstance(raw, dict):
@@ -423,8 +438,15 @@ def read_account_aliases(raw) -> tuple:
                 '/ \\ : * ? " < > or |, start or end with a dot or a space, be a name '
                 "Windows keeps for a device such as CON, or be longer than %d characters"
                 % FOLDER_MAX)
+        if alias.split(".")[0].strip().upper() in _DEVICE_NAMES:
+            return {}, n, ("its name is one Windows keeps for a device, as it keeps CON, "
+                           "COM1 or CONIN$, and no folder can have it there")
+        if any(unicodedata.category(c) == "Cf" for c in alias):
+            return {}, n, ("its name holds an invisible character that changes how text "
+                           "is shown, a right-to-left mark say, so the folder would not "
+                           "read as it was written")
         if account in aliases:
-            if aliases[account].casefold() != alias.casefold():
+            if aliases[account] != alias:
                 return {}, n, ("it names the same account as entry %d, with another name"
                                % place[account])
             continue
