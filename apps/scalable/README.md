@@ -21,10 +21,13 @@ own menu, read from the page and never pressed, and only when that address
 is on the tab's own scalable.capital host. A tab already on the mailbox is
 reloaded once instead. Either way the app hears the page's own list of
 documents as the page asks for it, so nothing is clicked and the app sends
-no call of its own to read the list. A Resume does the same. A tab on a
-sign-in page or showing a code or a check is never moved, and a page with
-no mailbox link, or links to two different mailboxes, stops the run and
-asks you to open the mailbox yourself. The list holds every document of the account
+no call of its own to read the list. A Resume does the same at its start.
+Only the start of a run moves the tab. If you take the tab to another page
+while a run is going, the run stops when it next reads the list rather
+than take the tab back. A tab on a sign-in page or showing a code or a
+check is never moved, and a page with no mailbox link, or links to two
+different mailboxes, stops the run and asks you to open the mailbox
+yourself. The list holds every document of the account
 in one answer, each with its own id, its date, its file name and whether
 you have read it. A list that holds anything beside its documents that
 could mean it goes on past this answer, an error, a document with no id of
@@ -75,9 +78,10 @@ prints another day is not kept at all.
 
 **One account at a time.** The mailbox answers for the account it shows,
 and a child's sub-account is chosen in the mailbox's own dropdown. The app
-reads whichever account the mailbox shows when it loads, and the run's
-first lines say how many documents that mailbox lists, which tells you
-which account it read. To take a sub-account, choose it in the dropdown in
+reads whichever account the mailbox shows when it loads. The line that
+starts "Discovery complete" says how many documents that mailbox lists, so
+comparing it with the count the sub-account shows in Scalable tells which
+account was read. To take a sub-account, choose it in the dropdown in
 the same tab, leave the tab on the mailbox, and run again with the same
 Scalable Capital provider. Each document it lists is noted with a short
 tag of that account ("Account" and the last four characters of the id
@@ -85,10 +89,14 @@ Scalable gives the account) and a hash of the account's whole id, kept only
 in this install's own records, and a run takes only the documents noted
 for the account the mailbox shows. Two accounts whose ids end alike are
 still told apart. With the usual file names the files of every account go
-into the same folders. To keep each account in a folder of its own, put
-`{account}` in `filename_pattern`, and give each tag a name of your choosing
-with `account_aliases` (see [file naming](../../docs/file-naming.md)). Whether a
-reload keeps a sub-account you chose has not been seen yet.
+into the same folders. `{account}` in `filename_pattern` puts each tag in a
+folder of its own, and `account_aliases` gives each tag a name of your
+choosing (see [file naming](../../docs/file-naming.md)). That keeps a
+sub-account apart only if Scalable answers it as an account of its own,
+with an id of its own. If a sub-account is a portfolio under your own
+account instead, its documents carry your account's tag, and they may even
+be counted as another portfolio's and not taken. Neither has been seen
+yet, and nor has whether a reload keeps a sub-account you chose.
 
 ## Help test it, no programming needed
 

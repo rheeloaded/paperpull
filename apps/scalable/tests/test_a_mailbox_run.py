@@ -702,6 +702,9 @@ def test_a_link_that_is_not_the_mailbox_on_its_own_host_is_never_followed(home, 
     stop, said = home.stops("--discover")
     assert "not on your mailbox" in said
     assert home.page.url == ORIGIN + OVERVIEW
+    # The stand-in is routed for every request of every host and keeps each
+    # one before it answers, so this holds for the hrefs off the host too.
+    assert not any(h != "de.scalable.capital" for m, h, p, o in home.box.requests)
     assert home.box.requests == []
     assert not home.listed_whole()
 
@@ -840,3 +843,77 @@ def test_the_site_itself_never_moves_a_tab_showing_a_check(home):
     assert home.box.requests == []
     with pytest.raises(site.NotThere):
         site.hear(home.page, wait_ms=2000, reach=False)
+
+
+
+# -- repairs after review (review-scalable-170.md) ---------------------------------
+
+def test_a_tab_moved_off_the_mailbox_during_a_run_is_never_moved_back(home, monkeypatch):
+    """Only the start of a run reaches the mailbox. A list heard again for a
+    later document never moves a tab the person took elsewhere, and the run
+    stops as it did before (review item 1)."""
+    home.box.docs = [doc("D-0003", "2031-03-03"), doc("D-0002", "2031-02-02")]
+    monkeypatch.setattr(site, "FRESH_SECONDS", -1)
+    moved = []
+
+    def move(app, factor=1.0):
+        if not moved:
+            moved.append(home.box.loads())
+            home.page.goto(ORIGIN + OVERVIEW)
+    monkeypatch.setattr(docs.App, "_delay", move)
+    home.open(ORIGIN + OVERVIEW)
+    stop, said = home.stops("--all", "--yes")
+    assert home.filed() == ["D-0003"]
+    assert home.page.url == ORIGIN + OVERVIEW
+    assert "not on your mailbox" in said
+    assert "only when a run starts" in said
+    # No mailbox load after the person moved the tab.
+    assert home.box.loads() == moved[0]
+
+
+def test_a_refused_file_weighed_never_moves_the_tab(home, monkeypatch):
+    """A refused file has the list heard again, which never reaches."""
+    calls = []
+    real = site.hear
+
+    def spy(page, wait_ms=None, reach=False):
+        calls.append(reach)
+        return real(page, wait_ms, reach)
+    monkeypatch.setattr(site, "hear", spy)
+    home.box.docs = [doc("D-0004", "2031-03-04"), doc("D-0003", "2031-03-03")]
+    home.box.files["D-0004"] = (403, "text/html", "no", None)
+    home.open(ORIGIN + OVERVIEW)
+    home.run_all()
+    assert calls[0] is True and not any(calls[1:]), calls
+    assert home.filed() == ["D-0003"]
+
+
+def test_a_mailbox_link_with_a_query_is_the_same_mailbox_loaded_plain(home):
+    home.box.docs = [doc("D-0003", "2031-03-03")]
+    home.box.nav = [("Mailbox", MAILBOX), ("Letter", MAILBOX + "?doc=D-0003#top")]
+    home.open(ORIGIN + OVERVIEW)
+    code, said = home.run_all()
+    assert code == 0, said
+    assert home.page.url == ORIGIN + MAILBOX
+    assert home.filed() == ["D-0003"]
+
+
+def test_a_resume_reaches_the_mailbox_once_at_its_start(home, monkeypatch):
+    calls = []
+    real = site.hear
+
+    def spy(page, wait_ms=None, reach=False):
+        calls.append(reach)
+        return real(page, wait_ms, reach)
+    home.box.docs = [doc("D-0003", "2031-03-03"), doc("D-0002", "2031-02-02"),
+                     doc("D-0001", "2031-01-01")]
+    home.config["pilot_count"] = 1
+    home.write_config()
+    home.open()
+    home.run("--pilot")
+    home.open(ORIGIN + OVERVIEW)
+    monkeypatch.setattr(site, "hear", spy)
+    code, said = home.run("--resume")
+    assert code == 0, said
+    assert calls and calls[0] is True and not any(calls[1:]), calls
+    assert home.filed() == ["D-0001", "D-0002", "D-0003"]

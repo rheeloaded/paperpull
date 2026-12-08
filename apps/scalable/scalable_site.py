@@ -62,7 +62,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from paperpull_core import intake
 from paperpull_core.characters import whole_json
@@ -364,13 +364,16 @@ def mailbox_address(page) -> str:
         href, words, label = (x if isinstance(x, str) else "" for x in item)
         if _refused_words(words) or _refused_words(label):
             continue
-        address = href.split("#", 1)[0]
+        # The mailbox by its own address alone. A link to the same mailbox
+        # with a query or a fragment, a letter in it say, is the same
+        # mailbox, and only the plain address is loaded.
         try:
-            path = urlsplit(address).path or ""
+            parts = urlsplit(href)
         except ValueError:
             continue
+        address = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
         if (not is_safe_url(address) or _host(address) != host
-                or not MAILBOX_PATH_RE.search(path)):
+                or not MAILBOX_PATH_RE.search(parts.path or "")):
             continue
         if address not in found:
             found.append(address)
@@ -634,7 +637,7 @@ def forget() -> None:
     _heard.clear()
 
 
-def hear(page, wait_ms: Optional[int] = None, reach: bool = True) -> Mailbox:
+def hear(page, wait_ms: Optional[int] = None, reach: bool = False) -> Mailbox:
     """Reload the person's mailbox tab and read the page's own GetMailbox
     answer. Nothing is pressed and nothing is sent from here. Raises
     NotThere, SessionExpired or ListStopped.
@@ -642,7 +645,9 @@ def hear(page, wait_ms: Optional[int] = None, reach: bool = True) -> Mailbox:
     A signed-in tab on another page of the site is taken to the mailbox
     with `reach`, by the address the page's own mailbox link gives
     (mailbox_address), loaded in that tab, and the list is heard during that
-    one load (#170). A tab on a sign-in page, or one showing a code or a
+    one load (#170). Only the start of a Discover or a Resume asks for it. A
+    list heard again during a run never moves a tab the person took
+    elsewhere, it stops. A tab on a sign-in page, or one showing a code or a
     check, is never moved."""
     wait_ms = HEAR_MS if wait_ms is None else wait_ms
     if looks_signed_out(page):
@@ -739,7 +744,7 @@ def heard(page, fresh: bool = False) -> Mailbox:
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None,
-                      none_off_the_mailbox: bool = False) -> List[dict]:
+                      none_off_the_mailbox: bool = False, reach: bool = False) -> List[dict]:
     """Every document of the account the mailbox shows that its own row says
     is read, within `keep`, a test of a year, when one is given. Unread
     documents and ones whose row does not say are left out and counted
@@ -752,7 +757,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
     off and stops there."""
     if none_off_the_mailbox and not on_mailbox(page):
         return []
-    box = hear(page)
+    box = hear(page, reach=reach)
     out = []
     left_out = 0
     for r in box.rows:

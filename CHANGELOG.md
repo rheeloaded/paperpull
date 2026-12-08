@@ -143,8 +143,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   a notice that prints its own day (#170, thanks @MelleD).** A run, and a
   Resume, now takes a signed-in Scalable tab to the mailbox by the address
   of the mailbox link in Scalable's own menu, read from the page and never
-  pressed, on the tab's own host only. A tab on a sign-in page or showing a
-  check is never moved, and a page with no mailbox link or two different
+  pressed, on the tab's own host only. Only the start of a run moves the
+  tab, so a tab you take elsewhere during a run stops it rather than being
+  taken back. A tab on a sign-in page or showing a check is never moved, and a page with no mailbox link or two different
   ones stops and asks you to open it. Some tax certificates and notices went
   to Manual Review though they print the mailbox's day. A letter's
   "München, 04.03.2026" was refused when the PDF's text lost the space

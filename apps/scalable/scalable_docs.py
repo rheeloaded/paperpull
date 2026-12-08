@@ -288,9 +288,11 @@ class App:
         self.progress.save(backup=True)
         if isinstance(e, site.NotThere):
             # The reason is one of scalable_site's own fixed phrases.
-            lines = ["The Scalable Capital tab is not on your mailbox, and PaperPull did "
-                     "not open it because %s, so nothing was asked of it. In that window, "
-                     "open the mailbox (Postfach), leave it there, and run this again." % e]
+            lines = ["The Scalable Capital tab is not on your mailbox, because %s, so "
+                     "nothing more was asked of it. PaperPull opens the mailbox only when "
+                     "a run starts, never while a run is using the tab. In that window, "
+                     "open the mailbox (Postfach) or any signed-in Scalable page, and run "
+                     "this again." % e]
         elif isinstance(e, site.SessionExpired):
             self.stats["session_expired"] = 1
             lines = ["Scalable Capital answered with a sign-in instead of your "
@@ -488,8 +490,10 @@ class App:
         # A mailbox that does not answer as the recording showed stops the
         # run (scalable_site.ListStopped) and is never noted whole.
         try:
+            # The start of a run is the one place the mailbox is reached
+            # from another page of the site (scalable_site.hear).
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
-                                         config=self.config)
+                                         config=self.config, reach=True)
         except (site.NotThere, site.SessionExpired, site.ListStopped) as e:
             self.stop_with("read the mailbox", e)
         n_new = 0
@@ -889,7 +893,24 @@ class App:
         # still asked for only while the mailbox, heard again for it, says
         # it is read.
         docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        listing.resume(self, docs, self._resume_from_the_mailbox)
+
+    def _resume_from_the_mailbox(self, left: List[Document]) -> None:
+        """A Resume with documents left hears the mailbox once at its start,
+        reaching it from another signed-in page of the site as a Discover
+        does, and the first document takes that list. Every later hear stays
+        where the tab is (scalable_site.hear)."""
+        if not self.args.dry_run:
+            page = self._on_its_site()
+            if not site.on_mailbox(page):
+                self.check_session(page)
+            try:
+                site.hear(page, reach=True)
+            except site.ListStopped as e:
+                self.list_changed(e)
+            except (site.NotThere, site.SessionExpired) as e:
+                self.stop_with("read the mailbox", e)
+        self.process(left, dry_run=self.args.dry_run)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.
