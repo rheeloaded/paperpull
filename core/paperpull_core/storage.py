@@ -2866,19 +2866,15 @@ class JsonStore:
             self.load()
         self._names_before = account_names(self.data.values())
 
-    def finish_listing(self) -> Optional[set]:
-        """The account names the records hold now that they did not when the
-        listing began, or None when no listing began, and the note is
-        dropped. However an app keys and fills its records, a name a listing
-        gives a record for the first time is here, and a name any record
-        held before never is. A listing that began with no name at all, a
-        first one, has nothing to compare with and gives none."""
+    def finish_listing(self) -> Optional[Tuple[set, set]]:
+        """The account names the records held when the listing began and
+        the ones they hold now, or None when no listing began, and the note
+        is dropped. listing.read_whole compares them with the names known
+        at the end of the last listing read whole (#280 review)."""
         before, self._names_before = self._names_before, None
         if before is None:
             return None
-        if not before:
-            return set()
-        return account_names(self.data.values()) - before
+        return before, account_names(self.data.values())
 
     def _canonical(self) -> str:
         return json.dumps(self.data, sort_keys=True, ensure_ascii=False, default=str)

@@ -28,6 +28,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   account is now taken as one with none. With fewer than two, the run still
   stops, and its failure file now says how many accounts were read, how
   many were not confirmed and how many had their own statements.
+- **The notice of an account new to the account map is no longer lost
+  (#280, #201, thanks @appchamp).** A listing that stopped after it gave
+  records a new account name made that name count as seen, so the next
+  whole listing said nothing of it. The names known at the end of the last
+  listing read whole are now kept, as digests salted for each output
+  folder and never as names, in `account-names.json`, and a new name is
+  compared with those. It is said on three runs at most rather than one,
+  so a run that was missed does not lose it, and no more once the map
+  names it.
 
 ## [0.74.0] - 2026-12-07
 
