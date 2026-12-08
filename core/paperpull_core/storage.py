@@ -687,15 +687,27 @@ def unaliased_new_accounts(new) -> int:
     return sum(1 for name in (new or ()) if account_name(name) not in aliases)
 
 
+# A record's list of the other accounts its one document was listed under,
+# as a combined statement a bank lists under each account it covers (Bank
+# of America, PR #288). The record is kept under its first account, and
+# these are listed accounts too.
+SHARED_WITH = "shared_with"
+
+
 def account_names(records) -> set:
     """The account names of `records`, as the account map compares them,
-    each once, records of no account left out."""
+    each once, records of no account left out. The accounts a record's
+    document was also listed under (SHARED_WITH) are names listed too."""
     names = set()
     for record in records:
-        if isinstance(record, dict) and isinstance(record.get("account"), str):
-            name = account_name(record["account"])
-            if name:
-                names.add(name)
+        if not isinstance(record, dict):
+            continue
+        also = record.get(SHARED_WITH)
+        for raw in [record.get("account")] + (list(also) if isinstance(also, list) else []):
+            if isinstance(raw, str):
+                name = account_name(raw)
+                if name:
+                    names.add(name)
     return names
 
 
@@ -717,10 +729,7 @@ def unmatched_account_folders(paths, records) -> Tuple[int, int]:
     mapped = getattr(paths, "account_documents", None) or {}
     if not mapped:
         return 0, 0
-    listed = set()
-    for record in records:
-        if isinstance(record, dict) and isinstance(record.get("account"), str):
-            listed.add(account_name(record["account"]))
+    listed = account_names(records)
     return sum(1 for account in mapped if account not in listed), len(mapped)
 
 

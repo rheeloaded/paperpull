@@ -1129,7 +1129,8 @@ def test_a_pdf_form_stop_on_one_account_sent_another_way_keeps_every_fact(tmp_pa
 # and is the same PDF whichever account it is asked under.
 
 @pytest.mark.parametrize("marks", ["every account", "the asked one and another", "another one"])
-def test_an_answer_that_marks_more_or_other_than_the_asked_account_stops(tmp_path, bank, marks):
+def test_an_answer_that_marks_more_or_other_than_the_asked_account_stops(tmp_path, bank, marks,
+                                                                         capsys):
     """A list is taken as an account's only when its answer marks exactly
     that account selected. The shape the tests of 0.74.0 assumed, every
     account marked in every answer, now stops too, since it shows nothing of
@@ -1153,6 +1154,8 @@ def test_an_answer_that_marks_more_or_other_than_the_asked_account_stops(tmp_pat
         bank.evaluate = evaluate.__get__(bank)
     assert run(tmp_path, "--discover") == ("exit", 0)
     assert not records(tmp_path, "discovery.json")
+    out = " ".join(capsys.readouterr().out.split())
+    assert "did not mark only the account asked for as selected" in out, out
 
 
 def test_a_sign_in_whose_accounts_answer_no_statement_at_all_stops(tmp_path, bank, capsys):
@@ -1184,7 +1187,7 @@ SAVINGS = {sb.KEY: "K-DELTA-0004", "accountDisplayName": "Everyday Savings", "pr
 SHARED = "DOC000000000301"
 
 
-def shared_statement(bank, monkeypatch, savings_day="2026-03-15"):
+def shared_statement(bank, monkeypatch, savings_day="2026-03-15", savings_own=True):
     """Checking and savings, each with a statement of its own, and one
     combined statement both list under one docId, each answer's row naming
     the account it was asked for. Its PDF names both accounts."""
@@ -1193,8 +1196,9 @@ def shared_statement(bank, monkeypatch, savings_day="2026-03-15"):
         (checking[sb.KEY], "2026"): sb.STATEMENTS[(checking[sb.KEY], "2026")]
         + [sb.row(SHARED, checking, "2026-03-15", "March Statement")],
         (checking[sb.KEY], "2025"): sb.STATEMENTS[(checking[sb.KEY], "2025")],
-        (SAVINGS[sb.KEY], "2026"): [sb.row("DOC000000000401", SAVINGS, "2026-01-15"),
-                                    sb.row(SHARED, SAVINGS, savings_day, "March Statement")],
+        (SAVINGS[sb.KEY], "2026"): ([sb.row("DOC000000000401", SAVINGS, "2026-01-15")]
+                                    if savings_own else [])
+        + [sb.row(SHARED, SAVINGS, savings_day, "March Statement")],
         (SAVINGS[sb.KEY], "2025"): [],
     }
     monkeypatch.setattr(sb, "ACCOUNTS", [checking, SAVINGS])
@@ -1251,30 +1255,126 @@ def test_one_statement_id_listed_with_two_days_stops(tmp_path, bank, monkeypatch
     assert not records(tmp_path, "discovery.json")
 
 
+def old_history(tmp_path, saved=("Everyday Checking",), days=None):
+    """The records a run of 0.74.0 kept of the combined statement, one per
+    account, each under its own account's name, and the ones in `saved`
+    saved. `days` gives an account's record another day. Their keys, by
+    account."""
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    found, done, keys = {}, {}, {}
+    for account, ref in (("Everyday Checking", "K-ALPHA-0001"), ("Everyday Savings", "K-DELTA-0004")):
+        doc = app_mod.Document(title="March Statement", category="Statement",
+                               summary="Statement - " + account,
+                               date=(days or {}).get(account, "2026-03-15"),
+                               account=account, document_id=SHARED, account_ref=ref, year="2026")
+        keys[account] = doc.key
+        found[doc.key] = dict(doc.to_dict(), state="Discovered")
+        if account in saved:
+            done[doc.key] = dict(found[doc.key], state="Completed", downloaded_ok=True,
+                                 pdf_filename="%s Statement - %s.pdf" % (doc.date, account))
+    (out / "discovery.json").write_text(json.dumps(found), encoding="utf-8")
+    (out / "progress.json").write_text(json.dumps(done), encoding="utf-8")
+    return keys
+
+
+def shared_asks(bank):
+    return [url for url in bank.pdfs if url.endswith(SHARED)]
+
+
 def test_a_history_holding_the_shared_statement_twice_saves_no_second_copy(tmp_path, bank,
                                                                           monkeypatch, capsys):
     """A run of 0.74.0 recorded the combined statement once per account and
     saved it for checking. The savings record left over is never asked for,
     and is recorded as the same statement as the one saved."""
     shared_statement(bank, monkeypatch)
-    out = tmp_path / "out"
-    out.mkdir()
-    keys = {}
-    for account, ref in (("Everyday Checking", "K-ALPHA-0001"), ("Everyday Savings", "K-DELTA-0004")):
-        doc = app_mod.Document(title="March Statement", category="Statement",
-                               summary="Statement - " + account, date="2026-03-15",
-                               account=account, document_id=SHARED, account_ref=ref, year="2026")
-        keys[account] = doc.key
-        rec = doc.to_dict()
-        (out / "discovery.json").write_text(json.dumps(dict(
-            json.loads((out / "discovery.json").read_text(encoding="utf-8"))
-            if (out / "discovery.json").exists() else {}, **{doc.key: rec})), encoding="utf-8")
-    saved = dict(json.loads((out / "discovery.json").read_text(encoding="utf-8"))[keys["Everyday Checking"]],
-                 state="Completed", downloaded_ok=True, pdf_filename="2026-03-15 Statement.pdf")
-    (out / "progress.json").write_text(json.dumps({keys["Everyday Checking"]: saved}), encoding="utf-8")
+    keys = old_history(tmp_path)
     assert run(tmp_path, "--pilot") == 0
     assert not [url for url in bank.pdfs if url.endswith(SHARED)], bank.pdfs
     left = records(tmp_path)[keys["Everyday Savings"]]
     assert left["state"] == "Completed" and left["downloaded_ok"] and not left["pdf_path"]
     assert "the same statement as one saved under another account" in left["notes"]
     assert "not saved twice" in capsys.readouterr().out
+
+
+def test_a_history_with_the_savings_copy_saved_asks_for_nothing(tmp_path, bank, monkeypatch):
+    """The other way round. The record kept now, checking, was not saved,
+    the savings one was. Nothing is asked for, and checking is covered."""
+    shared_statement(bank, monkeypatch)
+    keys = old_history(tmp_path, saved=("Everyday Savings",))
+    assert run(tmp_path, "--pilot") == 0
+    assert not shared_asks(bank), bank.pdfs
+    kept = records(tmp_path)[keys["Everyday Checking"]]
+    assert kept["state"] == "Completed" and kept["downloaded_ok"] and not kept["pdf_path"]
+
+
+def test_a_history_with_neither_copy_saved_saves_it_once(tmp_path, bank, monkeypatch):
+    shared_statement(bank, monkeypatch)
+    keys = old_history(tmp_path, saved=())
+    assert run(tmp_path, "--pilot") == 0
+    assert len(shared_asks(bank)) == 1, bank.pdfs
+    done = records(tmp_path)
+    assert done[keys["Everyday Checking"]]["downloaded_ok"]
+    assert done[keys["Everyday Savings"]]["downloaded_ok"]
+    files = [p.name for p in (tmp_path / "out" / "Statements").glob("2026-03-15*.pdf")]
+    assert len(files) == 1, files
+
+
+@pytest.mark.parametrize("saved", [("Everyday Checking",), ("Everyday Checking", "Everyday Savings")])
+def test_download_again_on_an_old_history_saves_the_combined_statement_once(tmp_path, bank,
+                                                                           monkeypatch, saved):
+    """Download again asks for every statement in scope, but the savings
+    record a 0.74.0 run left, which no Discover lists now, is the same
+    statement, so it is asked for once and filed once (review S1)."""
+    shared_statement(bank, monkeypatch)
+    old_history(tmp_path, saved=saved)
+    assert run(tmp_path, "--pilot", "--redownload") == 0
+    assert len(shared_asks(bank)) == 1, bank.pdfs
+    files = [p.name for p in (tmp_path / "out" / "Statements").glob("2026-03-15*.pdf")]
+    assert len(files) == 1, files
+
+
+def test_a_saved_record_of_the_same_id_on_another_day_is_no_twin(tmp_path, bank, monkeypatch):
+    """Only the same docId on the same day is the same statement. A saved
+    record of that id on another day leaves the listed one to be asked."""
+    shared_statement(bank, monkeypatch)
+    old_history(tmp_path, saved=("Everyday Savings",), days={"Everyday Savings": "2026-03-14"})
+    assert run(tmp_path, "--pilot") == 0
+    assert len(shared_asks(bank)) == 1, bank.pdfs
+
+
+def test_an_old_record_of_the_combined_statement_takes_the_combined_name(tmp_path, bank,
+                                                                        monkeypatch):
+    """The record 0.74.0 kept under checking is named for both accounts when
+    it is next listed. Its record changes, no file is renamed (review S3)."""
+    shared_statement(bank, monkeypatch)
+    keys = old_history(tmp_path, saved=())
+    assert run(tmp_path, "--discover") == 0
+    kept = records(tmp_path, "discovery.json")[keys["Everyday Checking"]]
+    assert kept["summary"] == "Statement - Everyday Checking and Everyday Savings"
+    assert kept["shared_with"] == ["Everyday Savings"]
+
+
+def test_an_account_with_only_combined_statements_takes_its_alias_and_is_listed(
+        tmp_path, bank, monkeypatch, capsys):
+    """Savings lists only the combined statement. It is still an account
+    listed, so its alias is no entry for an unlisted account, and the
+    combined statement's name gives savings its alias (review S2)."""
+    shared_statement(bank, monkeypatch, savings_own=False)
+    assert run(tmp_path, "--discover", account_aliases={"Everyday Savings": "Savings"}) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "has listed" not in out, out
+    (one,) = [r for r in records(tmp_path, "discovery.json").values() if r["document_id"] == SHARED]
+    assert one["summary"] == "Statement - Everyday Checking and Savings"
+    assert all(r["account"] == "Everyday Checking"
+               for r in records(tmp_path, "discovery.json").values())
+
+
+def test_an_account_with_only_combined_statements_matches_its_folder_in_the_map(
+        tmp_path, bank, monkeypatch, capsys):
+    shared_statement(bank, monkeypatch, savings_own=False)
+    docs = tmp_path / "Docs"
+    assert run(tmp_path, "--discover", documents_dir=str(docs),
+               account_documents_dirs={"Everyday Savings": str(tmp_path / "SavingsDocs")}) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "has listed" not in out, out

@@ -42,7 +42,11 @@ that do not name the account asked for stops the run, including when the
 list is read again for a download. A combined checking and savings
 statement, listed under both accounts with one document id, is recorded
 and downloaded once, under the first of those accounts in the bank's own
-order, and its name names every account it covers. A reload
+order, and its name names every account it covers. A sign-in read this
+way that lists no statement for any of its accounts in any year now
+stops, since nothing then shows whose lists they were. A sign-in with one
+account is never read this way, so one with no statements yet finishes
+with none, as before. A reload
 leaves the Statements heading shut, with no link drawn under it, so before
 it downloads, the app opens that heading. It learns the form of the page's
 own Download PDF links and asks for each statement at its own address in

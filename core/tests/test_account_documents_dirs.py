@@ -1138,3 +1138,15 @@ def test_the_notice_counts_the_new_names_and_never_says_one(tmp_path, capsys, ne
     assert "renamed" in said
     for name in new + ["Card 1234", "Checking 5678"]:
         assert name not in said and name.split()[-1] not in said, said
+
+
+def test_an_account_a_combined_statement_was_also_listed_under_is_a_listed_account():
+    """A bank lists a combined statement under each account it covers, and
+    the app keeps it once, under the first, with the others in shared_with
+    (Bank of America, PR #288). Those accounts are listed accounts too, so
+    their map entries and aliases are never said to name no account."""
+    paths = SimpleNamespace(account_documents={"Savings 5678": "x", "Gone 0000": "y"})
+    records = [{"account": "Checking 1234", storage.SHARED_WITH: ["Savings 5678"]},
+               {"account": "Card 9999", storage.SHARED_WITH: "not a list"}, "not a record"]
+    assert storage.account_names(records) == {"Checking 1234", "Savings 5678", "Card 9999"}
+    assert storage.unmatched_account_folders(paths, records) == (1, 2)

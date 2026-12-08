@@ -97,9 +97,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   both accounts with one document id, and the bank gives the same PDF for
   either. It was recorded and saved once per account. It is now recorded
   once, under the first of those accounts in the bank's own order, named
-  for every account it covers, downloaded once and skipped as saved on
-  later runs. A statement a 0.74.0 run already saved for one account is not
-  saved again for the other.
+  for every account it covers, with the other accounts' names taken from
+  account_aliases when set, downloaded once and skipped as saved on later
+  runs. The other accounts still count as listed, so account_aliases and
+  account_documents_dirs never say their entries name no account. A
+  statement a 0.74.0 run already saved for one account is not saved again
+  for the other, Download again included, and the record 0.74.0 kept takes
+  the combined name the next time it is listed. A file saved already keeps
+  its name until Rename.
 - **BBVA reads the Postfach again when the bank refuses a long half-year
   (PR #292 and #278, thanks @MelleD).** BBVA refuses a list request for a
   second half-year of 184 days, so Discover in 0.74.0 stopped and listed
