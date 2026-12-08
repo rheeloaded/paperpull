@@ -172,10 +172,11 @@ STOPS = {
         "the medical statement viewer's Close. A turned off pager would leave every "
         "document past it unread, and a popup left open covers every press after it. "
         "A document's own link goes through press_document, which leaves it"),
-    ("sparkassepc", "_turn", "click", ""): (1,
+    ("sparkassepc", "_press_turn", "click", ""): (1,
         "the Postfach's numbered page button, found only when it is turned on, a step "
         "to the page a document is on, so a turned off one where the pager offers that "
-        "page would leave every document on it and after it unread"),
+        "page would leave every document on it and after it unread. Its caller _turn "
+        "presses it once more while the page still shows the page before, then stops"),
 }
 
 # The presses that leave their document and go on when something covers them
