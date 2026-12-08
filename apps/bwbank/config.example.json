@@ -1,0 +1,5 @@
+{
+  "cdp_port": 9339,
+  "output_dir": ".",
+  "profile_dir": "./bwbank-browser-profile"
+}

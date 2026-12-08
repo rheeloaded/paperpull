@@ -1,0 +1,178 @@
+"""Read the BW-Bank inbox and capture its native page-wide ZIP."""
+from pathlib import Path
+import re
+from urllib.parse import urlsplit
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, is_zipfile
+
+from paperpull_core import intake, pressing, receipt_pdf
+from paperpull_core.recorder import PASSWORD_FIELD
+from paperpull_core.words import words_for
+
+BASE = "https://www.bw-bank.de"
+LOGIN = BASE + "/de/home/login-online-banking.html"
+POSTFACH = "/de/home/onlinebanking/e_postfach/"
+INBOX = POSTFACH + "Posteingang.html"
+BATCH = POSTFACH + "sammeldownload.html"
+INBOX_LINKS = {INBOX, "/content/myif/bwbank/work/filiale" + INBOX}
+FORM = "form.postfach"
+ROWS = f"{FORM} tr.postbox-message-row:visible"
+PAGER = f'{FORM} .bpager .pagerbuttons input[type="submit"]'
+SELECT = f'{FORM} input[type="checkbox"].is-indeterminate-able'
+DOWNLOAD = f'{FORM} button[aria-label="Auswahl: Herunterladen"]'
+ACTIONS_LABEL = "Nachrichten auswählen, um Aktionen zu sehen"
+ACTIONS = f'{FORM} button[type="button"][aria-label="{ACTIONS_LABEL}"]'
+ALLOWED_CONTROLS = {"Seite auswählen", "Auswahl: Herunterladen", ACTIONS_LABEL, "Schließen"}
+
+
+class PostboxError(RuntimeError):
+    """The expected BW-Bank inbox controls could not be verified."""
+
+
+def is_safe_url(url):
+    address = urlsplit(url)
+    return address.scheme == "https" and address.netloc == "www.bw-bank.de"
+
+
+def looks_signed_out(page):
+    return not is_safe_url(page.url) or (
+        urlsplit(page.url).path == urlsplit(LOGIN).path
+        or page.locator(PASSWORD_FIELD).count() > 0
+    )
+
+
+def is_safe_control(label):
+    return label in ALLOWED_CONTROLS or (label.isascii() and label.isdecimal())
+
+
+def require_inbox(page):
+    if looks_signed_out(page) or urlsplit(page.url).path != INBOX:
+        raise PostboxError("Open the signed-in BW-Bank Posteingang first.")
+    if page.locator(FORM).count() != 1:
+        raise PostboxError("The BW-Bank Postfach form is missing or ambiguous.")
+
+
+def close_batch(page):
+    if not is_safe_url(page.url) or urlsplit(page.url).path != BATCH:
+        raise PostboxError("Open the BW-Bank Sammeldownload result first.")
+    close = page.locator("a.nav-back.nbf-guided-tour-navigation_close:visible")
+    if close.count() != 1 or not close.is_visible():
+        raise PostboxError("The Sammeldownload close link is missing or ambiguous.")
+    if not close.evaluate("""el => [el.title, el.getAttribute('aria-label'), el.innerText]
+                               .some(value => value?.trim() === 'Schließen')"""):
+        raise PostboxError("The Sammeldownload close label changed.")
+    address = close.evaluate("el => el.href")
+    if not is_safe_url(address) or urlsplit(address).path not in INBOX_LINKS:
+        raise PostboxError("The Sammeldownload close link does not return to the inbox.")
+    pressing.click(page, close, css="a", what="Close the BW-Bank batch result",
+                   words=words_for("BW-Bank"), timeout=30000)
+    page.locator(FORM).wait_for(timeout=15000)
+    require_inbox(page)
+
+
+def page_number(page):
+    require_inbox(page)
+    current = page.locator(PAGER + ':disabled')
+    if not current.count():
+        if page.locator(PAGER).count():
+            raise PostboxError("The current Postfach page was not identified.")
+        return 1
+    numbers = [int(value) for button in current.all()
+               if (value := button.get_attribute("value") or "").isascii() and value.isdecimal()]
+    if len(numbers) != 1:
+        raise PostboxError("The current Postfach page was not identified.")
+    return numbers[0]
+
+
+def verify_submit(control, page):
+    require_inbox(page)
+    if control.count() != 1 or not control.is_visible() or not control.is_enabled():
+        raise PostboxError("The expected Postfach control is missing or disabled.")
+    label = control.evaluate("el => el.getAttribute('aria-label') || el.value || ''")
+    if not is_safe_control(label):
+        raise PostboxError("The Postfach control label changed.")
+    if not control.evaluate("""el => {
+        const form = el.form;
+        if (!form || !form.matches('form.postfach')) return false;
+        const url = new URL(el.getAttribute('formaction') || form.action, location.href);
+        const target = el.getAttribute('formtarget') || form.target;
+        return url.origin === location.origin && url.pathname === location.pathname
+            && (!target || target === '_self');
+    }"""):
+        raise PostboxError("The Postfach form action changed.")
+
+
+def turn_to(page, number):
+    button = page.locator(f'{PAGER}[value="{number}"]:enabled')
+    if not button.count():
+        return False
+    if page.locator(f"{ROWS} input:checked").count():
+        raise PostboxError("Clear the selected Postfach rows before changing pages.")
+    verify_submit(button, page)
+    pressing.click(page, button, css='input[type="submit"]', what="Open a Postfach page",
+                   words=words_for("BW-Bank"), timeout=30000)
+    page.locator(f'{PAGER}[value="{number}"]:disabled').wait_for(timeout=15000)
+    if page_number(page) != number:
+        raise PostboxError("BW-Bank did not confirm the requested Postfach page.")
+    return True
+
+
+def capture_page(page, target: Path):
+    require_inbox(page)
+    rows = page.locator(ROWS)
+    count = rows.count()
+    if not count:
+        raise PostboxError("The Posteingang contains no visible document rows.")
+    checked = page.locator(f"{ROWS} input[type=checkbox]:checked")
+    if 0 < checked.count() < count:
+        raise PostboxError("Clear the partially selected Postfach rows before starting the batch.")
+    if not checked.count():
+        select = page.locator(SELECT)
+        if select.count() != 1 or not select.evaluate(
+                """el => [...el.labels].some(label => label.textContent.trim() === 'Seite auswählen')"""):
+            raise PostboxError("The Postfach page-selection control could not be verified.")
+        label = page.locator(f"{FORM} label").filter(has_text=re.compile(r"^\s*Seite auswählen\s*$"))
+        if label.count() != 1 or not label.evaluate(
+                "el => el.control?.matches('input[type=checkbox].is-indeterminate-able')"):
+            raise PostboxError("The Postfach page-selection label could not be verified.")
+        label.evaluate("el => el.scrollIntoView({block: 'center'})")
+        pressing.click(page, label, css="label", what="Select the current Postfach page",
+                       words=words_for("BW-Bank"))
+    if checked.count() != count:
+        raise PostboxError("The page control did not select exactly the visible Postfach rows.")
+
+    button = page.locator(DOWNLOAD)
+    verify_submit(button, page)
+    button.evaluate("el => el.scrollIntoView({block: 'center', inline: 'center'})")
+    if not button.evaluate("""el => {
+        const rect = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(rect.x + rect.width / 2,
+                                                     rect.y + rect.height / 2));
+    }"""):
+        actions = page.locator(ACTIONS)
+        if actions.count() != 1 or not actions.is_visible() or not actions.is_enabled():
+            raise PostboxError("Could not verify the Postfach selection actions menu.")
+        pressing.click(page, actions, css="button", what="Show the selected Postfach actions",
+                       words=words_for("BW-Bank"))
+    verify_submit(button, page)
+    with page.expect_download(timeout=30000) as event:
+        pressing.click(page, button, css="button", what="Download the selected Postfach documents",
+                       words=words_for("BW-Bank"), timeout=30000)
+    download = event.value
+    if not is_safe_url(download.url) or not is_safe_url(page.url):
+        raise PostboxError("The ZIP download did not come from BW-Bank.")
+    temporary = target.with_suffix(".partial")
+    try:
+        download.save_as(temporary)
+        if receipt_pdf._archive_too_big(temporary) or not is_zipfile(temporary):
+            raise PostboxError("BW-Bank did not deliver a ZIP within the intake limit.")
+        with ZipFile(temporary) as archive:
+            members = [entry for entry in archive.infolist() if not entry.is_dir()]
+            if (not members or len(members) > intake.ZIP_MEMBERS
+                    or any(entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED)
+                           or Path(entry.filename).suffix.lower() != ".pdf"
+                           for entry in members)):
+                raise PostboxError("The BW-Bank ZIP has an unexpected file list.")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return len(members)
