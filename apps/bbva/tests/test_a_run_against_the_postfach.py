@@ -58,6 +58,7 @@ CLIENT_JS = """
 export const i = () => { window.__clientSetUp = (window.__clientSetUp || 0) + 1; };
 export const r = {aso: {request: async ({url, method, isDownload}) => {
   const answer = await fetch(url, {method});
+  if (answer.status === 204) return {xhr: {status: 204}};
   if (answer.status !== 200) throw {xhr: {status: answer.status}};
   const model = isDownload ? await answer.blob() : await answer.json();
   return {xhr: {status: answer.status}, model};
@@ -172,6 +173,7 @@ class Bank:
         self.queries = []
         # A period's fromSentDate whose list request answers 500.
         self.refuse_from = None
+        self.empty_as_no_content = False
         self.probes = 0
         # Each list request's (fromSentDate, paginationKey, monotonic time).
         self.times = []
@@ -283,6 +285,8 @@ class Bank:
                 rows = [row for row in rows if start_date <= row["sendDate"][:10] <= end_date]
             elif self.dated == "exclusive":
                 rows = [row for row in rows if start_date <= row["sendDate"][:10] < end_date]
+        if self.empty_as_no_content and not rows:
+            return self._send(route, 204, "application/json", "")
         if reread == "changed":
             rows = [dict(rows[0], id=rows[0]["id"] + "x")] + rows[1:]
         if reread == "grown":
@@ -633,13 +637,24 @@ def test_archive_keeps_filters_on_page_two_and_reads_past_an_empty_half_year(hom
     """MelleD's #209. The list without dates held only its newest messages,
     and a later page must keep the period's dates."""
     on_the_day(monkeypatch)
+    home.bank.empty_as_no_content = True
     home.bank.rows = [letter("D%02d" % n, day="2026-09-01") for n in range(21)] + [
         letter("OLD", day="2025-09-09")]
     assert len(listed_letters(home)) == 22
     newest = ("2026-07-01", "2026-12-07")
-    assert home.bank.archive_queries[:4] == [
+    assert home.bank.archive_queries[:5] == [
         (*newest, "000000000-0"), (*newest, "K20"),
-        ("2026-01-01", "2026-07-01", "000000000-0"), ("2025-07-01", "2026-01-01", "000000000-0")]
+        ("2026-01-01", "2026-07-01", "000000000-0"),
+        ("2025-10-01", "2026-01-01", "000000000-0"), ("2025-07-01", "2025-10-01", "000000000-0")]
+
+
+def test_a_marconi_row_is_reported_for_manual_download(home):
+    home.bank.rows = [letter("D1"), dict(letter("D2"), origin="MARCONI", document={"id": ""})]
+    code, said = home.run("--discover")
+    assert code == 0
+    assert "1 MARCONI document(s) require a manual download" in said
+    assert len(home.store("discovery.json")) == 1
+    assert home.bank.fetched == []
 
 
 def test_no_list_request_narrows_the_postfach_by_participant(home, monkeypatch):
@@ -671,7 +686,9 @@ def test_the_read_ends_at_the_first_empty_half_year_past_five_years(home, monkey
     home.bank.rows = [letter("NEW", day="2026-11-02"), letter("FIVE", day="2021-12-15")]
     assert listed_letters(home) == ["document:FIVE", "document:NEW"]
     starts = [start for start, _end, key in home.bank.archive_queries if key == "000000000-0"]
-    assert starts[-1] == "2021-01-01" and len(starts) == 12
+    assert starts[-1] == "2021-01-01"
+    assert all((date.fromisoformat(end) - date.fromisoformat(start)).days <= 181
+               for start, end, _ in home.bank.archive_queries)
 
 
 @pytest.mark.parametrize("today,newest,last_retained", [

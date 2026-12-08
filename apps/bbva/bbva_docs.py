@@ -537,6 +537,9 @@ class App:
             n_new += self._record_statement_doc(d, occ, sure)
         self.discovery.save()
         counts = getattr(site, "_summary", {}) or {}
+        if counts.get("manual_documents"):
+            print(f"\n{counts['manual_documents']} MARCONI document(s) require a manual download "
+                  "in the BBVA Postfach.")
         # A message is opened only when the bank already shows it read,
         # since asking for its detail or its PDF may mark it read (#218).
         if counts.get("unread"):
