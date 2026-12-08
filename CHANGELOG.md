@@ -20,9 +20,32 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Any other gap still shows, and so does this one if its dates change. A
   gap that is filled is forgotten the next time you accept or undo a gap
   on that account, so it shows again if it ever comes back. Accepted gaps
-  are listed on the same page with Undo. tools/status.py still lists them. It works for every
-  provider and in PaperPull Server, and matters most for DKB and the
+  are listed on the same page with Undo. tools/status.py still lists them.
+  It works for every provider and in PaperPull Server, and matters most for DKB and the
   others whose runs can never settle a gap on their own.
+
+### Fixed
+
+- **PayPal tells its own error page from a sign-in page and stops with a
+  clear message and a failure file (#284).** On a German personal account
+  the statements address showed PayPal's page saying it cannot be loaded
+  for now. Login called that a success, and Discover stopped with no file
+  in the Diagnostics folder. Now that page, in German or English, is
+  recognized as PayPal's own error page and never as a sign-in page or a
+  security check. When the tab shows that page and the statements list
+  does not come, Login and Discover stop once. A download that does not
+  come on that page asks for the list once more and stops only if the list
+  does not come either. Otherwise that one statement is marked failed as
+  before and the run goes on. Each stop says to open the monthly statements
+  by hand and try again, leaves out any part of the address that could come
+  from the account, and writes a failure file of counts and shapes.
+  Diagnose marks the page in its file. The page is never loaded again in a
+  loop. A page that carries those words in a notice and still hands over
+  its list counts as signed in at Login, is listed at Discover, and has its
+  statements downloaded. A sign-in page, a 401 or a 403 is still a session
+  that ended, whatever words the tab shows. A list refused
+  on a signed-in page and a stop on another PayPal page now write a failure
+  file too. Thanks to @OberstK for the report.
 
 ## [0.74.0] - 2026-12-07
 
