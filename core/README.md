@@ -66,6 +66,15 @@ each store's site and country in `stores` and the config setting naming the
 one an install reads in `store_setting`, and setting it up in the panel asks
 which store. A census holds every app to all of this.
 
+`gap_series` names the categories whose documents come as a regular series,
+for a provider whose list mixes notices in with its statements. Only those
+are looked at for a Possible gap. Left empty, as most apps leave it, every
+category is a series. `tools/status.py` reads it from the source without
+running it, so write it as a tuple of strings or of module-level string
+constants, and a census holds every app to that. The panel reads it from the
+app's own folder for every account, and on PaperPull Server from the shipped
+template, never from the shared data folder.
+
 ## Installing
 
 In a repo checkout, setup-all installs this, editable, into `gui/.venv`, the

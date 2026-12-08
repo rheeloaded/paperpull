@@ -531,7 +531,9 @@ was missed. Flagging those would train you to ignore the report, so a series
 has to earn an opinion first: at least six documents, a median interval of ten
 days or more, and at least 65 percent of its intervals close to that median.
 Only then is an interval roughly twice the usual one reported, and it is
-reported as possible rather than certain.
+reported as possible rather than certain. A provider whose list mixes notices
+in with its statements, as Hanseatic Bank's Postbox does, names the kinds that
+come as a series, and only those are checked.
 
 Windows shared by several series are grouped, because one account missing a
 month is usually a quiet month, while the same window missing across several at

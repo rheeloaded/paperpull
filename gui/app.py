@@ -1877,12 +1877,35 @@ def _grouped_gaps(mod, gaps) -> list:
     return grouped
 
 
-def _gaps_left(root: Path) -> list:
-    """The gaps an account's archive shows now, for a whole run's log entry."""
+def _gap_series_of(mod, meta: dict) -> tuple:
+    """The categories an app says come as a regular series (AppSpec
+    gap_series), read from its code, never from an account's records folder,
+    which for a second person or an output_dir of its own holds no
+    storage.py (#277). On PaperPull Server from the shipped template only,
+    never /data, where a storage.py planted in the shared folder could quiet
+    every gap. () when it cannot be read, which makes every category a
+    series, as before."""
+    if server_mode.enabled():
+        code = meta.get("template_dir")
+    else:
+        code = meta.get("dir")
+    reader = getattr(mod, "_gap_series", None)
+    if not code or reader is None:
+        return ()
+    try:
+        return tuple(reader(Path(code)))
+    except Exception:
+        return ()
+
+
+def _gaps_left(root: Path, meta: Optional[dict] = None) -> list:
+    """The gaps an account's archive shows now, for a whole run's log entry.
+    `meta`, the app's, says where its code is (_gap_series_of)."""
     mod = _status_module()
     if mod is None:
         return None
-    row = mod.scan_install(root)
+    row = (mod.scan_install(root) if meta is None
+           else mod.scan_install(root, series=_gap_series_of(mod, meta)))
     return _gap_keys((row or {}).get("gaps"))
 
 
@@ -2086,7 +2109,7 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
     row, known = None, mod is not None
     if mod is not None:
         try:
-            row = mod.scan_install(root)
+            row = mod.scan_install(root, series=_gap_series_of(mod, meta))
         except Exception:
             row, known = None, False
     gaps, accepted, open_gaps = [], [], []
@@ -3903,7 +3926,7 @@ def _save_accepted_gaps(body: dict) -> dict:
     mod, row, scanned = _status_module(), None, False
     if mod is not None:
         try:
-            row, scanned = mod.scan_install(root), True
+            row, scanned = mod.scan_install(root, series=_gap_series_of(mod, apps[name])), True
         except Exception:
             row, scanned = None, False
     now = set(_gap_keys((row or {}).get("gaps"))) if scanned and row is not None else None
@@ -5505,7 +5528,7 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
                     # fails, notes none, and the gaps keep counting.
                     try:
                         if _took_everything(meta, account, root, result):
-                            entry["gaps_left"] = _gaps_left(root)
+                            entry["gaps_left"] = _gaps_left(root, meta)
                     except Exception:
                         pass
                 _note_run(root, entry)

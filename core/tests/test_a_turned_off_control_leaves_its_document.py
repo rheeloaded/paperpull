@@ -59,6 +59,9 @@ HELPERS = {"press_once", "click", "check", "click_when_clear"}
 STOPS = {
     ("hanseatic", "collect_documents", "click", "show more documents"): (1,
         "an unavailable history control leaves older documents unread"),
+    ("hanseatic", "_reach", "click", "open the postbox"): (1,
+        "the Postbox link reaches the list every document is taken from, so a turned "
+        "off link there would leave every document"),
     ("united", "_row", "click", "show more receipts"): (1,
         "a table of the receipts page shows eight rows until Load more results is pressed, "
         "so a turned off Load more would leave every receipt after them"),

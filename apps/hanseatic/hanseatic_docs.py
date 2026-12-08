@@ -33,7 +33,7 @@ from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
 
-from storage import CARD, ensure_owner, PROJECT_DIR, set_filename_owner
+from storage import CARD, MESSAGE, ensure_owner, PROJECT_DIR, set_filename_owner
 log = logging.getLogger("hanseatic_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
@@ -44,6 +44,9 @@ DATE_NOT_PRINTED = "Set aside, the PDF does not print the date its Postbox entry
 # The titles of a card's statements, "Monatsabrechnung" and
 # "Kreditkartenabrechnung" (the rules in document_rules.json name them).
 CARD_TITLE = re.compile(r"monatsabrechnung|kreditkarten?abrechnung", re.I)
+# A Mitteilung, a Servicemitteilung say, is a message, even one about a
+# statement (#277).
+MESSAGE_TITLE = re.compile(r"mitteilung", re.I)
 
 
 def ask(prompt: str) -> str:
@@ -293,7 +296,7 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        print("Sign in, open the Postbox and keep the window OPEN.")
+        print("Sign in and keep the window OPEN. A run opens the Postbox itself.")
         print(f"{after_sign_in()}.")
 
     def cmd_login(self):
@@ -340,8 +343,12 @@ class App:
             self.stats["skipped_out_of_scope"] += 1
             return 0
         category, summary, confidence = doc_types.classify_document(title, self.rules)
-        # A card's monthly statement is a card statement, filed with them.
-        if CARD_TITLE.search(title):
+        # A message is filed with the messages, and a card's monthly
+        # statement is a card statement, filed with them.
+        if MESSAGE_TITLE.search(title) and category != doc_types.TAX:
+            # Tax words win, so an Ertragsmitteilung stays a tax document.
+            category = MESSAGE
+        elif CARD_TITLE.search(title):
             category = CARD
         if not doc_types.wanted(category, self.config):
             self.stats["skipped_out_of_scope"] += 1
