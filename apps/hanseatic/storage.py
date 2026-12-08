@@ -72,6 +72,9 @@ SPEC = AppSpec(
     },
     base_url="https://meine.hanseaticbank.de/",
     rules_filename="document_rules.json",
+    # Only the statements come as a monthly series. The Postbox mixes in
+    # service notices and other messages, which make no Possible gap (#277).
+    gap_series=(STATEMENT, CARD),
 )
 
 _core.bind(SPEC)

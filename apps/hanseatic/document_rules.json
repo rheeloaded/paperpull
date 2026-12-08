@@ -13,6 +13,14 @@
   "insurance_rules": [],
   "statement_rules": [
     {
+      "pattern": "servicemitteilung",
+      "summary": "Servicemitteilung"
+    },
+    {
+      "pattern": "mitteilung",
+      "summary": "Mitteilung"
+    },
+    {
       "pattern": "monatsabrechnung",
       "summary": "Monatsabrechnung"
     },

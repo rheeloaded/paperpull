@@ -122,6 +122,45 @@ def _kind_and_provider(install: Path, records=None):
     return kind, (p.group(1) if p else install.name)
 
 
+def _gap_series(install: Path) -> tuple:
+    """The categories the app says come as a regular series (AppSpec
+    gap_series), read from the install's storage.py without running it, or
+    () when it says none, which makes every category a series as before.
+
+    A tuple or list of string literals, or of module-level names bound to
+    one. Anything this cannot read for certain is no declaration, so a
+    source it misreads only ever reports as it always did (#277)."""
+    import ast
+    try:
+        tree = ast.parse(_read_text(install / "storage.py", errors="ignore"))
+    except (OSError, SyntaxError, ValueError):
+        return ()
+    names = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+            names[node.targets[0].id] = node.value.value
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for kw in node.keywords:
+            if kw.arg != "gap_series":
+                continue
+            if not isinstance(kw.value, (ast.Tuple, ast.List)):
+                return ()
+            out = []
+            for item in kw.value.elts:
+                if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                    out.append(item.value)
+                elif isinstance(item, ast.Name) and item.id in names:
+                    out.append(names[item.id])
+                else:
+                    return ()
+            return tuple(out)
+    return ()
+
+
 def _record_date(rec):
     """Statement apps store `date`, receipt apps store `purchase_date`."""
     return _iso(rec.get("date")) or _iso(rec.get("purchase_date"))
@@ -220,7 +259,7 @@ def _tail_cadence_len(gaps):
     return best
 
 
-def find_gaps(records, kind):
+def find_gaps(records, kind, series=()):
     """Periods that look missing from the MIDDLE of a history.
 
     This is the failure this project keeps hitting. An archive can look
@@ -244,13 +283,23 @@ def find_gaps(records, kind):
     Only then is an interval roughly twice the usual one reported, and it is
     reported as possible rather than certain. A month with no activity can
     legitimately produce no statement.
+
+    `series`, the categories the app says come as a regular series (its
+    AppSpec gap_series, _gap_series). When it names any, a record of
+    another category is no part of any series. A Postbox that mixes notices
+    in with its statements otherwise reads a run of notices posted around
+    the same day each month as a monthly series with holes (#277). Empty
+    keeps every category, as before.
     """
     if kind == "RECEIPT":
         return []
+    kinds = set(series or ())
     series = {}
     for rec in records:
         got = rec.get("downloaded_ok") or str(rec.get("state", "")).lower() == "completed"
         if not got:
+            continue
+        if kinds and str(rec.get("category") or "") not in kinds:
             continue
         d = _record_date(rec)
         # Same sanity window the rest of the report uses. A single record dated
@@ -406,7 +455,7 @@ def scan_install(install: Path):
     else:
         status = OVERDUE
 
-    gaps = find_gaps(records, kind)
+    gaps = find_gaps(records, kind, _gap_series(install))
 
     run_at, run_mode = _last_run(install)
     return {

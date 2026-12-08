@@ -141,6 +141,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   neighboring month's statement can still pass it. A second copy of a row
   opened again is let go only when it is that row's file byte for byte. The
   Pilot report shows each document's kind and never its title.
+- **Hanseatic Bank opens the Postbox itself, files service notices as
+  messages, and shows no Possible gap for them (#277, thanks @MelleD).**
+  After you sign in, and after the bank's second confirmation or a second
+  sign-in, the bank shows a page other than the Postbox, and a run stopped
+  there until you opened the Postbox and started it again. A run now presses
+  the page's own Postbox link, only a link to the Postbox itself on the
+  bank's site that the app's guard passes, and carries on. A Servicemitteilung
+  or other Mitteilung is saved as a message, in Mitteilungen, named by its
+  kind and date, never by the number in its title. Only Kontoauszug and card
+  statement series are looked at for a Possible gap, so a run of notices no
+  longer shows months missing. Any app can now name the kinds that come as a
+  series (`gap_series` in its AppSpec), and an app that names none is checked
+  as before. The README now says that opening a message marks it read.
 - **Sparkasse Pforzheim Calw presses a Postfach page button once more when
   the first press never began, and every press that does not go through
   says what it was waiting on (#175).** On 0.71.0, with the longer press

@@ -244,7 +244,8 @@ APPROVAL_WAIT_SECONDS = 180
 APPROVAL_ASKED = (
     "Hanseatic Bank asks you to confirm it is you again. Approve it in the "
     "Hanseatic Bank Secure app, or type the code the bank sends into the browser "
-    "window yourself. PaperPull presses nothing for it and waits up to three minutes.")
+    "window yourself, and sign in again if the bank asks. PaperPull presses nothing "
+    "for it and waits up to three minutes, then opens the Postbox again itself.")
 APPROVAL_BACK = "The Postbox is back. Carrying on."
 APPROVAL_TIMED_OUT = (
     "The confirmation was not approved within three minutes, so the run stopped here. "
@@ -253,25 +254,45 @@ APPROVAL_TIMED_OUT = (
 
 
 def wait_for_postbox_approval(page, timeout_seconds: Optional[float] = None) -> bool:
-    """Wait for the user's approval and the visible Postbox to return."""
+    """Wait for the user's approval and the visible Postbox to return.
+
+    The bank can leave the Postbox once the person approves, for its start
+    page, or for its sign-in page when it asks for a sign-in again (#277).
+    A sign-in page is waited through, pressing and typing nothing, for the
+    person to sign in within the same time. A signed-in page of the bank
+    that is not the Postbox is taken to the Postbox by its own link
+    (reach_postbox), once in a wait, and else waited on for the person to
+    open it. Off the bank's site the wait ends at once."""
     if timeout_seconds is None:
         timeout_seconds = APPROVAL_WAIT_SECONDS
     deadline = time.monotonic() + timeout_seconds
+    tried = False
     while not page.is_closed() and time.monotonic() < deadline:
         path = _bank_path(page)
         if not path:
             return False
-        if looks_signed_out(page):
-            return False
         try:
-            if (POSTBOX_PATH.fullmatch(path)
-                    and not postbox_approval_pending(page)
-                    and not detect_security_challenge(page)
-                    and page.get_by_role("tablist").first.is_visible()):
-                return True
+            if looks_signed_out(page):
+                pass
+            elif POSTBOX_PATH.fullmatch(path):
+                if (not postbox_approval_pending(page)
+                        and not detect_security_challenge(page)
+                        and page.get_by_role("tablist").first.is_visible()):
+                    return True
+            elif not tried:
+                tried = True
+                if reach_postbox(page):
+                    continue
             page.wait_for_timeout(500)
+        except pressing.Stop:
+            raise
         except Exception:
-            return False
+            # A page in the middle of loading answers nothing for a moment.
+            # The wait goes on, bound by its time, and presses nothing.
+            try:
+                page.wait_for_timeout(500)
+            except Exception:
+                return False
     return False
 
 
@@ -331,12 +352,88 @@ TITLE_MONTH = re.compile(r"(?<![\d/.])(?:(0?[1-9]|1[0-2])/(\d{4})|(\d{4})/(0?[1-
 EMPTY = re.compile(r"^(?:Keine Nachrichten(?: vorhanden)?|Ihr Postfach ist leer)\.?$", re.I)
 
 
-def _require_postbox(page):
+def _require_postbox(page, reach: bool = True):
+    """Stops unless the tab is the signed-in Postbox. A signed-in page of
+    the bank is first taken to the Postbox (reach_postbox), except where
+    `reach` is False, for Diagnose, which presses nothing."""
     path = _bank_path(page)
     if not path or looks_signed_out(page):
         raise SessionExpired("Sign in to Hanseatic Bank in the browser.")
-    if not POSTBOX_PATH.fullmatch(path):
+    if not POSTBOX_PATH.fullmatch(path) and not (reach and reach_postbox(page)):
         raise ListStopped("Open the Postbox in the Hanseatic Bank browser and run again.")
+
+
+# The Postbox itself, the address its own link names, never a message's.
+POSTBOX_HOME = re.compile(r"/de/postbox/?")
+POSTBOX_SHOWN = "Opening the Postbox."
+
+
+def _postbox_links(page) -> list:
+    """The page's own links to the Postbox itself. Each is a link on the
+    bank's host whose address is the Postbox and nothing more, no message
+    under it and no query, that is no Postbox row, sits in no form, and
+    whose label the guard passes."""
+    found = []
+    for link in page.locator('a[href*="postbox" i]:visible').all():
+        try:
+            href = link.get_attribute("href", timeout=3000) or ""
+            address = urlsplit(urls.join(page.url, href))
+            if (address.scheme != "https" or address.netloc != "meine.hanseaticbank.de"
+                    or not POSTBOX_HOME.fullmatch(address.path) or address.query):
+                continue
+            if link.locator(SUBTITLE).count() or link.evaluate(
+                    "(a) => Boolean(a.closest('form'))"):
+                continue
+            label = " ".join((link.inner_text(timeout=3000) or "").split()) or (
+                link.get_attribute("aria-label", timeout=3000) or "").strip()
+            if is_safe_control(label):
+                found.append(link)
+        except Exception:
+            continue
+    return found
+
+
+def _postbox_shows(page) -> bool:
+    try:
+        return bool(POSTBOX_PATH.fullmatch(_bank_path(page)) and (
+            page.locator(ROW + ":visible").count()
+            or page.get_by_text(EMPTY).count()
+            or page.get_by_role("tablist").first.is_visible()))
+    except Exception:
+        return False
+
+
+def reach_postbox(page) -> bool:
+    """Open the Postbox from a signed-in page of the bank that is not the
+    Postbox, the bank's start page after a sign-in or after its second
+    confirmation (#277). Only the page's own link to the Postbox itself is
+    pressed (_postbox_links), through the app's guard, never on a sign-in
+    page, a page with the bank's prompt up, a security check or another
+    site, and never by its address. True once the Postbox shows."""
+    path = _bank_path(page)
+    if not path or looks_signed_out(page):
+        return False
+    if POSTBOX_PATH.fullmatch(path):
+        return True
+    if postbox_approval_pending(page) or detect_security_challenge(page):
+        return False
+    links = _postbox_links(page)
+    if not links:
+        return False
+    print(POSTBOX_SHOWN, flush=True)
+    # A turned off Postbox link stops the run, as any press that is no
+    # document's own control does, since every document is behind it.
+    pressing.click(page, links[0], css="a[href]", what="Open the Postbox",
+                   words=words_for("Hanseatic Bank"), step="open the postbox")
+    deadline = time.monotonic() + DELIVERY_WINDOW_SECONDS
+    while time.monotonic() < deadline and not page.is_closed():
+        if _postbox_shows(page):
+            return True
+        try:
+            page.wait_for_timeout(250)
+        except Exception:
+            return False
+    return False
 
 
 def await_approval(page) -> None:
@@ -535,8 +632,10 @@ class Listed(list):
 
 
 def collect_documents(page, keep=None, config=None, *, expand=True):
-    """Read the visible Postbox and expand its history when requested."""
-    _require_postbox(page)
+    """Read the visible Postbox and expand its history when requested.
+    Without `expand`, as Diagnose reads it, nothing is pressed, the Postbox
+    link included."""
+    _require_postbox(page, reach=expand)
     if expand:
         await_approval(page)
     elif postbox_approval_pending(page):
@@ -544,7 +643,7 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
     words = words_for("Hanseatic Bank")
     previous = None
     for _ in range(100):
-        _require_postbox(page)
+        _require_postbox(page, reach=expand)
         rows = _read_rows(page)
         if not rows.shown and not page.get_by_text(EMPTY).count():
             raise ListStopped("The Postbox document list is absent or unfamiliar.")
@@ -670,7 +769,10 @@ class Catcher:
       are strays.
     - A stray heard while an open settles belongs to that open (TWO), which
       saves nothing, so it is excused and never sets aside the file saved
-      before it (loose)."""
+      before it (loose).
+    - The tab loading a new page (loads) ends every open of the page before
+      it, so an open the bank held for its confirmation owes nothing once
+      the bank has left that page, for its start page or a sign-in (#277)."""
 
     def __init__(self, page):
         self.page = page
@@ -684,7 +786,13 @@ class Catcher:
         self.copies = []
         self.copy_of = ""
         self.excused = 0
+        # How many pages the tab has loaded, counted for its main frame only.
+        self.loads = 0
         page.on("download", self._heard)
+        page.on("domcontentloaded", self._loaded)
+
+    def _loaded(self, _page=None):
+        self.loads += 1
 
     def _heard(self, download):
         owed = self.unanswered
@@ -781,7 +889,10 @@ def download_document(page, document_id, path, catcher=None):
         if not _press_document(page, row):
             catcher.unanswered -= 1
             return False
-        approved = pressed_again = False
+        # opened_again, the row was opened once more after an approval.
+        # pressed_again, that left two opens of it owed.
+        approved = opened_again = pressed_again = False
+        loads = catcher.loads
         deadline = time.monotonic() + DELIVERY_WINDOW_SECONDS
         while not catcher.taken:
             _require_postbox(page)
@@ -790,17 +901,25 @@ def download_document(page, document_id, path, catcher=None):
                 approved = True
                 deadline = time.monotonic() + DELIVERY_WINDOW_SECONDS
             elif time.monotonic() >= deadline:
-                if not approved or pressed_again:
+                if not approved or opened_again:
                     break
-                pressed_again = True
+                opened_again = True
                 row = _row_now(page, document_id)
                 if row is None:
                     raise ListStopped(
                         "The previously listed document is missing from the Postbox.")
-                # Two opens of this one document are now owed, the held one
-                # and this, and whichever comes second is its other copy.
-                catcher.spare = 1
-                catcher.copy_of = ""
+                if catcher.loads != loads:
+                    # The page the held open was made on is gone, the bank
+                    # having left it after the approval, so it owes nothing,
+                    # and this open alone is owed.
+                    catcher.unanswered = 0
+                else:
+                    # Two opens of this one document are now owed, the held
+                    # one and this, and whichever comes second is its other
+                    # copy.
+                    pressed_again = True
+                    catcher.spare = 1
+                    catcher.copy_of = ""
                 catcher.pressed()
                 if not _press_document(page, row):
                     catcher.unanswered -= 1
