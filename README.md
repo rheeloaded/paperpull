@@ -1027,7 +1027,7 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 - ✅ All **one hundred sixteen** apps pass their tests, the one hundred one that are
   supported, the eleven still waiting for a tester and the CIBC, MBNA,
-  comdirect and Republic Services shells, 53,878 of them
+  comdirect and Republic Services shells, 56,297 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
