@@ -360,6 +360,9 @@ CORE_DEFAULTS = {"kind_folders": True}
 # What settings_to_apply adds to its left_out for a "kind_folders": false it
 # did not write, since the config has no documents folder of its own for it.
 KIND_FOLDERS_LEFT_OUT = "kind_folders"
+# And for an account_aliases map it did not write, since a run here would
+# refuse it (_aliases_kept), so the import says so (#281).
+ALIASES_LEFT_OUT = "account_aliases"
 
 
 def _own_documents_dir(cfg: dict) -> bool:
@@ -635,6 +638,8 @@ def settings_to_apply(install: Path, cfg: dict, settings: dict, check_pattern=No
         if ref is not None and not _same_kind(ref, value):
             continue
         if key in ALIAS_KEYS and not _aliases_kept(value):
+            if left_out is not None and value not in ({}, None):
+                left_out.append(ALIASES_LEFT_OUT)
             continue
         if key in NAMING_KEYS:
             if not isinstance(value, str):

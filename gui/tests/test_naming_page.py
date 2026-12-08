@@ -422,3 +422,37 @@ def test_the_folder_a_document_belongs_in_is_the_one_its_alias_names(apps):
     written.pop("account_aliases")
     (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
     assert app_module._pattern_folder({"dir": str(d)}, "primary", record) == "x1234"
+
+
+def test_under_the_default_pattern_a_refused_map_shows_no_new_name(tmp_path, monkeypatch):
+    """A file a pattern filed in folders would go back under the default,
+    but every run stops on the map, so the preview shows it staying."""
+    out = tmp_path / "out" / "Chase Statements"
+    name = "2026-02-28 Chase Checking.pdf"
+    where = out / "Statements" / "Everyday" / name
+    d = make_install(tmp_path, "Chase Statements", "Chase", "DOCUMENT", records=[
+        {"date": "2026-02-28", "summary": "Checking", "category": "Statement",
+         "account": "x1234", "pdf_filename": name, "pdf_path": str(where)}],
+        config={"account_aliases": {"x1234": "Everyday", "y5678": "everyday"}})
+    monkeypatch.setattr(app_module, "discover_apps", lambda: {"chase": {"dir": str(d)}})
+    d = preview({"app": "chase", "pattern": ""})
+    assert d["problem"] and "Entry 2 of account_aliases" in d["problem"], d
+    assert [(n["current"], n["new"]) for n in d["names"]] == [
+        ("Everyday/" + name, "Everyday/" + name)], d["names"]
+
+
+def test_the_documents_answer_says_a_refused_map(apps):
+    d = apps["chase"]
+    _alias(d, {"x1234": "Card", "y5678": "card"})
+    meta = {"dir": str(d), "name": "chase", "accounts": ["primary"]}
+    answer = app_module._documents_answer(meta, "primary", tmp_out(d),
+                                          apps={"chase": meta})
+    assert "Entry 2 of account_aliases" in answer["aliases_refused"], answer
+    _alias(d, {"x1234": "Card"})
+    answer = app_module._documents_answer(meta, "primary", tmp_out(d),
+                                          apps={"chase": meta})
+    assert answer["aliases_refused"] == ""
+
+
+def tmp_out(d: Path) -> Path:
+    return Path(cfg(d)["output_dir"])

@@ -4072,7 +4072,7 @@ def _left_out_note(left_out: list) -> str:
     not repeated, since a provider's own address can name an employer.
     "kind_folders" is said apart, since it was left out for another reason
     (tools/migrate.py settings_to_apply)."""
-    addresses = sorted(set(k for k in left_out if k != "kind_folders"))
+    addresses = sorted(set(k for k in left_out if k not in ("kind_folders", "account_aliases")))
     said = []
     if addresses:
         said.append("Its %s was left out, since it is not an address on the provider's own "
@@ -4082,6 +4082,16 @@ def _left_out_note(left_out: list) -> str:
                     "needs a documents folder of the account's own, and the documents folder "
                     "is not carried from another computer. Set a documents folder here first, "
                     "then put \"kind_folders\": false in its config.json again.")
+    refused = left_out.count("account_aliases")
+    if refused:
+        # By count, never by an account's name or its alias (#281).
+        one = refused == 1
+        said.append("%s left out, since this copy of PaperPull would refuse %s, and every "
+                    "run that saves or moves documents would stop. Write %s again in "
+                    "config.json, as docs/file-naming.md says."
+                    % ("Its account_aliases map was" if one
+                       else "%d account_aliases maps were" % refused,
+                       "it" if one else "them", "it" if one else "them"))
     return " ".join(said)
 
 
@@ -5798,7 +5808,7 @@ async def api_naming_preview(request: Request):
             cfg.get(DOCUMENTS_KEY), str) else "")
         # The default names no folder, so a file a pattern put in folders
         # goes back to the folder of its kind, under the name it has.
-        new = current if pattern else str(r.get("pdf_filename") or "")
+        new = current if pattern or refused else str(r.get("pdf_filename") or "")
         if pattern and not problem:
             try:
                 new = naming.preview(

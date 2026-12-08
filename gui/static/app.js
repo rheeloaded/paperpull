@@ -2800,6 +2800,9 @@ async function dcLoad() {
     esc(o.folder || "its provider's folder") + '</li>').join('');
   $('drapplyall').hidden = !own.length;
   $('dcleft').hidden = !d.left && !d.aliases_refused;
+  // A map every saving run refuses moves nothing, so Preview and Move are
+  // not offered while it stands (#281).
+  $('dcleftacts').hidden = Boolean(d.aliases_refused);
   $('dclefttext').textContent = d.aliases_refused ? d.aliases_refused
     : !d.left ? ''
     : d.documents_dir && d.kind_folders === false
