@@ -78,7 +78,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   German product words now lead to the same names English ones do, such as
   Personal Care, Bedding, Pet Supplies, Headphones or Vacuum Cleaner. The
   name is still only one of the app's own fixed labels, never a word of the
-  title. An order whose items match nothing is still Mixed Purchases and is
+  title. Words for who a product is for or the occasion, such as für
+  Mädchen or Geburtstagsgeschenk, do not decide the name, and an accessory
+  such as a Staubsaugerbeutel is not named as the appliance it fits. An
+  order whose items match nothing is still Mixed Purchases and is
   offered in Review Names, and files already saved keep their names until
   renamed there.
 - **Amazon looks once below the oldest year its period menu offers (#282,

@@ -41,6 +41,42 @@ def labels():
             | set(RULES["combined"].values()) | {classification.MIXED})
 
 
+# The labels of the rules file before German words were added (fab051a9).
+# A label is what a file name says, so none may be added, renamed or taken
+# away for them.
+CATEGORIES_BEFORE = {
+    "Accessories", "Automotive Supplies", "Baby Supplies", "Bath Supplies",
+    "Beauty Products", "Bedding", "Books", "Children's Clothing", "Cleaning Supplies",
+    "Clothing", "Computer Accessories", "Electronics", "Games", "Garden Supplies",
+    "Gift Cards", "Groceries", "Health Products", "Home Decor", "Home Goods",
+    "Household Supplies", "Kitchen Appliances", "Kitchen Supplies", "Laundry Supplies",
+    "Men's Clothing", "Office Supplies", "Paper Products", "Party Supplies",
+    "Personal Care", "Pet Supplies", "Pharmacy Purchase", "Phone Accessories",
+    "School Supplies", "Seasonal Decorations", "Shoes", "Sporting Goods",
+    "Storage Supplies", "Toys", "Women's Clothing"}
+SIGNIFICANT_BEFORE = {
+    "Air Fryer", "Air Purifier", "Baby Monitor", "Basketball Hoop", "Bicycle", "Blender",
+    "Bookshelf", "Car Seat", "Carpet Cleaner", "Christmas Tree", "Coffee Maker", "Crib",
+    "Curling Iron", "Dehumidifier", "Desk", "Desk Chair", "Dresser", "Electric Kettle",
+    "Electric Toothbrush", "Exercise Bike", "Fan", "Food Processor", "Game Console",
+    "Generator", "Grill", "Hair Dryer", "Headphones", "Humidifier", "Ice Maker",
+    "Instant Pot", "Kayak", "Kiddie Pool", "Lawn Mower", "Luggage", "Mattress",
+    "Microwave", "Mini Fridge", "Monitor", "Patio Furniture", "Pressure Washer", "Printer",
+    "Rice Cooker", "Security Camera", "Sewing Machine", "Slow Cooker", "Smart Watch",
+    "Snow Blower", "Space Heater", "Speaker", "Stand Mixer", "Steam Mop",
+    "Storage Shelves", "Stroller", "Swing Set", "Tablet", "Television", "Toaster Oven",
+    "Tool Set", "Trampoline", "Treadmill", "Vacuum Cleaner", "Waffle Maker",
+    "Washing Machine"}
+COMBINED_BEFORE = {
+    "Baby and Kids Items", "Bedding and Bath", "Children's Clothing and Shoes",
+    "Cleaning and Laundry Supplies", "Clothing and Accessories", "Clothing and Shoes",
+    "Electronics", "Groceries and Baby Supplies", "Groceries and Household",
+    "Groceries and Personal Care", "Home Goods and Decor", "Household Supplies",
+    "Kitchen Supplies", "Personal Care and Beauty", "Personal Care and Health",
+    "School and Office Supplies", "Seasonal and Party Supplies", "Toys and Books",
+    "Toys and Games"}
+
+
 # One invented German title for each kind of thing, and the label an
 # English title of the same thing already gets.
 SINGLE = [
@@ -80,13 +116,13 @@ SIGNIFICANT = [
     ("Invented Staubsauger beutellos, 700 W", "Vacuum Cleaner"),
     ("Invented Kaffeemaschine mit Thermoskanne", "Coffee Maker"),
     ("Invented Wasserkocher Edelstahl, 1,7 l", "Electric Kettle"),
-    ("Invented Heißluftfritteuse 5,5 l, digital", "Air Fryer"),
+    ("Invented Heißluftfritteuse mit Sichtfenster, 5,5 l", "Air Fryer"),
     ("Invented Kopfhörer Bluetooth, Over-Ear", "Headphones"),
-    ("Invented Fernseher 55 Zoll, 4K", "Television"),
-    ("Invented Mikrowelle 20 l, weiß", "Microwave"),
+    ("Invented Fernseher mit 139 cm Bilddiagonale, 4K", "Television"),
+    ("Invented Mikrowelle mit Grill, 20 l, weiß", "Microwave"),
     ("Invented Bürostuhl ergonomisch, Netzrücken", "Desk Chair"),
     ("Invented Elektrische Zahnbürste mit Reiseetui", "Electric Toothbrush"),
-    ("Invented Akkuschrauber 18 V mit 2 Akkus", "Tool Set"),
+    ("Invented Akkuschrauber mit 2 Akkus, 18 V", "Tool Set"),
 ]
 
 
@@ -205,7 +241,10 @@ def test_a_name_holds_only_a_label_never_a_word_of_the_title():
     title = "Invented Kaffeetasse mit Namen Zorvex Quillan, Beispielweg 17"
     c = classify_items([Item(name=title, line_total="€14,99")], RULES)
     assert c.summary in labels()
-    name = str(build_pdf_filename("2025-03-14", c.summary))
+    p = Purchase(purchase_type=ONLINE, order_number="306-7654321-1234567",
+                 purchase_date="2025-03-14", items=[Item(name=title, line_total="€14,99")])
+    p.summary = c.summary
+    name = str(build_pdf_filename(p.purchase_date, p.summary, record=p))
     for word in ("Zorvex", "Quillan", "Beispielweg", "17 "):
         assert word not in name
 
@@ -232,8 +271,117 @@ def test_an_english_title_is_not_taken_by_a_german_word(title, label):
 
 def test_the_german_words_add_no_label():
     """German keywords point at labels that were there. A label is what a
-    file name says, so none is added for them."""
+    file name says, so none is added, renamed or taken away for them."""
     raw = json.loads(RULES_FILE.read_text(encoding="utf-8"))
-    for section in ("categories", "significant_items"):
-        for label in raw[section]:
-            assert label.isascii(), label
+    assert set(raw["categories"]) == CATEGORIES_BEFORE
+    assert set(raw["significant_items"]) == SIGNIFICANT_BEFORE
+    assert set(raw["combined"].values()) == COMBINED_BEFORE
+
+
+# Titles as amazon.de sellers write them, every brand, name and number
+# invented. Each was named wrong by a first draft of the German words: an
+# audience or gift word ("für Jungen und Mädchen", "Geburtstagsgeschenk")
+# taking the label from the product, a device word taking its own accessory
+# ("Staubsaugerbeutel", "Entkalker für Kaffeemaschine"), or a short word
+# inside a longer one. A wrong name given with high confidence is never
+# offered in Review names, so a title the words cannot place must stay Mixed
+# Purchases rather than take a wrong label.
+GERMAN_TITLES = [
+    ("Invented Feuerwehr Bausteine Set, Geschenk für Jungen und Mädchen ab 6", "Toys"),
+    ("Invented Das Mädchen mit dem Perlenohrring, Roman", classification.MIXED),
+    ("Invented Trinklernbecher für Kleinkinder, auslaufsicher", "Kitchen Supplies"),
+    ("Invented Lustige Tasse mit Spruch, Geburtstagsgeschenk für Kollegin", classification.MIXED),
+    ("Invented Halskette mit Gravur, Geschenk zum Geburtstag", "Accessories"),
+    ("Invented Socken Herren lustig, Weihnachtsgeschenk für Männer", "Clothing"),
+    ("Invented Kuscheltier Einhorn, Geschenk für Mädchen", "Toys"),
+    ("Invented Brettspiel ab 8 Jahren, Geschenkidee für Jungen", "Games"),
+    ("Invented Malbuch für Kleinkinder ab 2 Jahren", "Books"),
+    ("Invented Thermobecher Edelstahl, Geburtstagsgeschenk für Männer", classification.MIXED),
+    ("Invented Duschgel Geschenkset für Frauen, Weihnachtsgeschenk", "Personal Care"),
+    ("Invented Bluetooth Kopfhörer für Kinder, Geschenk zu Ostern", "Headphones"),
+    ("Invented Laufschuhe Damen, Geschenk zum Muttertag", "Shoes"),
+    ("Invented Adventskalender 2026 mit Schokolade", "Seasonal Decorations"),
+    ("Invented Geburtstagskerzen Zahlen, gold", "Party Supplies"),
+    ("Invented Weihnachtsbaum Kugeln rot, 24 Stück", "Seasonal Decorations"),
+    ("Invented Amazon.de Gutschein in Geschenkbox", "Gift Cards"),
+    ("Invented Gutschein Karte Geschenk", classification.MIXED),
+    ("Invented Staubsaugerbeutel passend für Beispielsauger, 10 Stück", "Household Supplies"),
+    ("Invented Entkalker für Kaffeemaschine und Kaffeevollautomat, 500 ml", "Cleaning Supplies"),
+    ("Invented Wasserkocher Entkalker Tabs", "Cleaning Supplies"),
+    ("Invented Schreibtischlampe LED dimmbar", "Home Goods"),
+    ("Invented Schreibtischunterlage Leder 80x40", "Office Supplies"),
+    ("Invented Fernseher Wandhalterung für 32-65 Zoll", "Electronics"),
+    ("Invented Kinderbettwäsche 100x135 Baumwolle", "Bedding"),
+    ("Invented Kinderbett Matratze 70x140", classification.MIXED),
+    ("Invented Waschmaschinenreiniger Tabs, 12 Stück", "Cleaning Supplies"),
+    ("Invented Mikrowellen Abdeckhaube", "Kitchen Supplies"),
+    ("Invented Kofferraumwanne passend für Beispielauto", "Automotive Supplies"),
+    ("Invented Kofferraum Organizer faltbar", "Automotive Supplies"),
+    ("Invented Fahrradhelm für E-Bike, Erwachsene", "Sporting Goods"),
+    ("Invented E-Bike Akku Ladegerät 42V", "Sporting Goods"),
+    ("Invented Aufsteckbürsten für elektrische Zahnbürste, 8 Stück", "Personal Care"),
+    ("Invented Toner für Laserdrucker, schwarz", "Office Supplies"),
+    ("Invented Ersatzpolster für Kopfhörer", classification.MIXED),
+    ("Invented Espresso Kapseln, 100 Stück", "Groceries"),
+    ("Invented Kaffee Kapseln kompatibel mit Beispielmaschine", "Groceries"),
+    ("Invented Blutzuckermessgerät Set mit Teststreifen", "Health Products"),
+    ("Invented Auto Sonnenschutz Frontscheibe faltbar", "Automotive Supplies"),
+    ("Invented Gesichtsreiniger Schaum, 150 ml", "Personal Care"),
+    ("Invented Getränkehalter für Auto", "Automotive Supplies"),
+    ("Invented Gewürzregal Bambus mit 12 Gläsern", "Kitchen Supplies"),
+    ("Invented Suppenteller tief, 6er Set", "Kitchen Supplies"),
+    ("Invented Kleiderständer Metall rollbar", "Home Goods"),
+    ("Invented Laptop Netzteil 65W USB-C", "Computer Accessories"),
+    ("Invented Puppenkleidung Set für 43 cm Puppen", "Toys"),
+    ("Invented Entkalker Bad und Küche, Badezimmer Reiniger", "Cleaning Supplies"),
+    ("Invented Frostschutzvlies für Pflanzen", "Garden Supplies"),
+    ("Invented Halsband Damen Choker Samt", classification.MIXED),
+    ("Invented Kerzenhalter Messing", "Home Decor"),
+    ("Invented Batterieladegerät für AA AAA", "Household Supplies"),
+    ("Invented Rückspiegel Auto Weitwinkel", "Automotive Supplies"),
+    ("Invented Werkzeuggürtel Leder", classification.MIXED),
+]
+
+
+@pytest.mark.parametrize("title,label", GERMAN_TITLES, ids=[t for t, _ in GERMAN_TITLES])
+def test_a_german_title_as_sellers_write_it_is_not_misnamed(title, label):
+    c = classify_items([Item(name=title, line_total="€19,99")], RULES)
+    assert c.summary == label
+
+
+# English titles and the name each had before any German word was added
+# (fab051a9), except three that were Mixed Purchases and now take the
+# right label from a word German shares with English (deo, beamer, puppet).
+ENGLISH_BEFORE = [
+    ("Fire TV Stick 4K streaming device, HDMI", "Electronics"),
+    ("Roku Streaming Stick 4K HDMI", "Electronics"),
+    ("3-Tier Rolling Utility Cart Trolley with Wheels", "Household Supplies"),
+    ("Kitchen Trolley on Wheels", classification.MIXED),
+    ("Bikini Trimmer for Women", classification.MIXED),
+    ("Women's Bikini Swimsuit Set", "Clothing"),
+    ("Western Boots Women", classification.MIXED),
+    ("Lineal Measuring Tape", "Household Supplies"),
+    ("Pretzel Crisps Original", "Groceries"),
+    ("Batteries AA 24 pack", "Household Supplies"),
+    ("Girls Princess Dress", "Children's Clothing"),
+    ("Boys Toy Truck Set", "Children's Clothing"),
+    ("Christmas Mug Coffee Gift", "Seasonal Decorations"),
+    ("Birthday Candles", "Party Supplies"),
+    ("Kommode Handles", classification.MIXED),
+    ("Zeltner Notebook", "School Supplies"),
+    ("Korb basket woven", "Home Goods"),
+    ("Essig Vinegar Imported", "Groceries"),
+    ("Jungle Gym Kids", classification.MIXED),
+    ("Koffer bag", classification.MIXED),
+    ("Paste Wax Car", classification.MIXED),
+    ("Seifert Bundle", classification.MIXED),
+    ("Deo Spray Men 150ml", "Personal Care"),
+    ("Projector Beamer 1080p", "Electronics"),
+    ("Sock Puppet Kit", "Toys"),
+]
+
+
+@pytest.mark.parametrize("title,label", ENGLISH_BEFORE, ids=[t for t, _ in ENGLISH_BEFORE])
+def test_an_english_title_keeps_the_name_it_had(title, label):
+    c = classify_items([Item(name=title, line_total="$19.99")], RULES)
+    assert c.summary == label
