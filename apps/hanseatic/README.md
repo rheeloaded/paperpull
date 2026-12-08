@@ -16,14 +16,15 @@ alone, once it is known how the Postbox marks them.
 1. Set up this checkout using the
    [source setup instructions](../../CONTRIBUTING.md#run-paperpull-from-the-source).
 2. In the panel, add **Hanseatic Bank** and open its sign-in window.
-   Sign in and open the **Postbox**. Leave that tab open.
+   Sign in and leave that tab open. PaperPull opens the **Postbox** when
+   you start a document run.
 3. Run **Discover** and compare the list with the Postbox. Use **Try the newest few first**
    to download a few PDFs and open them to verify the contents.
 4. Hanseatic usually asks you to confirm it is you again after the first
    document. Approve it yourself in the Hanseatic Bank Secure app, or type
    the code the bank sends into the browser window. PaperPull presses
-   nothing for it and waits up to three minutes for the Postbox to come
-   back. If it is not approved in time the run stops, keeps everything it
+   nothing for it and waits up to three minutes. If the bank returns to
+   the account overview, PaperPull reopens the Postbox. If it is not approved in time the run stops, keeps everything it
    saved, and **Resume** carries on from the next document.
 
 From the checkout, the equivalent commands are:

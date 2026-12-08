@@ -175,6 +175,25 @@ def test_a_verification_that_is_never_approved_stops_for_resume(bank, tmp_path, 
     assert first[0] in saved and first[0].read_bytes() == first_bytes
 
 
+def test_all_continues_after_approval_redirects_to_overview(bank, tmp_path, monkeypatch):
+    page, state = bank
+    monkeypatch.setattr(hanseatic_docs.App, "page", lambda self: page)
+    real_wait = site.wait_for_postbox_approval
+
+    def approve_and_redirect(page, timeout_seconds=None):
+        assert timeout_seconds is None
+        assert site.APPROVAL_WAIT_SECONDS == 180
+        state["ask_again"] = False
+        page.evaluate("() => setTimeout(() => location.href = '/de', 150)")
+        return real_wait(page, 5)
+
+    monkeypatch.setattr(site, "wait_for_postbox_approval", approve_and_redirect)
+    assert hanseatic_docs.main(["--all", "--yes", "--config", str(_config(tmp_path))]) == 0
+    assert page.url == site.URLS["postbox"]
+    assert page.evaluate("window.delivered") == 1
+    assert len(_saved(tmp_path)) == 2
+
+
 def test_a_prompt_already_up_stops_with_words_that_say_resume(bank, tmp_path, capsys,
                                                               monkeypatch, short_wait):
     page, _ = bank

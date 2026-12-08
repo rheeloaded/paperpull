@@ -31,6 +31,7 @@ ALLOWED_HOSTS = ("hanseaticbank.de",)
 BASE = "https://meine.hanseaticbank.de"
 URLS = {
     "home": BASE,
+    "postbox": BASE + "/de/postbox",
     # login.bat opens this, the sign-in address the request names (#176).
     "login": BASE + "/de/register/sign-in",
 }
@@ -250,23 +251,49 @@ APPROVAL_TIMED_OUT = (
     "then press Resume to carry on from where this stopped.")
 
 
+def open_postbox(page, timeout_ms: float = 15000) -> bool:
+    """Open the fixed Postbox address from a usable bank session."""
+    path = _bank_path(page)
+    if not path or looks_signed_out(page):
+        raise SessionExpired("Sign in to Hanseatic Bank in the browser.")
+    if POSTBOX_PATH.fullmatch(path):
+        return False
+    if detect_security_challenge(page) or any(
+            SECURE_APPROVAL_TEXT.search(text) for text in _dialog_texts(page)):
+        raise SessionExpired("Complete the Hanseatic Bank verification in the browser.")
+    try:
+        page.goto(URLS["postbox"], wait_until="domcontentloaded", timeout=timeout_ms)
+    except Exception:
+        raise ListStopped("Could not open the Hanseatic Bank Postbox.") from None
+    return True
+
+
 def wait_for_postbox_approval(page, timeout_seconds: Optional[float] = None) -> bool:
     """Wait for the user's approval and the visible Postbox to return."""
     if timeout_seconds is None:
         timeout_seconds = APPROVAL_WAIT_SECONDS
     deadline = time.monotonic() + timeout_seconds
+    reopened = False
     while not page.is_closed() and time.monotonic() < deadline:
         path = _bank_path(page)
         if not path:
             return False
-        if looks_signed_out(page):
-            return False
         try:
-            if (POSTBOX_PATH.fullmatch(path)
-                    and not postbox_approval_pending(page)
-                    and not detect_security_challenge(page)
-                    and page.get_by_role("tablist").first.is_visible()):
-                return True
+            if not looks_signed_out(page):
+                if POSTBOX_PATH.fullmatch(path):
+                    if (not postbox_approval_pending(page)
+                            and not detect_security_challenge(page)
+                            and page.get_by_role("tablist").first.is_visible()):
+                        return True
+                elif not reopened:
+                    remaining_ms = (deadline - time.monotonic()) * 1000
+                    if remaining_ms <= 0:
+                        return False
+                    try:
+                        reopened = open_postbox(page, timeout_ms=min(15000, remaining_ms))
+                    except SessionExpired:
+                        # The person is still completing verification in the browser.
+                        pass
             page.wait_for_timeout(500)
         except Exception:
             return False
@@ -329,6 +356,16 @@ def _require_postbox(page):
         raise SessionExpired("Sign in to Hanseatic Bank in the browser.")
     if not POSTBOX_PATH.fullmatch(path):
         raise ListStopped("Open the Postbox in the Hanseatic Bank browser and run again.")
+
+
+def _open_postbox_for_documents(page) -> None:
+    if open_postbox(page):
+        try:
+            page.locator(ROW + ":visible").or_(page.get_by_text(EMPTY)).or_(
+                page.get_by_role("dialog")).first.wait_for(timeout=15000)
+        except Exception:
+            _require_postbox(page)
+            raise ListStopped("The Postbox document list did not load.") from None
 
 
 def await_approval(page) -> None:
@@ -459,6 +496,8 @@ class Listed(list):
 
 def collect_documents(page, keep=None, config=None, *, expand=True):
     """Read the visible Postbox and expand its history when requested."""
+    if expand:
+        _open_postbox_for_documents(page)
     _require_postbox(page)
     if expand:
         await_approval(page)
@@ -635,6 +674,7 @@ def download_document(page, document_id, path, catcher=None):
     once more, once only, and the run then stops before the next document,
     since the held open may still deliver (Catcher)."""
     catcher = catcher or Catcher(page)
+    _open_postbox_for_documents(page)
     _require_postbox(page)
     catcher.ready()
     await_approval(page)

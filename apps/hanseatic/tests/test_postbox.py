@@ -59,6 +59,20 @@ def postbox():
             browser.close()
 
 
+def test_discover_opens_postbox_from_account_overview(postbox):
+    postbox.goto(site.BASE + "/de")
+    docs = site.collect_documents(postbox)
+    assert postbox.url == site.URLS["postbox"]
+    assert [doc["date"] for doc in docs] == ["2026-11-01", "2025-11-01"]
+
+
+def test_discover_does_not_navigate_away_from_sign_in(postbox):
+    postbox.goto(site.URLS["login"])
+    with pytest.raises(site.SessionExpired, match="Sign in"):
+        site.collect_documents(postbox)
+    assert postbox.url == site.URLS["login"]
+
+
 def test_diagnose_reads_current_rows_without_expanding_history(postbox):
     docs = site.collect_documents(postbox, expand=False)
     assert [doc["date"] for doc in docs] == ["2026-11-01"]

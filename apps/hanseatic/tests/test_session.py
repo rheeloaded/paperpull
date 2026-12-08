@@ -399,6 +399,22 @@ def test_waits_until_approval_clears_and_postbox_is_visible():
     assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"]
 
 
+def test_approval_waits_through_sign_in_and_reopens_postbox():
+    class RedirectedPostbox(Postbox):
+        def wait_for_timeout(self, ms):
+            super().wait_for_timeout(ms)
+            if self.polls == 1:
+                self.url = site.URLS["login"]
+            elif self.polls == 2:
+                self.url = site.BASE + "/de"
+
+    page = RedirectedPostbox()
+    assert site.wait_for_postbox_approval(page)
+    assert page.polls == 3
+    assert page.asked.did("goto") == [("goto", site.URLS["postbox"])]
+    assert not [a for a in page.asked if a[0] in PRESSES]
+
+
 def test_sms_tan_is_an_approval_prompt_on_the_postbox_only():
     page = Postbox()
     page.prompt = "Bitte SMS-TAN eingeben"
