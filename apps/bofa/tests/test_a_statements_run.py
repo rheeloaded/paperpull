@@ -138,6 +138,70 @@ def test_discover_does_not_finish_with_unconfirmed_accounts(tmp_path, bank, repl
     assert not records(tmp_path, "discovery.json")
 
 
+CHARLIE = {sb.KEY: "K-CHARLIE-0003", "accountDisplayName": "Home Loan", "productCode": "PC3",
+           "productSubCode": "S3", "groupCode": "LOAN", "selected": True}
+
+
+def three_accounts_combined(bank, empty_first=False):
+    """Three accounts shown at once, the third with no statement in any
+    year, as a loan or a new account that only gets notices."""
+    listed = [dict(account, selected=True) for account in sb.ACCOUNTS]
+    listed = [CHARLIE] + listed if empty_first else listed + [CHARLIE]
+    rows = [sb.STATEMENTS[(account[sb.KEY], "2026")][0] for account in sb.ACCOUNTS]
+    bank.first_body = {sb.KEY: "ALL-STANDIN", "docCategoryId": "CAT-STMT", "year": "2026"}
+    bank.listed = sb.answer(rows, listed)
+    bank.later_accounts = listed
+
+
+@pytest.mark.parametrize("empty_first", [False, True])
+def test_an_account_with_no_statement_is_taken_once_two_others_prove_the_field(
+        tmp_path, bank, empty_first):
+    """Two accounts each answered with their own statements only show the
+    bank answers each account alone. A third whose answers hold no statement
+    at all is then an account with none, read first or last, where every
+    Discover of the sign-in used to stop (#288 review)."""
+    three_accounts_combined(bank, empty_first)
+    assert run(tmp_path, "--discover") == 0
+    known = records(tmp_path, "discovery.json")
+    assert sorted((r["account"], r["date"]) for r in known.values()) == [
+        ("Everyday Checking", "2025-12-15"), ("Everyday Checking", "2026-01-15"),
+        ("Everyday Checking", "2026-02-15"), ("Travel Card", "2026-01-15")]
+    asked = [ask["body"]["year"] for ask in bank.lists if ask["body"][sb.KEY] == CHARLIE[sb.KEY]]
+    assert sorted(asked) == ["2025", "2026"]
+
+
+def test_three_accounts_answered_with_one_list_still_stop(tmp_path, bank):
+    three_accounts_combined(bank)
+    bank.answer_list = lambda body: list(bank.listed["documentList"])
+    assert run(tmp_path, "--discover") == ("exit", 0)
+    assert not records(tmp_path, "discovery.json")
+
+
+def test_an_account_named_on_another_accounts_statement_still_stops_with_three(tmp_path, bank):
+    three_accounts_combined(bank)
+    original = bank.answer_list
+    charlie, alpha = CHARLIE[sb.KEY], sb.ACCOUNTS[0][sb.KEY]
+    bank.answer_list = lambda body: (original(dict(body, **{sb.KEY: alpha}))
+                                     if body[sb.KEY] == charlie else original(body))
+    assert run(tmp_path, "--discover") == ("exit", 0)
+    assert not records(tmp_path, "discovery.json")
+
+
+def test_the_stop_for_an_unconfirmed_account_says_how_many_in_its_file(tmp_path, bank):
+    combined_list(bank)
+    original = bank.answer_list
+    bravo = sb.ACCOUNTS[1][sb.KEY]
+    bank.answer_list = lambda body: [] if body[sb.KEY] == bravo else original(body)
+    assert run(tmp_path, "--discover") == ("exit", 0)
+    (written,) = list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
+    said = json.loads(written.read_text(encoding="utf-8"))["extra"]["postmortem"]
+    assert (said["accounts_read_one_by_one"], said["accounts_not_confirmed"],
+            said["accounts_with_their_own_statements"]) == (2, 1, 1), said
+    text = written.read_text(encoding="utf-8")
+    for value in INVENTED + ("Everyday Checking", "Travel Card"):
+        assert value not in text, value
+
+
 @pytest.mark.parametrize("reply", ["the account before", "an account not listed"])
 def test_discover_stops_on_an_answer_for_another_account(tmp_path, bank, reply):
     """A late answer, the one for the account asked before, or a row of an

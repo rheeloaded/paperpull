@@ -514,6 +514,9 @@ class Call:
         self.sent = {}
         self.verify_account_scope = False
         self.confirmed_accounts: set[str] = set()
+        # The accounts some answer named on statements of their own (#288
+        # review). Two of them show the bank answers each account alone.
+        self.own_statements: set[str] = set()
 
     def sent_for(self, account: dict) -> str:
         """What the page's own call sends for this account when the list
@@ -1860,6 +1863,8 @@ def _account_year_answer(page, call: Call, account: dict, year: str, *,
             if row.get(k) != wanted:
                 raise ListCut("a list answer has a statement that does not name the account asked for")
             has_statements = True
+    if has_statements:
+        call.own_statements.add(wanted)
     if has_statements or len(selected) == 1:
         call.confirmed_accounts.add(wanted)
     elif require_scope:
@@ -1893,8 +1898,9 @@ def _confirm_account(page, call: Call, account: dict, read: set, others: list) -
     years in the run's scope named it nowhere is read for its other years
     too, one at a time, until one names it alone or on its own statements.
     Their rows are only looked at, never kept, so a run of one year does
-    not stop for an account with no statement that year. ListCut when no
-    year confirms it, or when one names another account."""
+    not stop for an account with no statement that year. ListCut when one
+    names another account. Whether an account no year confirmed may stand
+    is for _all_confirmed to say, once every account is read."""
     wanted = account[call.account_key]
     waiting = list(others)
     while wanted not in call.confirmed_accounts and waiting:
@@ -1907,8 +1913,26 @@ def _confirm_account(page, call: Call, account: dict, read: set, others: list) -
         named = [y for y in (str(v).strip() for v in answer.get("yearList") or [])
                  if re.fullmatch(r"\d{4}", y)]
         waiting.extend(y for y in named if y not in read and y not in waiting)
-    if wanted not in call.confirmed_accounts:
-        raise ListCut("the statements lists did not confirm every account")
+
+
+def _all_confirmed(call: Call, checked: List[str]) -> None:
+    """ListCut unless every account in `checked` was confirmed, or the ones
+    that were not are accounts with no statement at all, which two others
+    prove (#288 review). Two accounts each answered with statements of
+    their own only show the bank answers each account alone, since a bank
+    that ignored the field would answer every account with one list, and
+    one of the two would meet the other's statements and stop. An account
+    none of whose answers held any statement is then one with none, as a
+    loan or a new account that only gets notices. The failure file says how
+    many, as counts."""
+    unconfirmed = [a for a in checked if a not in call.confirmed_accounts]
+    if not unconfirmed or len(call.own_statements) >= 2:
+        return
+    cut = ListCut("the statements lists did not confirm every account")
+    cut.facts = {"accounts_read_one_by_one": len(checked),
+                 "accounts_not_confirmed": len(unconfirmed),
+                 "accounts_with_their_own_statements": len(call.own_statements)}
+    raise cut
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
@@ -1924,6 +1948,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
         raise NotLearned("the list names no year")
     rows: List[dict] = []
     first = True
+    checked: List[str] = []
     for account in call.accounts:
         asked, waiting = set(), list(call.years)
         read, skipped = set(), []
@@ -1944,6 +1969,8 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
             waiting.extend(y for y in years if y not in asked and y not in waiting)
         if call.verify_account_scope and read:
             _confirm_account(page, call, account, read, skipped)
+            checked.append(account[call.account_key])
+    _all_confirmed(call, checked)
     rows.sort(key=lambda r: (r["account"], r["account_ref"], r["date"], r["title"], r["document_id"]))
     return rows
 
