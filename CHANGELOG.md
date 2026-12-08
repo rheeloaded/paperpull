@@ -21,14 +21,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
   for now. Login called that a success, and Discover stopped with no file
   in the Diagnostics folder. Now that page, in German or English, is
   recognized as PayPal's own error page and never as a sign-in page or a
-  security check. When the statements list or a statement does not come
-  while the tab shows that page, Login, Discover and a download each stop
-  once, say to open the monthly statements by hand and try again, leave out
-  any part of the address that could come from the account, and write a
-  failure file of counts and shapes. Diagnose marks the page in its file.
-  The page is never loaded again in a loop. A page that only carries those
-  words, in a notice say, and still hands over its list and its statements
-  is read as before, at Login, Discover and every download. A list refused
+  security check. When the tab shows that page and the statements list
+  does not come, Login and Discover stop once. A download that does not
+  come on that page asks for the list once more and stops only if the list
+  does not come either. Otherwise that one statement is marked failed as
+  before and the run goes on. Each stop says to open the monthly statements
+  by hand and try again, leaves out any part of the address that could come
+  from the account, and writes a failure file of counts and shapes.
+  Diagnose marks the page in its file. The page is never loaded again in a
+  loop. A page that carries those words in a notice and still hands over
+  its list counts as signed in at Login, is listed at Discover, and has its
+  statements downloaded. A sign-in page, a 401 or a 403 is still a session
+  that ended, whatever words the tab shows. A list refused
   on a signed-in page and a stop on another PayPal page now write a failure
   file too. Thanks to @OberstK for the report.
 

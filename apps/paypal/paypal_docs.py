@@ -374,6 +374,10 @@ class App:
             self._say_unavailable(self._unlisted)
             self.write_failure("open the statements page", "PayPal showed its own error page",
                                command="login")
+        elif isinstance(self._unlisted, site.SessionExpired):
+            print("Connected, but PayPal answered the statements list as if you were")
+            print("signed out. Sign in in the open browser window (keep it OPEN),")
+            print("then re-run --login.")
         elif isinstance(self._unlisted, site.ReportsUnread):
             self._say_reports_unread(self._unlisted)
         elif isinstance(self._unlisted, site.SentElsewhere):
@@ -410,8 +414,13 @@ class App:
             try:
                 site.list_statements(page)
                 return True
-            except Exception:
+            except (site.ListRefused, site.PlaywrightError):
                 self._unlisted = site.PageUnavailable(where)
+                return False
+            except site.SessionExpired as e:
+                # A sign-in answer, a 401 or a 403 is a session that ended,
+                # whatever words the tab shows.
+                self._unlisted = e
                 return False
         # In the order Discover reads them (collect_download_docs).
         if not site.is_business_page(page.url or ""):
@@ -785,6 +794,29 @@ class App:
                 self.stats["failed"] += 1
             self._delay()
 
+    def _say_session_ended(self, doc: Document) -> None:
+        print("\n  !! PayPal answered with a sign-in page instead of a statement.")
+        print("     Your session has expired. Sign in again in the open")
+        print("     browser, then run:  paperpull paypal resume")
+        self._record(doc, State.DISCOVERED, notes="Session expired before download")
+
+    def _page_down(self, page, doc: Document) -> str:
+        """Where PayPal's own error page is, when the tab shows it and the
+        list, asked for once, does not come either. "" when the tab does not
+        show it or the list came. A list answered with a sign-in page, a 401
+        or a 403 is a session that ended, and stops the run as one."""
+        where = site.error_page(page)
+        if not where:
+            return ""
+        try:
+            site.list_statements(page)
+            return ""
+        except (site.ListRefused, site.PlaywrightError):
+            return where
+        except site.SessionExpired:
+            self._say_session_ended(doc)
+            raise
+
     def _business_view(self, page):
         """The business statements list as the tab draws it now. What the last
         load heard is used while the tab still shows that page and has not
@@ -1040,31 +1072,24 @@ class App:
                 saved = site.download_bill(page, self._dl_dir, doc.date, out_path,
                                            href=doc.href, title=doc.title)
             except site.SessionExpired:
-                # PayPal's own error page in the tab, rather than a sign-in
-                # page, is said as that and stops the run the same way (#284).
-                where = site.error_page(page)
-                if where:
-                    raise site.PageUnavailable(where) from None
                 # Stop the whole run. Continuing would file every remaining
                 # statement as "manual review" and finish looking successful
                 # while having saved nothing.
-                print("\n  !! PayPal answered with a sign-in page instead of a statement.")
-                print("     Your session has expired. Sign in again in the open")
-                print("     browser, then run:  paperpull paypal resume")
-                self._record(doc, State.DISCOVERED, notes="Session expired before download")
+                self._say_session_ended(doc)
                 raise
         # A capture that failed must not leave a convincing empty file behind.
         if out_path.exists() and (out_path.stat().st_size == 0
                                   or out_path.read_bytes()[:5] != b"%PDF-"):
             out_path.unlink()
             saved = False
-        if not saved and ref is None:
+        if not saved and ref is None and site.statement_key(doc.date, doc.href, doc.title):
             # A statement that did not come while the tab shows PayPal's own
-            # error page is put down to that page, and the run stops once
-            # rather than fail every statement after it. A page that only
-            # carries the words and still hands over its statements is never
-            # stopped here (#284).
-            where = site.error_page(page)
+            # error page stops the run once, rather than fail every statement
+            # after it, but only when the list does not come either (#284).
+            # A page that still hands over its list works, and this statement
+            # is failed below like any other. A record this app could not
+            # ask for at all is its own refusal and never the page's.
+            where = self._page_down(page, doc)
             if where:
                 raise site.PageUnavailable(where)
         if not saved:
