@@ -366,6 +366,43 @@ def test_a_name_seen_before_or_with_no_map_draws_no_new_name_notice(tmp_path, ca
     assert "account_aliases" not in _said(capsys)
 
 
+def test_a_new_name_a_stopped_listing_wrote_still_draws_the_alias_notice(tmp_path, capsys):
+    """The alias notice reads the same names known as the account map's, so
+    a rename whose first listing stopped is still said (#280 review)."""
+    from paperpull_core import listing
+    load(tmp_path, {"Card 1234": "Everyday"})
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"])
+    _listing(app, gets=["k0", "k1"])
+    capsys.readouterr()
+    listing.started(app)
+    app.discovery.update("k9", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    # It stopped here, read_whole never came.
+    _listing(app, gets=["k0", "k9"])
+    assert "no name in account_aliases" in _said(capsys)
+
+
+def test_the_alias_notice_is_said_on_three_runs_and_ends_once_named(tmp_path, capsys):
+    load(tmp_path, {"Card 1234": "Everyday"})
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"])
+    capsys.readouterr()
+    _listing(app, gets=["k0"], writes=[("k9", "Sapphire 1234")])
+    assert "no name in account_aliases" in _said(capsys)
+    _listing(app, gets=["k0", "k9"])
+    assert "no name in account_aliases" in _said(capsys)
+    _listing(app, gets=["k0", "k9"])
+    assert "no name in account_aliases" in _said(capsys)
+    _listing(app, gets=["k0", "k9"])
+    assert "no name in account_aliases" not in _said(capsys)
+    other = _Listed(tmp_path / "two", ["Card 1234"])
+    capsys.readouterr()
+    _listing(other, gets=["k0"], writes=[("k9", "Sapphire 1234")])
+    assert "no name in account_aliases" in _said(capsys)
+    load(tmp_path, {"Card 1234": "Everyday", "Sapphire 1234": "Travel"})
+    capsys.readouterr()
+    _listing(other, gets=["k0", "k9"])
+    assert "no name in account_aliases" not in _said(capsys)
+
+
 def test_the_account_maps_new_name_notice_still_says_its_own(tmp_path, capsys):
     """The two notices share one reading of the new names."""
     from paperpull_core import listing

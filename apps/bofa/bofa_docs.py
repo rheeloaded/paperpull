@@ -511,6 +511,10 @@ class App:
         except (site.NotThere, site.SessionExpired, site.NotLearned, site.ListCut) as e:
             self.stop_with("read the statements list", e)
         log.info("Bank of America: %d statement(s) across every account", len(raw))
+        if site.accounts_with_none:
+            # By count only. An account that should have statements and is
+            # among these is one to look at (#288 review).
+            print("%d account(s) answered with no statements in any year." % site.accounts_with_none)
         n_new = 0
         # Two accounts of one product carry one name, so two of their
         # statements can share a title, a day and an account name. A number

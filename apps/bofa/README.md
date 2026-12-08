@@ -32,7 +32,9 @@ again only when what it heard is five minutes old, in a long run. When the
 first list marks every account as selected but the request names none of
 them, the app reads using the distinct account values in the list. It
 finishes only if each account that was asked for is selected on its own
-in a reply or has statements that name it exactly. A run kept to some
+in a reply or has statements that name it exactly, or, once two other
+accounts each had replies with only their own statements, has no
+statement in any reply at all, as a loan that only gets notices. A run kept to some
 years reads an account's other years too when none of its own years
 names it, and keeps none of their statements. A reply with statements
 that do not name the account asked for stops the run, including when the

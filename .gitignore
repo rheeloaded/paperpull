@@ -31,6 +31,8 @@ panel-runs.json
 plans.json
 # ING remembers which Postbox tab is the account's own here (#169).
 ing-accounts.json
+# The account names known at the last whole listing, as salted digests (#280).
+account-names.json
 new-this-run.txt
 run-summary.txt
 # ...and any hand-made copy of them. A file like "discovery.json.pre-fix" or

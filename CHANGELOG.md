@@ -53,6 +53,41 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **AT&T keeps the bill history to one account and dates only bill buttons
+  (#287, thanks @watling777).** The history answers heard while the history
+  page loads were all taken for the account in focus, whatever account each
+  one named. When they name more than one account, none of them is used now,
+  and the bills showing on the page are read instead. On the page, a button
+  with a period on it that is not a bill, ahead of the bills, set the year
+  for every bill after it, so each could be dated a year out. Only a button
+  that reads as a bill is dated now, in Discover and in Download alike.
+- **Amazon looks once below the oldest year its period menu offers (#282,
+  thanks @OberstK).** The walk back through the years ended at that oldest
+  year and took the order list as read whole, so a menu that left out older
+  years with orders would have hidden them. When that oldest year has
+  orders, the year below it is now opened once and only looked at. An
+  order placed before the menu's oldest year shows the menu is short, and
+  the walk reads on until the first year with none. Anything else, a page
+  that does not draw or one that shows newer orders, ends the walk where it
+  ended before, with nothing stopped and nothing recorded.
+- **Bank of America takes an account with no statement once two others
+  prove the bank answers each account alone (#276, thanks @GalmWing).**
+  When the statements page shows every account at once, an account none of
+  whose answers held a statement, such as a loan that only gets notices,
+  stopped every Discover. Two accounts each answered with only their own
+  statements show the bank answers each account by itself, so such an
+  account is now taken as one with none. With fewer than two, the run still
+  stops, and its failure file now says how many accounts were read, how
+  many were not confirmed and how many had their own statements.
+- **The notice of an account new to the account map is no longer lost
+  (#280, #201, thanks @appchamp).** A listing that stopped after it gave
+  records a new account name made that name count as seen, so the next
+  whole listing said nothing of it. The names known at the end of the last
+  listing read whole are now kept, as digests salted for each output
+  folder and never as names, in `account-names.json`, and a new name is
+  compared with those. It is said on three runs at most rather than one,
+  so a run that was missed does not lose it, and no more once the map
+  names it.
 - **PayPal tells its own error page from a sign-in page and stops with a
   clear message and a failure file (#284).** On a German personal account
   the statements address showed PayPal's page saying it cannot be loaded
