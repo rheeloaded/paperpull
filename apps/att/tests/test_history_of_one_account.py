@@ -116,3 +116,28 @@ def test_discover_and_download_both_pass_over_the_stray_button():
     el, text = site._bill_button_for(page, "2026-08-22", today=_TODAY)
     assert el is page.buttons[1] and text.startswith("Bill")
     assert site._bill_button_for(page, "2025-08-22", today=_TODAY) == (None, "")
+
+
+class _PagerPage:
+    """Buttons as the pager reads them, each one's words and state."""
+
+    def __init__(self, texts):
+        self.states = [{"text": t, "label": "", "off": False} for t in texts]
+
+    def get_by_role(self, role, name=None):
+        page = self
+
+        class _All:
+            def element_handles(self):
+                return list(range(len(page.states)))
+        return _All()
+
+    def evaluate(self, js, handles):
+        return [self.states[h] for h in handles]
+
+
+def test_a_period_button_below_the_bills_does_not_hide_next():
+    page = _PagerPage(["Bill Jul 23 - Aug 22 $1.00", "Bill Jun 23 - Jul 22 $1.00",
+                       "Prev", "Next", "Promo Sep 1 - Dec 31 Save on fiber"])
+    handle, word, _ = site._next_beside_list(page)
+    assert (handle, word) == (3, "found")

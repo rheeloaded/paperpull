@@ -1003,6 +1003,12 @@ class App:
         and nothing on it is recorded."""
         try:
             site.goto_year_page(page, year)
+            challenge = site.detect_security_challenge(page)
+            if challenge:
+                # Said, never answered here, and the walk ends as it did
+                # before this look (#282 review).
+                print(f"\n!! {challenge} The year below the period menu's oldest was not looked at.")
+                return False
             for card in site.collect_cards(page, ONLINE):
                 purchase = site.card_to_purchase(card, ONLINE)
                 placed = (purchase.purchase_date or "")[:4] if purchase else ""

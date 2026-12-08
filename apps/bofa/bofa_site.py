@@ -1915,7 +1915,12 @@ def _confirm_account(page, call: Call, account: dict, read: set, others: list) -
         waiting.extend(y for y in named if y not in read and y not in waiting)
 
 
-def _all_confirmed(call: Call, checked: List[str]) -> None:
+# How many accounts the last collect_documents took as having no statement
+# at all, on the proof of two others, for Discover to say by count.
+accounts_with_none = 0
+
+
+def _all_confirmed(call: Call, checked: List[str]) -> int:
     """ListCut unless every account in `checked` was confirmed, or the ones
     that were not are accounts with no statement at all, which two others
     prove (#288 review). Two accounts each answered with statements of
@@ -1924,10 +1929,10 @@ def _all_confirmed(call: Call, checked: List[str]) -> None:
     one of the two would meet the other's statements and stop. An account
     none of whose answers held any statement is then one with none, as a
     loan or a new account that only gets notices. The failure file says how
-    many, as counts."""
+    many, as counts. How many were taken that way, else 0."""
     unconfirmed = [a for a in checked if a not in call.confirmed_accounts]
     if not unconfirmed or len(call.own_statements) >= 2:
-        return
+        return len(unconfirmed)
     cut = ListCut("the statements lists did not confirm every account")
     cut.facts = {"accounts_read_one_by_one": len(checked),
                  "accounts_not_confirmed": len(unconfirmed),
@@ -1941,6 +1946,8 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
     page's own and every year an answer for that account names. Raises
     NotThere, SessionExpired, NotLearned or ListCut, and never answers with
     part of a list. Nothing is pressed, since a list needs no PDF link."""
+    global accounts_with_none
+    accounts_with_none = 0
     call = learn(page, form=False)
     if not call.accounts:
         raise NotLearned("the list names no account")
@@ -1970,7 +1977,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
         if call.verify_account_scope and read:
             _confirm_account(page, call, account, read, skipped)
             checked.append(account[call.account_key])
-    _all_confirmed(call, checked)
+    accounts_with_none = _all_confirmed(call, checked)
     rows.sort(key=lambda r: (r["account"], r["account_ref"], r["date"], r["title"], r["document_id"]))
     return rows
 

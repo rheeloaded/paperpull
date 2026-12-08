@@ -1071,7 +1071,10 @@ def _next_beside_list(page):
         return None, "unreadable", []
     last = None
     for i, s in enumerate(states):
-        if _PERIOD_RE.search((s or {}).get("text") or ""):
+        text = (s or {}).get("text") or ""
+        # A bill's own button only, as _date_texts dates them, so a period
+        # button below the bills that is not one never hides Next.
+        if _PERIOD_RE.search(text) and _BILL_FACE_RE.match(text):
             last = i
     if last is None:
         return None, "no bill list", []

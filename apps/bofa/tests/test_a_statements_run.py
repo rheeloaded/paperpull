@@ -155,7 +155,7 @@ def three_accounts_combined(bank, empty_first=False):
 
 @pytest.mark.parametrize("empty_first", [False, True])
 def test_an_account_with_no_statement_is_taken_once_two_others_prove_the_field(
-        tmp_path, bank, empty_first):
+        tmp_path, bank, empty_first, capsys):
     """Two accounts each answered with their own statements only show the
     bank answers each account alone. A third whose answers hold no statement
     at all is then an account with none, read first or last, where every
@@ -168,6 +168,16 @@ def test_an_account_with_no_statement_is_taken_once_two_others_prove_the_field(
         ("Everyday Checking", "2026-02-15"), ("Travel Card", "2026-01-15")]
     asked = [ask["body"]["year"] for ask in bank.lists if ask["body"][sb.KEY] == CHARLIE[sb.KEY]]
     assert sorted(asked) == ["2025", "2026"]
+    out = capsys.readouterr().out
+    assert "1 account(s) answered with no statements in any year." in out, out
+    assert "Home Loan" not in out.split("Accounts with statements")[0]
+
+
+def test_no_line_of_accounts_with_none_when_every_account_has_statements(tmp_path, bank,
+                                                                         capsys):
+    combined_list(bank)
+    assert run(tmp_path, "--discover") == 0
+    assert "answered with no statements" not in capsys.readouterr().out
 
 
 def test_three_accounts_answered_with_one_list_still_stop(tmp_path, bank):

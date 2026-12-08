@@ -1153,3 +1153,22 @@ def test_a_menu_oldest_year_with_no_orders_ends_the_walk_without_a_look(attached
     assert "did not load" not in out and "Discovery complete" in out, out
     assert not opened(older - 1)
     assert listing_note(tmp_path)["complete"] is True
+
+
+def test_a_robot_check_below_the_menu_is_said_and_the_walk_ends_as_before(attached, tmp_path,
+                                                                         capsys):
+    """The look below the menu's oldest year meets Amazon's check. It says
+    so in one line, and the walk ends where it did before the look was
+    added."""
+    SITE.years = {THIS_YEAR: with_year_menu(orders_of(THIS_YEAR), THIS_YEAR, LAST_YEAR),
+                  LAST_YEAR: with_year_menu(orders_of(LAST_YEAR, "111-0000000-0000003",
+                                                      "111-0000000-0000004"),
+                                            LAST_YEAR, LAST_YEAR),
+                  LAST_YEAR - 1: CHECK}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert "was not looked at" in out, out
+    assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
+    assert not opened(LAST_YEAR - 2)
+    assert listing_note(tmp_path)["complete"] is True

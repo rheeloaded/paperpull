@@ -982,6 +982,22 @@ def test_the_names_kept_between_listings_are_never_the_names(tmp_path, capsys):
         "each output folder salts its own"
 
 
+def test_the_names_file_is_never_committed_from_a_checkout():
+    # A dev copy run from a checkout writes it beside discovery.json in the
+    # app's folder, where git add would pick it up (review).
+    import shutil
+    import subprocess
+    from paperpull_core import listing
+    git = shutil.which("git")
+    if not git:
+        pytest.skip("no git")
+    repo = Path(__file__).resolve().parents[2]
+    for where in ("apps/att/%s", "%s"):
+        found = subprocess.run([git, "-C", str(repo), "check-ignore", "-q",
+                                where % listing.NAMES_FILE])
+        assert found.returncode == 0, where % listing.NAMES_FILE
+
+
 def test_a_listing_of_records_with_no_account_keeps_no_names_file(tmp_path, capsys):
     from paperpull_core import listing
     app = _Listed(tmp_path, [], [])
