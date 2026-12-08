@@ -143,6 +143,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   (#178, thanks @MelleD).** Whether opening a second account's Online-Archiv
   keeps the first one's has not been seen, so the run's advice now says to
   run once for each account when it names fewer accounts than were opened.
+- **A Consorsbank list that does not add up now says which check stopped
+  it (#178, thanks @MelleD).** The first runs on 0.74.0 stopped on the
+  first page of the Online-Archiv list with "the list stopped partway", and
+  the failure file could not say why. It now names the check, a document
+  id it cannot read, more documents than the list's total, or no date it
+  can read, with the page's counts and the form of the ids and dates in
+  words of the app's own, never a value. The stop says plainly that
+  nothing was saved or changed at the bank and what to send. Every check
+  stays as strict as before.
 - **Fidelity Direct no longer stops on a timestamp or a linked account in
   the mailbox answer (#208, PR #285, thanks @MelleD).** A key such as
   lastUpdated, lastLogin or linkedAccount was read as one that may name a

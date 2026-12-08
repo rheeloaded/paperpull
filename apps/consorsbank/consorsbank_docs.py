@@ -463,8 +463,11 @@ class App:
             # noted as one that stopped, so neither this run nor a Resume
             # calls it whole.
             print(f"\n!! The Consorsbank list could not be read whole, since {stop}.")
-            print("   Nothing from this listing is recorded, and this run stops rather than")
-            print("   call the list read. Look at the browser window, then run it again.")
+            print("   The run stops here on purpose, since a list that does not add up")
+            print("   could save the wrong document or miss one. Nothing was saved and")
+            print("   nothing was changed at the bank. Please attach the failure file below")
+            print("   to issue #178 and copy the line above that starts with !!, which")
+            print("   names the check that stopped the list and holds no account detail.")
             self.write_failure("read the documents list", "the list stopped partway")
             raise SystemExit(1)
         n_new = 0
@@ -942,6 +945,11 @@ class App:
         counts = site.summary()
         extra["listing"] = {k: counts[k] for k in ("accounts", "listed", "undated", "unread",
                                                    "not_told_read") if k in counts}
+        # Which check stopped the last list read, and the forms and counts
+        # behind it, in the site's own words (#178).
+        read = site.last_read()
+        if read:
+            extra["list_read"] = read
         extra = extra or None
         try:
             if getattr(self, "_work_page", None) is not None:
