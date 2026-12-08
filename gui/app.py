@@ -1813,6 +1813,54 @@ def _took_everything(meta: dict, account: str, root: Path, result) -> bool:
     return _nothing_left(root, config if isinstance(config, dict) else {})
 
 
+# The gaps a person has said cannot be filled, each by its own key
+# (_gap_keys) with when, in the account's own folder (#283). An app whose
+# list can leave a document out never settles a gap (_LISTS_LEAVE_OUT), and
+# a statement a provider no longer offers is a gap no run fills, so only the
+# person can say so. Only that series and stretch of dates stops counting,
+# and a gap whose dates change is a new one.
+ACCEPTED_GAPS_FILE = "panel-accepted-gaps.json"
+
+
+def _accepted_gaps(root: Path) -> dict:
+    """The gaps a person has accepted, each key with when. A note that
+    cannot be read, or entries that are not a key and a time, are nothing
+    accepted. On PaperPull Server a note that is a link is read as none, as
+    the set-aside check's is (_checked_items)."""
+    path = root / ACCEPTED_GAPS_FILE
+    if not server_mode.own_file(path):
+        return {}
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def _split_gaps(gaps, accepted: dict):
+    """status.py's gaps as (still open, accepted), each a list of the raw
+    gaps."""
+    still, taken = [], []
+    for g in gaps or []:
+        keys = _gap_keys([g])
+        (taken if keys and keys[0] in accepted else still).append(g)
+    return still, taken
+
+
+def _grouped_gaps(mod, gaps) -> list:
+    """Gaps grouped by window as the page shows them, each with the keys of
+    the gaps in it, so accepting one window accepts those series alone."""
+    try:
+        grouped = [_jsonable(g) for g in mod.group_gaps(gaps)]
+    except Exception:
+        return []
+    for g in grouped:
+        g["keys"] = _gap_keys([raw for raw in gaps
+                               if [str(_jsonable(raw.get(k))) for k in ("after", "before")]
+                               == [str(g.get("after")), str(g.get("before"))]
+                               and raw.get("missing") == g.get("missing")])
+    return grouped
+
+
 def _gaps_left(root: Path) -> list:
     """The gaps an account's archive shows now, for a whole run's log entry."""
     mod = _status_module()
@@ -2025,12 +2073,11 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
             row = mod.scan_install(root)
         except Exception:
             row, known = None, False
-    gaps = []
+    gaps, accepted, open_gaps = [], [], []
     if row is not None:
-        try:
-            gaps = [_jsonable(g) for g in mod.group_gaps(row.get("gaps") or [])]
-        except Exception:
-            gaps = []
+        raw = [g for g in row.get("gaps") or [] if isinstance(g, dict)]
+        open_gaps, taken = _split_gaps(raw, _accepted_gaps(root))
+        gaps, accepted = _grouped_gaps(mod, open_gaps), _grouped_gaps(mod, taken)
     log = _read_run_log(root)
     last = next((e for e in log if e.get("action") in DOWNLOAD_ACTIONS), None)
     outcome = _last_outcome(last)
@@ -2059,7 +2106,7 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
         "to_check": to_check,
         # A gap a whole, clean run could not fill, left out of "may have
         # something new" on the home page (#149).
-        "settled": _settled(quiet["state"], (row or {}).get("gaps"), log),
+        "settled": _settled(quiet["state"], open_gaps, log),
         "documents": (row or {}).get("documents") or 0,
         "newest": _jsonable((row or {}).get("newest")),
         # When the app last read the provider's whole list, from the note
@@ -2073,6 +2120,9 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
         "cadence_days": (row or {}).get("cadence_days"),
         "cadence": mod._fmt_cadence((row or {}).get("cadence_days")) if mod else "-",
         "gaps": gaps,
+        # Gaps the person said cannot be filled, which count for nothing
+        # and are listed only so they can be taken back (#283).
+        "accepted_gaps": accepted,
         "last_run": last, "last_outcome": outcome,
         "runs": log[:5],
         "latest": _latest_saved(root),
@@ -2204,7 +2254,8 @@ def account_rows() -> list:
                     "shell": cards.get(slug, {}).get("shell") is True, "kind": kind,
                     "state": "nostatus", "settled": False, "documents": 0, "newest": None,
                     "checked": None, "ran": None,
-                    "age_days": None, "cadence_days": None, "cadence": "-", "gaps": [], "to_check": [],
+                    "age_days": None, "cadence_days": None, "cadence": "-", "gaps": [], "accepted_gaps": [],
+                    "to_check": [],
                     "last_run": None, "last_outcome": "", "runs": [], "latest": [],
                     "running": dict(running) if running else None,
                     "runnable": meta.get("runnable", True),
@@ -3793,6 +3844,51 @@ def _save_checked(body: dict) -> dict:
         checked.pop(key, None)
     _write_account_note(root, CHECKED_FILE, checked)
     return {"id": key, "checked": checked.get(key, "")}
+
+
+@app.post("/api/account/gap", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
+                                            Depends(_not_in_sample)])
+async def api_account_gap(request: Request):
+    """Say a person knows a gap cannot be filled, so PaperPull stops warning
+    about it, or take that back (#283). Writes only this account's own note
+    of it. Nothing is deleted or downloaded, and nothing is logged, since a
+    gap's key names the series' account."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "expected a JSON body")
+    return await to_thread.run_sync(_save_accepted_gaps, body if isinstance(body, dict) else {})
+
+
+def _save_accepted_gaps(body: dict) -> dict:
+    name = str(body.get("app") or "")
+    apps = discover_apps()
+    if name not in apps:
+        raise HTTPException(404, "That account is no longer here. Reload the page.")
+    account = _account_named(apps[name], body.get("account"))
+    try:
+        root = _account_root(apps[name], account)
+    except ValueError:
+        raise HTTPException(404, "PaperPull cannot find this account's folder. Check its config.json, "
+                                 "or remove the provider and add it again.")
+    keys = body.get("keys")
+    if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
+        raise HTTPException(400, "expected the gaps to accept")
+    accepted = _accepted_gaps(root)
+    if body.get("accepted"):
+        # Only a gap the account shows now, so a page read before a run
+        # filled it, or a key made up, never hides another.
+        mod = _status_module()
+        row = mod.scan_install(root) if mod is not None else None
+        if not set(keys) <= set(_gap_keys((row or {}).get("gaps"))):
+            raise HTTPException(404, "That gap is not there now. Reload the page.")
+        when = datetime.now().isoformat(timespec="seconds")
+        accepted.update({k: when for k in keys})
+    else:
+        for k in keys:
+            accepted.pop(k, None)
+    _write_account_note(root, ACCEPTED_GAPS_FILE, accepted)
+    return {"app": name, "account": account, "accepted": sorted(k for k in keys if k in accepted)}
 
 
 @app.post("/api/account/check/open", dependencies=[Depends(_same_origin_only), Depends(_terms_first),

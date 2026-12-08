@@ -9,6 +9,23 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **A gap you know cannot be filled can be accepted (#283, thanks
+  @OberstK).** An account's page lists each possible gap with Accept
+  beside Look for them. After you confirm, PaperPull stops warning about
+  that stretch of dates in that series, and the account no longer shows
+  Possible gap for it. Nothing is deleted or downloaded. Any other gap
+  still shows, and so does this one if its dates change, as when a
+  document inside it turns up. Accepted gaps are listed on the same page
+  with Undo. It works for every provider, and matters most for DKB and the
+  others whose runs can never settle a gap on their own. It works the
+  same in PaperPull Server.
+
+### Changed
+
+### Fixed
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,

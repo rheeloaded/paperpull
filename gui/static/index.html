@@ -526,6 +526,20 @@ __CSS__
   </form>
 </dialog>
 
+<dialog id="dlg-gap" aria-labelledby="gp-title">
+  <form method="dialog">
+    <div class="dlg-head"><div class="icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L19 7"/></svg></div>
+      <div><h2 id="gp-title">Stop warning about this gap?</h2>
+        <p id="gp-lead"></p></div></div>
+    <div class="dlg-body"><ul class="facts">
+      <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L19 7"/></svg><span>PaperPull stops warning about this stretch of dates. Use this when you know the provider does not offer what is missing, so no run can get it.</span></li>
+      <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L19 7"/></svg><span>Nothing is deleted or downloaded. Your files and download history stay as they are.</span></li>
+      <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L19 7"/></svg><span>Any other gap still shows, and so does this one if its dates change. Undo on this page brings it back.</span></li></ul>
+      <p class="err" id="gp-err" role="alert" hidden></p></div>
+    <div class="dlg-foot"><button class="btn btn-s" value="cancel" formnovalidate>Cancel</button>
+      <button class="btn btn-p" type="button" data-do="gp-go">Stop warning about it</button></div>
+  </form>
+</dialog>
 <dialog id="dlg-rename" aria-labelledby="rn-title">
   <form method="dialog">
     <div class="dlg-head"><div class="icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></div>
