@@ -79,6 +79,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   account is now taken as one with none. With fewer than two, the run still
   stops, and its failure file now says how many accounts were read, how
   many were not confirmed and how many had their own statements.
+- **BBVA reads the Postfach again when the bank refuses a long half-year
+  (PR #292 and #278, thanks @MelleD).** BBVA refuses a list request for a
+  second half-year of 184 days, so Discover in 0.74.0 stopped and listed
+  nothing. A half-year longer than 181 days is now read as two
+  windows that meet on one day, as half-years do, from @MelleD's own fix,
+  and a message on any of those days is listed once. An empty window the
+  bank answers with HTTP 204 is read as empty on its first page only, and
+  a 204 anywhere else still stops the list. Documents of the kind BBVA
+  calls MARCONI, which have no PDF address known to work, are never
+  downloaded. Each run names them by date and subject to download from
+  the Postfach by hand, and they do not make the run fail.
 - **The notice of an account new to the account map is no longer lost
   (#280, #201, thanks @appchamp).** A listing that stopped after it gave
   records a new account name made that name count as seen, so the next

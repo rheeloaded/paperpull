@@ -203,7 +203,7 @@ class App:
             "discovered": 0, "statements": 0, "tax_documents": 0,
             "other": 0, "skipped_completed": 0, "skipped_out_of_scope": 0,
             "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
-            "validation_failures": 0, "dates": [], "new_files": [],
+            "validation_failures": 0, "dates": [], "new_files": [], "by_hand": 0,
         }
 
     # -- infrastructure ----------------------------------------------------
@@ -537,6 +537,17 @@ class App:
             n_new += self._record_statement_doc(d, occ, sure)
         self.discovery.save()
         counts = getattr(site, "_summary", {}) or {}
+        # MARCONI documents have no PDF address PaperPull has seen work, so
+        # none is ever asked for. Each is named here to be downloaded by
+        # hand, and the run does not fail for them (#292).
+        by_hand = counts.get("by_hand") or []
+        self.stats["by_hand"] = len(by_hand)
+        if by_hand:
+            print(f"\n{len(by_hand)} document(s) in the BBVA Postfach are of a kind PaperPull does "
+                  "not download (BBVA calls them MARCONI), so they are left there and nothing is "
+                  "saved for them. Download each of these from the Postfach yourself.")
+            for day, title in by_hand:
+                print(f"    {day or '(no date)'}  {title or '(no subject)'}")
         # A message is opened only when the bank already shows it read,
         # since asking for its detail or its PDF may mark it read (#218).
         if counts.get("unread"):
@@ -1198,6 +1209,7 @@ class App:
             f"Failed:                    {s['failed']}",
             f"Duplicate filenames (#'d): {s['duplicate_filenames']}",
             f"PDF validation failures:   {s['validation_failures']}",
+            f"Left for download by hand: {s.get('by_hand', 0)}",
             f"Earliest date processed:   {dates[0] if dates else '-'}",
             f"Latest date processed:     {dates[-1] if dates else '-'}",
             "",

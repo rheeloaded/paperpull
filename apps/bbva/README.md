@@ -92,16 +92,30 @@ message sent on that day is read however the bank counts an end date, and
 a message the bank names in both is listed once. The newest half-year ends
 on today's date in central European standard time, so if the bank leaves
 out what was sent on an end date, a message sent today is read by the next
-run. The half-years are asked for one to two seconds apart, and the pages
-of one half-year one after another. Any other message named
-twice stops the listing. Each half-year is read 20 messages a page using
+run. BBVA refused a request for a second half-year of 184 days and read
+first half-years of 181, so a longer half-year (every second half-year, and
+a first half-year in a leap year) is read as
+two windows, the older ending on the day the newer starts, the way two
+half-years meet. A half-year counts as empty only when both its windows
+are. The windows are requested one to two seconds apart. An HTTP 204 on
+the first page of a dated window means that window is empty. A 204 on any
+later page, or on any other request, stops the listing. A message repeated
+other than on the day two windows share stops the listing. Each window is
+read 20 messages a page using
 the bank's next-page cursor, with the same dates on every page. A last
-page of exactly 20 with no next page is checked by reading that half-year
+page of exactly 20 with no next page is checked by reading that window
 again at 19 per page. The second read must end on a short page and return
 the same messages before the list is taken as whole. A half-year that does
 not load stops the listing and is never read as empty. A sign-in that
 shows more than one customer stops the listing too, since only one has
 been seen.
+
+Some Postfach rows are of a kind BBVA calls MARCONI. They may carry no
+document id, and no PDF address for them has been seen to work, so
+PaperPull never asks for one and never guesses an address. Each run names
+every MARCONI document of the years it covers, by date and subject, to be
+downloaded from the Postfach by hand. Nothing is saved or recorded for
+them, and they never make a run fail.
 
 The portal's client is found among the `/js/icon-*.js` files the page
 loaded, and only when exactly one of them exports it. The portal loads more
