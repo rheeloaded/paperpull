@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import random
 import time
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import re
@@ -1506,8 +1507,18 @@ def _by_hand(found, scope):
         day = parse_date(row.get("date")) or ""
         if day and scope["keep"] is not None and not scope["keep"](day[:4]):
             continue
-        out.append((day, " ".join(str(row.get("title") or "").split())))
+        out.append((day, _printable(row.get("title"))))
     return sorted(out, reverse=True)
+
+
+def _printable(text):
+    """`text` on one line for the console, with control characters and
+    format characters (the bidi overrides and zero-width ones among them)
+    taken out, so a subject the bank sent cannot move the cursor, color the
+    terminal or turn the line around."""
+    kept = "".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c
+                   for c in str(text or ""))
+    return " ".join(kept.split())
 
 
 def listed_rows(page, config=None, fresh=False, scope=None):

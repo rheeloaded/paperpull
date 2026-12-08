@@ -203,7 +203,7 @@ class App:
             "discovered": 0, "statements": 0, "tax_documents": 0,
             "other": 0, "skipped_completed": 0, "skipped_out_of_scope": 0,
             "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
-            "validation_failures": 0, "dates": [], "new_files": [],
+            "validation_failures": 0, "dates": [], "new_files": [], "by_hand": 0,
         }
 
     # -- infrastructure ----------------------------------------------------
@@ -541,6 +541,7 @@ class App:
         # none is ever asked for. Each is named here to be downloaded by
         # hand, and the run does not fail for them (#292).
         by_hand = counts.get("by_hand") or []
+        self.stats["by_hand"] = len(by_hand)
         if by_hand:
             print(f"\n{len(by_hand)} document(s) in the BBVA Postfach are of a kind PaperPull does "
                   "not download (BBVA calls them MARCONI), so they are left there and nothing is "
@@ -1208,6 +1209,7 @@ class App:
             f"Failed:                    {s['failed']}",
             f"Duplicate filenames (#'d): {s['duplicate_filenames']}",
             f"PDF validation failures:   {s['validation_failures']}",
+            f"Left for download by hand: {s.get('by_hand', 0)}",
             f"Earliest date processed:   {dates[0] if dates else '-'}",
             f"Latest date processed:     {dates[-1] if dates else '-'}",
             "",

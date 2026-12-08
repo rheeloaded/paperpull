@@ -700,6 +700,42 @@ def test_a_run_names_each_marconi_row_fetches_none_and_does_not_fail(home):
     assert home.listed_whole()
 
 
+def test_the_run_summary_counts_the_marconi_rows_left_for_download_by_hand(home):
+    home.bank.rows = [letter("D1", day="2031-03-03"), marconi("MA", day="2031-02-02"),
+                      marconi("MB", day="2030-05-05")]
+    assert home.run_all()[0] == 0
+    summary = (home.out / "run-summary.txt").read_text(encoding="utf-8")
+    assert "Left for download by hand: 2" in summary
+
+
+def test_a_marconi_row_with_no_date_or_no_subject_is_named_and_sorts_last(home):
+    """A row with no date this app can read is still named, after every
+    dated one, and a row with no subject says so."""
+    # The one period of these tests returns every row, an undated one too.
+    home.bank.dated = None
+    home.bank.rows = [letter("D1", day="2031-03-03"),
+                      marconi("MA", "Ohne Datum", day=""),
+                      marconi("MB", "", day="2030-05-05"),
+                      marconi("MC", "Neu", day="2031-02-02")]
+    code, said = home.run("--discover")
+    assert code == 0
+    assert "3 document(s) in the BBVA Postfach are of a kind PaperPull does not download" in said
+    named = said[said.index("yourself."):]
+    assert named.index("2031-02-02 Neu") < named.index("2030-05-05 (no subject)") < named.index(
+        "(no date) Ohne Datum")
+
+
+def test_a_marconi_subject_is_printed_without_control_or_bidi_characters(home):
+    home.bank.rows = [marconi("MA", "Konto\x1b[2J‮auszug​\nneu", day="2031-02-02")]
+    home.capsys.readouterr()
+    site._cache = None
+    site._summary = {}
+    assert docs.main(["--config", str(home.cfg), "--discover"]) == 0
+    out = home.capsys.readouterr().out
+    assert "\x1b" not in out and "‮" not in out and "​" not in out
+    assert "2031-02-02  Konto [2J auszug neu" in out
+
+
 def test_a_run_for_one_year_names_the_marconi_rows_of_that_year(home):
     home.bank.rows = [letter("D1", day="2031-03-03"), marconi("MA", "Neu", day="2031-02-02"),
                       marconi("MB", "Alt", day="2030-05-05")]
@@ -778,6 +814,18 @@ def test_a_half_year_past_five_years_with_messages_in_its_older_window_alone_rea
                       letter("OLDER", day="2019-08-08")]
     assert listed_letters(home) == ["document:NEW", "document:OLD", "document:OLDER"]
     assert min(start for start, _end, _key in home.bank.archive_queries) == "2002-01-01"
+
+
+def test_a_half_year_past_five_years_with_messages_in_its_newer_window_alone_reads_on(
+        home, monkeypatch):
+    """The mirror. A half-year's messages are counted across both its
+    windows, so an empty older window after a newer one with messages does
+    not call the half-year empty and end the read (review of #292)."""
+    on_the_day(monkeypatch, today=date(2027, 6, 15))
+    home.bank.longest = 181
+    home.bank.rows = [letter("NEW", day="2027-05-05"), letter("OLD", day="2021-11-11"),
+                      letter("OLDER", day="2019-08-08")]
+    assert listed_letters(home) == ["document:NEW", "document:OLD", "document:OLDER"]
 
 
 def test_a_message_repeated_by_windows_that_do_not_meet_on_its_day_stops(home, monkeypatch):
