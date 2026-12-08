@@ -55,6 +55,35 @@ def test_both_opens_of_a_row_opened_again_after_approval_keep_its_file(
     assert "no open was waiting for" not in capsys.readouterr().out
 
 
+def test_a_second_copy_whose_bytes_differ_is_a_stray_and_nothing_of_the_row_is_kept(
+        bank, tmp_path, monkeypatch):
+    """As above, but the held open of B hands over A's file, as a late copy
+    of A would. It is not B's other copy, so nothing is kept for B, A's file
+    stays, and C is never opened."""
+    late = (site.DELIVERY_WINDOW_SECONDS + 1) * 1000
+    page, _ = bank(held="held", late=late)
+    page.evaluate("""() => {
+        const own = deliver;
+        let seen = 0;
+        window.deliver = (i) => {
+            if (i === 1 && ++seen === 2) {
+                const keep = PDFS[1];
+                PDFS[1] = PDFS[0];
+                own(1);
+                PDFS[1] = keep;
+            } else {
+                own(i);
+            }
+        };
+    }""")
+    assert _run(page, tmp_path, monkeypatch, "--all", "--yes") != 0
+    _each_file_holds_its_own_pdf(tmp_path)
+    assert _kept(tmp_path) == ["2026-11-03"]
+    assert _completed(tmp_path) == ["2026-11-03"]
+    assert page.evaluate("window.opens") == 3
+    assert page.evaluate("window.delivered") == [0, 1, 1]
+
+
 def test_a_third_download_for_a_row_opened_twice_still_stops_the_run(
         bank, tmp_path, monkeypatch):
     """B is opened again after approval and that open delivers twice, with

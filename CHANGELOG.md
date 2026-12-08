@@ -16,7 +16,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   and two downloads of one open no longer send the file saved before them
   to Manual Review. A row that shows a period is dated by the period's end,
   and a PDF that prints none of the dates its Postbox entry shows, nor the
-  month its title names, goes to Manual Review rather than being filed. The
+  month its title names, goes to Manual Review rather than being filed.
+  That check only catches a PDF printing none of those dates, and a
+  neighboring month's statement can still pass it. A second copy of a row
+  opened again is let go only when it is that row's file byte for byte. The
   Pilot report shows each document's kind and never its title.
 
 ## [0.74.0] - 2026-12-07

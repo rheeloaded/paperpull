@@ -11,8 +11,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import tempfile
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -663,7 +665,9 @@ class Catcher:
       its last (listen).
     - A row opened again after an approval owes two downloads of the one
       document. The second of them is that document's other copy (spare),
-      never saved and no stray. A third is a stray.
+      never saved, and no stray only when its bytes are the file saved for
+      the row (check_copies). A copy that differs, and a third download,
+      are strays.
     - A stray heard while an open settles belongs to that open (TWO), which
       saves nothing, so it is excused and never sets aside the file saved
       before it (loose)."""
@@ -675,7 +679,10 @@ class Catcher:
         self.unanswered = 0
         self.strays = 0
         self.spare = 0
-        self.copies = 0
+        # Copies heard for a row opened again, not yet compared with the
+        # file saved for it, and that file's sha256 once it is saved.
+        self.copies = []
+        self.copy_of = ""
         self.excused = 0
         page.on("download", self._heard)
 
@@ -688,14 +695,35 @@ class Catcher:
             self.taken.append(download)
             return
         if self.spare and owed:
-            # The other open of a row opened again after an approval, the
-            # same document. Never saved, and nothing was wrong.
+            # The other open of a row opened again after an approval. Never
+            # saved, and compared with the row's file before anything else
+            # is opened or the run ends (check_copies).
             self.spare -= 1
-            self.copies += 1
+            intake.follow(download)
+            self.copies.append(download)
             return
         # Never saved. It is not cancelled either, since another listener
         # on the same tab may be the one waiting for it.
         self.strays += 1
+
+    def check_copies(self) -> None:
+        """Compare each copy heard with the file saved for its row. One whose
+        bytes differ, or that cannot be read, counts as a stray, as any
+        download no open was waiting for does. Never raises."""
+        if not self.copies:
+            return
+        copies, self.copies = self.copies, []
+        for download in copies:
+            same = False
+            try:
+                with tempfile.TemporaryDirectory() as folder:
+                    copy = Path(folder) / "copy.pdf"
+                    intake.save_download_as(download, copy)
+                    same = bool(self.copy_of) and intake.sha256_of(copy) == self.copy_of
+            except Exception as e:
+                log.info("could not compare a copy: %s", type(e).__name__)
+            if not same:
+                self.strays += 1
 
     @property
     def loose(self) -> int:
@@ -704,6 +732,7 @@ class Catcher:
         return self.strays - self.excused
 
     def ready(self):
+        self.check_copies()
         if self.strays:
             raise ListStopped(STRAY)
         if self.unanswered:
@@ -771,6 +800,7 @@ def download_document(page, document_id, path, catcher=None):
                 # Two opens of this one document are now owed, the held one
                 # and this, and whichever comes second is its other copy.
                 catcher.spare = 1
+                catcher.copy_of = ""
                 catcher.pressed()
                 if not _press_document(page, row):
                     catcher.unanswered -= 1
@@ -791,10 +821,20 @@ def download_document(page, document_id, path, catcher=None):
         catcher.listen(DELIVERY_WINDOW_SECONDS, until=lambda: not catcher.unanswered)
     if catcher.strays != strays:
         # This open's own, and nothing of it is saved, so the file saved
-        # before it is not suspected for them.
+        # before it is not suspected for them. A copy heard for it is
+        # this row's too, and nothing is left to compare it with.
         catcher.excused += catcher.strays - strays
+        catcher.copies = []
         raise ListStopped(TWO)
     intake.save_download_as(catcher.taken[0], path)
+    if pressed_again:
+        # The copy is this row's other copy only when it is this file byte
+        # for byte. Otherwise it is a stray, and nothing of this row is kept.
+        catcher.copy_of = intake.sha256_of(path)
+        catcher.check_copies()
+        if catcher.strays != strays:
+            catcher.excused += catcher.strays - strays
+            raise ListStopped(TWO)
     return True
 
 

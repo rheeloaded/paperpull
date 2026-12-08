@@ -677,6 +677,8 @@ class App:
         means the file saved last may hold another document. It is moved to
         Manual Review, left not done so a later run takes it again, and
         counted for the panel."""
+        # A copy of a row opened again that is not its file is a stray.
+        catcher.check_copies()
         last = getattr(self, "_last_saved", None)
         if not last or last[0] is not catcher or catcher.loose == last[2]:
             return
