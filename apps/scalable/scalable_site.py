@@ -52,6 +52,7 @@ withdrawals, a cash account and a paid subscription.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
@@ -405,6 +406,15 @@ def account_label(account_id: str) -> str:
     return "Account %s" % tail if tail else ""
 
 
+def account_ref(account_id: str) -> str:
+    """Which account a document is of, by the whole id the mailbox answers
+    for it, as a hash. Two accounts whose ids end alike share a label but
+    never a ref. Kept in this install's own records only."""
+    if not account_id:
+        return ""
+    return hashlib.sha256(account_id.encode("utf-8")).hexdigest()[:16]
+
+
 class Mailbox:
     """The mailbox as one GetMailbox answer gave it. `rows` holds every
     document the answer named, as the app reads it. `counts` holds counts
@@ -413,6 +423,7 @@ class Mailbox:
     def __init__(self, account_id: str, portfolios: set, rows: List[dict], host: str):
         self.account_id = account_id
         self.account = account_label(account_id)
+        self.account_ref = account_ref(account_id)
         self.portfolios = portfolios
         self.rows = rows
         self.host = host
@@ -630,7 +641,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
             left_out += 1
             continue
         out.append({"document_id": r["document_id"], "date": r["date"], "title": r["title"],
-                    "account": box.account})
+                    "account": box.account, "account_ref": box.account_ref})
     _heard["counts"] = dict(box.counts, out_of_scope=left_out, taken=len(out))
     return out
 
@@ -640,6 +651,13 @@ def listed_account() -> str:
     names it, or "" when none was heard."""
     box = _heard.get("box")
     return box.account if box is not None else ""
+
+
+def listed_account_ref() -> str:
+    """The account the mailbox heard last answered for, as account_ref
+    names it, or "" when none was heard."""
+    box = _heard.get("box")
+    return box.account_ref if box is not None else ""
 
 
 def last_counts() -> dict:
@@ -710,11 +728,14 @@ def _ask_file(page, url: str) -> dict:
     return r
 
 
-def document_bytes(page, *, document_id: str, date: str, account: str) -> Fetched:
+def document_bytes(page, *, document_id: str, date: str, account: str,
+                   account_ref: str = "") -> Fetched:
     """One read document's file, asked for only while the mailbox heard in
     this run still lists it under its id, on its date, for its account, and
     says it is read. Raises NotThere, SessionExpired or ListStopped for the
-    mailbox, which every later document reads too.
+    mailbox, which every later document reads too. The account is compared
+    by `account_ref` when the record holds one, and by its label only for a
+    record kept before refs were.
 
     A file refused with a 401, a 403 or a redirect has the mailbox heard
     again (paperpull_core.refused). A session that has ended is refused the
@@ -722,7 +743,7 @@ def document_bytes(page, *, document_id: str, date: str, account: str) -> Fetche
     refusal this document's own, and it fails alone."""
     from paperpull_core import refused
     box = heard(page)
-    if box.account != account:
+    if (box.account_ref != account_ref) if account_ref else (box.account != account):
         return Fetched(OTHER_ACCOUNT)
     row = box.row(document_id)
     if row is None or row["date"] != date or row["other_portfolio"]:

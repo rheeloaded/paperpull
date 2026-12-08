@@ -60,8 +60,10 @@ prints another day is not kept at all.
 **One account at a time.** The mailbox answers for the account it shows,
 and a child's sub-account is chosen in the mailbox's own dropdown. The app
 reads whichever account the mailbox shows after its reload. Each document
-it lists is noted with a short tag of that account, and a run takes only
-the documents noted for the account the mailbox shows. The files of every
+it lists is noted with a short tag of that account and a hash of the
+account's whole id, kept only in this install's own records, and a run
+takes only the documents noted for the account the mailbox shows. Two
+accounts whose ids end alike are still told apart. The files of every
 account go into the same folders, so give an account whose files you want
 kept apart a config file of its own (`--config`). Whether that reload keeps
 a sub-account you chose has not been seen yet.

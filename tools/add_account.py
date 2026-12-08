@@ -194,6 +194,8 @@ def make_config(app_dir: Path, name: str, port_offset: int | None = None,
     cfg.pop("documents_dir", None)
     # So is a folder for each of that person's accounts (#201).
     cfg.pop("account_documents_dirs", None)
+    # And the names the first person gave those accounts' files (#281).
+    cfg.pop("account_aliases", None)
     cfg["profile_dir"] = str(Path(cfg["output_dir"]) /
                              Path(cfg.get("profile_dir") or "browser-profile").name)
     base = _port_of(cfg.get("cdp_url"))

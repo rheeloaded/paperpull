@@ -810,6 +810,138 @@ def test_a_page_button_held_back_past_eight_seconds_is_pressed_once_it_holds_sti
     assert [press[1] for press in home.bank.presses] == [2]
 
 
+def turn_presses(monkeypatch, fake=None):
+    """Every press of a page turn the run asks for, in order, each made
+    through `fake` when one is given and through the real press otherwise."""
+    from paperpull_core import pressing
+    real = pressing.click
+    asked = []
+
+    def click(page, locator, **kw):
+        if kw.get("step") != site.TURN_STEP:
+            return real(page, locator, **kw)
+        asked.append(kw.get("what"))
+        if fake is not None:
+            return fake(len(asked), real, page, locator, **kw)
+        return real(page, locator, **kw)
+    monkeypatch.setattr(pressing, "click", click)
+    return asked
+
+
+def not_pressed(why):
+    from paperpull_core import pressing
+    return pressing.NotPressed(site.TURN_STEP, "the press did not go through", [
+        "Pressing the button did not go through, so nothing more is pressed.", pressing.AGAIN],
+        {"error": "timeout", "why": why}, after_a_press=True)
+
+
+def stopped_report(home):
+    said = " ".join(home.capsys.readouterr().out.split())
+    files = sorted(home.out.rglob("failure-*.json"))
+    assert files, said
+    return json.loads(files[-1].read_text(encoding="utf-8")), said
+
+
+def test_a_page_button_that_moves_past_the_first_press_and_then_holds_still_is_pressed_once_more(
+        home, monkeypatch):
+    # #175 on 0.71.0, the turn's press did not go through in its time while
+    # Playwright waited for the button. Here the buttons move past the first
+    # press and hold still before the one more press, so every page is read.
+    monkeypatch.setattr(site, "TURN_PRESS_MS", 2000)
+    asked = turn_presses(monkeypatch)
+    home.bank.pager = "form"
+    home.bank.drift = 4
+    home.bank.folders["Posteingang"] = many("P", 11)
+    home.page.reload()
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert len(home.store("discovery.json")) == 11, said
+    assert home.listed_whole()
+    assert len(asked) == 2
+    assert [press[1] for press in home.bank.presses] == [2]
+
+
+def test_a_page_button_that_never_holds_still_is_pressed_once_more_and_then_stops_saying_why(
+        home, monkeypatch):
+    monkeypatch.setattr(site, "TURN_PRESS_MS", 2000)
+    asked = turn_presses(monkeypatch)
+    home.bank.pager = "form"
+    home.bank.drift = 14
+    home.bank.folders["Posteingang"] = many("P", 11)
+    home.page.reload()
+    with pytest.raises(SystemExit):
+        home.run_all()
+    report, said = stopped_report(home)
+    assert len(asked) == 2, said
+    assert home.bank.presses == [], said
+    assert report["reason"] == "the press did not go through"
+    assert report["extra"]["why"] == "not still"
+    assert report["extra"]["error"] == "timeout"
+
+
+def test_a_page_button_that_stays_covered_is_pressed_once_more_and_then_stops_saying_why(
+        home, monkeypatch):
+    def covered(n, real, page, locator, **kw):
+        raise not_pressed("covered")
+    asked = turn_presses(monkeypatch, covered)
+    home.bank.folders["Posteingang"] = many("P", 11)
+    with pytest.raises(SystemExit):
+        home.run_all()
+    report, said = stopped_report(home)
+    assert len(asked) == 2, said
+    assert home.bank.presses == []
+    assert report["reason"] == "the press did not go through"
+    assert report["extra"]["why"] == "covered"
+
+
+@pytest.mark.parametrize("why", ["unsure", "unknown", "not found", "no call log"])
+def test_a_press_that_may_have_begun_is_never_made_again(home, monkeypatch, why):
+    def held(n, real, page, locator, **kw):
+        raise not_pressed(why)
+    asked = turn_presses(monkeypatch, held)
+    home.bank.folders["Posteingang"] = many("P", 11)
+    with pytest.raises(SystemExit):
+        home.run_all()
+    report, said = stopped_report(home)
+    assert len(asked) == 1, said
+    assert report["extra"]["why"] == why
+
+
+def test_a_first_press_that_lands_late_is_read_as_its_page_and_never_pressed_again(
+        home, monkeypatch):
+    # The first press reaches the bank, and Playwright says it never began.
+    # The page then shows the page asked for, which is read as it is, with
+    # no second press and no page skipped.
+    def late(n, real, page, locator, **kw):
+        real(page, locator, **kw)
+        raise not_pressed("not still")
+    asked = turn_presses(monkeypatch, late)
+    home.bank.pager = "form"
+    home.bank.folders["Posteingang"] = many("P", 25)
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert len(home.store("discovery.json")) == 25, said
+    assert home.listed_whole()
+    assert len(asked) == 2
+    assert [press[1] for press in home.bank.presses] == [2, 3]
+
+
+def test_a_page_that_moved_elsewhere_while_its_press_was_held_stops_the_listing(
+        home, monkeypatch):
+    # Neither the page before the press nor the page asked for, so nothing
+    # more is pressed and the listing stops rather than guess.
+    def elsewhere(n, real, page, locator, **kw):
+        page.locator('%s[value="3"]' % site.PAGER_CSS).click()
+        page.wait_for_load_state()
+        raise not_pressed("not still")
+    asked = turn_presses(monkeypatch, elsewhere)
+    home.bank.pager = "form"
+    home.bank.folders["Posteingang"] = many("P", 25)
+    said = discover_stops(home)
+    assert len(asked) == 1, said
+    assert "The Postfach page changed while its page press was held." in said
+
+
 def test_a_page_turn_alone_gets_the_longer_press(home, monkeypatch):
     from paperpull_core import pressing
     asked = []
@@ -822,7 +954,7 @@ def test_a_page_turn_alone_gets_the_longer_press(home, monkeypatch):
     home.bank.folders["Posteingang"] = many("P", 11)
     code, said = home.run_all("--max-docs", "1")
     assert code == 0, said
-    assert (site.TURN_STEP, 30000) in asked
+    assert (site.TURN_STEP, 30000) in asked and site.TURN_PRESS_MS == 30000
     assert {timeout for step, timeout in asked if step == site.TAKE_STEP} == {None}
 
 

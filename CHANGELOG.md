@@ -9,6 +9,48 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **A gap you know cannot be filled can be accepted in the panel (#283,
+  thanks @OberstK).** An account's page lists each possible gap with
+  Accept beside Look for them, and a window several series share lists
+  each series with its own Accept. After you confirm, the panel stops
+  warning about that stretch of dates in that one series, and the account
+  no longer shows Possible gap for it. Nothing is deleted or downloaded.
+  Any other gap still shows, and so does this one if its dates change. A
+  gap that is filled is forgotten the next time you accept or undo a gap
+  on that account, so it shows again if it ever comes back. Accepted gaps
+  are listed on the same page with Undo. tools/status.py still lists them.
+  It works for every provider and in PaperPull Server, and matters most for DKB and the
+  others whose runs can never settle a gap on their own.
+- **CHECK24, a first shell for a tester (#290, thanks @GiuseppeGroth).**
+  Add it from the panel, sign in with Open sign-in window, and press Record
+  steps (More, then Get help) for one trip to a document. That recording is
+  what the real app is built from. The shell opens the Kundenbereich the
+  request names, kundenbereich.check24.de, in a browser profile of its own
+  and does nothing more. It presses nothing on the site and acts only on
+  check24.de. Discover, Pilot and Run All say it is not built yet and stop,
+  and Resume says nothing has been listed yet, so nothing is listed or
+  downloaded. Login names a sign-in page or a check and never says you are
+  signed in. Its guard reads German and English and refuses canceling a
+  contract, switching a tariff or a provider, taking out or booking a new
+  one, paying or changing how a contract is paid, reporting a claim, and
+  changing settings. Port 9339, the person's own Edge or Chrome first.
+- **A name of your own for each account in file names (#281, thanks
+  @appchamp).** `"account_aliases"` in a config.json gives each account,
+  named as the site lists it, the name `{account}` writes in a file naming
+  pattern, so one pattern files every provider's cards alike. Only the
+  name changes, so nothing is downloaded again, and Rename moves the files
+  saved before. An account the map leaves out keeps its site name. A map
+  with an entry that cannot be a folder's name, or that gives two accounts
+  one name, stops the run and says which entry by its place, never by
+  name. A run says by count when an entry names no account the provider
+  listed, when an account it lists for the first time has no alias, and
+  when an alias is also another unaliased account's name. Import history
+  carries the map with the file naming pattern, and a person added later
+  starts without it. See
+  [file naming](docs/file-naming.md#a-name-of-your-own-for-each-account).
+
 ### Fixed
 
 - **AT&T keeps the bill history to one account and dates only bill buttons
@@ -46,6 +88,86 @@ All notable changes to PaperPull are recorded here. Versioning follows
   compared with those. It is said on three runs at most rather than one,
   so a run that was missed does not lose it, and no more once the map
   names it.
+- **PayPal tells its own error page from a sign-in page and stops with a
+  clear message and a failure file (#284).** On a German personal account
+  the statements address showed PayPal's page saying it cannot be loaded
+  for now. Login called that a success, and Discover stopped with no file
+  in the Diagnostics folder. Now that page, in German or English, is
+  recognized as PayPal's own error page and never as a sign-in page or a
+  security check. When the tab shows that page and the statements list
+  does not come, Login and Discover stop once. A download that does not
+  come on that page asks for the list once more and stops only if the list
+  does not come either. Otherwise that one statement is marked failed as
+  before and the run goes on. Each stop says to open the monthly statements
+  by hand and try again, leaves out any part of the address that could come
+  from the account, and writes a failure file of counts and shapes.
+  Diagnose marks the page in its file. The page is never loaded again in a
+  loop. A page that carries those words in a notice and still hands over
+  its list counts as signed in at Login, is listed at Discover, and has its
+  statements downloaded. A sign-in page, a 401 or a 403 is still a session
+  that ended, whatever words the tab shows. A list refused
+  on a signed-in page and a stop on another PayPal page now write a failure
+  file too. Thanks to @OberstK for the report.
+- **Scalable Capital tells apart two accounts whose ids end alike, and its
+  stop after three refused documents leaves its own reason in the failure
+  file (#170, thanks @MelleD).** Each listed document was noted with a tag
+  of the last four letters of its account's id, so two accounts of one
+  sign-in ending alike looked like one. Documents are now noted with a hash
+  of the whole id, kept in this install's own records, and one noted before
+  this is given the hash the next time the mailbox lists it. The first
+  refused document already wrote the run's one failure file, so the stop
+  that asks for a recording never reached one. That stop now writes its own
+  failure file, and the failure file of a document not taken says why in
+  words it can hold rather than as an unnamed step.
+- **Consorsbank no longer counts on several accounts adding up in one tab
+  (#178, thanks @MelleD).** Whether opening a second account's Online-Archiv
+  keeps the first one's has not been seen, so the run's advice now says to
+  run once for each account when it names fewer accounts than were opened.
+- **Fidelity Direct no longer stops on a timestamp or a linked account in
+  the mailbox answer (#208, PR #285, thanks @MelleD).** A key such as
+  lastUpdated, lastLogin or linkedAccount was read as one that may name a
+  next page, so a harmless answer stopped every run. A key that may name a
+  page, lastPage, isLast, lastSeenId, lastUpdatedId, links or nextLink,
+  still stops the list, and now so do skip, startIndex, marker, since and
+  seek.
+- **Hanseatic Bank no longer has the four known issues 0.74.0 shipped with
+  (#176, #277, thanks @MelleD).** A row opened once more after you approve
+  the bank's second confirmation keeps its file when both opens deliver,
+  and two downloads of one open no longer send the file saved before them
+  to Manual Review. A row that shows a period is dated by the period's end,
+  and a PDF that prints none of the dates its Postbox entry shows, nor the
+  month its title names, goes to Manual Review rather than being filed.
+  That check only catches a PDF printing none of those dates, and a
+  neighboring month's statement can still pass it. A second copy of a row
+  opened again is let go only when it is that row's file byte for byte. The
+  Pilot report shows each document's kind and never its title.
+- **Sparkasse Pforzheim Calw presses a Postfach page button once more when
+  the first press never began, and every press that does not go through
+  says what it was waiting on (#175).** On 0.71.0, with the longer press
+  from #244, a page turn still did not go through in 30 seconds, and the
+  listing stopped before any download. Playwright had not pressed yet, as
+  it was still waiting for the button to show, hold still, turn on, come on
+  screen or come out from under something. Now the button is scrolled to,
+  the page gets a few seconds, and the button is pressed once more with
+  every check of the first press, but only while the page still shows the
+  page it showed before. A page that by then shows the page asked for is
+  read as it is, so a first press that landed late never skips a page. A
+  press Playwright may have begun is never made again. In every app, the
+  failure file and the Diagnose survey of a press that does not go through
+  now name what Playwright waited on in one word of PaperPull's own, never
+  anything the page wrote. Thanks to @MelleD for both files and for the
+  earlier fix.
+- **A shared file shapes every kind of identifier whole (#254, thanks
+  @dertbv for spotting the "be" a GUID kept).** 0.72.0 shaped a hex group
+  and a GUID whole, but other identifiers were still shaped word by word,
+  so a word of the list inside one was kept, "X7statementQ9" as
+  a9statementa9 and "acct-be-99" as it was. A run of letters and digits
+  mixed, a long run of digits glued to a word, a base64 token and a token
+  joined by - _ or . that holds a digit now leave as their shape whole,
+  keeping only their separators, in every recording, Diagnose file and
+  failure file, and in the host a refusal line names when a label is a
+  long hex id. Words and a short number, page2, statement_2031-02.pdf,
+  30000ms and Page 2 of 5, read as before.
 
 ## [0.74.0] - 2026-12-07
 

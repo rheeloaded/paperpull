@@ -370,6 +370,14 @@ class App:
                 print("It is a business account, and the list of its statements came")
                 print("from Activity, All Reports, Statements.")
             print("Keep that browser window OPEN, then run:  paperpull paypal pilot")
+        elif isinstance(self._unlisted, site.PageUnavailable):
+            self._say_unavailable(self._unlisted)
+            self.write_failure("open the statements page", "PayPal showed its own error page",
+                               command="login")
+        elif isinstance(self._unlisted, site.SessionExpired):
+            print("Connected, but PayPal answered the statements list as if you were")
+            print("signed out. Sign in in the open browser window (keep it OPEN),")
+            print("then re-run --login.")
         elif isinstance(self._unlisted, site.ReportsUnread):
             self._say_reports_unread(self._unlisted)
         elif isinstance(self._unlisted, site.SentElsewhere):
@@ -395,8 +403,30 @@ class App:
         not come, why not is kept in _unlisted."""
         self._unlisted = None
         if site.goto_documents(page):
-            return True
+            # PayPal's own error page at the statements address is a
+            # signed-in paypal.com page, and Login used to call it a success
+            # (#284). Its words alone prove nothing, since a working page can
+            # carry them in a notice, so the list is asked for once and
+            # decides. goto_documents has already given the page its wait.
+            where = site.error_page(page)
+            if not where:
+                return True
+            try:
+                site.list_statements(page)
+                return True
+            except (site.ListRefused, site.PlaywrightError):
+                self._unlisted = site.PageUnavailable(where)
+                return False
+            except site.SessionExpired as e:
+                # A sign-in answer, a 401 or a 403 is a session that ended,
+                # whatever words the tab shows.
+                self._unlisted = e
+                return False
+        # In the order Discover reads them (collect_download_docs).
         if not site.is_business_page(page.url or ""):
+            where = site.error_page(page)
+            if where:
+                self._unlisted = site.PageUnavailable(where)
             return False
         self._business = True
         landed = page.url or ""
@@ -501,6 +531,22 @@ class App:
         print("   from a terminal. Read the file it writes in the Diagnostics")
         print("   folder, then attach it to the PayPal issue on GitHub.")
 
+    def _say_unavailable(self, e, stopping: bool = False) -> None:
+        """PayPal's own page saying the page cannot be loaded for now (#284).
+        Said once, with no traceback, and never loaded again from here."""
+        print("\n!! PayPal's statements page did not load. PayPal showed its own")
+        print(f"   error page at {e.where}, which says the page cannot be loaded")
+        print("   for now. That is not a sign-in page or a security check.")
+        print("   Parts of the address that could come from your account are shown")
+        print("   as ..., so nothing from your account is repeated.")
+        if stopping:
+            print("   So the run stops here rather than load it again. Nothing was")
+            print("   downloaded.")
+        print("   Open Settings, then Statements & Taxes, then the monthly statements")
+        print("   by hand once in that browser window, and try again once they show.")
+        print("   If PayPal shows the same error there too, attach the file this run")
+        print("   writes in the Diagnostics folder to the PayPal issue on GitHub.")
+
     def _say_reports_unread(self, e, stopping: bool = False) -> None:
         """A business account's statements page opened and its list never
         came. Said once, with no traceback."""
@@ -561,8 +607,13 @@ class App:
         n_new = 0
         try:
             docs = self._read_statements(page)
+        except site.PageUnavailable as e:
+            self._say_unavailable(e, stopping=True)
+            self.write_failure("open the statements page", "PayPal showed its own error page")
+            raise SystemExit(0)
         except site.SentElsewhere as e:
             self._say_sent_elsewhere(e, stopping=True)
+            self.write_failure("open the statements page", "another page opened")
             raise SystemExit(0)
         except site.ReportsUnread as e:
             self._business = True
@@ -575,6 +626,9 @@ class App:
             print("   Nothing was downloaded. If the browser window asks you to sign")
             print("   in, sign in there and run this again. If it stops here again,")
             print("   run Diagnose and attach its file to the PayPal issue on GitHub.")
+            # It used to stop here without a word to the Diagnostics folder
+            # (#284).
+            self.write_failure("read the statements list", "the list never arrived")
             raise SystemExit(0)
         business = isinstance(docs, site.Listing)
         for r in docs:
@@ -714,6 +768,13 @@ class App:
                 # finished clean, with nothing to look at (review of #61).
                 print("Stopped. Everything downloaded so far is saved.")
                 raise SystemExit(0)
+            except site.PageUnavailable as e:
+                # Every statement after this one would meet the same page,
+                # so the run stops once. The statement stays as it was, for
+                # a Resume once the page loads.
+                self._say_unavailable(e, stopping=True)
+                self.write_failure("open the statements page", "PayPal showed its own error page")
+                raise SystemExit(0)
             except (site.ReportsUnread, site.SentElsewhere) as e:
                 # The statements list, read again for this statement, did not
                 # come, so none of the rest can be found either. Said once,
@@ -732,6 +793,29 @@ class App:
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
+
+    def _say_session_ended(self, doc: Document) -> None:
+        print("\n  !! PayPal answered with a sign-in page instead of a statement.")
+        print("     Your session has expired. Sign in again in the open")
+        print("     browser, then run:  paperpull paypal resume")
+        self._record(doc, State.DISCOVERED, notes="Session expired before download")
+
+    def _page_down(self, page, doc: Document) -> str:
+        """Where PayPal's own error page is, when the tab shows it and the
+        list, asked for once, does not come either. "" when the tab does not
+        show it or the list came. A list answered with a sign-in page, a 401
+        or a 403 is a session that ended, and stops the run as one."""
+        where = site.error_page(page)
+        if not where:
+            return ""
+        try:
+            site.list_statements(page)
+            return ""
+        except (site.ListRefused, site.PlaywrightError):
+            return where
+        except site.SessionExpired:
+            self._say_session_ended(doc)
+            raise
 
     def _business_view(self, page):
         """The business statements list as the tab draws it now. What the last
@@ -991,16 +1075,23 @@ class App:
                 # Stop the whole run. Continuing would file every remaining
                 # statement as "manual review" and finish looking successful
                 # while having saved nothing.
-                print("\n  !! PayPal answered with a sign-in page instead of a statement.")
-                print("     Your session has expired. Sign in again in the open")
-                print("     browser, then run:  paperpull paypal resume")
-                self._record(doc, State.DISCOVERED, notes="Session expired before download")
+                self._say_session_ended(doc)
                 raise
         # A capture that failed must not leave a convincing empty file behind.
         if out_path.exists() and (out_path.stat().st_size == 0
                                   or out_path.read_bytes()[:5] != b"%PDF-"):
             out_path.unlink()
             saved = False
+        if not saved and ref is None and site.statement_key(doc.date, doc.href, doc.title):
+            # A statement that did not come while the tab shows PayPal's own
+            # error page stops the run once, rather than fail every statement
+            # after it, but only when the list does not come either (#284).
+            # A page that still hands over its list works, and this statement
+            # is failed below like any other. A record this app could not
+            # ask for at all is its own refusal and never the page's.
+            where = self._page_down(page, doc)
+            if where:
+                raise site.PageUnavailable(where)
         if not saved:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
@@ -1242,7 +1333,7 @@ class App:
         return getattr(site, "FALLBACK", None)
 
     def write_failure(self, step: str, reason: str, text: str = "",
-                      postmortem: dict = None) -> None:
+                      postmortem: dict = None, command: str = "") -> None:
         """What the page looked like when this went wrong, to a file.
 
         Written without anybody having to know to ask for it, because a
@@ -1265,7 +1356,7 @@ class App:
             pass
         path = failure.write_failure(
             self.paths.diagnostics,
-            command=self.stats.get("mode") or "run",
+            command=command or self.stats.get("mode") or "run",
             step=step, reason=reason,
             page=getattr(self, "_work_page", None),
             selectors=getattr(site, "FALLBACK", None) if not getattr(self, "_business", False)
@@ -1330,6 +1421,8 @@ class App:
             info["landed_on"] = site.redact(page.url)
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
+            # PayPal's own page for a page it cannot load for now (#284).
+            info["error_page"] = bool(site.error_page(page))
             business = not found and site.is_business_page(page.url or "")
             info["business_account"] = business
             # So the survey written beside this counts the business page's

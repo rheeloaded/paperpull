@@ -202,6 +202,101 @@ has it. A name typed with a composed or a decomposed accent is one name.
 * The map stays on the computer it was written on. Import history leaves
   it out, and a person added with Add a person starts without it.
 
+### A name of your own for each account
+
+Providers write an account's name each in their own way, `Blue Card
+(...1111)` at one and `Green Card ...2222` or plain `Red Card` at another.
+`"account_aliases"` in a config.json (#281) gives each account the name
+`{account}` writes in file and folder names, each account named as the
+site shows it, the way the Account column of the document index has it.
+Spaces around a name do not count, and a name typed with a composed or a
+decomposed accent is one name.
+
+```json
+{
+  "filename_pattern": "{account}/{year}/{date} {summary}",
+  "account_aliases": {
+    "Blue Card (...1111)": "Blue Card 1111",
+    "Green Card ...2222": "Green Card 2222",
+    "Red Card": "Red Card 3333"
+  }
+}
+```
+
+* **Only the name changes.** The records, the index and the run state
+  keep the account as the site lists it, so adding or changing an alias
+  never downloads a document again. **Rename** moves the files already
+  saved to their new names and folders, and back again when an entry is
+  taken out.
+* **An account the map leaves out keeps the name the site gives it.**
+  The usual names carry no `{account}`, so the map changes a name only
+  under a pattern that has it.
+* **The map is used whole or not at all.** A run that may save or move a
+  document stops before it does anything when an entry cannot be used,
+  and says which by its place in the map, entry 2 say, never by an
+  account's name or its alias. An alias has to be a folder's name as it
+  stands, not empty, on one line, with no `/ \ : * ? " < > |`, no dot or
+  space at either end, no name Windows keeps for a device (`CON`, `PRN`,
+  `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` to `COM9` and `LPT0` to
+  `LPT9`, and those with a superscript ¹ ² or ³), no invisible character
+  that changes how text is shown, such as a right-to-left mark, and no
+  longer than 60 characters. Two accounts may not share one alias,
+  however its capitals are written, since their files would share a
+  folder, and one account written twice may not have two aliases, not
+  even two that differ only in their capitals. Login and the Support
+  report still run, without the map, and say so. The File names page and
+  the Documents page say so too.
+* **A run says when an entry names no account the provider has listed,**
+  by how many and never by name. A site that renamed an account is the
+  most likely reason, and that account's files carry the site's new name
+  until the name in the map is changed. An entry for an account whose old
+  name is still in the provider's records is not caught this way.
+* **A run says when it lists an account name for the first time that the
+  map does not name,** by how many and never by name, as the account map's
+  notice does and from the same names known, so a name a listing that
+  stopped gave is still said on the next whole one. It is said on three
+  runs at most, and no more once the map names it. A rename shows this
+  way, since the renamed account's new documents carry the new name, and so
+  does a newly opened account.
+* **A run says when an alias is also the name the site gives another
+  account the map leaves out,** however its capitals are written, by how
+  many and never by name. The two accounts' files then share a folder.
+  Each file keeps a name of its own and nothing is lost, but giving that
+  account a name in the map too keeps them apart.
+* **It is not `account_labels`.** Ally, Capital One, Chase, Discover,
+  Discover Bank, Interactive Brokers, Schwab, U.S. Bank and Vanguard read
+  `account_labels`, which names an account when the list is read, into
+  what the records keep, so Rename does not move files for a label
+  changed later. The two stack. `account_aliases` is applied last, to the
+  account as the records have it, the Account column of the index, so
+  where an app writes its label there, the label is the alias's key.
+* **`{summary}` keeps the site's name.** Many apps write the account, its
+  label or its last digits into the summary as well, when the list is
+  read, so two accounts' statements of one day have names of their own.
+  An alias renames `{account}` and never the summary. These apps do it,
+  1822direkt, AAFMAA, ADP Workforce Now, Affirm, Ally, Amazon Visa,
+  American Express, American Family, Anthem, Apple Card, AT&T, Bank of
+  America, BBVA, Capital One, Cetera, Charles Schwab, Chase, Chase
+  Business, Citi, Coinbase, Consorsbank, DFAS myPay, Discover, Discover
+  Bank, DKB, Dominion Energy, E-ZPass Virginia, ETRADE, Fairfax Water,
+  FedEx, Fidelity, Golden 1, ING, Interactive Brokers, Invest529, M&T
+  Bank, Marcus, MILITARY STAR, Navy Federal, Nelnet, NetBenefits, Newrez,
+  PayPal, Renault Bank direkt, Robinhood, SBA, SMUD, Sparkasse Pforzheim
+  Calw, State Farm, Stripe, T-Mobile, Target Circle Card, TSP, U.S. Bank,
+  UKG, UPS, USAA, Vanguard, Verizon, Verizon Mobile, Wealthfront, Wells
+  Fargo and Ziply Fiber. A pattern that leaves `{summary}` out of a name
+  with `{account}` in it shows only the alias.
+* **A folder of an account's own is kept by its site name.**
+  `account_documents_dirs` names each account as the site shows it, alias
+  or not. ING's folder for each Postbox tab is the tab's own and no alias
+  renames it.
+* **The map travels with the file naming pattern.** Import history
+  carries it to the new computer, since aliases are names and not paths,
+  and only a map a run there would use whole. A person added with Add a
+  person starts without it. The control panel has no page for it, so it
+  is written in config.json by hand, and the File names preview shows
+  each alias.
+
 **Rename** moves files into the folders a pattern names and back out of
 them, the same way a download would file them now. Changing back to a
 pattern with no `/` moves every file back to the folder of its kind. The

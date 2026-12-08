@@ -31,7 +31,8 @@ done, and anything the target install already knew about it is kept.
 
 Each person's settings come along too, the ones somebody chose rather than
 the ones that name a computer. That is every key the provider's
-config.example.json lists, the file name patterns, and nothing in
+config.example.json lists, the file name patterns and the account names they
+write (account_aliases), and nothing in
 MACHINE_KEYS, the download folder, the documents folders, the browser profile,
 the browser and its debugging port, which the new machine decides for itself.
 An import writes settings only into a provider or person it sets up, never
@@ -341,6 +342,12 @@ MACHINE_KEYS = ("output_dir", "profile_dir", "cdp_url", "browser", "documents_di
 # lists them.
 NAMING_KEYS = ("filename_pattern", "filename_pattern_receipts",
                "filename_pattern_statements")
+# The names {account} writes for each account (#281). They are names, not
+# paths, and travel with the patterns that use them, so a pattern with
+# {account} names the same folders on the new computer and Rename there
+# moves nothing back. Taken only as a map a run would use whole
+# (naming.read_account_aliases).
+ALIAS_KEYS = ("account_aliases",)
 # What load_config gives every app, so an install made before its
 # config.example.json existed still carries them.
 CORE_SETTINGS = ("owner", "owner_in_filename", "default_start_date", "min_pdf_bytes",
@@ -353,6 +360,9 @@ CORE_DEFAULTS = {"kind_folders": True}
 # What settings_to_apply adds to its left_out for a "kind_folders": false it
 # did not write, since the config has no documents folder of its own for it.
 KIND_FOLDERS_LEFT_OUT = "kind_folders"
+# And for an account_aliases map it did not write, since a run here would
+# refuse it (_aliases_kept), so the import says so (#281).
+ALIASES_LEFT_OUT = "account_aliases"
 
 
 def _own_documents_dir(cfg: dict) -> bool:
@@ -558,7 +568,7 @@ def settings_allowed(install: Path) -> set:
     never one that names this computer or a comment."""
     example = _read_json(install / "config.example.json")
     keys = set(example) if isinstance(example, dict) else set()
-    keys |= set(CORE_SETTINGS) | set(NAMING_KEYS)
+    keys |= set(CORE_SETTINGS) | set(NAMING_KEYS) | set(ALIAS_KEYS)
     return {k for k in keys if not k.startswith("//") and k not in MACHINE_KEYS}
 
 
@@ -588,6 +598,17 @@ def _same_kind(ref, value) -> bool:
     return value is None or isinstance(value, (str, int, float))
 
 
+def _aliases_kept(value) -> bool:
+    """Whether account_aliases from a file is a map a run would use whole.
+    One it would refuse would stop every download run on the new computer,
+    so it is not taken."""
+    from paperpull_core import naming
+    if not isinstance(value, dict) or not value:
+        return False
+    _aliases, _entry, why = naming.read_account_aliases(value)
+    return not why
+
+
 def settings_to_apply(install: Path, cfg: dict, settings: dict, check_pattern=None,
                       url_settings=False, left_out=None) -> dict:
     """What of a file's settings may be written into a config this import
@@ -615,6 +636,10 @@ def settings_to_apply(install: Path, cfg: dict, settings: dict, check_pattern=No
             continue
         ref = example.get(key, cfg.get(key, CORE_DEFAULTS.get(key)))
         if ref is not None and not _same_kind(ref, value):
+            continue
+        if key in ALIAS_KEYS and not _aliases_kept(value):
+            if left_out is not None and value not in ({}, None):
+                left_out.append(ALIASES_LEFT_OUT)
             continue
         if key in NAMING_KEYS:
             if not isinstance(value, str):
