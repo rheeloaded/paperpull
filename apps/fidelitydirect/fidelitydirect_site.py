@@ -305,11 +305,34 @@ def _words_of(key) -> list:
     return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", str(key))]
 
 
+# "last" before a word of when something happened is a timestamp, lastUpdated
+# or last_login, and "linked" is an account linked to another, linkedAccount.
+# Only as words of the name's own, so lastupdated in one word still stops.
+LAST_OF_A_TIME = {"updated", "update", "modified", "changed", "login", "logon", "seen",
+                  "accessed", "access", "activity", "sync", "synced", "refreshed", "viewed",
+                  "opened", "used", "edited"}
+NOT_A_LINK = {"linked"}
+
+
+def _without_time_words(words: list) -> list:
+    """The words of a key's name with a timestamp's "last" and its word
+    taken out, and "linked"."""
+    kept, i = [], 0
+    while i < len(words):
+        if words[i] == "last" and i + 1 < len(words) and words[i + 1] in LAST_OF_A_TIME:
+            i += 2
+            continue
+        if words[i] not in NOT_A_LINK:
+            kept.append(words[i])
+        i += 1
+    return kept
+
+
 def _speaks_of_paging(key) -> bool:
-    letters = re.sub(r"[^a-z]", "", str(key).lower())
+    words = _words_of(key)
+    letters = "".join(_without_time_words(words))
     if any(word in letters for word in PAGING_WORDS):
         return True
-    words = _words_of(key)
     return "count" in words and not NOT_A_PAGE_COUNT & set(words)
 
 # A row field whose name says whether a message was read, for Diagnose only.

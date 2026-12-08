@@ -680,3 +680,30 @@ def test_a_list_answer_that_says_nothing_of_its_headers_stops(monkeypatch):
         "status": 200, "json": {"documents": [entry("one")]}})
     with pytest.raises(site.MailboxUnread):
         site.collect_documents(page)
+
+
+# -- a timestamp or a linked account is not a page -------------------------------
+
+@pytest.mark.parametrize("extra", [
+    {"lastUpdated": "2031-01-01T00:00:00Z"},
+    {"lastLogin": "2031-01-01"},
+    {"last_modified": "2031-01-01"},
+    {"meta": {"lastUpdated": "2031-01-01"}},
+    {"linkedAccount": "A1"},
+    {"linkedAccounts": [{"accountId": "A1"}]},
+])
+def test_a_timestamp_or_a_linked_account_does_not_stop_the_list(monkeypatch, extra):
+    """A key that only has "last" or "link" inside a word of another sense,
+    lastUpdated, lastLogin or linkedAccount, is no paging (#285 record)."""
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")], **extra})
+    assert [d["document_id"] for d in site.collect_documents(None)] == ["one"]
+
+
+@pytest.mark.parametrize("key", ["last", "isLast", "lastPage", "last_page", "lastCursor",
+                                 "lastUpdatedPage", "lastupdated", "links", "_links",
+                                 "nextLink", "linkNext", "linkedNext", "pageLink"])
+def test_last_and_link_that_may_name_a_page_still_stop(monkeypatch, key):
+    monkeypatch.setattr(site, "_get_json", lambda *args: {"documents": [entry("one")],
+                                                         "meta": {key: "x"}})
+    with pytest.raises(site.MailboxUnread):
+        site.collect_documents(None)

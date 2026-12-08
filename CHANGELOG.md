@@ -26,6 +26,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   keeps the first one's has not been seen, so the run's advice now says to
   run once for each account when it names fewer accounts than were opened.
 
+- **Fidelity Direct no longer stops on a timestamp or a linked account in
+  the mailbox answer (#208, PR #285, thanks @MelleD).** A key such as
+  lastUpdated, lastLogin or linkedAccount was read as one that may name a
+  next page, so a harmless answer stopped every run. A key that may name a
+  page, lastPage, isLast, links or nextLink, still stops the list.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,
