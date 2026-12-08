@@ -707,7 +707,7 @@ def _get(page, url: str, accept: str) -> dict:
 
 
 def _list_page(page, url: str, what: str):
-    """(documents, totalSize) of one page of one account's list. A signed-
+    """(documents, totalSize, size) of one page of one account's list. A signed-
     out answer stops the run as one, anything else that is not that list
     stops the listing."""
     try:
@@ -730,7 +730,11 @@ def _list_page(page, url: str, what: str):
         raise ListStopped("%s holds no list this app can read" % what, kind="no readable list")
     if not isinstance(total, int) or isinstance(total, bool) or total < 0:
         raise ListStopped("%s gives no total this app can read" % what, kind="no readable total")
-    return docs, total
+    # The answer's own size, kept only as a count for a failure file. What
+    # it means beside totalSize is not known (#178).
+    size = j.get("size")
+    size = size if isinstance(size, int) and not isinstance(size, bool) and size >= 0 else None
+    return docs, total, size
 
 
 # What the last list read met, for a failure file (#178). Counts, and forms
@@ -791,25 +795,69 @@ def date_form(value) -> str:
     return "other"
 
 
-def _note_page(call: dict, n: int, docs: list, total, new_ids: int) -> None:
-    size = dict(call["pairs"]).get("pageSize", "")
-    _read.setdefault("pages", []).append({
-        "page_no": n, "page_size": int(size) if _DIGITS_RE.fullmatch(size) else -1,
-        "documents": len(docs), "total": total, "new_ids": new_ids})
+def _note_page(call: dict, account: int, n: int, docs: list, total, size,
+               new_ids: int) -> None:
+    """One page read. `account` is the account's place in the run's read,
+    1 for the first, never a number of the bank's. The page read last is
+    kept apart as well, since a failure file keeps only the first 20 pages
+    and the last is the one a stop was on."""
+    asked = dict(call["pairs"]).get("pageSize", "")
+    entry = {"account": account, "page_no": n,
+             "page_size": int(asked) if _DIGITS_RE.fullmatch(asked) else None,
+             "documents": len(docs), "size": size, "total": total, "new_ids": new_ids}
+    _read.setdefault("pages", []).append(entry)
+    _read["last_page"] = dict(entry)
+
+
+# The characters a document id or date of a form this app does not read is
+# made of, by class, and its length in steps. Each name is a word the
+# failure file keeps as written (paperpull_core.words), so a dot is a
+# period, a slash a forward line, an equals sign a double line, a space a
+# break between words, a dash a minus and an underscore an under line.
+_CHARACTER_CLASSES = (
+    ("period", "."), ("colon", ":"), ("forward_line", "/"), ("double_line", "="),
+    ("plus", "+"), ("between_words", " "), ("minus", "-"), ("under_line", "_"),
+    ("percent", "%"),
+)
+_LENGTHS = ((10, "one_to_ten"), (20, "eleven_to_twenty"), (40, "twenty_one_to_forty"),
+            (64, "forty_one_to_sixty_four"))
+
+
+def _note_characters(field: str, value) -> None:
+    """How many values of a form not read hold each class of character,
+    and how long they are, by class and by step, never the value."""
+    text = str(value)
+    found = {name for name, ch in _CHARACTER_CLASSES if ch in text}
+    if any(c.isalpha() for c in text):
+        found.add("letters")
+    if any(c.isdigit() for c in text):
+        found.add("numbers")
+    known = {ch for _, ch in _CHARACTER_CLASSES}
+    if any(not c.isalnum() and c not in known for c in text):
+        found.add("other")
+    for name in sorted(found):
+        _tally(field + "_characters", name)
+    length = next((name for most, name in _LENGTHS if len(text) <= most), "over_sixty_four")
+    _tally(field + "_length", length)
 
 
 def _note_rows(docs: list) -> None:
     states = _read.setdefault("read_states", {})
     for d in docs:
-        _tally("id_forms", id_form(d.get("docId")))
-        _tally("date_forms", date_form(d.get("docDate")))
+        ident, day = id_form(d.get("docId")), date_form(d.get("docDate"))
+        _tally("id_forms", ident)
+        _tally("date_forms", day)
+        if ident in ("other_characters", "too_many_characters"):
+            _note_characters("id", d.get("docId"))
+        if day == "other":
+            _note_characters("date", d.get("docDate"))
         if parse_date(d.get("docDate")):
             _read["dates_read"] = _read.get("dates_read", 0) + 1
         state = read_state(d)
         states[state] = states.get(state, 0) + 1
 
 
-def read_account(page, call: dict) -> List[dict]:
+def read_account(page, call: dict, account: int = 1) -> List[dict]:
     """Every document of one account, from the page's own page on, one
     page at a time. Whole only when its rows, told apart by docId, reach the
     answer's total. A page that repeats every id, ends early, changes the
@@ -819,9 +867,9 @@ def read_account(page, call: dict) -> List[dict]:
     total = None
     n = call["page_no"]
     for _ in range(MAX_PAGES):
-        docs, t = _list_page(page, with_page(call, n), what)
+        docs, t, size = _list_page(page, with_page(call, n), what)
         _note_rows(docs)
-        _note_page(call, n, docs, t, len({str(d.get("docId")) for d in docs
+        _note_page(call, account, n, docs, t, size, len({str(d.get("docId")) for d in docs
                                           if id_form(d.get("docId")) == "letters_and_numbers"}
                                          - set(seen)))
         if total is None:
@@ -897,8 +945,8 @@ def _read_rows(page, now: float) -> List[dict]:
     calls = list_calls(page)
     _read["accounts"] = len(calls)
     rows: List[dict] = []
-    for call in calls:
-        rows.extend(_row(d, call) for d in read_account(page, call))
+    for place, call in enumerate(calls, 1):
+        rows.extend(_row(d, call) for d in read_account(page, call, place))
     if rows and not any(r["state"] in (READ, UNREAD) for r in rows):
         raise NoReadFlag("no row of the Online-Archiv list says whether it was read")
     dated = [r for r in rows if r["date"]]

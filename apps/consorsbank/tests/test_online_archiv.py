@@ -778,3 +778,79 @@ def test_every_form_name_leaves_in_a_failure_file_as_it_was_written():
     for form in forms:
         for part in form.split("_"):
             assert words.shape(part) == part, form
+
+
+# -- review of 1eb34058: size, characters and lengths, and the page that stopped ----
+
+def test_each_page_entry_keeps_the_answers_own_size_and_the_accounts_place():
+    bank = Bank({ACCOUNT: [doc(1), doc(2), doc(3)],
+                 OTHER_ACCOUNT: [doc(7, account=OTHER_ACCOUNT)]})
+    site.collect_documents(Tab(bank, [list_call(page_size=2),
+                                      list_call(account=OTHER_ACCOUNT, page_size=2)]))
+    pages = site.last_read()["pages"]
+    assert [(p["account"], p["page_no"], p["documents"], p["size"], p["total"]) for p in pages] \
+        == [(1, 0, 2, 2, 3), (1, 1, 1, 1, 3), (2, 0, 1, 1, 1)]
+    assert site.last_read()["last_page"] == pages[-1]
+
+
+def test_an_answer_without_a_size_count_says_so():
+    class NoSize(Bank):
+        def answer(self, url):
+            res = Bank.answer(self, url)
+            res["json"]["size"] = "2"
+            return res
+    site.collect_documents(Tab(NoSize({ACCOUNT: [doc(1)]}), [list_call(page_size=2)]))
+    assert site.last_read()["pages"][0]["size"] is None
+
+
+def test_a_failure_file_names_the_characters_and_length_of_an_id_or_date_not_read(tmp_path):
+    docs = [doc(1), doc(2), doc(3)]
+    docs[0]["docId"] = "4021938402.v2"
+    bank = Bank({ACCOUNT: docs}, page_size=2)
+    app = _app(tmp_path, Tab(bank, [list_call(page_size=2)]), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    text, report = _failure(tmp_path)
+    read = report["extra"]["list_read"]
+    assert read["id_characters"] == {"letters": 1, "numbers": 1, "period": 1}
+    assert read["id_length"] == {"eleven_to_twenty": 1}
+    assert "date_characters" not in read
+    assert "4021938402" not in text and ".v2" not in text
+
+
+def test_a_date_of_another_form_is_described_by_its_characters():
+    docs = [doc(1), doc(2)]
+    for d in docs:
+        d["docDate"] = "Okt/2026+x_y=z"
+    with pytest.raises(site.ListStopped):
+        site.collect_documents(Tab(Bank({ACCOUNT: docs}), [list_call(page_size=2)]))
+    read = site.last_read()
+    assert read["stop"] == "no readable date"
+    assert read["date_characters"] == {"letters": 2, "numbers": 2, "forward_line": 2,
+                                       "plus": 2, "under_line": 2, "double_line": 2}
+    assert read["date_length"] == {"eleven_to_twenty": 2}
+
+
+def test_a_failure_file_keeps_the_page_that_stopped_a_long_list(tmp_path):
+    docs = [doc(n) for n in range(1, 26)]
+    bank = Bank({ACCOUNT: docs}, page_size=1)
+    bank.total[ACCOUNT] = 30
+    app = _app(tmp_path, Tab(bank, [list_call(page_size=1)]), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    text, report = _failure(tmp_path)
+    read = report["extra"]["list_read"]
+    assert read["stop"] == "ended before total"
+    assert len(read["pages"]) == 20
+    assert read["last_page"] == {"account": 1, "page_no": 25, "page_size": 1, "documents": 0,
+                                 "size": 0, "total": 30, "new_ids": 0}
+
+
+def test_every_character_and_length_name_leaves_as_it_was_written():
+    from paperpull_core import words
+    names = {n for n, _ in site._CHARACTER_CLASSES} | {n for _, n in site._LENGTHS}
+    names |= {"letters", "numbers", "other", "over_sixty_four", "last_page", "account",
+              "size", "id_characters", "id_length", "date_characters", "date_length"}
+    for name in names:
+        for part in name.split("_"):
+            assert words.shape(part) == part, name
