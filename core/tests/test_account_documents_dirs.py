@@ -1018,6 +1018,22 @@ def test_kept_names_that_cannot_be_read_fall_back_to_the_start(tmp_path, capsys,
     assert "for the first time" in _said(capsys)
 
 
+def test_a_cut_off_names_file_reads_as_nothing_known_and_the_run_goes_on(tmp_path, capsys):
+    # A file cut off as it was written, as by a power cut, is read as no
+    # file, so the names held at the start are the names known, and the
+    # next whole listing writes it whole again.
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k0", "k1"])
+    kept = app.paths.last_listing.with_name(listing.NAMES_FILE)
+    whole = kept.read_text(encoding="utf-8")
+    kept.write_text(whole[:len(whole) // 2], encoding="utf-8")
+    assert listing._kept_names(app) is None
+    _listing(app, gets=["k1"], writes=[("k2", "Sapphire 1234")])
+    assert "for the first time" in _said(capsys)
+    assert listing._kept_names(app) is not None, "written whole again"
+
+
 def test_kept_names_that_cannot_be_written_never_fail_the_listing(tmp_path, capsys, monkeypatch):
     from paperpull_core import listing
 

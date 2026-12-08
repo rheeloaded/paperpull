@@ -60,6 +60,7 @@ import secrets
 import string
 import textwrap
 
+from .characters import whole_json
 from .run_reporting import ListNotRead, under_panel
 from .storage import (aliases_on_unaliased_accounts, atomic_write_json, now_iso, spec,
                       unaliased_new_accounts, unmapped_new_accounts,
@@ -371,7 +372,7 @@ def _kept_names(app):
     as the last listing read whole kept them, or None when there is no such
     file or it cannot be read as one."""
     try:
-        got = json.loads(_names_path(app).read_text(encoding="utf-8"))
+        got = whole_json(json.loads(_names_path(app).read_text(encoding="utf-8")))
     except Exception:
         return None
     if not isinstance(got, dict):
