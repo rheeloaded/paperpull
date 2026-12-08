@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **AT&T keeps the bill history to one account and dates only bill buttons
+  (#287, thanks @watling777).** The history answers heard while the history
+  page loads were all taken for the account in focus, whatever account each
+  one named. When they name more than one account, none of them is used now,
+  and the bills showing on the page are read instead. On the page, a button
+  with a period on it that is not a bill, ahead of the bills, set the year
+  for every bill after it, so each could be dated a year out. Only a button
+  that reads as a bill is dated now, in Discover and in Download alike.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,
