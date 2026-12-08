@@ -146,6 +146,7 @@ def _saved(tmp_path):
     return sorted((tmp_path / "out").rglob("*.pdf"))
 
 
+@pytest.mark.usefixtures("quick")
 def test_a_row_whose_unread_mark_goes_is_not_downloaded_again(bank, tmp_path, monkeypatch):
     rows = [[t, d, True] for t, d, _ in TWO]
     page, state = bank(rows)
@@ -163,6 +164,7 @@ def test_a_row_whose_unread_mark_goes_is_not_downloaded_again(bank, tmp_path, mo
     "Jahreskontoauszug Ratenkredit", "Änderung der Allgemeinen Geschäftsbedingungen",
     "Ihre neue PIN", "Information zur Lastschrift", "Information zu Ihrer Zahlung",
 ])
+@pytest.mark.usefixtures("quick")
 def test_a_document_title_is_not_a_control_label(bank, tmp_path, monkeypatch, title):
     page, _ = bank([[title, "02.11.2026", False]] + TWO)
     assert _run(page, tmp_path, monkeypatch, "--all", "--yes") == 0

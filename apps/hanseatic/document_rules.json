@@ -14,7 +14,7 @@
       "summary": "Ertragsmitteilung"
     },
     {
-      "pattern": "steuer",
+      "pattern": "steuer(?!ung)",
       "summary": "Steuermitteilung"
     }
   ],

@@ -287,6 +287,7 @@ def test_an_open_dropped_for_the_prompt_is_opened_once_more_and_then_the_run_sto
     assert len(_each_file_holds_its_own_pdf(tmp_path)) == 3
 
 
+@pytest.mark.usefixtures("quick")
 def test_a_row_whose_link_names_an_action_is_left_and_the_rest_are_taken(
         bank, tmp_path, monkeypatch, capsys):
     page, _ = bank()
@@ -301,6 +302,7 @@ def test_a_row_whose_link_names_an_action_is_left_and_the_rest_are_taken(
     assert page.evaluate("window.delivered") == [0, 2]
 
 
+@pytest.mark.usefixtures("quick")
 def test_a_row_both_plain_and_in_a_form_is_left_and_counted_once_each(
         bank, tmp_path, monkeypatch, capsys):
     """B and a copy of B inside a form share one identity. Neither is taken,
@@ -318,6 +320,7 @@ def test_a_row_both_plain_and_in_a_form_is_left_and_counted_once_each(
     assert page.evaluate("window.delivered") == [0, 2]
 
 
+@pytest.mark.usefixtures("quick")
 def test_a_listed_document_that_gains_a_twin_is_left_not_missing(
         bank, tmp_path, monkeypatch, capsys):
     page, state = bank()
@@ -332,6 +335,7 @@ def test_a_listed_document_that_gains_a_twin_is_left_not_missing(
     assert "2026-11-02" in out and "by hand" in out
 
 
+@pytest.mark.usefixtures("quick")
 def test_download_again_after_a_clean_run_saves_every_document_again(
         bank, tmp_path, monkeypatch, capsys):
     """A Download again fetches each document's own file once more. Its own

@@ -137,3 +137,8 @@ def test_a_statement_series_with_a_hole_still_shows_its_gap(tmp_path):
 ])
 def test_tax_words_win_over_mitteilung(tmp_path, title, summary):
     assert _filed(_app(tmp_path), title) == (storage.TAX, summary)
+
+
+def test_a_title_about_steering_is_no_tax_document(tmp_path):
+    """Steuerung is not Steuer, so Kartensteuerung files as it did before."""
+    assert _filed(_app(tmp_path), "Kartensteuerung in der App") == (storage.OTHER, "Document")

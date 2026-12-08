@@ -33,6 +33,10 @@ const ASK = %(ask)s;
 const AFTER = "%(after)s";
 const DIRECT = "%(direct)s";
 const ROWS = %(rows)s;
+// LATE, ms after the prompt goes when the held open delivers after all, 0
+// for never. DROP, a row whose open delivers nothing.
+const LATE = %(late)s;
+const DROP = "%(drop)s";
 const store = window.sessionStorage;
 function bump(name) { store[name] = String(Number(store[name] || 0) + 1); }
 function deliver(tag) {
@@ -63,7 +67,10 @@ function leave() {
   if (AFTER === 'verify') location.href = '/de/verify';
   if (AFTER === 'route') { history.pushState({}, '', '/de/start'); showStart(); }
 }
-function prompt() {
+function prompt(title) {
+  // The bank builds each open's PDF afresh, so the late one is not the
+  // same file byte for byte as the one opened again.
+  if (LATE) setTimeout(() => deliver(title + ' (held)'), 600 + LATE);
   if (document.querySelector('[role=dialog]')) return;
   const dialog = document.createElement('div');
   dialog.setAttribute('role', 'dialog');
@@ -87,8 +94,9 @@ function append(title, date) {
     if (store.first && !store.approved) {
       if (DIRECT === 'signin') { store.approved = '1'; location.href = '/de/register/sign-in'; return; }
       if (DIRECT === 'verify') { store.approved = '1'; location.href = '/de/verify'; return; }
-      if (ASK) { prompt(); return; }
+      if (ASK) { prompt(title); return; }
     }
+    if (title === DROP) return;
     deliver(title);
     store.first = '1';
   };
@@ -151,16 +159,21 @@ def bank():
              "rows": [["Kontoauszug 10/2026", "03.11.2026"],
                       ["Kontoauszug 09/2026", "03.10.2026"]],
              "link": "/de/postbox", "label": "Postbox", "form": "", "slow": 0,
-             "forward": True, "served": []}
+             "forward": True, "late": 0, "drop": "", "bounce": False, "served": []}
 
     def serve(route):
         path = urlsplit(route.request.url).path
         state["served"].append(path)
-        if path == "/de/postbox":
+        if path == "/de/postbox" and state["bounce"]:
+            # A Postbox link that only ever leads back to the start page,
+            # under a new query each time.
+            body = "<script>location.replace('/de/start?r=' + Date.now());</script>"
+        elif path == "/de/postbox":
             body = POSTBOX % {"pdf": state["pdf"], "prompt": PROMPT,
                               "ask": "true" if state["ask"] else "false",
                               "after": state["after"], "direct": state["direct"],
-                              "rows": json.dumps(state["rows"])}
+                              "rows": json.dumps(state["rows"]),
+                              "late": state["late"], "drop": state["drop"]}
         elif path == "/de/register/sign-in":
             body = SIGN_IN % {"forward": "true" if state["forward"] else "false"}
         elif path == "/de/verify":
@@ -207,6 +220,7 @@ def _opened(page) -> int:
     return int(page.evaluate("Number(sessionStorage.opens || 0)"))
 
 
+@pytest.mark.usefixtures("quick")
 def test_discover_opens_the_postbox_from_the_start_page(bank):
     page, _ = bank
     page.goto("https://meine.hanseaticbank.de/de/start")
@@ -216,6 +230,7 @@ def test_discover_opens_the_postbox_from_the_start_page(bank):
     assert _opened(page) == 0
 
 
+@pytest.mark.usefixtures("quick")
 @pytest.mark.parametrize("link, label, form", [
     # A message's own address, whose open marks it read and downloads it.
     ("/de/postbox/4711", "Postbox", ""),
@@ -238,6 +253,7 @@ def test_only_the_postbox_itself_is_opened(bank, link, label, form):
     assert state["served"] == ["/de/start"]
 
 
+@pytest.mark.usefixtures("quick")
 def test_a_postbox_link_inside_a_form_is_not_pressed(bank):
     page, state = bank
     state.update(link="/de/konto", label="Konto",
@@ -248,6 +264,7 @@ def test_a_postbox_link_inside_a_form_is_not_pressed(bank):
     assert state["served"] == ["/de/start"]
 
 
+@pytest.mark.usefixtures("quick")
 def test_a_sign_in_page_is_never_moved(bank):
     page, state = bank
     page.goto("https://meine.hanseaticbank.de/de/register/sign-in")
@@ -317,6 +334,7 @@ def test_an_open_that_goes_straight_to_a_sign_in_or_code_page_is_waited_for(
     _all_saved_once(page, tmp_path, THREE)
 
 
+@pytest.mark.usefixtures("quick")
 def test_a_run_that_starts_on_the_sign_in_page_stops_as_before(bank, tmp_path):
     page, state = bank
     state.update(forward=False)
@@ -327,6 +345,7 @@ def test_a_run_that_starts_on_the_sign_in_page_stops_as_before(bank, tmp_path):
     assert not (tmp_path / "x.pdf").exists()
 
 
+@pytest.mark.usefixtures("quick")
 def test_two_service_notices_of_one_day_are_both_kept_without_their_numbers(
         bank, tmp_path, monkeypatch):
     page, state = bank
@@ -345,6 +364,7 @@ def test_two_service_notices_of_one_day_are_both_kept_without_their_numbers(
         r[0].encode() for r in rows}
 
 
+@pytest.mark.usefixtures("quick")
 def test_diagnose_presses_nothing_on_the_start_page(bank):
     """Diagnose reads the page the person left open, and a Postbox link is
     no exception."""
@@ -353,3 +373,40 @@ def test_diagnose_presses_nothing_on_the_start_page(bank):
     with pytest.raises(site.ListStopped, match="Open the Postbox"):
         site.collect_documents(page, expand=False)
     assert state["served"] == ["/de/start"]
+
+
+def test_a_held_open_left_by_a_route_still_owes_its_download(bank, tmp_path, monkeypatch):
+    """The page routes to its start page and back after the approval, which
+    ends no request, and the held open delivers after the row was opened
+    again and saved. It is never taken for the next row, whose own open
+    brings nothing here. The run stops, and the file saved last goes to
+    Manual Review, since nothing tells which of the two it holds."""
+    page, state = bank
+    state.update(ask=True, after="route", rows=THREE, late=6500, drop=THREE[2][0])
+    page.goto("https://meine.hanseaticbank.de/de/postbox")
+    try:
+        result = _run_all(page, tmp_path, monkeypatch)
+    except SystemExit as stop:
+        result = ("stopped", stop.code)
+    assert result != 0
+    out = tmp_path / "out"
+    by_day = {"%s-%s-%s" % (d[6:], d[3:5], d[:2]): title for title, d in THREE}
+    kept = [p for p in _saved(tmp_path) if "Manual Review" not in p.parts]
+    for saved in kept:
+        held = saved.read_bytes().rsplit(b"%", 1)[1].strip().decode()
+        # Every file outside Manual Review holds its own row's document.
+        assert held == by_day[saved.name[:10]], (saved.name, held)
+    assert [p.name[:10] for p in kept] == ["2026-11-03"]
+    assert list(out.rglob("Manual Review/*.pdf"))
+    # The third row is never opened while the second's held open may come.
+    assert _opened(page) == 3
+
+
+def test_a_postbox_link_is_pressed_once_for_a_page_whatever_its_query(bank, monkeypatch):
+    """A start page whose address changes its query on each visit is still
+    one page, and its Postbox link is pressed once in a wait."""
+    page, state = bank
+    state.update(bounce=True)
+    page.goto("https://meine.hanseaticbank.de/de/start?r=0")
+    assert not site.wait_for_postbox_approval(page, timeout_seconds=9)
+    assert state["served"].count("/de/postbox") == 1

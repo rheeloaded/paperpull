@@ -268,7 +268,7 @@ def wait_for_postbox_approval(page, timeout_seconds: Optional[float] = None,
 
     `seen["left"]` is set once the wait sees the tab on any address other
     than the Postbox, a page loaded or one routed inside the page alike, so
-    the caller knows the page an open was made on is gone."""
+    the caller knows the tab left the page an open was made on."""
     if timeout_seconds is None:
         timeout_seconds = APPROVAL_WAIT_SECONDS
     seen = {} if seen is None else seen
@@ -288,14 +288,15 @@ def wait_for_postbox_approval(page, timeout_seconds: Optional[float] = None,
                         and not detect_security_challenge(page)
                         and page.get_by_role("tablist").first.is_visible()):
                     return True
-            elif (page.url or "") not in pressed_on:
-                where = page.url or ""
+            elif path not in pressed_on:
                 shown, pressed = _reach(page)
                 if pressed:
-                    # Only a press spends this address's one try. A code
-                    # page, or a start page whose links are not drawn yet,
-                    # is tried again on the next look.
-                    pressed_on.add(where)
+                    # Only a press spends this page's one try, by its path,
+                    # so a query or fragment that changes on each visit
+                    # earns no other. A code page, or a start page whose
+                    # links are not drawn yet, is tried again on the next
+                    # look.
+                    pressed_on.add(path)
                 if shown:
                     continue
             page.wait_for_timeout(500)
@@ -814,7 +815,10 @@ class Catcher:
       before it (loose).
     - The tab loading a new page (loads) ends every open of the page before
       it, so an open the bank held for its confirmation owes nothing once
-      the bank has left that page, for its start page or a sign-in (#277)."""
+      the bank has left that page, for its start page or a sign-in (#277).
+      A route inside the page ends nothing, so such an open still owes its
+      download, and the next row waits one whole delivery window after the
+      save for it (routed_at). One that comes is a stray."""
 
     def __init__(self, page):
         self.page = page
@@ -830,6 +834,9 @@ class Catcher:
         self.excused = 0
         # How many pages the tab has loaded, counted for its main frame only.
         self.loads = 0
+        # When the last row whose held open was left only by a route inside
+        # the page was saved, while that open may still deliver.
+        self.routed_at = None
         page.on("download", self._heard)
         page.on("domcontentloaded", self._loaded)
 
@@ -885,6 +892,18 @@ class Catcher:
         self.check_copies()
         if self.strays:
             raise ListStopped(STRAY)
+        if self.unanswered and self.routed_at is not None:
+            # A held open whose page was left only by a route inside it may
+            # still deliver. The next row is opened only once a whole
+            # delivery window after the last save has passed with nothing
+            # heard. A download in it is a stray, and the file saved last
+            # is set aside for it.
+            self.listen(max(0.0, self.routed_at + DELIVERY_WINDOW_SECONDS - time.monotonic()),
+                        until=lambda: self.strays > 0)
+            self.routed_at = None
+            if self.strays:
+                raise ListStopped(STRAY)
+            self.unanswered = 0
         if self.unanswered:
             raise ListStopped(HELD)
 
@@ -933,7 +952,7 @@ def download_document(page, document_id, path, catcher=None):
             return False
         # opened_again, the row was opened once more after an approval.
         # pressed_again, that left two opens of it owed.
-        approved = opened_again = pressed_again = False
+        approved = opened_again = pressed_again = routed = False
         loads = catcher.loads
         seen = {}
         deadline = time.monotonic() + DELIVERY_WINDOW_SECONDS
@@ -961,12 +980,18 @@ def download_document(page, document_id, path, catcher=None):
                 if row is None:
                     raise ListStopped(
                         "The previously listed document is missing from the Postbox.")
-                if catcher.loads != loads or seen.get("left"):
-                    # The page the held open was made on is gone, the bank
-                    # having left it after the approval, by a page load or a
-                    # route inside the page, so it owes nothing, and this
-                    # open alone is owed.
+                if catcher.loads != loads:
+                    # A page loaded since the held open was made, so its
+                    # page is gone and it owes nothing, and this open alone
+                    # is owed.
                     catcher.unanswered = 0
+                elif seen.get("left"):
+                    # The tab left the Postbox by a route inside the page,
+                    # which ends no request the held open started. Its debt
+                    # stays, and no download of it is taken for a copy. The
+                    # next row waits a whole delivery window after this
+                    # one's save (Catcher.ready).
+                    routed = True
                 else:
                     # Two opens of this one document are now owed, the held
                     # one and this, and whichever comes second is its other
@@ -1000,6 +1025,8 @@ def download_document(page, document_id, path, catcher=None):
         catcher.copies = []
         raise ListStopped(TWO)
     intake.save_download_as(catcher.taken[0], path)
+    if routed and catcher.unanswered:
+        catcher.routed_at = time.monotonic()
     if pressed_again:
         # The copy is this row's other copy only when it is this file byte
         # for byte. Otherwise it is a stray, and nothing of this row is kept.

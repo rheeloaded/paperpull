@@ -22,3 +22,14 @@ SETTLE = 1.5
 def short_windows(monkeypatch):
     monkeypatch.setattr(site, "DELIVERY_WINDOW_SECONDS", WINDOW, raising=False)
     monkeypatch.setattr(site, "SETTLE_SECONDS", SETTLE, raising=False)
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    """Shorter still, for a test whose page delivers each open at once and
+    never late or twice, so no window's length is what it proves. A run
+    still listens before its first open and after its last, only briefly,
+    and a page is given a moment to draw its Postbox link."""
+    monkeypatch.setattr(site, "DELIVERY_WINDOW_SECONDS", 0.6, raising=False)
+    monkeypatch.setattr(site, "SETTLE_SECONDS", 0.4, raising=False)
+    monkeypatch.setattr(site, "LINK_WAIT_SECONDS", 0.5, raising=False)
