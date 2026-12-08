@@ -265,7 +265,7 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        print(f"Sign in, open Postbox, select Alle Dokumente, keep the window open, then {after_sign_in()}.")
+        print(f"Sign in, keep the window open, then {after_sign_in()}. The run opens Postbox itself.")
 
     def cmd_login(self):
         """Check the browser that was opened for manual sign-in."""
@@ -287,7 +287,7 @@ class App:
         elif site.is_postbox(page):
             print("Connected to Openbank Postbox.")
         else:
-            print("Open Postbox in the Openbank browser and keep that tab open.")
+            print("Connected to Openbank. A run opens Postbox in this tab itself.")
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:

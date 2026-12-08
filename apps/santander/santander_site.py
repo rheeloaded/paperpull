@@ -256,41 +256,95 @@ def is_postbox(page) -> bool:
             and url.fragment.rstrip("/") == urlsplit(URLS["postbox"]).fragment)
 
 
+SIGNED_OUT = ("Openbank shows its sign-in page. Sign in there yourself, keep the "
+              "window open, and run this again.")
+# How long the Postbox may take to show its dated groups once it is asked
+# for, and how long its rows must then hold still before the list is read.
+# The portal draws the Postbox before its documents arrive (#291).
+POSTBOX_WAIT_MS = 20000
+SETTLE_MS = 1000
+_POLL_MS = 250
+
+
 def open_postbox(page) -> None:
-    """Open the known Postbox route from a signed-in Openbank page."""
+    """Send a signed-in Openbank tab to the Postbox by its fixed address on
+    meine.openbank.de, the route a live run reached it by (#291).
+    Nothing on the page is pressed, no link, menu, tab or filter. A tab already on the
+    Postbox is left as it is. A signed-out tab, or one showing a code
+    prompt, is left where it is and the run stops and says why."""
     if is_postbox(page):
         return
     if looks_signed_out(page):
-        raise SessionExpired("Sign in to Openbank and open Postbox.")
+        raise SessionExpired(SIGNED_OUT)
     if detect_security_challenge(page):
-        raise ListStopped("Resolve the Openbank prompt before opening Postbox.")
+        raise ListStopped("Resolve the Openbank prompt in the browser, then run this again.")
+    address = URLS["postbox"]
+    if not is_safe_url(address):
+        raise ListStopped("The Postbox address is not on meine.openbank.de, so the tab "
+                          "was not sent there.")
     try:
-        page.goto(URLS["postbox"], wait_until="domcontentloaded", timeout=15000)
+        page.goto(address, wait_until="domcontentloaded", timeout=15000)
     except Exception:
         raise ListStopped("Could not open the Openbank Postbox.") from None
 
 
-def _postbox(page):
-    if not is_postbox(page):
-        if looks_signed_out(page):
-            raise SessionExpired("Sign in to Openbank and open Postbox.")
-        raise ListStopped("Open Postbox in the signed-in Openbank window.")
+def _shown(page) -> tuple:
+    """How many dated groups and rows the Postbox shows now."""
     postbox = page.locator(POSTBOX + ":visible")
-    try:
-        postbox.wait_for(timeout=10000)
-    except Exception:
-        raise ListStopped("The Openbank Postbox did not load.") from None
+    return (postbox.locator(GROUP + ":visible").count(),
+            postbox.locator(f"{GROUP}:visible {ROW}:visible").count())
+
+
+def _wait_for_documents(page, settle: bool) -> None:
+    """Wait until the Postbox shows its dated groups, and with `settle` until
+    their rows have held still for SETTLE_MS, so a list still arriving is not
+    read as whole. Ends on a sign-in page at once, and after POSTBOX_WAIT_MS
+    with no groups, naming what is on screen in place of the list."""
+    deadline = time.monotonic() + POSTBOX_WAIT_MS / 1000
+    last, since = None, 0.0
+    while True:
+        if looks_signed_out(page):
+            raise SessionExpired(SIGNED_OUT)
+        if not is_postbox(page):
+            raise ListStopped("Open Postbox in the signed-in Openbank window.")
+        now = time.monotonic()
+        shown = _shown(page)
+        if shown[0]:
+            if shown != last:
+                last, since = shown, now
+            if not settle or now - since >= SETTLE_MS / 1000:
+                return
+            if now >= deadline:
+                raise ListStopped("The Postbox list kept changing, so it was not read. "
+                                  "Run this again once the page is still.")
+        elif now >= deadline:
+            break
+        page.wait_for_timeout(_POLL_MS)
+    # Nothing came. Say what is on screen in its place.
+    if detect_security_challenge(page):
+        raise ListStopped("Resolve the Openbank prompt in the browser, then run this again.")
+    postbox = page.locator(POSTBOX + ":visible")
+    if not postbox.count():
+        raise ListStopped("The Openbank Postbox did not load.")
+    _check_all_documents(postbox)
+    raise ListStopped("No dated document groups were visible. Clear any Postbox filters.")
+
+
+def _check_all_documents(postbox) -> None:
+    """The Postbox must read Alle Dokumente with no filter. The run does not
+    press the tab or the filter, it stops and says what to choose."""
     active = postbox.locator(f"{NAVIGATION} {ACTIVE} > button")
     if active.count() != 1 or active.inner_text().strip() != ALL_DOCUMENTS:
-        raise ListStopped("Select Alle Dokumente in Postbox and clear any filters.")
+        raise ListStopped("Select Alle Dokumente in Postbox and clear any filters, "
+                          "then run this again.")
     if postbox.get_by_role("checkbox", checked=True).count():
-        raise ListStopped("Clear the Postbox checkbox filter before continuing.")
-    # The portal can render the Postbox before its document request returns.
-    groups = postbox.locator(GROUP + ":visible")
-    try:
-        groups.first.wait_for(timeout=10000)
-    except Exception:
-        raise ListStopped("No dated document groups were visible. Clear any Postbox filters.") from None
+        raise ListStopped("Clear the Postbox checkbox filter, then run this again.")
+
+
+def _postbox(page, settle: bool = False):
+    _wait_for_documents(page, settle)
+    postbox = page.locator(POSTBOX + ":visible")
+    _check_all_documents(postbox)
     area = page.locator(POSTBOX_AREA)
     # A control inside a document row belongs to that document, its own
     # menu say, and says nothing of a further page.
@@ -303,8 +357,8 @@ def _postbox(page):
     return postbox
 
 
-def _documents(page):
-    postbox = _postbox(page)
+def _documents(page, settle: bool = False):
+    postbox = _postbox(page, settle)
     groups = postbox.locator(GROUP + ":visible")
     identities = set()
     for group in groups.all():
@@ -350,7 +404,9 @@ def leaves_alone(title: str) -> bool:
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    return [document for _, document in _documents(page)
+    # The list is read once its rows hold still. A download reads it again
+    # without the pause, and still stops when its rows no longer match.
+    return [document for _, document in _documents(page, settle=True)
             if keep is None or keep(document["date"])]
 
 

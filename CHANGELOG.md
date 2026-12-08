@@ -141,6 +141,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   neighboring month's statement can still pass it. A second copy of a row
   opened again is let go only when it is that row's file byte for byte. The
   Pilot report shows each document's kind and never its title.
+- **Santander 1Plus Visa Card opens the Postbox itself (#291, thanks
+  @MelleD).** A run on a signed-in Openbank page other than the Postbox
+  stopped while reading the list, so the Postbox had to be opened by hand
+  first. The run now sends that tab to the Postbox by its address on
+  meine.openbank.de, presses nothing on the way, and waits until the dated
+  rows have loaded and stopped changing before it reads them. A sign-in page
+  that shows up instead stops the run at once and says to sign in, and a
+  Postbox set to another tab or a filter stops it with what to choose.
+  Diagnose still reads only the page you left open.
 - **Sparkasse Pforzheim Calw presses a Postfach page button once more when
   the first press never began, and every press that does not go through
   says what it was waiting on (#175).** On 0.71.0, with the longer press

@@ -97,6 +97,16 @@ PDFS = {"a-nov": pdf_of("card A november"), "b-nov": pdf_of("card B november"),
         "big": pdf_of("big")}
 
 
+REAL_SETTLE_MS = getattr(site, "SETTLE_MS", 1000)
+
+
+@pytest.fixture(autouse=True)
+def short_settle(monkeypatch):
+    """The fixture Postbox is drawn at once, so its rows need hold still only
+    briefly. The test of a list arriving in two steps keeps the real pause."""
+    monkeypatch.setattr(site, "SETTLE_MS", 300, raising=False)
+
+
 @pytest.fixture(scope="module")
 def browser():
     with sync_playwright() as pw:
@@ -558,3 +568,148 @@ def test_the_failure_file_holds_no_card_title_or_name_of_the_page(open_postbox, 
 def test_the_help_says_no_command_is_unbuilt():
     import santander_docs
     assert "not built" not in santander_docs.build_parser().format_help()
+
+
+# -- the run opens the Postbox itself (#291) ---------------------------------
+
+DASHBOARD_URL = "https://meine.openbank.de/olb/#/dashboard"
+
+
+def on_the_dashboard(page, on_arrival=""):
+    """Moves the Postbox tab to the signed-in dashboard, with the Postbox's
+    groups hidden, and runs `on_arrival` once the tab is sent back to it."""
+    page.goto(DASHBOARD_URL)
+    page.evaluate("""script => {
+      document.querySelector('#groups').hidden = true;
+      window.addEventListener('hashchange', () => { (0, eval)(script); }, {once: true});
+    }""", on_arrival)
+    return page
+
+
+def test_a_postbox_whose_groups_arrive_in_two_steps_is_read_whole(open_postbox, monkeypatch):
+    """The portal may draw one date group before the rest. A list read at the
+    first group would be called whole with documents missing."""
+    monkeypatch.setattr(site, "SETTLE_MS", REAL_SETTLE_MS, raising=False)
+    page = on_the_dashboard(open_postbox(), """
+      const groups = document.querySelector('#groups');
+      const later = groups.lastElementChild;
+      later.hidden = true;
+      setTimeout(() => { groups.hidden = false; }, 150);
+      setTimeout(() => { later.hidden = false; }, 600);
+    """)
+    site.open_postbox(page)
+    assert [d["date"] for d in site.collect_documents(page)] == [
+        "2026-11-15", "2026-11-15", "2026-10-15"]
+
+
+def test_a_navigation_tab_drawn_late_is_not_read_as_another_tab(open_postbox):
+    page = on_the_dashboard(open_postbox(), """
+      const tabs = document.querySelector('ul[class*="postboxNavigation__wrapper___"]');
+      const parent = tabs.parentNode;
+      tabs.remove();
+      setTimeout(() => { parent.prepend(tabs); }, 300);
+      setTimeout(() => { document.querySelector('#groups').hidden = false; }, 150);
+    """)
+    site.open_postbox(page)
+    assert len(site.collect_documents(page)) == 3
+
+
+def test_a_postbox_that_turns_into_the_sign_in_form_stops_as_signed_out(open_postbox):
+    """A session that ran out shows the sign-in form where the Postbox was
+    asked for. That is said as a sign-in, soon, not as an empty Postbox or
+    a filter after the whole wait."""
+    page = on_the_dashboard(open_postbox(), """
+      setTimeout(() => {
+        const form = document.createElement('form');
+        form.innerHTML = '<input type="password" name="pin">';
+        document.body.append(form);
+      }, 200);
+    """)
+    site.open_postbox(page)
+    with pytest.raises(site.SessionExpired, match="Sign in"):
+        site.collect_documents(page)
+
+
+def test_groups_that_never_come_stop_the_list_within_the_bound(open_postbox, monkeypatch):
+    monkeypatch.setattr(site, "POSTBOX_WAIT_MS", 1500)
+    page = on_the_dashboard(open_postbox())
+    site.open_postbox(page)
+    with pytest.raises(site.ListStopped, match="No dated document groups"):
+        site.collect_documents(page)
+
+
+def test_the_postbox_address_is_checked_before_the_tab_is_sent(open_postbox, monkeypatch):
+    page = on_the_dashboard(open_postbox())
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+    monkeypatch.setitem(site.URLS, "postbox",
+                        "https://meine.openbank.de.elsewhere.invalid/olb/#/communications/postbox")
+    with pytest.raises(site.ListStopped):
+        site.open_postbox(page)
+    assert page.url == DASHBOARD_URL
+    assert asked == []
+
+
+def test_a_code_prompt_on_the_dashboard_is_left_as_it_is(open_postbox):
+    page = on_the_dashboard(open_postbox())
+    page.evaluate("document.body.insertAdjacentHTML('beforeend', '<p>Bitte TAN eingeben</p>')")
+    with pytest.raises(site.ListStopped, match="prompt"):
+        site.open_postbox(page)
+    assert page.url == DASHBOARD_URL
+
+
+def test_a_tab_already_on_the_postbox_is_not_sent_anywhere(open_postbox):
+    page = open_postbox()
+    page.evaluate("window.stayed = true")
+    site.open_postbox(page)
+    assert page.url == POSTBOX_URL
+    assert page.evaluate("window.stayed") is True
+
+
+def test_a_postbox_opened_on_another_tab_says_to_choose_alle_dokumente_and_presses_nothing(
+        open_postbox, run, capsys):
+    page = on_the_dashboard(open_postbox(active="Ungelesen"), """
+      document.querySelector('#groups').hidden = false;
+    """)
+    page.evaluate("""() => document.addEventListener('click',
+        event => window.clicks.push('pressed:' + event.target.textContent), true)""")
+    with pytest.raises(SystemExit):
+        run(page, "--discover")
+    assert "Alle Dokumente" in capsys.readouterr().out
+    assert page.url == POSTBOX_URL
+    assert page.evaluate("window.clicks") == []
+
+
+def test_a_whole_run_from_the_dashboard_presses_only_download_buttons(open_postbox, run):
+    page = on_the_dashboard(open_postbox(), """
+      setTimeout(() => { document.querySelector('#groups').hidden = false; }, 250);
+    """)
+    assert run(page, "--all", "--yes") == 0
+    assert len(saved(run.out)) == 3
+    assert sorted(page.evaluate("window.clicks")) == ["a-nov", "a-oct", "b-nov"]
+
+
+FULL_CARD = "4000 1234 5678 4821"
+
+
+def test_no_card_number_of_the_pdf_or_the_row_reaches_a_name_a_record_or_a_line(
+        open_postbox, run, capsys, monkeypatch):
+    """The bank's PDF prints the whole card number, which is saved as the bank
+    made it. Nothing else the run writes or says carries it, and a file's
+    name carries not even the row's masked last four."""
+    full = {key: pdf_of(f"card {FULL_CARD} {key}") for key in ("a-nov", "b-nov", "a-oct")}
+    page = open_postbox()
+    page.evaluate("pdfs => Object.assign(window.PDFS, pdfs)", full)
+    on_the_dashboard(page, "document.querySelector('#groups').hidden = false;")
+    assert run(page, "--all", "--yes") == 0
+    said = capsys.readouterr().out + capsys.readouterr().err
+    pdfs = list(run.out.rglob("*.pdf"))
+    assert len(pdfs) == 3
+    digits = FULL_CARD.replace(" ", "")
+    for path in run.out.rglob("*"):
+        assert "4821" not in path.name and "7350" not in path.name
+        if path.is_file() and path.suffix.lower() != ".pdf":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            assert FULL_CARD not in text and digits not in text, path.name
+    assert FULL_CARD not in said and digits not in said
+    assert "4821" not in said and "7350" not in said
