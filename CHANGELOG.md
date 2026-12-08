@@ -19,6 +19,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   with a period on it that is not a bill, ahead of the bills, set the year
   for every bill after it, so each could be dated a year out. Only a button
   that reads as a bill is dated now, in Discover and in Download alike.
+- **Amazon looks once below the oldest year its period menu offers (#282,
+  thanks @OberstK).** The walk back through the years ended at that oldest
+  year and took the order list as read whole, so a menu that left out older
+  years with orders would have hidden them. When that oldest year has
+  orders, the year below it is now opened once and only looked at. An
+  order placed before the menu's oldest year shows the menu is short, and
+  the walk reads on until the first year with none. Anything else, a page
+  that does not draw or one that shows newer orders, ends the walk where it
+  ended before, with nothing stopped and nothing recorded.
 - **Bank of America takes an account with no statement once two others
   prove the bank answers each account alone (#276, thanks @GalmWing).**
   When the statements page shows every account at once, an account none of
