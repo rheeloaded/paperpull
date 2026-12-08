@@ -424,16 +424,15 @@ class App:
         print(f"\nRead the {shown} invoice(s) the Republic Services tab shows.")
         print("Only the service account and the page of invoices that tab shows are read.")
         if site.LAST.get("pager"):
-            # Never pressed. The invoices shown are recorded, and the list
-            # is not called whole, since older ones may be on another page,
-            # so the listing stays noted as one that stopped.
+            # Never pressed. The invoices shown are recorded, and every run
+            # that lists says older ones on another page are not read.
             print("\n!! The page shows a control for more invoices, which this app does not")
             print("   press yet. Only the invoices on this page are listed, and older ones")
             print("   are not read. Please say so on issue #286.")
-        else:
-            # The whole list the tab shows is in, and only now may a Resume
-            # that carries on from it call the run finished.
-            listing.read_whole(self)
+        # The whole list the tab shows is in, which is all this app reads,
+        # and only now may a Resume that carries on from it call the run
+        # finished.
+        listing.read_whole(self)
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             dates = sorted(d.date for d in docs if d.date)

@@ -277,11 +277,14 @@ def test_discover_records_each_invoice_by_its_number_and_calls_the_list_whole(ru
     assert "Read the 2 invoice(s)" in capsys.readouterr().out
 
 
-def test_a_page_with_a_control_for_more_is_recorded_and_not_called_whole(run, capsys):
+def test_a_page_with_a_control_for_more_is_recorded_and_said_to_be_one_page(run, capsys):
+    """The control is never pressed. What the tab shows is the list this
+    app reads, so it is noted whole, and every listing says older invoices
+    on another page are not read."""
     run.holder["tab"] = Tab([dict(GOOD, pagers=1)])
     run("--discover")
     assert len(_known(run.out)) == 2
-    assert json.loads((run.out / "last-listing.json").read_text())["complete"] is False
+    assert json.loads((run.out / "last-listing.json").read_text())["complete"] is True
     assert "does not\n   press yet" in capsys.readouterr().out
 
 
