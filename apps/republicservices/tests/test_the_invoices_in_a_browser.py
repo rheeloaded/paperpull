@@ -297,10 +297,36 @@ def test_a_file_that_was_in_the_folder_before_is_left(staged):
 
 
 @pytest.mark.parametrize("control, more", [
-    ('<button type="button">Load more</button>', True),
+    ('<button type="button">Load more invoices</button>', True),
     ('<a href="#">View all invoices</a>', True),
+    ('<a href="#">Older invoices</a>', True),
+    ('<button type="button">Next page</button>', True),
+    ('<button type="button">Load more</button>', False),
     ('<a href="#">Learn more about recycling</a>', False),
+    ('<nav><a href="#">Invoice History</a></nav>', False),
+    ('<a href="#">View all alerts</a>', False),
+    ('<a href="#">See all services</a>', False),
 ])
-def test_a_control_for_more_anywhere_on_the_page_is_counted(tab, control, more):
+def test_only_a_control_for_more_invoices_counts_anywhere_on_the_page(tab, control, more):
     tab.load(page_html().replace("<main>", "<main><footer>%s</footer>" % control))
     assert site.read_listing(tab, wait_ms=2000).pager is more
+
+
+@pytest.mark.parametrize("control, more", [
+    ('<a href="#">Learn more about AutoPay</a>', False),
+    ('<a href="#">View all alerts</a>', False),
+    ('<button type="button">Pay now</button>', False),
+    ('<nav><button type="button">1</button><button type="button">2</button>'
+     '<button type="button">Next</button></nav>', True),
+    ('<button type="button">Load more</button>', True),
+])
+def test_in_the_invoices_panel_a_bare_more_is_no_pager(tab, control, more):
+    tab.load(page_html(extra=control))
+    assert site.read_listing(tab, wait_ms=2000).pager is more
+
+
+def test_diagnose_names_each_control_counted_as_one_for_more(tab):
+    tab.load(page_html(extra='<button type="button">Next page</button>'
+                             '<a href="#">Learn more about AutoPay</a>'))
+    report = site.survey(tab)
+    assert report["pagers"] == 1 and report["pager_labels"] == ["Next page"]

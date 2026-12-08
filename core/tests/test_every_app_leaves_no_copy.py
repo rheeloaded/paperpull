@@ -721,7 +721,8 @@ TAKES_NOTHING = {
                         "more with no redirect followed. The download the same press begins is "
                         "only ended (see observes_only), and the file the browser wrote for it "
                         "in the app's folder, new or changed since the press or an exact copy "
-                        "of the bytes taken, is deleted unread, taken, refused or failed alike "
+                        "of the bytes taken (a file of the same size is read only to compare), "
+                        "is deleted and nothing of it kept, taken, refused or failed alike "
                         "(_drop_browser_copies)",
     "spectrum": "every Internet statement is the PDF in the page's own GraphQL answer, matched to "
                 "the Blob the page made of it, and every Mobile statement is its page printed with "

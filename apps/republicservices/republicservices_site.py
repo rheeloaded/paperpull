@@ -373,10 +373,15 @@ POLL_MS = 250
 # are never pressed. Words of a row are handed back only for invoice rows.
 _ROWS_JS = r"""() => {
   const NUMBER = /^[0-9]{4}-[0-9]{9}$/;
-  const PAGER = /^(?:.*\b(?:next|previous|prev|older|newer|earlier|later|more|show all|view all|see all|all invoices)\b.*|[0-9]{1,3}|[<>‹›«»←→]+)$/i;
-  // Outside the invoices' own panel only words that can mean more invoices
-  // count, so a page's "Learn more" never reads as a control for more.
-  const MORE = /\b(?:load more|show more|view more|see more|more invoices|older invoices|older|next page|previous page|view all|see all|show all|all invoices|invoice history)\b/i;
+  // In the invoices' own panel: a page number, an arrow, or a control
+  // whose whole words are a step through pages, or words about more of
+  // the invoices or bills. A bare "more", as in "Learn more about AutoPay",
+  // is not one.
+  const PAGER = /^(?:[0-9]{1,3}|[<>‹›«»←→]+|next|previous|prev|older|newer|earlier|later|first|last|more|(?:go to )?(?:next|previous|prev|first|last) page|page [0-9]{1,3}|.*\b(?:next|previous) page\b.*|.*\b(?:load|show|view|see) more\b.*|.*\b(?:more|older|earlier|previous|all) (?:invoices|bills)\b.*)$/i;
+  // Anywhere else on the page only words about paging through the invoices
+  // or bills count, so a "Learn more", an "Invoice History" link or a "View
+  // all alerts" never reads as a control for more.
+  const MORE = /\b(?:(?:load|show|view|see) more (?:invoices|bills)|(?:more|older|earlier|previous) (?:invoices|bills)|(?:view|see|show) all (?:invoices|bills)|next page|previous page)\b/i;
   const CONTROLS = 'a, button, [role="button"], [role="link"], input[type="button"], input[type="submit"]';
   const roots = [];
   const visit = (root) => {
@@ -423,6 +428,7 @@ _ROWS_JS = r"""() => {
     if (r.other && r.table && tables.includes(r.table)) odd += 1;
   }
   let pagers = 0;
+  const counted = [];
   const seen = new Set();
   for (const table of tables) {
     const panel = table.closest('[role="tabpanel"]') || table.parentElement || table;
@@ -431,7 +437,7 @@ _ROWS_JS = r"""() => {
       seen.add(c);
       const texts = label(c);
       if (texts.some(t => NUMBER.test(t))) continue;
-      if (texts.some(t => PAGER.test(t))) pagers += 1;
+      if (texts.some(t => PAGER.test(t))) { pagers += 1; counted.push(texts[0]); }
     }
   }
   if (tables.length) {
@@ -441,11 +447,12 @@ _ROWS_JS = r"""() => {
         seen.add(c);
         const texts = label(c);
         if (texts.some(t => NUMBER.test(t))) continue;
-        if (texts.some(t => MORE.test(t))) pagers += 1;
+        if (texts.some(t => MORE.test(t))) { pagers += 1; counted.push(texts[0]); }
       }
     }
   }
-  return {rows: kept, tables: tables.length, odd: odd, pagers: pagers, password: password};
+  return {rows: kept, tables: tables.length, odd: odd, pagers: pagers, password: password,
+          pager_labels: counted.slice(0, 10).map(t => t.slice(0, 80))};
 }"""
 
 _MONTHS = {m.lower(): i + 1 for i, m in enumerate(_MONTH_NAMES)}
@@ -666,6 +673,10 @@ def _close_all(pages: list) -> bool:
 # A file the browser is still writing.
 _PARTIAL = (".crdownload", ".tmp", ".part")
 COPY_WAIT_SECONDS = 5.0
+# How long a download that began is waited for to show in the folder, and
+# how long a file that will not delete is tried again.
+LATE_SECONDS = 3.0
+RETRY_SECONDS = 3.0
 
 
 def _stamp(path):
@@ -709,23 +720,39 @@ def _drop_browser_copies(dl_dir, before: dict, data: bytes = b"", began: bool = 
         made = [p for p in here if before.get(p.name, ()) != _stamp(p)]
         busy = any(p.name.lower().endswith(_PARTIAL) for p in made)
         waited = monotonic() - started
-        if waited < wait_seconds and (busy or (began and not made and waited < 1.0)):
+        if waited < wait_seconds and (busy or (began and not made and waited < LATE_SECONDS)):
             sleep(0.1)
             continue
-        dropped = 0
+        ours = []
         for p in here:
-            ours = p in made
-            if not ours and data:
+            mine = p in made
+            if not mine and data:
                 try:
-                    ours = p.stat().st_size == len(data) and p.read_bytes() == data
+                    mine = p.stat().st_size == len(data) and p.read_bytes() == data
                 except OSError:
-                    ours = False
-            if ours:
+                    mine = False
+            if mine:
+                ours.append(p)
+        dropped, left = 0, ours
+        # A file the browser still holds open cannot be deleted on Windows,
+        # so one that will not go is tried again for a moment.
+        give_up = monotonic() + RETRY_SECONDS
+        while left:
+            held = []
+            for p in left:
                 try:
                     p.unlink()
                     dropped += 1
-                except OSError:
+                except FileNotFoundError:
                     pass
+                except OSError:
+                    held.append(p)
+            left = held
+            if not left or monotonic() >= give_up:
+                break
+            sleep(0.2)
+        if left:
+            log.info("%d file(s) the browser wrote for the press could not be deleted", len(left))
         return dropped
 
 
@@ -1042,6 +1069,10 @@ def survey(page, dwell_ms: int = 2000) -> dict:
         report["invoice_tables"] = int(state.get("tables") or 0)
         report["other_rows"] = int(state.get("odd") or 0)
         report["pagers"] = int(state.get("pagers") or 0)
+        # The words of each control counted as one for more, so a control
+        # misread as one can be named from one Diagnose. They are written
+        # through the word list, as every word of the detailed file is.
+        report["pager_labels"] = [str(t) for t in (state.get("pager_labels") or [])][:10]
         report["cells"] = cell_shapes(state)
     except Exception as e:
         report["rows_error"] = type(e).__name__

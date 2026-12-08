@@ -26,10 +26,11 @@ number. The storage is matched by its shape, not its exact name, which the
 recording hid, and will be pinned once a run on an account shows it. That
 the digits in the file name are the invoice number is read from the
 recording's shape too, and the first Pilot confirms it. The tab is closed
-again, and a download the browser starts with it is canceled and the file
-the browser wrote for it in PaperPull's own download folder is deleted
-unread, whether the invoice was saved or not, so nothing lands in your own
-Downloads folder. If the invoice is no longer on the list as it was
+again, and a download the browser starts with it is canceled. The file the
+browser wrote for it in PaperPull's own download folder is deleted, whether
+the invoice was saved or not, so nothing lands in your own Downloads
+folder. Nothing of it is kept. Only a file of the same size as the PDF
+taken is read, to tell whether it is a copy of it. If the invoice is no longer on the list as it was
 listed, nothing is pressed and the run stops, so run Pilot or Run All to
 read the list again. A link the page has turned off is not pressed, and
 that invoice waits for the next run.

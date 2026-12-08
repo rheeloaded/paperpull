@@ -727,7 +727,17 @@ class App:
         print("PILOT RESULTS - inspect these before approving a full run")
         print("=" * 70)
         problems = []
+        # An invoice is named by its date and kind, never its number, and
+        # two of one date and kind (two service accounts) by which of them
+        # it is, in the order listed.
+        alike: dict = {}
         for d in docs:
+            alike[(d.date, d.category)] = alike.get((d.date, d.category), 0) + 1
+        seen: dict = {}
+        for d in docs:
+            seen[(d.date, d.category)] = seen.get((d.date, d.category), 0) + 1
+            n, of = seen[(d.date, d.category)], alike[(d.date, d.category)]
+            name = f"{d.date} {d.category}" + (f" ({n} of {of})" if of > 1 else "")
             rec = self.progress.get(d.key) or {}
             state = rec.get("state", "?")
             print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
@@ -738,9 +748,9 @@ class App:
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
             if saved_copy.tried(self, d.key):
-                problems.append(f"{d.date} {d.category}: {saved_copy.tried(self, d.key)}")
+                problems.append(f"{name}: {saved_copy.tried(self, d.key)}")
             if state != State.COMPLETED.value:
-                problems.append(f"{d.date} {d.category}: {state} - {rec.get('notes', '')}")
+                problems.append(f"{name}: {state} - {rec.get('notes', '')}")
         print("\n" + "-" * 70)
         if problems:
             print("Needs attention:")

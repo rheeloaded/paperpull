@@ -495,3 +495,64 @@ def test_an_exact_copy_of_the_bytes_taken_is_deleted_even_if_it_was_there(tmp_pa
 
 def test_no_folder_means_nothing_to_delete():
     assert site._drop_browser_copies(None, {}, b"x") == 0
+
+
+def test_a_file_held_open_is_tried_again_and_then_deleted(tmp_path, monkeypatch):
+    before = site._entries(tmp_path)
+    held = tmp_path / "301234567890_x.pdf"
+    held.write_bytes(b"%PDF- new")
+    tries = []
+    real = Path.unlink
+
+    def unlink(self, *a, **k):
+        tries.append(self.name)
+        if len(tries) < 3:
+            raise PermissionError("held by the browser")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(site, "sleep", lambda s: None)
+    assert site._drop_browser_copies(tmp_path, before, wait_seconds=0.2) == 1
+    assert len(tries) == 3 and not held.exists()
+
+
+def test_a_file_that_stays_held_is_said_without_its_name(tmp_path, monkeypatch, caplog):
+    before = site._entries(tmp_path)
+    (tmp_path / "301234567890_0412001234567_20260315.pdf").write_bytes(b"%PDF- new")
+
+    def unlink(self, *a, **k):
+        raise PermissionError("held by the browser")
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(site, "RETRY_SECONDS", 0.3)
+    caplog.set_level("INFO")
+    assert site._drop_browser_copies(tmp_path, before, wait_seconds=0.2) == 0
+    said = " ".join(r.getMessage() for r in caplog.records)
+    assert "1 file(s) the browser wrote for the press could not be deleted" in said
+    assert "0412" not in said and "301234567890" not in said
+
+
+def test_a_download_that_shows_late_is_waited_for(tmp_path, monkeypatch):
+    before = site._entries(tmp_path)
+    late = tmp_path / "late.pdf"
+    calls = []
+
+    def sleep(seconds):
+        calls.append(seconds)
+        if len(calls) == 3:
+            late.write_bytes(b"%PDF- late")
+    monkeypatch.setattr(site, "sleep", sleep)
+    assert site._drop_browser_copies(tmp_path, before, began=True) == 1
+    assert not late.exists()
+
+
+def test_two_invoices_of_one_date_and_kind_are_told_apart_in_the_pilot_report(
+        run, monkeypatch, capsys):
+    run.holder["tab"] = Tab([state((ONE, "03/15/2026", "$1.00"), (TWO, "03/15/2026", "$2.00"))])
+    _taking(monkeypatch, lambda n: text_pdf(["Invoice " + (TWO if n == ONE else ONE),
+                                              "Invoice date 03/15/2026"]))
+    run("--pilot")
+    said = capsys.readouterr().out
+    assert "Needs attention:" in said, said[-3000:]
+    attention = said[said.index("Needs attention:"):]
+    assert "2026-03-15 Statement (1 of 2): " in attention
+    assert "2026-03-15 Statement (2 of 2): " in attention
+    assert ONE not in attention and TWO not in attention
