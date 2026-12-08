@@ -1771,26 +1771,43 @@ _WAITED_ON = tuple((re.compile(p), word) for p, word in (
     (r"element is not enabled$", "not enabled"),
     (r"element is outside of the viewport$", "off screen"),
     (r"element was detached from the dom, retrying$", "detached"),
-    (r"performing click action$", "unsure"),
 ))
+
+# A line saying Playwright began or finished its press, which nothing older
+# in the account can be read past.
+_DISPATCHED = re.compile(r"(performing click action|click action done)$")
+
+# waited_on's other answers, for the word census.
+_WAITED_ON_ELSE = ("unsure", "not found", "no call log", "unknown")
 
 
 def waited_on(error) -> str:
     """One word of ours for what Playwright's account of a press that did
     not go through says it was waiting on when its time ran out, for the
-    failure file. "not found" when the control never resolved, "no call
-    log" when there is no account, and "unknown" for an account in words
-    not known here."""
+    failure file. The account is read newest first. Its newest line that
+    names a state is the word only when every line after it is one of
+    Playwright's own waits before a press (_BEFORE_A_PRESS). A line after
+    it that says the press began, or that is in words not known here, makes
+    it "unsure", since a renamed press line could stand there. "not found"
+    when the control never resolved, "no call log" when there is no
+    account, and "unknown" for an account that names no state."""
     try:
         lines = _account(str(error or ""))
     except Exception:
         return "unknown"
     if lines is None:
         return "no call log"
+    strange = False
     for line in reversed(lines):
-        for pattern, word in _WAITED_ON:
-            if pattern.match(line):
-                return word
+        word = next((w for pattern, w in _WAITED_ON if pattern.match(line)), None)
+        if word is not None:
+            return "unsure" if strange else word
+        if _DISPATCHED.match(line):
+            return "unsure"
+        if not any(p.match(line) for p in _BEFORE_A_PRESS):
+            strange = True
+    if strange:
+        return "unknown"
     if lines and not any(line.startswith("locator resolved to ") for line in lines) and all(
             re.match(r"waiting for (locator|frame_locator|get_by_[a-z_]+)\(", line) for line in lines):
         return "not found"

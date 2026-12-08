@@ -96,3 +96,25 @@ def test_nothing_of_the_page_leaves_and_the_word_survives_shaping(lines):
     for made_up in ("zorvex", "quillan", "brandt", "13", "postfach", "veil"):
         assert made_up not in flat
     assert shape_tree({"stopped": {"facts": facts}}) == {"stopped": {"facts": facts}}
+
+
+def test_a_line_not_known_here_after_a_state_reads_unsure():
+    # The review's probe of #175. A later Playwright that renamed its line
+    # for the press it makes must not let an older state choose the word,
+    # since an app presses again only for a state.
+    text = account("  - element is not stable", "- retrying click action", "  - waiting 20ms",
+                   "- dispatching click", "- clicked")
+    assert pressing.waited_on(TimeoutError(text)) == "unsure"
+    assert pressing.playwrights_word(TimeoutError(text)) == "unsure"
+
+
+def test_a_press_begun_after_a_state_reads_unsure():
+    text = account("  - element is not stable", "- retrying click action",
+                   "- element is visible, enabled and stable", "- performing click action")
+    assert pressing.waited_on(TimeoutError(text)) == "unsure"
+
+
+def test_only_playwrights_own_waits_may_follow_the_state():
+    text = account("  - element is not visible", "- retrying click action", "  - waiting 500ms",
+                   "- waiting for element to be visible, enabled and stable")
+    assert pressing.waited_on(TimeoutError(text)) == "not visible"

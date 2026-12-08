@@ -493,7 +493,10 @@ def test_every_word_a_press_writes_into_a_failure_file_comes_through():
                 if arg.arg == "step" and isinstance(default, ast.Constant):
                     found.add(default.value)
     found |= {"tag", "role", "label"}
-    assert {"something on the page is over the control", "over_it", "press a control"} <= found
+    # What a press that did not go through waited on, kept under "why" (#175).
+    found |= {word for _pattern, word in pressing._WAITED_ON} | set(pressing._WAITED_ON_ELSE)
+    assert {"something on the page is over the control", "over_it", "press a control",
+            "not still", "no call log"} <= found
     changed = sorted(s for s in found if W.shape(s) != s)
     assert not changed, "these would leave as their shape: %s" % changed
 

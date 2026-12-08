@@ -606,7 +606,9 @@ def _turn(page, target, config=None, shown=None):
                  "trying it once more", target, _waited_on(stop))
         now = _after_a_press_not_made(page, target)
         if now["number"] == target:
-            return now
+            # The first press landed late. Its page is read once it has
+            # loaded, as a press's own page is, and as that page number.
+            return _settled(page, target)
         if now["number"] != shown:
             raise ListStopped("The Postfach page changed while its page press was held.") from None
         _press_turn(page, target, path)
@@ -636,8 +638,8 @@ def _waited_on(stop):
 
 def _after_a_press_not_made(page, target):
     """The page once the pager button for `target` has been scrolled to and
-    the page given RETRY_WAIT_MS, as _settled reads it. Scrolling presses
-    nothing, and a button that cannot be scrolled to is left for the press
+    the page given RETRY_WAIT_MS and any load it started has finished, as
+    _settled reads it. Scrolling presses nothing, and a button that cannot be scrolled to is left for the press
     and its checks to refuse."""
     try:
         page.locator('%s[value="%d"]' % (PAGER_CSS, target)).first.scroll_into_view_if_needed(
@@ -648,6 +650,12 @@ def _after_a_press_not_made(page, target):
         page.wait_for_timeout(RETRY_WAIT_MS)
     except Exception:
         pass
+    # A load the first press started late is waited for as a press's own
+    # navigation is, so a page still coming in is never read in part.
+    try:
+        page.wait_for_load_state("load", timeout=15000)
+    except Exception:
+        raise ListStopped("The Postfach page did not finish loading.") from None
     return _settled(page)
 
 
