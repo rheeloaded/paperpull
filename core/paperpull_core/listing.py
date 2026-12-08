@@ -59,7 +59,7 @@ import textwrap
 
 from .run_reporting import ListNotRead, under_panel
 from .storage import (atomic_write_json, now_iso, spec, unmapped_new_accounts,
-                      unmatched_account_folders)
+                      unmatched_account_aliases, unmatched_account_folders)
 
 COMPLETE = "complete"
 STOPPED = "stopped"
@@ -187,6 +187,7 @@ def read_whole(app) -> None:
     nothing about the rest, so a scoped listing puts back what the note
     said before it began, and no note when there was none."""
     _say_unmatched_folders(app)
+    _say_unmatched_aliases(app)
     _say_new_accounts(app)
     if not scoped(app):
         at = now_iso()
@@ -225,6 +226,27 @@ def _say_unmatched_folders(app) -> None:
              "documents folder. A site that renamed an account is the most likely reason. "
              "Write each name in the map as the Account column of the document index has it."
              % (which, spec().provider))
+
+
+def _say_unmatched_aliases(app) -> None:
+    """Say when an entry of account_aliases (#281) names no account the
+    app has listed, the sign of an account the site renamed, whose files
+    would otherwise quietly carry the site's new name. By count, never by
+    the account's name or its alias, and never the reason a listing
+    fails, as _say_unmatched_folders says it of the account map."""
+    try:
+        records = getattr(getattr(app, "discovery", None), "data", None) or {}
+        unmatched, entries = unmatched_account_aliases(records.values())
+    except Exception as e:
+        log.info("could not compare account_aliases with the list: %s", e)
+        return
+    if unmatched:
+        which = ("The name in account_aliases is for" if entries == 1 else
+                 "%d of the %d names in account_aliases are for" % (unmatched, entries))
+        _say("%s no account %s has listed, so such an account's files carry the name "
+             "the site gives it. A site that renamed an account is the most likely reason. "
+             "Write each account in the map as the Account column of the document index "
+             "has it." % (which, spec().provider))
 
 
 def _say_new_accounts(app) -> None:

@@ -334,9 +334,11 @@ TERMINAL = {"Completed", "PDF Verified", "No Receipt Available", "Canceled"}
 
 # Settings that name this computer. Another machine has its own folders, its
 # own profiles and its own browser, so these never travel, and an import
-# never writes them, whatever a file says.
+# never writes them, whatever a file says. account_aliases stays with them,
+# as the account map does, since it is one person's names for their
+# accounts on this computer (#281).
 MACHINE_KEYS = ("output_dir", "profile_dir", "cdp_url", "browser", "documents_dir",
-                "account_documents_dirs")
+                "account_documents_dirs", "account_aliases")
 # The control panel's File names tab writes these, and no config.example.json
 # lists them.
 NAMING_KEYS = ("filename_pattern", "filename_pattern_receipts",

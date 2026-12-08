@@ -366,3 +366,38 @@ def test_an_own_save_offers_that_app_alone(apps):
 def test_a_save_that_changed_nothing_offers_nothing(apps):
     save({"app": "target", "scope": "own", "pattern": "{date} {number}"})
     assert save({"app": "target", "scope": "own", "pattern": "{date} {number}"})["changed"] == []
+
+
+# -- account_aliases (#281) ------------------------------------------------------
+
+def _alias(d: Path, aliases) -> None:
+    written = cfg(d)
+    written["account_aliases"] = aliases
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+
+
+def test_the_preview_names_an_account_by_its_alias(apps):
+    _alias(apps["chase"], {"x1234": "Everyday Card"})
+    d = preview({"app": "chase", "pattern": "{provider}/{account}/{date} {kind}"})
+    assert d["names"][0]["new"] == "Chase/Everyday Card/2026-02-28 Statement.pdf"
+
+
+def test_a_preview_under_a_map_a_run_refuses_names_the_account_as_listed(apps):
+    _alias(apps["chase"], {"x1234": "Card", "y5678": "card"})
+    d = preview({"app": "chase", "pattern": "{provider}/{account}/{date} {kind}"})
+    assert d["names"][0]["new"] == "Chase/x1234/2026-02-28 Statement.pdf"
+
+
+def test_the_folder_a_document_belongs_in_is_the_one_its_alias_names(apps):
+    """What the Move and its counts ask, so an aliased document already in
+    its alias's folder is where it belongs."""
+    d = apps["chase"]
+    written = cfg(d)
+    written.update(filename_pattern="{account}/{date} {kind}",
+                   account_aliases={"x1234": "Everyday Card"})
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    record = {"date": "2026-02-28", "category": "Statement", "account": "x1234"}
+    assert app_module._pattern_folder({"dir": str(d)}, "primary", record) == "Everyday Card"
+    written.pop("account_aliases")
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    assert app_module._pattern_folder({"dir": str(d)}, "primary", record) == "x1234"

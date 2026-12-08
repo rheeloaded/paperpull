@@ -682,6 +682,10 @@ are still found, but a Move no longer brings them to a new documents folder.
 one sign-in a documents folder of its own, credit cards apart from
 checking say, see
 [file naming](docs/file-naming.md#a-documents-folder-for-each-account).
+`"account_aliases"` gives each account the name `{account}` writes in a
+file naming pattern, `Blue Card 1111` for a site's `Blue Card (...1111)`
+say, and Rename moves the files saved before, see
+[file naming](docs/file-naming.md#a-name-of-your-own-for-each-account).
 
 ## Moving to another computer
 

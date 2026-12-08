@@ -75,6 +75,16 @@ MOST_FOLDERS = 3
 # file name could never hold it, as storage makes every name safe.
 _FOLDER = "\x00"
 
+# The name {account} renders for each account, from account_aliases in an
+# app's config (#281), keyed by the account's name as the account map
+# compares it (storage.account_name). load_config sets it for a run, and
+# fields_of reads it, so a download and Rename name a file alike. Only the
+# name changes. A record keeps the account as the site lists it, its key
+# among them, so an alias added later never has a document downloaded
+# again, and Rename moves each file to its new name.
+ALIASES_KEY = "account_aliases"
+_ACCOUNT_ALIASES: dict = {}
+
 
 class PatternError(ValueError):
     """A pattern that cannot be used, with where and why."""
@@ -340,15 +350,106 @@ def _folders_problem(nodes) -> Optional[str]:
     return None
 
 
+def set_account_aliases(aliases) -> None:
+    """The aliases {account} renders for this run, as read_account_aliases
+    took them, {} for none. load_config sets them for every config it
+    reads, so no alias of one config outlives it."""
+    global _ACCOUNT_ALIASES
+    _ACCOUNT_ALIASES = dict(aliases or {})
+
+
+def account_aliases() -> dict:
+    """The aliases this run names files with (set_account_aliases)."""
+    return dict(_ACCOUNT_ALIASES)
+
+
+def alias_of(account: str, aliases: Optional[dict] = None) -> str:
+    """The name {account} renders for `account`, its alias when the map
+    names it, compared as the account map compares names, else the
+    account as it is. `aliases` left out is this run's map."""
+    mapped = _ACCOUNT_ALIASES if aliases is None else aliases
+    if not account or not mapped:
+        return account
+    from .storage import account_name
+    return mapped.get(account_name(account), account)
+
+
+def read_account_aliases(raw) -> tuple:
+    """account_aliases as a config holds them, read for naming (#281).
+
+    Returns (aliases, entry, why). `aliases` maps each account, its name as
+    the account map compares it (storage.account_name), to the name
+    {account} renders, and is {} for none and for a map that cannot be
+    used. When it cannot, `entry` is the place in the map of the first
+    entry that keeps it from being used, 0 for the map as a whole, and
+    `why` says why, never with an account's name or an alias in it, since
+    both are the person's own.
+
+    Every entry has to be usable, or none is used. An alias that could not
+    be one folder's name as it stands, empty, off one line, with a
+    character a file name cannot hold, a dot or a space at an end, a name
+    Windows keeps for a device, or longer than a pattern's folder may be,
+    is refused rather than made safe, since two aliases made safe could
+    become one name. So are two accounts given one alias, compared without
+    case as Windows and a Mac compare folder names, since their documents
+    would share a folder and Rename could not tell whose a file is, and
+    one account named twice with two aliases."""
+    if raw is None or raw == {}:
+        return {}, 0, ""
+    if not isinstance(raw, dict):
+        return {}, 0, "it is not a mapping of account names to the names files carry"
+    import unicodedata
+    from .run_reporting import on_one_line
+    from .storage import FOLDER_MAX, _folder_name, account_name
+    aliases: dict = {}
+    place: dict = {}
+    taken: dict = {}
+    for n, (key, value) in enumerate(raw.items(), 1):
+        if not isinstance(key, str) or not on_one_line(key):
+            return {}, n, "its account's name holds a line break or another control character"
+        account = account_name(key)
+        if not account:
+            return {}, n, "it names no account"
+        if not isinstance(value, str):
+            return {}, n, "its name is not text"
+        if not on_one_line(value):
+            return {}, n, "its name holds a line break or another control character"
+        alias = unicodedata.normalize("NFC", value.strip())
+        if not alias:
+            return {}, n, "its name is empty"
+        if _folder_name(alias) != alias:
+            return {}, n, (
+                "its name could not be a folder's name as it stands. A name may not hold "
+                '/ \\ : * ? " < > or |, start or end with a dot or a space, be a name '
+                "Windows keeps for a device such as CON, or be longer than %d characters"
+                % FOLDER_MAX)
+        if account in aliases:
+            if aliases[account].casefold() != alias.casefold():
+                return {}, n, ("it names the same account as entry %d, with another name"
+                               % place[account])
+            continue
+        folded = alias.casefold()
+        if folded in taken:
+            return {}, n, ("it gives an account the name entry %d gives another account, and "
+                           "their documents would share one folder" % place[taken[folded]])
+        aliases[account] = alias
+        place[account] = n
+        taken[folded] = account
+    return aliases, 0, ""
+
+
 def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",
               provider: str = "", owner: str = "", part=None,
-              receipts: bool = False) -> dict:
+              receipts: bool = False, aliases: Optional[dict] = None) -> dict:
     """The naming fields for one document.
 
     `record` is the app's own record, an object or a dict, and anything it
     does not have is simply empty. The arguments are what the app passes
     today, and they win, because they are what today's names are built
-    from and the defaults must not change a single one."""
+    from and the defaults must not change a single one. {account} is the
+    name account_aliases gives the record's account, from `aliases` or,
+    left out, from the config the run loaded (#281), and the account as
+    the record has it when no alias names it."""
     def get(*names):
         for name in names:
             if isinstance(record, dict):
@@ -373,7 +474,7 @@ def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",
                          else get("category", "document_type")),
         "summary": summary or get("summary"),
         "number": get("order_number", "document_id"),
-        "account": get("account"),
+        "account": alias_of(get("account"), aliases),
         "total": get("total"),
         "store": get("store_info"),
         "type": get("purchase_type"),
@@ -384,7 +485,8 @@ def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",
 
 
 def preview(pattern: str, record, *, provider: str, owner: str = "",
-            receipts: bool = False, document_type: str = "") -> str:
+            receipts: bool = False, document_type: str = "",
+            aliases: Optional[dict] = None) -> str:
     """A document's name under `pattern`, the way a run would build it,
     without binding an app. For the control panel's preview. A pattern that
     puts files in folders gives the folders first, each followed by a /, as
@@ -393,7 +495,9 @@ def preview(pattern: str, record, *, provider: str, owner: str = "",
 
     Only for a pattern somebody wrote. Under the default the kind is what
     the app passed at the time, which is not in the record, and the name
-    already on disk is the preview."""
+    already on disk is the preview. `aliases` is the account's
+    account_aliases as read_account_aliases takes them, {} or None for
+    none, so a preview never uses a map some run loaded before."""
     from .storage import file_name_of, title_case
     date = ""
     summary = ""
@@ -403,7 +507,8 @@ def preview(pattern: str, record, *, provider: str, owner: str = "",
     fields = fields_of(record, date=(date or "0000-00-00").strip(),
                        summary=title_case(summary or "Purchase"),
                        kind=document_type, provider=provider,
-                       owner=(owner or "").strip(), receipts=receipts)
+                       owner=(owner or "").strip(), receipts=receipts,
+                       aliases=aliases or {})
     name = file_name_of(render_path(pattern, fields))
     return "%s/%s" % (name.folder, name) if name.folder else str(name)
 
@@ -418,7 +523,7 @@ def fill_rates(records, receipts: bool = False) -> dict:
         if not isinstance(r, dict):
             continue
         n += 1
-        f = fields_of(r, receipts=receipts, provider="x")
+        f = fields_of(r, receipts=receipts, provider="x", aliases={})
         for name in FIELDS:
             if name == "owner":
                 continue

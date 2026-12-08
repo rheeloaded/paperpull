@@ -9,6 +9,20 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **A name of your own for each account in file names (#281, thanks
+  @appchamp).** `"account_aliases"` in a config.json gives each account,
+  named as the site lists it, the name `{account}` writes in a file naming
+  pattern, so one pattern files every provider's cards alike. Only the
+  name changes, so nothing is downloaded again, and Rename moves the files
+  saved before. An account the map leaves out keeps its site name. A map
+  with an entry that cannot be a folder's name, or that gives two accounts
+  one name, stops the run and says which entry by its place, never by
+  name. A run says by count when an entry names no account the provider
+  listed. The map stays on its computer and with its person. See
+  [file naming](docs/file-naming.md#a-name-of-your-own-for-each-account).
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,

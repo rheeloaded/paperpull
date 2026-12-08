@@ -5801,7 +5801,8 @@ async def api_naming_preview(request: Request):
                     pattern, r, provider=provider, owner=cfg.get("owner") or "",
                     receipts=(kind == "receipts"),
                     document_type=(str(r.get("document_type") or "Receipt")
-                                   if kind == "receipts" else ""))
+                                   if kind == "receipts" else ""),
+                    aliases=_aliases_of(naming, cfg))
             except Exception:
                 new = current
         names.append({"current": current, "new": new})
@@ -6467,6 +6468,21 @@ def _kind_folders_of(meta: dict, account: str) -> bool:
     return _config_of(meta, account).get("kind_folders", True) is not False
 
 
+def _aliases_of(naming, cfg: dict) -> dict:
+    """The names a config's account_aliases gives its accounts' files, as a
+    run takes them (core naming.read_account_aliases, #281), so a preview
+    and the folder a document belongs in are the ones a run names. {} for
+    a map a run refuses, and for a core from before it."""
+    read = getattr(naming, "read_account_aliases", None)
+    if read is None or not isinstance(cfg, dict):
+        return {}
+    try:
+        aliases, _entry, why = read(cfg.get(getattr(naming, "ALIASES_KEY", "account_aliases")))
+    except Exception:
+        return {}
+    return {} if why else aliases
+
+
 def _pattern_folder(meta: dict, account: str, record: dict) -> Optional[str]:
     """The folders the account's file naming pattern files a record's
     document in, "Online" or "2026/Checking 1111", as a run builds them
@@ -6493,7 +6509,8 @@ def _pattern_folder(meta: dict, account: str, record: dict) -> Optional[str]:
             pattern, record, provider=_provider_name(d), owner=cfg.get("owner") or "",
             receipts=(kind == "receipts"),
             document_type=(str(record.get("document_type") or "Receipt")
-                           if kind == "receipts" else ""))
+                           if kind == "receipts" else ""),
+            aliases=_aliases_of(naming, cfg))
     except Exception:
         return None
     return named.rpartition("/")[0]
