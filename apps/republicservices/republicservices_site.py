@@ -1,53 +1,101 @@
-"""Republic Services' site, as far as this first shell knows it.
+"""Republic Services' site, as far as one recording shows it.
 
 When the site changes, repair this file only.
 
-STATUS, NOT BUILT (#286). This is the shell a tester signs in with and
-Records in. It opens Republic Services' site in a browser profile of its
-own, the person signs in there themselves, and Record and Diagnose watch the
-tab they leave open. Which page lists invoices, how two service accounts
-under one sign-in are told apart, and how an invoice's PDF arrives are not
-known, and nothing here guesses at them. Discover and every download raise
-NotBuilt, which says to Record one trip to a document, since a recording is
-what the real app is written from (docs/testing-a-provider.md).
+STATUS, built from crazyhorse90210's recording of 2026-12-08 (#286), not
+yet run against an account. What the recording showed is marked RECORDED,
+and what this app does where it showed nothing is marked NOT SHOWN.
 
-What this shell does know is how to tell a sign-in page, by its address or a
-password field. The request names only the site, www.republicservices.com,
-so the sign-in window opens at its root and the person goes to sign in from
-there. The address words below are the usual ones for a sign-in page, not
-measured on this site, and only ever make a page read as signed out. The
-password field notices any sign-in form they miss. It knows no shape of a
-signed-in page, so it never says a session is signed in. That waits for the
-recording.
+RECORDED
+  * The invoices are a table on a page of the signed-in site, inside an
+    open shadow root, in the shown panel of a list of four tabs. Each row
+    holds three cells. The first cell holds one control, a link drawn as a
+    button, whose only words are the invoice number, four digits, a dash and
+    nine digits (INVOICE_NUMBER_RE). The other two cells hold words the
+    recording does not keep.
+  * Pressing that control opens a new tab, and the tab goes to the invoice's
+    PDF on Amazon S3, an address signed for a while (a presigned GET), of
+    the shape
+        https://<bucket>.s3.<region>.amazonaws.com/pdfs/<year>/<Month>/
+            <folder>/<12 digits>_<13 digits>_<8 digits>.pdf?X-Amz-...
+    where the bucket's name ends in twelve digits and that same region. The
+    browser began a download of that address as well. Nothing on
+    republicservices.com was asked by the press.
+  * The 13 digits are as many as the invoice number's own. That they ARE
+    the invoice number without its dash is INFERRED, not shown, since the
+    recording masks digits. This app reads them so (PDF_PATH_RE), and an
+    address whose middle part is not the pressed invoice's number is never
+    taken, so a wrong inference stops every invoice and saves nothing
+    wrong. The tester is asked to confirm it on the first Pilot.
+  * The bucket is matched by its shape, three words and twelve digits and
+    the host's region, not by its name, since the recording masks it. Once
+    a live run shows the twelve digits are Republic Services' own account,
+    pin them here.
+
+NOT SHOWN, and so refused or left alone
+  * The page's address and the tab's name. Nothing is opened by address.
+    The person leaves the invoices showing in the Republic Services tab
+    and the run reads that tab.
+  * The words of a row's other two cells. Exactly one of them has to read
+    as a date (DATE_FORMS) and at most one as an amount, or the listing
+    stops with nothing recorded.
+  * Paging. A control for more, older, earlier, the next or the previous
+    page, or a page number, shown beside the invoices, is never pressed.
+    The invoices shown are listed and the listing is not noted whole, so
+    a Resume after it stops and asks for a run that lists.
+  * More than one service account. Nothing on a row says whose it is, so
+    the invoice number is what keeps two apart. Which account an invoice
+    belongs to is not said.
+  * The PDF's own text. It is checked against every listed invoice
+    (identity.distinguish), so a PDF that prints another listed invoice's
+    number is refused.
+
+A SESSION is proven by the list, at least one invoice row shown in the tab,
+never by the absence of a sign-in page.
 
 SAFETY. A waste and recycling hauler's account, with bill payments, autopay,
 saved cards and bank accounts, pickups to schedule, containers to order and
 service to start, change or stop.
-  Strictly READ-ONLY, and in this shell nothing is pressed at all. No
-  function here clicks, types, selects, submits a form or confirms a
-  dialog. The one navigation is opening the site, in a tab this run opened
-  itself, when no tab of the person's is on Republic Services' site. The
-  guard below is what Record marks each control a person pressed against,
-  and what the real build will hold every press to. Every host but
-  republicservices.com and its subdomains is refused.
+  Strictly READ-ONLY. One control is ever pressed, an invoice's own link,
+  checked by its own words to be exactly that invoice's number
+  (is_invoice_button), through the core (pressing.click). Nothing is typed,
+  selected, submitted or confirmed. Nothing is pressed unless the browser's
+  downloads are pointed at this app's own folder, and a download the press
+  begins is canceled and its file deleted. The PDF is read from the tab the
+  press opened, or its exact address asked once more with no redirect
+  followed, and only at an S3 address of the recorded shape
+  (is_invoice_pdf_url). Pages are read only on republicservices.com and its
+  subdomains (is_safe_url).
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic, sleep
 from typing import List, Optional
+from urllib.parse import urlsplit
 
+from paperpull_core import intake, pressing, redirects
+from paperpull_core.closing_tabs import close_tab
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
+from paperpull_core.dates import checked as _checked_date
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.run_reporting import after_sign_in
+from paperpull_core.urls import host_of
 from paperpull_core.urls import is_safe_url as _host_allows
+from paperpull_core.words import words_for
+# re-exported: the docs module calls it as site.set_download_dir
+from paperpull_core.capture import set_download_dir  # noqa: F401
 
 log = logging.getLogger("republicservices_docs.site")
 
-# Every host this app will read from. Anything else is refused. The site the
-# request names is www.republicservices.com, a subdomain, so it is in, and so
-# is any other subdomain a sign-in hands over to.
+# Every host this app will read a page from. Anything else is refused. The
+# site the request names is www.republicservices.com, a subdomain, so it is
+# in, and so is any other subdomain a sign-in hands over to.
 ALLOWED_HOSTS = ("republicservices.com",)
 
 BASE = "https://www.republicservices.com"
@@ -57,42 +105,24 @@ URLS = {
     "login": BASE + "/",
 }
 
-# Diagnose writes this down, so a survey file says it came from a shell.
-NOT_MAPPED = ("Republic Services is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose.")
-
-
-def not_built_words() -> str:
-    """What Discover, Pilot, Run All and every download say instead of
-    guessing, in the words of where the run is. Plain words, no address,
-    nothing from a page."""
-    return (
-        "Republic Services is not built yet, so this run lists and downloads "
-        "nothing. This first build opens the site for you to sign in, and "
-        f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
-        "and click your way to one document the way you always do, then stop "
-        "the recording. The recording.json it writes in this provider's "
-        "Diagnostics folder is what the real app is built from. Read it "
-        "through, then attach it to issue #286 on GitHub. Every run but the "
-        "sign-in, Record and the support report stops until it is built.")
-
-
-# The words as a terminal reads them, for anything that wants them without
-# asking where the run is.
-NOT_BUILT = not_built_words()
-
-
-class NotBuilt(RuntimeError):
-    """Asked for a list or a document this first build cannot read."""
-
-    def __init__(self, what: str = ""):
-        super().__init__(not_built_words())
-        self.what = what
+PROVIDER = "Republic Services"
 
 
 class SessionExpired(RuntimeError):
-    """Republic Services answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+    """Republic Services showed a sign-in page instead of the invoices."""
+
+
+class ListStopped(RuntimeError):
+    """The invoice list showed something this app cannot read whole, so
+    nothing of it is recorded. In a download, the list read again did not
+    show the invoice as it was listed, so the run stops with the list
+    unread."""
+
+
+class NoList(ListStopped):
+    """The tab showed no invoice row within the wait, or is not on the
+    site. Says nothing about whether there are invoices, and nothing about
+    the session. A list that did not show, so a list stop."""
 
 
 def is_safe_url(url: str) -> bool:
@@ -101,6 +131,10 @@ def is_safe_url(url: str) -> bool:
     The check itself lives in the core, so all of them answer the same way.
     This app keeps the hosts, which is the part that really is its own."""
     return _host_allows(url, ALLOWED_HOSTS)
+
+
+def _words():
+    return words_for(PROVIDER, sys.modules[__name__])
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +216,74 @@ def is_safe_control(name: str) -> bool:
     return bool(SAFE_DOC_CONTROL_RE.search(name))
 
 
+# An invoice's own link reads its number and nothing else (RECORDED).
+INVOICE_NUMBER_RE = re.compile(r"[0-9]{4}-[0-9]{9}")
+
+
+def is_invoice_button(label, number: str = "") -> bool:
+    """Whether `label` is an invoice's own link, its number and nothing
+    else, and with `number` that invoice's. The one control this app
+    presses. Digits and a dash name nothing that pays or changes, and the
+    guard above is asked as well."""
+    if not isinstance(label, str):
+        return False
+    text = re.sub(r"\s+", " ", label).strip()
+    if not INVOICE_NUMBER_RE.fullmatch(text):
+        return False
+    if number and text != number:
+        return False
+    return not (FORBIDDEN_CONTROL_RE.search(text) or SETTINGS_CONTROL_RE.search(text)
+                or AUTH_CONTROL_RE.search(text))
+
+
+PRESS_GUARDS = (is_invoice_button,)
+
+
+# ---------------------------------------------------------------------------
+# The invoice's PDF address (RECORDED shape)
+# ---------------------------------------------------------------------------
+_MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August",
+                "September", "October", "November", "December")
+# <bucket>.s3.<region>.amazonaws.com, the bucket's name ending in twelve
+# digits and the host's own region, as recorded.
+S3_HOST_RE = re.compile(
+    r"(?P<bucket>[a-z][a-z0-9]*(?:-[a-z0-9]+)*-[0-9]{12}-(?P<region>us-[a-z]+-[0-9]))"
+    r"\.s3\.(?P=region)\.amazonaws\.com")
+PDF_PATH_RE = re.compile(
+    r"/pdfs/(?P<year>[0-9]{4})/(?P<month>%s)/[A-Za-z0-9_.-]{1,128}/"
+    r"(?P<name>[0-9]{12}_(?P<number>[0-9]{13})_[0-9]{8}\.pdf)" % "|".join(_MONTH_NAMES))
+
+
+def invoice_of_pdf_url(url) -> str:
+    """The 13 digits an S3 address of the recorded shape names as its
+    invoice, or "" for any other address. https only, no user, password or
+    port, no fragment, exactly the recorded host and path shape."""
+    if not isinstance(url, str) or not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return ""
+    if (parts.scheme != "https" or parts.username or parts.password
+            or port not in (None, 443) or parts.fragment or "@" in parts.netloc):
+        return ""
+    host = (parts.hostname or "").lower()
+    if not S3_HOST_RE.fullmatch(host) or host_of(url) != host:
+        return ""
+    m = PDF_PATH_RE.fullmatch(parts.path or "")
+    return m.group("number") if m else ""
+
+
+def is_invoice_pdf_url(url, number: str = "") -> bool:
+    """An S3 address of the recorded shape, and with `number` one whose
+    file name names that invoice (its digits without the dash)."""
+    got = invoice_of_pdf_url(url)
+    if not got:
+        return False
+    return not number or got == re.sub(r"[^0-9]", "", number)
+
+
 # The phrases of a prompt, never a bare product or menu name, which an
 # ordinary signed-in page can show too.
 SECURITY_CHALLENGE_MARKERS = [
@@ -190,10 +292,9 @@ SECURITY_CHALLENGE_MARKERS = [
     "your session has expired", "session timed out", "too many attempts",
 ]
 
-# Lowercased address fragments of a sign-in page. The request names only the
-# site, so these are the usual words of a sign-in address, not measured on
-# this site. They only ever make a page read as signed out, and the password
-# field below notices any sign-in form they miss.
+# Lowercased address fragments of a sign-in page. Not measured on this site.
+# They only ever make a page read as signed out, and the password field
+# below notices any sign-in form they miss.
 LOGIN_URL_MARKERS = ["/login", "/log-in", "/signin", "/sign-in"]
 
 RATE_LIMIT_MARKERS = ["too many requests", "rate limit", "try again later",
@@ -202,7 +303,8 @@ RATE_LIMIT_MARKERS = ["too many requests", "rate limit", "try again later",
 
 def looks_signed_out(page) -> bool:
     """True where the page is a sign-in page by its address, shows a
-    password field, or cannot say where it is."""
+    password field, or cannot say where it is. Never the proof of a
+    session, which is the list (shows_invoices)."""
     try:
         url = (page.url or "").lower()
     except Exception:
@@ -250,25 +352,648 @@ def open_sign_in(page) -> bool:
     try:
         page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
     except Exception as e:
-        log.info("sign-in page failed: %s", e)
+        log.info("sign-in page failed: %s", type(e).__name__)
     try:
         return is_safe_url(page.url or "")
     except Exception:
         return False
 
 
-# -- what this first build cannot do yet ---------------------------------------
+# ---------------------------------------------------------------------------
+# The invoice list
+# ---------------------------------------------------------------------------
+LIST_WAIT_MS = 20000
+POLL_MS = 250
+
+# The table read through every open shadow root. Shown elements only. A
+# row is an invoice row when its first cell holds exactly one shown control
+# whose words are exactly an invoice number. Counted beside them, rows of
+# those tables with a data cell that are not invoice rows, how many shown
+# tables hold invoice rows, and shown controls for more beside them, which
+# are never pressed. Words of a row are handed back only for invoice rows.
+_ROWS_JS = r"""() => {
+  const NUMBER = /^[0-9]{4}-[0-9]{9}$/;
+  // In the invoices' own panel: a page number, an arrow, or a control
+  // whose whole words are a step through pages, or words about more of
+  // the invoices or bills. A bare "more", as in "Learn more about AutoPay",
+  // is not one.
+  const PAGER = /^(?:[0-9]{1,3}|[<>‹›«»←→]+|next|previous|prev|older|newer|earlier|later|first|last|more|(?:go to )?(?:next|previous|prev|first|last) page|page [0-9]{1,3}|.*\b(?:next|previous) page\b.*|.*\b(?:load|show|view|see) more\b.*|.*\b(?:more|older|earlier|previous|all) (?:invoices|bills)\b.*)$/i;
+  // Anywhere else on the page only words about paging through the invoices
+  // or bills count, so a "Learn more", an "Invoice History" link or a "View
+  // all alerts" never reads as a control for more.
+  const MORE = /\b(?:(?:load|show|view|see) more (?:invoices|bills)|(?:more|older|earlier|previous) (?:invoices|bills)|(?:view|see|show) all (?:invoices|bills)|next page|previous page)\b/i;
+  const CONTROLS = 'a, button, [role="button"], [role="link"], input[type="button"], input[type="submit"]';
+  const roots = [];
+  const visit = (root) => {
+    roots.push(root);
+    for (const e of root.querySelectorAll('*')) if (e.shadowRoot) visit(e.shadowRoot);
+  };
+  visit(document);
+  const shown = (el) => {
+    if (!el || !el.isConnected) return false;
+    if (typeof el.checkVisibility === 'function'
+        && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const words = (el) => (el.innerText || '').replace(/\s+/g, ' ').trim();
+  const label = (el) => [words(el), (el.getAttribute('aria-label') || '').trim(),
+                         (el.getAttribute('title') || '').trim(), (el.value || '').toString().trim()]
+                        .filter(Boolean);
+  const tables = [];
+  const rows = [];
+  let odd = 0;
+  let password = 0;
+  for (const root of roots) {
+    password += root.querySelectorAll('input[type="password"]').length;
+    for (const tr of root.querySelectorAll('tr')) {
+      if (!shown(tr)) continue;
+      const cells = Array.from(tr.children).filter(c => c.tagName === 'TD' || c.tagName === 'TH');
+      if (!cells.length) continue;
+      const first = cells[0];
+      const controls = Array.from(first.querySelectorAll(CONTROLS)).filter(shown);
+      const number = controls.length === 1 ? words(controls[0]) : '';
+      const table = tr.closest('table');
+      if (controls.length === 1 && NUMBER.test(number) && words(first) === number) {
+        if (table && !tables.includes(table)) tables.push(table);
+        rows.push({number: number, cells: cells.slice(1).map(words), table: tables.indexOf(table)});
+      } else {
+        rows.push({other: cells.some(c => c.tagName === 'TD') && words(tr) !== '', table: table});
+      }
+    }
+  }
+  const kept = [];
+  for (const r of rows) {
+    if (r.number !== undefined) { kept.push(r); continue; }
+    if (r.other && r.table && tables.includes(r.table)) odd += 1;
+  }
+  let pagers = 0;
+  const counted = [];
+  const seen = new Set();
+  for (const table of tables) {
+    const panel = table.closest('[role="tabpanel"]') || table.parentElement || table;
+    for (const c of panel.querySelectorAll(CONTROLS)) {
+      if (seen.has(c) || !shown(c)) continue;
+      seen.add(c);
+      const texts = label(c);
+      if (texts.some(t => NUMBER.test(t))) continue;
+      if (texts.some(t => PAGER.test(t))) { pagers += 1; counted.push(texts[0]); }
+    }
+  }
+  if (tables.length) {
+    for (const root of roots) {
+      for (const c of root.querySelectorAll(CONTROLS)) {
+        if (seen.has(c) || !shown(c)) continue;
+        seen.add(c);
+        const texts = label(c);
+        if (texts.some(t => NUMBER.test(t))) continue;
+        if (texts.some(t => MORE.test(t))) { pagers += 1; counted.push(texts[0]); }
+      }
+    }
+  }
+  return {rows: kept, tables: tables.length, odd: odd, pagers: pagers, password: password,
+          pager_labels: counted.slice(0, 10).map(t => t.slice(0, 80))};
+}"""
+
+_MONTHS = {m.lower(): i + 1 for i, m in enumerate(_MONTH_NAMES)}
+_MONTHS.update({m[:3].lower(): i + 1 for i, m in enumerate(_MONTH_NAMES)})
+_MONTHS["sept"] = 9
+DATE_FORMS = (
+    re.compile(r"(?P<m>[0-9]{1,2})/(?P<d>[0-9]{1,2})/(?P<y>[0-9]{4})"),
+    re.compile(r"(?P<y>[0-9]{4})-(?P<m>[0-9]{2})-(?P<d>[0-9]{2})"),
+    re.compile(r"(?P<mon>[A-Za-z]{3,9})\.? (?P<d>[0-9]{1,2}),? (?P<y>[0-9]{4})"),
+)
+AMOUNT_RE = re.compile(r"-?\$ ?-?[0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2}|-?[0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2}")
+
+
+def cell_date(text) -> str:
+    """A cell that is a date and nothing else, as YYYY-MM-DD, else ""."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    for form in DATE_FORMS:
+        m = form.fullmatch(s)
+        if not m:
+            continue
+        g = m.groupdict()
+        month = int(g["m"]) if g.get("m") else _MONTHS.get((g.get("mon") or "").lower(), 0)
+        if not month:
+            return ""
+        return _checked_date("%s-%02d-%02d" % (g["y"], month, int(g["d"])), "") or ""
+    return ""
+
+
+def cell_amount(text) -> str:
+    """A cell that is an amount and nothing else, as printed, else ""."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    return s if AMOUNT_RE.fullmatch(s) else ""
+
+
+@dataclass(frozen=True)
+class Invoice:
+    number: str
+    date: str
+    amount: str = ""
+
+
+@dataclass
+class Listing:
+    invoices: List[Invoice]
+    pager: bool = False
+
+
+def invoices_of(state) -> Listing:
+    """The invoices a read of the tab holds, or ListStopped for anything
+    this app cannot read whole. Shapes only in the reason, never a value."""
+    if not isinstance(state, dict):
+        raise ListStopped("the invoice list could not be read")
+    rows = state.get("rows")
+    if not isinstance(rows, list):
+        raise ListStopped("the invoice list could not be read")
+    if int(state.get("tables") or 0) > 1:
+        raise ListStopped("invoices show in more than one table")
+    if int(state.get("odd") or 0):
+        raise ListStopped("the invoice table holds a row that is not an invoice")
+    out: List[Invoice] = []
+    seen = set()
+    for row in rows:
+        number = str((row or {}).get("number") or "")
+        cells = [str(c or "") for c in ((row or {}).get("cells") or [])]
+        if not INVOICE_NUMBER_RE.fullmatch(number):
+            raise ListStopped("an invoice's number could not be read")
+        if number in seen:
+            raise ListStopped("an invoice number shows twice")
+        seen.add(number)
+        dates = [d for d in (cell_date(c) for c in cells) if d]
+        amounts = [a for a in (cell_amount(c) for c in cells) if a]
+        if len(dates) != 1:
+            raise ListStopped("an invoice row shows %s date this app reads"
+                              % ("no" if not dates else "more than one"))
+        if len(amounts) > 1:
+            raise ListStopped("an invoice row shows more than one amount")
+        out.append(Invoice(number, dates[0], amounts[0] if amounts else ""))
+    return Listing(out, pager=bool(state.get("pagers")))
+
+
+def cell_shapes(state) -> list:
+    """For the failure file, each invoice row's other cells as the kinds
+    of thing they hold, words of ours only."""
+    out = []
+    for row in (state or {}).get("rows") or []:
+        kinds = []
+        for c in (row or {}).get("cells") or []:
+            c = str(c or "")
+            kinds.append("date" if cell_date(c) else "amount" if cell_amount(c)
+                         else "empty" if not c.strip() else
+                         "digits" if re.search(r"[0-9]", c) else "words")
+        out.append(kinds)
+    return out[:40]
+
+
+def _read(page) -> dict:
+    try:
+        state = page.evaluate(_ROWS_JS)
+    except Exception as e:
+        raise ListStopped("the invoice list could not be read (%s)" % type(e).__name__)
+    if not isinstance(state, dict):
+        raise ListStopped("the invoice list could not be read")
+    return state
+
+
+def _signed_out_now(page, state) -> bool:
+    if int(state.get("password") or 0):
+        return True
+    try:
+        url = (page.url or "").lower()
+    except Exception:
+        return True
+    return not url or any(m in url for m in LOGIN_URL_MARKERS)
+
+
+# The last listing's facts, for the run to say.
+LAST = {"shown": 0, "pager": False, "shapes": []}
+
+
+def read_listing(page, wait_ms: int = LIST_WAIT_MS) -> Listing:
+    """The invoices the open tab shows, once at least one row shows.
+
+    SessionExpired for a sign-in page or a password field, NoList when no
+    row came within `wait_ms`, ListStopped for a list that cannot be read
+    whole. A tab off republicservices.com is never read."""
+    try:
+        where = page.url or ""
+    except Exception:
+        where = ""
+    if not is_safe_url(where):
+        raise NoList("the tab is not on republicservices.com")
+    waited = 0
+    while True:
+        state = _read(page)
+        if _signed_out_now(page, state):
+            raise SessionExpired("Republic Services shows a sign-in page")
+        if state.get("rows"):
+            LAST["shapes"] = cell_shapes(state)
+            got = invoices_of(state)
+            LAST["shown"], LAST["pager"] = len(got.invoices), got.pager
+            return got
+        if waited >= wait_ms:
+            raise NoList("no invoice row showed")
+        page.wait_for_timeout(POLL_MS)
+        waited += POLL_MS
+
+
+def shows_invoices(page) -> bool:
+    """Login's proof of a session, at least one invoice row shown and read.
+    Raises SessionExpired for a sign-in page."""
+    try:
+        return bool(read_listing(page).invoices)
+    except (NoList, ListStopped):
+        return False
+
+
+TITLE = "Invoice"
+
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """Every invoice the account lists. Not built, so this refuses rather
-    than read a page it does not know."""
-    raise NotBuilt("the list of documents")
+    """Every invoice the open tab shows, newest first as the page lists
+    them. `keep` takes a year, as scope.period_filter gives it."""
+    if page is None:
+        raise NoList("no tab to read")
+    got = read_listing(page)
+    rows = []
+    for inv in got.invoices:
+        if keep is not None and not keep(inv.date[:4]):
+            continue
+        rows.append({"title": TITLE, "date": inv.date, "account": "",
+                     "category": "Statement", "item_id": inv.number,
+                     "amount": inv.amount, "href": ""})
+    return rows
 
 
-def download_document(page, *args, **kwargs) -> bool:
-    """Save one document. Not built, so this refuses rather than press or
-    fetch anything."""
-    raise NotBuilt("a document's PDF")
+# ---------------------------------------------------------------------------
+# One invoice's PDF
+# ---------------------------------------------------------------------------
+POPUP_WAIT_MS = 30000
+SECOND_WAIT_MS = 1500
+
+# sha256 of each PDF this process kept, with its invoice number. Bytes one
+# invoice already gave are never kept for another.
+_KEPT: dict = {}
+
+
+def _stop(said: str, reason: str):
+    return pressing.no_answer("save the invoice", reason, said)
+
+
+def _opener(p):
+    try:
+        return p.opener()
+    except Exception:
+        return None
+
+
+def _status(response) -> int:
+    try:
+        return int(response.status)
+    except Exception:
+        return 0
+
+
+def _close_all(pages: list) -> bool:
+    ok = True
+    for p in pages:
+        try:
+            if not p.is_closed():
+                close_tab(p)
+            if not p.is_closed():
+                ok = False
+        except Exception:
+            ok = False
+    return ok
+
+
+# A file the browser is still writing.
+_PARTIAL = (".crdownload", ".tmp", ".part")
+COPY_WAIT_SECONDS = 5.0
+# How long a download that began is waited for to show in the folder, and
+# how long a file that will not delete is tried again.
+LATE_SECONDS = 3.0
+RETRY_SECONDS = 3.0
+
+
+def _stamp(path):
+    try:
+        st = path.stat()
+        return st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+def _entries(dl_dir) -> dict:
+    """Each file in the app's own download folder with its size and time,
+    to tell later what a press wrote there."""
+    if dl_dir is None:
+        return {}
+    try:
+        return {p.name: _stamp(p) for p in Path(dl_dir).iterdir() if p.is_file()}
+    except OSError:
+        return {}
+
+
+def _drop_browser_copies(dl_dir, before: dict, data: bytes = b"", began: bool = False,
+                         wait_seconds: float = COPY_WAIT_SECONDS) -> int:
+    """Delete what the press made in the app's own download folder: every
+    file new or changed since `before`, and any exact copy of `data`. The
+    browser writes the download a press began there under the site's own
+    name, which carries the invoice's numbers, and a cancel does not take
+    that file away. A file still being written is waited for a moment and
+    then deleted as it is, and where a download began (`began`) one is
+    waited for a moment to show. Nothing else in the folder is touched.
+    How many were deleted is returned."""
+    if dl_dir is None:
+        return 0
+    folder = Path(dl_dir)
+    started = monotonic()
+    while True:
+        try:
+            here = [p for p in folder.iterdir() if p.is_file()]
+        except OSError:
+            return 0
+        made = [p for p in here if before.get(p.name, ()) != _stamp(p)]
+        busy = any(p.name.lower().endswith(_PARTIAL) for p in made)
+        waited = monotonic() - started
+        if waited < wait_seconds and (busy or (began and not made and waited < LATE_SECONDS)):
+            sleep(0.1)
+            continue
+        ours = []
+        for p in here:
+            mine = p in made
+            if not mine and data:
+                try:
+                    mine = p.stat().st_size == len(data) and p.read_bytes() == data
+                except OSError:
+                    mine = False
+            if mine:
+                ours.append(p)
+        dropped, left = 0, ours
+        # A file the browser still holds open cannot be deleted on Windows,
+        # so one that will not go is tried again for a moment.
+        give_up = monotonic() + RETRY_SECONDS
+        while left:
+            held = []
+            for p in left:
+                try:
+                    p.unlink()
+                    dropped += 1
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    held.append(p)
+            left = held
+            if not left or monotonic() >= give_up:
+                break
+            sleep(0.2)
+        if left:
+            log.info("%d file(s) the browser wrote for the press could not be deleted", len(left))
+        return dropped
+
+
+def _exactly(want: str):
+    def guard(url) -> bool:
+        return isinstance(url, str) and url == want and bool(invoice_of_pdf_url(url))
+    return guard
+
+
+def _ask_again(page, url: str):
+    """That exact address asked once more through the browser's own
+    request context, with no redirect followed."""
+    return redirects.get(page.context.request, url, _exactly(url), hops=0, timeout=60000)
+
+
+def _pdf_bytes(page, url: str, heard: list) -> bytes:
+    """The PDF at `url`: the body of the tab's own answer when Playwright
+    can read it, else that exact address asked once more with no redirect
+    followed (_ask_again). Never the file of a download. b"" when neither
+    gives a PDF."""
+    for r in heard:
+        if _status(r) != 200:
+            continue
+        try:
+            body = intake.body(r)
+        except intake.TooLarge:
+            return b""
+        except Exception:
+            body = b""
+        if body[:5] == b"%PDF-":
+            return body
+    try:
+        resp = _ask_again(page, url)
+    except Exception as e:
+        log.info("asking the invoice's address again failed (%s)", type(e).__name__)
+        return b""
+    if _status(resp) != 200:
+        return b""
+    try:
+        body = intake.body(resp)
+    except Exception:
+        return b""
+    return body if body[:5] == b"%PDF-" else b""
+
+
+def _find(listing: Listing, number: str, date: str) -> Invoice:
+    hits = [i for i in listing.invoices if i.number == number]
+    if len(hits) != 1 or hits[0].date != date:
+        raise ListStopped("the list the tab shows now does not show this invoice as it was listed")
+    return hits[0]
+
+
+def take_invoice(page, number: str, date: str, *, staged: bool,
+                 dl_dir=None) -> Optional[bytes]:
+    """Press the invoice's own link once and take the PDF at the address of
+    the tab it opens. The bytes, already checked to be a PDF of this
+    invoice's address.
+
+    The list is read again first and must show this invoice, by its number,
+    with the date it was listed under (ListStopped otherwise, nothing
+    pressed). Heard from the press on: every tab the run's page opens, every
+    navigation request and answer of such a tab, and every browser download
+    on the page or such a tab, which is observation only (counted, canceled
+    and its file deleted, nothing of it read). Taken only when exactly one
+    tab opened, at most one download began, every address heard is the
+    same, and it is an S3 address of the recorded shape naming this
+    invoice's number. The tab is closed before anything is kept. Anything
+    else stops the run.
+
+    Whatever the press wrote in the app's own download folder `dl_dir`, the
+    browser's copy of the download, is deleted before this returns or stops,
+    taken, refused or failed alike (_drop_browser_copies).
+
+    None when the page has turned the link off: nothing was pressed, and
+    the invoice is left for the next run while the run goes on."""
+    if not staged:
+        raise ListStopped("the browser's download folder could not be set, so nothing is pressed")
+    _find(read_listing(page), number, date)
+    link = page.get_by_role("button", name=number, exact=True)
+    try:
+        if link.count() != 1 or not link.is_visible():
+            raise ListStopped("the invoice's link is not one control on the page")
+        text = link.inner_text(timeout=3000)
+    except ListStopped:
+        raise
+    except Exception as e:
+        raise ListStopped("the invoice's link could not be read (%s)" % type(e).__name__)
+    if not is_invoice_button(text, number):
+        raise ListStopped("the guard refused the invoice's link")
+
+    popups: list = []
+    data = b""
+    before = _entries(dl_dir)
+    addresses: list = []
+    heard: list = []
+    downloads: list = []
+    armed = [False]
+
+    # Observation only: a download the press began is counted and canceled,
+    # and its file, if the browser had already written one, deleted. Nothing
+    # of it is read or saved. The PDF is taken from the tab's address.
+    def on_download(download):
+        downloads.append(1)
+        intake.discard(download)
+
+    def on_page(p):
+        if not armed[0] or _opener(p) is not page:
+            return
+        popups.append(p)
+        try:
+            p.on("download", on_download)
+        except Exception:
+            pass
+
+    def ours(origin) -> bool:
+        return origin is None or any(origin is p for p in popups) or _opener(origin) is page
+
+    def on_nav(response):
+        if not armed[0]:
+            return
+        try:
+            if not response.request.is_navigation_request():
+                return
+            origin = response.frame.page
+        except Exception:
+            origin = None
+        if ours(origin):
+            heard.append(response)
+
+    def on_request(request):
+        # Where a tab went, even when its answer became a download and the
+        # tab itself stayed blank.
+        if not armed[0]:
+            return
+        try:
+            if not request.is_navigation_request():
+                return
+            origin = request.frame.page
+        except Exception:
+            origin = None
+        if ours(origin):
+            try:
+                addresses.append(request.url or "")
+            except Exception:
+                addresses.append("")
+
+    page.on("download", on_download)
+    page.context.on("page", on_page)
+    page.context.on("response", on_nav)
+    page.context.on("request", on_request)
+    try:
+        armed[0] = True
+        try:
+            pressing.click(page, link, css=pressing.BUTTONS, what="the invoice's own link",
+                           words=_words(), step="save the invoice")
+        except pressing.TurnedOff:
+            log.info("the invoice's link is turned off on the page, and nothing was pressed")
+            return None
+        waited = 0
+        while waited < POPUP_WAIT_MS:
+            if len(popups) > 1:
+                break
+            if popups and (downloads or _landed(popups[0])
+                           or any(a and a != "about:blank" for a in addresses)):
+                break
+            page.wait_for_timeout(POLL_MS)
+            waited += POLL_MS
+        page.wait_for_timeout(SECOND_WAIT_MS)
+        if len(popups) != 1:
+            raise _stop("The invoice's link opened %d tabs, so nothing was taken." % len(popups),
+                        "the press did not open one tab")
+        if len(downloads) > 1:
+            raise _stop("The invoice's link began more than one download, so nothing was "
+                        "taken.", "the press began more than one download")
+        for p in popups:
+            try:
+                addresses.append(p.url or "")
+            except Exception:
+                pass
+        for r in heard:
+            try:
+                addresses.append(r.url or "")
+            except Exception:
+                addresses.append("")
+        went = {a for a in addresses if a and a != "about:blank"}
+        if len(went) != 1:
+            raise _stop("The invoice's tab went to %s, so nothing was taken."
+                        % ("no address" if not went else "more than one address"),
+                        "the tab did not go to one address")
+        url = went.pop()
+        if is_safe_url(url) and any(m in url.lower() for m in LOGIN_URL_MARKERS):
+            raise SessionExpired("the invoice's tab landed on the sign-in page")
+        if not invoice_of_pdf_url(url):
+            raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
+                        "nothing was taken.", "the tab is not at a known pdf address")
+        if not is_invoice_pdf_url(url, number):
+            raise _stop("The invoice's tab is another invoice's PDF address, so nothing was "
+                        "taken.", "the tab names another invoice")
+        try:
+            if not is_safe_url(page.url or ""):
+                raise _stop("The invoices' tab left Republic Services after the press, so "
+                            "nothing was taken.", "the tab left the site")
+        except pressing.Stop:
+            raise
+        except Exception:
+            raise _stop("The invoices' tab could not be read after the press, so nothing was "
+                        "taken.", "the tab could not be read")
+        data = _pdf_bytes(page, url, [r for r in heard if (r.url or "") == url])
+        if not _close_all(popups):
+            raise _stop("The invoice's tab could not be closed, so nothing was taken.",
+                        "the tab stayed open")
+        if not data:
+            raise _stop("The invoice's address did not give a PDF, so nothing was taken.",
+                        "the address held no pdf")
+    finally:
+        armed[0] = False
+        for source, name, fn in ((page, "download", on_download), (page.context, "page", on_page),
+                                 (page.context, "response", on_nav),
+                                 (page.context, "request", on_request)):
+            try:
+                source.remove_listener(name, fn)
+            except Exception:
+                pass
+        _close_all(popups)
+        dropped = _drop_browser_copies(dl_dir, before, data, began=bool(downloads))
+        if dropped:
+            log.info("deleted %d file(s) the browser wrote for the press", dropped)
+    digest = hashlib.sha256(data).hexdigest()
+    if _KEPT.get(digest, number) != number:
+        raise _stop("The invoice's PDF is the same file another invoice gave, so it was not "
+                    "kept.", "the pdf is another invoice's")
+    _KEPT[digest] = number
+    return data
+
+
+def _landed(p) -> bool:
+    try:
+        url = p.url or ""
+    except Exception:
+        return True
+    return bool(url) and url != "about:blank"
 
 
 # ---------------------------------------------------------------------------
@@ -330,11 +1055,25 @@ def _page_summary(page) -> dict:
 
 def survey(page, dwell_ms: int = 2000) -> dict:
     """What the page the person left open looks like, without following,
-    pressing or downloading anything."""
-    report = {"pages": [], "responses": [], "mapped": False}
+    pressing or downloading anything. The invoice rows are counted with the
+    kinds of thing their cells hold, never their words."""
+    report = {"pages": [], "responses": [], "mapped": True}
     try:
         page.wait_for_timeout(dwell_ms)
     except Exception:
         pass
     report["pages"].append(_page_summary(page))
+    try:
+        state = _read(page)
+        report["invoice_rows"] = len(state.get("rows") or [])
+        report["invoice_tables"] = int(state.get("tables") or 0)
+        report["other_rows"] = int(state.get("odd") or 0)
+        report["pagers"] = int(state.get("pagers") or 0)
+        # The words of each control counted as one for more, so a control
+        # misread as one can be named from one Diagnose. They are written
+        # through the word list, as every word of the detailed file is.
+        report["pager_labels"] = [str(t) for t in (state.get("pager_labels") or [])][:10]
+        report["cells"] = cell_shapes(state)
+    except Exception as e:
+        report["rows_error"] = type(e).__name__
     return report

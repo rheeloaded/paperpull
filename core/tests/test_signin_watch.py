@@ -140,7 +140,8 @@ def test_a_provider_with_no_way_to_tell_has_no_plan():
 # and its dashboard is known only by the customer number in its address,
 # which no setting names, so it names no page to tell a sign-in by either.
 # Republic Services' window opens at the site's root too, the only address
-# its request names, and as a first shell it names no account page (#286).
+# its request names, and the invoices page's address was never recorded,
+# so it names no account page (#286).
 # CHECK24's opens at the Kundenbereich's root, the only address its request
 # names, which shows a sign-in or the person's contracts alike (#290).
 CANNOT_TELL = {"applecard", "bofa", "check24", "cibc", "cloudflare", "fairfaxwater", "mypay", "paylocity",
@@ -246,7 +247,7 @@ def test_the_first_shells_here_say_nothing_to_watch(providers, monkeypatch, caps
     """Every app whose site says it is not mapped yet, through announce
     itself with that app's own site the one imported."""
     shells = sorted(n for n, s in providers.items() if getattr(s, "NOT_MAPPED", ""))
-    assert {"check24", "cibc", "comdirect", "mbna", "republicservices"} <= set(shells)
+    assert {"check24", "cibc", "comdirect", "mbna"} <= set(shells)
     monkeypatch.setenv("PAPERPULL_RUN_MARK", "ab" * 16)
     for name in shells:
         site = providers[name]
@@ -266,7 +267,7 @@ def test_every_first_shell_is_one_the_panel_knows(providers):
     assert sorted(cards) == sorted(providers)
     shells = {n for n, s in providers.items() if getattr(s, "NOT_MAPPED", "")}
     marked = {slug for slug, card in cards.items() if card.get("shell") is True}
-    assert {"check24", "cibc", "comdirect", "mbna", "republicservices"} <= shells and marked == shells
+    assert {"check24", "cibc", "comdirect", "mbna"} <= shells and marked == shells
     assert all(card.get("shell", False) in (True, False) for card in cards.values())
     assert all(cards[slug].get("tested", True) is False for slug in marked)
 
