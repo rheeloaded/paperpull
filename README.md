@@ -535,6 +535,12 @@ Windows shared by several series are grouped, because one account missing a
 month is usually a quiet month, while the same window missing across several at
 once is what a run that failed part way looks like.
 
+When you know a gap cannot be filled, because the provider no longer offers
+those documents, press Accept beside that series on the account's page in the
+panel, and the panel stops warning about that stretch of dates in that series.
+Nothing is deleted or downloaded, Undo on the same page takes it back, and
+`tools/status.py` still lists accepted gaps.
+
 `--html` also writes a `status.html` dashboard you can bookmark, and `--quiet`
 prints only what needs attention. The dashboard reads no document contents and
 carries no amounts or account numbers, but it does list which providers you

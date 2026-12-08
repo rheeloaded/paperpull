@@ -288,6 +288,9 @@ ROUTES = {
     ("POST", "/api/account/done"): dict(body={"app": SHOP, "account": "primary", "done": True}, desktop="changes", server="changes"),
     ("POST", "/api/account/check"): dict(body={"app": SHOP, "account": "primary", "id": "nothing", "checked": True},
                                          desktop="reads", server="reads"),
+    # A gap the account does not show is refused, so the request changes nothing.
+    ("POST", "/api/account/gap"): dict(body={"app": SHOP, "account": "primary", "keys": ["nothing"], "accepted": True},
+                                       desktop="reads", server="reads"),
     ("POST", "/api/account/check/open"): dict(body={"app": SHOP, "account": "primary", "id": "nothing"},
                                               desktop="reads", server="reads"),
     ("POST", "/api/account/owner"): dict(body={"app": SHOP, "account": "primary", "owner": "An Invented Name"},
