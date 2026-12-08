@@ -713,7 +713,7 @@ def test_a_page_that_leaves_during_the_wait_is_not_proof(open_statements, monkey
     real_wait = site._wait_for_personal_card_rows
     done = []
 
-    def leave(pg, account, year):
+    def leave(pg, account, year, **kw):
         if not done:
             done.append(1)
             pg.wait_for_timeout(50)
@@ -723,7 +723,7 @@ def test_a_page_that_leaves_during_the_wait_is_not_proof(open_statements, monkey
                 pg.reload()
             else:
                 pg.close()
-        return real_wait(pg, account, year)
+        return real_wait(pg, account, year, **kw)
     monkeypatch.setattr(site, "_wait_for_personal_card_rows", leave)
     got = in_2031(page)
     assert (CARDS[0], "2031") not in proven(got)

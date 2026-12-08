@@ -53,6 +53,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Chase no longer waits out the row timeout on a card year it already
+  knows is empty (#256, thanks @id628).** A year before a card was opened
+  read as empty in 0.74.0, but only after about 13 seconds of waiting for
+  rows, so seven such years took about 90 seconds of a run. The wait now
+  ends once Chase's own answer for that card and that year has said there
+  is no statement for a moment, with no row drawn. Every check from 0.73.0
+  and 0.74.0 still ties the answer to the card and the year, rows that are
+  drawn still win, and a card with no statement in any year, or a run on
+  December 31 or January 1, still stops as before.
 - **AT&T keeps the bill history to one account and dates only bill buttons
   (#287, thanks @watling777).** The history answers heard while the history
   page loads were all taken for the account in focus, whatever account each
