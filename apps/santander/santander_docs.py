@@ -456,6 +456,9 @@ class App:
     def download_one(self, page, doc: Document, filename: str):
         """Download and verify the PDF selected by the document identity."""
         self.check_session(page)
+        # A Resume reads no list, so it is sent to the Postbox here as a
+        # Discover is. Nothing moves when the tab is on the Postbox already.
+        site.open_postbox(page)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
         out_path = unique_path(folder, filename, self.config["max_path_length"],

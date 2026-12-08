@@ -311,6 +311,10 @@ def _wait_for_documents(page, settle: bool) -> None:
         shown = _shown(page)
         if shown[0]:
             if shown != last:
+                if last is None:
+                    # Groups first seen late still get their whole pause,
+                    # so only a list that really changed is called changing.
+                    deadline = max(deadline, now + (SETTLE_MS + _POLL_MS) / 1000)
                 last, since = shown, now
             if not settle or now - since >= SETTLE_MS / 1000:
                 return

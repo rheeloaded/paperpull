@@ -56,7 +56,9 @@ to the portal, and rows that appear only when you scroll are not seen.
    nothing on the way, and waits until the dated rows have loaded. If it
    asks, select **Alle Dokumente** and clear any document filters before
    retrying. Diagnose reads only the page you left open, so open Postbox
-   yourself before a Diagnose.
+   yourself before a Diagnose. The run sends the signed-in Openbank tab
+   to Postbox, so use that window for PaperPull only and leave nothing
+   unfinished in it.
 
 The statement PDF is saved exactly as Openbank makes it, and it prints the
 card's full number, while the Postbox row shows only its last four. No file

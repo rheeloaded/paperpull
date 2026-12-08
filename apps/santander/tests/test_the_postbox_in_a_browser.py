@@ -434,9 +434,11 @@ def test_discover_opens_postbox_from_the_dashboard(open_postbox, run):
         setTimeout(() => { groups.hidden = false; }, 250);
       }, {once: true});
     }""")
+    watch_every_press(page)
     assert run(page, "--discover") == 0
     assert page.url == POSTBOX_URL
     assert page.evaluate("window.clicks") == []
+    assert page.evaluate("window.others") == []
 
 
 def test_open_postbox_leaves_the_sign_in_page_alone(open_postbox):
@@ -602,7 +604,10 @@ def test_a_postbox_whose_groups_arrive_in_two_steps_is_read_whole(open_postbox, 
         "2026-11-15", "2026-11-15", "2026-10-15"]
 
 
-def test_a_navigation_tab_drawn_late_is_not_read_as_another_tab(open_postbox):
+def test_a_navigation_tab_drawn_late_is_not_read_as_another_tab(open_postbox, monkeypatch):
+    # The real pause, so the tabs drawn 150 ms after the groups are well
+    # inside it however slow the browser is.
+    monkeypatch.setattr(site, "SETTLE_MS", REAL_SETTLE_MS, raising=False)
     page = on_the_dashboard(open_postbox(), """
       const tabs = document.querySelector('ul[class*="postboxNavigation__wrapper___"]');
       const parent = tabs.parentNode;
@@ -680,13 +685,81 @@ def test_a_postbox_opened_on_another_tab_says_to_choose_alle_dokumente_and_press
     assert page.evaluate("window.clicks") == []
 
 
+def watch_every_press(page):
+    """Every press anywhere on the page that is not a row's download button
+    goes into window.others, caught before the page's own handlers. The
+    fixture's own script clicks a blob link to hand over each PDF, which is
+    no press of the run's, so only a trusted (input) click counts."""
+    page.evaluate("""() => {
+      window.others = [];
+      document.addEventListener('click', event => {
+        if (event.isTrusted
+            && !event.target.closest('div[class*="postboxItem__downloadIcon___"]'))
+          window.others.push(event.target.tagName + ':' + event.target.textContent);
+      }, true);
+    }""")
+
+
 def test_a_whole_run_from_the_dashboard_presses_only_download_buttons(open_postbox, run):
     page = on_the_dashboard(open_postbox(), """
       setTimeout(() => { document.querySelector('#groups').hidden = false; }, 250);
     """)
+    watch_every_press(page)
     assert run(page, "--all", "--yes") == 0
     assert len(saved(run.out)) == 3
     assert sorted(page.evaluate("window.clicks")) == ["a-nov", "a-oct", "b-nov"]
+    assert page.evaluate("window.others") == []
+
+
+def test_groups_first_seen_just_before_the_bound_still_get_their_pause(open_postbox, monkeypatch):
+    """Groups that arrive late but whole are read, not called a list that
+    kept changing."""
+    monkeypatch.setattr(site, "POSTBOX_WAIT_MS", 1000)
+    monkeypatch.setattr(site, "SETTLE_MS", 600, raising=False)
+    page = on_the_dashboard(open_postbox(), """
+      setTimeout(() => { document.querySelector('#groups').hidden = false; }, 800);
+    """)
+    site.open_postbox(page)
+    assert len(site.collect_documents(page)) == 3
+
+
+def stopped_after_the_first_document(page, run, monkeypatch):
+    import santander_docs
+
+    def stop(self, factor=1.0):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(santander_docs.App, "_delay", stop)
+    assert run(page, "--all", "--yes") == 130
+    assert len(saved(run.out)) == 1
+    monkeypatch.setattr(santander_docs.App, "_delay", lambda self, factor=1.0: None)
+
+
+def test_resume_from_the_dashboard_opens_the_postbox_and_takes_the_rest(
+        open_postbox, run, monkeypatch):
+    page = open_postbox()
+    stopped_after_the_first_document(page, run, monkeypatch)
+    on_the_dashboard(page, "document.querySelector('#groups').hidden = false;")
+    watch_every_press(page)
+    assert run(page, "--resume") == 0
+    assert page.url == POSTBOX_URL
+    assert len(saved(run.out)) == 3
+    assert page.evaluate("window.others") == []
+
+
+def test_resume_from_a_signed_out_tab_says_to_sign_in_and_goes_nowhere(
+        open_postbox, run, monkeypatch, capsys):
+    page = open_postbox()
+    stopped_after_the_first_document(page, run, monkeypatch)
+    page.goto(site.URLS["login"])
+    capsys.readouterr()
+    try:
+        run(page, "--resume")
+    except SystemExit:
+        pass
+    assert "sign in" in capsys.readouterr().out.lower()
+    assert page.url == site.URLS["login"]
+    assert len(saved(run.out)) == 1
 
 
 FULL_CARD = "4000 1234 5678 4821"
@@ -702,7 +775,8 @@ def test_no_card_number_of_the_pdf_or_the_row_reaches_a_name_a_record_or_a_line(
     page.evaluate("pdfs => Object.assign(window.PDFS, pdfs)", full)
     on_the_dashboard(page, "document.querySelector('#groups').hidden = false;")
     assert run(page, "--all", "--yes") == 0
-    said = capsys.readouterr().out + capsys.readouterr().err
+    captured = capsys.readouterr()
+    said = captured.out + captured.err
     pdfs = list(run.out.rglob("*.pdf"))
     assert len(pdfs) == 3
     digits = FULL_CARD.replace(" ", "")
@@ -713,3 +787,4 @@ def test_no_card_number_of_the_pdf_or_the_row_reaches_a_name_a_record_or_a_line(
             assert FULL_CARD not in text and digits not in text, path.name
     assert FULL_CARD not in said and digits not in said
     assert "4821" not in said and "7350" not in said
+    assert "Dana" not in said and "Beispiel" not in said
