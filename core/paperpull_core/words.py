@@ -468,9 +468,40 @@ class Fixed(str):
 # ---------------------------------------------------------------------------
 
 _RUN = re.compile(r"[^\W_]+|\s+|.", re.S)
-# Tried only where a run of these characters begins, so a long run with no @
-# is read once rather than once from every character in it.
-_EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# An address, a part before an @ of letters, digits and . + - _, and a host of
+# two labels or more after it. _emails finds what this pattern's sub would, an
+# address at the first place one can begin after the last one, without trying
+# the pattern from every character of a long run, which took seconds.
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_EMAIL_HOST_RE = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+_EMAIL_LOCAL_RE = re.compile(r"[\w.+-]")
+
+
+def _emails(text: str) -> str:
+    """Every address as EMAIL, the same as _EMAIL_RE.sub. A match can begin
+    only in the run of address characters right before an @, and from any
+    place in that run it reaches the same @ and the same host, so the first
+    place in the run not already taken by the last address is where it
+    begins. Each @ is read once and each character a few times at most."""
+    out = []
+    done = 0          # where the text not yet written begins
+    at = text.find("@")
+    while at != -1:
+        begin = at
+        while begin > done and _EMAIL_LOCAL_RE.match(text[begin - 1]):
+            begin -= 1
+        host = _EMAIL_HOST_RE.match(text, at + 1) if begin < at else None
+        if host:
+            out.append(text[done:begin])
+            out.append(EMAIL)
+            done = host.end()
+            at = text.find("@", done)
+        else:
+            at = text.find("@", at + 1)
+    out.append(text[done:])
+    return "".join(out)
+
+
 _MONEY_RE = re.compile("[$%s%s]" % (chr(0x20ac), chr(0x00a3))
                        + r"\s?-?\d[\d,]*(?:\.\d+)?")
 
@@ -874,7 +905,7 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
     # Inside a longer string a letter alone is an initial, and is shaped.
     if len(text.strip()) == 1 and text.strip().isalpha():
         return text.strip() if collapse else text
-    text = _EMAIL_RE.sub(EMAIL, text)
+    text = _emails(text)
     text = _MONEY_RE.sub(AMOUNT, text)
     vocab = _vocabulary(words, private, base)
     # A greeting's name, a GUID, an identifier joined by - _ or . and a
@@ -1103,7 +1134,22 @@ def _tree(value, words: frozenset, depth: int, mode: str):
 
 
 def _text(text: str, words: frozenset, mode: str) -> str:
-    text = text[:_MAX_READ]
+    """One string of a file, cut to _MAX_READ, shaped, and cut to _MAX_TEXT.
+    A token the first cut would split is read to its end, so the front of an
+    id, the be of be12x, is never shaped as a word of its own. A token that
+    runs on past another _MAX_READ is written letter for letter instead
+    (_whole), so the cost stays bounded and no word of it is kept."""
+    shape_it = shape_label if mode == LABEL else shape
+    if len(text) > _MAX_READ:
+        rest = re.match(r"\S*", text[_MAX_READ:_MAX_READ * 2 + 1]).group()
+        if len(rest) <= _MAX_READ:
+            text = text[:_MAX_READ] + rest
+        else:
+            head = text[:_MAX_READ]
+            cut = re.search(r"\S+\Z", head)
+            before = shape_it(head[:cut.start()], words) if cut else shape_it(head, words)
+            tail = _whole(cut.group()) if cut else ""
+            return ((before + " " if before and tail else before) + tail)[:_MAX_TEXT]
     return (shape_label(text, words) if mode == LABEL else shape(text, words))[:_MAX_TEXT]
 
 

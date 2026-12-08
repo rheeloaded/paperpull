@@ -284,3 +284,44 @@ def test_a_long_string_is_shaped_in_time():
 def test_an_email_is_still_found_inside_a_run():
     assert W.shape("Statement for pay.bills+x@bank.example now") == "Statement for <email> now"
     assert W.shape("a.b-c_d@x.example") == "<email>"
+
+
+# -- the second review's repairs ------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "x@y.com..billing.support@bank.example",
+    "x@y.com+billing@bank.example",
+    "x@y.com.+billing@bank.example",
+    "a@b.example+c@d.example+e@f.example",
+])
+def test_addresses_glued_together_are_each_an_address(text):
+    assert W.shape(text) == "<email>" * text.count("@")
+
+
+def test_the_address_pattern_finds_what_the_old_one_found():
+    """The pattern's own sub tried it from every character of a run. _emails
+    finds the same addresses, on random strings of an address's characters,
+    short and long, with few and many @."""
+    import random
+    import re
+    old = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+    rng = random.Random(7)
+    for alphabet, lo, hi in (("ab.+-_@ ", 3, 16), ("ab.+-_@ ", 16, 60), ("ab.@", 1, 12),
+                             ("abc.+@ x-", 20, 80), ("a.@", 1, 9)):
+        for _ in range(5000):
+            s = "".join(rng.choice(alphabet) for _ in range(rng.randint(lo, hi)))
+            assert W._emails(s) == old.sub(W.EMAIL, s), s
+
+
+@pytest.mark.parametrize("text, tail", [
+    ("\n" * 1998 + "be12x", "aa99a"),
+    (" " * 1990 + "Statement-ZQ12XK7", "aaaaaaaaa-aa99aa9"),
+    (" " * 1993 + "account_number_9QF7", "aaaaaaa_aaaaaa_9aa9"),
+], ids=["newlines then be12x", "spaces then a chain", "spaces then a key and an id"])
+def test_a_string_cut_before_shaping_never_splits_an_identifier(text, tail):
+    """A string is cut to a bound before it is shaped. A token the cut
+    would split is read whole, so no word of the list is kept from its
+    front, as the be of be12x or the Statement of Statement-ZQ12XK7."""
+    out = W.shape_tree({"note": text}, full_list=True)["note"]
+    assert out == W.shape(text)[:500]
+    assert out.endswith(tail), out
