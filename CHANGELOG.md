@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-07
+
+Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,
+Fidelity Direct and Hanseatic Bank, all built from recordings and runs by
+@MelleD and waiting for more testers. comdirect and Republic Services start
+as first shells. Chase, BBVA, Coinbase, Bank of America, Ziply, AT&T, ING
+and Amazon get fixes, and a renamed account's old folder is noticed. The
+Windows installer and zip for this version follow shortly, after a change
+of the signing certificate.
+
 ### Added
 
 - **Hanseatic Bank, the signed-in Postbox (#176).** It reads the Postbox
