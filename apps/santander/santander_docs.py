@@ -336,6 +336,7 @@ class App:
         listing.started(self)
         try:
             page = self.page()
+            site.open_postbox(page)
             raw = site.collect_documents(page,
                                          keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
