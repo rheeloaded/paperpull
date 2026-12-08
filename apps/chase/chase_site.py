@@ -1515,6 +1515,10 @@ ROW_NAME_RE = re.compile(
 DOWNLOAD_BUTTON_RE = re.compile(
     r"^\s*([A-Za-z]{3,9}\.?\s+\d{1,2},\s*20\d{2})\s+Download\s*$", re.I)
 _PERSONAL_ROWS_TIMEOUT_MS = 10000
+# How long Chase's empty answer for the card and year must hold, with no row
+# drawn, before the row wait ends on it (#256, after 0.74.0). A second
+# request of the same look, or rows still drawing, shows in that time.
+_EMPTY_ANSWER_SETTLE_MS = 2500
 
 # Follow the rendered relationships, including slotted tables and open shadow
 # roots. Prefer a card header's explicit panel reference. For an older
@@ -1613,15 +1617,24 @@ def _let_go(handles) -> None:
             pass
 
 
-def _wait_for_personal_card_rows(page, account: str, year: str) -> bool:
+def _wait_for_personal_card_rows(page, account: str, year: str,
+                                 answered=None, why: Optional[dict] = None) -> bool:
     """Wait for evidence that this card's table has reached the chosen year.
 
     The evidence is what the reading itself counts, a year-dated row that
     _statement_buttons binds to this card along the drawn relationships.
     Chase draws a card's table through slots, so the table can sit outside
     the card's accordion item in the document tree and inside it only on
-    screen, where a locator under the item never finds it (#232, 0.70.0)."""
+    screen, where a locator under the item never finds it (#232, 0.70.0).
+
+    With `answered`, a call saying whether Chase's own answer ties this
+    look to the card and year with no document, the wait also ends, False
+    and with `why` "answered", once that has held on every poll for
+    _EMPTY_ANSWER_SETTLE_MS with no row drawn (#256). Rows are looked for
+    first on every poll, so rows drawn still win. Whether the year is empty
+    is decided by the caller, as after a timeout."""
     deadline = time.monotonic() + _PERSONAL_ROWS_TIMEOUT_MS / 1000
+    heard = None
     try:
         while True:
             buttons, _unbound = _bound_buttons(page)
@@ -1629,12 +1642,29 @@ def _wait_for_personal_card_rows(page, account: str, year: str) -> bool:
             _let_go([h for handles in buttons.values() for h in handles])
             if found:
                 return True
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if answered is not None and _answered_quietly(answered):
+                heard = now if heard is None else heard
+                if now - heard >= _EMPTY_ANSWER_SETTLE_MS / 1000:
+                    if why is not None:
+                        why["why"] = "answered"
+                    return False
+            else:
+                heard = None
+            if now >= deadline:
                 raise TimeoutError("no row of the year was drawn")
             page.wait_for_timeout(250)
     except Exception as exc:
         log.info("no confirmed statement rows for %s in %s: %s",
                  shape_label(account), year, error_kind(exc))
+        return False
+
+
+def _answered_quietly(answered) -> bool:
+    """answered(), with any error in it counted as no answer."""
+    try:
+        return bool(answered())
+    except Exception:
         return False
 
 
@@ -1809,6 +1839,7 @@ class _DocrefLook:
         self.page = page
         self.requests: list = []
         self.responses: list = []
+        self.finished: list = []
         self.left = False
         self.route = ""
         self.address = ""
@@ -1828,6 +1859,13 @@ class _DocrefLook:
         except Exception:
             self.left = True
 
+    def _on_finished(self, request):
+        try:
+            if DOCREF_API_RE.search(request.url):
+                self.finished.append(request)
+        except Exception:
+            self.left = True
+
     def _on_left(self, *_args):
         self.left = True
 
@@ -1837,6 +1875,7 @@ class _DocrefLook:
             self.route = _statements_path(self.address)
             for event, handler in (("request", self._on_request),
                                    ("response", self._on_response),
+                                   ("requestfinished", self._on_finished),
                                    ("domcontentloaded", self._on_left),
                                    ("close", self._on_left)):
                 self.page.on(event, handler)
@@ -1855,7 +1894,7 @@ class _DocrefLook:
         self._added = []
         return False
 
-    def tie(self, year: str, newest: str):
+    def tie(self, year: str, newest: str, quiet: bool = False):
         """(card id, documents) when the look saw exactly one docref/list
         request, sent while it looked, for the year chosen, and that
         request's own answer, with the address as _address_holds allows,
@@ -1865,7 +1904,9 @@ class _DocrefLook:
         refused too.
         documents is how many the answer holds, None for a failed answer or
         one of an unknown shape. None when the answer cannot be tied to
-        that year and that one request."""
+        that year and that one request. quiet, for the row wait that asks
+        on every poll, logs nothing and reads an answer's body only once
+        the request has finished, so the poll never waits on a body."""
         try:
             page = self.page
             if self.left or page.is_closed():
@@ -1890,9 +1931,14 @@ class _DocrefLook:
                 return None
             if response.status != 200:
                 return ids[0], None
+            if quiet and not any(_impl(r) is _impl(request) for r in self.finished):
+                # The row wait reads no body that has not come in whole, so
+                # a body that never ends cannot hold the wait up.
+                return None
             return ids[0], _docref_count(whole_json(json.loads(response.text())))
         except Exception as exc:
-            log.info("Chase's list answer could not be read: %s", error_kind(exc))
+            if not quiet:
+                log.info("Chase's list answer could not be read: %s", error_kind(exc))
             return None
 
 
@@ -1927,6 +1973,12 @@ class _EmptyProof:
         return (self.ids.get(card) == {card_id} and self.cards.get(card_id) == {card}
                 and card_id in self.shown.get(card, ()))
 
+    def could_hold(self, card: str, card_id: str) -> bool:
+        """Whether nothing this walk tied so far rules out the id being this
+        card's, so an empty answer naming it could still prove the year."""
+        return (self.ids.get(card, {card_id}) == {card_id}
+                and self.cards.get(card_id, {card}) == {card})
+
     def standing(self) -> tuple:
         return tuple((card, year) for card, year, card_id in self.proven
                      if self.holds(card, card_id))
@@ -1952,15 +2004,35 @@ def read_card_rows(page, label: str, *, year: str = "", proof=None) -> List[dict
     read empty only when Chase's own answer to the page's request for that
     card and that year says it holds no document (#124, #256), and the id
     it names is shown to be this card's by the end of the walk. Anything
-    less leaves it not read, as before.
+    less leaves it not read, as before. The wait for rows ends as soon as
+    that answer has held for a moment, rather than at its timeout (#256).
     """
     why: dict = {}
+    waited: dict = {}
     look = _DocrefLook(page) if year and proof is not None else None
     with look or nullcontext():
         if not expand_only_card(page, label, why):
             return _listed([], ("card",) if why.get("why") == "would not open" else ())
-        ready = not year or _wait_for_personal_card_rows(page, label, year)
+        if not year:
+            ready = True
+        elif look is None:
+            ready = _wait_for_personal_card_rows(page, label, year)
+        else:
+            def answered() -> bool:
+                # Chase's answer already ties this look to the card and the
+                # year with no document, and nothing tied so far rules the
+                # id out, so the wait need not run to its timeout (#256).
+                got = look.tie(year, proof.newest, quiet=True)
+                return got is not None and got[1] == 0 and proof.could_hold(label, got[0])
+            ready = _wait_for_personal_card_rows(page, label, year,
+                                                 answered=answered, why=waited)
     tie = look.tie(year, proof.newest) if look is not None else None
+    on_answer = waited.get("why") == "answered"
+    buttons, unbound = _statement_buttons(page)
+    if on_answer and any(card == label and date[:4] == year for card, date in buttons):
+        # A row of the year drawn after the wait ended on the answer wins
+        # over the answer, as it would have during the wait.
+        ready = True
     if tie is not None:
         card_id, documents = tie
         proof.note(label, card_id)
@@ -1971,7 +2043,9 @@ def read_card_rows(page, label: str, *, year: str = "", proof=None) -> List[dict
             log.info("Chase's own list answer says %s has no statement in the year chosen",
                      shape_label(label))
             ready = True
-    buttons, unbound = _statement_buttons(page)
+    if on_answer and not ready:
+        log.info("no confirmed statement rows for %s in %s: Chase's answer no longer held",
+                 shape_label(label), year)
     incomplete = not ready or unbound
     out: List[dict] = []
     for (account, date), controls in buttons.items():
