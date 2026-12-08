@@ -468,7 +468,9 @@ class Fixed(str):
 # ---------------------------------------------------------------------------
 
 _RUN = re.compile(r"[^\W_]+|\s+|.", re.S)
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# Tried only where a run of these characters begins, so a long run with no @
+# is read once rather than once from every character in it.
+_EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _MONEY_RE = re.compile("[$%s%s]" % (chr(0x20ac), chr(0x00a3))
                        + r"\s?-?\d[\d,]*(?:\.\d+)?")
 
@@ -631,8 +633,9 @@ def is_hex_id(tok: str) -> bool:
 
 
 def _whole(text: str) -> str:
-    """Every letter as a and every digit as 9, any other character kept."""
-    return "".join("9" if c.isdigit() else "a" if c.isalpha() else c for c in text)
+    """Every digit as 9 and every other letter or numeral as a, a Roman
+    numeral or a fraction too, and any other character kept."""
+    return "".join("9" if c.isdigit() else "a" if c.isalnum() else c for c in text)
 
 
 # A word kept beside a number in an identifier's place is three letters at
@@ -667,6 +670,43 @@ def _base64_spans(text: str, vocab: frozenset) -> list:
             and any(c.isdigit() for c in m.group())
             and not all(_plain_part(p, vocab) for p in re.split(r"[-_+]", m.group().rstrip("="))
                         if p)]
+
+
+# The units a short number of ours is written with, wait_5s, timeout_30ms,
+# 2x, page2of5.
+_UNITS = frozenset(("s", "ms", "x", "of"))
+
+# A number in a key of ours is two digits at most.
+_KEY_DIGITS = 2
+
+_UNIT_PART_RE = re.compile(r"\d{1,%d}(?:%s)?" % (_KEY_DIGITS, "|".join(sorted(_UNITS))))
+
+
+def _key_of_ours(pieces: list) -> bool:
+    """Whether a run of letters and digits is a key of ours rather than an
+    identifier, words of the list and numbers of two digits at most, each
+    number with a unit or none, documentId2, page2of5, row2Id. A word of
+    two letters counts only when it is one that joins others (_JOINERS) and
+    a word of three letters or more stands beside it, so ON12AT34 is an id.
+    pieces are _token's, a hex word against a number already unknown."""
+    worded = False
+    after_digit = False
+    for piece, known in pieces:
+        if known is None:
+            if len(piece) > _KEY_DIGITS:
+                return False
+            after_digit = True
+            continue
+        if after_digit and piece in _UNITS:
+            pass
+        elif not known:
+            return False
+        elif len(piece) >= _WORD_BESIDE_A_NUMBER:
+            worded = True
+        elif piece.lower() not in _JOINERS:
+            return False
+        after_digit = False
+    return worded
 
 
 def _base64_letters(tok: str) -> bool:
@@ -720,13 +760,45 @@ def _id_chains(text: str, vocab: frozenset) -> list:
     return spans
 
 
+def _one_case(text: str) -> bool:
+    """Letters written the way a word is, small, capitals or capitalized,
+    never the mixed case of a random id, tOP or CYPm."""
+    letters = "".join(c for c in text if c.isalpha())
+    return bool(letters) and (letters.islower() or letters.isupper() or letters.istitle())
+
+
 def _plain_chain(parts: list, vocab: frozenset) -> bool:
     """Every part plain. A short word that joins others, the id of
-    order-action-0-select-id, is plain beside a word of three letters or
-    more, and never in a chain of short words and numbers alone, ON-12-AT-34."""
-    worded = any(not p.isdigit() and len(p) >= _WORD_BESIDE_A_NUMBER and _plain_part(p, vocab)
-                 for p in parts)
-    return all(_plain_part(p, vocab) or (worded and p.lower() in _JOINERS) for p in parts)
+    order-action-0-select-id, and a short number with its unit, the 2s of
+    after_click_2s, are plain beside a part that is a word of three letters
+    or more with no digit, and never in a chain of short words and numbers
+    alone, ON-12-AT-34.
+
+    A part with no digit that keeps no letter, the ERR and PROTOCOL of
+    ERR_HTTP2_PROTOCOL_ERROR, leaves as its shape either way. It is plain
+    when the chain's words and its numbers are both ours, a word written in
+    one case beside it, a word with a short number among its parts (HTTP2)
+    and every other part with a digit such a word or a number alone. An
+    id's random parts, aWD-V9-CYPm or QFWKHF-THE-93, never are."""
+    def worded(p):
+        return (p.isalpha() and len(p) >= _WORD_BESIDE_A_NUMBER and _plain_part(p, vocab)
+                and _token(p, vocab) != "a" * len(p))
+
+    def ours_with_a_digit(p):
+        letters = sum(c.isalpha() for c in p)
+        return p.isdigit() or (letters >= _WORD_BESIDE_A_NUMBER and _one_case(p)
+                               and _plain_part(p, vocab))
+
+    has_word = any(worded(p) for p in parts)
+    with_a_digit = [p for p in parts if any(c.isdigit() for c in p)]
+    numbers_ours = (has_word and any(worded(p) and _one_case(p) for p in parts)
+                    and any(not p.isdigit() for p in with_a_digit)
+                    and all(ours_with_a_digit(p) for p in with_a_digit))
+    return all(_plain_part(p, vocab)
+               or (has_word and (p.lower() in _JOINERS or _UNIT_PART_RE.fullmatch(p)))
+               or (numbers_ours and not any(c.isdigit() for c in p)
+                   and set(_token(p, vocab)) == {"a"})
+               for p in parts)
 
 
 def _token(tok: str, vocab: frozenset) -> str:
@@ -765,7 +837,10 @@ def _token(tok: str, vocab: frozenset) -> str:
         # Letters and digits mixed. Words and a short number, page2 or
         # acct123Summary, a number and its unit, 30000ms, or an identifier,
         # shaped whole.
-        unit = len(pieces) == 2 and pieces[0][1] is None and pieces[1][1]
+        unit = len(pieces) == 2 and pieces[0][1] is None and (
+            pieces[1][1] or pieces[1][0] in _UNITS)
+        if _key_of_ours(pieces) or (unit and len(pieces[0][0]) < _LONG_DIGITS):
+            return re.sub(r"\d", "9", tok)
         if (not whole or any(len(p) >= _LONG_DIGITS for p in digits)
                 or (not unit and any(known and len(p) < _WORD_BESIDE_A_NUMBER
                                      for p, known in pieces))):
@@ -947,6 +1022,11 @@ _MAX_COUNT = 100000
 _MAX_DEPTH = 200
 _MAX_ITEMS = 1000
 _MAX_TEXT = 500
+# A string is cut to this before it is shaped, so a long one costs no more
+# than a short one. Shaping can shorten a string (an address becomes
+# <email>, spaces run together), so the cut is well past _MAX_TEXT and what
+# is kept after shaping is the same.
+_MAX_READ = 4 * _MAX_TEXT
 
 
 # How shape_tree reads a string. FULL keeps every word on KNOWN, for a file
@@ -999,7 +1079,7 @@ def _tree(value, words: frozenset, depth: int, mode: str):
             return None
         return max(0, min(int(value), _MAX_COUNT)) if value.is_integer() else None
     if isinstance(value, str):
-        return (shape_label(value, words) if mode == LABEL else shape(value, words))[:_MAX_TEXT]
+        return _text(value, words, mode)
     if isinstance(value, dict):
         out = {}
         for k, v in list(value.items())[:_MAX_ITEMS]:
@@ -1019,7 +1099,11 @@ def _tree(value, words: frozenset, depth: int, mode: str):
     import dataclasses
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return _tree(dataclasses.asdict(value), words, depth + 1, mode)
-    text = str(value)
+    return _text(str(value), words, mode)
+
+
+def _text(text: str, words: frozenset, mode: str) -> str:
+    text = text[:_MAX_READ]
     return (shape_label(text, words) if mode == LABEL else shape(text, words))[:_MAX_TEXT]
 
 

@@ -50,7 +50,7 @@ IDS = {
     "a chain with a short word": "acct-be-99",
     "a chain joined by underscores": "ref_be_2031",
     "a chain joined by dots": "account.be9.x",
-    "a chain with a name in it": "Zorvex-Statement-7",
+    "a chain with a word glued to a letter": "Zorvex-StatementQ-7",
     "base64 with a digit": "QmFzZVN0cmluZwPaymentAccount",
     "base64 of letters only": "AbCdStatementEfGhPaymentXyZw",
     "base64 joined by plus": "Qm9z+PaymentAccount+Zx7w==",
@@ -158,11 +158,15 @@ def test_write_shaped_keeps_no_part_of_an_identifier(tmp_path):
         assert whole(tok) in text, (kind, text)
 
 
-def test_a_host_label_that_is_a_hex_id_leaves_as_its_shape():
+def test_a_host_label_that_is_a_long_hex_id_leaves_as_its_shape():
+    """A UUID's or a hash's part is eight hex characters or more. A short
+    label with a digit, db2, ec2, fe80, a1, is a service's name."""
     said = urls.where_it_leads("https://be99.3f2a9c1e.cdn.example/x")
-    assert said == "https://aa99.9a9a9a9a.cdn.example", said
-    # A plain host keeps its name, a digit in it or not.
-    assert urls.where_it_leads("https://secure2.golden1.com/x") == "https://secure2.golden1.com"
+    assert said == "https://be99.9a9a9a9a.cdn.example", said
+    assert urls.where_it_leads("https://x-0d5e8f7a6b21.example/x") == "https://a-9a9a9a9a9a99.example"
+    for host in ("db2.example.com", "ec2.amazonaws.com", "fe80.example", "a1.example",
+                 "secure2.golden1.com"):
+        assert urls.where_it_leads("https://%s/x" % host) == "https://" + host
 
 
 # -- no second word list ---------------------------------------------------------
@@ -219,3 +223,64 @@ def test_random_identifiers_keep_no_letter(alphabet, lo, hi, sep):
         tok = sep.join(parts)
         if any(c.isdigit() for c in tok):
             assert set(W.shape(tok)) <= set("a9+" + sep), tok
+
+
+# -- the review's repairs ------------------------------------------------------------
+
+def test_a_numeric_character_that_is_no_digit_is_shaped_as_a_letter():
+    """A Roman numeral or a fraction is part of a run of letters and digits
+    and is no 9. It leaves as a, as every letter does."""
+    assert W.shape(chr(0x216b) + "1") == "a9"
+    assert set(W.shape("Smith" + chr(0x216b) + "1")) <= {"a", "9"}
+    assert set(W.shape(chr(0x00bd) + "9a")) <= {"a", "9"}
+
+
+# A key of ours, words of the list and a number of two digits at most, with a
+# unit (s, ms, x, of) or none, keeps its words.
+KEYS_KEPT = {
+    "after_click_2s": "after_click_9s",
+    "wait_5s": "wait_9s",
+    "timeout_30s": "timeout_99s",
+    "page2of5": "page9of9",
+    "documentId2": "documentId9",
+    "row2Id": "row9Id",
+    "ERR_HTTP2_PROTOCOL_ERROR": "aaa_HTTP9_aaaaaaaa_ERROR",
+}
+
+
+@pytest.mark.parametrize("key", sorted(KEYS_KEPT))
+def test_a_key_of_ours_with_a_short_number_keeps_its_words(key):
+    assert W.shape(key) == KEYS_KEPT[key]
+    assert W.shape(KEYS_KEPT[key]) == KEYS_KEPT[key]
+
+
+# And an identifier made the same way is still shaped whole. Short words and
+# short numbers alone, a hex word against a number, a number too long.
+KEY_LIKE_IDS = ("ON12AT34", "ON-12-AT-34", "on2s", "be12Payment", "statementBE99",
+                "acct-be-99", "be-2s", "page123of5x", "documentQZ2", "Id2By3",
+                "X7statementQ9", "wait_5s_QZ4X")
+
+
+@pytest.mark.parametrize("tok", KEY_LIKE_IDS)
+def test_an_identifier_shaped_like_a_key_is_still_shaped_whole(tok):
+    assert W.shape(tok) == whole(tok), W.shape(tok)
+
+
+def test_a_long_string_is_shaped_in_time():
+    """The email pattern tried every start in a run with no @, 5 s for 40,000
+    characters. A file's string is cut to its cap before it is shaped too."""
+    import time
+    long = ("abc.def-" * 5000)[:40000]
+    start = time.perf_counter()
+    W.shape(long + "x")
+    assert time.perf_counter() - start < 1.5
+    start = time.perf_counter()
+    out = W.shape_tree({"note": long + "y"})
+    assert time.perf_counter() - start < 1.5
+    assert out["note"] == W.shape(long + "y")[:500]
+    assert len(out["note"]) == 500
+
+
+def test_an_email_is_still_found_inside_a_run():
+    assert W.shape("Statement for pay.bills+x@bank.example now") == "Statement for <email> now"
+    assert W.shape("a.b-c_d@x.example") == "<email>"

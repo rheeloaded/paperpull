@@ -18,11 +18,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   a9statementa9 and "acct-be-99" as it was. A run of letters and digits
   mixed, a long run of digits glued to a word, a base64 token and a token
   joined by - _ or . that holds a digit now leave as their shape whole,
-  keeping only their separators, in every recording, Diagnose file,
-  failure file and log line. Words and a short number, page2,
-  statement_2031-02.pdf, 30000ms and eob.v1.summary, read as before. A
-  host label that is a hex id, be99, now leaves as its shape in a log line
-  too.
+  keeping only their separators, in every recording, Diagnose file and
+  failure file, and in the host a refusal line names when a label is a
+  long hex id. Words and a short number, page2, statement_2031-02.pdf,
+  30000ms and Page 2 of 5, read as before.
 
 ## [0.74.0] - 2026-12-07
 

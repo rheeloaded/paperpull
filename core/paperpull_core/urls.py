@@ -181,6 +181,8 @@ _PLAIN_LABEL = re.compile(r"[a-z0-9-]{1,63}")
 # A label that reads like an account's number or a token, a run of six
 # digits, as paperpull_core.redact reads an id, or ten letters and digits
 # mixed, which leaves as its shape.
+# A hex id in a label is this long at least, a GUID's first group or a hash.
+_HEX_ID_IN_LABEL = 8
 _ID_IN_LABEL = re.compile(r"\d{6,}|(?=[a-z0-9]{10})(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{10,}")
 
 
@@ -190,11 +192,13 @@ def _label_said(label: str, keep: bool = True) -> str:
     9 (paperpull_core.words), so a page's words or an id in a host leave
     nothing of themselves but their length. A host with any label that is
     not plain is no host name but words, and each of its labels leaves as
-    its shape (keep False). A part of it that is a hex id, be99 or a GUID's
-    group, is an id too, as paperpull_core.words reads one (#254)."""
+    its shape (keep False). A part of it that is a long hex id, a GUID's
+    group or a hash's, is an id too, as paperpull_core.words reads one
+    (#254). A short one, db2, ec2, fe80, is a service's name."""
     from .words import is_hex_id
     if (keep and _PLAIN_LABEL.fullmatch(label) and not _ID_IN_LABEL.search(label)
-            and not any(is_hex_id(part) for part in label.split("-"))):
+            and not any(len(part) >= _HEX_ID_IN_LABEL and is_hex_id(part)
+                        for part in label.split("-"))):
         return label
     return "".join("9" if ch.isdigit() else "a" if ch.isalpha() else "-" if ch == "-" else "_"
                    for ch in label[:63])
