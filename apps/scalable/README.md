@@ -5,8 +5,8 @@ PDFs, for your records. Read-only, delete-safe, and part of
 [PaperPull](../../README.md).
 
 **UNTESTED.** Built on 2026-12-07 from a recording a tester made on their
-own account ([issue #170](https://github.com/rheeloaded/paperpull/issues/170)),
-and not run on an account yet. A recording keeps the shapes of the
+own account ([issue #170](https://github.com/rheeloaded/paperpull/issues/170)).
+The tester's first run saved documents, and what it showed is fixed here. A recording keeps the shapes of the
 mailbox's calls and never their values, so what it could not show is
 built the strictest way and named below. One Login, one Diagnose and one
 Pilot from you settle it, see [Help test it](#help-test-it-no-programming-needed).
@@ -15,15 +15,25 @@ The default CDP port is **9309**.
 
 ## How it reads the site
 
-Sign in, open your mailbox (Postfach) in that window, and leave it there.
-The app reloads that tab once and hears the page's own list of documents
-as the page asks for it, so nothing is clicked and the app sends no call
-of its own to read the list. The list holds every document of the account
+Sign in and leave the window open. A run takes your Scalable tab to the
+mailbox (Postfach) itself, by the address of the mailbox link in Scalable's
+own menu, read from the page and never pressed, and only when that address
+is on the tab's own scalable.capital host. A tab already on the mailbox is
+reloaded once instead. Either way the app hears the page's own list of
+documents as the page asks for it, so nothing is clicked and the app sends
+no call of its own to read the list. A Resume does the same. A tab on a
+sign-in page or showing a code or a check is never moved, and a page with
+no mailbox link, or links to two different mailboxes, stops the run and
+asks you to open the mailbox yourself. The list holds every document of the account
 in one answer, each with its own id, its date, its file name and whether
 you have read it. A list that holds anything beside its documents that
 could mean it goes on past this answer, an error, a document with no id of
 its own, or a date the app does not read stops the run with a failure
 file, and the list is never taken as whole.
+
+**An unread document stays unread.** A run never changes a read mark,
+so every document that was unread before a run is still unread after it,
+and the ones it saved keep their marks too.
 
 **An unread document is never opened.** Opening a document in the mailbox
 marks it read, which the recording shows as a call of the page's own, and
@@ -52,21 +62,33 @@ your mailbox for every document. This is the part your first Pilot proves.
 
 **Each saved PDF prints its own day.** A document is filed only when its
 text prints the day the mailbox lists it for, written day first as German
-documents write it (04.03.2026, 4. März 2026 or 2026-03-04). One that does
-not, or whose text cannot be read, goes to Manual Review and is never
-filed. With `refuse_wrong_documents` set to true in config.json, one that
+documents write it (04.03.2026, 4. März 2026, 4. Mär. 2026 or 2026-03-04),
+or with the month named in English (4 March 2026, March 4, 2026). A
+letter's place and day ("München, 04.03.2026") count even when the space
+after the comma is lost in the PDF's text. When the mailbox gives a time
+near midnight, the day that same moment was in UTC counts too, since a
+tax certificate or a notice made in the night may print it. One that
+prints none of these, or whose text cannot be read, goes to Manual Review
+and is never filed, and its failure file says, as yes or no only, whether
+it prints the day before or after. With `refuse_wrong_documents` set to true in config.json, one that
 prints another day is not kept at all.
 
 **One account at a time.** The mailbox answers for the account it shows,
 and a child's sub-account is chosen in the mailbox's own dropdown. The app
-reads whichever account the mailbox shows after its reload. Each document
-it lists is noted with a short tag of that account and a hash of the
-account's whole id, kept only in this install's own records, and a run
-takes only the documents noted for the account the mailbox shows. Two
-accounts whose ids end alike are still told apart. The files of every
-account go into the same folders, so give an account whose files you want
-kept apart a config file of its own (`--config`). Whether that reload keeps
-a sub-account you chose has not been seen yet.
+reads whichever account the mailbox shows when it loads, and the run's
+first lines say how many documents that mailbox lists, which tells you
+which account it read. To take a sub-account, choose it in the dropdown in
+the same tab, leave the tab on the mailbox, and run again with the same
+Scalable Capital provider. Each document it lists is noted with a short
+tag of that account ("Account" and the last four characters of the id
+Scalable gives the account) and a hash of the account's whole id, kept only
+in this install's own records, and a run takes only the documents noted
+for the account the mailbox shows. Two accounts whose ids end alike are
+still told apart. With the usual file names the files of every account go
+into the same folders. To keep each account in a folder of its own, put
+`{account}` in `filename_pattern`, and give each tag a name of your choosing
+with `account_aliases` (see [file naming](../../docs/file-naming.md)). Whether a
+reload keeps a sub-account you chose has not been seen yet.
 
 ## Help test it, no programming needed
 
@@ -76,8 +98,8 @@ a sub-account you chose has not been seen yet.
    its row to open it.
 3. Click **Open sign-in window**. Your own Edge or Chrome opens on
    Scalable Capital's sign-in page, with a separate profile. Sign in
-   yourself, answer any code it sends, open your mailbox (Postfach) and
-   leave the window open there.
+   yourself, answer any code it sends, and leave the window open. The run
+   opens the mailbox (Postfach) itself.
 4. Press **Try the newest few first**. It saves the five newest documents
    you have already read and names the unread ones it left waiting.
 5. If it stops, it writes a `failure-*.json` in the `Diagnostics` folder
@@ -100,8 +122,10 @@ that is not on the mailbox.
 Scalable Capital buys and sells, runs savings plans and moves money in and
 out, and its subscription costs money. This app presses nothing on its
 pages at all. Login opens the sign-in page in a tab of its own only when
-no tab of yours is on the site, and the only other navigation is the
-reload of your own tab while it is on the mailbox. Every address it acts on
+no tab of yours is on the site. The only other navigation is a run taking
+your own signed-in tab to the mailbox by the address of the site's own
+mailbox link, or reloading it while it is on the mailbox. Login and
+Diagnose only look and never move your tab. Every address it acts on
 is on `scalable.capital`, and a document's file is asked for only on the
 mailbox's own host.
 
@@ -109,7 +133,7 @@ mailbox's own host.
 
 ```
 paperpull scalable setup
-paperpull scalable login        sign in yourself, open the mailbox, leave the window open
+paperpull scalable login        sign in yourself, leave the window open
 paperpull scalable discover     list the mailbox's read documents
 paperpull scalable pilot        download the 5 newest, then stop (--max-docs 1 for one)
 paperpull scalable all          download everything in scope

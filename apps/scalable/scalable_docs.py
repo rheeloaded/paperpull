@@ -14,12 +14,12 @@ Usage:
 Filters: --year YYYY  --start-date YYYY-MM-DD  --end-date YYYY-MM-DD
          --max-docs N  --type "Tax Document"
 
-The documents of Scalable Capital's mailbox, built from a tester's recording
-and not run on an account yet. Sign in, open the mailbox in that window,
-and leave it open.
+The documents of Scalable Capital's mailbox, built from a tester's recording.
+Sign in and leave the window open. A run opens the mailbox itself.
 
-READ-ONLY. This presses nothing on the broker's pages. It reloads the
-mailbox to hear the page's own list, and asks for a document's file from
+READ-ONLY. This presses nothing on the broker's pages. It loads the
+mailbox, by the address of the site's own mailbox link, to hear the page's
+own list, and asks for a document's file from
 inside the signed-in page. A document the mailbox shows as unread is never
 opened or fetched, since opening one marks it read, and is left waiting
 for you to open it in Scalable first. It never buys or sells, pays,
@@ -287,9 +287,10 @@ class App:
         one that stopped, never as a clean run that found nothing."""
         self.progress.save(backup=True)
         if isinstance(e, site.NotThere):
-            lines = ["The Scalable Capital tab is not on your mailbox, so nothing was "
-                     "asked of it. In that window, open the mailbox (Postfach), leave "
-                     "it there, and run this again."]
+            # The reason is one of scalable_site's own fixed phrases.
+            lines = ["The Scalable Capital tab is not on your mailbox, and PaperPull did "
+                     "not open it because %s, so nothing was asked of it. In that window, "
+                     "open the mailbox (Postfach), leave it there, and run this again." % e]
         elif isinstance(e, site.SessionExpired):
             self.stats["session_expired"] = 1
             lines = ["Scalable Capital answered with a sign-in instead of your "
@@ -372,7 +373,7 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        print("Sign in, open your mailbox (Postfach), keep the window OPEN, then")
+        print("Sign in, keep the window OPEN (a run opens the mailbox itself), then")
         print(f"{after_sign_in()}.")
 
     def cmd_login(self):
@@ -405,8 +406,9 @@ class App:
             print("Look at the window, answer anything it asks, and run Login again.")
         else:
             print("Connected, but the tab is not on your mailbox, so this cannot say")
-            print("whether you are signed in. Open the mailbox (Postfach) in that")
-            print("window, then run Login again.")
+            print("whether you are signed in. A run opens the mailbox itself from a")
+            print("signed-in Scalable Capital page, and Login only looks. Open the")
+            print("mailbox (Postfach) in that window to check here, or start a run.")
         self.close()
 
     def _login_look(self, page, challenge):
@@ -705,10 +707,13 @@ class App:
                 self.refusals_stop()
             return
         # The day the mailbox lists it for has to be printed in it, day
-        # first. Anything else is never filed.
-        day = site.check_day(got.data, doc.date)
+        # first, or the day the same moment was in UTC when the row gives a
+        # time near midnight (scalable_site.row_days). Anything else is
+        # never filed.
+        day = site.check_day(got.data, doc.date, also=got.days)
         if day != site.SHOWS_ITS_DAY:
-            self._to_review(doc, got.data, filename, day)
+            self._to_review(doc, got.data, filename, day,
+                            report=site.day_report(got.data, doc.date, got.form))
             return
         placed = delivery.place(got.data, out_path, journal=self.journal, strict=True)
         if not placed.ok:
@@ -755,10 +760,13 @@ class App:
             self.stats["other"] += 1
         print(f"  Saved: {out_path.name}")
 
-    def _to_review(self, doc: Document, data: bytes, filename: str, day: str) -> None:
+    def _to_review(self, doc: Document, data: bytes, filename: str, day: str,
+                   report: Optional[dict] = None) -> None:
         """Keep a document whose text does not print its own day for a person
         in Manual Review, never filed. With refuse_wrong_documents set, one
-        that can be read and prints another day is not kept at all."""
+        that can be read and prints another day is not kept at all. The
+        failure file says, as yes or no only, what the row's date held and
+        whether the PDF prints the day before or after (scalable_site.day_report)."""
         why = ("The document's text could not be read to check its day" if day == site.UNREADABLE
                else "The document does not print the day the mailbox lists it for")
         strict = bool(self.config.get("refuse_wrong_documents", False))
@@ -773,7 +781,8 @@ class App:
         self.stats["manual_review"] += 1
         if day == site.NOT_ITS_DAY:
             self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
-            self.write_failure("check the saved document", "the document does not print its day")
+            self.write_failure("check the saved document", "the document does not print its day",
+                               extra={"day": dict(report or {})})
         print("  %s. %s" % (why, "It is in Manual Review, not filed." if doc.pdf_filename
                             else "Nothing was kept."))
 

@@ -263,7 +263,7 @@ def _app(tmp_path, *argv):
     return app_mod.App(args)
 
 
-def test_the_sign_in_window_opens_the_request_address_and_says_to_open_the_mailbox(
+def test_the_sign_in_window_opens_the_request_address_and_says_a_run_opens_the_mailbox(
         tmp_path, capsys, monkeypatch):
     opened = []
 
@@ -277,7 +277,7 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_open_the_mailb
     app.cmd_open_browser()
     assert opened == [("9309", "https://de.scalable.capital/secure-login", True)]
     said = " ".join(capsys.readouterr().out.split())
-    assert "open your mailbox (Postfach), keep the window OPEN" in said
+    assert "keep the window OPEN (a run opens the mailbox itself)" in said
     assert "press Try the newest few first" in said
 
 

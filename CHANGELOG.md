@@ -139,6 +139,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
   that asks for a recording never reached one. That stop now writes its own
   failure file, and the failure file of a document not taken says why in
   words it can hold rather than as an unnamed step.
+- **Scalable Capital opens the mailbox itself and files a tax certificate or
+  a notice that prints its own day (#170, thanks @MelleD).** A run, and a
+  Resume, now takes a signed-in Scalable tab to the mailbox by the address
+  of the mailbox link in Scalable's own menu, read from the page and never
+  pressed, on the tab's own host only. A tab on a sign-in page or showing a
+  check is never moved, and a page with no mailbox link or two different
+  ones stops and asks you to open it. Some tax certificates and notices went
+  to Manual Review though they print the mailbox's day. A letter's
+  "München, 04.03.2026" was refused when the PDF's text lost the space
+  after the comma, a month written short or in English was not known, and
+  a document made near midnight may print the day that moment was in UTC.
+  All three now count, and a PDF that prints another day still goes to
+  Manual Review, its failure file saying as yes or no whether it prints the
+  day before or after. The app's README now says a run leaves every unread
+  document unread, and how a sub-account is read and filed.
 - **Consorsbank no longer counts on several accounts adding up in one tab
   (#178, thanks @MelleD).** Whether opening a second account's Online-Archiv
   keeps the first one's has not been seen, so the run's advice now says to
