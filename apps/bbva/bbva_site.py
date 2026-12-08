@@ -581,6 +581,10 @@ async (args) => {
       if (!allowed(url)) fail("The Postfach request is outside the allowed endpoints");
       try {
         const answer = await requestClient.request({url: url.href, method: "GET", isDownload});
+        // A dated window with no messages can return an empty HTTP 204.
+        // On a continuation page it would leave the listing unproven.
+        if (answer?.xhr?.status === 204 && listing && url.searchParams.has("fromSentDate") &&
+            url.searchParams.get("paginationKey") === "000000000-0") return {data: []};
         if (answer?.xhr?.status !== 200) fail("The Postfach did not return the requested data");
         return answer.model;
       } catch (error) {
@@ -789,18 +793,30 @@ async (args) => {
     if (!periods.length || periods.some(p => !Array.isArray(p) || p.length !== 3 ||
         !day.test(p[0]) || !day.test(p[1]) || typeof p[2] !== "boolean"))
       fail("The Postfach did not return a complete list");
+    // BBVA rejects the longer calendar half-years. Read their two
+    // overlapping windows before deciding whether the half-year is empty.
+    const windows = periods.flatMap(period => {
+      const start = Date.parse(period[0] + "T00:00:00Z");
+      const end = Date.parse(period[1] + "T00:00:00Z");
+      const days = (end - start) / 86400000;
+      if (days < 182 || days > 184) return [{period, last: true}];
+      const middle = new Date(start + Math.floor(days / 2) * 86400000).toISOString().slice(0, 10);
+      return [{period: [middle, period[1], period[2]], last: false},
+              {period: [period[0], middle, period[2]], last: true}];
+    });
     const messages = new Map();
     const flagsById = new Map();
     const periodOf = new Map();
     let reached = null;
     let older = false;
     // A wait of args.gap ms, a random time between its two ends, before
-    // every half-year after the first, so the list is not asked for in one
-    // burst. The pages of one half-year follow each other as before.
+    // every window after the first, so the list is not asked for in one
+    // burst. The pages of one window follow each other as before.
     const gap = Array.isArray(args.gap) && args.gap.length === 2 &&
       args.gap.every(ms => Number.isFinite(ms) && ms >= 0 && ms <= 10000) && args.gap[0] <= args.gap[1]
       ? args.gap : [1000, 2000];
-    for (const [index, period] of periods.entries()) {
+    let fresh = 0;
+    for (const [index, {period, last}] of windows.entries()) {
       if (index > 0 && gap[1] > 0)
         await new Promise(resolve => setTimeout(resolve, gap[0] + Math.random() * (gap[1] - gap[0])));
       const first = await readList(pageSize, period);
@@ -818,7 +834,6 @@ async (args) => {
             [...first.found.keys()].some(id => !again.found.has(id)))
           fail("The Postfach list changed while it was read");
       }
-      let fresh = 0;
       for (const [id, row] of first.found) {
         const reads = again ? [row, again.found.get(id)] : [row];
         if (messages.has(id)) {
@@ -838,11 +853,14 @@ async (args) => {
         periodOf.set(id, index);
         fresh++;
       }
-      if (period[2]) continue;
-      if (index === periods.length - 1) {
-        if (!fresh) reached = period[0];
-      } else if (fresh) older = true;
-      else if (!older) { reached = period[0]; break; }
+      if (!last) continue;
+      if (!period[2]) {
+        if (index === windows.length - 1) {
+          if (!fresh) reached = period[0];
+        } else if (fresh) older = true;
+        else if (!older) { reached = period[0]; break; }
+      }
+      fresh = 0;
     }
     if (reached === null) fail("The Postfach goes back further than PaperPull reads");
     const items = new Map();
@@ -880,6 +898,7 @@ async (args) => {
         }
       }
     }
+    let manualDocuments = 0;
     for (const [id, row] of messages) {
       const flags = flagsById.get(id).map(flagsOf);
       if (row.origin === "CORRESPONDENCE") {
@@ -893,6 +912,10 @@ async (args) => {
         }
         items.set(key, {url: api + "/bankingVirtualMails/V02/" + doc + "/bankingVirtualDocument/"});
         rows.push({item_id: key, title: row.subject, date: row.sendDate, flags});
+      } else if (row.origin === "MARCONI") {
+        // This document type has no verified PDF endpoint. Leave it in
+        // the portal and report it alongside the supported documents.
+        manualDocuments++;
       } else if (row.origin === "COMMUNICATION") {
         // A message's attachments are not asked for here. One read before
         // is taken from what this install kept of it (args.known), so its
@@ -913,7 +936,7 @@ async (args) => {
     }
     window[stateKey] = {items, messages: new Set(listed.map(m => m.id)), opened: new Set()};
     return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), candidates: flagSeen,
-      reached};
+      reached, manualDocuments};
   } catch (error) {
     if (ppRefused(error)) throw error;
     const message = String(error?.message || "");
@@ -963,7 +986,7 @@ _not_opened = {}
 # messages. An archive still holding messages that far back stops the list.
 _RETAINED_YEARS = 5
 _OLDEST_YEARS = 25
-# The wait between two half-years of one list read, in ms, a random time
+# The wait between two date windows of one list read, in ms, a random time
 # between the two, measured on the page.
 _PERIOD_GAP_MS = (1000, 2000)
 
@@ -1516,6 +1539,7 @@ def listed_rows(page, config=None, fresh=False, scope=None):
         more, counts, unasked_days = _message_rows(page, messages, known, config,
                                                    letters=raw, scope=scope)
         counts.update(told)
+        counts["manual_documents"] = result.get("manualDocuments", 0)
         rows = [_normalize(row) for row in raw + more]
         if len({r["item_id"] for r in rows}) != len(rows):
             raise ListStopped("the document list repeats an identity")
