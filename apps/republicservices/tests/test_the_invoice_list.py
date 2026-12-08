@@ -277,14 +277,14 @@ def test_discover_records_each_invoice_by_its_number_and_calls_the_list_whole(ru
     assert "Read the 2 invoice(s)" in capsys.readouterr().out
 
 
-def test_a_page_with_a_control_for_more_is_recorded_and_said_to_be_one_page(run, capsys):
-    """The control is never pressed. What the tab shows is the list this
-    app reads, so it is noted whole, and every listing says older invoices
-    on another page are not read."""
+def test_a_page_with_a_control_for_more_is_recorded_and_not_noted_whole(run, capsys):
+    """The control is never pressed. The invoices shown are recorded, the
+    listing is not noted whole, and a Resume after it stops and asks for a
+    run that lists rather than calling the run finished."""
     run.holder["tab"] = Tab([dict(GOOD, pagers=1)])
     run("--discover")
     assert len(_known(run.out)) == 2
-    assert json.loads((run.out / "last-listing.json").read_text())["complete"] is True
+    assert json.loads((run.out / "last-listing.json").read_text())["complete"] is False
     assert "does not\n   press yet" in capsys.readouterr().out
 
 
@@ -316,7 +316,7 @@ def test_login_says_success_only_when_the_invoices_show(run, capsys):
 def _taking(monkeypatch, pdf_for):
     asked = []
 
-    def take(page, number, date, *, staged):
+    def take(page, number, date, *, staged, dl_dir=None):
         asked.append((number, date, staged))
         return pdf_for(number)
     monkeypatch.setattr(site, "take_invoice", take)
@@ -369,7 +369,7 @@ def test_an_invoice_no_longer_listed_stops_the_run_with_the_list_unread(run, mon
 
 
 def test_a_list_that_will_not_read_again_stops_the_run_with_the_list_unread(run, monkeypatch):
-    def take(page, number, date, *, staged):
+    def take(page, number, date, *, staged, dl_dir=None):
         raise site.ListStopped("an invoice row shows no date this app reads")
     monkeypatch.setattr(site, "take_invoice", take)
     with pytest.raises(SystemExit):
@@ -416,3 +416,82 @@ def test_nothing_is_pressed_when_the_browser_took_no_download_folder(run, monkey
         run("--resume")
     assert pressed == []
     assert "download folder could not be set" in capsys.readouterr().out
+
+
+# -- the address asked once more, through the real redirects.get -------------------------
+
+class Client:
+    """A stand-in for the browser's request context, answering each get
+    with the next of `answers`, each (status, location or body)."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.asked = []
+
+    def get(self, url, **kw):
+        self.asked.append((url, kw))
+        status, more = self.answers.pop(0)
+        body = more if isinstance(more, bytes) else b""
+        location = more if isinstance(more, str) else ""
+
+        class Resp:
+            def __init__(self):
+                self.url, self.status = url, status
+                self.headers = {"location": location} if location else {}
+
+            def body(self):
+                return body
+
+            def dispose(self):
+                pass
+        return Resp()
+
+
+def _page_with(client):
+    class Page:
+        class context:
+            request = client
+    return Page()
+
+
+def test_the_address_asked_again_gives_its_pdf_and_follows_no_redirect():
+    pdf = text_pdf(["Invoice " + ONE])
+    client = Client((200, pdf))
+    assert site._pdf_bytes(_page_with(client), pdf_url(), []) == pdf
+    assert [kw.get("max_redirects") for _u, kw in client.asked] == [0]
+
+
+@pytest.mark.parametrize("where", [pdf_url(), pdf_url(TWO), "https://example.com/x.pdf"])
+def test_a_redirect_of_the_address_asked_again_gives_nothing(where):
+    client = Client((302, where), (200, text_pdf(["Invoice " + ONE])))
+    assert site._pdf_bytes(_page_with(client), pdf_url(), []) == b""
+    assert len(client.asked) == 1
+
+
+def test_an_answer_that_is_no_pdf_gives_nothing():
+    client = Client((200, b"<html>no</html>"))
+    assert site._pdf_bytes(_page_with(client), pdf_url(), []) == b""
+
+
+# -- the browser's own copy ---------------------------------------------------------------
+
+def test_what_a_press_wrote_is_deleted_and_nothing_else(tmp_path):
+    old = tmp_path / "old.pdf"
+    old.write_bytes(b"%PDF- old")
+    before = site._entries(tmp_path)
+    (tmp_path / "301234567890_x.pdf").write_bytes(b"%PDF- new")
+    (tmp_path / "half.pdf.crdownload").write_bytes(b"%PDF")
+    assert site._drop_browser_copies(tmp_path, before, wait_seconds=0.2) == 2
+    assert list(tmp_path.iterdir()) == [old]
+
+
+def test_an_exact_copy_of_the_bytes_taken_is_deleted_even_if_it_was_there(tmp_path):
+    data = b"%PDF- the invoice"
+    (tmp_path / "copy.pdf").write_bytes(data)
+    before = site._entries(tmp_path)
+    assert site._drop_browser_copies(tmp_path, before, data, wait_seconds=0.2) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_no_folder_means_nothing_to_delete():
+    assert site._drop_browser_copies(None, {}, b"x") == 0

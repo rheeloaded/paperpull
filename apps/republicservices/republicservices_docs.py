@@ -424,15 +424,17 @@ class App:
         print(f"\nRead the {shown} invoice(s) the Republic Services tab shows.")
         print("Only the service account and the page of invoices that tab shows are read.")
         if site.LAST.get("pager"):
-            # Never pressed. The invoices shown are recorded, and every run
-            # that lists says older ones on another page are not read.
+            # Never pressed. The invoices shown are recorded, and the list
+            # is not noted whole, since older ones may be on another page.
+            # A Resume after it stops and asks for a run that lists, and no
+            # gap is ever settled from it.
             print("\n!! The page shows a control for more invoices, which this app does not")
             print("   press yet. Only the invoices on this page are listed, and older ones")
             print("   are not read. Please say so on issue #286.")
-        # The whole list the tab shows is in, which is all this app reads,
-        # and only now may a Resume that carries on from it call the run
-        # finished.
-        listing.read_whole(self)
+        if not site.LAST.get("pager"):
+            # The whole list the tab shows is in, and only now may a Resume
+            # that carries on from it call the run finished.
+            listing.read_whole(self)
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             dates = sorted(d.date for d in docs if d.date)
@@ -584,7 +586,8 @@ class App:
             # browser's downloads not pointed at this app's own folder it
             # would land in the person's Downloads, so take_invoice presses
             # nothing unless they are (ListStopped).
-            data = site.take_invoice(page, doc.document_id, doc.date, staged=self._staged)
+            data = site.take_invoice(page, doc.document_id, doc.date, staged=self._staged,
+                                     dl_dir=self._dl_dir)
         except site.SessionExpired:
             print("\n  !! Republic Services answered with a sign-in page, not an invoice.")
             print("     Your session has expired. Sign in again in the open")
@@ -735,9 +738,9 @@ class App:
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
             if saved_copy.tried(self, d.key):
-                problems.append(f"{d.key}: {saved_copy.tried(self, d.key)}")
+                problems.append(f"{d.date} {d.category}: {saved_copy.tried(self, d.key)}")
             if state != State.COMPLETED.value:
-                problems.append(f"{d.key}: {state} - {rec.get('notes', '')}")
+                problems.append(f"{d.date} {d.category}: {state} - {rec.get('notes', '')}")
         print("\n" + "-" * 70)
         if problems:
             print("Needs attention:")

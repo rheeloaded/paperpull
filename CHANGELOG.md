@@ -18,8 +18,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   invoice table that tab shows, each row by its invoice number, date and
   amount, and stops with nothing recorded when a row cannot be read. The
   one control ever pressed is an invoice's own number link. Its PDF is
-  taken from the tab that link opens, only at Republic Services' document
-  storage and at an address that names that same invoice number, then
+  taken from the tab that link opens, only at an Amazon S3 address of the
+  shape recorded for Republic Services' document storage that names that
+  same invoice number, then
   checked against every listed invoice, so a PDF of another invoice goes to
   Manual Review and is never filed. The tab is closed and any download it
   began is deleted. A control for more or older invoices is not pressed

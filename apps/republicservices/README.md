@@ -20,10 +20,16 @@ its address, so the tab has to be on that page when a run starts.
 Each invoice's PDF is the one its own invoice number link opens in a new
 tab. PaperPull finds the invoice on the list again, presses that one link
 once, and takes the PDF from the tab it opens, only when the tab goes to
-Republic Services' document storage at an address that names that same
-invoice number. The tab is closed again, and a download the browser starts
-with it is canceled and its file deleted unread, so nothing lands in your
-own Downloads folder. If the invoice is no longer on the list as it was
+an Amazon S3 address of the shape the recording showed for Republic
+Services' document storage, whose file name names that same invoice
+number. The storage is matched by its shape, not its exact name, which the
+recording hid, and will be pinned once a run on an account shows it. That
+the digits in the file name are the invoice number is read from the
+recording's shape too, and the first Pilot confirms it. The tab is closed
+again, and a download the browser starts with it is canceled and the file
+the browser wrote for it in PaperPull's own download folder is deleted
+unread, whether the invoice was saved or not, so nothing lands in your own
+Downloads folder. If the invoice is no longer on the list as it was
 listed, nothing is pressed and the run stops, so run Pilot or Run All to
 read the list again. A link the page has turned off is not pressed, and
 that invoice waits for the next run.
@@ -94,8 +100,8 @@ cards and bank accounts, and its pages can schedule a pickup, order a
 container and start, change or stop service. The one control PaperPull
 ever presses is an invoice's own link, whose words must be exactly that
 invoice's number. Nothing is typed, chosen or submitted. Pages are read
-only on `republicservices.com`, and a PDF is taken only from Republic
-Services' document storage at an address that names its invoice. Login
+only on `republicservices.com`, and a PDF is taken only from an Amazon S3
+address of the recorded shape that names its invoice. Login
 opens the site in a tab of its own only when no tab of yours is on it, and
 Diagnose reads the page you left open and follows nothing.
 

@@ -21,10 +21,16 @@ RECORDED
     where the bucket's name ends in twelve digits and that same region. The
     browser began a download of that address as well. Nothing on
     republicservices.com was asked by the press.
-  * The 13 digits are as many as the invoice number's own, and this app
-    reads them as the invoice number without its dash (PDF_NAME_RE). An
+  * The 13 digits are as many as the invoice number's own. That they ARE
+    the invoice number without its dash is INFERRED, not shown, since the
+    recording masks digits. This app reads them so (PDF_PATH_RE), and an
     address whose middle part is not the pressed invoice's number is never
-    taken.
+    taken, so a wrong inference stops every invoice and saves nothing
+    wrong. The tester is asked to confirm it on the first Pilot.
+  * The bucket is matched by its shape, three words and twelve digits and
+    the host's region, not by its name, since the recording masks it. Once
+    a live run shows the twelve digits are Republic Services' own account,
+    pin them here.
 
 NOT SHOWN, and so refused or left alone
   * The page's address and the tab's name. Nothing is opened by address.
@@ -35,7 +41,8 @@ NOT SHOWN, and so refused or left alone
     stops with nothing recorded.
   * Paging. A control for more, older, earlier, the next or the previous
     page, or a page number, shown beside the invoices, is never pressed.
-    The invoices shown are listed and the listing is never called whole.
+    The invoices shown are listed and the listing is not noted whole, so
+    a Resume after it stops and asks for a run that lists.
   * More than one service account. Nothing on a row says whose it is, so
     the invoice number is what keeps two apart. Which account an invoice
     belongs to is not said.
@@ -67,6 +74,8 @@ import logging
 import re
 import sys
 from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic, sleep
 from typing import List, Optional
 from urllib.parse import urlsplit
 
@@ -365,6 +374,9 @@ POLL_MS = 250
 _ROWS_JS = r"""() => {
   const NUMBER = /^[0-9]{4}-[0-9]{9}$/;
   const PAGER = /^(?:.*\b(?:next|previous|prev|older|newer|earlier|later|more|show all|view all|see all|all invoices)\b.*|[0-9]{1,3}|[<>‹›«»←→]+)$/i;
+  // Outside the invoices' own panel only words that can mean more invoices
+  // count, so a page's "Learn more" never reads as a control for more.
+  const MORE = /\b(?:load more|show more|view more|see more|more invoices|older invoices|older|next page|previous page|view all|see all|show all|all invoices|invoice history)\b/i;
   const CONTROLS = 'a, button, [role="button"], [role="link"], input[type="button"], input[type="submit"]';
   const roots = [];
   const visit = (root) => {
@@ -420,6 +432,17 @@ _ROWS_JS = r"""() => {
       const texts = label(c);
       if (texts.some(t => NUMBER.test(t))) continue;
       if (texts.some(t => PAGER.test(t))) pagers += 1;
+    }
+  }
+  if (tables.length) {
+    for (const root of roots) {
+      for (const c of root.querySelectorAll(CONTROLS)) {
+        if (seen.has(c) || !shown(c)) continue;
+        seen.add(c);
+        const texts = label(c);
+        if (texts.some(t => NUMBER.test(t))) continue;
+        if (texts.some(t => MORE.test(t))) pagers += 1;
+      }
     }
   }
   return {rows: kept, tables: tables.length, odd: odd, pagers: pagers, password: password};
@@ -640,6 +663,72 @@ def _close_all(pages: list) -> bool:
     return ok
 
 
+# A file the browser is still writing.
+_PARTIAL = (".crdownload", ".tmp", ".part")
+COPY_WAIT_SECONDS = 5.0
+
+
+def _stamp(path):
+    try:
+        st = path.stat()
+        return st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+def _entries(dl_dir) -> dict:
+    """Each file in the app's own download folder with its size and time,
+    to tell later what a press wrote there."""
+    if dl_dir is None:
+        return {}
+    try:
+        return {p.name: _stamp(p) for p in Path(dl_dir).iterdir() if p.is_file()}
+    except OSError:
+        return {}
+
+
+def _drop_browser_copies(dl_dir, before: dict, data: bytes = b"", began: bool = False,
+                         wait_seconds: float = COPY_WAIT_SECONDS) -> int:
+    """Delete what the press made in the app's own download folder: every
+    file new or changed since `before`, and any exact copy of `data`. The
+    browser writes the download a press began there under the site's own
+    name, which carries the invoice's numbers, and a cancel does not take
+    that file away. A file still being written is waited for a moment and
+    then deleted as it is, and where a download began (`began`) one is
+    waited for a moment to show. Nothing else in the folder is touched.
+    How many were deleted is returned."""
+    if dl_dir is None:
+        return 0
+    folder = Path(dl_dir)
+    started = monotonic()
+    while True:
+        try:
+            here = [p for p in folder.iterdir() if p.is_file()]
+        except OSError:
+            return 0
+        made = [p for p in here if before.get(p.name, ()) != _stamp(p)]
+        busy = any(p.name.lower().endswith(_PARTIAL) for p in made)
+        waited = monotonic() - started
+        if waited < wait_seconds and (busy or (began and not made and waited < 1.0)):
+            sleep(0.1)
+            continue
+        dropped = 0
+        for p in here:
+            ours = p in made
+            if not ours and data:
+                try:
+                    ours = p.stat().st_size == len(data) and p.read_bytes() == data
+                except OSError:
+                    ours = False
+            if ours:
+                try:
+                    p.unlink()
+                    dropped += 1
+                except OSError:
+                    pass
+        return dropped
+
+
 def _exactly(want: str):
     def guard(url) -> bool:
         return isinstance(url, str) and url == want and bool(invoice_of_pdf_url(url))
@@ -689,7 +778,8 @@ def _find(listing: Listing, number: str, date: str) -> Invoice:
     return hits[0]
 
 
-def take_invoice(page, number: str, date: str, *, staged: bool) -> Optional[bytes]:
+def take_invoice(page, number: str, date: str, *, staged: bool,
+                 dl_dir=None) -> Optional[bytes]:
     """Press the invoice's own link once and take the PDF at the address of
     the tab it opens. The bytes, already checked to be a PDF of this
     invoice's address.
@@ -704,6 +794,10 @@ def take_invoice(page, number: str, date: str, *, staged: bool) -> Optional[byte
     same, and it is an S3 address of the recorded shape naming this
     invoice's number. The tab is closed before anything is kept. Anything
     else stops the run.
+
+    Whatever the press wrote in the app's own download folder `dl_dir`, the
+    browser's copy of the download, is deleted before this returns or stops,
+    taken, refused or failed alike (_drop_browser_copies).
 
     None when the page has turned the link off: nothing was pressed, and
     the invoice is left for the next run while the run goes on."""
@@ -723,6 +817,8 @@ def take_invoice(page, number: str, date: str, *, staged: bool) -> Optional[byte
         raise ListStopped("the guard refused the invoice's link")
 
     popups: list = []
+    data = b""
+    before = _entries(dl_dir)
     addresses: list = []
     heard: list = []
     downloads: list = []
@@ -854,6 +950,9 @@ def take_invoice(page, number: str, date: str, *, staged: bool) -> Optional[byte
             except Exception:
                 pass
         _close_all(popups)
+        dropped = _drop_browser_copies(dl_dir, before, data, began=bool(downloads))
+        if dropped:
+            log.info("deleted %d file(s) the browser wrote for the press", dropped)
     digest = hashlib.sha256(data).hexdigest()
     if _KEPT.get(digest, number) != number:
         raise _stop("The invoice's PDF is the same file another invoice gave, so it was not "

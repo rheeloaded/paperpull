@@ -88,6 +88,37 @@ def tab(browser, monkeypatch):
     with `tab.html`, any address on the bucket's host with a PDF naming
     the number in its file name, anything else refused."""
     ctx = browser.new_context(accept_downloads=True)
+    pg = _wired(ctx, ctx.new_page(), monkeypatch)
+    yield pg
+    ctx.close()
+
+
+@pytest.fixture()
+def staged(browser, tmp_path, monkeypatch):
+    """The browser's own context, as an attached browser's is, its downloads
+    pointed at the app's folder (capture.set_download_dir) the way a run
+    points them, and each PDF served as an attachment, as the recording's
+    press began a download. `staged.dl_dir` is the folder."""
+    from paperpull_core import capture
+    try:
+        ctx = browser.browser_type.launch_persistent_context(
+            str(tmp_path / "profile"), headless=True, accept_downloads=True)
+    except Exception as e:
+        pytest.skip("no browser to drive: %s" % e)
+    pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+    pg = _wired(ctx, pg, monkeypatch, attachment=True)
+    # A small PDF has finished before the cancel lands, as over an attached
+    # browser it does, so the browser's file stays where it wrote it. Here
+    # the cancel is left out, which is that same end.
+    monkeypatch.setattr(site.intake, "discard", lambda download: None)
+    pg.dl_dir = tmp_path / "downloads"
+    pg.load()
+    assert capture.set_download_dir(pg, pg.dl_dir)
+    yield pg
+    ctx.close()
+
+
+def _wired(ctx, pg, monkeypatch, attachment=False):
     state = {"html": page_html(), "asked": []}
 
     def answer(route):
@@ -98,7 +129,11 @@ def tab(browser, monkeypatch):
             state["asked"].append(url)
             digits = url.split("/")[-1].split("_")[1]
             number = digits[:4] + "-" + digits[4:]
-            route.fulfill(status=200, content_type="application/pdf",
+            headers = {"Content-Type": "application/pdf"}
+            if attachment:
+                headers["Content-Disposition"] = 'attachment; filename="%s"' % (
+                    url.split("?")[0].split("/")[-1])
+            route.fulfill(status=200, headers=headers,
                           body=text_pdf(["Republic Services", "Invoice %s" % number]))
         else:
             route.abort()
@@ -121,13 +156,10 @@ def tab(browser, monkeypatch):
 
     # The address asked once more is answered here too, since the browser's
     # own request context takes no route and nothing may reach a network.
-
-
+    # test_the_invoice_list.py drives the real _ask_again with a stand-in.
     def ask_again(page, url):
-
         return Answer(url)
     monkeypatch.setattr(site, "_ask_again", ask_again)
-    pg = ctx.new_page()
 
     def load(html=None):
         if html is not None:
@@ -138,8 +170,7 @@ def tab(browser, monkeypatch):
     pg.load = load
     pg.state = state
     site._KEPT.clear()
-    yield pg
-    ctx.close()
+    return pg
 
 
 def test_the_rows_in_the_shown_panel_are_read_through_the_shadow_root(tab):
@@ -242,3 +273,34 @@ def test_a_link_turned_off_is_not_pressed_and_the_invoice_waits(tab):
     assert site.take_invoice(tab, ROWS[0][0], "2026-03-15", staged=True) is None
     assert tab.state["asked"] == []
     assert len(tab.context.pages) == 1
+
+
+def test_the_browsers_own_copy_of_a_taken_invoice_is_deleted(staged):
+    data = site.take_invoice(staged, ROWS[0][0], "2026-03-15", staged=True,
+                             dl_dir=staged.dl_dir)
+    assert data[:5] == b"%PDF-"
+    assert list(staged.dl_dir.iterdir()) == []
+
+
+def test_the_browsers_own_copy_of_a_refused_invoice_is_deleted_too(staged):
+    staged.load(page_html(opens={ROWS[0][0]: pdf_url(ROWS[2][0])}))
+    with pytest.raises(pressing.Stop):
+        site.take_invoice(staged, ROWS[0][0], "2026-03-15", staged=True, dl_dir=staged.dl_dir)
+    assert list(staged.dl_dir.iterdir()) == []
+
+
+def test_a_file_that_was_in_the_folder_before_is_left(staged):
+    kept = staged.dl_dir / "someone-elses.pdf"
+    kept.write_bytes(b"%PDF-1.4 not this invoice")
+    site.take_invoice(staged, ROWS[1][0], "2026-02-15", staged=True, dl_dir=staged.dl_dir)
+    assert list(staged.dl_dir.iterdir()) == [kept]
+
+
+@pytest.mark.parametrize("control, more", [
+    ('<button type="button">Load more</button>', True),
+    ('<a href="#">View all invoices</a>', True),
+    ('<a href="#">Learn more about recycling</a>', False),
+])
+def test_a_control_for_more_anywhere_on_the_page_is_counted(tab, control, more):
+    tab.load(page_html().replace("<main>", "<main><footer>%s</footer>" % control))
+    assert site.read_listing(tab, wait_ms=2000).pager is more

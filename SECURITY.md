@@ -82,10 +82,10 @@ The `.gitignore` already blocks all of the following. Do not override it.
     origin. Any verification is completed by the person in the browser.
     Republic Services presses only an invoice's own link, whose whole
     words must be exactly the invoice number of a row it listed. It takes
-    the PDF only from the tab that link opens, at Republic Services'
-    document storage on Amazon S3 and at an address that names that same
-    invoice number, and closes the tab and deletes any download the press
-    began.
+    the PDF only from the tab that link opens, at an Amazon S3 address of
+    the shape recorded for Republic Services' document storage (matched by
+    shape, not yet by its name) that names that same invoice number, and
+    closes the tab and deletes the file of any download the press began.
     Best Buy presses only its year menu and a year in it. Discover Bank
     presses only the keep-alive button of Discover's inactivity dialog, a
     button whose whole name is I'm still here, Stay signed in, Continue
