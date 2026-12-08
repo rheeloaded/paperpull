@@ -1518,7 +1518,7 @@ _PERSONAL_ROWS_TIMEOUT_MS = 10000
 # How long Chase's empty answer for the card and year must hold, with no row
 # drawn, before the row wait ends on it (#256, after 0.74.0). A second
 # request of the same look, or rows still drawing, shows in that time.
-_EMPTY_ANSWER_SETTLE_MS = 1000
+_EMPTY_ANSWER_SETTLE_MS = 2500
 
 # Follow the rendered relationships, including slotted tables and open shadow
 # roots. Prefer a card header's explicit panel reference. For an older
@@ -1839,6 +1839,7 @@ class _DocrefLook:
         self.page = page
         self.requests: list = []
         self.responses: list = []
+        self.finished: list = []
         self.left = False
         self.route = ""
         self.address = ""
@@ -1858,6 +1859,13 @@ class _DocrefLook:
         except Exception:
             self.left = True
 
+    def _on_finished(self, request):
+        try:
+            if DOCREF_API_RE.search(request.url):
+                self.finished.append(request)
+        except Exception:
+            self.left = True
+
     def _on_left(self, *_args):
         self.left = True
 
@@ -1867,6 +1875,7 @@ class _DocrefLook:
             self.route = _statements_path(self.address)
             for event, handler in (("request", self._on_request),
                                    ("response", self._on_response),
+                                   ("requestfinished", self._on_finished),
                                    ("domcontentloaded", self._on_left),
                                    ("close", self._on_left)):
                 self.page.on(event, handler)
@@ -1896,7 +1905,8 @@ class _DocrefLook:
         documents is how many the answer holds, None for a failed answer or
         one of an unknown shape. None when the answer cannot be tied to
         that year and that one request. quiet, for the row wait that asks
-        on every poll, logs nothing."""
+        on every poll, logs nothing and reads an answer's body only once
+        the request has finished, so the poll never waits on a body."""
         try:
             page = self.page
             if self.left or page.is_closed():
@@ -1921,6 +1931,10 @@ class _DocrefLook:
                 return None
             if response.status != 200:
                 return ids[0], None
+            if quiet and not any(_impl(r) is _impl(request) for r in self.finished):
+                # The row wait reads no body that has not come in whole, so
+                # a body that never ends cannot hold the wait up.
+                return None
             return ids[0], _docref_count(whole_json(json.loads(response.text())))
         except Exception as exc:
             if not quiet:
