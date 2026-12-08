@@ -39,6 +39,7 @@ log = logging.getLogger("hanseatic_docs")
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 
 SAME_FILE = "Set aside, byte for byte the same file as another document's saved copy"
+DATE_NOT_PRINTED = "Set aside, the PDF does not print the date its Postbox entry shows"
 
 # The titles of a card's statements, "Monatsabrechnung" and
 # "Kreditkartenabrechnung" (the rules in document_rules.json name them).
@@ -90,6 +91,9 @@ class Document:
         # The other document whose file a download of this one matched byte
         # for byte, when it was set aside for that (SAME_FILE).
         self.same_as = kw.get("same_as", "")
+        # Every date the row showed, ISO, which its PDF must print one of
+        # (hanseatic_site.dates_in_pdf).
+        self.row_dates = kw.get("row_dates") or []
         self.notes = kw.get("notes", "")
         self.discovered_at = kw.get("discovered_at", now_iso())
 
@@ -345,7 +349,9 @@ class App:
         doc = Document(title=title, category=category, summary=summary,
                        date=(d.get("date") or "").strip(), confidence=confidence,
                        account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
-                       href=d.get("href", ""), document_id=d.get("document_id", ""))
+                       href=d.get("href", ""), document_id=d.get("document_id", ""),
+                       period=d.get("period", "") or "",
+                       row_dates=list(d.get("row_dates") or []))
         if self.discovery.get(doc.key) is not None:
             return 0
         rec = doc.to_dict()
@@ -555,6 +561,25 @@ class App:
             print(f"  !! Validation failed ({result.reason}); moved to Manual Review.")
             return
 
+        # The PDF must print a date its row shows, or the month its title
+        # names. One whose text prints none of them is not filed (#277).
+        if site.dates_in_pdf(out_path, doc.row_dates or [doc.date], doc.title) \
+                == site.DATE_REFUSED:
+            quarantine = unique_path(self.paths.manual_review, out_path.name,
+                                     self.config["max_path_length"])
+            try:
+                out_path.replace(quarantine)
+            except OSError:
+                quarantine = out_path
+            doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
+            self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=DATE_NOT_PRINTED)
+            self._write_row(doc, "Date not in the PDF", "Needs Manual Review")
+            self.write_failure('check the saved pdf', 'the pdf does not print its row date')
+            self.stats["manual_review"] += 1
+            print("  !! The PDF does not print the date its Postbox entry shows, so it may "
+                  f"not be that document. It is moved to Manual Review as {quarantine.name}.")
+            return
+
         doc.pdf_size, doc.pdf_pages = result.size_bytes, result.page_count
         doc.downloaded_ok = True   # done for good, even if the file is deleted later
         # Kept only for a file saved whole, so a set-aside or quarantined one
@@ -565,7 +590,7 @@ class App:
         self._record(doc, State.COMPLETED)
         self.journal.checkpoint('a document is saved')
         self._write_row(doc, "Downloaded", "Completed")
-        self._last_saved = (catcher, doc, catcher.strays)
+        self._last_saved = (catcher, doc, catcher.loose)
         self.stats["new_files"].append(str(out_path))
         if doc.date:
             self.stats["dates"].append(doc.date)
@@ -652,8 +677,10 @@ class App:
         means the file saved last may hold another document. It is moved to
         Manual Review, left not done so a later run takes it again, and
         counted for the panel."""
+        # A copy of a row opened again that is not its file is a stray.
+        catcher.check_copies()
         last = getattr(self, "_last_saved", None)
-        if not last or last[0] is not catcher or catcher.strays == last[2]:
+        if not last or last[0] is not catcher or catcher.loose == last[2]:
             return
         self._last_saved = None
         _catcher, doc, _strays = last
@@ -753,7 +780,10 @@ class App:
             rec = self.progress.get(d.key) or {}
             state = rec.get("state", "?")
             print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
-            print(f"    Title:  {rec.get('title', d.title)[:70]}")
+            # The kind the rules gave, never the Postbox title, which is the
+            # bank's own free text and can name the person (#277). The title
+            # stays in the document index.
+            print(f"    Kind:   {rec.get('summary', d.summary)}")
             print(f"    State:  {state}   [{rec.get('confidence', '')}]")
             print(f"    PDF:    {rec.get('pdf_filename', '(none)')}"
                   f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages)")

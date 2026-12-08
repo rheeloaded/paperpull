@@ -11,8 +11,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import tempfile
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -320,6 +322,12 @@ SUBTITLE = '[data-test-id="list-entry-subtitle"]'
 ROW = "a:has(%s)" % SUBTITLE
 MORE = re.compile(r"^(?:Mehr anzeigen|Mehr laden|Weitere Nachrichten anzeigen)$", re.I)
 ROW_DATE = re.compile(r"(?<!\d)\d{2}\.\d{2}\.\d{4}(?!\d)")
+# A period the row shows, two dates joined by a dash or "bis".
+ROW_PERIOD = re.compile(r"(?<!\d)(\d{2}\.\d{2}\.\d{4})\s*(?:-|\u2013|\u2014|bis)\s*"
+                        r"(\d{2}\.\d{2}\.\d{4})(?!\d)", re.I)
+# A month a title names, as in a statement's "10/2026" or "2026/10".
+TITLE_MONTH = re.compile(r"(?<![\d/.])(?:(0?[1-9]|1[0-2])/(\d{4})|(\d{4})/(0?[1-9]|1[0-2]))"
+                         r"(?![\d/])")
 EMPTY = re.compile(r"^(?:Keine Nachrichten(?: vorhanden)?|Ihr Postfach ist leer)\.?$", re.I)
 
 
@@ -386,9 +394,18 @@ def _entry(page, row):
         raise ListStopped("A Postbox entry has no recognizable date.")
     date_match = dates[-1]
     try:
-        date = datetime.strptime(date_match.group(), "%d.%m.%Y").date().isoformat()
+        row_dates = [_iso(m.group()) for m in dates]
     except ValueError:
         raise ListStopped("A Postbox entry has an invalid date.") from None
+    # The identity keeps the last date, the day the row was posted.
+    date = row_dates[-1]
+    # A row that shows a period before that day is dated by the period's
+    # end, the day the statement closes, and the period is kept.
+    filed, period = date, ""
+    for span in ROW_PERIOD.finditer(text[:date_match.start()]):
+        start, end = _iso(span.group(1)), _iso(span.group(2))
+        if start <= end <= date:
+            filed, period = end, f"{start} to {end}"
     title = (text[:date_match.start()] + " " + text[date_match.end():]).strip()
     subtitle = " ".join(row.locator(SUBTITLE).first.inner_text(timeout=3000).split())
     if not title or not subtitle:
@@ -401,8 +418,68 @@ def _entry(page, row):
         refused = True
         address = urlsplit(urls.join(page.url, row.get_attribute("href", timeout=3000) or ""))
     identity = hashlib.sha256(f"{address.path}\n{date}\n{subtitle}".encode()).hexdigest()
-    return {"title": title, "date": date, "document_id": identity,
-            "unread": _unread(row), "refused": refused}
+    return {"title": title, "date": filed, "period": period, "row_dates": row_dates,
+            "document_id": identity, "unread": _unread(row), "refused": refused}
+
+
+def _iso(day: str) -> str:
+    """dd.mm.yyyy as an ISO date, or ValueError."""
+    return datetime.strptime(day, "%d.%m.%Y").date().isoformat()
+
+
+GERMAN_MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli",
+                 "August", "September", "Oktober", "November", "Dezember")
+
+
+def german_date_variants(iso: str) -> list:
+    """The ways a German document prints one day, day first. Never the
+    American orders, where 03.11.2026 would be the 11th of March."""
+    try:
+        day = datetime.strptime(iso, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return []
+    d, m, y = day.day, day.month, day.year
+    name = GERMAN_MONTHS[m - 1]
+    return list(dict.fromkeys([
+        "%02d.%02d.%04d" % (d, m, y), "%d.%d.%04d" % (d, m, y),
+        "%02d.%02d.%02d" % (d, m, y % 100),
+        "%d. %s %04d" % (d, name, y), "%02d. %s %04d" % (d, name, y),
+        "%04d-%02d-%02d" % (y, m, d)]))
+
+
+def german_month_variants(month: int, year: int) -> list:
+    name = GERMAN_MONTHS[month - 1]
+    return list(dict.fromkeys(["%02d/%04d" % (month, year), "%d/%04d" % (month, year),
+                               "%02d.%04d" % (month, year), "%04d/%02d" % (year, month),
+                               "%s %04d" % (name, year)]))
+
+
+# What a document's own PDF must print for its row, read from its text. A
+# PDF with less text than this is a scan, and nothing is concluded.
+DATE_CHECKED, DATE_REFUSED, DATE_UNREADABLE = "checked", "refused", "unreadable"
+
+
+def dates_in_pdf(path, row_dates, title="", pages: int = 5) -> str:
+    """Whether the saved PDF prints a date its row shows, or the month its
+    title names (#277). DATE_REFUSED when its text is readable and prints
+    none of them, DATE_UNREADABLE when it holds too little text to say.
+    Never raises."""
+    from paperpull_core import identity, pdf_reader
+    try:
+        text = "\n".join(pdf_reader.page_texts(path, pages))
+    except Exception:
+        text = ""
+    if len(text) < identity.MIN_TEXT:
+        return DATE_UNREADABLE
+    for iso in row_dates or ():
+        if identity.contains(text, german_date_variants(iso), fact="date"):
+            return DATE_CHECKED
+    for found in TITLE_MONTH.finditer(title or ""):
+        month = int(found.group(1) or found.group(4))
+        year = int(found.group(2) or found.group(3))
+        if identity.contains(text, german_month_variants(month, year), fact="period"):
+            return DATE_CHECKED
+    return DATE_REFUSED
 
 
 class Rows(dict):
@@ -585,7 +662,15 @@ class Catcher:
       them, the app compares).
     - The next row is never opened while an open is unanswered (HELD), and
       a run listens for one delivery window before its first open and after
-      its last (listen)."""
+      its last (listen).
+    - A row opened again after an approval owes two downloads of the one
+      document. The second of them is that document's other copy (spare),
+      never saved, and no stray only when its bytes are the file saved for
+      the row (check_copies). A copy that differs, and a third download,
+      are strays.
+    - A stray heard while an open settles belongs to that open (TWO), which
+      saves nothing, so it is excused and never sets aside the file saved
+      before it (loose)."""
 
     def __init__(self, page):
         self.page = page
@@ -593,20 +678,61 @@ class Catcher:
         self.taken = []
         self.unanswered = 0
         self.strays = 0
+        self.spare = 0
+        # Copies heard for a row opened again, not yet compared with the
+        # file saved for it, and that file's sha256 once it is saved.
+        self.copies = []
+        self.copy_of = ""
+        self.excused = 0
         page.on("download", self._heard)
 
     def _heard(self, download):
-        self.unanswered = max(0, self.unanswered - 1)
+        owed = self.unanswered
+        self.unanswered = max(0, owed - 1)
         if self.waiting and not self.taken:
             self.waiting = False
             intake.follow(download)
             self.taken.append(download)
             return
+        if self.spare and owed:
+            # The other open of a row opened again after an approval. Never
+            # saved, and compared with the row's file before anything else
+            # is opened or the run ends (check_copies).
+            self.spare -= 1
+            intake.follow(download)
+            self.copies.append(download)
+            return
         # Never saved. It is not cancelled either, since another listener
         # on the same tab may be the one waiting for it.
         self.strays += 1
 
+    def check_copies(self) -> None:
+        """Compare each copy heard with the file saved for its row. One whose
+        bytes differ, or that cannot be read, counts as a stray, as any
+        download no open was waiting for does. Never raises."""
+        if not self.copies:
+            return
+        copies, self.copies = self.copies, []
+        for download in copies:
+            same = False
+            try:
+                with tempfile.TemporaryDirectory() as folder:
+                    copy = Path(folder) / "copy.pdf"
+                    intake.save_download_as(download, copy)
+                    same = bool(self.copy_of) and intake.sha256_of(copy) == self.copy_of
+            except Exception as e:
+                log.info("could not compare a copy: %s", type(e).__name__)
+            if not same:
+                self.strays += 1
+
+    @property
+    def loose(self) -> int:
+        """The strays no open accounts for, the ones that can mean the file
+        saved last holds another document."""
+        return self.strays - self.excused
+
     def ready(self):
+        self.check_copies()
         if self.strays:
             raise ListStopped(STRAY)
         if self.unanswered:
@@ -619,10 +745,13 @@ class Catcher:
     def pressed(self):
         self.unanswered += 1
 
-    def listen(self, seconds: float):
-        """Wait with nothing open, so a download still on its way is heard."""
+    def listen(self, seconds: float, until=None):
+        """Wait with nothing open, so a download still on its way is heard.
+        `until` ends the wait early once it holds."""
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline and not self.page.is_closed():
+            if until is not None and until():
+                return
             self.page.wait_for_timeout(250)
 
 
@@ -632,8 +761,11 @@ def download_document(page, document_id, path, catcher=None):
     Hanseatic asks the person to confirm again after the first document.
     Once the person approves in time, the open the prompt held is given the
     whole delivery window to finish. Only when it has not is the row opened
-    once more, once only, and the run then stops before the next document,
-    since the held open may still deliver (Catcher)."""
+    once more, once only. Both opens are then this document's, so the run
+    waits one more window for the second copy before saving, and a copy
+    that comes is never saved and stops nothing. When it does not come, the
+    run stops before the next document, since the held open may still
+    deliver (Catcher)."""
     catcher = catcher or Catcher(page)
     _require_postbox(page)
     catcher.ready()
@@ -665,6 +797,10 @@ def download_document(page, document_id, path, catcher=None):
                 if row is None:
                     raise ListStopped(
                         "The previously listed document is missing from the Postbox.")
+                # Two opens of this one document are now owed, the held one
+                # and this, and whichever comes second is its other copy.
+                catcher.spare = 1
+                catcher.copy_of = ""
                 catcher.pressed()
                 if not _press_document(page, row):
                     catcher.unanswered -= 1
@@ -679,9 +815,26 @@ def download_document(page, document_id, path, catcher=None):
         raise ListStopped("The Postbox did not deliver a single bank PDF.")
     strays = catcher.strays
     catcher.listen(SETTLE_SECONDS)
+    if pressed_again and catcher.strays == strays:
+        # The other open's copy, waited for here, so it never comes while
+        # the next document's open waits.
+        catcher.listen(DELIVERY_WINDOW_SECONDS, until=lambda: not catcher.unanswered)
     if catcher.strays != strays:
+        # This open's own, and nothing of it is saved, so the file saved
+        # before it is not suspected for them. A copy heard for it is
+        # this row's too, and nothing is left to compare it with.
+        catcher.excused += catcher.strays - strays
+        catcher.copies = []
         raise ListStopped(TWO)
     intake.save_download_as(catcher.taken[0], path)
+    if pressed_again:
+        # The copy is this row's other copy only when it is this file byte
+        # for byte. Otherwise it is a stray, and nothing of this row is kept.
+        catcher.copy_of = intake.sha256_of(path)
+        catcher.check_copies()
+        if catcher.strays != strays:
+            catcher.excused += catcher.strays - strays
+            raise ListStopped(TWO)
     return True
 
 

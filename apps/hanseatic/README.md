@@ -37,7 +37,11 @@ From the checkout, the equivalent commands are:
 
 PaperPull does not handle credentials, issue
 payments or change account settings. It validates PDFs before marking them
-complete. After a successful download, later runs skip that document.
+complete, and a PDF that prints none of the dates its Postbox entry shows
+goes to Manual Review instead. That catches a PDF printing none of those
+dates. It does not prove the PDF is the right document, since a neighboring
+month's statement can print one of them. After a successful download, later
+runs skip that document.
 
 For a support report choose **Make a support report**. To capture a missed path use
 **Record steps**, described in [Testing a provider](../../docs/testing-a-provider.md).
