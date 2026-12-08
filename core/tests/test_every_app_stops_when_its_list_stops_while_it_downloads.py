@@ -340,6 +340,9 @@ LIST_STOPS = {
     ("paypal", "SentElsewhere"):
         "the statements page the list is read from, which sent the tab to another of "
         "PayPal's pages, as loading it again would",
+    ("paypal", "PageUnavailable"):
+        "the statements list, asked for again once a statement did not come, that did "
+        "not come either while the tab showed PayPal's own error page (#284)",
     ("bofa", "ListUnread"):
         "the page's own list call learned again, or the list posted again, for one "
         "statement, that did not answer the way this app knows",

@@ -769,12 +769,15 @@ class App:
                 print("Stopped. Everything downloaded so far is saved.")
                 raise SystemExit(0)
             except site.PageUnavailable as e:
-                # Every statement after this one would meet the same page,
-                # so the run stops once. The statement stays as it was, for
-                # a Resume once the page loads.
+                # The list, asked for again for this statement, did not come
+                # either, so every statement after this one would meet the
+                # same page. The run stops once with the list unread, as for
+                # the two stops below, so the next run reads the list first
+                # rather than stop at this statement again (#124). The
+                # statement stays as it was.
                 self._say_unavailable(e, stopping=True)
                 self.write_failure("open the statements page", "PayPal showed its own error page")
-                raise SystemExit(0)
+                listing.read_again_stopped(self)
             except (site.ReportsUnread, site.SentElsewhere) as e:
                 # The statements list, read again for this statement, did not
                 # come, so none of the rest can be found either. Said once,
@@ -800,19 +803,22 @@ class App:
         print("     browser, then run:  paperpull paypal resume")
         self._record(doc, State.DISCOVERED, notes="Session expired before download")
 
-    def _page_down(self, page, doc: Document) -> str:
-        """Where PayPal's own error page is, when the tab shows it and the
-        list, asked for once, does not come either. "" when the tab does not
-        show it or the list came. A list answered with a sign-in page, a 401
-        or a 403 is a session that ended, and stops the run as one."""
+    def _stop_if_page_down(self, page, doc: Document) -> None:
+        """Raise PageUnavailable when the tab shows PayPal's own error page
+        and the list, asked for once, does not come either. Return when the
+        tab does not show it or the list came. A list answered with a
+        sign-in page, a 401 or a 403 is a session that ended, and stops the
+        run as one."""
         where = site.error_page(page)
         if not where:
-            return ""
+            return
         try:
             site.list_statements(page)
-            return ""
+            return
         except (site.ListRefused, site.PlaywrightError):
-            return where
+            # The list did not come either, so this is the page's doing and
+            # the run stops on it (process).
+            raise site.PageUnavailable(where) from None
         except site.SessionExpired:
             self._say_session_ended(doc)
             raise
@@ -1089,9 +1095,7 @@ class App:
             # A page that still hands over its list works, and this statement
             # is failed below like any other. A record this app could not
             # ask for at all is its own refusal and never the page's.
-            where = self._page_down(page, doc)
-            if where:
-                raise site.PageUnavailable(where)
+            self._stop_if_page_down(page, doc)
         if not saved:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
