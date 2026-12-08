@@ -11,6 +11,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Republic Services lists and downloads invoices (#286, thanks
+  @crazyhorse90210).** The first shell is now a downloader, built from a
+  recording of the invoice list and one invoice. Sign in, open the page
+  that lists your invoices and leave it showing. Discover reads the
+  invoice table that tab shows, each row by its invoice number, date and
+  amount, and stops with nothing recorded when a row cannot be read. The
+  one control ever pressed is an invoice's own number link. Its PDF is
+  taken from the tab that link opens, only at Republic Services' document
+  storage and at an address that names that same invoice number, then
+  checked against every listed invoice, so a PDF of another invoice goes to
+  Manual Review and is never filed. The tab is closed and any download it
+  began is deleted. A control for more or older invoices is not pressed
+  yet, so only the invoices the page shows are read, and the run says so.
+  Login says Success only when the invoices show. Not run against an
+  account yet.
 - **A gap you know cannot be filled can be accepted in the panel (#283,
   thanks @OberstK).** An account's page lists each possible gap with
   Accept beside Look for them, and a window several series share lists

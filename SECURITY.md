@@ -80,6 +80,12 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Hanseatic Bank presses only the Postbox history control and a uniquely
     matched document link. Its downloads must be blobs from its banking
     origin. Any verification is completed by the person in the browser.
+    Republic Services presses only an invoice's own link, whose whole
+    words must be exactly the invoice number of a row it listed. It takes
+    the PDF only from the tab that link opens, at Republic Services'
+    document storage on Amazon S3 and at an address that names that same
+    invoice number, and closes the tab and deletes any download the press
+    began.
     Best Buy presses only its year menu and a year in it. Discover Bank
     presses only the keep-alive button of Discover's inactivity dialog, a
     button whose whole name is I'm still here, Stay signed in, Continue
@@ -126,7 +132,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
-    Raisin, Renault Bank direkt, Republic Services,
+    Raisin, Renault Bank direkt,
     Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
     Verizon Mobile and Ziply Fiber) open the provider's
     pages by their address and read them, or ask for the same lists and

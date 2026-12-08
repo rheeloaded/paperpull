@@ -75,8 +75,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Eleven more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct and
-Hanseatic Bank, are built and
+Twelve more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank and Republic Services, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -85,12 +85,12 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#176](https://github.com/rheeloaded/paperpull/issues/176),
 [#177](https://github.com/rheeloaded/paperpull/issues/177),
 [#178](https://github.com/rheeloaded/paperpull/issues/178),
-[#208](https://github.com/rheeloaded/paperpull/issues/208), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA, comdirect, Republic Services and CHECK24 are first shells waiting for a tester to Record a trip to a document
+[#208](https://github.com/rheeloaded/paperpull/issues/208),
+[#286](https://github.com/rheeloaded/paperpull/issues/286), Trade Republic and Raisin have no issue yet), and CIBC,
+MBNA, comdirect and CHECK24 are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
 [#259](https://github.com/rheeloaded/paperpull/issues/259),
-[#286](https://github.com/rheeloaded/paperpull/issues/286),
 [#290](https://github.com/rheeloaded/paperpull/issues/290)):
 
 <details>
@@ -176,7 +176,7 @@ MBNA, comdirect, Republic Services and CHECK24 are first shells waiting for a te
 | [`raisin`](apps/raisin) | Raisin (Weltsparen) | Germany | Deposit documents, statements, confirmations, contracts, tax certificates | **Untested, built without an account. Have one? [Help test it](apps/raisin/README.md#help-test-it-no-programming-needed)** The routes were first seen in [Habeas sources](https://github.com/habeas-dev/sources) (CC0). Every deposit's document list and each PDF are asked for from inside your signed-in dashboard with the page's own sign-in, nothing clicked, and each PDF is checked for Raisin and its own date before it is filed |
 | [`redcard`](apps/redcard) | Target RedCard / Circle Card (TD Bank) | United States | Billing statements | Statements table; per-year switcher |
 | [`renaultbank`](apps/renaultbank) | Renault Bank direkt | Germany | Statements, tax documents, confirmations and other Postfach and archive documents, and the PDF attachments of messages | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#212](https://github.com/rheeloaded/paperpull/pull/212)). The Postfach's own API from inside the page, nothing clicked. An archive document and a message attachment were saved, and a whole run has not been reported yet. Requested in [#172](https://github.com/rheeloaded/paperpull/issues/172) |
-| [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/republicservices/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to an invoice. Requested in [#286](https://github.com/rheeloaded/paperpull/issues/286) |
+| [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices | **Untested, built from [@crazyhorse90210](https://github.com/crazyhorse90210)'s recording without an account. Have one? [Help test it](apps/republicservices/README.md#help-test-it-no-programming-needed)** Reads the invoices the open invoices page shows, and presses only each invoice's own number link, taking the PDF from the tab it opens and checking it against every listed invoice. Requested in [#286](https://github.com/rheeloaded/paperpull/issues/286) |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements, tax docs | "View More" pagination |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank) | Germany | Card statements and other Postbox PDFs | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#279](https://github.com/rheeloaded/paperpull/pull/279)). A download may mark an unread document read at the bank. Each row's own download button in Postbox, Alle Dokumente, taken once its date, title and card match the list. Requested in [#177](https://github.com/rheeloaded/paperpull/issues/177) |
 | [`sba`](apps/sba) | SBA (MySBA Loan Portal) | United States | Loan statements, 1098 | **Untested, built without an account. Have an SBA loan? [Help test it](apps/sba/README.md#help-test-it-no-programming-needed)** |
@@ -1038,8 +1038,8 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 ## Status & roadmap
 
 - ✅ All **one hundred seventeen** apps pass their tests, the one hundred one that are
-  supported, the eleven still waiting for a tester and the CIBC, MBNA,
-  comdirect, Republic Services and CHECK24 shells, 56,297 of them
+  supported, the twelve still waiting for a tester and the CIBC, MBNA,
+  comdirect and CHECK24 shells, 56,297 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

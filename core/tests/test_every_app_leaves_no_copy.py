@@ -716,6 +716,10 @@ TAKES_NOTHING = {
               "and the file the browser wrote there is deleted once it is found to be an exact "
               "copy of the bytes taken from the Blob. Nothing is read from that folder into "
               "the archive",
+    "republicservices": "every invoice is the PDF at the one address the tab its own link opens "
+                        "went to, read from that tab's answer or that exact address asked once "
+                        "more with no redirect followed. The download the same press begins is "
+                        "only ended (see observes_only), and its file deleted",
     "spectrum": "every Internet statement is the PDF in the page's own GraphQL answer, matched to "
                 "the Blob the page made of it, and every Mobile statement is its page printed with "
                 "receipt_pdf.print_page_to_pdf; nothing is downloaded through the browser, and a "

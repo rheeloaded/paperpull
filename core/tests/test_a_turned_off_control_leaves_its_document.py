@@ -835,6 +835,27 @@ def _kaiser(site, page, out, staging, trace):
     return True
 
 
+RS_INVOICE = "0000-000000001"
+
+
+def _republicservices(monkeypatch):
+    """Republic Services' press of one invoice's own link, the link's words
+    the invoice number. The list read again first is stood in for by one
+    invoice of that number and date, since it reads a table drawn in a
+    shadow root that this page does not draw."""
+    def call(site, page, out, staging, trace):
+        monkeypatch.setattr(site, "read_listing", lambda *_a, **_k: site.Listing(
+            invoices=[site.Invoice(RS_INVOICE, "2026-06-30", "")]))
+        return site.take_invoice(page, RS_INVOICE, "2026-06-30", staged=True)
+    return call
+
+
+def _republicservices_link(off: bool) -> str:
+    return ('<button id="get" type="button" class="ctl"%s onclick="window.presses++; '
+            'window.open(\'/statement.pdf\');">%s</button>' % (" disabled" if off else "",
+                                                               RS_INVOICE))
+
+
 def _united(site, page, out, staging, trace):
     """United's press of one receipts row's own View receipt button. A
     turned off button leaves the receipt (ReceiptLeft), which its download
@@ -986,6 +1007,9 @@ def _how(app: str, function: str, monkeypatch):
         return "kaiser_site", _kaiser, _kaiser_link, "Jun 30, 2026"
     if (app, function) == ("united", "press_view"):
         return "united_site", _united, _united_button, "QXA1B2"
+    if (app, function) == ("republicservices", "take_invoice"):
+        return "republicservices_site", _republicservices(monkeypatch), \
+            _republicservices_link, "06/30/2026"
     return None
 
 

@@ -1,13 +1,11 @@
-"""This first build of Republic Services reads nothing and presses nothing.
+"""Republic Services' sign-in window, Login, Record and Diagnose.
 
-Discover, Pilot, Run All and Resume say it is not built yet, to Record
-instead, and stop as a run that stopped, never as a clean run that found
-nothing. Discover attaches to the browser as every app's does and asks it
-for no tab, and Resume, with nothing listed, never reaches it. Login names a
-sign-in page or a check and otherwise says it cannot tell, and never says a
-session is signed in. Diagnose reads the page the person left open and
-follows, presses and fetches nothing. The sign-in window says to record one
-trip, in the panel's words under the panel.
+Login names a sign-in page or a check, says Success only when the invoices
+show (test_the_invoice_list.py), and otherwise says it cannot tell. Resume
+with nothing listed says so. Diagnose reads the page the person left open
+and follows, presses and fetches nothing, its one script a read of the
+invoice table. The sign-in window says to open the invoices and run the
+pilot.
 
 No browser is started. The page is a stand-in that writes down everything
 asked of it, and every address and title in it is invented.
@@ -36,6 +34,14 @@ PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "set_checked", "fill"
 class Asked(list):
     def did(self, name):
         return [a for a in self if a[0] == name]
+
+
+def acted(page, also=()):
+    """What was asked of `page` that does something, the read of the
+    invoice table (a script that only reads) left out."""
+    return [a for a in page.asked
+            if (a[0] in PRESSES or a[0] in also or a[0] == "goto")
+            and not (a[0] == "evaluate" and a[1][:1] == (site._ROWS_JS,))]
 
 
 class Locator:
@@ -142,52 +148,17 @@ def in_a_terminal(monkeypatch):
     monkeypatch.delenv(run_reporting.MARK_ENV, raising=False)
 
 
-@pytest.mark.parametrize("command", ["--discover", "--pilot", "--all", "--resume", "--dry-run"])
-def test_a_run_says_it_is_not_built_and_stops(command, tmp_path, capsys, no_browser, in_a_terminal):
-    cfg = _config(tmp_path)
-    with pytest.raises(SystemExit) as stop:
-        app_mod.main([command, "--config", str(cfg)])
-    assert stop.value.code == 0
+def test_resume_with_nothing_listed_says_so_and_stops(tmp_path, capsys, no_browser,
+                                                     in_a_terminal):
+    with pytest.raises(SystemExit):
+        app_mod.main(["--resume", "--config", str(_config(tmp_path))])
     out = capsys.readouterr().out
     said = " ".join(out.split())
-    if command == "--resume":
-        # Resume reads no list, and none was ever read, which the core says
-        # in its own words, pointing at Pilot.
-        assert "have been listed yet" in said and "Pilot" in said
-        assert not no_browser
-    else:
-        assert "Republic Services is not built yet" in said
-        assert "then run record," in said and "issue #286" in said
-        assert len(no_browser) == 1
+    assert "have been listed yet" in said and "Pilot" in said
+    assert not no_browser
     result = [line for line in out.splitlines() if line.startswith(PREFIX)]
-    assert result, out
-    payload = result[-1][len(PREFIX):]
-    # The panel's mark comes first when the panel started the run.
-    got = json.loads(payload if payload.startswith("{") else payload.split(" ", 1)[1])
+    got = json.loads(result[-1][len(PREFIX):])
     assert got["stopped"] == 1 and got["new_files"] == 0, got
-    out_dir = tmp_path / "out"
-    assert not list(out_dir.rglob("*.pdf"))
-    discovery = out_dir / "discovery.json"
-    assert not discovery.exists() or json.loads(discovery.read_text(encoding="utf-8")) in ({}, [])
-
-
-def test_under_the_panel_a_run_names_the_panels_record_button(tmp_path, capsys, no_browser,
-                                                               monkeypatch):
-    monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
-    with pytest.raises(SystemExit):
-        app_mod.main(["--pilot", "--config", str(_config(tmp_path))])
-    said = " ".join(capsys.readouterr().out.split())
-    assert "then press Record steps (More, then Get help), and click" in said
-    assert "run record" not in said
-
-
-@pytest.mark.parametrize("command", ["--discover", "--pilot"])
-def test_a_listing_is_never_noted_whole(command, tmp_path, capsys, no_browser):
-    cfg = _config(tmp_path)
-    with pytest.raises(SystemExit):
-        app_mod.main([command, "--config", str(cfg)])
-    note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
-    assert note["complete"] is False
 
 
 def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, capsys, monkeypatch,
@@ -218,31 +189,6 @@ def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, capsys, m
     assert note["complete"] is False
 
 
-def test_the_site_refuses_a_list_and_a_document():
-    page = Page("https://www.republicservices.com/a")
-    with pytest.raises(site.NotBuilt):
-        site.collect_documents(page)
-    with pytest.raises(site.NotBuilt):
-        site.download_document(page, "Account Statement", "2026-03-31", Path("x.pdf"))
-    assert not page.asked
-
-
-def test_a_document_already_listed_stops_the_run_and_nothing_is_pressed(tmp_path, capsys, monkeypatch):
-    cfg = _config(tmp_path)
-    args = app_mod.build_parser().parse_args(["--pilot", "--config", str(cfg)])
-    app = app_mod.App(args)
-    page = Page("https://www.republicservices.com/a")
-    monkeypatch.setattr(app, "_on_its_site", lambda: page)
-    doc = app_mod.Document(title="Invoice", category="Statement", summary="Invoice",
-                           date="2026-03-31", account="Account 1111")
-    with pytest.raises(SystemExit) as stop:
-        app.process([doc])
-    assert stop.value.code == 0
-    assert "Republic Services is not built yet" in " ".join(capsys.readouterr().out.split())
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
-    assert not list((tmp_path / "out").rglob("*.pdf"))
-
-
 def _login(tmp_path, monkeypatch, page, own):
     cfg = _config(tmp_path)
     args = app_mod.build_parser().parse_args(["--login", "--config", str(cfg)])
@@ -257,13 +203,14 @@ def _login(tmp_path, monkeypatch, page, own):
     Page("https://www.republicservices.com/a"),
     Page("https://www.republicservices.com/b", text="Welcome"),
 ])
-def test_login_never_says_a_session_is_signed_in(page, tmp_path, capsys, monkeypatch):
+def test_login_with_no_invoices_shown_never_says_signed_in(page, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(site, "LIST_WAIT_MS", 0)
     _login(tmp_path, monkeypatch, page, own=False)
     said = " ".join(capsys.readouterr().out.split()).lower()
-    assert "cannot tell whether you are signed in" in said
+    assert "cannot say whether you are signed in" in said
     assert "success" not in said and "you are signed in" not in said.replace(
         "whether you are signed in", "")
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
+    assert not acted(page), page.asked
 
 
 @pytest.mark.parametrize("page", [
@@ -364,7 +311,7 @@ def _app(tmp_path, *argv):
     return app_mod.App(args)
 
 
-def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_path, capsys,
+def test_the_sign_in_window_opens_the_request_address_and_says_what_next(tmp_path, capsys,
                                                                          monkeypatch):
     opened = []
 
@@ -378,8 +325,8 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_pat
     app.cmd_open_browser()
     assert opened == [("9338", "https://www.republicservices.com/", True)]
     said = " ".join(capsys.readouterr().out.split())
-    assert "press Record steps (More, then Get help), and click your way to one document" in said
-    assert "pilot" not in said.lower() and "newest few" not in said
+    assert "open the page that lists your invoices" in said
+    assert run_reporting.after_sign_in() in said and "run the pilot" not in said
 
 
 def test_a_sign_in_window_that_never_opened_says_so_to_the_panel(tmp_path, monkeypatch):
@@ -416,20 +363,20 @@ def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkey
     written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(encoding="utf-8")
     assert "Bill" not in written and "Grant" not in written
     assert json.loads(written)["on_site"] is True
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
+    assert not acted(page), page.asked
 
 
 def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
     page = Page("https://www.republicservices.com/a/b?accountId=12345#top")
     report = site.survey(page, dwell_ms=0)
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] in ("goto", "on")], page.asked
+    assert not acted(page, also=("on",)), page.asked
     summary = report["pages"][0]
     assert summary["on_site"] is True
     assert "account" not in summary["url"] and "12345" not in summary["url"]
     # The fragment too, which the redactor leaves and a page may route by.
     assert summary["url"] == "https://www.republicservices.com/a/b"
     assert {c["safe"] for c in summary["controls"]} == {True, False}
-    assert report["mapped"] is False
+    assert report["mapped"] is True
 
 
 def test_the_survey_reads_nothing_off_a_page_of_another_site():

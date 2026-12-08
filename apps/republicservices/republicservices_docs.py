@@ -1,29 +1,34 @@
-"""Republic Services document downloader, a first shell for a tester (#286).
+"""Republic Services invoice downloader (#286).
 
 Usage:
     python republicservices_docs.py --open-browser  open a sign-in window of its own
     python republicservices_docs.py --login         check the connection to that browser
+    python republicservices_docs.py --discover      list the invoices the open tab shows
+    python republicservices_docs.py --pilot         a few invoices, then a report
+    python republicservices_docs.py --all           every invoice listed
     python republicservices_docs.py --record        record your own path to a document
     python republicservices_docs.py --diagnose      survey the open page (no downloads)
 
-NOT BUILT YET. This first build opens Republic Services' site for you to sign
-in, and lets Record and Diagnose watch the page you leave open. Discover,
-Pilot and Run All say it is not built yet and stop, Resume says nothing has
-been listed yet, and nothing is listed or downloaded. A recording of one
-trip to a document is what the real app is built from
-(docs/testing-a-provider.md).
+Built from one recording (#286), not yet run against an account. Sign in,
+open the page that lists your invoices in that window, and leave it
+showing. Discover reads the invoices that tab shows, and each invoice's PDF
+is the one its own link opens in a new tab.
 
-READ-ONLY. This build presses nothing on Republic Services' pages. It never
-pays a bill, schedules or changes a pickup, orders a container, or changes
-any account or service setting. Everything stays on this machine. Nothing
-is sent to any external service.
+READ-ONLY. The one control pressed is an invoice's own link, its number and
+nothing else. It never pays a bill, schedules or changes a pickup, orders a
+container, or changes any account or service setting. Everything stays on
+this machine. Nothing is sent to any external service.
 
 See the STATUS block in republicservices_site.py for what is known.
 """
 from __future__ import annotations
 
+from paperpull_core import capture
+from paperpull_core import delivery
 from paperpull_core import failure
+from paperpull_core import identity
 from paperpull_core import listing
+from paperpull_core import pressing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import tabs
@@ -38,7 +43,6 @@ import logging
 import random
 import re
 import sys
-import textwrap
 import time
 from datetime import datetime
 from pathlib import Path
@@ -74,7 +78,7 @@ class Document:
 
     def __init__(self, title="", category="", summary="", date="", period="",
                  href="", row_index=-1, confidence="", account="",
-                 date_text="", document_id="", occurrence=0, **kw):
+                 date_text="", document_id="", occurrence=0, amount="", **kw):
         self.title = title
         self.account = account
         self.category = category
@@ -84,6 +88,7 @@ class Document:
         self.date_text = date_text  # the row's raw date string, for re-matching
         self.document_id = document_id
         self.occurrence = occurrence    # nth document with this title, date and account
+        self.amount = amount            # the amount the list showed, for the PDF check
         # Sticky "was successfully downloaded at least once" marker. Once set,
         # the document is never re-downloaded even if you delete the PDF (e.g.
         # after importing it into paperless-ngx).
@@ -101,15 +106,15 @@ class Document:
 
     @property
     def key(self) -> str:
-        """Category, date, title and account. One Republic Services sign-in
-        can hold more than one service account, whose invoices can share a
-        day, so the account is what tells one from another.
-        Which id, if any, a document carries, and how two of one account
-        and one day are told apart, wait on the recording, so neither is
-        keyed on yet. Nothing is listed in this first build, so no key
-        has been written."""
+        """Category, date, title and the invoice number. One sign-in can
+        hold more than one service account, whose invoices can share a day,
+        and nothing on the list says whose an invoice is, so the invoice's
+        own number is what tells one from another. The account part stays
+        for a list that one day names it."""
         acct = _account_component(sanitize_component(self.account or ""))
-        return f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
+        number = sanitize_component(self.document_id or "")
+        return (f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:"
+                f"{acct}:{number}")
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -151,6 +156,8 @@ class App:
         self._context = None
         self._work_page = None
         self._cdp_mode = False
+        self._dl_dir = None
+        self._staged = False
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -219,6 +226,16 @@ class App:
                                         site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        # An invoice's link begins a browser download as well as its tab
+        # (the recording), so the browser is pointed at a folder under the
+        # output, where that download is canceled and deleted rather than
+        # land in the person's own Downloads. Nothing is pressed when it
+        # could not be set.
+        self._dl_dir = Path(self.config["output_dir"]) / ".republicservices-downloads"
+        self._staged = bool(site.set_download_dir(self._work_page, self._dl_dir))
+        capture.clear_archived_copies(
+            self._dl_dir, [r.get("pdf_path") for r in self.progress.data.values()
+                           if isinstance(r, dict)])
         self.requests
         return self._work_page
 
@@ -264,15 +281,6 @@ class App:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
 
-    def not_built(self, e: Exception) -> None:
-        """Say that this first build reads nothing, and stop the run as one
-        that stopped, never as a clean run that found nothing. Nothing was
-        asked of Republic Services' pages (republicservices_site.NotBuilt)."""
-        print()
-        for line in textwrap.wrap(str(e) or site.NOT_BUILT, width=72):
-            print(line)
-        raise SystemExit(0)
-
     # -- commands ----------------------------------------------------------
 
     def cmd_open_browser(self):
@@ -295,15 +303,12 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        # This first build downloads nothing, so the step after signing in
-        # is a recording of one trip to a document.
-        print("Sign in, keep the window OPEN, then")
-        print(f"{after_sign_in(record=True)}, and click your way to one document.")
+        print("Sign in, open the page that lists your invoices, keep the window OPEN, "
+              f"then {after_sign_in()}.")
 
     def cmd_login(self):
-        """What the browser shows, and never a claim of a session. This first
-        build knows no shape of a signed-in Republic Services page, so it can
-        name a sign-in page or a check, and otherwise says it cannot tell."""
+        """Whether the open tab shows Republic Services' invoice list. That
+        is what proves a session, never a page without a sign-in form."""
         print("Checking the connection to your Republic Services browser...\n")
         page = self.page()
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
@@ -311,6 +316,12 @@ class App:
             # opened is sent to the sign-in page.
             site.open_sign_in(page)
         challenge = site.detect_security_challenge(page)
+        listed = False
+        if not challenge and site.is_safe_url(page.url or "") and not site.looks_signed_out(page):
+            try:
+                listed = site.shows_invoices(page)
+            except site.SessionExpired:
+                listed = False
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
         elif not site.is_safe_url(page.url or ""):
@@ -319,12 +330,14 @@ class App:
         elif site.looks_signed_out(page):
             print("Connected, and the tab shows a sign-in page. Sign in there")
             print("yourself, answer any code it sends, and keep the window OPEN.")
+        elif listed:
+            print("Success: connected, and the tab shows your Republic Services invoices.")
+            print("Keep that browser window OPEN, then run the pilot.")
         else:
-            print("Connected to the browser, on republicservices.com. This first")
-            print("build does not read your account yet, so it cannot tell whether")
-            print("you are signed in. If the window shows your account, open the page with")
-            print(f"your documents, then {after_sign_in(record=True)}, and click")
-            print("your way to one.")
+            print("Connected, on republicservices.com, but the tab does not show your")
+            print("invoices, so this cannot say whether you are signed in. Look at the")
+            print("browser window, answer anything Republic Services asks there yourself,")
+            print("open the page that lists your invoices, then run Login again.")
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:
@@ -343,9 +356,9 @@ class App:
         return True
 
     def _record_document(self, d: dict) -> int:
-        """Record one listed document {title, date, account}. Returns 1 if new.
-        Nothing reaches here until collect_documents is built."""
-        title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Statement"
+        """Record one listed invoice {title, date, account, item_id, amount}.
+        Returns 1 if new."""
+        title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Invoice"
         if doc_types.should_skip(title, self.rules):
             self.stats["skipped_out_of_scope"] += 1
             return 0
@@ -353,9 +366,16 @@ class App:
         if not doc_types.wanted(category, self.config):
             self.stats["skipped_out_of_scope"] += 1
             return 0
+        date = (d.get("date") or "").strip()
+        floor = self.args.start_date or self.config.get("default_start_date")
+        if floor and (not date or date < floor):
+            self.stats["skipped_out_of_scope"] += 1
+            return 0
         doc = Document(title=title, category=category, summary=summary,
-                       date=(d.get("date") or "").strip(), confidence=confidence,
+                       date=date, confidence=confidence,
                        account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
+                       document_id=str(d.get("item_id") or ""),
+                       amount=str(d.get("amount") or ""),
                        href=d.get("href", ""))
         if self.discovery.get(doc.key) is not None:
             return 0
@@ -368,25 +388,71 @@ class App:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
-        # The browser is attached as every Discover attaches it, so a run
-        # with none open says to sign in first. No tab is opened, read or
-        # pressed. This first build cannot read the list, so it says so and
-        # stops here (republicservices_site.NotBuilt), and the list is never noted whole.
-        self.browser()
+        page = self.page()
+        self.check_session(page)
         try:
-            raw = site.collect_documents(None, keep=scope.period_filter(self.args, self.config),
+            raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
-        except site.NotBuilt as e:
-            self.not_built(e)
+        except site.SessionExpired:
+            self.session_ended()
+        except site.NoList:
+            # No invoice row showed, which says nothing about whether there
+            # are invoices or whether the session holds. Nothing recorded.
+            tabs.stop(self, [
+                "The Republic Services tab does not show your invoices, so there is no list "
+                "to read.",
+                "In the Republic Services window, sign in if it asks, open the page that "
+                "lists your invoices, leave it showing, then run this again. Nothing is "
+                "pressed or opened for you.",
+            ])
+        except site.ListStopped as stop:
+            # Nothing of this listing is recorded, and the listing stays
+            # noted as one that stopped.
+            print(f"\n!! The invoice list could not be read whole, since {stop}.")
+            print("   Nothing from this listing is recorded, and this run stops rather than")
+            print("   call the list read. Look at the browser window, then run it again. If it")
+            print("   stops here again, attach the failure file it wrote to issue #286.")
+            self.write_failure("read the invoice list", "the list could not be read whole",
+                               extra={"cells": site.LAST.get("shapes") or []})
+            raise SystemExit(1)
         n_new = 0
         for d in raw:
             n_new += self._record_document(d)
         self.discovery.save()
-        # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
+        shown = int(site.LAST.get("shown") or 0)
+        print(f"\nRead the {shown} invoice(s) the Republic Services tab shows.")
+        print("Only the service account and the page of invoices that tab shows are read.")
+        if site.LAST.get("pager"):
+            # Never pressed. The invoices shown are recorded, and the list
+            # is not called whole, since older ones may be on another page,
+            # so the listing stays noted as one that stopped.
+            print("\n!! The page shows a control for more invoices, which this app does not")
+            print("   press yet. Only the invoices on this page are listed, and older ones")
+            print("   are not read. Please say so on issue #286.")
+        else:
+            # The whole list the tab shows is in, and only now may a Resume
+            # that carries on from it call the run finished.
+            listing.read_whole(self)
+        if not quiet:
+            docs = [Document.from_dict(v) for v in self.discovery.data.values()]
+            dates = sorted(d.date for d in docs if d.date)
+            print(f"\nDiscovery complete. Invoices known: {len(docs)}")
+            if dates:
+                print(f"  Date range: {dates[0]} .. {dates[-1]}")
+            if self.stats["skipped_out_of_scope"]:
+                print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
         return n_new
+
+    def session_ended(self) -> None:
+        """Stop the run because Republic Services shows a sign-in page.
+        Progress is saved and the run ends as one that stopped."""
+        self.stats["session_expired"] = 1
+        tabs.stop(self, [
+            "Republic Services shows a sign-in page, so this run stops here.",
+            "Everything saved so far is kept. Sign in again in the open browser",
+            "window, open the page that lists your invoices, then run this again.",
+        ])
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -423,11 +489,10 @@ class App:
     # -- processing --------------------------------------------------------
 
     def _on_its_site(self):
-        """The tab the next document is taken in, on Republic Services' own
-        site and never a tab of another site. How the site keeps a session is
-        not known yet, so no page is opened by its address, and with no tab
-        of the person's on the site the run stops and says so
-        (tabs.on_its_site)."""
+        """The tab the next document is taken in, the person's own tab on
+        Republic Services' site, since the list is read off that tab. No page
+        is opened by its address, and with no tab of the person's on the
+        site the run stops and says so (tabs.on_its_site)."""
         return tabs.on_its_site(self, site.is_safe_url, "Republic Services", None)
 
     def process(self, docs: List[Document], dry_run: bool = False):
@@ -455,9 +520,19 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
-            except site.NotBuilt as e:
-                # Every document would say the same, so the run stops here.
-                self.not_built(e)
+            except site.ListStopped as stop:
+                # The list, read again for this invoice, did not show it as
+                # it was listed, or could not be read (NoList among them).
+                # Every invoice after it reads the same list, so the run
+                # stops here with the list unread, nothing recorded against
+                # this one.
+                log.info("the list could not be read again (%s, %s)", type(stop).__name__,
+                         failure.error_kind(stop))
+                self.write_failure("read the invoice list again", "the list stopped partway",
+                                   extra={"cells": site.LAST.get("shapes") or []})
+                listing.read_again_stopped(self, (
+                    "The invoice list could not be read again whole (%s), so this run stops "
+                    "here." % stop))
             except site.SessionExpired:
                 # Already explained by download_one. Stop rather than grind
                 # through the rest producing empty "manual review" entries.
@@ -467,31 +542,85 @@ class App:
                 # the run clean, with documents still to download.
                 raise SystemExit(0)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                # Named by its kind and date, never by its key, which holds
+                # the invoice number, and the error by its kind.
+                log.error("Failed on the %s of %s (%s, %s)", doc.category or "document",
+                          doc.date or "no date", type(e).__name__, failure.error_kind(e))
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
 
+    def _rivals(self, doc: Document) -> tuple:
+        """Every other invoice known, by its number, so a PDF of another
+        listed invoice is refused (identity.distinguish). The number alone,
+        since every invoice has its own, so no rival shares it and no pool
+        can mix two kinds of rival."""
+        out = []
+        for key, rec in self.discovery.data.items():
+            if key == doc.key or not isinstance(rec, dict):
+                continue
+            number = str(rec.get("document_id") or "")
+            if number and number != doc.document_id:
+                out.append(identity.Identity(number=number))
+        return tuple(out)
+
     def download_one(self, page, doc: Document, filename: str):
-        """Download one document PDF straight to its final path. This first
-        build has no way to, and site.download_document says so."""
+        """Download one invoice PDF to its final path.
+
+        The invoice is found again on the list the tab shows, by its number
+        and date, its own link pressed once, and its PDF taken from the tab
+        that opens (site.take_invoice). The PDF is checked against every
+        listed invoice before it is filed (delivery.place), and one that is
+        another listed invoice's is destroyed and the invoice goes to Manual
+        Review."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
-        # The last of the document id, used only if the name is taken.
+        # The last of the invoice number, used only if the name is taken.
         out_path = unique_path(folder, filename, self.config["max_path_length"],
                                distinguisher=(doc.document_id or "")[-6:])
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         try:
-            saved = site.download_document(page, doc.title, doc.date, out_path,
-                                           occurrence=doc.occurrence,
-                                           account=doc.account)
+            # A press begins a download as well as a tab, and with the
+            # browser's downloads not pointed at this app's own folder it
+            # would land in the person's Downloads, so take_invoice presses
+            # nothing unless they are (ListStopped).
+            data = site.take_invoice(page, doc.document_id, doc.date, staged=self._staged)
         except site.SessionExpired:
-            print("\n  !! Republic Services answered with a sign-in page, not a document.")
+            print("\n  !! Republic Services answered with a sign-in page, not an invoice.")
             print("     Your session has expired. Sign in again in the open")
-            print("     browser, then run Resume.")
+            print("     browser, open your invoices, then run Resume.")
             self.stats["session_expired"] = 1
             raise
+        if data is None:
+            # The page has turned this invoice's link off. Nothing was
+            # pressed and no new record is written, so the next run asks
+            # for it again, and the run goes on to the next invoice.
+            log.info("the invoice dated %s is turned off on the page, so it is left for the "
+                     "next run", doc.date)
+            print("  Its link is turned off on the page - left for the next run.")
+            if saved_copy.holding(self, doc.key):
+                # A Download again of an invoice saved before. Its record
+                # stands as it was, and its notes say this attempt saved
+                # nothing (paperpull_core.saved_copy).
+                self._record(doc, State.NEEDS_MANUAL_REVIEW,
+                             notes="Its link is turned off on the page")
+            return
+        got = delivery.place(
+            data, out_path,
+            expect=identity.Identity(number=doc.document_id),
+            rivals=self._rivals(doc), journal=self.journal, strict=True)
+        print("  %s" % got.say())
+        if got.outcome == delivery.WRONG:
+            why = "the PDF that opened is another listed invoice's"
+            self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
+            self._write_row(doc, "Wrong document", "Needs Manual Review")
+            self.write_failure("save the document", why, postmortem=got.report())
+            self.stats["manual_review"] += 1
+            print("  Nothing was saved for it. The file was destroyed rather than filed")
+            print("  under this invoice's name.")
+            return
+        saved = got.ok
         if not saved:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
@@ -622,8 +751,6 @@ class App:
 
     def cmd_run(self, mode_name: str):
         self.stats["mode"] = mode_name
-        # Not built, so there is nothing to ask YES for. Discover says so
-        # and stops before anything is asked of the browser.
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -631,9 +758,8 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume reads no list of its own. This first build never lists, so
-        # with nothing listed it says so and stops as a run that stopped,
-        # and Pilot then says it is not built yet (paperpull_core.listing).
+        # Resume reads no list of its own. With nothing listed it says so and
+        # stops as a run that stopped (paperpull_core.listing).
         docs = [d for d in self._select() if not self._already_done(d)]
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
 
@@ -749,6 +875,7 @@ class App:
         words = words_for('Republic Services', site)
         page = self.page()
         info = {"timestamp": now_iso()}
+        stopped = None
         try:
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
@@ -756,12 +883,13 @@ class App:
             # parts are ordinary words on the fixed list.
             site.set_private_words([self.config.get("owner", "")])
             info["challenge"] = site.detect_security_challenge(page)
-            info["mapped"] = not getattr(site, "NOT_MAPPED", "")
+            info["mapped"] = True
             # The page the person left open, read and nothing else. Nothing
             # is followed or pressed (republicservices_site.survey).
             info["survey"] = site.survey(page)
             try:
-                info["collected"] = len(site.collect_documents(page))
+                info["collected"] = len(site.collect_documents(
+                    page, keep=scope.period_filter(self.args, self.config), config=self.config))
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
                 # report made on a sign-in page reads as one that collected
@@ -771,10 +899,19 @@ class App:
             # No screenshot. Its pages show balances, and a PNG of one
             # would sit in Diagnostics where it is easy to attach to a bug
             # report by accident.
+        except pressing.Stop as stop:
+            # A stop anywhere in the look ends it there, and the file still
+            # says what was seen and why it stopped.
+            stopped = stop
+            info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
         except Exception as e:
             info["error"] = type(e).__name__
+        self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
+        if stopped is not None:
+            # The stop's own words, as a run says them (pressing.say).
+            pressing.say(stopped)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
@@ -785,11 +922,6 @@ class App:
         print(f"Pages surveyed: {len(pages)}   "
               f"on republicservices.com: {sum(1 for p in pages if p.get('on_site'))}")
         print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
-        # Fixed words, as the census of what Diagnose prints reads any
-        # answer of a core function as a page's.
-        print("This first build lists nothing yet. A recording of one trip to a")
-        print("document is what it needs, Record steps in the panel (More, then")
-        print("Get help), or the record command in a terminal.")
 
     def cmd_record(self):
         """Record the path a person takes to a document, so this app can be
@@ -849,14 +981,13 @@ class App:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Local supervised Republic Services document downloader "
-                    "(read-only, not built yet)")
+        description="Local supervised Republic Services invoice downloader (read-only)")
     for name, help_text in [
             ("login", "check the connection to your browser"),
-            ("discover", "not built yet, says so and stops"),
-            ("pilot", "not built yet, says so and stops"),
-            ("all", "not built yet, says so and stops"),
-            ("resume", "nothing is listed yet, says so and stops"),
+            ("discover", "list the invoices the open tab shows"),
+            ("pilot", "a few invoices, then a report"),
+            ("all", "every invoice listed"),
+            ("resume", "carry on with the invoices listed"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
             ("diagnose", "survey the open page (no downloads, nothing pressed)"),
@@ -918,6 +1049,11 @@ def main(argv=None):
         else:
             build_parser().print_help()
             return 0
+    except pressing.Stop as stop:
+        # A press it would not make, or one that brought something other
+        # than the invoice's PDF, stops the run here, with the reason said
+        # and the failure file written.
+        pressing.stop_run(app, stop)
     except KeyboardInterrupt:
         print("\nStopped by user. Progress saved.")
         return 130

@@ -395,8 +395,6 @@ LEFT = {
     "apps/portlandgeneral/portlandgeneral_site.py": 3,
     "apps/redcard/redcard_docs.py": 1,
     "apps/redcard/redcard_site.py": 4,
-    "apps/republicservices/republicservices_docs.py": 1,
-    "apps/republicservices/republicservices_site.py": 1,
     "apps/robinhood/robinhood_docs.py": 9,
     "apps/sba/sba_docs.py": 1,
     "apps/sba/sba_site.py": 1,
