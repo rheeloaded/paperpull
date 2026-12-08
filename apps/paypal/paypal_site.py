@@ -30,6 +30,10 @@ NOT COVERED
   Custom date-range statements are a request PayPal prepares, and are
   never submitted. Statements older than three years are not online.
 
+  PayPal's own page for a page it cannot load for now, seen in German on a
+  personal account (#284), raises PageUnavailable, and the run stops once,
+  says to open the statements by hand and writes a failure file.
+
   Landing on any other PayPal page that is not a sign-in page or a
   security check raises SentElsewhere, and the run stops once and names the
   page. It used to call the page a sign-in page and load the statements
@@ -159,7 +163,19 @@ SECURITY_CHALLENGE_MARKERS = [
 
 RATE_LIMIT_MARKERS = [
     "too many requests", "rate limit", "try again later",
-    "temporarily unavailable", "http error 429", "unusual traffic",
+    "http error 429", "unusual traffic",
+]
+
+# PayPal's own page for a page it could not load for now, with its button to
+# load it again. It is not a sign-in page and not a security check, and
+# nobody can answer it, so the run stops and says to open the statements by
+# hand (#284). "temporarily unavailable" sat among the rate-limit words and
+# made that page a check to wait at. The German is the sentence a tester's
+# personal account showed. No other language is listed until PayPal's own
+# words for it have been seen.
+ERROR_PAGE_MARKERS = [
+    "temporarily unavailable",
+    "vorübergehend nicht geladen werden",
 ]
 
 # What the statements page looks like, for --diagnose only.
@@ -382,6 +398,40 @@ def landed_elsewhere(page) -> str:
     return page_named(url)
 
 
+class PageUnavailable(RuntimeError):
+    """PayPal showed its own page saying the page cannot be loaded for now
+    (#284). Not a sign-in page and not a security check. `where` is its
+    address as page_named() gives it, the shape of it only."""
+
+    def __init__(self, where: str):
+        super().__init__("PayPal showed its own error page at %s instead of the statements"
+                         % where)
+        self.where = where
+
+
+def error_page(page) -> str:
+    """Where the tab is, as page_named() says it, when it shows PayPal's own
+    page for a page that could not be loaded, and "" for anything else. A
+    sign-in page or a security check is never this page, and neither is a
+    page off paypal.com. Visible text only, as detect_security_challenge
+    reads it."""
+    url = page.url or ""
+    if not is_safe_url(url) or looks_signed_out(page) or detect_security_challenge(page):
+        return ""
+    try:
+        title = (page.title() or "").lower()
+    except Exception:
+        title = ""
+    try:
+        body = page.locator("body").inner_text(timeout=5000).lower()
+    except Exception:
+        body = ""
+    hay = title + "\n" + body[:1500]
+    if any(m in hay for m in ERROR_PAGE_MARKERS):
+        return page_named(url)
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # Requests, made from inside the signed-in page
 # ---------------------------------------------------------------------------
@@ -494,12 +544,24 @@ def collect_download_docs(page) -> List[RawDoc]:
     if not goto_documents(page, fresh=True):
         if is_business_page(page.url or ""):
             return business_statements(page, landed=page.url or "")
+        where = error_page(page)
+        if where:
+            raise PageUnavailable(where)
         where = landed_elsewhere(page)
         if where:
             raise SentElsewhere(where, business=is_business_page(page.url or ""))
         raise SessionExpired("PayPal showed a sign-in page" if looks_signed_out(page)
                              else "the PayPal statements page did not open")
-    return _listed(page)
+    # The list is asked for even when the tab shows PayPal's error page, so
+    # a page that drew a notice but whose list still comes is read as it
+    # always was. Only a list that did not come is put down to that page.
+    try:
+        return _listed(page)
+    except SessionExpired:
+        where = error_page(page)
+        if where:
+            raise PageUnavailable(where) from None
+        raise
 
 
 def parse_href(href: str) -> str:

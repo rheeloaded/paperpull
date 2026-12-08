@@ -1,0 +1,296 @@
+"""PayPal's own error page is not a sign-in page or a security check (#284).
+
+A tester's German personal account opened the statements address and the
+tab showed PayPal's page that says it cannot be loaded for now. Login said
+it was connected, Discover stopped with "did not hand over the statements
+list", and no run wrote a file about it. Now the page is told apart from a
+sign-in page and a check, the run stops once and says to open the monthly
+statements by hand and try again, names the address as a shape only, and
+writes a failure file of counts and shapes. Diagnose marks it and still
+writes both of its files.
+
+Every page here is invented and served by the browser's own router, which
+aborts every other request, as in test_a_business_account. The one sentence
+of PayPal's that is used is the short one the tester quoted.
+"""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import paypal_docs
+import paypal_site as site
+
+APP_DIR = Path(__file__).resolve().parents[1]
+STATEMENTS = site.STATEMENTS_PAGE
+
+ARGS = ["--disable-extensions", "--disable-sync", "--no-first-run",
+        "--disable-background-networking", "--disable-component-update",
+        "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"]
+
+GERMAN = ("Die Seite kann vorübergehend nicht geladen werden. Dies kann entweder an "
+          "vorübergehenden Problemen mit unseren Servern liegen oder Sie wurden vom "
+          "Internet getrennt.")
+
+
+def _page(body, path=None, title="PayPal"):
+    move = ("<script>history.replaceState(null, '', %s)</script>" % json.dumps(path)
+            if path else "")
+    return ("<!doctype html><html><head><meta charset='utf-8'><title>%s</title>%s</head>"
+            "<body>%s</body></html>" % (title, move, body))
+
+
+PAGES = {
+    "german": _page("<main><h1>%s</h1><button>Neu laden</button></main>" % GERMAN),
+    "english": _page("<main><h1>Sorry, this page is temporarily unavailable.</h1>"
+                     "<button>Reload</button></main>"),
+    # The same page somewhere else on PayPal, with a part that is not one of
+    # PayPal's plain words and a query that could carry a token.
+    "german_elsewhere": _page("<main><p>%s</p></main>" % GERMAN,
+                              path="/de/webapps/Q7Z3K9/error?token=Q1W2E3R4"),
+    "statements": _page("<main><h1>Statements</h1></main>", title="Statements"),
+    "sign_in": _page("<form><input type='email'><input type='password'></form>",
+                     path="/signin?returnUri=%2Fmyaccount%2Fstatements%2Fmonthly"),
+}
+
+
+def _month(key, name):
+    return {"month": name, "date": key, "title": name,
+            "monthNumber": int(key[4:6]), "year": key[:4]}
+
+
+LIST = {"data": {"statements": [
+    {"year": "2031", "details": [_month("20310201", "February"), _month("20310101", "January")]},
+]}}
+
+
+class FakePayPal:
+    def __init__(self, context):
+        self.lands = "german"
+        self.list_status = 503
+        self.loads = 0
+        self.list_asked = 0
+        self.routed, self.requested = [], []
+        context.on("request", lambda r: self.requested.append(r.url))
+        context.route("**/*", self._answer)
+
+    def _answer(self, route):
+        url = route.request.url
+        self.routed.append(url)
+        if url == STATEMENTS:
+            self.loads += 1
+            route.fulfill(status=200, content_type="text/html; charset=utf-8",
+                          body=PAGES[self.lands].encode("utf-8"))
+        elif url == site.LIST_API:
+            self.list_asked += 1
+            route.fulfill(status=self.list_status, content_type="application/json",
+                          body=json.dumps(LIST if self.list_status == 200 else {}))
+        else:
+            route.abort()
+
+    def nothing_got_past_the_router(self):
+        return sorted(set(self.requested)) == sorted(set(self.routed))
+
+
+@pytest.fixture(scope="module")
+def browser():
+    pw = pytest.importorskip("playwright.sync_api")
+    try:
+        driver = pw.sync_playwright().start()
+    except Exception as e:
+        pytest.skip("no Playwright to drive: %s" % e)
+    try:
+        chromium = driver.chromium.launch(headless=True, args=ARGS)
+    except Exception as e:
+        driver.stop()
+        pytest.skip("no bundled Chromium to drive: %s" % e)
+    yield chromium
+    chromium.close()
+    driver.stop()
+
+
+@pytest.fixture()
+def paypal(browser):
+    context = browser.new_context()
+    fake = FakePayPal(context)
+    page = context.new_page()
+    yield fake, context, page
+    context.close()
+
+
+def _config(tmp_path):
+    cfg = json.loads((APP_DIR / "config.example.json").read_text(encoding="utf-8"))
+    cfg.update({"owner": "Tester", "output_dir": str(tmp_path / "out"),
+                "delay_min_seconds": 0, "delay_max_seconds": 0})
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    return path
+
+
+def _attach(monkeypatch, context):
+    def browser(self):
+        self._context, self._cdp_mode = context, True
+        return context
+    monkeypatch.setattr(paypal_docs.App, "browser", browser)
+    # Nobody at a console, as under the panel.
+    monkeypatch.setattr(paypal_docs.browser_launcher, "ask_or_none", lambda prompt: None)
+
+
+def _app(tmp_path, monkeypatch, context, *flags):
+    _attach(monkeypatch, context)
+    argv = list(flags) + ["--config", str(_config(tmp_path))]
+    return paypal_docs.App(paypal_docs.build_parser().parse_args(argv))
+
+
+def _said(capsys):
+    return " ".join(capsys.readouterr().out.split())
+
+
+def _files(tmp_path, stem):
+    return sorted((tmp_path / "out").rglob("%s-*.json" % stem))
+
+
+def _unavailable():
+    return getattr(site, "PageUnavailable", None)
+
+
+# -- the site layer ----------------------------------------------------------
+
+@pytest.mark.parametrize("lands", ["german", "english"])
+def test_paypals_error_page_is_its_own_page_not_a_sign_in_or_a_check(paypal, lands):
+    fake, _, page = paypal
+    fake.lands = lands
+    with pytest.raises(Exception) as got:
+        site.collect_download_docs(page)
+    assert _unavailable() is not None and isinstance(got.value, _unavailable()), \
+        "PayPal's error page was read as %s (%s)" % (type(got.value).__name__, got.value)
+    assert got.value.where == "/myaccount/statements/monthly"
+    assert site.detect_security_challenge(page) is None
+    assert not site.looks_signed_out(page)
+    assert site.landed_elsewhere(page) == ""
+    assert fake.loads == 1 and fake.list_asked <= 1
+    assert fake.nothing_got_past_the_router()
+
+
+def test_the_error_page_elsewhere_on_paypal_is_named_as_a_shape_only(paypal):
+    fake, _, page = paypal
+    fake.lands = "german_elsewhere"
+    with pytest.raises(Exception) as got:
+        site.collect_download_docs(page)
+    assert _unavailable() is not None and isinstance(got.value, _unavailable())
+    assert got.value.where == "/.../webapps/.../..."
+    for secret in ("Q7Z3K9", "Q1W2E3R4", "token", "/de/"):
+        assert secret not in str(got.value)
+    assert fake.loads == 1
+
+
+def test_a_statements_page_whose_list_comes_is_still_read(paypal):
+    fake, _, page = paypal
+    fake.lands, fake.list_status = "statements", 200
+    docs = site.collect_download_docs(page)
+    assert len(docs) == 2
+    assert site.error_page(page) == ""
+
+
+def test_a_sign_in_page_is_still_a_sign_in_page(paypal):
+    fake, _, page = paypal
+    fake.lands = "sign_in"
+    with pytest.raises(site.SessionExpired, match="sign-in page"):
+        site.collect_download_docs(page)
+    assert site.error_page(page) == ""
+
+
+# -- the run -----------------------------------------------------------------
+
+def test_login_on_the_error_page_does_not_say_success_and_writes_a_file(paypal, tmp_path,
+                                                                       monkeypatch, capsys):
+    fake, context, _ = paypal
+    app = _app(tmp_path, monkeypatch, context, "--login")
+    app.cmd_login()
+    said = _said(capsys)
+    assert "Success" not in said
+    assert "PayPal's statements page did not load" in said
+    assert "not a sign-in page or a security check" in said
+    assert "Statements & Taxes" in said and "by hand" in said
+    assert "shape" in said
+    assert "rate limiting" not in said.lower()
+    assert len(_files(tmp_path, "failure")) == 1
+    assert fake.loads == 1
+
+
+def test_a_pilot_on_the_error_page_stops_once_with_a_failure_file(paypal, tmp_path,
+                                                                   monkeypatch, capsys):
+    fake, context, _ = paypal
+    _attach(monkeypatch, context)
+    with pytest.raises(SystemExit) as stopped:
+        paypal_docs.main(["--pilot", "--config", str(_config(tmp_path))])
+    assert stopped.value.code == 0
+    out = capsys.readouterr().out
+    said = " ".join(out.split())
+    assert "PayPal's statements page did not load" in said
+    assert "did not hand over the statements list" not in said
+    assert "signed you out" not in said and "NOT attempt to bypass" not in said
+    assert fake.loads == 1, "the statements address was loaded %d times" % fake.loads
+    failures = _files(tmp_path, "failure")
+    assert len(failures) == 1
+    report = json.loads(failures[0].read_text(encoding="utf-8"))
+    assert report["kind"] == "paperpull-failure" and "page" in report
+    text = failures[0].read_text(encoding="utf-8")
+    for word in ("vorübergehend", "Servern", "temporarily"):
+        assert word not in text, "page text %r came out" % word
+    result = [json.loads(line.split(" ", 1)[1]) for line in out.splitlines()
+              if line.startswith("PAPERPULL_RUN_RESULT ")]
+    assert result and result[-1]["stopped"] == 1
+    assert fake.nothing_got_past_the_router()
+
+
+def test_diagnose_on_the_error_page_writes_both_files_and_marks_it(paypal, tmp_path,
+                                                                    monkeypatch, capsys):
+    fake, context, _ = paypal
+    _attach(monkeypatch, context)
+    paypal_docs.main(["--diagnose", "--config", str(_config(tmp_path))])
+    detailed = sorted((tmp_path / "out").rglob("diagnose-documents.json"))
+    assert len(detailed) == 1
+    info = json.loads(detailed[0].read_text(encoding="utf-8"))
+    assert info.get("error_page") is True
+    assert len(_files(tmp_path, "survey")) == 1
+
+
+def test_a_list_refused_on_a_signed_in_page_writes_a_failure_file(paypal, tmp_path,
+                                                                    monkeypatch, capsys):
+    """The stop that said nothing to the Diagnostics folder."""
+    fake, context, _ = paypal
+    fake.lands, fake.list_status = "statements", 403
+    app = _app(tmp_path, monkeypatch, context, "--discover")
+    app.stats["mode"] = "discover"
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert "did not hand over the statements list" in _said(capsys)
+    assert len(_files(tmp_path, "failure")) == 1
+    assert fake.loads == 1
+
+
+def test_a_download_that_finds_the_error_page_stops_the_run(paypal, tmp_path,
+                                                             monkeypatch, capsys):
+    """A Resume reads no list, so a statement's own download is where it
+    meets the page. It stops once rather than fail every statement."""
+    fake, context, page = paypal
+    page.goto(STATEMENTS)
+    app = _app(tmp_path, monkeypatch, context, "--resume")
+    monkeypatch.setattr(app, "_already_done", lambda d: False)
+    docs = [paypal_docs.Document(title="Monthly Statement - %s 2031" % m, category="Statement",
+                                 date=d, summary="Monthly Statement",
+                                 href=site.download_href(k))
+            for m, d, k in (("February", "2031-02-28", "20310201"),
+                            ("January", "2031-01-31", "20310101"))]
+    with pytest.raises(SystemExit) as stopped:
+        app.process(docs)
+    assert stopped.value.code == 0
+    said = _said(capsys)
+    assert "PayPal's statements page did not load" in said
+    assert said.count("[2/2]") == 0
+    assert len(_files(tmp_path, "failure")) == 1

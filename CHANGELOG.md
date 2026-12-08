@@ -9,6 +9,26 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+### Changed
+
+### Fixed
+
+- **PayPal tells its own error page from a sign-in page and stops with a
+  clear message and a failure file (#284).** On a German personal account
+  the statements address showed PayPal's page saying it cannot be loaded
+  for now. Login called that a success, and Discover stopped with no file
+  in the Diagnostics folder. Now that page, in German or English, is
+  recognized as PayPal's own error page and never as a sign-in page or a
+  security check. Login, Discover and a download each stop once, say to
+  open the monthly statements by hand and try again, name the address as
+  its shape only, and write a failure file of counts and shapes. Diagnose
+  marks the page in its file. The page is never loaded again in a loop, and
+  a list that still comes on such a page is read as before. A list refused
+  on a signed-in page and a stop on another PayPal page now write a failure
+  file too. Thanks to @OberstK for the report.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,
