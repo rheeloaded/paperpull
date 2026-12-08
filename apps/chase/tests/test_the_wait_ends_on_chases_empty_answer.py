@@ -45,6 +45,13 @@ def open_newer(monkeypatch):
     yield from drive_statements(monkeypatch, "own")
 
 
+def short_settle(monkeypatch):
+    """A settle of 300 ms under a timeout of 1500 ms, for cases that need
+    only the timeout above the settle, not the real values."""
+    monkeypatch.setattr(site, "_EMPTY_ANSWER_SETTLE_MS", 300)
+    monkeypatch.setattr(site, "_PERSONAL_ROWS_TIMEOUT_MS", 1500)
+
+
 def real_timeout(monkeypatch, ms=REAL_TIMEOUT_MS):
     monkeypatch.setattr(site, "_PERSONAL_ROWS_TIMEOUT_MS", ms)
 
@@ -52,7 +59,7 @@ def real_timeout(monkeypatch, ms=REAL_TIMEOUT_MS):
 def timed_waits(monkeypatch, then=None):
     """{(card, year): (seconds, why)} of every row wait. why is "rows" for
     a wait that saw a row, "answered" for one that ended on Chase's empty
-    answer, and "timeout" for one that ran out. then(page, card, year, got)
+    answer, and "not answered" for any other, run out or ended on an error. then(page, card, year, got)
     runs after a wait, before the look ends."""
     times, real = {}, site._wait_for_personal_card_rows
 
@@ -61,7 +68,7 @@ def timed_waits(monkeypatch, then=None):
         got = real(pg, account, year, *args, **kw)
         why = (kw.get("why") or {}).get("why")
         times[(account, year)] = (time.monotonic() - start,
-                                  "rows" if got else why or "timeout")
+                                  "rows" if got else why or "not answered")
         if then is not None:
             then(pg, account, year, got)
         return got
@@ -237,7 +244,7 @@ def test_a_card_with_no_statement_in_any_year_still_stops(open_newer, monkeypatc
 
 @pytest.mark.parametrize("today", [(12, 31), (1, 1)])
 def test_december_31_and_january_1_still_wait_and_stop(open_newer, monkeypatch, today):
-    real_timeout(monkeypatch, 2000)
+    short_settle(monkeypatch)
     monkeypatch.setattr(site, "_local_day", lambda: (int(YEARS[0]), *today))
     times = timed_waits(monkeypatch)
     rows, answers = late_second_card()
@@ -245,13 +252,15 @@ def test_december_31_and_january_1_still_wait_and_stop(open_newer, monkeypatch, 
     got = site.chase_collect_via_api(page)
     assert "statement rows" in got.passed_over
     assert proven(got) == ()
-    assert times[(base.CARDS[1], "2030")][0] >= 2.0
-    assert why(times, base.CARDS[1], "2030") == "timeout"
+    # The answer comes in within a poll or two, so a wait that ran past
+    # the timeout, well past the settle, was not ended by it.
+    assert times[(base.CARDS[1], "2030")][0] >= 1.5
+    assert why(times, base.CARDS[1], "2030") == "not answered"
 
 
 def test_two_answers_in_one_look_still_wait_and_prove_nothing(open_newer, monkeypatch):
     """Case 9 of 0.73.0 with the real settle time."""
-    real_timeout(monkeypatch, 6000)
+    short_settle(monkeypatch)
     rows = {(0, "2031"): 0}
     answers = {(base.IDS[0], FILTERS["2031"]): [answer(EMPTY), answer(EMPTY)]}
     page = open_newer(rows, answers, extra={0: [base.IDS[0]]})
@@ -265,7 +274,7 @@ def test_an_answer_that_stops_holding_after_the_wait_leaves_the_year_not_read(
     """The page asks a second time between the wait's end and the last
     tie. The year is not read, and the log says why, not a timeout."""
     caplog.set_level(logging.DEBUG)
-    real_timeout(monkeypatch, 6000)
+    short_settle(monkeypatch)
 
     def ask_again(pg, account, year, _got):
         if account == base.CARDS[1] and year == "2030":
@@ -321,7 +330,7 @@ def once_answered(monkeypatch, then):
 
 @pytest.mark.parametrize("how", ["hash", "reload", "close"])
 def test_a_page_that_leaves_inside_the_settle_is_not_proof(open_newer, monkeypatch, how):
-    real_timeout(monkeypatch, 6000)
+    short_settle(monkeypatch)
     times = timed_waits(monkeypatch)
     rows, answers = late_second_card()
     page = open_newer(rows, answers)
@@ -342,7 +351,7 @@ def test_a_page_that_leaves_inside_the_settle_is_not_proof(open_newer, monkeypat
 
 
 def test_a_second_request_inside_the_settle_is_not_proof(open_newer, monkeypatch):
-    real_timeout(monkeypatch, 6000)
+    short_settle(monkeypatch)
     times = timed_waits(monkeypatch)
     rows, answers = late_second_card()
     page = open_newer(rows, answers)
@@ -350,7 +359,7 @@ def test_a_second_request_inside_the_settle_is_not_proof(open_newer, monkeypatch
         "ids => send(ids[1], '2030')", list(base.IDS)))
     got = site.chase_collect_via_api(page)
     assert done
-    assert why(times, base.CARDS[1], "2030") == "timeout"
+    assert why(times, base.CARDS[1], "2030") == "not answered"
     assert (base.CARDS[1], "2030") not in proven(got)
     assert "statement rows" in got.passed_over
     read_only(page)

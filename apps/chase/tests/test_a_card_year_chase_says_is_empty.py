@@ -800,7 +800,7 @@ def test_a_scope_with_the_empty_year_and_a_year_with_rows_is_whole(
 def listeners(page):
     impl = page._impl_obj
     return sum(len(impl.listeners(e)) for e in ("request", "response", "domcontentloaded",
-                                                 "close"))
+                                                 "close", "requestfinished"))
 
 
 def test_the_listeners_are_taken_off_after_every_walk(open_statements, monkeypatch):
