@@ -17,9 +17,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   each series with its own Accept. After you confirm, the panel stops
   warning about that stretch of dates in that one series, and the account
   no longer shows Possible gap for it. Nothing is deleted or downloaded.
-  Any other gap still shows, and so does this one if its dates change or
-  if it is filled and later comes back. Accepted gaps are listed on the
-  same page with Undo. tools/status.py still lists them. It works for every
+  Any other gap still shows, and so does this one if its dates change. A
+  gap that is filled is forgotten the next time you accept or undo a gap
+  on that account, so it shows again if it ever comes back. Accepted gaps
+  are listed on the same page with Undo. tools/status.py still lists them. It works for every
   provider and in PaperPull Server, and matters most for DKB and the
   others whose runs can never settle a gap on their own.
 

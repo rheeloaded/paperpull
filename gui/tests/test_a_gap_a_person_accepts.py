@@ -350,3 +350,70 @@ def test_on_the_server_the_note_is_written_inside_the_data_folder(bank, monkeypa
     _accept(keys)
     assert wrote == [bank / app_module.ACCEPTED_GAPS_FILE]
     assert app_module._accepted_gaps(bank) and sorted(app_module._accepted_gaps(bank)) == keys
+
+
+# -- a scan that cannot be trusted forgets nothing -----------------------------------
+
+def _two_accepted(bank):
+    """Two series' gaps, each accepted on its own."""
+    _with_savings(bank, newest=6, hole=4)
+    keys = _keys(_row())
+    assert len(keys) == 2
+    for key in keys:
+        _accept([key])
+    return keys
+
+
+def test_an_undo_while_the_history_reads_as_unreadable_keeps_the_other_acceptances(bank):
+    """progress.json part way through a save, or a second name of it on the
+    server, reads as unreadable with no gaps. Pruning by that scan erased
+    every accepted key."""
+    first, second = _two_accepted(bank)
+    good = (bank / "progress.json").read_text(encoding="utf-8")
+    (bank / "progress.json").write_text(good[:len(good) // 2], encoding="utf-8")
+    assert app_module._status_module().scan_install(bank)["status"] == "unreadable"
+    _accept([first], accepted=False)
+    assert sorted(app_module._accepted_gaps(bank)) == [second]
+    (bank / "progress.json").write_text(good, encoding="utf-8")
+    assert [k for g in _row()["accepted_gaps"] for k in g["keys"]] == [second]
+
+
+def test_an_undo_while_a_run_goes_keeps_the_other_acceptances(bank):
+    first, second = _two_accepted(bank)
+    # The run has just written the savings statement, so the scan no longer
+    # shows that gap, though the run may yet change the records again.
+    records = json.loads((bank / "progress.json").read_text(encoding="utf-8"))
+    records["sav-4"] = _series(6, hole=None, account="SAVINGS *0000", summary="Savings Statement",
+                               prefix="sav")["sav-4"]
+    (bank / "progress.json").write_text(json.dumps(records), encoding="utf-8")
+    savings = next(k for k in (first, second) if "SAVINGS" in k)
+    other = first if savings == second else second
+    app_module._RUNS[(APP, "primary")] = {"action": "all", "started": "2026-12-07T09:00:00"}
+    try:
+        _accept([other], accepted=False)
+    finally:
+        app_module._RUNS.clear()
+    assert sorted(app_module._accepted_gaps(bank)) == [savings]
+
+
+def test_a_scan_that_fails_refuses_an_accept_and_lets_an_undo_through_unpruned(bank, monkeypatch):
+    first, second = _two_accepted(bank)
+    mod = app_module._status_module()
+
+    def broken(root):
+        raise RuntimeError("an invented failure naming " + str(root))
+    monkeypatch.setattr(mod, "scan_install", broken)
+    with pytest.raises(app_module.HTTPException) as refused:
+        _accept([first])
+    assert refused.value.status_code == 503 and str(bank) not in refused.value.detail
+    _accept([first], accepted=False)
+    assert sorted(app_module._accepted_gaps(bank)) == [second]
+
+
+@pytest.mark.parametrize("said", ["yes", 1, None, "true", [True]])
+def test_accepted_has_to_be_true_or_false(bank, said):
+    with pytest.raises(app_module.HTTPException) as refused:
+        app_module._save_accepted_gaps({"app": APP, "account": "primary", "keys": _keys(_row()),
+                                        "accepted": said})
+    assert refused.value.status_code == 400
+    assert not (bank / app_module.ACCEPTED_GAPS_FILE).exists()

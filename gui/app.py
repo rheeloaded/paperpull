@@ -3887,18 +3887,30 @@ def _save_accepted_gaps(body: dict) -> dict:
     except ValueError:
         raise HTTPException(404, "PaperPull cannot find this account's folder. Check its config.json, "
                                  "or remove the provider and add it again.")
-    keys = body.get("keys")
+    keys, accepting = body.get("keys"), body.get("accepted")
     if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
         raise HTTPException(400, "expected the gaps to accept")
+    if not isinstance(accepting, bool):
+        raise HTTPException(400, "expected accepted to be true or false")
     # One series at a time, the one the page named, so an Accept never
     # quiets more than the person was shown.
-    if body.get("accepted") and len(keys) != 1:
+    if accepting and len(keys) != 1:
         raise HTTPException(400, "Accept one gap at a time. Reload the page.")
-    mod = _status_module()
-    row = mod.scan_install(root) if mod is not None else None
-    now = set(_gap_keys((row or {}).get("gaps"))) if row is not None else None
+    # The gaps there now, or None when they cannot be told. A scan that
+    # fails is said in words of its own, as _account_row treats it, never
+    # with what it raised, which can name the folder.
+    mod, row, scanned = _status_module(), None, False
+    if mod is not None:
+        try:
+            row, scanned = mod.scan_install(root), True
+        except Exception:
+            row, scanned = None, False
+    now = set(_gap_keys((row or {}).get("gaps"))) if scanned and row is not None else None
+    if accepting and not scanned:
+        raise HTTPException(503, "PaperPull could not read this account's history just now, so it cannot "
+                                 "check that gap. Try again in a moment.")
     accepted = _accepted_gaps(root)
-    if body.get("accepted"):
+    if accepting:
         # Only a gap the account shows now, so a page read before a run
         # filled it, or a key made up, never hides another.
         if now is None or not set(keys) <= now:
@@ -3909,8 +3921,12 @@ def _save_accepted_gaps(body: dict) -> dict:
         for k in keys:
             accepted.pop(k, None)
     # A gap since filled is forgotten, so it shows again if it comes back,
-    # and the note keeps no more than the gaps there now.
-    if now is not None:
+    # and the note keeps no more than the gaps there now. Only by a scan
+    # that can be trusted, never one of a history being saved or read as
+    # unreadable, nor while a run goes on that account and writes it.
+    trusted = (now is not None and str(row.get("status") or "") != getattr(mod, "UNREADABLE", "unreadable")
+               and (name, account) not in _RUNS)
+    if trusted:
         accepted = {k: v for k, v in accepted.items() if k in now}
     _write_account_note(root, ACCEPTED_GAPS_FILE, accepted)
     return {"app": name, "account": account, "accepted": sorted(k for k in keys if k in accepted)}
