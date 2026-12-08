@@ -122,6 +122,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   now name what Playwright waited on in one word of PaperPull's own, never
   anything the page wrote. Thanks to @MelleD for both files and for the
   earlier fix.
+- **A shared file shapes every kind of identifier whole (#254, thanks
+  @dertbv for spotting the "be" a GUID kept).** 0.72.0 shaped a hex group
+  and a GUID whole, but other identifiers were still shaped word by word,
+  so a word of the list inside one was kept, "X7statementQ9" as
+  a9statementa9 and "acct-be-99" as it was. A run of letters and digits
+  mixed, a long run of digits glued to a word, a base64 token and a token
+  joined by - _ or . that holds a digit now leave as their shape whole,
+  keeping only their separators, in every recording, Diagnose file and
+  failure file, and in the host a refusal line names when a label is a
+  long hex id. Words and a short number, page2, statement_2031-02.pdf,
+  30000ms and Page 2 of 5, read as before.
 
 ## [0.74.0] - 2026-12-07
 

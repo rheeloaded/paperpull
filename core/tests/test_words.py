@@ -168,8 +168,9 @@ def test_a_guid_cut_short_or_glued_to_a_letter_is_shaped_whole():
 
 
 def test_a_hex_id_glued_to_a_word_keeps_no_hex_letter():
-    assert W.shape("be12Payment") == "aa99Payment"
-    assert W.shape("statementBE99") == "statementaa99"
+    # An id glued to a word is an identifier, and the word goes with it.
+    assert W.shape("be12Payment") == "aa99aaaaaaa"
+    assert W.shape("statementBE99") == "aaaaaaaaaaa99"
     assert W.shape("2031-04-15") == "9999-99-99"            # a date is only digits
 
 
