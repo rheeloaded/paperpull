@@ -70,6 +70,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   with a period on it that is not a bill, ahead of the bills, set the year
   for every bill after it, so each could be dated a year out. Only a button
   that reads as a bill is dated now, in Discover and in Download alike.
+- **Amazon names a German order by what it holds (#207, thanks @MelleD).**
+  A file's name says what kind of purchase it was, taken from keywords
+  matched against each item's title. Every keyword was English, and an
+  amazon.de title stays German even when the page is asked for in English,
+  so every amazon.de order was named Mixed Purchases, one item or many.
+  German product words now lead to the same names English ones do, such as
+  Personal Care, Bedding, Pet Supplies, Headphones or Vacuum Cleaner. The
+  name is still only one of the app's own fixed labels, never a word of the
+  title. An order whose items match nothing is still Mixed Purchases and is
+  offered in Review Names, and files already saved keep their names until
+  renamed there.
 - **Amazon looks once below the oldest year its period menu offers (#282,
   thanks @OberstK).** The walk back through the years ended at that oldest
   year and took the order list as read whole, so a menu that left out older
