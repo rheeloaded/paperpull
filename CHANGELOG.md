@@ -109,15 +109,32 @@ All notable changes to PaperPull are recorded here. Versioning follows
   the walk reads on until the first year with none. Anything else, a page
   that does not draw or one that shows newer orders, ends the walk where it
   ended before, with nothing stopped and nothing recorded.
-- **Bank of America takes an account with no statement once two others
-  prove the bank answers each account alone (#276, thanks @GalmWing).**
-  When the statements page shows every account at once, an account none of
-  whose answers held a statement, such as a loan that only gets notices,
-  stopped every Discover. Two accounts each answered with only their own
-  statements show the bank answers each account by itself, so such an
-  account is now taken as one with none. With fewer than two, the run still
-  stops, and its failure file now says how many accounts were read, how
-  many were not confirmed and how many had their own statements.
+- **Bank of America checks each account's list the way the bank really
+  answers it (#276 and PR #288, thanks @GalmWing for finding out).** When
+  the statements page shows every account at once, the bank's answer for one
+  account marks only that account as selected. A list is now taken as an
+  account's only when its answer marks exactly that account, and an answer
+  marking every account, or another one, stops the run. Being marked alone
+  no longer confirms an account by itself. An account none of whose lists
+  held a statement, such as a loan that only gets notices, is taken as one
+  with none only when another account's list of the same year held
+  statements of its own, which shows the bank chose each list by the
+  account. Otherwise the run stops, and its failure file says how many
+  accounts were read, how many were not confirmed and how many had their
+  own statements. Discover says how many accounts it took as having none.
+- **Bank of America saves a combined statement once (PR #288, thanks
+  @GalmWing).** A combined checking and savings statement is listed under
+  both accounts with one document id, and the bank gives the same PDF for
+  either. It was recorded and saved once per account. It is now recorded
+  once, under the first of those accounts in the bank's own order, named
+  for every account it covers, with the other accounts' names taken from
+  account_aliases when set, downloaded once and skipped as saved on later
+  runs. The other accounts still count as listed, so account_aliases and
+  account_documents_dirs never say their entries name no account. A
+  statement a 0.74.0 run already saved for one account is not saved again
+  for the other, Download again included, and the record 0.74.0 kept takes
+  the combined name the next time it is listed. A file saved already keeps
+  its name until Rename.
 - **BBVA reads the Postfach again when the bank refuses a long half-year
   (PR #292 and #278, thanks @MelleD).** BBVA refuses a list request for a
   second half-year of 184 days, so Discover in 0.74.0 stopped and listed

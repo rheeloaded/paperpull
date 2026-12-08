@@ -515,8 +515,15 @@ class Call:
         self.verify_account_scope = False
         self.confirmed_accounts: set[str] = set()
         # The accounts some answer named on statements of their own (#288
-        # review). Two of them show the bank answers each account alone.
+        # review).
         self.own_statements: set[str] = set()
+        # The years each account's list was read for, and the accounts
+        # whose list of a year held statements of their own, by year. An
+        # account none of whose lists held a statement is taken as one with
+        # none only beside another account's statements of one of its
+        # years (_all_confirmed).
+        self.years_read: dict[str, set] = {}
+        self.with_statements: dict[str, set] = {}
 
     def sent_for(self, account: dict) -> str:
         """What the page's own call sends for this account when the list
@@ -1841,8 +1848,12 @@ def _still_the_one_account(call: Call, answer: dict) -> None:
         raise ListCut("a list answer named another account than the page's own")
 
 
-def _account_year_answer(page, call: Call, account: dict, year: str, *,
-                         require_scope: bool = False) -> dict:
+def _account_year_answer(page, call: Call, account: dict, year: str) -> dict:
+    """One account's list of one year. When every account was shown as
+    selected (#276), the answer is taken as the account's only when it
+    names the account asked for once and marks exactly that account
+    selected, as the bank answers (PR #288), and every statement in it
+    names that account. ListCut otherwise."""
     answer = _post_list(page, call, _body_for(call, account, year))
     _still_the_one_account(call, answer)
     if not call.verify_account_scope:
@@ -1852,8 +1863,12 @@ def _account_year_answer(page, call: Call, account: dict, year: str, *,
     accounts = [a for a in answer["accountList"] if isinstance(a, dict)]
     named = [a for a in accounts if a.get(k) == wanted]
     selected = [a for a in accounts if a.get("selected") is True]
-    if len(named) != 1 or named[0].get("selected") is not True:
+    if len(named) != 1:
         raise ListCut("a list answer did not name the account asked for")
+    if len(selected) != 1 or selected[0] is not named[0]:
+        # Every account marked, as the page's own first answer marks them,
+        # or another one, shows nothing of whom the list is for.
+        raise ListCut("a list answer did not mark only the account asked for as selected")
     category = call.statements_category
     has_statements = False
     for row in answer["documentList"]:
@@ -1863,12 +1878,11 @@ def _account_year_answer(page, call: Call, account: dict, year: str, *,
             if row.get(k) != wanted:
                 raise ListCut("a list answer has a statement that does not name the account asked for")
             has_statements = True
+    call.years_read.setdefault(wanted, set()).add(year)
     if has_statements:
         call.own_statements.add(wanted)
-    if has_statements or len(selected) == 1:
         call.confirmed_accounts.add(wanted)
-    elif require_scope:
-        raise ListCut("the list read again did not confirm the account asked for")
+        call.with_statements.setdefault(year, set()).add(wanted)
     return answer
 
 
@@ -1896,7 +1910,7 @@ def list_account_year(page, call: Call, account: dict, year: str) -> Tuple[List[
 def _confirm_account(page, call: Call, account: dict, read: set, others: list) -> None:
     """When every account was shown as selected (#276), an account whose
     years in the run's scope named it nowhere is read for its other years
-    too, one at a time, until one names it alone or on its own statements.
+    too, one at a time, until one lists statements of its own.
     Their rows are only looked at, never kept, so a run of one year does
     not stop for an account with no statement that year. ListCut when one
     names another account. Whether an account no year confirmed may stand
@@ -1921,23 +1935,61 @@ accounts_with_none = 0
 
 
 def _all_confirmed(call: Call, checked: List[str]) -> int:
-    """ListCut unless every account in `checked` was confirmed, or the ones
-    that were not are accounts with no statement at all, which two others
-    prove (#288 review). Two accounts each answered with statements of
-    their own only show the bank answers each account alone, since a bank
-    that ignored the field would answer every account with one list, and
-    one of the two would meet the other's statements and stop. An account
-    none of whose answers held any statement is then one with none, as a
-    loan or a new account that only gets notices. The failure file says how
-    many, as counts. How many were taken that way, else 0."""
+    """ListCut unless every account in `checked` was confirmed by
+    statements of its own, or the ones that were not are accounts with no
+    statement at all (PR #288). Every answer was marked for the account it
+    was asked for alone (_account_year_answer). An account none of whose
+    lists held a statement is one with none, as a loan or a new account
+    that only gets notices, only when another account's list of one of the
+    same years held statements of its own. That shows the bank chose that
+    year's list by the account asked, since a bank that ignored the field
+    would have answered both with one list. Without it nothing proves the
+    empty lists, and the run stops. The failure file says how many, as
+    counts. How many were taken as having none, else 0."""
     unconfirmed = [a for a in checked if a not in call.confirmed_accounts]
-    if not unconfirmed or len(call.own_statements) >= 2:
+    unproven = [a for a in unconfirmed
+                if not any(call.with_statements.get(year, set()) - {a}
+                           for year in call.years_read.get(a, ()))]
+    if not unproven:
         return len(unconfirmed)
-    cut = ListCut("the statements lists did not confirm every account")
+    cut = ListCut("an account's lists held no statement in any year, and no other account's "
+                  "list of the same year held any, so nothing shows the lists were that account's")
     cut.facts = {"accounts_read_one_by_one": len(checked),
                  "accounts_not_confirmed": len(unconfirmed),
-                 "accounts_with_their_own_statements": len(call.own_statements)}
+                 "accounts_with_their_own_statements": len(call.own_statements),
+                 "accounts_not_shown_to_have_none": len(unproven)}
     raise cut
+
+
+def one_per_document(rows: List[dict]) -> List[dict]:
+    """The rows with a statement listed under several accounts by one docId
+    kept once (PR #288). Bank of America lists a combined checking and
+    savings statement under each account it covers, and gives the same PDF
+    whichever account it is asked under. It is kept under the first of them
+    in the bank's own order of accounts, which `rows` is in, and the others'
+    names go with it under "shared_with", for its name. One docId with two
+    days, or listed twice under one account beside another, is not one this
+    app can tell, and raises ListCut. One docId under one account alone is
+    left as it was."""
+    groups: dict = {}
+    for r in rows:
+        groups.setdefault(r["document_id"], []).append(r)
+    out = []
+    for r in rows:
+        group = groups[r["document_id"]]
+        refs = list(dict.fromkeys(g["account_ref"] for g in group))
+        if len(refs) < 2:
+            out.append(r)
+            continue
+        if r is not group[0]:
+            continue
+        if len({g["date"] for g in group}) != 1:
+            raise ListCut("one statement was listed under two accounts with two different days")
+        if len(group) != len(refs):
+            raise ListCut("one statement was listed twice under one account and again under another")
+        names = [g["account"] for g in group[1:]]
+        out.append(dict(r, shared_with=names))
+    return out
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
@@ -1978,6 +2030,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
             _confirm_account(page, call, account, read, skipped)
             checked.append(account[call.account_key])
     accounts_with_none = _all_confirmed(call, checked)
+    rows = one_per_document(rows)
     rows.sort(key=lambda r: (r["account"], r["account_ref"], r["date"], r["title"], r["document_id"]))
     return rows
 
@@ -1991,7 +2044,7 @@ def fresh_row(page, call: Call, account_ref: str, year: str, document_id: str) -
     for account in call.accounts:
         if account.get(call.account_key) != account_ref:
             continue
-        answer = _account_year_answer(page, call, account, year, require_scope=True)
+        answer = _account_year_answer(page, call, account, year)
         for row in answer.get("documentList") or []:
             if isinstance(row, dict) and row.get("docId") == document_id:
                 try:

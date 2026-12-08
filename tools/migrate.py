@@ -110,6 +110,15 @@ matched byte for byte, so after the move the run's first download is still
 weighed against the last file saved before it, and a document set aside for
 sharing another's file is saved, not set aside again. None names a person
 or an account.
+A Strike monthly statement keeps its kind and whether its PDF and its CSV
+came, so one whose CSV did not is asked for as the CSV alone.
+A Citi statement keeps its date and its card's name, which its key holds
+too, so a requested statement of a month already saved is not taken again.
+A Cloudflare invoice keeps its account's digest and the digest of its
+invoice id, never either id, so it is taken only under its own account.
+A Bank of America statement keeps its day and a digest of the bank's id
+for it, never the id, so a combined statement a 0.74.0 run saved under one
+account is not saved again under the other.
 A Meijer purchase keeps whether its row printed a time, the number it had
 before it moved off Meijer's earlier orders page and whether it is held. Its
 date, total and store stay out, so a receipt saved from the earlier page and
@@ -161,7 +170,7 @@ from paperpull_core.not_shown import DAYS_KEY, asked_again, real_days, set_aside
 from paperpull_core.ports import is_example  # noqa: E402
 from paperpull_core.shared_folder import read_plain  # noqa: E402
 from paperpull_core.storage import (  # noqa: E402
-    json_text, on_provider_site, sanitize_component, with_home)
+    DOCUMENT_DIGEST, document_digest, json_text, on_provider_site, sanitize_component, with_home)
 
 # The file this writes. Version 1 had one entry per folder and no people or
 # settings, and still imports.
@@ -237,6 +246,13 @@ PROVIDER_SKIP_FIELDS = {"Robinhood": ("undated_key", "source_url", "category", "
                         # (amexbanking_docs.App._held_accounts).
                         "American Express Banking": ("account_token", "account_digits"),
                         "Marin Water": ("document_id", "pdf_sha256"),
+                        # A combined statement a run of 0.74.0 recorded once
+                        # per account is saved once, found by the digest of
+                        # the bank's id for the statement and its day on the
+                        # record already saved (bofa_docs.App._saved_twin,
+                        # PR #288). The id itself is never carried
+                        # (PROVIDER_DIGESTED_IDS).
+                        "Bank of America": ("document_digest", "date"),
                         # A download that is byte for byte the previous
                         # run's last saved file is set aside, unless the
                         # document was set aside for that same other
@@ -313,6 +329,12 @@ KEY_FIELDS = ("category", "doc_type", "date", "title", "account", "listed_accoun
 # field. The digest is no secret, since a last four has only ten thousand
 # values. Checked by core/tests/test_migrate_tool.py.
 PROVIDER_PRIVATE_FIELDS = {"Chase Business": ("account_ref", "document_id")}
+
+# Providers whose own check compares a document's id with another's alone.
+# --minimal carries the id's digest (storage.document_digest) under
+# document_digest in place of the id, since nothing shows the id carries no
+# account's digits, and the app compares digests. A full export keeps the id.
+PROVIDER_DIGESTED_IDS = ("Bank of America",)
 
 # Chase has kept an account's last four in its key since 0.17.1 whatever its
 # length, where the other apps keep it only past forty characters, so its
@@ -759,6 +781,10 @@ def _skip_fields(rec: dict, provider: str = "") -> dict:
     a record asked for again that is its last note too, one of the fixed
     words an older version wrote, which says nothing of the purchase."""
     out = {f: rec[f] for f in SKIP_FIELDS + _own_fields(rec, provider) if f in rec}
+    if provider in PROVIDER_DIGESTED_IDS and DOCUMENT_DIGEST not in out:
+        digest = document_digest(rec.get("document_id"))
+        if digest:
+            out[DOCUMENT_DIGEST] = digest
     if asked_again(rec):
         out["notes"] = str(rec.get("notes") or "").rsplit("; ", 1)[-1].strip()
     return out

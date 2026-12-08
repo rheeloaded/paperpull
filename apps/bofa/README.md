@@ -30,15 +30,25 @@ call the page makes, and asks every account's statements the same way from
 inside the page, year by year, at a person's pace, and reloads the page
 again only when what it heard is five minutes old, in a long run. When the
 first list marks every account as selected but the request names none of
-them, the app reads using the distinct account values in the list. It
-finishes only if each account that was asked for is selected on its own
-in a reply or has statements that name it exactly, or, once two other
-accounts each had replies with only their own statements, has no
-statement in any reply at all, as a loan that only gets notices. A run kept to some
+them, the app reads using the distinct account values in the list. Each
+reply is taken as the account's only when it marks exactly that account as
+selected, as the bank answers. The app finishes only if each account that
+was asked for has statements that name it exactly, or has no statement in
+any reply at all, as a loan that only gets notices, while another account's
+reply for one of the same years had statements of its own. A run kept to some
 years reads an account's other years too when none of its own years
 names it, and keeps none of their statements. A reply with statements
 that do not name the account asked for stops the run, including when the
-list is read again for a download. A reload
+list is read again for a download. A combined checking and savings
+statement, listed under both accounts with one document id, is recorded
+and downloaded once, under the first of those accounts in the bank's own
+order, and its name names every account it covers. It goes to the first
+account's folder, so an account_documents_dirs entry for an account seen
+only on combined statements gets no files. A sign-in read this
+way that lists no statement for any of its accounts in any year now
+stops, since nothing then shows whose lists they were. A sign-in with one
+account is never read this way, so one with no statements yet finishes
+with none, as before. A reload
 leaves the Statements heading shut, with no link drawn under it, so before
 it downloads, the app opens that heading. It learns the form of the page's
 own Download PDF links and asks for each statement at its own address in
