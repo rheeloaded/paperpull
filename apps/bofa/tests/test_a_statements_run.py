@@ -1378,3 +1378,36 @@ def test_an_account_with_only_combined_statements_matches_its_folder_in_the_map(
                account_documents_dirs={"Everyday Savings": str(tmp_path / "SavingsDocs")}) == 0
     out = " ".join(capsys.readouterr().out.split())
     assert "has listed" not in out, out
+
+
+def test_a_history_moved_with_minimal_still_saves_the_combined_statement_once(
+        tmp_path, bank, monkeypatch):
+    """--minimal carries the digest of the bank's id in place of the id. The
+    checking copy 0.74.0 saved, moved that way, still covers the savings
+    record left over, and no PDF is asked for it."""
+    from paperpull_core.storage import document_digest
+    shared_statement(bank, monkeypatch)
+    keys = old_history(tmp_path)
+    path = tmp_path / "out" / "progress.json"
+    done = json.loads(path.read_text(encoding="utf-8"))
+    moved = done[keys["Everyday Checking"]]
+    done[keys["Everyday Checking"]] = {"state": moved["state"], "downloaded_ok": True,
+                                       "pdf_path": "", "date": moved["date"],
+                                       "document_digest": document_digest(SHARED)}
+    path.write_text(json.dumps(done), encoding="utf-8")
+    assert run(tmp_path, "--pilot") == 0
+    assert not shared_asks(bank), bank.pdfs
+    assert records(tmp_path)[keys["Everyday Savings"]]["downloaded_ok"]
+
+
+def test_resume_download_again_on_an_old_history_asks_for_one_copy(tmp_path, bank, monkeypatch):
+    """Resume reads no list, so neither 0.74.0 record is known as left over.
+    Under Download again only a twin saved in this run is skipped, so one
+    copy is asked for and filed, never none (second review N1)."""
+    shared_statement(bank, monkeypatch)
+    old_history(tmp_path, saved=("Everyday Checking", "Everyday Savings"))
+    assert run(tmp_path, "--discover") == 0
+    assert run(tmp_path, "--resume", "--redownload") == 0
+    assert len(shared_asks(bank)) == 1, bank.pdfs
+    files = [p.name for p in (tmp_path / "out" / "Statements").glob("2026-03-15*.pdf")]
+    assert len(files) == 1, files

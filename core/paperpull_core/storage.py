@@ -693,6 +693,21 @@ def unaliased_new_accounts(new) -> int:
 # these are listed accounts too.
 SHARED_WITH = "shared_with"
 
+# A digest of a provider's id for a document, which tools/migrate.py's
+# --minimal carries in place of the id for a provider that compares ids
+# alone (Bank of America, PR #288), since nothing shows such an id carries
+# no account's digits. The same id always gives the same digest, and the
+# digest gives back nothing of the id.
+DOCUMENT_DIGEST = "document_digest"
+
+
+def document_digest(document_id) -> str:
+    """The digest of a document's id, "" for no id."""
+    if not isinstance(document_id, str) or not document_id:
+        return ""
+    import hashlib
+    return hashlib.sha256(("paperpull document id\0" + document_id).encode("utf-8")).hexdigest()
+
 
 def account_names(records) -> set:
     """The account names of `records`, as the account map compares them,

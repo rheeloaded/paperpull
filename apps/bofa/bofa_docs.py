@@ -62,7 +62,7 @@ from paperpull_core import browser as browser_launcher
 import bofa_site as site
 from paperpull_core.models import State
 from paperpull_core.naming import alias_of
-from paperpull_core.storage import SHARED_WITH
+from paperpull_core.storage import SHARED_WITH, document_digest
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.keys import told_apart as _told_apart
 from paperpull_core.words import shape_tree, words_for, write_shaped
@@ -564,6 +564,7 @@ class App:
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
+        self._listed_whole = True
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:
@@ -675,12 +676,14 @@ class App:
                 self.stats["skipped_completed"] += 1
                 continue
             # Download again asks for every statement in scope, this one
-            # too, unless this record is one this Discover did not list, as
-            # the second record a 0.74.0 run kept of a combined statement,
-            # or its twin was saved in this run.
+            # too, unless this record is one this run's Discover did not
+            # list, as the second record a 0.74.0 run kept of a combined
+            # statement, or its twin was saved in this run. A Resume reads
+            # no list, so there only the second holds, and one copy is
+            # always asked for.
             twin_key, twin = self._saved_twin(doc)
             if twin is not None and (not getattr(self.args, "redownload", False)
-                                     or doc.key not in self._listed_now
+                                     or (self._discovered and doc.key not in self._listed_now)
                                      or twin_key in self._saved_now):
                 print("  The same statement as one already saved under another account, "
                       "not saved twice.")
@@ -733,13 +736,22 @@ class App:
         is recorded once (bofa_site.one_per_document), but a history from
         before that holds it once per account, and the bank gives the same
         PDF for each."""
-        if not doc.document_id:
+        mine = document_digest(doc.document_id)
+        if not mine:
             return None, None
         for key, rec in self.progress.data.items():
-            if (key != doc.key and isinstance(rec, dict) and rec.get("downloaded_ok")
-                    and rec.get("document_id") == doc.document_id and rec.get("date") == doc.date):
+            if key == doc.key or not isinstance(rec, dict) or not rec.get("downloaded_ok"):
+                continue
+            # A history moved with --minimal holds the id's digest alone.
+            theirs = rec.get("document_digest") or document_digest(rec.get("document_id"))
+            if theirs == mine and rec.get("date") == doc.date:
                 return key, rec
         return None, None
+
+    @property
+    def _discovered(self) -> bool:
+        """Whether this run's Discover read the whole list."""
+        return bool(getattr(self, "_listed_whole", False))
 
     @property
     def _listed_now(self) -> set:

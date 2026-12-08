@@ -42,7 +42,9 @@ that do not name the account asked for stops the run, including when the
 list is read again for a download. A combined checking and savings
 statement, listed under both accounts with one document id, is recorded
 and downloaded once, under the first of those accounts in the bank's own
-order, and its name names every account it covers. A sign-in read this
+order, and its name names every account it covers. It goes to the first
+account's folder, so an account_documents_dirs entry for an account seen
+only on combined statements gets no files. A sign-in read this
 way that lists no statement for any of its accounts in any year now
 stops, since nothing then shows whose lists they were. A sign-in with one
 account is never read this way, so one with no statements yet finishes
