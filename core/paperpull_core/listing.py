@@ -58,8 +58,9 @@ import logging
 import textwrap
 
 from .run_reporting import ListNotRead, under_panel
-from .storage import (atomic_write_json, now_iso, spec, unmapped_new_accounts,
-                      unmatched_account_folders)
+from .storage import (aliases_on_unaliased_accounts, atomic_write_json, now_iso, spec,
+                      unaliased_new_accounts, unmapped_new_accounts,
+                      unmatched_account_aliases, unmatched_account_folders)
 
 COMPLETE = "complete"
 STOPPED = "stopped"
@@ -187,7 +188,10 @@ def read_whole(app) -> None:
     nothing about the rest, so a scoped listing puts back what the note
     said before it began, and no note when there was none."""
     _say_unmatched_folders(app)
-    _say_new_accounts(app)
+    _say_unmatched_aliases(app)
+    new = _new_account_names(app)
+    _say_new_accounts(app, new)
+    _say_new_unaliased(new)
     if not scoped(app):
         at = now_iso()
         _write(app, {"complete": True, "at": at, WHOLE_AT: at})
@@ -227,7 +231,77 @@ def _say_unmatched_folders(app) -> None:
              % (which, spec().provider))
 
 
-def _say_new_accounts(app) -> None:
+def _say_unmatched_aliases(app) -> None:
+    """Say when an entry of account_aliases (#281) names no account the
+    app has listed, the sign of an account the site renamed, whose files
+    would otherwise quietly carry the site's new name. By count, never by
+    the account's name or its alias, and never the reason a listing
+    fails, as _say_unmatched_folders says it of the account map."""
+    try:
+        records = getattr(getattr(app, "discovery", None), "data", None) or {}
+        unmatched, entries = unmatched_account_aliases(records.values())
+    except Exception as e:
+        log.info("could not compare account_aliases with the list: %s", e)
+        return
+    if unmatched:
+        which = ("The name in account_aliases is for" if entries == 1 else
+                 "%d of the %d names in account_aliases are for" % (unmatched, entries))
+        _say("%s no account %s has listed, so such an account's files carry the name "
+             "the site gives it. A site that renamed an account is the most likely reason. "
+             "Write each account in the map as the Account column of the document index "
+             "has it." % (which, spec().provider))
+    try:
+        shared = aliases_on_unaliased_accounts(records.values())
+    except Exception as e:
+        log.info("could not compare account_aliases with the listed names: %s", e)
+        return
+    if shared:
+        which = ("A name in account_aliases is" if shared == 1 else
+                 "%d names in account_aliases are" % shared)
+        _say("%s also the name %s gives another account, one the map gives no name, so "
+             "the two accounts' files share a folder. Each file keeps a name of its own. "
+             "Give that account a name in the map too, or choose another name."
+             % (which, spec().provider))
+
+
+def _new_account_names(app):
+    """The account names this listing gave its records for the first time
+    (the discovery store's finish_listing), or None when that cannot be
+    told. Asked once, since asking ends the store's note."""
+    try:
+        discovery = getattr(app, "discovery", None)
+        new = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
+    except Exception as e:
+        log.info("could not read the new account names: %s", e)
+        return None
+    return new if isinstance(new, set) else None
+
+
+def _say_new_unaliased(new) -> None:
+    """Say once, on the run it first appears, when this listing gave its
+    records an account name account_aliases does not name (#281), as
+    _say_new_accounts says it of the account map. The records keep every
+    name ever listed, so an entry for an account the site renamed goes on
+    matching the old records, and only the new name shows the rename. By
+    count, never by name, and never the reason a listing fails."""
+    if not new:
+        return
+    try:
+        count = unaliased_new_accounts(new)
+    except Exception as e:
+        log.info("could not compare the new account names with account_aliases: %s", e)
+        return
+    if count:
+        which = "An account" if count == 1 else "%d accounts" % count
+        _say("%s %s listed for the first time %s no name in account_aliases, so %s files "
+             "carry the name the site gives %s. If the site renamed an account the map "
+             "names, write its new name in the map as the Account column of the document "
+             "index has it. Said once, on this run only."
+             % (which, spec().provider, "has" if count == 1 else "have",
+                "its" if count == 1 else "their", "it" if count == 1 else "them"))
+
+
+def _say_new_accounts(app, new) -> None:
     """Say once, on the run it first appears, when this listing gave its
     records an account name that no record held before and that the
     account map does not name (#201, #280). A site that renames an account
@@ -240,9 +314,7 @@ def _say_new_accounts(app) -> None:
     a first listing, which has no name to compare with. By count, never by
     name, and never the reason a listing fails."""
     try:
-        discovery = getattr(app, "discovery", None)
-        new = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
-        if not isinstance(new, set) or not new:
+        if not new:
             return
         count = unmapped_new_accounts(app.paths, new)
     except Exception as e:

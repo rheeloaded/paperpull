@@ -2847,8 +2847,12 @@ async function dcLoad() {
   $('drownlist').innerHTML = own.map(o => '<li>' + esc(named(o)) + ' keeps ' +
     esc(o.folder || "its provider's folder") + '</li>').join('');
   $('drapplyall').hidden = !own.length;
-  $('dcleft').hidden = !d.left;
-  $('dclefttext').textContent = !d.left ? ''
+  $('dcleft').hidden = !d.left && !d.aliases_refused;
+  // A map every saving run refuses moves nothing, so Preview and Move are
+  // not offered while it stands (#281).
+  $('dcleftacts').hidden = Boolean(d.aliases_refused);
+  $('dclefttext').textContent = d.aliases_refused ? d.aliases_refused
+    : !d.left ? ''
     : d.documents_dir && d.kind_folders === false
       ? many(d.left, 'document') + (d.left === 1 ? ' is' : ' are') + ' still in a folder of ' +
         (d.left === 1 ? 'its' : 'their') + ' kind, in ' + d.output_dir + ', ' + d.documents_dir +
