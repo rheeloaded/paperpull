@@ -139,6 +139,11 @@ class Document:
         return cls(**d)
 
 
+def _and_joined(names: List[str]) -> str:
+    """"A", "A and B", "A, B and C"."""
+    return names[0] if len(names) == 1 else "%s and %s" % (", ".join(names[:-1]), names[-1])
+
+
 def listed_key(d: dict) -> str:
     """The key of the statement a listed row names, before it is
     numbered, from the row as _record_document reads it. A history moved
@@ -469,9 +474,16 @@ class App:
             self.stats["skipped_out_of_scope"] += 1
             return 0
         account = re.sub(r"\s+", " ", (d.get("account") or "")).strip()
+        # A combined statement listed under several accounts is recorded
+        # once, under the first, and named for every one (PR #288).
+        shared = [n for n in dict.fromkeys(re.sub(r"\s+", " ", str(x or "")).strip()
+                                           for x in d.get("shared_with") or [])
+                  if n and n != account]
         self.stats.setdefault("accounts", {})
-        self.stats["accounts"][account] = self.stats["accounts"].get(account, 0) + 1
-        summary = "Statement - %s" % account if account else "Statement"
+        for name in [account] + shared:
+            self.stats["accounts"][name] = self.stats["accounts"].get(name, 0) + 1
+        label = _and_joined([account] + shared) if account and shared else account
+        summary = "Statement - %s" % label if label else "Statement"
         occurrence = int(d.get("occurrence", 0) or 0)
         if occurrence:
             summary = "%s (%d)" % (summary, occurrence + 1)
@@ -642,6 +654,15 @@ class App:
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
                 continue
+            # Download again asks for every statement in scope, this one too.
+            twin = self._saved_twin(doc)
+            if twin is not None and not getattr(self.args, "redownload", False):
+                print("  The same statement as one already saved under another account, "
+                      "not saved twice.")
+                self.stats["skipped_completed"] += 1
+                if not dry_run:
+                    self._cover(doc, twin)
+                continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
                 print(f"  DRY RUN - would save: {filename}")
@@ -680,6 +701,30 @@ class App:
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
+
+    def _saved_twin(self, doc: Document) -> Optional[dict]:
+        """The record of another account's statement already saved under the
+        same docId and day, or None. A combined statement is recorded once
+        (bofa_site.one_per_document), but a history from before that holds
+        it once per account, and the bank gives the same PDF for each."""
+        if not doc.document_id:
+            return None
+        for key, rec in self.progress.data.items():
+            if (key != doc.key and isinstance(rec, dict) and rec.get("downloaded_ok")
+                    and rec.get("document_id") == doc.document_id and rec.get("date") == doc.date):
+                return rec
+        return None
+
+    def _cover(self, doc: Document, source: dict) -> None:
+        """Record `doc` as done by the same statement saved for another
+        account. The file stays that record's alone, so Rename sees one
+        owner for it, and this record's note says which file it is."""
+        doc.pdf_path = doc.pdf_filename = ""
+        doc.downloaded_ok = True
+        self._record(doc, State.COMPLETED,
+                     notes="the same statement as one saved under another account "
+                     + (source.get("pdf_filename") or ""))
+        self._write_row(doc, "Saved under another account", "Completed")
 
     def download_one(self, page, doc: Document, filename: str):
         """Ask for one statement's PDF from inside the page, at its own row's
