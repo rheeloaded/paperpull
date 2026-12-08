@@ -68,7 +68,7 @@ debits, buying and selling, savings plans, cards and credit.
 """
 from __future__ import annotations
 
-import json
+import copy
 import logging
 import re
 import time as _time
@@ -753,7 +753,7 @@ def _reset_read() -> None:
 def last_read() -> dict:
     """What the last list read met, as counts and words of this file's own.
     stop names the check that stopped it, "" when it was read whole."""
-    return json.loads(json.dumps(_read)) if _read else {}
+    return copy.deepcopy(_read) if _read else {}
 
 
 def _tally(field: str, form: str) -> None:
