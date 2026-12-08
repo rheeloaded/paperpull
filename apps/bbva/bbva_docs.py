@@ -537,9 +537,16 @@ class App:
             n_new += self._record_statement_doc(d, occ, sure)
         self.discovery.save()
         counts = getattr(site, "_summary", {}) or {}
-        if counts.get("manual_documents"):
-            print(f"\n{counts['manual_documents']} MARCONI document(s) require a manual download "
-                  "in the BBVA Postfach.")
+        # MARCONI documents have no PDF address PaperPull has seen work, so
+        # none is ever asked for. Each is named here to be downloaded by
+        # hand, and the run does not fail for them (#292).
+        by_hand = counts.get("by_hand") or []
+        if by_hand:
+            print(f"\n{len(by_hand)} document(s) in the BBVA Postfach are of a kind PaperPull does "
+                  "not download (BBVA calls them MARCONI), so they are left there and nothing is "
+                  "saved for them. Download each of these from the Postfach yourself.")
+            for day, title in by_hand:
+                print(f"    {day or '(no date)'}  {title or '(no subject)'}")
         # A message is opened only when the bank already shows it read,
         # since asking for its detail or its PDF may mark it read (#218).
         if counts.get("unread"):

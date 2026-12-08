@@ -42,8 +42,10 @@ CUSTOMER = "C0000001"
 # The periods a run reads unless a test says otherwise (Home), one retained
 # period holding every row of these tests and one past it holding none.
 WIDE = [("1900-01-01", "2999-12-31", True), ("1800-01-01", "1900-01-01", False)]
-# The app's own periods, kept before Home replaces them.
+# The app's own periods, kept before Home replaces them, and the most days
+# one list request may span, which Home lifts for WIDE.
 ARCHIVE_PERIODS = site._archive_periods
+LONGEST_DAYS = site._LONGEST_DAYS
 
 # Playwright's own Chromium, never a browser installed on this computer,
 # with every name resolved to nowhere so a request the route does not
@@ -173,7 +175,15 @@ class Bank:
         self.queries = []
         # A period's fromSentDate whose list request answers 500.
         self.refuse_from = None
+        # An empty dated list answered 204 with no body, as MelleD's bank
+        # does (#292).
         self.empty_as_no_content = False
+        # A list request whose query this says yes to answers 204, whatever
+        # it holds.
+        self.no_content = None
+        # The most days a dated list request may span. A longer one answers
+        # 400, as MelleD's bank refused a 184-day half-year (#292).
+        self.longest = None
         self.probes = 0
         # Each list request's (fromSentDate, paginationKey, monotonic time).
         self.times = []
@@ -281,10 +291,15 @@ class Bank:
             start_date, = query["fromSentDate"]
             end_date, = query["toSentDate"]
             self.archive_queries.append((start_date, end_date, key))
+            if self.longest is not None and (date.fromisoformat(end_date)
+                                             - date.fromisoformat(start_date)).days > self.longest:
+                return self._send(route, 400, "application/json", '{"error": "range"}')
             if self.dated == "inclusive":
                 rows = [row for row in rows if start_date <= row["sendDate"][:10] <= end_date]
             elif self.dated == "exclusive":
                 rows = [row for row in rows if start_date <= row["sendDate"][:10] < end_date]
+        if self.no_content and self.no_content(query):
+            return self._send(route, 204, "application/json", "")
         if self.empty_as_no_content and not rows:
             return self._send(route, 204, "application/json", "")
         if reread == "changed":
@@ -385,6 +400,7 @@ class Home:
         # One retained period that holds every row here, and one past it
         # that holds none, so the list is read whole in two periods.
         monkeypatch.setattr(site, "_archive_periods", lambda: WIDE)
+        monkeypatch.setattr(site, "_LONGEST_DAYS", 10 ** 6)
         # No wait between half-years (one test keeps a wait of its own).
         monkeypatch.setattr(site, "_PERIOD_GAP_MS", (0, 0))
         monkeypatch.setattr(site, "_cache", None)
@@ -625,8 +641,10 @@ def test_a_named_photo_is_counted_and_never_fetched(home):
 # -- the list is whole or it is not called whole --------------------------------
 
 def on_the_day(monkeypatch, today=date(2026, 12, 7)):
-    """The app's own periods as a run on `today` reads them."""
+    """The app's own periods as a run on `today` reads them, in windows of
+    the app's own length."""
     monkeypatch.setattr(site, "_archive_periods", lambda: ARCHIVE_PERIODS(today))
+    monkeypatch.setattr(site, "_LONGEST_DAYS", LONGEST_DAYS)
 
 
 def listed_letters(home) -> list:
@@ -648,13 +666,165 @@ def test_archive_keeps_filters_on_page_two_and_reads_past_an_empty_half_year(hom
         ("2025-10-01", "2026-01-01", "000000000-0"), ("2025-07-01", "2025-10-01", "000000000-0")]
 
 
+def marconi(name, subject="Mitteilung", day="2031-02-02", doc=""):
+    """A MARCONI row, whose document id may be empty (#292)."""
+    return dict(letter(name, subject, day), origin="MARCONI", document={"id": doc})
+
+
 def test_a_marconi_row_is_reported_for_manual_download(home):
-    home.bank.rows = [letter("D1"), dict(letter("D2"), origin="MARCONI", document={"id": ""})]
+    home.bank.rows = [letter("D1"), marconi("D2")]
     code, said = home.run("--discover")
     assert code == 0
-    assert "1 MARCONI document(s) require a manual download" in said
+    assert "1 document(s) in the BBVA Postfach are of a kind PaperPull does not download" in said
+    assert "2031-02-02 Mitteilung" in said
     assert len(home.store("discovery.json")) == 1
     assert home.bank.fetched == []
+
+
+def test_a_run_names_each_marconi_row_fetches_none_and_does_not_fail(home):
+    """MARCONI rows have no PDF address PaperPull has seen work, so none is
+    asked for, even one that carries a document id, and none is guessed.
+    Each is named by date and subject, and a run that saved everything else
+    ends well."""
+    home.bank.rows = [letter("D1", day="2031-03-03"),
+                      marconi("MA", "Depotmitteilung", day="2031-02-02", doc="MDOC1"),
+                      marconi("MB", "Steuerbescheinigung", day="2030-05-05")]
+    code, said = home.run_all()
+    assert code == 0
+    assert home.on_disk() == ["D1"]
+    assert home.bank.fetched == ["D1"]
+    assert home.details() == []
+    assert "2 document(s) in the BBVA Postfach are of a kind PaperPull does not download" in said
+    assert said.index("2031-02-02 Depotmitteilung") < said.index("2030-05-05 Steuerbescheinigung")
+    assert set(home.states()) == {"document:D1"}
+    assert home.listed_whole()
+
+
+def test_a_run_for_one_year_names_the_marconi_rows_of_that_year(home):
+    home.bank.rows = [letter("D1", day="2031-03-03"), marconi("MA", "Neu", day="2031-02-02"),
+                      marconi("MB", "Alt", day="2030-05-05")]
+    code, said = home.run("--discover", "--year", "2031")
+    assert code == 0
+    assert "2031-02-02 Neu" in said and "Alt" not in said
+
+
+# -- the windows a half-year is read in (#292) ------------------------------------
+
+def test_a_bank_that_refuses_a_half_year_over_181_days_is_read_whole(home, monkeypatch):
+    """MelleD's #292. BBVA refused a list request spanning a 184-day second
+    half-year, and 0.74.0 stopped with no document listed."""
+    on_the_day(monkeypatch)
+    home.bank.longest = 181
+    home.bank.empty_as_no_content = True
+    home.bank.rows = [letter("A", day="2026-11-02"), letter("B", day="2025-11-03"),
+                      letter("C", day="2025-08-04"), letter("D", day="2024-02-05"),
+                      letter("E", day="2022-09-06")]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert len(home.store("discovery.json")) == 5
+    assert all((date.fromisoformat(end) - date.fromisoformat(start)).days <= 181
+               for start, end, _key in home.bank.archive_queries)
+    assert home.listed_whole()
+
+
+# Every day a window or a half-year meets the next on a run of 2026-12-07,
+# and the day either side. A second half-year is read in windows meeting on
+# 1 October, a leap first half-year in windows meeting on 1 April.
+EDGES = ["2026-07-02", "2026-07-01", "2026-06-30", "2026-01-02", "2026-01-01", "2025-12-31",
+         "2025-10-02", "2025-10-01", "2025-09-30", "2025-07-01", "2025-06-30",
+         "2024-10-01", "2024-09-30", "2024-07-01", "2024-06-30", "2024-04-02", "2024-04-01",
+         "2024-03-31", "2024-01-01", "2023-12-31"]
+
+
+@pytest.mark.parametrize("dated", ["inclusive", "exclusive"])
+def test_a_message_on_any_window_edge_is_listed_once(home, monkeypatch, dated):
+    on_the_day(monkeypatch)
+    home.bank.longest = 181
+    home.bank.dated = dated
+    home.bank.rows = [letter("E" + day, day=day) for day in EDGES]
+    assert listed_letters(home) == sorted("document:E" + day for day in EDGES)
+    windows = sorted({(start, end) for start, end, _key in home.bank.archive_queries},
+                     reverse=True)
+    # The windows meet end to end, each older one ending on the day the
+    # newer one starts, and the second half-years and 2024's first are
+    # each read in two.
+    assert all(older[1] == newer[0] for newer, older in zip(windows, windows[1:]))
+    assert {("2025-10-01", "2026-01-01"), ("2025-07-01", "2025-10-01"),
+            ("2024-04-01", "2024-07-01"), ("2024-01-01", "2024-04-01"),
+            ("2026-01-01", "2026-07-01")} <= set(windows)
+
+
+@pytest.mark.parametrize("dated", ["inclusive", "exclusive"])
+def test_a_newest_half_year_read_on_31_december_is_read_in_two(home, monkeypatch, dated):
+    on_the_day(monkeypatch, today=date(2026, 12, 31))
+    home.bank.longest = 181
+    home.bank.dated = dated
+    # Not today itself, which a bank that ends a window before its last
+    # day leaves to the next run (README).
+    days = ["2026-12-30", "2026-10-01", "2026-09-30", "2026-09-29", "2026-07-01", "2026-06-30"]
+    home.bank.rows = [letter("E" + day, day=day) for day in days]
+    assert listed_letters(home) == sorted("document:E" + day for day in days)
+    assert home.bank.archive_queries[0] == ("2026-09-30", "2026-12-31", "000000000-0")
+
+
+def test_a_half_year_past_five_years_with_messages_in_its_older_window_alone_reads_on(
+        home, monkeypatch):
+    """The newer window of a half-year past the five years is empty and its
+    older one is not. The half-year holds messages, so every older one is
+    read, and the one after it that holds messages too."""
+    on_the_day(monkeypatch, today=date(2027, 6, 15))
+    home.bank.longest = 181
+    home.bank.rows = [letter("NEW", day="2027-05-05"), letter("OLD", day="2021-08-08"),
+                      letter("OLDER", day="2019-08-08")]
+    assert listed_letters(home) == ["document:NEW", "document:OLD", "document:OLDER"]
+    assert min(start for start, _end, _key in home.bank.archive_queries) == "2002-01-01"
+
+
+def test_a_message_repeated_by_windows_that_do_not_meet_on_its_day_stops(home, monkeypatch):
+    """Two windows of one half-year share 1 October alone, so a message they
+    both return from another day is a bank that did not filter by these
+    dates."""
+    on_the_day(monkeypatch)
+    home.bank.longest = 181
+    home.bank.rows = [letter("D1", day="2025-11-11")]
+    real = home.bank._list
+
+    def leaky(route, query):
+        # The older window of 2025's second half also returns D1.
+        if query.get("fromSentDate") == ["2025-07-01"]:
+            home.bank.dated = None
+            try:
+                return real(route, query)
+            finally:
+                home.bank.dated = "inclusive"
+        return real(route, query)
+
+    monkeypatch.setattr(home.bank, "_list", leaky)
+    said = discover_stops(home)
+    assert "repeated a message" in said
+
+
+# -- what an HTTP 204 means (#292) -------------------------------------------------
+
+def test_a_204_on_a_later_page_of_a_window_stops_the_list(home, monkeypatch):
+    """A 204 is an empty list only on the first page of a dated window. On a
+    later page the list would end partway, unproven."""
+    on_the_day(monkeypatch)
+    home.bank.longest = 181
+    home.bank.rows = [letter("D%02d" % n, day="2026-09-01") for n in range(21)]
+    home.bank.no_content = lambda query: query["paginationKey"][0] != "000000000-0"
+    said = discover_stops(home)
+    assert "did not return the requested data" in said
+
+
+def test_a_204_to_the_undated_list_proving_a_session_stops(home):
+    """After a message's detail did not answer, the undated first page
+    proves the session. A 204 there is no list."""
+    home.bank.rows = [message("M1", attachments=[inline("F1")])]
+    home.bank.refuse = {"detail:M1": 500}
+    home.bank.no_content = lambda query: "fromSentDate" not in query
+    said = discover_stops(home)
+    assert "did not return the requested data" in said
 
 
 def test_no_list_request_narrows_the_postfach_by_participant(home, monkeypatch):

@@ -793,13 +793,20 @@ async (args) => {
     if (!periods.length || periods.some(p => !Array.isArray(p) || p.length !== 3 ||
         !day.test(p[0]) || !day.test(p[1]) || typeof p[2] !== "boolean"))
       fail("The Postfach did not return a complete list");
-    // BBVA rejects the longer calendar half-years. Read their two
-    // overlapping windows before deciding whether the half-year is empty.
+    // BBVA refused a list request for a second half-year of 184 days and
+    // read every first half-year of 181 (MelleD's #292), so no request
+    // spans more than args.longest days. A longer period is read as two
+    // windows, newer first, the older ending on the day the newer starts,
+    // as two half-years meet. The period is called empty or not only after
+    // both (last), so the rules below stay those of half-years.
+    const longest = Number.isInteger(args.longest) && args.longest >= 2 ? args.longest : 181;
     const windows = periods.flatMap(period => {
       const start = Date.parse(period[0] + "T00:00:00Z");
       const end = Date.parse(period[1] + "T00:00:00Z");
-      const days = (end - start) / 86400000;
-      if (days < 182 || days > 184) return [{period, last: true}];
+      const days = Math.round((end - start) / 86400000);
+      if (!(days >= 0)) fail("The Postfach did not return a complete list");
+      if (days <= longest) return [{period, last: true}];
+      if (days > 2 * longest) fail("The Postfach did not return a complete list");
       const middle = new Date(start + Math.floor(days / 2) * 86400000).toISOString().slice(0, 10);
       return [{period: [middle, period[1], period[2]], last: false},
               {period: [period[0], middle, period[2]], last: true}];
@@ -898,7 +905,9 @@ async (args) => {
         }
       }
     }
-    let manualDocuments = 0;
+    // MARCONI rows, each by its date and subject, named for the person to
+    // download by hand (bbva_docs discover).
+    const byHand = [];
     for (const [id, row] of messages) {
       const flags = flagsById.get(id).map(flagsOf);
       if (row.origin === "CORRESPONDENCE") {
@@ -913,9 +922,12 @@ async (args) => {
         items.set(key, {url: api + "/bankingVirtualMails/V02/" + doc + "/bankingVirtualDocument/"});
         rows.push({item_id: key, title: row.subject, date: row.sendDate, flags});
       } else if (row.origin === "MARCONI") {
-        // This document type has no verified PDF endpoint. Leave it in
-        // the portal and report it alongside the supported documents.
-        manualDocuments++;
+        // A kind of document with no PDF address PaperPull has seen work,
+        // and a row of it may carry no document id. It is never asked for
+        // and no address is guessed for it. It is named to the person to
+        // download from the Postfach by hand, and opens nothing here.
+        byHand.push({date: typeof row.sendDate === "string" ? row.sendDate : "",
+                     title: typeof row.subject === "string" ? row.subject : ""});
       } else if (row.origin === "COMMUNICATION") {
         // A message's attachments are not asked for here. One read before
         // is taken from what this install kept of it (args.known), so its
@@ -936,7 +948,7 @@ async (args) => {
     }
     window[stateKey] = {items, messages: new Set(listed.map(m => m.id)), opened: new Set()};
     return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), candidates: flagSeen,
-      reached, manualDocuments};
+      reached, byHand};
   } catch (error) {
     if (ppRefused(error)) throw error;
     const message = String(error?.message || "");
@@ -989,6 +1001,11 @@ _OLDEST_YEARS = 25
 # The wait between two date windows of one list read, in ms, a random time
 # between the two, measured on the page.
 _PERIOD_GAP_MS = (1000, 2000)
+# The most days one list request's dates may span. BBVA refused a second
+# half-year of 184 days and read first half-years of 181 (#292), so a longer
+# half-year, a leap year's first one of 182 too, is read as two windows on
+# the page.
+_LONGEST_DAYS = 181
 
 
 def _half_start(day):
@@ -1025,6 +1042,7 @@ def _execute(page, operation, stop=ListStopped, **values):
     if operation == "collect":
         values["periods"] = [list(period) for period in _archive_periods()]
         values["gap"] = list(_PERIOD_GAP_MS)
+        values["longest"] = _LONGEST_DAYS
     try:
         result = intake.evaluate(page, _API_JS, {"op": operation, "settle": _SETTLE_MS,
                                                  "bound": _SETTLE_BOUND_MS, "raised": _RAISED_BUFFER,
@@ -1476,6 +1494,22 @@ def _message_rows(page, messages, known, config, letters=(), scope=None):
     return rows, counts, unasked_days
 
 
+def _by_hand(found, scope):
+    """The list's MARCONI rows as (day, subject), newest first, those of the
+    years the run asks for, for the person to download by hand. A row with
+    no date this app can read is named too. An answer that is not a list of
+    rows stops the list, since a document would be left out unsaid."""
+    if not isinstance(found, list) or not all(isinstance(r, dict) for r in found):
+        raise ListStopped("the document list could not be read")
+    out = []
+    for row in found:
+        day = parse_date(row.get("date")) or ""
+        if day and scope["keep"] is not None and not scope["keep"](day[:4]):
+            continue
+        out.append((day, " ".join(str(row.get("title") or "").split())))
+    return sorted(out, reverse=True)
+
+
 def listed_rows(page, config=None, fresh=False, scope=None):
     """The listed rows of the kinds the config keeps. `scope` says what the
     list read is for (FULL by default), and a listing kept from a moment ago
@@ -1539,7 +1573,7 @@ def listed_rows(page, config=None, fresh=False, scope=None):
         more, counts, unasked_days = _message_rows(page, messages, known, config,
                                                    letters=raw, scope=scope)
         counts.update(told)
-        counts["manual_documents"] = result.get("manualDocuments", 0)
+        counts["by_hand"] = _by_hand(result.get("byHand"), scope)
         rows = [_normalize(row) for row in raw + more]
         if len({r["item_id"] for r in rows}) != len(rows):
             raise ListStopped("the document list repeats an identity")
