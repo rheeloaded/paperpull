@@ -1357,10 +1357,11 @@ def _press(page, action, what: str, step: str, off: Optional[Callable[[str], Non
                 AGAIN], {"error": kind, "made": True}, after_a_press=True)
         if off is not None and _only_turned_off(e):
             off(kind)
-        log.info("the press on %s did not go through (%s)", what, kind)
+        why = waited_on(e)
+        log.info("the press on %s did not go through (%s, %s)", what, kind, why)
         raise NotPressed(step, "the press did not go through", [
             "Pressing %s did not go through, so nothing more is pressed." % what,
-            AGAIN], {"error": kind}, after_a_press=True)
+            AGAIN], {"error": kind, "why": why}, after_a_press=True)
 
 
 def after(page, seen: dict, what: str, words, step: str = "press a control",
@@ -1757,6 +1758,43 @@ def _account(text: str) -> Optional[list]:
         if line:
             out.append(line)
     return out
+
+
+# What Playwright last said it was waiting on, line by line of its account,
+# newest first, each as one word of ours on the fixed list. A line that
+# quotes the page is matched only by how it ends, so what the page wrote
+# cannot choose the word, and nothing of the line itself is kept (#175).
+_WAITED_ON = tuple((re.compile(p), word) for p, word in (
+    (r".* intercepts pointer events$", "covered"),
+    (r"element is not visible$", "not visible"),
+    (r"element is not stable$", "not still"),
+    (r"element is not enabled$", "not enabled"),
+    (r"element is outside of the viewport$", "off screen"),
+    (r"element was detached from the dom, retrying$", "detached"),
+    (r"performing click action$", "unsure"),
+))
+
+
+def waited_on(error) -> str:
+    """One word of ours for what Playwright's account of a press that did
+    not go through says it was waiting on when its time ran out, for the
+    failure file. "not found" when the control never resolved, "no call
+    log" when there is no account, and "unknown" for an account in words
+    not known here."""
+    try:
+        lines = _account(str(error or ""))
+    except Exception:
+        return "unknown"
+    if lines is None:
+        return "no call log"
+    for line in reversed(lines):
+        for pattern, word in _WAITED_ON:
+            if pattern.match(line):
+                return word
+    if lines and not any(line.startswith("locator resolved to ") for line in lines) and all(
+            re.match(r"waiting for (locator|frame_locator|get_by_[a-z_]+)\(", line) for line in lines):
+        return "not found"
+    return "unknown"
 
 
 def playwrights_word(error) -> str:

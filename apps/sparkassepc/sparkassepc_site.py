@@ -76,6 +76,8 @@ FULL_PAGE = 10
 # The steps a press stops at, for the failure file (paperpull_core.pressing).
 TURN_STEP = "turn a postfach page"
 TAKE_STEP = "take a document"
+# Playwright's time for a page turn's press, the bank's answer included (#175).
+TURN_PRESS_MS = 30000
 
 
 class SessionExpired(RuntimeError):
@@ -599,7 +601,7 @@ def _turn(page, target, config=None):
     # the bank can need longer for either (#175). The button is still pressed
     # once, after the same cover checks, and never pressed again.
     pressing.click(page, button, css=pressing.BUTTONS, words=_words(), step=TURN_STEP,
-                   what="the Postfach's page %d button" % target, timeout=30000)
+                   what="the Postfach's page %d button" % target, timeout=TURN_PRESS_MS)
     return _settled(page, target)
 
 

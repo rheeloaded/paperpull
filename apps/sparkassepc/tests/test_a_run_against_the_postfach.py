@@ -810,6 +810,28 @@ def test_a_page_button_held_back_past_eight_seconds_is_pressed_once_it_holds_sti
     assert [press[1] for press in home.bank.presses] == [2]
 
 
+def test_a_page_turn_that_never_goes_through_says_what_held_it_in_the_failure_file(home, monkeypatch):
+    # #175 again on 0.71.0, the turn's press did not go through in 30
+    # seconds, and the files said only timeout. Here the pager's buttons
+    # move for longer than the turn's press is given, so the press never
+    # begins, and the failure file has to say what Playwright waited on.
+    monkeypatch.setattr(site, "TURN_PRESS_MS", 2000)
+    home.bank.pager = "form"
+    home.bank.drift = 8
+    home.bank.folders["Posteingang"] = many("P", 11)
+    home.page.reload()
+    with pytest.raises(SystemExit):
+        home.run_all()
+    said = " ".join(home.capsys.readouterr().out.split())
+    assert home.bank.presses == [], said
+    files = sorted(home.out.rglob("failure-*.json"))
+    assert files, said
+    report = json.loads(files[-1].read_text(encoding="utf-8"))
+    assert report["reason"] == "the press did not go through"
+    assert report["extra"]["why"] == "not still"
+    assert report["extra"]["error"] == "timeout"
+
+
 def test_a_page_turn_alone_gets_the_longer_press(home, monkeypatch):
     from paperpull_core import pressing
     asked = []
@@ -822,7 +844,7 @@ def test_a_page_turn_alone_gets_the_longer_press(home, monkeypatch):
     home.bank.folders["Posteingang"] = many("P", 11)
     code, said = home.run_all("--max-docs", "1")
     assert code == 0, said
-    assert (site.TURN_STEP, 30000) in asked
+    assert (site.TURN_STEP, 30000) in asked and site.TURN_PRESS_MS == 30000
     assert {timeout for step, timeout in asked if step == site.TAKE_STEP} == {None}
 
 

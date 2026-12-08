@@ -9,6 +9,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A press that does not go through says what it was waiting on, so
+  Sparkasse Pforzheim Calw's stopped page turn can be told apart (#175).**
+  On 0.71.0, with the longer press from #244, a Postfach page turn still
+  did not go through in 30 seconds, and both files said only that time ran
+  out. Playwright says more than that, a button not shown, one still
+  moving, one turned off, or something over it, and each wants a different
+  fix. The failure file and the Diagnose survey now carry that as one word
+  of PaperPull's own, never anything the page wrote. Nothing is pressed
+  differently. Thanks to @MelleD for both files and for the earlier fix.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,
