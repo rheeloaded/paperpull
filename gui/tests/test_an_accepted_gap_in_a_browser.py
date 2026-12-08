@@ -123,3 +123,45 @@ def test_accept_asks_first_then_quiets_the_gap_and_undo_brings_it_back(browser, 
         assert _state() == "gap"
     finally:
         context.close()
+
+
+def _two_series(folder):
+    """Checking and Savings both missing the same statement, one window
+    that two series share, as a run that failed part way leaves."""
+    records = {}
+    for account, summary in (("CHECKING *1111", "Checking Statement"), ("SAVINGS *2222", "Savings Statement")):
+        for key, rec in _records(5, hole=3).items():
+            records["%s-%s" % (account[:3], key)] = dict(rec, account=account, summary=summary)
+    (folder / "progress.json").write_text(json.dumps(records), encoding="utf-8")
+
+
+def _row():
+    return next(r for r in app_module.account_rows())
+
+
+def test_accept_on_a_shared_window_quiets_only_the_series_it_names(browser, base, gapped):
+    _two_series(gapped)
+    row = _row()
+    assert row["state"] == "gap" and len(row["gaps"]) == 1 and row["gaps"][0]["count"] == 2
+    context = browser.new_context()
+    try:
+        tab = context.new_page()
+        tab.goto(base + "/#/a/Gapbank%20Statements/primary")
+        tab.wait_for_selector("text=Possible gaps")
+        savings = tab.locator("ul ul li", has_text="SAVINGS *2222")
+        savings.locator("[data-do=gap-accept]").click(timeout=5000)
+        dialog = tab.locator("#dlg-gap")
+        dialog.wait_for(state="visible")
+        lead = tab.locator("#gp-lead").inner_text()
+        assert "SAVINGS *2222" in lead and "CHECKING" not in lead
+        tab.locator("[data-do=gp-go]").click()
+        tab.wait_for_selector("text=Accepted gaps")
+        row = _row()
+        assert row["state"] == "gap"
+        assert [x["label"] for g in row["gaps"] for x in g["series"]] == ["CHECKING *1111 Checking Statement"]
+        assert [x["label"] for g in row["accepted_gaps"] for x in g["series"]] == ["SAVINGS *2222 Savings Statement"]
+        note = json.loads((gapped / app_module.ACCEPTED_GAPS_FILE).read_text(encoding="utf-8"))
+        assert len(note) == 1 and "SAVINGS *2222" in next(iter(note))
+        assert tab.locator("text=Possible gaps").count() == 1
+    finally:
+        context.close()

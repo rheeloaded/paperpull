@@ -653,39 +653,50 @@ function gapList(r) {
   // Shown whenever there are any, since an account that is also past its
   // usual date can be missing periods in the middle too. A gap the person
   // said cannot be filled counts for nothing and is listed apart, so it can
-  // be taken back (#283).
+  // be taken back (#283). Each series is accepted on its own, since a window
+  // several series share is what a run that failed part way looks like.
   const accepted = r.accepted_gaps || [];
   if (!r.gaps.length && !accepted.length) return '';
   const key = esc(keyOf(r)), canChange = !inSample();
-  const what = g => esc(when(g.after)) + ' to ' + esc(when(g.before)) + ' · ' + esc(String(g.missing)) +
-    ' missing' + (g.labels && g.labels[0] ? ' · ' + esc(g.count > 1 ? g.count + ' kinds, including ' + g.labels[0] : g.labels[0]) : '');
+  const dates = g => esc(when(g.after)) + ' to ' + esc(when(g.before)) + ' · ' + esc(String(g.missing)) + ' missing';
+  const what = g => dates(g) + (g.labels && g.labels[0] ? ' · ' + esc(g.count > 1 ? g.count + ' kinds, including ' + g.labels[0] : g.labels[0]) : '');
+  const series = g => g.series || [];
+  const button = (doIt, i, s, label) => '<button type="button" class="link" data-do="' + doIt + '" data-key="' + key +
+    '" data-i="' + i + '" data-s="' + s + '">' + label + '</button>';
+  // One line per series of a window that has several, each with its own button.
+  const perSeries = (g, i, doIt, label) => series(g).length > 1 && canChange
+    ? '<ul class="runs tocheck" style="margin:4px 0 0 16px">' + series(g).map((x, s) => '<li><span style="flex:1">' +
+      esc(x.label || 'Documents') + '</span>' + button(doIt, i, s, label) + '</li>').join('') + '</ul>' : '';
   let html = '';
   if (r.gaps.length) {
     html += '<div style="padding:16px 24px 0"><p class="small" style="font-weight:700;margin-bottom:6px">Possible gaps</p>' +
       '<p class="hint" style="margin-bottom:8px">A run that looks current can still be missing periods in the middle. ' +
       'If you know the provider does not offer what is missing, Accept stops PaperPull warning about it.</p><ul class="runs tocheck">' +
-      r.gaps.map((g, i) => '<li><span style="flex:1">' + what(g) +
+      r.gaps.map((g, i) => '<li style="flex-wrap:wrap"><span style="flex:1">' + what(g) +
         '</span><button type="button" class="link starts" data-do="run" data-action="all" data-key="' + key +
         '" data-start="' + esc(String(g.after).slice(0, 10)) + '" data-end="' + esc(String(g.before).slice(0, 10)) + '">Look for them</button>' +
-        (canChange && g.keys && g.keys.length ? '<button type="button" class="link" data-do="gap-accept" data-key="' + key +
-          '" data-i="' + i + '">Accept</button>' : '') + '</li>').join('') +
+        (canChange && series(g).length === 1 ? button('gap-accept', i, 0, 'Accept') : '') +
+        (perSeries(g, i, 'gap-accept', 'Accept') ? '<div style="flex-basis:100%">' + perSeries(g, i, 'gap-accept', 'Accept') + '</div>' : '') +
+        '</li>').join('') +
       '</ul></div>';
   }
   if (accepted.length) {
     html += '<div style="padding:16px 24px 0"><p class="small" style="font-weight:700;margin-bottom:6px">Accepted gaps</p>' +
       '<p class="hint" style="margin-bottom:8px">You said these cannot be filled, so PaperPull does not warn about them.</p>' +
-      '<ul class="runs tocheck">' + accepted.map((g, i) => '<li class="checked"><span style="flex:1"><span class="hint">' + what(g) +
-        '</span></span>' + (canChange ? '<button type="button" class="link" data-do="gap-undo" data-key="' + key +
-        '" data-i="' + i + '">Undo</button>' : '') + '</li>').join('') + '</ul></div>';
+      '<ul class="runs tocheck">' + accepted.map((g, i) => '<li class="checked" style="flex-wrap:wrap"><span style="flex:1"><span class="hint">' +
+        what(g) + '</span></span>' + (canChange && series(g).length === 1 ? button('gap-undo', i, 0, 'Undo') : '') +
+        (perSeries(g, i, 'gap-undo', 'Undo') ? '<div style="flex-basis:100%">' + perSeries(g, i, 'gap-undo', 'Undo') + '</div>' : '') +
+        '</li>').join('') + '</ul></div>';
   }
   return html;
 }
-// Accepting a gap asks first, since it quiets a warning (#283). Undo does not.
+// Accepting a gap asks first, since it quiets a warning (#283), and names
+// the one series it quiets. Undo does not ask.
 let GAP_KEYS = [];
-function openGap(r, g) {
+function openGap(r, g, x) {
   DLG_ROW = r;
-  GAP_KEYS = g.keys.slice();
-  $('gp-lead').textContent = r.provider + ', ' + when(g.after) + ' to ' + when(g.before) + ', ' +
+  GAP_KEYS = [x.key];
+  $('gp-lead').textContent = r.provider + (x.label ? ', ' + x.label : '') + ', ' + when(g.after) + ' to ' + when(g.before) + ', ' +
     many(g.missing || 1, noun(r)) + ' missing.';
   $('gp-err').hidden = true;
   $('dlg-gap').showModal();
@@ -3006,12 +3017,14 @@ const DO = {
   },
   'gap-accept': el => {
     const r = rowByKey(el.dataset.key), g = r && r.gaps[Number(el.dataset.i)];
-    if (g) openGap(r, g);
+    const x = g && (g.series || [])[Number(el.dataset.s)];
+    if (x) openGap(r, g, x);
   },
   'gap-undo': async el => {
     const r = rowByKey(el.dataset.key), g = r && (r.accepted_gaps || [])[Number(el.dataset.i)];
-    if (!g) return;
-    try { await postJSON('/api/account/gap', {app: r.app, account: r.account, keys: g.keys, accepted: false}); }
+    const x = g && (g.series || [])[Number(el.dataset.s)];
+    if (!x) return;
+    try { await postJSON('/api/account/gap', {app: r.app, account: r.account, keys: [x.key], accepted: false}); }
     catch (e) { notice(e.message, 'warn'); return; }
     await loadAccounts();
     renderAll();

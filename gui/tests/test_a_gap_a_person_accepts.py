@@ -13,7 +13,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -221,3 +221,132 @@ def test_the_route_accepts_and_undoes(bank):
     with pytest.raises(app_module.HTTPException) as refused:
         ask(ValueError("not JSON"))
     assert refused.value.status_code == 400
+
+
+# -- one series at a time, and a note that keeps to the gaps there now --------------
+
+def _with_savings(bank, newest=5, hole=3):
+    records = json.loads((bank / "progress.json").read_text(encoding="utf-8"))
+    records.update(_series(newest, hole=hole, account="SAVINGS *0000", summary="Savings Statement", prefix="sav"))
+    (bank / "progress.json").write_text(json.dumps(records), encoding="utf-8")
+
+
+def test_each_series_of_a_window_is_named_with_its_own_key(bank):
+    _with_savings(bank)
+    window = _row()["gaps"][0]
+    assert sorted(x["key"] for x in window["series"]) == window["keys"] and len(window["keys"]) == 2
+    assert sorted(x["label"] for x in window["series"]) == ["SAVINGS *0000 Savings Statement", "documents"]
+
+
+def test_accept_takes_one_series_at_a_time(bank):
+    _with_savings(bank)
+    with pytest.raises(app_module.HTTPException) as refused:
+        _accept(_keys(_row()))
+    assert refused.value.status_code == 400
+    assert not (bank / app_module.ACCEPTED_GAPS_FILE).exists()
+
+
+def test_a_gap_since_filled_is_forgotten_at_the_next_write_and_shows_if_it_returns(bank):
+    first = _keys(_row())
+    _accept(first)
+    # The missing statement turns up, so that gap is gone.
+    records = json.loads((bank / "progress.json").read_text(encoding="utf-8"))
+    filled = dict(records, **{"doc-3": _series(5, hole=None)["doc-3"]})
+    (bank / "progress.json").write_text(json.dumps(filled), encoding="utf-8")
+    _with_savings(bank, newest=6, hole=4)
+    other = _keys(_row())
+    assert other and first[0] not in other
+    _accept(other)
+    note = json.loads((bank / app_module.ACCEPTED_GAPS_FILE).read_text(encoding="utf-8"))
+    assert sorted(note) == other, "the filled gap's key is dropped"
+    # It comes back, from a history put back, say, and shows again.
+    records = json.loads((bank / "progress.json").read_text(encoding="utf-8"))
+    records.pop("doc-3")
+    (bank / "progress.json").write_text(json.dumps(records), encoding="utf-8")
+    row = _row()
+    assert row["state"] == "gap" and _keys(row) == first
+
+
+def test_undo_drops_keys_no_longer_there_too(bank):
+    first = _keys(_row())
+    (bank / app_module.ACCEPTED_GAPS_FILE).write_text(
+        json.dumps({first[0]: "2026-12-01T09:00:00", json.dumps(["", "gone", "2001-01-01", "2001-04-01"]):
+                    "2026-12-01T09:00:00"}), encoding="utf-8")
+    _accept(first, accepted=False)
+    assert json.loads((bank / app_module.ACCEPTED_GAPS_FILE).read_text(encoding="utf-8")) == {}
+
+
+# -- what the rest of the row makes of an accepted gap -------------------------------
+
+def _whole_run(ended, gaps_left):
+    return {"action": "all", "account": "primary", "started": ended, "ended": ended, "exit_code": 0,
+            "closed": False, "result": {"manual_review": 0, "failed": 0, "validation_failures": 0,
+                                        "new_files": 0, "stopped": 0},
+            "scope": [], "redownload": False, "saved": [], "gaps_left": gaps_left}
+
+
+@pytest.mark.parametrize("newest", [45, 80])
+def test_a_due_account_with_only_accepted_gaps_is_as_one_with_none(bank, newest):
+    """_quieted calls a due account checked by a whole run a gap while it has
+    gaps. With every gap accepted, it is up to date, as with none."""
+    (bank / "progress.json").write_text(json.dumps(_series(newest, hole=3)), encoding="utf-8")
+    row = _row()
+    assert row["state"] in ("due", "overdue") and row["gaps"]
+    keys = _keys(row)
+    _accept(keys)
+    row = _row()
+    assert row["state"] in ("due", "overdue") and row["gaps"] == []
+    just = datetime.now().replace(microsecond=0).isoformat()
+    (bank / app_module.RUN_LOG).write_text(json.dumps([_whole_run(just, keys)]), encoding="utf-8")
+    row = _row()
+    assert (row["state"], row["checked_quiet"]) == ("current", just)
+    _accept(keys, accepted=False)
+    assert _row()["state"] == "gap"
+
+
+def test_settled_reads_only_the_gaps_still_open(bank):
+    """Two whole runs on two days noted the open series' gap. The accepted
+    one, never noted, keeps nothing from settling."""
+    _with_savings(bank)
+    window = _row()["gaps"][0]
+    savings = next(x["key"] for x in window["series"] if "SAVINGS" in x["label"])
+    checking = next(k for k in window["keys"] if k != savings)
+    (bank / app_module.RUN_LOG).write_text(json.dumps([
+        _whole_run("2026-12-06T09:00:00", [checking]), _whole_run("2026-12-05T09:00:00", [checking])]),
+        encoding="utf-8")
+    assert _row()["settled"] is False, "the savings gap was never noted"
+    _accept([savings])
+    row = _row()
+    assert row["state"] == "gap" and _keys(row) == [checking] and row["settled"] is True
+
+
+def test_a_second_persons_account_keeps_its_own_note(bank):
+    second = bank.parent / "Bank Statements - second"
+    second.mkdir()
+    (second / "progress.json").write_text(json.dumps(_series(5, hole=2)), encoding="utf-8")
+    (bank / "config.second.json").write_text(json.dumps({"output_dir": "../Bank Statements - second"}),
+                                             encoding="utf-8")
+    rows = {r["account"]: r for r in app_module.account_rows() if r["app"] == APP}
+    assert rows["primary"]["state"] == rows["second"]["state"] == "gap"
+    keys = _keys(rows["second"])
+    with pytest.raises(app_module.HTTPException):
+        _accept(keys)  # the first person's account has no such gap
+    app_module._save_accepted_gaps({"app": APP, "account": "second", "keys": keys, "accepted": True})
+    rows = {r["account"]: r for r in app_module.account_rows() if r["app"] == APP}
+    assert rows["second"]["state"] == "current" and rows["primary"]["state"] == "gap"
+    assert (second / app_module.ACCEPTED_GAPS_FILE).exists()
+    assert not (bank / app_module.ACCEPTED_GAPS_FILE).exists()
+
+
+def test_on_the_server_the_note_is_written_inside_the_data_folder(bank, monkeypatch):
+    """PaperPull Server writes it through server_mode.write_in_data, never
+    by a plain write that could follow a link."""
+    keys = _keys(_row())
+    monkeypatch.setenv("PAPERPULL_SERVER", "1")
+    wrote = []
+    real = app_module.server_mode.write_in_data
+    monkeypatch.setattr(app_module.server_mode, "write_in_data",
+                        lambda path, data, *a, **k: (wrote.append(Path(path)), real(path, data, *a, **k)))
+    _accept(keys)
+    assert wrote == [bank / app_module.ACCEPTED_GAPS_FILE]
+    assert app_module._accepted_gaps(bank) and sorted(app_module._accepted_gaps(bank)) == keys

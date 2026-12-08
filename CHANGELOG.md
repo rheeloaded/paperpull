@@ -11,20 +11,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
-- **A gap you know cannot be filled can be accepted (#283, thanks
-  @OberstK).** An account's page lists each possible gap with Accept
-  beside Look for them. After you confirm, PaperPull stops warning about
-  that stretch of dates in that series, and the account no longer shows
-  Possible gap for it. Nothing is deleted or downloaded. Any other gap
-  still shows, and so does this one if its dates change, as when a
-  document inside it turns up. Accepted gaps are listed on the same page
-  with Undo. It works for every provider, and matters most for DKB and the
-  others whose runs can never settle a gap on their own. It works the
-  same in PaperPull Server.
-
-### Changed
-
-### Fixed
+- **A gap you know cannot be filled can be accepted in the panel (#283,
+  thanks @OberstK).** An account's page lists each possible gap with
+  Accept beside Look for them, and a window several series share lists
+  each series with its own Accept. After you confirm, the panel stops
+  warning about that stretch of dates in that one series, and the account
+  no longer shows Possible gap for it. Nothing is deleted or downloaded.
+  Any other gap still shows, and so does this one if its dates change or
+  if it is filled and later comes back. Accepted gaps are listed on the
+  same page with Undo. tools/status.py still lists them. It works for every
+  provider and in PaperPull Server, and matters most for DKB and the
+  others whose runs can never settle a gap on their own.
 
 ## [0.74.0] - 2026-12-07
 

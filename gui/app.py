@@ -1846,18 +1846,34 @@ def _split_gaps(gaps, accepted: dict):
     return still, taken
 
 
+def _series_label(gap: dict) -> str:
+    """A gap's series as the page names it, the way status.py's group_gaps
+    labels each member of a window."""
+    acct, summary = str(gap.get("account") or ""), str(gap.get("summary") or "")
+    return summary if (not acct or acct in summary) else (acct + " " + summary).strip()
+
+
 def _grouped_gaps(mod, gaps) -> list:
-    """Gaps grouped by window as the page shows them, each with the keys of
-    the gaps in it, so accepting one window accepts those series alone."""
+    """Gaps grouped by window as the page shows them, each with its series,
+    every one by its own key and label. A window several series share is
+    what a run that failed part way looks like, so the page accepts each
+    series on its own and never a whole window at once."""
     try:
         grouped = [_jsonable(g) for g in mod.group_gaps(gaps)]
     except Exception:
         return []
     for g in grouped:
-        g["keys"] = _gap_keys([raw for raw in gaps
-                               if [str(_jsonable(raw.get(k))) for k in ("after", "before")]
-                               == [str(g.get("after")), str(g.get("before"))]
-                               and raw.get("missing") == g.get("missing")])
+        members = [raw for raw in gaps
+                   if [str(_jsonable(raw.get(k))) for k in ("after", "before")]
+                   == [str(g.get("after")), str(g.get("before"))]
+                   and raw.get("missing") == g.get("missing")]
+        series = {}
+        for raw in members:
+            keys = _gap_keys([raw])
+            if keys:
+                series[keys[0]] = _series_label(raw)
+        g["keys"] = sorted(series)
+        g["series"] = [{"key": k, "label": series[k]} for k in sorted(series, key=lambda k: (series[k], k))]
     return grouped
 
 
@@ -3874,19 +3890,28 @@ def _save_accepted_gaps(body: dict) -> dict:
     keys = body.get("keys")
     if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
         raise HTTPException(400, "expected the gaps to accept")
+    # One series at a time, the one the page named, so an Accept never
+    # quiets more than the person was shown.
+    if body.get("accepted") and len(keys) != 1:
+        raise HTTPException(400, "Accept one gap at a time. Reload the page.")
+    mod = _status_module()
+    row = mod.scan_install(root) if mod is not None else None
+    now = set(_gap_keys((row or {}).get("gaps"))) if row is not None else None
     accepted = _accepted_gaps(root)
     if body.get("accepted"):
         # Only a gap the account shows now, so a page read before a run
         # filled it, or a key made up, never hides another.
-        mod = _status_module()
-        row = mod.scan_install(root) if mod is not None else None
-        if not set(keys) <= set(_gap_keys((row or {}).get("gaps"))):
+        if now is None or not set(keys) <= now:
             raise HTTPException(404, "That gap is not there now. Reload the page.")
         when = datetime.now().isoformat(timespec="seconds")
         accepted.update({k: when for k in keys})
     else:
         for k in keys:
             accepted.pop(k, None)
+    # A gap since filled is forgotten, so it shows again if it comes back,
+    # and the note keeps no more than the gaps there now.
+    if now is not None:
+        accepted = {k: v for k, v in accepted.items() if k in now}
     _write_account_note(root, ACCEPTED_GAPS_FILE, accepted)
     return {"app": name, "account": account, "accepted": sorted(k for k in keys if k in accepted)}
 
