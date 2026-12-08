@@ -25,6 +25,7 @@ BASE = "https://meine.openbank.de"
 LOGIN_URL_MARKERS = ["/olb/"]
 URLS = {
     "home": BASE + "/olb/",
+    "postbox": BASE + "/olb/#/communications/postbox",
     # login.bat opens this, the sign-in address the request names (#177).
     "login": BASE + "/olb/",
 }
@@ -252,7 +253,21 @@ UNREAD_LOOK = ('[class*="unread" i], [class*="ungelesen" i], [class*="isnew" i],
 def is_postbox(page) -> bool:
     url = urlsplit(page.url or "")
     return (url.scheme == "https" and url.netloc == "meine.openbank.de"
-            and url.fragment.rstrip("/").endswith("/postbox"))
+            and url.fragment.rstrip("/") == urlsplit(URLS["postbox"]).fragment)
+
+
+def open_postbox(page) -> None:
+    """Open the known Postbox route from a signed-in Openbank page."""
+    if is_postbox(page):
+        return
+    if looks_signed_out(page):
+        raise SessionExpired("Sign in to Openbank and open Postbox.")
+    if detect_security_challenge(page):
+        raise ListStopped("Resolve the Openbank prompt before opening Postbox.")
+    try:
+        page.goto(URLS["postbox"], wait_until="domcontentloaded", timeout=15000)
+    except Exception:
+        raise ListStopped("Could not open the Openbank Postbox.") from None
 
 
 def _postbox(page):
@@ -270,6 +285,12 @@ def _postbox(page):
         raise ListStopped("Select Alle Dokumente in Postbox and clear any filters.")
     if postbox.get_by_role("checkbox", checked=True).count():
         raise ListStopped("Clear the Postbox checkbox filter before continuing.")
+    # The portal can render the Postbox before its document request returns.
+    groups = postbox.locator(GROUP + ":visible")
+    try:
+        groups.first.wait_for(timeout=10000)
+    except Exception:
+        raise ListStopped("No dated document groups were visible. Clear any Postbox filters.") from None
     area = page.locator(POSTBOX_AREA)
     # A control inside a document row belongs to that document, its own
     # menu say, and says nothing of a further page.
@@ -285,8 +306,6 @@ def _postbox(page):
 def _documents(page):
     postbox = _postbox(page)
     groups = postbox.locator(GROUP + ":visible")
-    if not groups.count():
-        raise ListStopped("No dated document groups were visible. Clear any Postbox filters.")
     identities = set()
     for group in groups.all():
         date_node = group.locator(DATE)

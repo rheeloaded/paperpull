@@ -1,7 +1,7 @@
 """The Openbank Postbox as Santander 1Plus Visa Card shows it, in a real
 offline Chromium, with invented rows, cards and PDFs.
 
-The page is served at https://meine.openbank.de/olb/#/postbox by a route,
+The page is served at https://meine.openbank.de/olb/#/communications/postbox by a route,
 so nothing leaves the machine. Each row's download button makes a PDF from
 a blob of the page's own origin, as the portal does, and the PDF carries
 the masked card of its row in its metadata, so a test can say which row's
@@ -22,7 +22,7 @@ import storage  # noqa: F401,E402  binds this provider's AppSpec
 import santander_site as site  # noqa: E402
 from paperpull_core import intake, run_reporting  # noqa: E402
 
-POSTBOX_URL = "https://meine.openbank.de/olb/#/postbox"
+POSTBOX_URL = "https://meine.openbank.de/olb/#/communications/postbox"
 OWNER = "Dana Beispiel"
 # Invented masked cards, the shape the portal shows.
 CARD_A = "**** **** **** 4821"
@@ -412,6 +412,29 @@ def run(tmp_path, monkeypatch, in_a_terminal):
 
 def saved(out):
     return sorted(p.read_bytes() for p in out.rglob("*.pdf"))
+
+
+def test_discover_opens_postbox_from_the_dashboard(open_postbox, run):
+    page = open_postbox()
+    page.goto("https://meine.openbank.de/olb/#/dashboard")
+    page.evaluate("""() => {
+      const groups = document.querySelector('#groups');
+      groups.hidden = true;
+      window.addEventListener('hashchange', () => {
+        setTimeout(() => { groups.hidden = false; }, 250);
+      }, {once: true});
+    }""")
+    assert run(page, "--discover") == 0
+    assert page.url == POSTBOX_URL
+    assert page.evaluate("window.clicks") == []
+
+
+def test_open_postbox_leaves_the_sign_in_page_alone(open_postbox):
+    page = open_postbox()
+    page.goto(site.URLS["login"])
+    with pytest.raises(site.SessionExpired):
+        site.open_postbox(page)
+    assert page.url == site.URLS["login"]
 
 
 def test_a_whole_run_saves_each_document_once_and_a_second_run_none(open_postbox, run):

@@ -50,10 +50,10 @@ to the portal, and rows that appear only when you scroll are not seen.
 
 1. Run `paperpull santander login` and sign in yourself. The sign-in window
    uses port 9335.
-2. Open **Postbox**, select **Alle Dokumente**, clear any document filters,
-   and leave that tab open.
-3. Run `paperpull santander pilot --max-docs 1` to check one PDF, or
-   `paperpull santander all` for the whole list.
+2. Run `paperpull santander pilot --max-docs 1` to check one PDF, or
+   `paperpull santander all` for the whole list. PaperPull opens **Postbox**
+   in the signed-in window. If it asks, select **Alle Dokumente** and clear
+   any document filters before retrying.
 
 `paperpull santander record` records a manual trip to a PDF. Press Enter to
 save `Diagnostics/recording.json`. See [Testing a provider](../../docs/testing-a-provider.md).
