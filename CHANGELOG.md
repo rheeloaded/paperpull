@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+- **Hanseatic Bank no longer has the four known issues 0.74.0 shipped with
+  (#176, #277, thanks @MelleD).** A row opened once more after you approve
+  the bank's second confirmation keeps its file when both opens deliver,
+  and two downloads of one open no longer send the file saved before them
+  to Manual Review. A row that shows a period is dated by the period's end,
+  and a PDF that prints none of the dates its Postbox entry shows, nor the
+  month its title names, goes to Manual Review rather than being filed. The
+  Pilot report shows each document's kind and never its title.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,

@@ -244,16 +244,18 @@ def test_a_late_copy_that_is_the_next_documents_only_download_is_never_saved(
 def test_a_held_open_that_lands_after_the_stop_never_reaches_resume(
         bank, tmp_path, monkeypatch, capsys):
     """B's held open is pressed again and saved, the run stops before C, and
-    B's held open lands 6.5 s after approval. Resume must not take it for C
-    (the round 3 review)."""
+    B's held open lands 11.5 s after approval, past the window the run waits
+    for it after the second open. Resume must not take it for C (the round 3
+    review), and it is B's own other copy, so B's file stays."""
     monkeypatch.setattr(site, "DELIVERY_WINDOW_SECONDS", 4)
-    page, _ = bank(held="held", late=6500, slow=3000)
+    page, _ = bank(held="held", late=11500, slow=3000)
     first = _run(page, tmp_path, monkeypatch, "--all", "--yes")
     assert first != 0
     assert "may still send" in capsys.readouterr().out
     _run(page, tmp_path, monkeypatch, "--all", "--yes")
     _each_file_holds_its_own_pdf(tmp_path)
     assert "2026-11-01" in _completed(tmp_path)
+    assert _set_aside(tmp_path) == []
 
 
 def test_a_download_on_its_way_before_the_first_open_stops_the_run(
