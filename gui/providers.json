@@ -87,7 +87,7 @@
     "raisin": {"gets": "Deposit documents, statements, confirmations, contracts and tax certificates", "group": "banks", "tested": false},
     "redcard": {"gets": "Target RedCard and Circle Card statements", "group": "banks"},
     "renaultbank": {"gets": "Statements, tax documents, confirmations and message attachments", "group": "banks", "note": "Tested on one account so far"},
-    "republicservices": {"gets": "Monthly trash and recycling invoices", "group": "bills", "tested": false, "note": "Built from a recording, not run on an account yet. Reads the invoices the open page shows"},
+    "republicservices": {"gets": "Monthly trash and recycling invoices", "group": "bills", "tested": false, "note": "Not run on an account yet. Reads the invoices the open page shows"},
     "robinhood": {"gets": "Statements for individual, retirement and crypto accounts and tax forms", "group": "investing"},
     "santander": {"gets": "Card statements and other account documents", "group": "banks", "tested": false, "note": "Open Postbox, Alle Dokumente. A download may mark an unread document read"},
     "sba": {"gets": "Loan statements and 1098", "group": "loans", "tested": false},

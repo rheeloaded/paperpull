@@ -693,7 +693,7 @@ def _entries(dl_dir) -> dict:
     if dl_dir is None:
         return {}
     try:
-        return {p.name: _stamp(p) for p in Path(dl_dir).iterdir() if p.is_file()}
+        return {p.name: _stamp(p) for p in sorted(Path(dl_dir).iterdir()) if p.is_file()}
     except OSError:
         return {}
 
@@ -714,7 +714,7 @@ def _drop_browser_copies(dl_dir, before: dict, data: bytes = b"", began: bool = 
     started = monotonic()
     while True:
         try:
-            here = [p for p in folder.iterdir() if p.is_file()]
+            here = [p for p in sorted(folder.iterdir()) if p.is_file()]
         except OSError:
             return 0
         made = [p for p in here if before.get(p.name, ()) != _stamp(p)]
