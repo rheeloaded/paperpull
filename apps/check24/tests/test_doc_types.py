@@ -175,3 +175,38 @@ def test_the_document_key_tells_two_contracts_apart():
     two = app_mod.Document(category="Statement", date="2026-03-31", title="Rechnung",
                            account="Gas 2222")
     assert one.key != two.key
+
+
+# What the review of 02b98a6c found the guard let through beside a
+# contract's or a document's word (review-shell-290.md, MAJOR-1). Ending a
+# contract, a cancellation glued into another word or joined by an
+# underscore, asking for or making a document, securing, moving or resting a
+# contract, settling or refunding a bill, a delete without its umlaut, and an
+# unsubscribe.
+@pytest.mark.parametrize("name", [
+    "Vertrag beenden", "Vertragsende Dokument", "Vertrag auflösen", "Vertrag schließen",
+    "End contract document", "Close contract", "Vertragskündigung PDF", "Vertragkündigen",
+    "Vertrag_kündigen", "Kündigungsbestätigung anfordern", "Kündigungsbestätigung erstellen",
+    "Wechselbestätigung anfordern", "Rechnung anfordern", "Dokument anfordern",
+    "Jetzt Vertrag sichern", "Vertrag übertragen", "Vertrag ruhen lassen",
+    "Rechnung begleichen", "Rechnung erstatten", "loschen", "Unsubscribe",
+    # The same words in the other spellings the fix names
+    "Beenden", "Vertragsende", "Auflösen", "Aufloesen", "Schliessen", "End", "Close",
+    "Sonderkündigung", "Gekündigt", "Anfordern", "Erstellen", "Sichern", "Uebertragen",
+    "Ruhen", "Begleichen", "Erstatten", "Loeschen", "Dokument_loeschen",
+])
+def test_ending_or_changing_a_contract_is_never_safe_beside_a_documents_word(name):
+    assert not site.is_safe_control(name), name
+    assert not site.is_safe_control("Vertrag " + name), name
+    assert not site.is_safe_control(name + " PDF"), name
+
+
+@pytest.mark.parametrize("name", [
+    "Kündigungsbestätigung", "Wechselbestätigung", "Änderungsbestätigung",
+    "Auftragsbestätigung", "Widerrufsbelehrung", "Rechnung", "Vertrag", "Police",
+    "Kündigungsbestätigung PDF", "Vertrag PDF", "Kalender-Rechnung", "Enclosed document",
+])
+def test_a_documents_own_name_still_passes_after_the_review(name):
+    """End and close are refused as whole words only, never inside calendar
+    or enclosed, and a Bestätigung's name is never taken for its action."""
+    assert site.is_safe_control(name), name

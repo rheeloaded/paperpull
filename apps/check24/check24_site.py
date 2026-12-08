@@ -114,9 +114,15 @@ FORBIDDEN_CONTROL_RE = re.compile(
     # confirmation of a cancellation already made, a document the request
     # asks for, so only that one word is let past "kündig". "Widerruf" and
     # "widerrufen" revoke a contract, while a Widerrufsbelehrung is its
-    # notice, a document.
-    r"(\bk(ue|ü)ndig(?!ungsbest(ae|ä)tigung)|\bwiderruf(en|e|s?formular)?\b|"
+    # notice, a document. "kündig" anywhere in a word, so a glued
+    # Vertragskündigung or Sonderkündigung is refused too (review of #290).
+    r"(k(ue|ü)ndig(?!ungsbest(ae|ä)tigung)|\bwiderruf(en|e|s?formular)?\b|"
     r"widersprech|widerspruch|\bstornier|\bstorno\b|\bruhend|\bpausier|"
+    # Ending, dissolving, closing, moving or resting a contract, German,
+    # and asking for or making a document, which can start a paper copy or
+    # a fee. A document's own name says none of these.
+    r"beend|vertragsende|aufl(oe|ö)s|schlie(ss|ß)en\b|anforder|erstell|sichern\b|"
+    r"(ue|ü)bertrag|\bruhen|begleich|erstatt|"
     # Switching a tariff or a provider, German. A Wechselbestätigung is a
     # switch's confirmation, a document.
     r"wechsel(?!best(ae|ä)tigung)|\bumstell|\bumzug|\bumziehen|"
@@ -150,7 +156,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"\beinwillig|\bunterschreib|\bunterzeichn|\bsignier|\babsenden|"
     # The person's own data and settings, German. An Änderungsbestätigung
     # and its kin are an amendment's documents, which the request asks for.
-    r"\b(ae|ä)nder(?!ungs(best(ae|ä)tigung|mitteilung|vertrag|vereinbarung|nachtrag))|\bbearbeit|\bl(oe|ö)sch|\bentfern|\barchivier|\beinricht|"
+    r"\b(ae|ä)nder(?!ungs(best(ae|ä)tigung|mitteilung|vertrag|vereinbarung|nachtrag))|\bbearbeit|\bl(oe|ö|o)sch|\bentfern|\barchivier|\beinricht|"
     r"\baktivier|deaktivier|\bhinzuf(ue|ü)g|\banlegen\b|\bhinterleg|"
     r"freischalt|aktualisier|hochlad|\bsenden\b|\bverschick|\bteilen\b|"
     r"drucken\b|\bdruck\b|\bper\s+post\b|\bpapier|duplikat|zweitschrift|"
@@ -166,7 +172,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     # confirmation and an order confirmation are documents.
     r"\bcancel(?!l?ation\s+confirmations?\b)|\bterminat|\brevoke|\bwithdraw|"
     r"\bswitch|\brenew|\bupgrade|\bbuy\b|\bpurchase|\bbook\b|\bbook\s+now|"
-    r"\border\b(?!\s+confirmations?\b)|\bsign\s*up|\bsubscribe|\bget\s+(a\s+)?quote|"
+    r"\border\b(?!\s+confirmations?\b)|\bsign\s*up|\bsubscribe|unsubscribe|\bend\b|\bclose\b|\bget\s+(a\s+)?quote|"
     r"\bpay\b|payment|\bbank\s+(details|account)|\bdirect\s+debit|\btransfer\b|"
     r"\bloans?\b|\bborrow|\bcredit\s+(line|limit|increase)|\bredeem|"
     r"\bclaims?\b|\breport\s+(a\s+)?(claim|damage|loss)|\bcontact\b|\breply\b|"
@@ -197,7 +203,9 @@ SAFE_DOC_CONTROL_RE = re.compile(
 
 
 def is_safe_control(name: str) -> bool:
-    name = (name or "").strip()
+    # An underscore joins words the way a space does, "Vertrag_kündigen",
+    # and a word boundary would not see past it (review of #290).
+    name = (name or "").replace("_", " ").strip()
     if not name:
         return False
     if (FORBIDDEN_CONTROL_RE.search(name) or SETTINGS_CONTROL_RE.search(name)
@@ -292,7 +300,7 @@ def open_sign_in(page) -> bool:
 # -- what this first build cannot do yet ---------------------------------------
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """Every document the accounts list. Not built, so this refuses rather
+    """Every document the contracts list. Not built, so this refuses rather
     than read a page it does not know."""
     raise NotBuilt("the list of documents")
 
