@@ -9,6 +9,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Scalable Capital tells apart two accounts whose ids end alike, and its
+  stop after three refused documents leaves its own reason in the failure
+  file (#170, thanks @MelleD).** Each listed document was noted with a tag
+  of the last four letters of its account's id, so two accounts of one
+  sign-in ending alike looked like one. Documents are now noted with a hash
+  of the whole id, kept in this install's own records, and one noted before
+  this is given the hash the next time the mailbox lists it. The first
+  refused document already wrote the run's one failure file, so the stop
+  that asks for a recording never reached one. It now replaces it.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,

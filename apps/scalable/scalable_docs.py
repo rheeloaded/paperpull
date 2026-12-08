@@ -81,9 +81,13 @@ class Document:
 
     def __init__(self, title="", category="", summary="", date="", period="",
                  href="", row_index=-1, confidence="", account="",
-                 date_text="", document_id="", occurrence=0, **kw):
+                 date_text="", document_id="", occurrence=0, account_ref="", **kw):
         self.title = title
         self.account = account
+        # The whole account id as a hash (scalable_site.account_ref), which
+        # tells apart two accounts whose labels are alike. "" on a record
+        # kept before it was, until a Discover lists the document again.
+        self.account_ref = account_ref
         self.category = category
         self.summary = summary
         self.date = date
@@ -434,8 +438,9 @@ class App:
 
     def _record_document(self, d: dict) -> int:
         """Record one listed read document {document_id, title, date,
-        account}. Returns 1 if new. A record already kept has its title and
-        account brought up to date, its state left as it is."""
+        account, account_ref}. Returns 1 if new. A record already kept has
+        its account brought up to date, its state left as it is, since the
+        mailbox that lists the id is the account the document is of."""
         ident = (d.get("document_id") or "").strip()
         if not ident:
             return 0
@@ -454,8 +459,15 @@ class App:
             return 0
         doc = Document(title=title, category=category, summary=summary, date=date,
                        confidence=confidence, document_id=ident,
-                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip())
-        if self.discovery.get(doc.key) is not None:
+                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
+                       account_ref=(d.get("account_ref") or "").strip())
+        kept = self.discovery.get(doc.key)
+        if kept is not None:
+            if isinstance(kept, dict) and doc.account_ref and (
+                    kept.get("account_ref") != doc.account_ref
+                    or kept.get("account") != doc.account):
+                self.discovery.update(doc.key, dict(kept, account=doc.account,
+                                                    account_ref=doc.account_ref), save=False)
             return 0
         rec = doc.to_dict()
         rec["state"] = State.DISCOVERED.value
@@ -486,6 +498,7 @@ class App:
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
         self._listed_account = site.listed_account()
+        self._listed_account_ref = site.listed_account_ref()
         self.stats["discovered"] = len(self.discovery.data)
         if not quiet:
             counts = site.last_counts()
@@ -503,6 +516,7 @@ class App:
         return n_new
 
     _listed_account = None
+    _listed_account_ref = ""
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -510,7 +524,13 @@ class App:
         if self._listed_account is not None:
             # The account the mailbox showed on this run's own reading. Another
             # account's documents wait for a run that lists that account.
-            docs = [d for d in docs if d.account == self._listed_account]
+            # Told apart by the whole id. This run's Discover gave every
+            # record it listed the ref, so a record without one was not
+            # listed and waits too. The label is compared only when the
+            # mailbox gave no ref at all.
+            ref = self._listed_account_ref
+            docs = [d for d in docs
+                    if (d.account_ref == ref if ref else d.account == self._listed_account)]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
@@ -624,7 +644,10 @@ class App:
 
     def refusals_stop(self) -> None:
         """Stop the run after REFUSED_IN_A_ROW refused files in a row, as one
-        that stopped, asking for the recording that would show the file."""
+        that stopped, asking for the recording that would show the file.
+        The first refused file already wrote the run's failure file, so the
+        stop's own reason replaces it, as core not_shown and pressing do."""
+        self.stats.pop("failure_files", None)
         self.write_failure("take the document",
                            # REFUSED_IN_A_ROW written as a word, in a step's lowercase
                            # words, since a format's %d would leave as its shape (core words.py).
@@ -656,7 +679,7 @@ class App:
             self.stats["duplicate_filenames"] += 1
         try:
             got = site.document_bytes(page, document_id=doc.document_id, date=doc.date,
-                                      account=doc.account)
+                                      account=doc.account, account_ref=doc.account_ref)
         except site.SessionExpired:
             print("\n  !! Scalable Capital answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")

@@ -563,3 +563,61 @@ def test_diagnose_counts_the_mailbox_and_keeps_no_value(home):
     # The survey keeps the page's own path, as every Diagnose does, and no
     # document's id, file name or path.
     home.nothing_private(said, ["U-0009", "D-0003", SECRET_NAME, ACCOUNT_ID, "/standin/download"])
+
+
+def test_three_refused_files_in_a_row_leave_their_own_reason_in_a_failure_file(home):
+    """The first refused file writes the run's failure file. The stop three
+    refusals later still has to leave its own reason in one, since that is
+    the file the README asks to have attached to #170."""
+    home.box.docs = [doc("D-0%03d" % n, "2031-03-%02d" % n) for n in range(5, 0, -1)]
+    for n in range(5, 0, -1):
+        home.box.files["D-0%03d" % n] = (403, "text/html", "no", None)
+    home.open()
+    stop, said = home.stops("--all", "--yes")
+    assert "Three documents in a row were refused" in said
+    reasons = [json.loads(f.read_text(encoding="utf-8")).get("reason")
+               for f in home.failure_files()]
+    assert "three documents in a row were refused" in reasons, reasons
+
+
+def test_a_document_of_another_account_whose_id_ends_alike_waits(home):
+    """Two accounts of one sign-in whose ids end in the same four letters
+    are still two accounts. A document listed under the first is left
+    waiting while the mailbox shows the second, never asked for there."""
+    home.box.docs = [doc("D-0003", "2031-03-03"), doc("D-0002", "2031-02-02")]
+    home.config["pilot_count"] = 1
+    home.write_config()
+    home.open()
+    home.run("--pilot")
+    assert home.filed() == ["D-0003"]
+    home.box.account_id = "ACCT-3M8R-9X4Z"      # ends as ACCOUNT_ID does
+    assert home.box.account_id[-4:] == ACCOUNT_ID[-4:]
+    home.box.docs = [doc("B-0005", "2031-03-05")]
+    home.open()
+    code, said = home.run_all()
+    assert home.box.asked_files() == ["B-0005"]
+    assert home.filed() == ["B-0005", "D-0003"]
+    assert "no longer lists this document" not in said
+    no_mutation(home)
+
+
+def test_a_record_kept_before_refs_is_given_one_and_taken(home):
+    """A document recorded by 0.74.0 holds the account's label only. The
+    next Discover that lists it gives it the ref, and it is taken."""
+    home.box.docs = [doc("D-0003", "2031-03-03"), doc("D-0002", "2031-02-02")]
+    home.config["pilot_count"] = 1
+    home.write_config()
+    home.open()
+    home.run("--pilot")
+    kept = home.out / "discovery.json"
+    records = json.loads(kept.read_text(encoding="utf-8"))
+    for rec in records.values():
+        rec.pop("account_ref", None)
+    kept.write_text(json.dumps(records), encoding="utf-8")
+    home.open()
+    code, said = home.run_all()
+    assert code == 0
+    assert home.filed() == ["D-0002", "D-0003"]
+    records = json.loads(kept.read_text(encoding="utf-8"))
+    assert all(rec.get("account_ref") == site.account_ref(ACCOUNT_ID)
+               for rec in records.values())
