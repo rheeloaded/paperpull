@@ -1,19 +1,65 @@
 # Republic Services invoice downloader
 
-Will download your own **Republic Services monthly invoices** as PDFs, for
-your records. Read-only, delete-safe, and part of
-[PaperPull](../../README.md).
+Downloads your own **Republic Services invoices** as PDFs, for your
+records. Read-only, delete-safe, and part of [PaperPull](../../README.md).
 
-**NOT BUILT YET.** This is a first shell, made for
-[issue #286](https://github.com/rheeloaded/paperpull/issues/286). It opens
-Republic Services' site in a browser profile of its own so you can sign in,
-and it lets Record and Diagnose watch the page you leave open. That is all
-it does. Discover, Pilot and Run All say it is not built yet and stop,
-Resume says nothing has been listed yet, and nothing is listed or
-downloaded. Which page lists your invoices, how two service accounts under
-one sign-in are told apart, and how an invoice's PDF arrives cannot be seen
-without an account, so the real app is built from a recording of one trip
-to an invoice, made by someone who holds an account.
+**UNTESTED.** Built on 2026-12-08 from a recording
+[@crazyhorse90210](https://github.com/crazyhorse90210) made of the
+invoice list and one invoice
+([issue #286](https://github.com/rheeloaded/paperpull/issues/286)), without
+an account here. No run has met Republic Services yet, so the first Pilot
+is the first time any of it does. See below for what to check.
+
+## How it reads the site
+
+Sign in, open the page that lists your invoices, and leave it showing.
+PaperPull reads the invoice table that tab shows, one row per invoice, each
+named by its invoice number with its date and amount. Nothing is opened by
+its address, so the tab has to be on that page when a run starts.
+
+Each invoice's PDF is the one its own invoice number link opens in a new
+tab. PaperPull finds the invoice on the list again, presses that one link
+once, and takes the PDF from the tab it opens, only when the tab goes to
+an Amazon S3 address of the shape the recording showed for Republic
+Services' document storage, whose file name names that same invoice
+number. The storage is matched by its shape, not its exact name, which the
+recording hid, and will be pinned once a run on an account shows it. That
+the digits in the file name are the invoice number is read from the
+recording's shape too, and the first Pilot confirms it. The tab is closed
+again, and a download the browser starts with it is canceled. The file the
+browser wrote for it in PaperPull's own download folder is deleted, whether
+the invoice was saved or not, so nothing lands in your own Downloads
+folder. Nothing of it is kept. Only a file of the same size as the PDF
+taken is read, to tell whether it is a copy of it. If the invoice is no longer on the list as it was
+listed, nothing is pressed and the run stops, so run Pilot or Run All to
+read the list again. A link the page has turned off is not pressed, and
+that invoice waits for the next run.
+
+**Each PDF is checked.** It must be a PDF, and it is checked against every
+invoice on the list, so a PDF that shows another invoice's number is never
+filed under this one. It goes to Manual Review instead.
+
+**Not covered yet.**
+- A list of invoices across several pages. If the page shows a control for
+  more or older invoices, PaperPull does not press it. It saves the
+  invoices on the page it can see and says the rest are not read yet.
+- More than one service account. Nothing on an invoice row says which
+  account it is for. Every invoice is kept apart by its own number, so two
+  accounts never mix up, but the files are not sorted by account. Only the
+  account the page shows is read.
+- A row whose date is written in a form PaperPull does not read. The run
+  stops and saves nothing rather than guess, and says so.
+
+## What to check on your first Pilot
+
+1. Does Login say **Success** with your invoices showing? If not, say what
+   the page shows.
+2. Does Discover say how many invoices it read, and is that the number the
+   page shows? If it stopped saying the list could not be read whole,
+   attach the failure file it wrote.
+3. Does the Pilot save PDFs, and is each the invoice it is named for?
+4. Did the files land in Bills, or in Manual Review?
+5. Does your browser's own Downloads folder stay empty?
 
 ## Help test it, no programming needed
 
@@ -25,33 +71,20 @@ to an invoice, made by someone who holds an account.
 3. Click **Open sign-in window**. Your own Edge or Chrome opens on
    Republic Services' site, with a separate profile. On PaperPull Server
    the sign-in window opens inside the panel instead. Sign in yourself,
-   answer any code it sends, and leave the window open. Use the site in
-   English while you record. Record keeps only the words on PaperPull's
-   list, and the list has no Spanish.
-4. In that window, open the page with your invoices or bills on it, the way
-   you normally would.
-5. In PaperPull, open **More**, then **Get help**, and press **Record
-   steps**. Go back to the browser and click your way to one invoice's PDF,
-   at your normal pace, then come back and press **Stop recording**. It
-   writes `Diagnostics/recording.json`, records nothing you type and reads
-   no cookies. The whole walkthrough is
-   [Testing a provider](../../docs/testing-a-provider.md).
-6. Open `recording.json` in TextEdit or Notepad and read it through. If
-   anything in it looks personal, delete that line. On PaperPull Server the
-   file is on the server, so press **Download the file to attach** once the
-   recording has stopped, then read the downloaded copy.
-7. Attach it to [issue #286](https://github.com/rheeloaded/paperpull/issues/286),
-   with a sentence or two about anything the recording cannot show, such
-   as how far back the invoices go or whether you hold more than one
-   service account.
+   answer any code it sends, open the page with your invoices, and leave
+   the window open.
+4. Click **Try the newest few first**. It saves up to five of the newest
+   invoices the page shows.
+5. Open the files it saved and check them against the list above.
+6. If anything went wrong, attach the `failure-*.json` it wrote in the
+   `Diagnostics` folder to [issue #286](https://github.com/rheeloaded/paperpull/issues/286),
+   with a sentence on what the run said. Read it through first.
 
-**If a run stops early, send the file it wrote.** Once this app is built,
-a run that fails leaves a `failure-*.json` in the `Diagnostics` folder and
-prints where it put it. It says which step broke and what the page looked
-like at the time, as counts and states, with no text from your account in
-it. Attach it to the issue the same way. This first build stops before it
-reads anything, so a Discover or Pilot that says it is not built yet
-writes none.
+**If a run stops early, send the file it wrote.** A run that fails leaves
+a `failure-*.json` in the `Diagnostics` folder and prints where it put it.
+It says which step broke and what the page looked like at the time, as
+counts and states, with no text from your account in it. No invoice
+number, amount or address is written to it.
 
 ## Sign-in
 
@@ -59,32 +92,32 @@ Sign-in uses your own installed Edge or Chrome, in a separate profile. The
 window opens `www.republicservices.com`, the address the request names, and
 you go to sign in from there. You sign in yourself, answer your own code,
 and leave the window open. The app never sees your password. Login says
-what the window shows, a sign-in page or a check, and since this first
-build does not read your account it never says you are signed in.
-PaperPull starts no run by itself once you have signed in, since there is
-nothing to download yet.
+Success only when the tab shows your invoices.
 
 ## Safety
 
 A Republic Services account takes bill payments and autopay, keeps saved
 cards and bank accounts, and its pages can schedule a pickup, order a
-container and start, change or stop service. This first build presses
-nothing on Republic Services' pages at all. Login opens the site in a tab
-of its own only when no tab of yours is on it, and Diagnose reads the page
-you left open and follows nothing. Every address it will act on is under
-`republicservices.com`.
+container and start, change or stop service. The one control PaperPull
+ever presses is an invoice's own link, whose words must be exactly that
+invoice's number. Nothing is typed, chosen or submitted. Pages are read
+only on `republicservices.com`, and a PDF is taken only from an Amazon S3
+address of the recorded shape that names its invoice. Login
+opens the site in a tab of its own only when no tab of yours is on it, and
+Diagnose reads the page you left open and follows nothing.
 
 ## Commands
 
 ```
 paperpull republicservices setup
-paperpull republicservices login        sign in yourself, leave the window open
-paperpull republicservices record       record one trip to an invoice, press Enter to stop
+paperpull republicservices login        sign in yourself, open your invoices, leave the window open
+paperpull republicservices discover     list the invoices the open page shows
+paperpull republicservices pilot        the newest few invoices
+paperpull republicservices all          every invoice listed
+paperpull republicservices resume       carry on after a run that stopped
 paperpull republicservices diagnose     survey the page you left open, download nothing
+paperpull republicservices record       record one trip to an invoice, press Enter to stop
 ```
-
-Discover, Pilot and All say this app is not built yet and stop, and Resume
-says nothing has been listed yet.
 
 ## Tests
 

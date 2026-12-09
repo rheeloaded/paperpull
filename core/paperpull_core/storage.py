@@ -125,6 +125,8 @@ def bind(spec) -> None:
     _DOCUMENTS.clear()
     _ACCOUNT_DOCUMENTS.clear()
     _FLAT.clear()
+    from . import naming
+    naming.set_account_aliases({})
     _CONFIG_READ = _CONFIG_GIVEN = None
     from . import receipt_pdf
     receipt_pdf.bind(spec)
@@ -389,6 +391,8 @@ def load_config(path: Optional[Path] = None) -> dict:
     # Whether they go into a folder of their kind there (#201), which
     # depends on both of the above.
     set_kind_folders(cfg, path)
+    # What {account} renders for each account (#281).
+    set_account_aliases(cfg, path)
     global _CONFIG_READ, _CONFIG_GIVEN
     _CONFIG_READ, _CONFIG_GIVEN = path, given
     return cfg
@@ -441,6 +445,13 @@ def _not_on_one_line(cfg, path) -> str:
             if not (on_one_line(key) and (not isinstance(value, str) or on_one_line(value))):
                 said = "%s: %s" % (key, value)
                 return "account_documents_dirs in %s %s, in %s" % (name, _held(said), one_line(said))
+    aliases = cfg.get("account_aliases")
+    if isinstance(aliases, dict):
+        # Said by its place, never by the account's name or its alias (#281).
+        for n, (key, value) in enumerate(aliases.items(), 1):
+            for text in (key, value):
+                if isinstance(text, str) and not on_one_line(text):
+                    return "Entry %d of account_aliases in %s %s" % (n, name, _held(text))
     return ""
 
 
@@ -605,15 +616,113 @@ def set_account_documents_dirs(cfg: dict, path) -> Dict[str, str]:
     return cleaned
 
 
+def set_account_aliases(cfg: dict, path) -> Dict[str, str]:
+    """Take the names a config's account_aliases gives its accounts for
+    {account} (#281), and return them by account name.
+
+    The map is used whole or not at all (naming.read_account_aliases). One
+    that cannot be used stops a run that may save or move a document, as a
+    refused kind_folders does, since a run that left an entry out would
+    file that account's new documents under its old name while Rename
+    moved the ones before it under the new one. A run that saves and moves
+    nothing, Login or the Support report, goes on without the map and says
+    so. An entry is said by its place in the map, never by the account's
+    name or its alias, which are the person's own."""
+    from . import naming
+    naming.set_account_aliases({})
+    raw = cfg.get(naming.ALIASES_KEY)
+    aliases, entry, why = naming.read_account_aliases(raw)
+    if why:
+        name = Path(path).name if path else "config.json"
+        which = ("Entry %d of account_aliases in %s" % (entry, name) if entry
+                 else "account_aliases in %s" % name)
+        _refused(
+            "%s cannot be used, since %s. This run stopped before saving or moving "
+            "anything, so no file is named by part of the map. Change the entry, or take "
+            "it out, and run again." % (which, why),
+            "%s cannot be used, since %s" % (which, why))
+        aliases = {}
+    if raw is not None:
+        cfg[naming.ALIASES_KEY] = dict(aliases)
+    naming.set_account_aliases(aliases)
+    return dict(aliases)
+
+
+def unmatched_account_aliases(records) -> Tuple[int, int]:
+    """How many entries of account_aliases (#281) name no account among
+    `records`, the records an app's listing keeps, and how many entries
+    there are. An entry matching none is most often an account the site
+    has renamed, whose files would quietly carry the site's new name."""
+    from . import naming
+    aliases = naming.account_aliases()
+    if not aliases:
+        return 0, 0
+    listed = account_names(records)
+    return sum(1 for account in aliases if account not in listed), len(aliases)
+
+
+def aliases_on_unaliased_accounts(records) -> int:
+    """How many aliases in account_aliases (#281) are, without regard to
+    capitals, the name the site gives an account among `records` that has
+    no alias of its own. Its files and the aliased account's would share a
+    folder. Every file keeps a name of its own there (unique_path) and
+    Rename follows each record, so nothing is lost, but it is the merging
+    of two accounts the map itself is refused for. load_config cannot see
+    the listed accounts, so a listing says it."""
+    from . import naming
+    aliases = naming.account_aliases()
+    if not aliases:
+        return 0
+    bare = {name.casefold() for name in account_names(records) if name not in aliases}
+    return sum(1 for alias in aliases.values() if alias.casefold() in bare)
+
+
+def unaliased_new_accounts(new) -> int:
+    """How many of the account names `new`, each listed for the first time,
+    account_aliases (#281) does not name, or 0 when there is no map."""
+    from . import naming
+    aliases = naming.account_aliases()
+    if not aliases:
+        return 0
+    return sum(1 for name in (new or ()) if account_name(name) not in aliases)
+
+
+# A record's list of the other accounts its one document was listed under,
+# as a combined statement a bank lists under each account it covers (Bank
+# of America, PR #288). The record is kept under its first account, and
+# these are listed accounts too.
+SHARED_WITH = "shared_with"
+
+# A digest of a provider's id for a document, which tools/migrate.py's
+# --minimal carries in place of the id for a provider that compares ids
+# alone (Bank of America, PR #288), since nothing shows such an id carries
+# no account's digits. The same id always gives the same digest, and the
+# digest gives back nothing of the id.
+DOCUMENT_DIGEST = "document_digest"
+
+
+def document_digest(document_id) -> str:
+    """The digest of a document's id, "" for no id."""
+    if not isinstance(document_id, str) or not document_id:
+        return ""
+    import hashlib
+    return hashlib.sha256(("paperpull document id\0" + document_id).encode("utf-8")).hexdigest()
+
+
 def account_names(records) -> set:
     """The account names of `records`, as the account map compares them,
-    each once, records of no account left out."""
+    each once, records of no account left out. The accounts a record's
+    document was also listed under (SHARED_WITH) are names listed too."""
     names = set()
     for record in records:
-        if isinstance(record, dict) and isinstance(record.get("account"), str):
-            name = account_name(record["account"])
-            if name:
-                names.add(name)
+        if not isinstance(record, dict):
+            continue
+        also = record.get(SHARED_WITH)
+        for raw in [record.get("account")] + (list(also) if isinstance(also, list) else []):
+            if isinstance(raw, str):
+                name = account_name(raw)
+                if name:
+                    names.add(name)
     return names
 
 
@@ -635,10 +744,7 @@ def unmatched_account_folders(paths, records) -> Tuple[int, int]:
     mapped = getattr(paths, "account_documents", None) or {}
     if not mapped:
         return 0, 0
-    listed = set()
-    for record in records:
-        if isinstance(record, dict) and isinstance(record.get("account"), str):
-            listed.add(account_name(record["account"]))
+    listed = account_names(records)
     return sum(1 for account in mapped if account not in listed), len(mapped)
 
 
@@ -2866,19 +2972,15 @@ class JsonStore:
             self.load()
         self._names_before = account_names(self.data.values())
 
-    def finish_listing(self) -> Optional[set]:
-        """The account names the records hold now that they did not when the
-        listing began, or None when no listing began, and the note is
-        dropped. However an app keys and fills its records, a name a listing
-        gives a record for the first time is here, and a name any record
-        held before never is. A listing that began with no name at all, a
-        first one, has nothing to compare with and gives none."""
+    def finish_listing(self) -> Optional[Tuple[set, set]]:
+        """The account names the records held when the listing began and
+        the ones they hold now, or None when no listing began, and the note
+        is dropped. listing.read_whole compares them with the names known
+        at the end of the last listing read whole (#280 review)."""
         before, self._names_before = self._names_before, None
         if before is None:
             return None
-        if not before:
-            return set()
-        return account_names(self.data.values()) - before
+        return before, account_names(self.data.values())
 
     def _canonical(self) -> str:
         return json.dumps(self.data, sort_keys=True, ensure_ascii=False, default=str)

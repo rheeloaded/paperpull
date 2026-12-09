@@ -114,6 +114,14 @@ class AppSpec:
     # reads. Setting up such a provider in the panel asks which store.
     stores: Dict[str, str] = field(default_factory=dict)
     store_setting: Optional[str] = None
+    # The categories whose documents come as a regular series, a monthly
+    # statement say, the only ones the panel looks at for a Possible gap.
+    # Empty, as for most apps, makes every category a series, as it always
+    # was. For a provider whose list mixes notices in with its statements
+    # (#277). tools/status.py reads it from this file's source without
+    # running it, so it is written as a tuple of strings or of module-level
+    # string constants.
+    gap_series: Tuple[str, ...] = ()
 
     def __post_init__(self):
         self.project_dir = Path(self.project_dir)
@@ -147,6 +155,9 @@ class AppSpec:
                 raise ValueError(
                     f"AppSpec.url_settings[{key!r}] must be a tuple of plain lowercase "
                     f"domain names, such as ('example.com',)")
+        self.gap_series = tuple(self.gap_series)
+        if not all(isinstance(c, str) and c for c in self.gap_series):
+            raise ValueError("AppSpec.gap_series must be a tuple of category names")
         from . import countries as _countries
         _countries.check(self.countries, self.may_work_elsewhere, self.stores,
                          self.store_setting)

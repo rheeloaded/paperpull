@@ -50,12 +50,12 @@ class Page:
 
 
 @pytest.mark.parametrize("url, password, signed_out", [
-    ("https://meine.openbank.de/olb/#/postbox", 0, False),
+    ("https://meine.openbank.de/olb/#/communications/postbox", 0, False),
     ("https://meine.openbank.de/olb/#/overview", 0, False),
     ("https://meine.openbank.de/olb/", 0, True),
-    ("https://meine.openbank.de/olb/#/postbox", 1, True),
-    ("http://meine.openbank.de/olb/#/postbox", 0, True),
-    ("https://meine.openbank.de.elsewhere.invalid/olb/#/postbox", 0, True),
+    ("https://meine.openbank.de/olb/#/communications/postbox", 1, True),
+    ("http://meine.openbank.de/olb/#/communications/postbox", 0, True),
+    ("https://meine.openbank.de.elsewhere.invalid/olb/#/communications/postbox", 0, True),
     ("https://kunden.openbankpay.com/#/postbox", 0, True),
     ("about:blank", 0, True),
     ("", 0, True),
@@ -76,15 +76,16 @@ def test_a_tab_that_cannot_say_where_it_is_reads_as_signed_out():
 ])
 def test_a_challenge_is_named_and_an_ordinary_page_is_not(text, found):
     assert bool(site.detect_security_challenge(
-        Page("https://meine.openbank.de/olb/#/postbox", text=text))) is found
+        Page("https://meine.openbank.de/olb/#/communications/postbox", text=text))) is found
 
 
 @pytest.mark.parametrize("url, postbox", [
-    ("https://meine.openbank.de/olb/#/postbox", True),
-    ("https://meine.openbank.de/olb/#/postbox/", True),
+    ("https://meine.openbank.de/olb/#/communications/postbox", True),
+    ("https://meine.openbank.de/olb/#/postbox", False),
+    ("https://meine.openbank.de/olb/#/communications/postbox/", True),
     ("https://meine.openbank.de/olb/#/overview", False),
-    ("https://meine.openbank.de.elsewhere.invalid/olb/#/postbox", False),
-    ("http://meine.openbank.de/olb/#/postbox", False),
+    ("https://meine.openbank.de.elsewhere.invalid/olb/#/communications/postbox", False),
+    ("http://meine.openbank.de/olb/#/communications/postbox", False),
 ])
 def test_the_postbox_is_known_by_its_own_address(url, postbox):
     assert site.is_postbox(Page(url)) is postbox

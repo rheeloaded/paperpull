@@ -50,10 +50,21 @@ to the portal, and rows that appear only when you scroll are not seen.
 
 1. Run `paperpull santander login` and sign in yourself. The sign-in window
    uses port 9335.
-2. Open **Postbox**, select **Alle Dokumente**, clear any document filters,
-   and leave that tab open.
-3. Run `paperpull santander pilot --max-docs 1` to check one PDF, or
-   `paperpull santander all` for the whole list.
+2. Run `paperpull santander pilot --max-docs 1` to check one PDF, or
+   `paperpull santander all` for the whole list. PaperPull opens **Postbox**
+   in the signed-in window by its address on `meine.openbank.de`, presses
+   nothing on the way, and waits until the dated rows have loaded. If it
+   asks, select **Alle Dokumente** and clear any document filters before
+   retrying. Diagnose reads only the page you left open, so open Postbox
+   yourself before a Diagnose. The run sends the signed-in Openbank tab
+   to Postbox, so use that window for PaperPull only and leave nothing
+   unfinished in it.
+
+The statement PDF is saved exactly as Openbank makes it, and it prints the
+card's full number, while the Postbox row shows only its last four. No file
+name, log line, record or report of PaperPull carries the full number, and
+PaperPull does not read the PDF's text. Keep the folder as private as the
+bank's own papers.
 
 `paperpull santander record` records a manual trip to a PDF. Press Enter to
 save `Diagnostics/recording.json`. See [Testing a provider](../../docs/testing-a-provider.md).

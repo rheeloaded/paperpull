@@ -1,4 +1,4 @@
-"""This first build of Republic Services reads nothing and presses nothing.
+"""This first build of CHECK24 reads nothing and presses nothing.
 
 Discover, Pilot, Run All and Resume say it is not built yet, to Record
 instead, and stop as a run that stopped, never as a clean run that found
@@ -21,8 +21,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds this provider's AppSpec
-import republicservices_docs as app_mod
-import republicservices_site as site
+import check24_docs as app_mod
+import check24_site as site
 from paperpull_core import run_reporting
 from paperpull_core.recorder import Recorder
 from paperpull_core.run_reporting import PREFIX
@@ -70,7 +70,7 @@ class Page:
     """A stand-in for a tab. `password` is how many password fields it has,
     `text` what its body says."""
 
-    def __init__(self, url, password=0, text="Overview", title="My Account"):
+    def __init__(self, url, password=0, text="Overview", title="Kundenbereich"):
         self.url, self.password, self.text, self._title = url, password, text, title
         self.asked = Asked()
 
@@ -92,10 +92,10 @@ class Page:
             return Locator(self, selector, self.password)
         if selector == "body":
             return Locator(self, selector, 1, self.text)
-        return Locator(self, selector, 1, "Statements")
+        return Locator(self, selector, 1, "Dokumente")
 
     def get_by_role(self, role, **k):
-        return Locator(self, role, 2, "Download PDF" if role == "link" else "Pay now")
+        return Locator(self, role, 2, "PDF herunterladen" if role == "link" else "Kündigen")
 
     def goto(self, url, **k):
         self.asked.append(("goto", url))
@@ -113,7 +113,7 @@ def _config(tmp_path):
     cfg.write_text(json.dumps({
         "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
         "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
-        "document_types": ["Statement"],
+        "document_types": ["Contract Information", "Insurance Document", "Statement"],
         "default_start_date": "",
         "min_pdf_bytes": 2000, "max_path_length": 240,
         "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5,
@@ -156,8 +156,8 @@ def test_a_run_says_it_is_not_built_and_stops(command, tmp_path, capsys, no_brow
         assert "have been listed yet" in said and "Pilot" in said
         assert not no_browser
     else:
-        assert "Republic Services is not built yet" in said
-        assert "then run record," in said and "issue #286" in said
+        assert "CHECK24 is not built yet" in said
+        assert "then run record," in said and "issue #290" in said
         assert len(no_browser) == 1
     result = [line for line in out.splitlines() if line.startswith(PREFIX)]
     assert result, out
@@ -219,11 +219,11 @@ def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, capsys, m
 
 
 def test_the_site_refuses_a_list_and_a_document():
-    page = Page("https://www.republicservices.com/a")
+    page = Page("https://www.check24.de/a")
     with pytest.raises(site.NotBuilt):
         site.collect_documents(page)
     with pytest.raises(site.NotBuilt):
-        site.download_document(page, "Account Statement", "2026-03-31", Path("x.pdf"))
+        site.download_document(page, "Rechnung", "2026-03-31", Path("x.pdf"))
     assert not page.asked
 
 
@@ -231,14 +231,14 @@ def test_a_document_already_listed_stops_the_run_and_nothing_is_pressed(tmp_path
     cfg = _config(tmp_path)
     args = app_mod.build_parser().parse_args(["--pilot", "--config", str(cfg)])
     app = app_mod.App(args)
-    page = Page("https://www.republicservices.com/a")
+    page = Page("https://www.check24.de/a")
     monkeypatch.setattr(app, "_on_its_site", lambda: page)
-    doc = app_mod.Document(title="Invoice", category="Statement", summary="Invoice",
-                           date="2026-03-31", account="Account 1111")
+    doc = app_mod.Document(title="Rechnung", category="Statement", summary="Rechnung",
+                           date="2026-03-31", account="Strom 1111")
     with pytest.raises(SystemExit) as stop:
         app.process([doc])
     assert stop.value.code == 0
-    assert "Republic Services is not built yet" in " ".join(capsys.readouterr().out.split())
+    assert "CHECK24 is not built yet" in " ".join(capsys.readouterr().out.split())
     assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
     assert not list((tmp_path / "out").rglob("*.pdf"))
 
@@ -254,8 +254,11 @@ def _login(tmp_path, monkeypatch, page, own):
 
 
 @pytest.mark.parametrize("page", [
-    Page("https://www.republicservices.com/a"),
-    Page("https://www.republicservices.com/b", text="Welcome"),
+    Page("https://www.check24.de/a"),
+    Page("https://www.check24.de/", text="Willkommen"),
+    # The Kundenbereich's root, where the window opens, says nothing by its
+    # address, signed in or not.
+    Page("https://kundenbereich.check24.de/", text="Meine Verträge"),
 ])
 def test_login_never_says_a_session_is_signed_in(page, tmp_path, capsys, monkeypatch):
     _login(tmp_path, monkeypatch, page, own=False)
@@ -267,8 +270,9 @@ def test_login_never_says_a_session_is_signed_in(page, tmp_path, capsys, monkeyp
 
 
 @pytest.mark.parametrize("page", [
-    Page("https://www.republicservices.com/a", password=1),
-    Page("https://www.republicservices.com/login"),
+    Page("https://www.check24.de/a", password=1),
+    Page("https://kundenbereich.check24.de/", password=1),
+    Page("https://kundenbereich.check24.de/login"),
 ])
 def test_login_names_a_sign_in_page(page, tmp_path, capsys, monkeypatch):
     _login(tmp_path, monkeypatch, page, own=False)
@@ -279,40 +283,39 @@ def test_login_names_a_sign_in_page(page, tmp_path, capsys, monkeypatch):
 def test_login_opens_the_sign_in_page_only_in_a_tab_it_opened(tmp_path, capsys, monkeypatch):
     page = Page("about:blank")
     _login(tmp_path, monkeypatch, page, own=True)
-    assert page.asked.did("goto") == [
-        ("goto", "https://www.republicservices.com/")]
+    assert page.asked.did("goto") == [("goto", "https://kundenbereich.check24.de/")]
 
 
 def test_login_never_moves_a_tab_of_the_persons(tmp_path, capsys, monkeypatch):
     page = Page("https://www.elsewhere.test/")
     _login(tmp_path, monkeypatch, page, own=False)
     assert not page.asked.did("goto")
-    assert "no tab is on republicservices.com" in " ".join(capsys.readouterr().out.split())
+    assert "no tab is on check24.de" in " ".join(capsys.readouterr().out.split())
 
 
-@pytest.mark.parametrize("text", ["Enter the code we sent you",
-                                  "Your session has expired"])
+@pytest.mark.parametrize("text", ["Bitte Code eingeben",
+                                  "Enter the code we sent you"])
 def test_login_names_a_check(text, tmp_path, capsys, monkeypatch):
-    page = Page("https://www.republicservices.com/a", text=text)
+    page = Page("https://www.check24.de/a", text=text)
     _login(tmp_path, monkeypatch, page, own=False)
     assert "Security challenge detected" in capsys.readouterr().out
 
 
 def test_an_ordinary_page_that_names_security_is_no_check():
     """A settings menu may name the second factor. Only a prompt counts."""
-    page = Page("https://www.republicservices.com/a",
-                text="Settings Security Two-step verification Statements")
+    page = Page("https://www.check24.de/a",
+                text="Einstellungen Sicherheit Zwei-Faktor-Authentifizierung Dokumente")
     assert site.detect_security_challenge(page) is None
 
 
 def test_a_password_field_or_an_unreadable_page_is_signed_out():
-    assert site.looks_signed_out(Page("https://www.republicservices.com/a", password=1))
-    assert not site.looks_signed_out(Page("https://www.republicservices.com/a"))
+    assert site.looks_signed_out(Page("https://www.check24.de/a", password=1))
+    assert not site.looks_signed_out(Page("https://www.check24.de/a"))
 
     class Broken(Page):
         def locator(self, selector):
             raise RuntimeError("gone")
-    assert site.looks_signed_out(Broken("https://www.republicservices.com/a"))
+    assert site.looks_signed_out(Broken("https://www.check24.de/a"))
     assert site.looks_signed_out(Page(""))
 
     class Gone(Page):
@@ -326,36 +329,32 @@ def test_a_password_field_or_an_unreadable_page_is_signed_out():
     assert site.looks_signed_out(Gone(""))
 
 
-def test_a_sign_in_address_is_signed_out_and_the_site_itself_is_not():
-    """The usual words of a sign-in address, in any case and on any
-    subdomain. The site's root, where the window opens, says nothing by its
-    address, so only a password field there makes it a sign-in page."""
-    assert site.looks_signed_out(Page("https://www.republicservices.com/login"))
-    assert site.looks_signed_out(Page("https://www.republicservices.com/log-in?next=/a"))
-    assert site.looks_signed_out(Page("https://www.republicservices.com/SignIn"))
-    assert site.looks_signed_out(Page("https://ACCOUNT.republicservices.com/sign-in/a?b=1"))
-    assert not site.looks_signed_out(Page("https://www.republicservices.com/"))
-    assert not site.looks_signed_out(Page("https://www.republicservices.com/a/billing"))
-    assert site.looks_signed_out(Page("https://www.republicservices.com/", password=1))
-
-
-def test_the_sign_in_window_opens_the_site_the_request_names():
-    """The request names only the site (#286), so its root, and no path
-    guessed at."""
-    assert site.URLS["login"] == "https://www.republicservices.com/"
-    assert site.is_safe_url(site.URLS["login"]) and site.is_safe_url(site.URLS["home"])
+def test_a_sign_in_address_is_signed_out_and_the_portal_itself_is_not():
+    """The usual words of a sign-in address, German and English, in any case
+    and on any subdomain. The Kundenbereich's root, where the window opens,
+    says nothing by its address, so only a password field there makes it a
+    sign-in page."""
+    assert site.looks_signed_out(Page("https://kundenbereich.check24.de/login"))
+    assert site.looks_signed_out(Page("https://kundenbereich.check24.de/user/login.html?a=1"))
+    assert site.looks_signed_out(Page("https://KUNDENBEREICH.check24.de/Anmelden"))
+    assert site.looks_signed_out(Page("https://accounts.check24.de/anmeldung/a?b=1"))
+    assert site.looks_signed_out(Page("https://www.check24.de/sign-in"))
+    assert not site.looks_signed_out(Page("https://kundenbereich.check24.de/"))
+    assert not site.looks_signed_out(Page("https://kundenbereich.check24.de/vertraege"))
+    assert not site.looks_signed_out(Page("https://www.check24.de/"))
+    assert site.looks_signed_out(Page("https://kundenbereich.check24.de/", password=1))
 
 
 def test_record_will_not_start_on_the_sign_in_address_before_its_form_is_drawn():
     """The core's recorder asks this app's checks, and a form not drawn yet
     has no password field for its own backstop to see."""
-    rec = Recorder(Page("https://www.republicservices.com/login"),
+    rec = Recorder(Page("https://kundenbereich.check24.de/login"),
                    is_safe_url=site.is_safe_url, looks_signed_out=site.looks_signed_out,
-                   is_safe_control=site.is_safe_control, provider="Republic Services")
+                   is_safe_control=site.is_safe_control, provider="CHECK24")
     assert "not signed in yet" in rec.refusal()
-    signed_in = Recorder(Page("https://www.republicservices.com/b"),
+    signed_in = Recorder(Page("https://kundenbereich.check24.de/vertraege"),
                          is_safe_url=site.is_safe_url, looks_signed_out=site.looks_signed_out,
-                         is_safe_control=site.is_safe_control, provider="Republic Services")
+                         is_safe_control=site.is_safe_control, provider="CHECK24")
     assert signed_in.refusal() is None
 
 
@@ -374,9 +373,9 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_pat
     monkeypatch.setattr(app_mod.browser_launcher, "open_signin_browser", open_signin_browser)
     monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
     app = _app(tmp_path, "--open-browser")
-    app.config["cdp_url"] = "http://127.0.0.1:9338"
+    app.config["cdp_url"] = "http://127.0.0.1:9339"
     app.cmd_open_browser()
-    assert opened == [("9338", "https://www.republicservices.com/", True)]
+    assert opened == [("9339", "https://kundenbereich.check24.de/", True)]
     said = " ".join(capsys.readouterr().out.split())
     assert "press Record steps (More, then Get help), and click your way to one document" in said
     assert "pilot" not in said.lower() and "newest few" not in said
@@ -394,7 +393,7 @@ def test_a_recording_that_saved_nothing_says_so_to_the_panel(tmp_path, monkeypat
     import paperpull_core.recorder as recorder
     monkeypatch.setattr(recorder, "record_session", lambda *a, **k: None)
     app = _app(tmp_path, "--record")
-    monkeypatch.setattr(app_mod.App, "page", lambda self: Page("https://www.republicservices.com/a"))
+    monkeypatch.setattr(app_mod.App, "page", lambda self: Page("https://www.check24.de/a"))
     with pytest.raises(SystemExit) as stop:
         app.cmd_record()
     assert stop.value.code == run_reporting.NOTHING_RECORDED
@@ -409,7 +408,7 @@ def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkey
     cfg.write_text(json.dumps(data), encoding="utf-8")
     args = app_mod.build_parser().parse_args(["--diagnose", "--config", str(cfg)])
     app = app_mod.App(args)
-    page = Page("https://www.republicservices.com/a", title="Bill Grant - My Account")
+    page = Page("https://www.check24.de/a", title="Bill Grant - Kundenbereich")
     monkeypatch.setattr(app_mod.App, "page", lambda self: page)
     monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: {"pages": [site._page_summary(p)]})
     app.cmd_diagnose()
@@ -420,14 +419,14 @@ def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkey
 
 
 def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
-    page = Page("https://www.republicservices.com/a/b?accountId=12345#top")
+    page = Page("https://www.check24.de/a/b?accountId=12345#top")
     report = site.survey(page, dwell_ms=0)
     assert not [a for a in page.asked if a[0] in PRESSES or a[0] in ("goto", "on")], page.asked
     summary = report["pages"][0]
     assert summary["on_site"] is True
     assert "account" not in summary["url"] and "12345" not in summary["url"]
     # The fragment too, which the redactor leaves and a page may route by.
-    assert summary["url"] == "https://www.republicservices.com/a/b"
+    assert summary["url"] == "https://www.check24.de/a/b"
     assert {c["safe"] for c in summary["controls"]} == {True, False}
     assert report["mapped"] is False
 
@@ -438,3 +437,12 @@ def test_the_survey_reads_nothing_off_a_page_of_another_site():
     assert summary["on_site"] is False
     assert summary["title"] == "" and "controls" not in summary
     assert "elsewhere" not in summary["url"]
+
+
+def test_the_sign_in_watch_is_given_nothing_to_call_signed_in():
+    """The window opens at the Kundenbereich's root, which shows a sign-in
+    or the person's contracts alike, and no page of the account is named,
+    so the panel's sign-in watch has no plan to read a sign-in by
+    (core/tests/test_signin_watch.py CANNOT_TELL)."""
+    from paperpull_core import signin_watch as watch
+    assert watch.plan_for(site.URLS["login"], site.URLS, site.LOGIN_URL_MARKERS) is None

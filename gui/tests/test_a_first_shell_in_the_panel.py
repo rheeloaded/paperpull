@@ -55,7 +55,7 @@ def _rows():
 
 def test_the_cards_mark_the_four_shells_and_nothing_else():
     assert sorted(s for s, c in CARDS.items() if c.get("shell") is True) == \
-        ["cibc", "comdirect", "mbna", "republicservices"]
+        ["check24", "cibc", "comdirect", "mbna"]
 
 
 def test_each_row_says_whether_it_is_a_shell(root):

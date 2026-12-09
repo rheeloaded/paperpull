@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import random
 import time
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import re
@@ -581,6 +582,10 @@ async (args) => {
       if (!allowed(url)) fail("The Postfach request is outside the allowed endpoints");
       try {
         const answer = await requestClient.request({url: url.href, method: "GET", isDownload});
+        // A dated window with no messages can return an empty HTTP 204.
+        // On a continuation page it would leave the listing unproven.
+        if (answer?.xhr?.status === 204 && listing && url.searchParams.has("fromSentDate") &&
+            url.searchParams.get("paginationKey") === "000000000-0") return {data: []};
         if (answer?.xhr?.status !== 200) fail("The Postfach did not return the requested data");
         return answer.model;
       } catch (error) {
@@ -789,18 +794,37 @@ async (args) => {
     if (!periods.length || periods.some(p => !Array.isArray(p) || p.length !== 3 ||
         !day.test(p[0]) || !day.test(p[1]) || typeof p[2] !== "boolean"))
       fail("The Postfach did not return a complete list");
+    // BBVA refused a list request for a second half-year of 184 days and
+    // read every first half-year of 181 (MelleD's #292), so no request
+    // spans more than args.longest days. A longer period is read as two
+    // windows, newer first, the older ending on the day the newer starts,
+    // as two half-years meet. The period is called empty or not only after
+    // both (last), so the rules below stay those of half-years.
+    const longest = Number.isInteger(args.longest) && args.longest >= 2 ? args.longest : 181;
+    const windows = periods.flatMap(period => {
+      const start = Date.parse(period[0] + "T00:00:00Z");
+      const end = Date.parse(period[1] + "T00:00:00Z");
+      const days = Math.round((end - start) / 86400000);
+      if (!(days >= 0)) fail("The Postfach did not return a complete list");
+      if (days <= longest) return [{period, last: true}];
+      if (days > 2 * longest) fail("The Postfach did not return a complete list");
+      const middle = new Date(start + Math.floor(days / 2) * 86400000).toISOString().slice(0, 10);
+      return [{period: [middle, period[1], period[2]], last: false},
+              {period: [period[0], middle, period[2]], last: true}];
+    });
     const messages = new Map();
     const flagsById = new Map();
     const periodOf = new Map();
     let reached = null;
     let older = false;
     // A wait of args.gap ms, a random time between its two ends, before
-    // every half-year after the first, so the list is not asked for in one
-    // burst. The pages of one half-year follow each other as before.
+    // every window after the first, so the list is not asked for in one
+    // burst. The pages of one window follow each other as before.
     const gap = Array.isArray(args.gap) && args.gap.length === 2 &&
       args.gap.every(ms => Number.isFinite(ms) && ms >= 0 && ms <= 10000) && args.gap[0] <= args.gap[1]
       ? args.gap : [1000, 2000];
-    for (const [index, period] of periods.entries()) {
+    let fresh = 0;
+    for (const [index, {period, last}] of windows.entries()) {
       if (index > 0 && gap[1] > 0)
         await new Promise(resolve => setTimeout(resolve, gap[0] + Math.random() * (gap[1] - gap[0])));
       const first = await readList(pageSize, period);
@@ -818,7 +842,6 @@ async (args) => {
             [...first.found.keys()].some(id => !again.found.has(id)))
           fail("The Postfach list changed while it was read");
       }
-      let fresh = 0;
       for (const [id, row] of first.found) {
         const reads = again ? [row, again.found.get(id)] : [row];
         if (messages.has(id)) {
@@ -838,11 +861,14 @@ async (args) => {
         periodOf.set(id, index);
         fresh++;
       }
-      if (period[2]) continue;
-      if (index === periods.length - 1) {
-        if (!fresh) reached = period[0];
-      } else if (fresh) older = true;
-      else if (!older) { reached = period[0]; break; }
+      if (!last) continue;
+      if (!period[2]) {
+        if (index === windows.length - 1) {
+          if (!fresh) reached = period[0];
+        } else if (fresh) older = true;
+        else if (!older) { reached = period[0]; break; }
+      }
+      fresh = 0;
     }
     if (reached === null) fail("The Postfach goes back further than PaperPull reads");
     const items = new Map();
@@ -880,6 +906,9 @@ async (args) => {
         }
       }
     }
+    // MARCONI rows, each by its date and subject, named for the person to
+    // download by hand (bbva_docs discover).
+    const byHand = [];
     for (const [id, row] of messages) {
       const flags = flagsById.get(id).map(flagsOf);
       if (row.origin === "CORRESPONDENCE") {
@@ -893,6 +922,13 @@ async (args) => {
         }
         items.set(key, {url: api + "/bankingVirtualMails/V02/" + doc + "/bankingVirtualDocument/"});
         rows.push({item_id: key, title: row.subject, date: row.sendDate, flags});
+      } else if (row.origin === "MARCONI") {
+        // A kind of document with no PDF address PaperPull has seen work,
+        // and a row of it may carry no document id. It is never asked for
+        // and no address is guessed for it. It is named to the person to
+        // download from the Postfach by hand, and opens nothing here.
+        byHand.push({date: typeof row.sendDate === "string" ? row.sendDate : "",
+                     title: typeof row.subject === "string" ? row.subject : ""});
       } else if (row.origin === "COMMUNICATION") {
         // A message's attachments are not asked for here. One read before
         // is taken from what this install kept of it (args.known), so its
@@ -913,7 +949,7 @@ async (args) => {
     }
     window[stateKey] = {items, messages: new Set(listed.map(m => m.id)), opened: new Set()};
     return {ok: true, rows, messages: listed, fields: [...fieldNames].sort(), candidates: flagSeen,
-      reached};
+      reached, byHand};
   } catch (error) {
     if (ppRefused(error)) throw error;
     const message = String(error?.message || "");
@@ -963,9 +999,14 @@ _not_opened = {}
 # messages. An archive still holding messages that far back stops the list.
 _RETAINED_YEARS = 5
 _OLDEST_YEARS = 25
-# The wait between two half-years of one list read, in ms, a random time
+# The wait between two date windows of one list read, in ms, a random time
 # between the two, measured on the page.
 _PERIOD_GAP_MS = (1000, 2000)
+# The most days one list request's dates may span. BBVA refused a second
+# half-year of 184 days and read first half-years of 181 (#292), so a longer
+# half-year, a leap year's first one of 182 too, is read as two windows on
+# the page.
+_LONGEST_DAYS = 181
 
 
 def _half_start(day):
@@ -1002,6 +1043,7 @@ def _execute(page, operation, stop=ListStopped, **values):
     if operation == "collect":
         values["periods"] = [list(period) for period in _archive_periods()]
         values["gap"] = list(_PERIOD_GAP_MS)
+        values["longest"] = _LONGEST_DAYS
     try:
         result = intake.evaluate(page, _API_JS, {"op": operation, "settle": _SETTLE_MS,
                                                  "bound": _SETTLE_BOUND_MS, "raised": _RAISED_BUFFER,
@@ -1453,6 +1495,32 @@ def _message_rows(page, messages, known, config, letters=(), scope=None):
     return rows, counts, unasked_days
 
 
+def _by_hand(found, scope):
+    """The list's MARCONI rows as (day, subject), newest first, those of the
+    years the run asks for, for the person to download by hand. A row with
+    no date this app can read is named too. An answer that is not a list of
+    rows stops the list, since a document would be left out unsaid."""
+    if not isinstance(found, list) or not all(isinstance(r, dict) for r in found):
+        raise ListStopped("the document list could not be read")
+    out = []
+    for row in found:
+        day = parse_date(row.get("date")) or ""
+        if day and scope["keep"] is not None and not scope["keep"](day[:4]):
+            continue
+        out.append((day, _printable(row.get("title"))))
+    return sorted(out, reverse=True)
+
+
+def _printable(text):
+    """`text` on one line for the console, with control characters and
+    format characters (the bidi overrides and zero-width ones among them)
+    taken out, so a subject the bank sent cannot move the cursor, color the
+    terminal or turn the line around."""
+    kept = "".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c
+                   for c in str(text or ""))
+    return " ".join(kept.split())
+
+
 def listed_rows(page, config=None, fresh=False, scope=None):
     """The listed rows of the kinds the config keeps. `scope` says what the
     list read is for (FULL by default), and a listing kept from a moment ago
@@ -1516,6 +1584,7 @@ def listed_rows(page, config=None, fresh=False, scope=None):
         more, counts, unasked_days = _message_rows(page, messages, known, config,
                                                    letters=raw, scope=scope)
         counts.update(told)
+        counts["by_hand"] = _by_hand(result.get("byHand"), scope)
         rows = [_normalize(row) for row in raw + more]
         if len({r["item_id"] for r in rows}) != len(rows):
             raise ListStopped("the document list repeats an identity")

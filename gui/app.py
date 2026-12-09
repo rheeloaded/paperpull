@@ -1813,12 +1813,99 @@ def _took_everything(meta: dict, account: str, root: Path, result) -> bool:
     return _nothing_left(root, config if isinstance(config, dict) else {})
 
 
-def _gaps_left(root: Path) -> list:
-    """The gaps an account's archive shows now, for a whole run's log entry."""
+# The gaps a person has said cannot be filled, each by its own key
+# (_gap_keys) with when, in the account's own folder (#283). An app whose
+# list can leave a document out never settles a gap (_LISTS_LEAVE_OUT), and
+# a statement a provider no longer offers is a gap no run fills, so only the
+# person can say so. Only that series and stretch of dates stops counting,
+# and a gap whose dates change is a new one.
+ACCEPTED_GAPS_FILE = "panel-accepted-gaps.json"
+
+
+def _accepted_gaps(root: Path) -> dict:
+    """The gaps a person has accepted, each key with when. A note that
+    cannot be read, or entries that are not a key and a time, are nothing
+    accepted. On PaperPull Server a note that is a link is read as none, as
+    the set-aside check's is (_checked_items)."""
+    path = root / ACCEPTED_GAPS_FILE
+    if not server_mode.own_file(path):
+        return {}
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def _split_gaps(gaps, accepted: dict):
+    """status.py's gaps as (still open, accepted), each a list of the raw
+    gaps."""
+    still, taken = [], []
+    for g in gaps or []:
+        keys = _gap_keys([g])
+        (taken if keys and keys[0] in accepted else still).append(g)
+    return still, taken
+
+
+def _series_label(gap: dict) -> str:
+    """A gap's series as the page names it, the way status.py's group_gaps
+    labels each member of a window."""
+    acct, summary = str(gap.get("account") or ""), str(gap.get("summary") or "")
+    return summary if (not acct or acct in summary) else (acct + " " + summary).strip()
+
+
+def _grouped_gaps(mod, gaps) -> list:
+    """Gaps grouped by window as the page shows them, each with its series,
+    every one by its own key and label. A window several series share is
+    what a run that failed part way looks like, so the page accepts each
+    series on its own and never a whole window at once."""
+    try:
+        grouped = [_jsonable(g) for g in mod.group_gaps(gaps)]
+    except Exception:
+        return []
+    for g in grouped:
+        members = [raw for raw in gaps
+                   if [str(_jsonable(raw.get(k))) for k in ("after", "before")]
+                   == [str(g.get("after")), str(g.get("before"))]
+                   and raw.get("missing") == g.get("missing")]
+        series = {}
+        for raw in members:
+            keys = _gap_keys([raw])
+            if keys:
+                series[keys[0]] = _series_label(raw)
+        g["keys"] = sorted(series)
+        g["series"] = [{"key": k, "label": series[k]} for k in sorted(series, key=lambda k: (series[k], k))]
+    return grouped
+
+
+def _gap_series_of(mod, meta: dict) -> tuple:
+    """The categories an app says come as a regular series (AppSpec
+    gap_series), read from its code, never from an account's records folder,
+    which for a second person or an output_dir of its own holds no
+    storage.py (#277). On PaperPull Server from the shipped template only,
+    never /data, where a storage.py planted in the shared folder could quiet
+    every gap. () when it cannot be read, which makes every category a
+    series, as before."""
+    if server_mode.enabled():
+        code = meta.get("template_dir")
+    else:
+        code = meta.get("dir")
+    reader = getattr(mod, "_gap_series", None)
+    if not code or reader is None:
+        return ()
+    try:
+        return tuple(reader(Path(code)))
+    except Exception:
+        return ()
+
+
+def _gaps_left(root: Path, meta: Optional[dict] = None) -> list:
+    """The gaps an account's archive shows now, for a whole run's log entry.
+    `meta`, the app's, says where its code is (_gap_series_of)."""
     mod = _status_module()
     if mod is None:
         return None
-    row = mod.scan_install(root)
+    row = (mod.scan_install(root) if meta is None
+           else mod.scan_install(root, series=_gap_series_of(mod, meta)))
     return _gap_keys((row or {}).get("gaps"))
 
 
@@ -2022,15 +2109,14 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
     row, known = None, mod is not None
     if mod is not None:
         try:
-            row = mod.scan_install(root)
+            row = mod.scan_install(root, series=_gap_series_of(mod, meta))
         except Exception:
             row, known = None, False
-    gaps = []
+    gaps, accepted, open_gaps = [], [], []
     if row is not None:
-        try:
-            gaps = [_jsonable(g) for g in mod.group_gaps(row.get("gaps") or [])]
-        except Exception:
-            gaps = []
+        raw = [g for g in row.get("gaps") or [] if isinstance(g, dict)]
+        open_gaps, taken = _split_gaps(raw, _accepted_gaps(root))
+        gaps, accepted = _grouped_gaps(mod, open_gaps), _grouped_gaps(mod, taken)
     log = _read_run_log(root)
     last = next((e for e in log if e.get("action") in DOWNLOAD_ACTIONS), None)
     outcome = _last_outcome(last)
@@ -2059,7 +2145,7 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
         "to_check": to_check,
         # A gap a whole, clean run could not fill, left out of "may have
         # something new" on the home page (#149).
-        "settled": _settled(quiet["state"], (row or {}).get("gaps"), log),
+        "settled": _settled(quiet["state"], open_gaps, log),
         "documents": (row or {}).get("documents") or 0,
         "newest": _jsonable((row or {}).get("newest")),
         # When the app last read the provider's whole list, from the note
@@ -2073,6 +2159,9 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
         "cadence_days": (row or {}).get("cadence_days"),
         "cadence": mod._fmt_cadence((row or {}).get("cadence_days")) if mod else "-",
         "gaps": gaps,
+        # Gaps the person said cannot be filled, which count for nothing
+        # and are listed only so they can be taken back (#283).
+        "accepted_gaps": accepted,
         "last_run": last, "last_outcome": outcome,
         "runs": log[:5],
         "latest": _latest_saved(root),
@@ -2204,7 +2293,8 @@ def account_rows() -> list:
                     "shell": cards.get(slug, {}).get("shell") is True, "kind": kind,
                     "state": "nostatus", "settled": False, "documents": 0, "newest": None,
                     "checked": None, "ran": None,
-                    "age_days": None, "cadence_days": None, "cadence": "-", "gaps": [], "to_check": [],
+                    "age_days": None, "cadence_days": None, "cadence": "-", "gaps": [], "accepted_gaps": [],
+                    "to_check": [],
                     "last_run": None, "last_outcome": "", "runs": [], "latest": [],
                     "running": dict(running) if running else None,
                     "runnable": meta.get("runnable", True),
@@ -2701,10 +2791,16 @@ _TEMPLATE_SKIP = {".venv", "__pycache__", ".pytest_cache", "tests", "Backups",
                   "progress.json", "discovery.json"}
 
 _PERSONAL_RUNTIME_FILES = ("config.json", "progress.json", "discovery.json",
-                           "last-listing.json", "panel-runs.json", "plans.json",
+                           "last-listing.json", "account-names.json",
+                           "panel-runs.json", "plans.json",
                            "new-this-run.txt", "run-summary.txt",
                            # ING's home account, remembered per install (#169).
-                           "ing-accounts.json")
+                           "ing-accounts.json",
+                           # The panel's own notes in an account folder, each
+                           # naming the account's documents or gaps.
+                           ACCEPTED_GAPS_FILE, CHECKED_FILE, DONE_FILE,
+                           "documents-folders.json", "documents-folders-flat.json",
+                           "documents-filed-flat.json")
 
 
 # The rows a ledger open in another program could not take, kept beside it
@@ -3795,6 +3891,76 @@ def _save_checked(body: dict) -> dict:
     return {"id": key, "checked": checked.get(key, "")}
 
 
+@app.post("/api/account/gap", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
+                                            Depends(_not_in_sample)])
+async def api_account_gap(request: Request):
+    """Say a person knows a gap cannot be filled, so PaperPull stops warning
+    about it, or take that back (#283). Writes only this account's own note
+    of it. Nothing is deleted or downloaded, and nothing is logged, since a
+    gap's key names the series' account."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "expected a JSON body")
+    return await to_thread.run_sync(_save_accepted_gaps, body if isinstance(body, dict) else {})
+
+
+def _save_accepted_gaps(body: dict) -> dict:
+    name = str(body.get("app") or "")
+    apps = discover_apps()
+    if name not in apps:
+        raise HTTPException(404, "That account is no longer here. Reload the page.")
+    account = _account_named(apps[name], body.get("account"))
+    try:
+        root = _account_root(apps[name], account)
+    except ValueError:
+        raise HTTPException(404, "PaperPull cannot find this account's folder. Check its config.json, "
+                                 "or remove the provider and add it again.")
+    keys, accepting = body.get("keys"), body.get("accepted")
+    if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
+        raise HTTPException(400, "expected the gaps to accept")
+    if not isinstance(accepting, bool):
+        raise HTTPException(400, "expected accepted to be true or false")
+    # One series at a time, the one the page named, so an Accept never
+    # quiets more than the person was shown.
+    if accepting and len(keys) != 1:
+        raise HTTPException(400, "Accept one gap at a time. Reload the page.")
+    # The gaps there now, or None when they cannot be told. A scan that
+    # fails is said in words of its own, as _account_row treats it, never
+    # with what it raised, which can name the folder.
+    mod, row, scanned = _status_module(), None, False
+    if mod is not None:
+        try:
+            row, scanned = mod.scan_install(root, series=_gap_series_of(mod, apps[name])), True
+        except Exception:
+            row, scanned = None, False
+    now = set(_gap_keys((row or {}).get("gaps"))) if scanned and row is not None else None
+    if accepting and not scanned:
+        raise HTTPException(503, "PaperPull could not read this account's history just now, so it cannot "
+                                 "check that gap. Try again in a moment.")
+    accepted = _accepted_gaps(root)
+    if accepting:
+        # Only a gap the account shows now, so a page read before a run
+        # filled it, or a key made up, never hides another.
+        if now is None or not set(keys) <= now:
+            raise HTTPException(404, "That gap is not there now. Reload the page.")
+        when = datetime.now().isoformat(timespec="seconds")
+        accepted.update({k: when for k in keys})
+    else:
+        for k in keys:
+            accepted.pop(k, None)
+    # A gap since filled is forgotten, so it shows again if it comes back,
+    # and the note keeps no more than the gaps there now. Only by a scan
+    # that can be trusted, never one of a history being saved or read as
+    # unreadable, nor while a run goes on that account and writes it.
+    trusted = (now is not None and str(row.get("status") or "") != getattr(mod, "UNREADABLE", "unreadable")
+               and (name, account) not in _RUNS)
+    if trusted:
+        accepted = {k: v for k, v in accepted.items() if k in now}
+    _write_account_note(root, ACCEPTED_GAPS_FILE, accepted)
+    return {"app": name, "account": account, "accepted": sorted(k for k in keys if k in accepted)}
+
+
 @app.post("/api/account/check/open", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
                                                    Depends(_desktop_only), Depends(_not_in_sample)])
 async def api_account_check_open(request: Request):
@@ -4072,7 +4238,7 @@ def _left_out_note(left_out: list) -> str:
     not repeated, since a provider's own address can name an employer.
     "kind_folders" is said apart, since it was left out for another reason
     (tools/migrate.py settings_to_apply)."""
-    addresses = sorted(set(k for k in left_out if k != "kind_folders"))
+    addresses = sorted(set(k for k in left_out if k not in ("kind_folders", "account_aliases")))
     said = []
     if addresses:
         said.append("Its %s was left out, since it is not an address on the provider's own "
@@ -4082,6 +4248,16 @@ def _left_out_note(left_out: list) -> str:
                     "needs a documents folder of the account's own, and the documents folder "
                     "is not carried from another computer. Set a documents folder here first, "
                     "then put \"kind_folders\": false in its config.json again.")
+    refused = left_out.count("account_aliases")
+    if refused:
+        # By count, never by an account's name or its alias (#281).
+        one = refused == 1
+        said.append("%s left out, since this copy of PaperPull would refuse %s, and every "
+                    "run that saves or moves documents would stop. Write %s again in "
+                    "config.json, as docs/file-naming.md says."
+                    % ("Its account_aliases map was" if one
+                       else "%d account_aliases maps were" % refused,
+                       "it" if one else "them", "it" if one else "them"))
     return " ".join(said)
 
 
@@ -5357,7 +5533,7 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
                     # fails, notes none, and the gaps keep counting.
                     try:
                         if _took_everything(meta, account, root, result):
-                            entry["gaps_left"] = _gaps_left(root)
+                            entry["gaps_left"] = _gaps_left(root, meta)
                     except Exception:
                         pass
                 _note_run(root, entry)
@@ -5784,6 +5960,10 @@ async def api_naming_preview(request: Request):
     problem = naming.check(pattern) if pattern else None
     kind = _naming_kind(d)
     cfg = _read_json(d / "config.json") or {}
+    aliases, refused = _aliases_of(naming, cfg)
+    # A map every run refuses renames nothing, so the names stay as they
+    # are and the page says why, rather than show the site's names.
+    problem = problem or refused or None
     provider = _provider_name(d)
     out = _naming_output(d)
     names = []
@@ -5794,14 +5974,15 @@ async def api_naming_preview(request: Request):
             cfg.get(DOCUMENTS_KEY), str) else "")
         # The default names no folder, so a file a pattern put in folders
         # goes back to the folder of its kind, under the name it has.
-        new = current if pattern else str(r.get("pdf_filename") or "")
+        new = current if pattern or refused else str(r.get("pdf_filename") or "")
         if pattern and not problem:
             try:
                 new = naming.preview(
                     pattern, r, provider=provider, owner=cfg.get("owner") or "",
                     receipts=(kind == "receipts"),
                     document_type=(str(r.get("document_type") or "Receipt")
-                                   if kind == "receipts" else ""))
+                                   if kind == "receipts" else ""),
+                    aliases=aliases)
             except Exception:
                 new = current
         names.append({"current": current, "new": new})
@@ -6467,6 +6648,33 @@ def _kind_folders_of(meta: dict, account: str) -> bool:
     return _config_of(meta, account).get("kind_folders", True) is not False
 
 
+def _aliases_of(naming, cfg: dict) -> tuple:
+    """The names a config's account_aliases gives its accounts' files, as a
+    run takes them (core naming.read_account_aliases, #281), so a preview
+    and the folder a document belongs in are the ones a run names, and
+    what the page says of a map every saving run refuses, "" for one it
+    takes. The entry is said by its place, never by a name. ({}, "") for a
+    core from before it."""
+    read = getattr(naming, "read_account_aliases", None)
+    if read is None or not isinstance(cfg, dict):
+        return {}, ""
+    try:
+        aliases, entry, why = read(cfg.get(getattr(naming, "ALIASES_KEY", "account_aliases")))
+    except Exception:
+        return {}, ""
+    if not why:
+        return aliases, ""
+    which = ("Entry %d of account_aliases" % entry) if entry else "account_aliases"
+    return {}, (ALIASES_REFUSED % (which, why))
+
+
+# What the File names and Documents pages say of an account_aliases map a
+# run refuses (core storage.set_account_aliases).
+ALIASES_REFUSED = ("%s in this config.json cannot be used, since %s. Every run that saves or "
+                   "moves documents stops until it is changed in config.json, and nothing is "
+                   "renamed or moved before then.")
+
+
 def _pattern_folder(meta: dict, account: str, record: dict) -> Optional[str]:
     """The folders the account's file naming pattern files a record's
     document in, "Online" or "2026/Checking 1111", as a run builds them
@@ -6488,12 +6696,17 @@ def _pattern_folder(meta: dict, account: str, record: dict) -> Optional[str]:
             break
     if not pattern or naming.check(pattern):
         return ""
+    aliases, refused = _aliases_of(naming, cfg)
+    if refused:
+        # Where a run would file it cannot be told while every run stops.
+        return None
     try:
         named = naming.preview(
             pattern, record, provider=_provider_name(d), owner=cfg.get("owner") or "",
             receipts=(kind == "receipts"),
             document_type=(str(record.get("document_type") or "Receipt")
-                           if kind == "receipts" else ""))
+                           if kind == "receipts" else ""),
+            aliases=aliases)
     except Exception:
         return None
     return named.rpartition("/")[0]
@@ -6666,8 +6879,19 @@ def _documents_answer(meta: dict, account: str, root: Path, apps: dict = None) -
             "unfollowed": len(own),
             "own": own,
             "left": _documents_left(meta, account),
+            "aliases_refused": _aliases_refused(meta, account),
             "kind_folders": _kind_folders_of(meta, account),
             "kept": list(KEPT_FOLDERS)}
+
+
+def _aliases_refused(meta: dict, account: str) -> str:
+    """What the Documents page says of the account's account_aliases when
+    every run that saves or moves documents refuses it, "" otherwise. The
+    count of documents left to move cannot see where they belong then."""
+    naming = _naming()
+    if naming is None:
+        return ""
+    return _aliases_of(naming, _config_of(meta, account))[1]
 
 
 async def _folder_body(request: Request) -> dict:

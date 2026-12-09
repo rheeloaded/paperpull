@@ -27,7 +27,10 @@ is never followed, and only `www.consorsbank.de` is ever asked.
 account's documents at a time. Every account whose Online-Archiv the tab
 has shown since it loaded is read, so to save more than one, open each
 account's archive in that tab before you run. The run says which accounts
-(by their last four digits) and which dates it read.
+(by their last four digits) and which dates it read. Whether opening a
+second account's archive keeps the first one's has not been seen yet. If
+the run names fewer accounts than you opened, run once for each account
+with its own archive open.
 
 **Unread documents wait for you.** Consorsbank keeps when each document
 was first and last read. PaperPull saves a document only when the bank

@@ -258,10 +258,10 @@ def test_a_reload_during_the_look_is_still_not_proof(open_statements, monkeypatc
     page = open_statements(rows, answers, address="own")
     real = site._wait_for_personal_card_rows
 
-    def reload_then_wait(pg, account, year):
+    def reload_then_wait(pg, account, year, **kw):
         if account == base.CARDS[1] and year == "2030":
             pg.reload()
-        return real(pg, account, year)
+        return real(pg, account, year, **kw)
     monkeypatch.setattr(site, "_wait_for_personal_card_rows", reload_then_wait)
     got = site.chase_collect_via_api(page)
     assert "statement rows" in got.passed_over

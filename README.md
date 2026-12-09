@@ -75,8 +75,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Eleven more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct and
-Hanseatic Bank, are built and
+Twelve more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank and Republic Services, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -85,12 +85,13 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#176](https://github.com/rheeloaded/paperpull/issues/176),
 [#177](https://github.com/rheeloaded/paperpull/issues/177),
 [#178](https://github.com/rheeloaded/paperpull/issues/178),
-[#208](https://github.com/rheeloaded/paperpull/issues/208), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA, comdirect and Republic Services are first shells waiting for a tester to Record a trip to a document
+[#208](https://github.com/rheeloaded/paperpull/issues/208),
+[#286](https://github.com/rheeloaded/paperpull/issues/286), Trade Republic and Raisin have no issue yet), and CIBC,
+MBNA, comdirect and CHECK24 are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
 [#259](https://github.com/rheeloaded/paperpull/issues/259),
-[#286](https://github.com/rheeloaded/paperpull/issues/286)):
+[#290](https://github.com/rheeloaded/paperpull/issues/290)):
 
 <details>
 <summary>Every provider, with what it saves and how</summary>
@@ -120,6 +121,7 @@ MBNA, comdirect and Republic Services are first shells waiting for a tester to R
 | [`cetera`](apps/cetera) | Cetera (AdviceWorks) | United States | Brokerage account statements and quarterly performance reports, every account the client portal lists | **Built and run on a contributor's own account, 56 statements across four accounts and 5 reports listed.** The portal's own statement and report lists asked from inside the signed-in page, each PDF fetched the same way, nothing clicked |
 | [`chase`](apps/chase) | Chase (credit cards) | United States | Card statements | Real Edge/Chrome; per-card accordions + year picker |
 | [`chasebusiness`](apps/chasebusiness) | Chase Business (business document center) | United States | Business checking and business card statements, up to seven years | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 10 checking statements and the business card's first statement saved on full runs.** One profile so far, so a debit account's statements are untested. Seven kinds of control pressed through the guard, real Edge/Chrome |
+| [`check24`](apps/check24) | CHECK24 (Kundenbereich) | Germany | Contracts, insurance policies, invoices, confirmations | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/check24/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document. Requested in [#290](https://github.com/rheeloaded/paperpull/issues/290) |
 | [`cibc`](apps/cibc) | CIBC (Canadian Imperial Bank of Commerce) | Canada | Bank account, credit card and line of credit statements | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/cibc/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document, and a second recording for a credit card or line of credit whose statements open somewhere else. Requested in [#204](https://github.com/rheeloaded/paperpull/issues/204) |
 | [`citi`](apps/citi) | Citi (credit cards) | United States | Monthly card statements | Statements API from inside the page, nothing clicked; the site lists about two years online |
 | [`cloudflare`](apps/cloudflare) | Cloudflare | United States, may work elsewhere | Billing invoice PDFs | **Contributed by [@solkennedy](https://github.com/solkennedy), a full run saved the supported history on the contributor's account** ([#238](https://github.com/rheeloaded/paperpull/pull/238)). Reads the selected Dashboard account's paginated invoice history, nothing clicked. Checks the invoice number and date before filing each PDF. Invoices of Cloudflare's older billing system are counted, not saved |
@@ -174,7 +176,7 @@ MBNA, comdirect and Republic Services are first shells waiting for a tester to R
 | [`raisin`](apps/raisin) | Raisin (Weltsparen) | Germany | Deposit documents, statements, confirmations, contracts, tax certificates | **Untested, built without an account. Have one? [Help test it](apps/raisin/README.md#help-test-it-no-programming-needed)** The routes were first seen in [Habeas sources](https://github.com/habeas-dev/sources) (CC0). Every deposit's document list and each PDF are asked for from inside your signed-in dashboard with the page's own sign-in, nothing clicked, and each PDF is checked for Raisin and its own date before it is filed |
 | [`redcard`](apps/redcard) | Target RedCard / Circle Card (TD Bank) | United States | Billing statements | Statements table; per-year switcher |
 | [`renaultbank`](apps/renaultbank) | Renault Bank direkt | Germany | Statements, tax documents, confirmations and other Postfach and archive documents, and the PDF attachments of messages | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#212](https://github.com/rheeloaded/paperpull/pull/212)). The Postfach's own API from inside the page, nothing clicked. An archive document and a message attachment were saved, and a whole run has not been reported yet. Requested in [#172](https://github.com/rheeloaded/paperpull/issues/172) |
-| [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/republicservices/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to an invoice. Requested in [#286](https://github.com/rheeloaded/paperpull/issues/286) |
+| [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices | **Untested, built from [@crazyhorse90210](https://github.com/crazyhorse90210)'s recording without an account. Have one? [Help test it](apps/republicservices/README.md#help-test-it-no-programming-needed)** Reads the invoices the open invoices page shows, and presses only each invoice's own number link, taking the PDF from the tab it opens and checking it against every listed invoice. Requested in [#286](https://github.com/rheeloaded/paperpull/issues/286) |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements, tax docs | "View More" pagination |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank) | Germany | Card statements and other Postbox PDFs | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#279](https://github.com/rheeloaded/paperpull/pull/279)). A download may mark an unread document read at the bank. Each row's own download button in Postbox, Alle Dokumente, taken once its date, title and card match the list. Requested in [#177](https://github.com/rheeloaded/paperpull/issues/177) |
 | [`sba`](apps/sba) | SBA (MySBA Loan Portal) | United States | Loan statements, 1098 | **Untested, built without an account. Have an SBA loan? [Help test it](apps/sba/README.md#help-test-it-no-programming-needed)** |
@@ -529,11 +531,19 @@ was missed. Flagging those would train you to ignore the report, so a series
 has to earn an opinion first: at least six documents, a median interval of ten
 days or more, and at least 65 percent of its intervals close to that median.
 Only then is an interval roughly twice the usual one reported, and it is
-reported as possible rather than certain.
+reported as possible rather than certain. A provider whose list mixes notices
+in with its statements, as Hanseatic Bank's Postbox does, names the kinds that
+come as a series, and only those are checked.
 
 Windows shared by several series are grouped, because one account missing a
 month is usually a quiet month, while the same window missing across several at
 once is what a run that failed part way looks like.
+
+When you know a gap cannot be filled, because the provider no longer offers
+those documents, press Accept beside that series on the account's page in the
+panel, and the panel stops warning about that stretch of dates in that series.
+Nothing is deleted or downloaded, Undo on the same page takes it back, and
+`tools/status.py` still lists accepted gaps.
 
 `--html` also writes a `status.html` dashboard you can bookmark, and `--quiet`
 prints only what needs attention. The dashboard reads no document contents and
@@ -682,6 +692,10 @@ are still found, but a Move no longer brings them to a new documents folder.
 one sign-in a documents folder of its own, credit cards apart from
 checking say, see
 [file naming](docs/file-naming.md#a-documents-folder-for-each-account).
+`"account_aliases"` gives each account the name `{account}` writes in a
+file naming pattern, `Blue Card 1111` for a site's `Blue Card (...1111)`
+say, and Rename moves the files saved before, see
+[file naming](docs/file-naming.md#a-name-of-your-own-for-each-account).
 
 ## Moving to another computer
 
@@ -1025,9 +1039,9 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 ## Status & roadmap
 
-- ✅ All **one hundred sixteen** apps pass their tests, the one hundred one that are
-  supported, the eleven still waiting for a tester and the CIBC, MBNA,
-  comdirect and Republic Services shells, 56,297 of them
+- ✅ All **one hundred seventeen** apps pass their tests, the one hundred one that are
+  supported, the twelve still waiting for a tester and the CIBC, MBNA,
+  comdirect and CHECK24 shells, 58,220 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

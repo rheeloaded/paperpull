@@ -265,7 +265,7 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        print(f"Sign in, open Postbox, select Alle Dokumente, keep the window open, then {after_sign_in()}.")
+        print(f"Sign in, keep the window open, then {after_sign_in()}. The run opens Postbox itself.")
 
     def cmd_login(self):
         """Check the browser that was opened for manual sign-in."""
@@ -287,7 +287,7 @@ class App:
         elif site.is_postbox(page):
             print("Connected to Openbank Postbox.")
         else:
-            print("Open Postbox in the Openbank browser and keep that tab open.")
+            print("Connected to Openbank. A run opens Postbox in this tab itself.")
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:
@@ -336,6 +336,7 @@ class App:
         listing.started(self)
         try:
             page = self.page()
+            site.open_postbox(page)
             raw = site.collect_documents(page,
                                          keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
@@ -461,6 +462,11 @@ class App:
                                distinguisher=(doc.document_id or "")[-6:])
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
+        # A Resume reads no list, so it is sent to the Postbox here as a
+        # Discover is. Nothing moves when the tab is on the Postbox already.
+        # After the folder and the name, as in every app, the session check
+        # being all that comes before them that needs a page.
+        site.open_postbox(page)
         try:
             saved = site.download_document(page, doc.title, doc.date, out_path,
                                            occurrence=doc.occurrence,

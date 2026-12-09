@@ -22,11 +22,11 @@ DOCUMENT_INDEX_COLUMNS = [
 ]
 
 # The kind the request asks for, the monthly invoices, filed as bills the
-# way Starlink and SimpliSafe file theirs. Whatever else Republic Services'
-# pages hold waits on the recording (#286) and files under Other Documents.
-# Both are here from the first build because an install keeps the
-# document_types it was set up with, and a kind added later would be left
-# out of every run. The core knows "Statement".
+# way Starlink and SimpliSafe file theirs. Anything else Republic Services'
+# pages may hold files under Other Documents. Both are here from the first
+# build because an install keeps the document_types it was set up with, and
+# a kind added later would be left out of every run. The core knows
+# "Statement".
 STATEMENT = "Statement"
 OTHER = "Other Document"
 ALL_CATEGORIES = [STATEMENT]

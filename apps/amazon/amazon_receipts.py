@@ -849,17 +849,32 @@ class App:
         # a year with none never ends the walk, which ends once that oldest
         # year is read. While it is not known the walk ends as it always did.
         menu_oldest = None
+        # Whether the menu was found to offer fewer years than the history
+        # holds, and the orders read of each year.
+        menu_short = False
+        cards_of = {}
         for year in self._discover_years():
             if menu_oldest is not None and year < menu_oldest:
-                log.info("Year %s is older than any the period menu offers, "
-                         "ending the year scan", year)
-                break
+                # A menu oldest year with orders could be a menu that leaves
+                # older years out, so the year below is looked at once, and
+                # only an order placed before that oldest year shows it does
+                # (#282 review).
+                if (year == menu_oldest - 1 and cards_of.get(menu_oldest)
+                        and self._orders_before(page, year, menu_oldest)):
+                    print(f"\n!! Amazon's period menu offers no year before {menu_oldest}, but")
+                    print("   older orders are listed, so the older years are read too.")
+                    menu_short = True
+                    menu_oldest = None
+                else:
+                    log.info("Year %s is older than any the period menu offers, "
+                             "ending the year scan", year)
+                    break
             start_index = 0
             seen_ids_this_year = set()
             year_cards = 0
             for _ in range(YEAR_PAGES):
                 self._open_orders(page, year, start_index)
-                if start_index == 0:
+                if start_index == 0 and not menu_short:
                     # How this year's first page was taken, as it was taken,
                     # never from a look of its own made now.
                     taken = dict(site.last_listed)
@@ -949,6 +964,7 @@ class App:
             if year_cards == 0 and found_any and not self.args.year and menu_oldest is None:
                 log.info("Year %s has no orders; stopping older-year scan", year)
                 break
+            cards_of[year] = year_cards
             if year_cards:
                 found_any = True
             self._delay(0.5)
@@ -978,6 +994,30 @@ class App:
         if finish:
             self._stop_if_cut_short()
         return {ONLINE: n_new}
+
+    def _orders_before(self, page, year: int, oldest: int) -> bool:
+        """Whether the page for `year`, the year below the oldest the period
+        menu offers, lists an order placed before that oldest year. Only
+        looked at, never a stop. A page that does not draw, or that falls
+        back to another period and shows newer orders, shows no such order,
+        and nothing on it is recorded."""
+        try:
+            site.goto_year_page(page, year)
+            challenge = site.detect_security_challenge(page)
+            if challenge:
+                # Said, never answered here, and the walk ends as it did
+                # before this look (#282 review).
+                print(f"\n!! {challenge} The year below the period menu's oldest was not looked at.")
+                return False
+            for card in site.collect_cards(page, ONLINE):
+                purchase = site.card_to_purchase(card, ONLINE)
+                placed = (purchase.purchase_date or "")[:4] if purchase else ""
+                if placed.isdigit() and int(placed) < oldest:
+                    return True
+        except Exception as e:
+            log.info("the year below the period menu's oldest could not be looked at: %s",
+                     type(e).__name__)
+        return False
 
     def _stop_if_cut_short(self) -> None:
         """Stop a run whose order list was not read to its end, once it has

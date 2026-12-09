@@ -61,6 +61,8 @@ from paperpull_core import delivery, doc_types, identity, receipt_pdf, scope
 from paperpull_core import browser as browser_launcher
 import bofa_site as site
 from paperpull_core.models import State
+from paperpull_core.naming import alias_of
+from paperpull_core.storage import SHARED_WITH, document_digest
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.keys import told_apart as _told_apart
 from paperpull_core.words import shape_tree, words_for, write_shaped
@@ -103,6 +105,10 @@ class Document:
         # Kept in this install's own records, never in a file that leaves.
         self.account_ref = account_ref
         self.year = year                # the year the list was asked for
+        # The other accounts a combined statement was also listed under, by
+        # the names the bank gives them (PR #288), so they count as listed
+        # accounts (paperpull_core.storage.SHARED_WITH).
+        self.shared_with = list(kw.get(SHARED_WITH) or [])
 
         # Sticky "was successfully downloaded at least once" marker. Once set,
         # the document is never re-downloaded even if you delete the PDF (e.g.
@@ -137,6 +143,11 @@ class Document:
     @classmethod
     def from_dict(cls, d: dict) -> "Document":
         return cls(**d)
+
+
+def _and_joined(names: List[str]) -> str:
+    """"A", "A and B", "A, B and C"."""
+    return names[0] if len(names) == 1 else "%s and %s" % (", ".join(names[:-1]), names[-1])
 
 
 def listed_key(d: dict) -> str:
@@ -469,9 +480,20 @@ class App:
             self.stats["skipped_out_of_scope"] += 1
             return 0
         account = re.sub(r"\s+", " ", (d.get("account") or "")).strip()
+        # A combined statement listed under several accounts is recorded
+        # once, under the first, and named for every one (PR #288).
+        shared = [n for n in dict.fromkeys(re.sub(r"\s+", " ", str(x or "")).strip()
+                                           for x in d.get("shared_with") or [])
+                  if n and n != account]
         self.stats.setdefault("accounts", {})
-        self.stats["accounts"][account] = self.stats["accounts"].get(account, 0) + 1
-        summary = "Statement - %s" % account if account else "Statement"
+        for name in [account] + shared:
+            self.stats["accounts"][name] = self.stats["accounts"].get(name, 0) + 1
+        # The first account is named as every statement of it is, and its
+        # alias reaches {account}. The others are named only here, so here
+        # they take their alias from account_aliases (#281).
+        label = (_and_joined([account] + [alias_of(n) for n in shared])
+                 if account and shared else account)
+        summary = "Statement - %s" % label if label else "Statement"
         occurrence = int(d.get("occurrence", 0) or 0)
         if occurrence:
             summary = "%s (%d)" % (summary, occurrence + 1)
@@ -479,13 +501,23 @@ class App:
                        confidence=doc_types.HIGH, account=account,
                        document_id=(d.get("document_id") or "") if sure else "",
                        account_ref=d.get("account_ref") or "",
-                       year=d.get("year") or "", occurrence=occurrence)
+                       year=d.get("year") or "", occurrence=occurrence,
+                       **{SHARED_WITH: shared})
+        self._listed_now.add(doc.key)
         existing = self.discovery.get(doc.key)
         if existing is None:
             rec = doc.to_dict()
             rec["state"] = State.DISCOVERED.value
             self.discovery.update(doc.key, rec, save=False)
             return 1
+        if shared or existing.get(SHARED_WITH):
+            # A statement first recorded under one account, by 0.74.0 or
+            # before an alias was set, takes the name of every account it
+            # is listed under. A file saved already keeps its name until
+            # Rename, which follows the record.
+            if existing.get("summary") != summary or existing.get(SHARED_WITH) != shared:
+                self.discovery.update(doc.key, {"summary": summary, SHARED_WITH: shared},
+                                      save=False)
         if sure and doc.document_id and (existing.get("document_id") != doc.document_id
                                          or existing.get("account_ref") != doc.account_ref):
             self.discovery.update(doc.key, {"document_id": doc.document_id,
@@ -511,6 +543,10 @@ class App:
         except (site.NotThere, site.SessionExpired, site.NotLearned, site.ListCut) as e:
             self.stop_with("read the statements list", e)
         log.info("Bank of America: %d statement(s) across every account", len(raw))
+        if site.accounts_with_none:
+            # By count only. An account that should have statements and is
+            # among these is one to look at (#288 review).
+            print("%d account(s) answered with no statements in any year." % site.accounts_with_none)
         n_new = 0
         # Two accounts of one product carry one name, so two of their
         # statements can share a title, a day and an account name. A number
@@ -528,6 +564,7 @@ class App:
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
+        self._listed_whole = True
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:
@@ -638,6 +675,22 @@ class App:
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
                 continue
+            # Download again asks for every statement in scope, this one
+            # too, unless this record is one this run's Discover did not
+            # list, as the second record a 0.74.0 run kept of a combined
+            # statement, or its twin was saved in this run. A Resume reads
+            # no list, so there only the second holds, and one copy is
+            # always asked for.
+            twin_key, twin = self._saved_twin(doc)
+            if twin is not None and (not getattr(self.args, "redownload", False)
+                                     or (self._discovered and doc.key not in self._listed_now)
+                                     or twin_key in self._saved_now):
+                print("  The same statement as one already saved under another account, "
+                      "not saved twice.")
+                self.stats["skipped_completed"] += 1
+                if not dry_run:
+                    self._cover(doc, twin)
+                continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
                 print(f"  DRY RUN - would save: {filename}")
@@ -676,6 +729,54 @@ class App:
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
+
+    def _saved_twin(self, doc: Document) -> tuple:
+        """The key and record of another account's statement already saved
+        under the same docId and day, or (None, None). A combined statement
+        is recorded once (bofa_site.one_per_document), but a history from
+        before that holds it once per account, and the bank gives the same
+        PDF for each."""
+        mine = document_digest(doc.document_id)
+        if not mine:
+            return None, None
+        for key, rec in self.progress.data.items():
+            if key == doc.key or not isinstance(rec, dict) or not rec.get("downloaded_ok"):
+                continue
+            # A history moved with --minimal holds the id's digest alone.
+            theirs = rec.get("document_digest") or document_digest(rec.get("document_id"))
+            if theirs == mine and rec.get("date") == doc.date:
+                return key, rec
+        return None, None
+
+    @property
+    def _discovered(self) -> bool:
+        """Whether this run's Discover read the whole list."""
+        return bool(getattr(self, "_listed_whole", False))
+
+    @property
+    def _listed_now(self) -> set:
+        """The keys this run's Discover recorded a listed statement under."""
+        if not hasattr(self, "_listed_keys"):
+            self._listed_keys = set()
+        return self._listed_keys
+
+    @property
+    def _saved_now(self) -> set:
+        """The keys of the statements this run saved."""
+        if not hasattr(self, "_saved_keys"):
+            self._saved_keys = set()
+        return self._saved_keys
+
+    def _cover(self, doc: Document, source: dict) -> None:
+        """Record `doc` as done by the same statement saved for another
+        account. The file stays that record's alone, so Rename sees one
+        owner for it, and this record's note says which file it is."""
+        doc.pdf_path = doc.pdf_filename = ""
+        doc.downloaded_ok = True
+        self._record(doc, State.COMPLETED,
+                     notes="the same statement as one saved under another account "
+                     + (source.get("pdf_filename") or ""))
+        self._write_row(doc, "Saved under another account", "Completed")
 
     def download_one(self, page, doc: Document, filename: str):
         """Ask for one statement's PDF from inside the page, at its own row's
@@ -823,6 +924,7 @@ class App:
 
         doc.pdf_size, doc.pdf_pages = result.size_bytes, result.page_count
         doc.downloaded_ok = True   # done for good, even if the file is deleted later
+        self._saved_now.add(doc.key)
         self._record(doc, State.COMPLETED)
         self.journal.checkpoint('a document is saved')
         self._write_row(doc, "Downloaded", "Completed")

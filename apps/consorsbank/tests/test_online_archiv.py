@@ -185,11 +185,11 @@ def _config(tmp_path, **more):
 
 @pytest.fixture(autouse=True)
 def fresh_listing(monkeypatch):
-    for name in ("_listing", "_summary"):
+    for name in ("_listing", "_summary", "_read"):
         getattr(site, name, {}).clear()
     monkeypatch.setattr(app_mod.tabs, "is_own", lambda tab: False)
     yield
-    for name in ("_listing", "_summary"):
+    for name in ("_listing", "_summary", "_read"):
         getattr(site, name, {}).clear()
 
 
@@ -654,3 +654,203 @@ def test_a_failure_file_names_no_account_user_owner_document_or_title(tmp_path):
     text = files[0].read_text(encoding="utf-8")
     for value in (ACCOUNT, ACCOUNT[-4:], USER, OWNER, d["docId"], "Sondertilgung", "Dana"):
         assert value not in text
+
+
+def test_the_advice_on_accounts_holds_if_opening_another_account_reloads_the_page(tmp_path, capsys):
+    """Whether opening a second account's archive keeps the first one's list
+    call in the tab is not known from the recording (#178). If it is a page
+    load, only the last account opened is read, so the advice may not count
+    on several accounts adding up in one tab. It says to run once for each
+    account when the run names fewer than were opened."""
+    app = _app(tmp_path, Tab(Bank({}), []), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = _say(capsys)
+    assert "do it for each account you want saved" not in said
+    assert "run once for each account" in said
+    bank = Bank({ACCOUNT: [doc(1)]})
+    app = _app(tmp_path, Tab(bank, [list_call()]), "--discover")
+    app.cmd_discover()
+    said = _say(capsys)
+    assert "If the run names fewer accounts than you opened" in said
+    assert "run once for each account" in said
+
+
+# -- a stopped list says which check stopped it (#178, 0.74.0) ---------------------
+#
+# MelleD's first run stopped at once with "the list stopped partway". The
+# failure file showed one fetch of the first page, sixteen documents and a
+# total, and could not say which check refused them. These tests hold that a
+# failure file now names the check and the forms behind it, in words and
+# counts of the app's own.
+
+def _failure(tmp_path):
+    files = list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
+    assert len(files) == 1
+    text = files[0].read_text(encoding="utf-8")
+    return text, json.loads(text)
+
+
+def _stopping_bank(how):
+    docs = [doc(1), doc(2), doc(3)]
+    bank = Bank({ACCOUNT: docs}, page_size=2)
+    if how == "over":
+        bank.total[ACCOUNT] = 1
+    elif how == "millis":
+        for d in docs:
+            d["docDate"] = "1761868800000"
+    elif how == "id":
+        docs[1]["docId"] = "4021938402.v2"
+    return bank
+
+
+@pytest.mark.parametrize("how, stop, forms, form", [
+    ("over", "more documents than total", "id_forms", "letters_and_numbers"),
+    ("millis", "no readable date", "date_forms", "numbers_only"),
+    ("id", "id not read", "id_forms", "other_characters"),
+])
+def test_a_failure_file_names_the_check_that_stopped_the_list(tmp_path, how, stop, forms, form):
+    bank = _stopping_bank(how)
+    app = _app(tmp_path, Tab(bank, [list_call(page_size=2)]), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    text, report = _failure(tmp_path)
+    read = report["extra"]["list_read"]
+    assert read["stop"] == stop
+    assert read["accounts"] == 1
+    first = read["pages"][0]
+    assert first["page_size"] == 2 and first["documents"] == 2 and first["page_no"] == 0
+    assert first["total"] == (1 if how == "over" else 3)
+    assert read[forms][form] >= 1
+    assert read["read_states"]["read"] >= 1
+    for value in (ACCOUNT, ACCOUNT[-4:], USER, OWNER, "4021938401", "4021938402",
+                  "Finanzreport", "Dana", "2026-10-31", "1761868800000"):
+        assert value not in text
+
+
+def test_a_stopped_list_says_nothing_was_saved_and_what_to_send(tmp_path, capsys):
+    app = _app(tmp_path, Tab(_stopping_bank("over"), [list_call(page_size=2)]), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = _say(capsys)
+    assert "Look at the browser window" not in said
+    assert "Nothing was saved and nothing was changed at the bank" in said
+    assert "more documents than its total" in said
+    assert "issue #178" in said
+
+
+def test_the_facts_of_a_list_read_whole_name_no_stop():
+    tab = Tab(_stopping_bank("over"), [list_call(page_size=2)])
+    with pytest.raises(site.ListStopped):
+        site.collect_documents(tab)
+    assert site.last_read()["stop"] == "more documents than total"
+    docs = [doc(1), doc(2), doc(3)]
+    site.collect_documents(Tab(Bank({ACCOUNT: docs}), [list_call(page_size=2)]))
+    read = site.last_read()
+    assert read["stop"] == ""
+    assert [p["new_ids"] for p in read["pages"]] == [2, 1]
+    assert read["date_forms"] == {"plain_date": 3}
+
+
+def test_every_list_stop_the_site_raises_names_its_kind_in_words_of_its_own():
+    import ast
+    from paperpull_core import failure
+    tree = ast.parse(Path(site.__file__).read_text(encoding="utf-8"))
+    stops = [node.exc for node in ast.walk(tree)
+             if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call)
+             and getattr(node.exc.func, "id", "") == "ListStopped"]
+    assert len(stops) >= 12
+    for call in stops:
+        kind = [k.value for k in call.keywords if k.arg == "kind"]
+        assert kind and isinstance(kind[0], ast.Constant), ast.unparse(call)
+        assert failure._only_safe(kind[0].value) == kind[0].value
+    for cls in (site.NoListCall, site.NoReadFlag):
+        assert failure._only_safe(cls("x").kind) == cls("x").kind != ""
+
+
+def test_every_form_name_leaves_in_a_failure_file_as_it_was_written():
+    from paperpull_core import words
+    forms = {site.id_form(v) for v in (None, "", "4021938401", "a" * 65, "40.21", 7)}
+    forms |= {site.date_form(v) for v in (None, "2026-10-31", "2026-10-31T09:14:00",
+                                          "2026-10-31T09:14:00+01:00", "31.10.2026",
+                                          "1761868800000", "Okt 2026", 1761868800000)}
+    assert len(forms) == 11
+    for form in forms:
+        for part in form.split("_"):
+            assert words.shape(part) == part, form
+
+
+# -- review of 1eb34058: size, characters and lengths, and the page that stopped ----
+
+def test_each_page_entry_keeps_the_answers_own_size_and_the_accounts_place():
+    bank = Bank({ACCOUNT: [doc(1), doc(2), doc(3)],
+                 OTHER_ACCOUNT: [doc(7, account=OTHER_ACCOUNT)]})
+    site.collect_documents(Tab(bank, [list_call(page_size=2),
+                                      list_call(account=OTHER_ACCOUNT, page_size=2)]))
+    pages = site.last_read()["pages"]
+    assert [(p["account"], p["page_no"], p["documents"], p["size"], p["total"]) for p in pages] \
+        == [(1, 0, 2, 2, 3), (1, 1, 1, 1, 3), (2, 0, 1, 1, 1)]
+    assert site.last_read()["last_page"] == pages[-1]
+
+
+def test_an_answer_without_a_size_count_says_so():
+    class NoSize(Bank):
+        def answer(self, url):
+            res = Bank.answer(self, url)
+            res["json"]["size"] = "2"
+            return res
+    site.collect_documents(Tab(NoSize({ACCOUNT: [doc(1)]}), [list_call(page_size=2)]))
+    assert site.last_read()["pages"][0]["size"] is None
+
+
+def test_a_failure_file_names_the_characters_and_length_of_an_id_or_date_not_read(tmp_path):
+    docs = [doc(1), doc(2), doc(3)]
+    docs[0]["docId"] = "4021938402.v2"
+    bank = Bank({ACCOUNT: docs}, page_size=2)
+    app = _app(tmp_path, Tab(bank, [list_call(page_size=2)]), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    text, report = _failure(tmp_path)
+    read = report["extra"]["list_read"]
+    assert read["id_characters"] == {"letters": 1, "numbers": 1, "period": 1}
+    assert read["id_length"] == {"eleven_to_twenty": 1}
+    assert "date_characters" not in read
+    assert "4021938402" not in text and ".v2" not in text
+
+
+def test_a_date_of_another_form_is_described_by_its_characters():
+    docs = [doc(1), doc(2)]
+    for d in docs:
+        d["docDate"] = "Okt/2026+x_y=z"
+    with pytest.raises(site.ListStopped):
+        site.collect_documents(Tab(Bank({ACCOUNT: docs}), [list_call(page_size=2)]))
+    read = site.last_read()
+    assert read["stop"] == "no readable date"
+    assert read["date_characters"] == {"letters": 2, "numbers": 2, "forward_line": 2,
+                                       "plus": 2, "under_line": 2, "double_line": 2}
+    assert read["date_length"] == {"eleven_to_twenty": 2}
+
+
+def test_a_failure_file_keeps_the_page_that_stopped_a_long_list(tmp_path):
+    docs = [doc(n) for n in range(1, 26)]
+    bank = Bank({ACCOUNT: docs}, page_size=1)
+    bank.total[ACCOUNT] = 30
+    app = _app(tmp_path, Tab(bank, [list_call(page_size=1)]), "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    text, report = _failure(tmp_path)
+    read = report["extra"]["list_read"]
+    assert read["stop"] == "ended before total"
+    assert len(read["pages"]) == 20
+    assert read["last_page"] == {"account": 1, "page_no": 25, "page_size": 1, "documents": 0,
+                                 "size": 0, "total": 30, "new_ids": 0}
+
+
+def test_every_character_and_length_name_leaves_as_it_was_written():
+    from paperpull_core import words
+    names = {n for n, _ in site._CHARACTER_CLASSES} | {n for _, n in site._LENGTHS}
+    names |= {"letters", "numbers", "other", "over_sixty_four", "last_page", "account",
+              "size", "id_characters", "id_length", "date_characters", "date_length"}
+    for name in names:
+        for part in name.split("_"):
+            assert words.shape(part) == part, name
