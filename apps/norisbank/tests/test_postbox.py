@@ -1,5 +1,6 @@
 """Offline regression for row-bound downloads and unread messages."""
 from io import BytesIO
+import json
 from pathlib import Path
 import sys
 
@@ -26,7 +27,7 @@ def row(key, *, unread=False):
     </db-list-row></cirrus-file-row>"""
 
 
-def test_run_downloads_only_the_read_row_from_its_own_menu(tmp_path):
+def test_run_downloads_only_the_read_row_from_its_own_menu(tmp_path, monkeypatch):
     document = BytesIO()
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
@@ -72,13 +73,21 @@ def test_run_downloads_only_the_read_row_from_its_own_menu(tmp_path):
             page = browser.new_page(accept_downloads=True)
             page.route("**/*", serve)
             page.goto(site.BASE + "/#" + site.POSTBOX + "test")
-            norisbank_docs.run(page, tmp_path, discover=True)
+            cfg = tmp_path / "config.json"
+            cfg.write_text(json.dumps({
+                "owner": "Example", "output_dir": str(tmp_path),
+                "profile_dir": str(tmp_path / "profile"), "min_pdf_bytes": 100,
+                "delay_min_seconds": 0, "delay_max_seconds": 0,
+            }), encoding="utf-8")
+            monkeypatch.setattr(norisbank_docs.App, "page", lambda self: page)
+            assert norisbank_docs.main(["--config", str(cfg), "--discover"]) == 0
             assert requests == []
-            norisbank_docs.run(page, tmp_path)
-            norisbank_docs.run(page, tmp_path)
+            arguments = ["--config", str(cfg), "--all", "--yes"]
+            assert norisbank_docs.main(arguments) == 0
+            assert norisbank_docs.main(arguments) == 0
             assert page.locator('[data-test="unreadBadge"]').count() == 1
         finally:
             browser.close()
 
     assert requests == [site.BASE + "/document-read.pdf"]
-    assert len(list(tmp_path.glob("*.pdf"))) == 1
+    assert len(list(tmp_path.rglob("*.pdf"))) == 1
