@@ -629,6 +629,12 @@ class App:
                 # run stops here, with nothing recorded against this one.
                 self.list_changed(stop)
             except Exception as e:
+                # Playwright does not export TargetClosedError from its public API.
+                if type(e).__name__ == "TargetClosedError":
+                    tabs.stop(self, [
+                        "The Sparkasse Pforzheim Calw browser tab or window closed.",
+                        "Everything downloaded so far is saved. Sign in again, then press Resume.",
+                    ])
                 # Named by its kind and date, never by its key, which holds
                 # its title, and the error by its kind, never its words.
                 log.error("Failed on the %s of %s (%s, %s)", doc.category or "document",
