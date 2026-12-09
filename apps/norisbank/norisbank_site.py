@@ -40,7 +40,7 @@ def is_safe_url(url: str) -> bool:
 
     The check itself lives in the core, so all of them answer the same way.
     This app keeps the hosts, which is the part that really is its own."""
-    return _host_allows(url, ALLOWED_HOSTS)
+    return _host_allows(url, ALLOWED_HOSTS, subdomains=False)
 
 
 # ---------------------------------------------------------------------------
