@@ -288,7 +288,7 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
     try:
         try:
             pressing.click(page, item, css='[role="menuitem"]', what="Download the document PDF",
-                           words=words, timeout=30000)
+                           words=words)
         except pressing.TurnedOff:
             return False
         deadline = time.monotonic() + 20
