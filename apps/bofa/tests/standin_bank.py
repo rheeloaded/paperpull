@@ -406,6 +406,9 @@ class Bank:
         self.list_status = 200
         # Given, the accountList an asked-for answer names, else ACCOUNTS.
         self.later_accounts = None
+        # True, an asked-for answer marks only the account it was asked for
+        # as selected, as GalmWing saw the bank answer (PR #288).
+        self.selects_the_asked = False
         # Given, what an asked-for answer says of itself, from its body.
         self.years_for = None        # -> its yearList
         self.status_for = None       # -> its status
@@ -568,6 +571,9 @@ class Bank:
             if self.list_status != 200:
                 return {"status": self.list_status, "url": url, "json": None}
             got = answer(self.answer_list(body), self.later_accounts)
+            if self.selects_the_asked:
+                got["accountList"] = [dict(a, selected=a.get(KEY) == body.get(KEY))
+                                      for a in got["accountList"]]
             if self.years_for:
                 got["yearList"] = self.years_for(body)
             if self.status_for:

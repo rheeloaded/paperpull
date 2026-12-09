@@ -468,7 +468,40 @@ class Fixed(str):
 # ---------------------------------------------------------------------------
 
 _RUN = re.compile(r"[^\W_]+|\s+|.", re.S)
+# An address, a part before an @ of letters, digits and . + - _, and a host of
+# two labels or more after it. _emails finds what this pattern's sub would, an
+# address at the first place one can begin after the last one, without trying
+# the pattern from every character of a long run, which took seconds.
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_EMAIL_HOST_RE = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+_EMAIL_LOCAL_RE = re.compile(r"[\w.+-]")
+
+
+def _emails(text: str) -> str:
+    """Every address as EMAIL, the same as _EMAIL_RE.sub. A match can begin
+    only in the run of address characters right before an @, and from any
+    place in that run it reaches the same @ and the same host, so the first
+    place in the run not already taken by the last address is where it
+    begins. Each @ is read once and each character a few times at most."""
+    out = []
+    done = 0          # where the text not yet written begins
+    at = text.find("@")
+    while at != -1:
+        begin = at
+        while begin > done and _EMAIL_LOCAL_RE.match(text[begin - 1]):
+            begin -= 1
+        host = _EMAIL_HOST_RE.match(text, at + 1) if begin < at else None
+        if host:
+            out.append(text[done:begin])
+            out.append(EMAIL)
+            done = host.end()
+            at = text.find("@", done)
+        else:
+            at = text.find("@", at + 1)
+    out.append(text[done:])
+    return "".join(out)
+
+
 _MONEY_RE = re.compile("[$%s%s]" % (chr(0x20ac), chr(0x00a3))
                        + r"\s?-?\d[\d,]*(?:\.\d+)?")
 
@@ -622,7 +655,7 @@ def _hex_chains(text: str) -> list:
             if any(c.isdigit() for c in m.group()) and any(c.isalpha() for c in m.group())]
 
 
-def _is_hex_id(tok: str) -> bool:
+def is_hex_id(tok: str) -> bool:
     """Letters and digits mixed, every one a hex digit, 3f2a or be99. An
     identifier, never a word, so none of its letters may be read as one
     (#254, "be" of a GUID kept as a word of the list)."""
@@ -630,17 +663,191 @@ def _is_hex_id(tok: str) -> bool:
             and any(c.isalpha() for c in tok))
 
 
+def _whole(text: str) -> str:
+    """Every digit as 9 and every other letter or numeral as a, a Roman
+    numeral or a fraction too, and any other character kept."""
+    return "".join("9" if c.isdigit() else "a" if c.isalnum() else c for c in text)
+
+
+# A word kept beside a number in an identifier's place is three letters at
+# least. A word of two (be, on, at, id) turns up inside an id by chance, and
+# ON12AT34 kept both of its words.
+_WORD_BESIDE_A_NUMBER = 3
+
+# A run of digits this long is an account's or a document's number. Glued to
+# a word, statement12345678, the whole token is that number's.
+_LONG_DIGITS = 6
+
+# A run of letters this long in mixed case, cut by its capitals into short
+# pieces and not all words of the list, is a token, base64 or one like it,
+# and is shaped whole however many long words it happens to spell.
+_LONG_LETTERS = 16
+
+# Base64 and its URL form, joined by + - or _ and ending in = at most twice,
+# with a capital, a small letter and a digit somewhere in it.
+_BASE64_RE = re.compile(r"(?<![A-Za-z0-9+=_-])[A-Za-z0-9+_-]{16,}={0,2}(?![A-Za-z0-9+=_-])")
+
+# Runs of letters and digits joined by one - _ or . each, a reference, a
+# file's name without its kind, a host, a GUID of any group sizes.
+_CHAIN_RE = re.compile(r"(?<![^\W_])[^\W_]+(?:[-_.][^\W_]+)+(?![^\W_])")
+
+
+def _base64_spans(text: str, vocab: frozenset) -> list:
+    """Where the base64 tokens stand. A span whose every part between its
+    + - and _ is plain (_plain_part) is words and a number written as a
+    constant, YEAR_ENDING_STATEMENT_v1, and is left to the rest."""
+    return [m.span() for m in _BASE64_RE.finditer(text)
+            if any(c.isupper() for c in m.group()) and any(c.islower() for c in m.group())
+            and any(c.isdigit() for c in m.group())
+            and not all(_plain_part(p, vocab) for p in re.split(r"[-_+]", m.group().rstrip("="))
+                        if p)]
+
+
+# The units a short number of ours is written with, wait_5s, timeout_30ms,
+# 2x, page2of5.
+_UNITS = frozenset(("s", "ms", "x", "of"))
+
+# A number in a key of ours is two digits at most.
+_KEY_DIGITS = 2
+
+_UNIT_PART_RE = re.compile(r"\d{1,%d}(?:%s)?" % (_KEY_DIGITS, "|".join(sorted(_UNITS))))
+
+
+def _key_of_ours(pieces: list) -> bool:
+    """Whether a run of letters and digits is a key of ours rather than an
+    identifier, words of the list and numbers of two digits at most, each
+    number with a unit or none, documentId2, page2of5, row2Id. A word of
+    two letters counts only when it is one that joins others (_JOINERS) and
+    a word of three letters or more stands beside it, so ON12AT34 is an id.
+    pieces are _token's, a hex word against a number already unknown."""
+    worded = False
+    after_digit = False
+    for piece, known in pieces:
+        if known is None:
+            if len(piece) > _KEY_DIGITS:
+                return False
+            after_digit = True
+            continue
+        if after_digit and piece in _UNITS:
+            pass
+        elif not known:
+            return False
+        elif len(piece) >= _WORD_BESIDE_A_NUMBER:
+            worded = True
+        elif piece.lower() not in _JOINERS:
+            return False
+        after_digit = False
+    return worded
+
+
+def _base64_letters(tok: str) -> bool:
+    """A long run of letters that reads as base64 rather than words written
+    together. Its capitals cut it into pieces mostly one or two letters long,
+    QmFzZVNjcmlw, where a name in code, insertAdjacentHTML, has long ones."""
+    if len(tok) < _LONG_LETTERS or tok.isupper() or tok.islower():
+        return False
+    pieces = _camel(tok)
+    short = sum(1 for p in pieces if len(p) <= 2)
+    return short >= 3 and short * 2 >= len(pieces)
+
+
+def _plain_part(part: str, vocab: frozenset) -> bool:
+    """Whether one part of a chain is a number alone or words of the list,
+    each three letters at least, so the chain is words and a number rather
+    than an identifier. statement_2031-02 is, acct-be-99 is not. A word of
+    the list written with its digit, v1 or 2xx, is the list's own and is
+    plain at any length (eob.v1.summary, status_2xx)."""
+    if part.isdigit():
+        return True
+    if len(part) == 1:
+        # One letter, the R of 1099-R, is shaped as a letter in any case.
+        return True
+    if part.lower() in vocab and any(c.isdigit() for c in part):
+        return True
+    if sum(c.isalpha() for c in part) < _WORD_BESIDE_A_NUMBER:
+        return False
+    if part.lower() in vocab:
+        return True
+    # Words written together, listIdCard, or words and a short number, page2,
+    # as _token keeps them. Its rule for letters and digits mixed holds a
+    # word beside a number to three letters at least.
+    return _token(part, vocab) == re.sub(r"\d", "9", part)
+
+
+def _id_chains(text: str, vocab: frozenset) -> list:
+    """Where the chains with a digit stand that are identifiers, any part of
+    which is not plain (_plain_part). A chain of words and a number, a
+    file's name or a date, is left to be shaped token by token. A file's
+    kind at the end, .pdf, is no part of the identifier and stays out."""
+    spans = []
+    for m in _CHAIN_RE.finditer(text):
+        a, b = m.span()
+        chain = m.group()
+        stem, dot, ext = chain.rpartition(".")
+        if dot and stem and ext.lower() in EXTENSIONS:
+            chain, b = stem, b - len(ext) - 1
+        if any(c.isdigit() for c in chain) and not _plain_chain(re.split(r"[-_.]", chain), vocab):
+            spans.append((a, b))
+    return spans
+
+
+def _one_case(text: str) -> bool:
+    """Letters written the way a word is, small, capitals or capitalized,
+    never the mixed case of a random id, tOP or CYPm."""
+    letters = "".join(c for c in text if c.isalpha())
+    return bool(letters) and (letters.islower() or letters.isupper() or letters.istitle())
+
+
+def _plain_chain(parts: list, vocab: frozenset) -> bool:
+    """Every part plain. A short word that joins others, the id of
+    order-action-0-select-id, and a short number with its unit, the 2s of
+    after_click_2s, are plain beside a part that is a word of three letters
+    or more with no digit, and never in a chain of short words and numbers
+    alone, ON-12-AT-34.
+
+    A part with no digit that keeps no letter, the ERR and PROTOCOL of
+    ERR_HTTP2_PROTOCOL_ERROR, leaves as its shape either way. It is plain
+    when the chain's words and its numbers are both ours, a word written in
+    one case beside it, a word with a short number among its parts (HTTP2)
+    and every other part with a digit such a word or a number alone. An
+    id's random parts, aWD-V9-CYPm or QFWKHF-THE-93, never are."""
+    def worded(p):
+        return (p.isalpha() and len(p) >= _WORD_BESIDE_A_NUMBER and _plain_part(p, vocab)
+                and _token(p, vocab) != "a" * len(p))
+
+    def ours_with_a_digit(p):
+        letters = sum(c.isalpha() for c in p)
+        return p.isdigit() or (letters >= _WORD_BESIDE_A_NUMBER and _one_case(p)
+                               and _plain_part(p, vocab))
+
+    has_word = any(worded(p) for p in parts)
+    with_a_digit = [p for p in parts if any(c.isdigit() for c in p)]
+    numbers_ours = (has_word and any(worded(p) and _one_case(p) for p in parts)
+                    and any(not p.isdigit() for p in with_a_digit)
+                    and all(ours_with_a_digit(p) for p in with_a_digit))
+    return all(_plain_part(p, vocab)
+               or (has_word and (p.lower() in _JOINERS or _UNIT_PART_RE.fullmatch(p)))
+               or (numbers_ours and not any(c.isdigit() for c in p)
+                   and set(_token(p, vocab)) == {"a"})
+               for p in parts)
+
+
 def _token(tok: str, vocab: frozenset) -> str:
     """One run of letters and digits. Kept whole when it is a word of the
     list, or its letters are all words of the list (statementDate,
     page2, acct123Summary), with every digit a 9 either way. Otherwise each
     letter part is shaped unless it is a word of the list long enough not
-    to turn up inside an id by chance. A hex identifier (_is_hex_id) is
-    always shaped whole."""
+    to turn up inside an id by chance.
+
+    An identifier is always shaped whole and keeps no word of the list
+    (#254). A hex identifier (is_hex_id), a run of letters and digits mixed
+    unless its letters are words of the list of three letters or more and
+    its number is short, and a long run of letters in mixed case that is not
+    all words of the list."""
     if tok.lower() in vocab:
         return tok
-    if _is_hex_id(tok):
-        return "".join("9" if c.isdigit() else "a" for c in tok)
+    if is_hex_id(tok):
+        return _whole(tok)
     pieces = []
     for run in re.findall(r"[^\W\d_]+|\d+", tok):
         if run[0].isdigit():
@@ -656,6 +863,21 @@ def _token(tok: str, vocab: frozenset) -> str:
                 0 <= j < len(pieces) and pieces[j][1] is None for j in (i - 1, i + 1)):
             pieces[i] = (piece, False)
     whole = all(known for _, known in pieces if known is not None)
+    digits = [p for p, known in pieces if known is None]
+    if digits and len(digits) < len(pieces):
+        # Letters and digits mixed. Words and a short number, page2 or
+        # acct123Summary, a number and its unit, 30000ms, or an identifier,
+        # shaped whole.
+        unit = len(pieces) == 2 and pieces[0][1] is None and (
+            pieces[1][1] or pieces[1][0] in _UNITS)
+        if _key_of_ours(pieces) or (unit and len(pieces[0][0]) < _LONG_DIGITS):
+            return re.sub(r"\d", "9", tok)
+        if (not whole or any(len(p) >= _LONG_DIGITS for p in digits)
+                or (not unit and any(known and len(p) < _WORD_BESIDE_A_NUMBER
+                                     for p, known in pieces))):
+            return _whole(tok)
+    elif not digits and not whole and _base64_letters(tok):
+        return _whole(tok)
     out = []
     for piece, known in pieces:
         if known is None:
@@ -683,14 +905,16 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
     # Inside a longer string a letter alone is an initial, and is shaped.
     if len(text.strip()) == 1 and text.strip().isalpha():
         return text.strip() if collapse else text
-    text = _EMAIL_RE.sub(EMAIL, text)
+    text = _emails(text)
     text = _MONEY_RE.sub(AMOUNT, text)
     vocab = _vocabulary(words, private, base)
-    # A greeting's name and a GUID are shaped whole, whatever their words.
-    # Marked once by position, so a page of a thousand dates costs one pass
-    # rather than every token against every span.
+    # A greeting's name, a GUID, an identifier joined by - _ or . and a
+    # base64 token are shaped whole, whatever their words. Marked once by
+    # position, so a page of a thousand dates costs one pass rather than
+    # every token against every span.
     whole = bytearray(len(text))
-    for a, b in _greeted(text) + _hex_chains(text):
+    for a, b in (_greeted(text) + _hex_chains(text) + _id_chains(text, vocab)
+                 + _base64_spans(text, vocab)):
         whole[a:b] = b"\x01" * (b - a)
     out = []
     before = ""        # the token before this one, as the page wrote it
@@ -829,6 +1053,11 @@ _MAX_COUNT = 100000
 _MAX_DEPTH = 200
 _MAX_ITEMS = 1000
 _MAX_TEXT = 500
+# A string is cut to this before it is shaped, so a long one costs no more
+# than a short one. Shaping can shorten a string (an address becomes
+# <email>, spaces run together), so the cut is well past _MAX_TEXT and what
+# is kept after shaping is the same.
+_MAX_READ = 4 * _MAX_TEXT
 
 
 # How shape_tree reads a string. FULL keeps every word on KNOWN, for a file
@@ -881,7 +1110,7 @@ def _tree(value, words: frozenset, depth: int, mode: str):
             return None
         return max(0, min(int(value), _MAX_COUNT)) if value.is_integer() else None
     if isinstance(value, str):
-        return (shape_label(value, words) if mode == LABEL else shape(value, words))[:_MAX_TEXT]
+        return _text(value, words, mode)
     if isinstance(value, dict):
         out = {}
         for k, v in list(value.items())[:_MAX_ITEMS]:
@@ -901,7 +1130,26 @@ def _tree(value, words: frozenset, depth: int, mode: str):
     import dataclasses
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return _tree(dataclasses.asdict(value), words, depth + 1, mode)
-    text = str(value)
+    return _text(str(value), words, mode)
+
+
+def _text(text: str, words: frozenset, mode: str) -> str:
+    """One string of a file, cut to _MAX_READ, shaped, and cut to _MAX_TEXT.
+    A token the first cut would split is read to its end, so the front of an
+    id, the be of be12x, is never shaped as a word of its own. A token that
+    runs on past another _MAX_READ is written letter for letter instead
+    (_whole), so the cost stays bounded and no word of it is kept."""
+    shape_it = shape_label if mode == LABEL else shape
+    if len(text) > _MAX_READ:
+        rest = re.match(r"\S*", text[_MAX_READ:_MAX_READ * 2 + 1]).group()
+        if len(rest) <= _MAX_READ:
+            text = text[:_MAX_READ] + rest
+        else:
+            head = text[:_MAX_READ]
+            cut = re.search(r"\S+\Z", head)
+            before = shape_it(head[:cut.start()], words) if cut else shape_it(head, words)
+            tail = _whole(cut.group()) if cut else ""
+            return ((before + " " if before and tail else before) + tail)[:_MAX_TEXT]
     return (shape_label(text, words) if mode == LABEL else shape(text, words))[:_MAX_TEXT]
 
 

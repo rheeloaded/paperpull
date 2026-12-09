@@ -2,7 +2,8 @@
 
 When the site changes, repair this file only.
 
-STATUS, BUILT FROM A RECORDING (#170), not yet run on an account. MelleD's
+STATUS, BUILT FROM A RECORDING (#170). MelleD's first run of 0.74.0 on
+2026-12-08 saved documents with the mailbox opened by hand. MelleD's
 recording of 2026-12-02 kept the shapes of every call the mailbox makes and
 never a value. What it shows, and all this file relies on:
 
@@ -24,9 +25,10 @@ never a value. What it shows, and all this file relies on:
   the document read, even one already read. So opening a document changes
   the account. MelleD saw the unread mark go once a document was opened.
 
-How this reads it. The person leaves their tab on the mailbox. The tab is
-reloaded once and the page's own GetMailbox answer is heard, never asked
-for. No GraphQL call is ever sent from here, and no mutation. A document is
+How this reads it. The person leaves a signed-in tab on the site. A tab
+already on the mailbox is reloaded once, and any other is taken there by
+the address of the site's own mailbox link (mailbox_address), and the
+page's own GetMailbox answer is heard during that load, never asked for. No GraphQL call is ever sent from here, and no mutation. A document is
 taken only when its own row says read is true. An unread one is counted and
 said as waiting to be opened in Scalable first, and is never fetched, since
 whether fetching its file marks it read is not something the recording can
@@ -44,20 +46,23 @@ withdrawals, a cash account and a paid subscription.
   Strictly READ-ONLY. No function here clicks, types, selects, submits a
   form or confirms a dialog. The navigations are opening the sign-in page,
   in a tab this run opened itself, when no tab of the person's is on
-  Scalable Capital's site, and reloading the person's own tab while it is
-  on the mailbox. The guard below is what Record marks each control a
+  Scalable Capital's site, loading the mailbox in the person's own
+  signed-in tab by the address its own mailbox link gives, on that tab's
+  host, and reloading that tab while it is on the mailbox. A tab on a
+  sign-in page or showing a check is never moved. The guard below is what Record marks each control a
   person pressed against. Every host but scalable.capital and its
   subdomains is refused, and a document's file is asked only of the
   mailbox tab's own host.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from paperpull_core import intake
 from paperpull_core.characters import whole_json
@@ -85,7 +90,8 @@ NOT_MAPPED = ""
 
 # The mailbox, by the end of its path, the one part of it the recording
 # kept as a word. The part before it is kept only as a shape, so the app
-# never opens the mailbox by its address and the person leaves a tab there.
+# never writes the mailbox's address down and reads it from the site's own
+# mailbox link instead (mailbox_address).
 MAILBOX_PATH_RE = re.compile(r"/mailbox/?$")
 # The page's GraphQL calls, by the end of their path, on the mailbox tab's
 # own host.
@@ -315,6 +321,69 @@ def _host(url: str) -> str:
     return host_of(url)
 
 
+# The page's own links, read and never pressed, each as its resolved
+# address and its words.
+_LINKS_JS = r"""() => Array.from(document.querySelectorAll('a[href]')).slice(0, 3000).map(a => [
+  String(a.href || ''),
+  String(a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+  String(a.getAttribute('aria-label') || '').trim().slice(0, 120)])"""
+
+
+def _refused_words(name: str) -> bool:
+    """Whether a link's words are ones the guard refuses to act on."""
+    return bool(FORBIDDEN_CONTROL_RE.search(name) or SETTINGS_CONTROL_RE.search(name)
+                or AUTH_CONTROL_RE.search(name))
+
+
+def mailbox_address(page) -> str:
+    """The mailbox's address as the site's own navigation link gives it,
+    read from the page and never pressed (#170).
+
+    Every recording reached the mailbox by a link of the site's menu, an
+    address on the same host whose path ends in /mailbox, that opened in the
+    same tab. Its first part was kept only as a shape, so it is never written
+    down here and is read from the link instead. Only an https address on
+    the tab's own host, itself on scalable.capital, whose path ends in
+    /mailbox, is taken, and not one whose words the guard refuses. Raises
+    NotThere when the page links to no mailbox, or to more than one."""
+    try:
+        base = page.url or ""
+    except Exception:
+        raise NotThere("the tab could not say where it is") from None
+    if not is_safe_url(base):
+        raise NotThere("the tab is not on Scalable Capital's site")
+    try:
+        links = page.evaluate(_LINKS_JS)
+    except Exception:
+        links = []
+    host = _host(base)
+    found = []
+    for item in links if isinstance(links, list) else []:
+        if not isinstance(item, list) or len(item) != 3:
+            continue
+        href, words, label = (x if isinstance(x, str) else "" for x in item)
+        if _refused_words(words) or _refused_words(label):
+            continue
+        # The mailbox by its own address alone. A link to the same mailbox
+        # with a query or a fragment, a letter in it say, is the same
+        # mailbox, and only the plain address is loaded.
+        try:
+            parts = urlsplit(href)
+        except ValueError:
+            continue
+        address = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        if (not is_safe_url(address) or _host(address) != host
+                or not MAILBOX_PATH_RE.search(parts.path or "")):
+            continue
+        if address not in found:
+            found.append(address)
+    if not found:
+        raise NotThere("the page shows no link to the mailbox")
+    if len(found) > 1:
+        raise NotThere("the page links to more than one mailbox")
+    return found[0]
+
+
 def mailbox_items(body) -> List[int]:
     """Where in a GraphQL request body GetMailbox is asked, as places in its
     batch. A body that is one call, not a batch, is a batch of one."""
@@ -389,6 +458,42 @@ def parse_date(value) -> str:
     return _berlin(utc).date().isoformat()
 
 
+def row_days(value) -> list:
+    """Every day a document of this row may print as its own, the day
+    parse_date reads first, or [] for a date this app does not read.
+
+    A day alone is that day only. A time is one moment, and a document made
+    near midnight, as a night's run makes tax certificates and notices, can
+    print the day that moment was in UTC rather than in Germany (#170). So a
+    time with a zone is also the day it was in UTC, and a time with no zone,
+    the day it says, is also the day it would be in Germany were it UTC. Two
+    days at most, and the second only within two hours of midnight."""
+    first = parse_date(value)
+    if not first:
+        return []
+    text = value.strip()
+    m = _ISO_TIME.match(text)
+    if not m:
+        return [first]
+    when = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                    int(m.group(4)), int(m.group(5)), int(m.group(6) or 0))
+    zone = m.group(7)
+    if zone and zone != "Z":
+        sign = 1 if zone[0] == "+" else -1
+        digits = zone[1:].replace(":", "")
+        when = when - sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+    utc = when.replace(tzinfo=timezone.utc)
+    other = utc.date().isoformat() if zone else _berlin(utc).date().isoformat()
+    return list(dict.fromkeys([first, other]))
+
+
+def date_form(value) -> dict:
+    """What a row's date holds, as yes or no, for a failure file."""
+    text = value.strip() if isinstance(value, str) else ""
+    m = _ISO_TIME.match(text)
+    return {"row_has_time": bool(m), "row_has_zone": bool(m and m.group(7))}
+
+
 def title_of(file_name) -> str:
     """A document's title from its file name, the extension and the
     underscores gone."""
@@ -405,6 +510,15 @@ def account_label(account_id: str) -> str:
     return "Account %s" % tail if tail else ""
 
 
+def account_ref(account_id: str) -> str:
+    """Which account a document is of, by the whole id the mailbox answers
+    for it, as a hash. Two accounts whose ids end alike share a label but
+    never a ref. Kept in this install's own records only."""
+    if not account_id:
+        return ""
+    return hashlib.sha256(account_id.encode("utf-8")).hexdigest()[:16]
+
+
 class Mailbox:
     """The mailbox as one GetMailbox answer gave it. `rows` holds every
     document the answer named, as the app reads it. `counts` holds counts
@@ -413,6 +527,7 @@ class Mailbox:
     def __init__(self, account_id: str, portfolios: set, rows: List[dict], host: str):
         self.account_id = account_id
         self.account = account_label(account_id)
+        self.account_ref = account_ref(account_id)
         self.portfolios = portfolios
         self.rows = rows
         self.host = host
@@ -488,6 +603,8 @@ def read_mailbox(item, host: str = "") -> Mailbox:
         rows.append({
             "document_id": ident,
             "date": day,
+            "days": row_days(doc.get("date")),
+            "form": date_form(doc.get("date")),
             "title": title_of(doc.get("fileName")),
             "path": path if isinstance(path, str) else "",
             "state": read_state(doc),
@@ -520,16 +637,29 @@ def forget() -> None:
     _heard.clear()
 
 
-def hear(page, wait_ms: Optional[int] = None) -> Mailbox:
+def hear(page, wait_ms: Optional[int] = None, reach: bool = False) -> Mailbox:
     """Reload the person's mailbox tab and read the page's own GetMailbox
     answer. Nothing is pressed and nothing is sent from here. Raises
-    NotThere, SessionExpired or ListStopped."""
+    NotThere, SessionExpired or ListStopped.
+
+    A signed-in tab on another page of the site is taken to the mailbox
+    with `reach`, by the address the page's own mailbox link gives
+    (mailbox_address), loaded in that tab, and the list is heard during that
+    one load (#170). Only the start of a Discover or a Resume asks for it. A
+    list heard again during a run never moves a tab the person took
+    elsewhere, it stops. A tab on a sign-in page, or one showing a code or a
+    check, is never moved."""
     wait_ms = HEAR_MS if wait_ms is None else wait_ms
     if looks_signed_out(page):
         raise SessionExpired("the tab shows a sign-in page")
+    address = ""
     if not on_mailbox(page):
-        raise NotThere("the tab is not on the mailbox")
-    host = _host(page.url or "")
+        if not reach:
+            raise NotThere("the tab is not on the mailbox")
+        if detect_security_challenge(page):
+            raise NotThere("the tab shows a check to answer first")
+        address = mailbox_address(page)
+    host = _host(address or page.url or "")
     got = {}
 
     def on_response(r):
@@ -567,11 +697,18 @@ def hear(page, wait_ms: Optional[int] = None) -> Mailbox:
     page.on("response", on_response)
     try:
         try:
-            page.reload(wait_until="domcontentloaded", timeout=wait_ms)
+            if address:
+                log.info("opening the mailbox by the page's own link")
+                page.goto(address, wait_until="domcontentloaded", timeout=wait_ms)
+            else:
+                page.reload(wait_until="domcontentloaded", timeout=wait_ms)
         except Exception as e:
-            log.info("the mailbox did not reload: %s", type(e).__name__)
+            log.info("the mailbox did not load: %s", type(e).__name__)
         waited = 0
         while waited < wait_ms and not any(k in got for k in ("answer", "refused", "status", "unread")):
+            # A sign-in page in its place asks for nothing, so the wait ends.
+            if looks_signed_out(page):
+                break
             page.wait_for_timeout(250)
             waited += 250
     finally:
@@ -607,7 +744,7 @@ def heard(page, fresh: bool = False) -> Mailbox:
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None,
-                      none_off_the_mailbox: bool = False) -> List[dict]:
+                      none_off_the_mailbox: bool = False, reach: bool = False) -> List[dict]:
     """Every document of the account the mailbox shows that its own row says
     is read, within `keep`, a test of a year, when one is given. Unread
     documents and ones whose row does not say are left out and counted
@@ -620,7 +757,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
     off and stops there."""
     if none_off_the_mailbox and not on_mailbox(page):
         return []
-    box = hear(page)
+    box = hear(page, reach=reach)
     out = []
     left_out = 0
     for r in box.rows:
@@ -630,7 +767,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
             left_out += 1
             continue
         out.append({"document_id": r["document_id"], "date": r["date"], "title": r["title"],
-                    "account": box.account})
+                    "account": box.account, "account_ref": box.account_ref})
     _heard["counts"] = dict(box.counts, out_of_scope=left_out, taken=len(out))
     return out
 
@@ -640,6 +777,13 @@ def listed_account() -> str:
     names it, or "" when none was heard."""
     box = _heard.get("box")
     return box.account if box is not None else ""
+
+
+def listed_account_ref() -> str:
+    """The account the mailbox heard last answered for, as account_ref
+    names it, or "" when none was heard."""
+    box = _heard.get("box")
+    return box.account_ref if box is not None else ""
 
 
 def last_counts() -> dict:
@@ -680,9 +824,14 @@ SAVED, GONE, STILL_UNREAD, OTHER_ACCOUNT, OFF_HOST, REFUSED, TOO_LARGE, NOT_A_PD
 
 
 class Fetched:
-    def __init__(self, outcome: str, data: bytes = b""):
+    """A fetch's outcome, its bytes, and for a file had the days its row's
+    date may be printed as (row_days) and what that date held (date_form)."""
+
+    def __init__(self, outcome: str, data: bytes = b"", days=(), form=None):
         self.outcome = outcome
         self.data = data
+        self.days = list(days)
+        self.form = dict(form or {})
 
 
 def file_address(page, path: str) -> str:
@@ -710,11 +859,14 @@ def _ask_file(page, url: str) -> dict:
     return r
 
 
-def document_bytes(page, *, document_id: str, date: str, account: str) -> Fetched:
+def document_bytes(page, *, document_id: str, date: str, account: str,
+                   account_ref: str = "") -> Fetched:
     """One read document's file, asked for only while the mailbox heard in
     this run still lists it under its id, on its date, for its account, and
     says it is read. Raises NotThere, SessionExpired or ListStopped for the
-    mailbox, which every later document reads too.
+    mailbox, which every later document reads too. The account is compared
+    by `account_ref` when the record holds one, and by its label only for a
+    record kept before refs were.
 
     A file refused with a 401, a 403 or a redirect has the mailbox heard
     again (paperpull_core.refused). A session that has ended is refused the
@@ -722,7 +874,7 @@ def document_bytes(page, *, document_id: str, date: str, account: str) -> Fetche
     refusal this document's own, and it fails alone."""
     from paperpull_core import refused
     box = heard(page)
-    if box.account != account:
+    if (box.account_ref != account_ref) if account_ref else (box.account != account):
         return Fetched(OTHER_ACCOUNT)
     row = box.row(document_id)
     if row is None or row["date"] != date or row["other_portfolio"]:
@@ -754,13 +906,20 @@ def document_bytes(page, *, document_id: str, date: str, account: str) -> Fetche
         return Fetched(FAILED)
     if not data.startswith(b"%PDF-"):
         return Fetched(NOT_A_PDF)
-    return Fetched(SAVED, data)
+    return Fetched(SAVED, data, days=row.get("days") or [row["date"]], form=row.get("form"))
 
 
 # -- what a document says ----------------------------------------------------------
 
 GERMAN_MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
                  "September", "Oktober", "November", "Dezember")
+# A month written short in a German letter, each with and without its point.
+GERMAN_SHORT = (("Jan",), ("Feb", "Febr"), ("Mär", "Mrz"), ("Apr",), ("Mai",),
+                ("Jun",), ("Jul",), ("Aug",), ("Sep", "Sept"), ("Okt",), ("Nov",), ("Dez",))
+# An account kept in English may be written to in English. Named months
+# only, never 03/04/2031, which reads as two days.
+ENGLISH_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+                  "September", "October", "November", "December")
 
 
 def date_forms(iso: str) -> list:
@@ -778,27 +937,82 @@ def date_forms(iso: str) -> list:
            "%02d. %s %04d" % (day.day, month, day.year)]
     if "ä" in month:
         out += [v.replace("ä", "ae") for v in out[4:6]]
+    # A month written short, "4. Mär. 2031" or "04. Mrz 2031".
+    for short in GERMAN_SHORT[day.month - 1]:
+        for dot in (".", ""):
+            out += ["%d. %s%s %04d" % (day.day, short, dot, day.year),
+                    "%02d. %s%s %04d" % (day.day, short, dot, day.year)]
+    # English, day first or month first, the month whole or short.
+    english = ENGLISH_MONTHS[day.month - 1]
+    for name in dict.fromkeys((english, english[:3])):
+        out += ["%d %s %04d" % (day.day, name, day.year),
+                "%02d %s %04d" % (day.day, name, day.year),
+                "%s %d, %04d" % (name, day.day, day.year),
+                "%s %02d, %04d" % (name, day.day, day.year)]
     return list(dict.fromkeys(v.lower() for v in out))
 
 
 SHOWS_ITS_DAY, NOT_ITS_DAY, UNREADABLE = "shows_its_day", "not_its_day", "unreadable"
 
+# A comma or point between a letter and a digit, as a letter's "München,
+# 15.02.2026" reads when its text comes out of the PDF without the space.
+# A date with a comma or point right before it is never taken as a date of
+# its own (core identity.on_its_own), which keeps "1.23" out of "31.23", so
+# the point or comma is set apart from the digit here, and only after a
+# letter. "1,03.03.2031" stays a longer number.
+_GLUED_AFTER_A_WORD = re.compile(r"(?<=[^\W\d_])([,.])(?=\d)")
 
-def check_day(data: bytes, iso: str) -> str:
-    """Whether the PDF prints the row's own day, as a date of its own and
-    day first. UNREADABLE for a PDF with too little text to tell."""
+
+def _text_of(data: bytes) -> Optional[str]:
+    """A PDF's text, lowercased with a word's comma or point set apart from
+    a digit after it, or None when too little of it can be read."""
     from paperpull_core import identity, pdf_reader
     from paperpull_core.characters import whole_characters
     try:
         text = whole_characters("\n".join(pdf_reader.page_texts(data, 5)))
     except Exception:
-        return UNREADABLE
+        return None
     low = (text or "").lower()
     if len(low.strip()) < identity.MIN_TEXT:
+        return None
+    return _GLUED_AFTER_A_WORD.sub(r"\1 ", low)
+
+
+def _prints(low: str, iso: str) -> bool:
+    from paperpull_core import identity
+    return any(identity.on_its_own(v, low) for v in date_forms(iso))
+
+
+def check_day(data: bytes, iso: str, also=()) -> str:
+    """Whether the PDF prints the row's own day, `iso`, or one of the `also`
+    days its row's moment may be printed as (row_days), as a date of its own
+    and never month first. UNREADABLE for a PDF with too little text to
+    tell."""
+    low = _text_of(data)
+    if low is None:
         return UNREADABLE
-    if any(identity.on_its_own(v, low) for v in date_forms(iso)):
+    if any(_prints(low, day) for day in dict.fromkeys([iso, *also])):
         return SHOWS_ITS_DAY
     return NOT_ITS_DAY
+
+
+def day_report(data: bytes, iso: str, form=None) -> dict:
+    """For the failure file of a document in Manual Review, yes or no only.
+    Whether its text was read, whether it prints the day before or after
+    its row's, and what the row's date held. Never a date or a word."""
+    out = {"text_read": False, "prints_day_before": False, "prints_day_after": False}
+    out.update(form or {})
+    low = _text_of(data)
+    try:
+        day = datetime.strptime(iso, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return out
+    if low is None:
+        return out
+    out["text_read"] = True
+    out["prints_day_before"] = _prints(low, (day - timedelta(days=1)).isoformat())
+    out["prints_day_after"] = _prints(low, (day + timedelta(days=1)).isoformat())
+    return out
 
 
 def path_counts(page) -> dict:

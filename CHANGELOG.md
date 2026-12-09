@@ -9,6 +9,302 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-08
+
+Republic Services now lists and downloads invoices, CHECK24 starts as a
+first shell, and each account can carry a name of your own in file names.
+A gap known to stay empty can be accepted in the panel. Chase, AT&T,
+Amazon, Bank of America, BBVA, PayPal, Scalable Capital, Consorsbank,
+Fidelity Direct, Hanseatic Bank, Santander and Sparkasse Pforzheim Calw
+get fixes, most of them from failure files and pull requests testers sent
+in after 0.74.0. The Windows installer and zip follow once the new signing
+certificate is in place.
+
+### Added
+
+- **Republic Services lists and downloads invoices (#286, thanks
+  @crazyhorse90210).** The first shell is now a downloader, built from a
+  recording of the invoice list and one invoice. Sign in, open the page
+  that lists your invoices and leave it showing. Discover reads the
+  invoice table that tab shows, each row by its invoice number, date and
+  amount, and stops with nothing recorded when a row cannot be read. The
+  one control ever pressed is an invoice's own number link. Its PDF is
+  taken from the tab that link opens, only at an Amazon S3 address of the
+  shape recorded for Republic Services' document storage that names that
+  same invoice number, then
+  checked against every listed invoice, so a PDF of another invoice goes to
+  Manual Review and is never filed. The tab is closed and any download it
+  began is deleted. A control for more or older invoices is not pressed
+  yet, so only the invoices the page shows are read, and the run says so.
+  Login says Success only when the invoices show. Not run against an
+  account yet.
+- **A gap you know cannot be filled can be accepted in the panel (#283,
+  thanks @OberstK).** An account's page lists each possible gap with
+  Accept beside Look for them, and a window several series share lists
+  each series with its own Accept. After you confirm, the panel stops
+  warning about that stretch of dates in that one series, and the account
+  no longer shows Possible gap for it. Nothing is deleted or downloaded.
+  Any other gap still shows, and so does this one if its dates change. A
+  gap that is filled is forgotten the next time you accept or undo a gap
+  on that account, so it shows again if it ever comes back. Accepted gaps
+  are listed on the same page with Undo. tools/status.py still lists them.
+  It works for every provider and in PaperPull Server, and matters most for DKB and the
+  others whose runs can never settle a gap on their own.
+- **CHECK24, a first shell for a tester (#290, thanks @GiuseppeGroth).**
+  Add it from the panel, sign in with Open sign-in window, and press Record
+  steps (More, then Get help) for one trip to a document. That recording is
+  what the real app is built from. The shell opens the Kundenbereich the
+  request names, kundenbereich.check24.de, in a browser profile of its own
+  and does nothing more. It presses nothing on the site and acts only on
+  check24.de. Discover, Pilot and Run All say it is not built yet and stop,
+  and Resume says nothing has been listed yet, so nothing is listed or
+  downloaded. Login names a sign-in page or a check and never says you are
+  signed in. Its guard reads German and English and refuses canceling a
+  contract, switching a tariff or a provider, taking out or booking a new
+  one, paying or changing how a contract is paid, reporting a claim, and
+  changing settings. Port 9339, the person's own Edge or Chrome first.
+- **A name of your own for each account in file names (#281, thanks
+  @appchamp).** `"account_aliases"` in a config.json gives each account,
+  named as the site lists it, the name `{account}` writes in a file naming
+  pattern, so one pattern files every provider's cards alike. Only the
+  name changes, so nothing is downloaded again, and Rename moves the files
+  saved before. An account the map leaves out keeps its site name. A map
+  with an entry that cannot be a folder's name, or that gives two accounts
+  one name, stops the run and says which entry by its place, never by
+  name. A run says by count when an entry names no account the provider
+  listed, when an account it lists for the first time has no alias, and
+  when an alias is also another unaliased account's name. Import history
+  carries the map with the file naming pattern, and a person added later
+  starts without it. See
+  [file naming](docs/file-naming.md#a-name-of-your-own-for-each-account).
+
+### Fixed
+
+- **Chase no longer waits out the row timeout on a card year it already
+  knows is empty (#256, thanks @id628).** A year before a card was opened
+  read as empty in 0.74.0, but only after about 13 seconds of waiting for
+  rows, so seven such years took about 90 seconds of a run. The wait now
+  ends once Chase's own answer for that card and that year has said there
+  is no statement for about two and a half seconds, with no row drawn.
+  Every check from 0.73.0 and 0.74.0 still ties the answer to the card and
+  the year, rows that are drawn still win, and a card with no statement in
+  any year, or a run on December 31 or January 1, still stops as before.
+- **AT&T keeps the bill history to one account and dates only bill buttons
+  (#287, thanks @watling777).** The history answers heard while the history
+  page loads were all taken for the account in focus, whatever account each
+  one named. When they name more than one account, none of them is used now,
+  and the bills showing on the page are read instead. On the page, a button
+  with a period on it that is not a bill, ahead of the bills, set the year
+  for every bill after it, so each could be dated a year out. Only a button
+  that reads as a bill is dated now, in Discover and in Download alike.
+- **Amazon names a German order by what it holds (#207, thanks @MelleD).**
+  A file's name says what kind of purchase it was, taken from keywords
+  matched against each item's title. Every keyword was English, and an
+  amazon.de title stays German even when the page is asked for in English,
+  so every amazon.de order was named Mixed Purchases, one item or many.
+  German product words now lead to the same names English ones do, such as
+  Personal Care, Bedding, Pet Supplies, Headphones or Vacuum Cleaner. The
+  name is still only one of the app's own fixed labels, never a word of the
+  title. Words for who a product is for or the occasion, such as für
+  Mädchen or Geburtstagsgeschenk, do not decide the name, and an accessory
+  such as a Staubsaugerbeutel is not named as the appliance it fits. An
+  order whose items match nothing is still Mixed Purchases and is
+  offered in Review Names, and files already saved keep their names until
+  renamed there.
+- **Amazon looks once below the oldest year its period menu offers (#282,
+  thanks @OberstK).** The walk back through the years ended at that oldest
+  year and took the order list as read whole, so a menu that left out older
+  years with orders would have hidden them. When that oldest year has
+  orders, the year below it is now opened once and only looked at. An
+  order placed before the menu's oldest year shows the menu is short, and
+  the walk reads on until the first year with none. Anything else, a page
+  that does not draw or one that shows newer orders, ends the walk where it
+  ended before, with nothing stopped and nothing recorded.
+- **Bank of America checks each account's list the way the bank really
+  answers it (#276 and PR #288, thanks @GalmWing for finding out).** When
+  the statements page shows every account at once, the bank's answer for one
+  account marks only that account as selected. A list is now taken as an
+  account's only when its answer marks exactly that account, and an answer
+  marking every account, or another one, stops the run. Being marked alone
+  no longer confirms an account by itself. An account none of whose lists
+  held a statement, such as a loan that only gets notices, is taken as one
+  with none only when another account's list of the same year held
+  statements of its own, which shows the bank chose each list by the
+  account. Otherwise the run stops, and its failure file says how many
+  accounts were read, how many were not confirmed and how many had their
+  own statements. Discover says how many accounts it took as having none.
+- **Bank of America saves a combined statement once (PR #288, thanks
+  @GalmWing).** A combined checking and savings statement is listed under
+  both accounts with one document id, and the bank gives the same PDF for
+  either. It was recorded and saved once per account. It is now recorded
+  once, under the first of those accounts in the bank's own order, named
+  for every account it covers, with the other accounts' names taken from
+  account_aliases when set, downloaded once and skipped as saved on later
+  runs. The other accounts still count as listed, so account_aliases and
+  account_documents_dirs never say their entries name no account. A
+  statement a 0.74.0 run already saved for one account is not saved again
+  for the other, Download again included, and the record 0.74.0 kept takes
+  the combined name the next time it is listed. A file saved already keeps
+  its name until Rename.
+- **BBVA reads the Postfach again when the bank refuses a long half-year
+  (PR #292 and #278, thanks @MelleD).** BBVA refuses a list request for a
+  second half-year of 184 days, so Discover in 0.74.0 stopped and listed
+  nothing. A half-year longer than 181 days is now read as two
+  windows that meet on one day, as half-years do, from @MelleD's own fix,
+  and a message on any of those days is listed once. An empty window the
+  bank answers with HTTP 204 is read as empty on its first page only, and
+  a 204 anywhere else still stops the list. Documents of the kind BBVA
+  calls MARCONI, which have no PDF address known to work, are never
+  downloaded. Each run names them by date and subject to download from
+  the Postfach by hand, and they do not make the run fail.
+- **The notice of an account new to the account map is no longer lost
+  (#280, #201, thanks @appchamp).** A listing that stopped after it gave
+  records a new account name made that name count as seen, so the next
+  whole listing said nothing of it. The names known at the end of the last
+  listing read whole are now kept, as digests salted for each output
+  folder and never as names, in `account-names.json`, and a new name is
+  compared with those. It is said on three runs at most rather than one,
+  so a run that was missed does not lose it, and no more once the map
+  names it.
+- **PayPal tells its own error page from a sign-in page and stops with a
+  clear message and a failure file (#284).** On a German personal account
+  the statements address showed PayPal's page saying it cannot be loaded
+  for now. Login called that a success, and Discover stopped with no file
+  in the Diagnostics folder. Now that page, in German or English, is
+  recognized as PayPal's own error page and never as a sign-in page or a
+  security check. When the tab shows that page and the statements list
+  does not come, Login and Discover stop once. A download that does not
+  come on that page asks for the list once more and stops only if the list
+  does not come either. Otherwise that one statement is marked failed as
+  before and the run goes on. Each stop says to open the monthly statements
+  by hand and try again, leaves out any part of the address that could come
+  from the account, and writes a failure file of counts and shapes.
+  Diagnose marks the page in its file. The page is never loaded again in a
+  loop. A page that carries those words in a notice and still hands over
+  its list counts as signed in at Login, is listed at Discover, and has its
+  statements downloaded. A sign-in page, a 401 or a 403 is still a session
+  that ended, whatever words the tab shows. A list refused
+  on a signed-in page and a stop on another PayPal page now write a failure
+  file too. Thanks to @OberstK for the report.
+- **Scalable Capital tells apart two accounts whose ids end alike, and its
+  stop after three refused documents leaves its own reason in the failure
+  file (#170, thanks @MelleD).** Each listed document was noted with a tag
+  of the last four letters of its account's id, so two accounts of one
+  sign-in ending alike looked like one. Documents are now noted with a hash
+  of the whole id, kept in this install's own records, and one noted before
+  this is given the hash the next time the mailbox lists it. The first
+  refused document already wrote the run's one failure file, so the stop
+  that asks for a recording never reached one. That stop now writes its own
+  failure file, and the failure file of a document not taken says why in
+  words it can hold rather than as an unnamed step.
+- **Scalable Capital opens the mailbox itself and files a tax certificate or
+  a notice that prints its own day (#170, thanks @MelleD).** A run, and a
+  Resume, now takes a signed-in Scalable tab to the mailbox by the address
+  of the mailbox link in Scalable's own menu, read from the page and never
+  pressed, on the tab's own host only. Only the start of a run moves the
+  tab, so a tab you take elsewhere during a run stops it rather than being
+  taken back. A tab on a sign-in page or showing a check is never moved, and a page with no mailbox link or two different
+  ones stops and asks you to open it. Some tax certificates and notices went
+  to Manual Review though they print the mailbox's day. A letter's
+  "München, 04.03.2026" was refused when the PDF's text lost the space
+  after the comma, a month written short or in English was not known, and
+  a document made near midnight may print the day that moment was in UTC.
+  All three now count, and a PDF that prints another day still goes to
+  Manual Review, its failure file saying as yes or no whether it prints the
+  day before or after. The app's README now says a run leaves every unread
+  document unread, and how a sub-account is read and filed.
+- **Consorsbank no longer counts on several accounts adding up in one tab
+  (#178, thanks @MelleD).** Whether opening a second account's Online-Archiv
+  keeps the first one's has not been seen, so the run's advice now says to
+  run once for each account when it names fewer accounts than were opened.
+- **A Consorsbank list that does not add up now says which check stopped
+  it (#178, thanks @MelleD).** The first runs on 0.74.0 stopped on the
+  first page of the Online-Archiv list with "the list stopped partway", and
+  the failure file could not say why. It now names the check, a document
+  id it cannot read, more documents than the list's total, or no date it
+  can read, with the page's counts and the form of the ids and dates in
+  words of the app's own, never a value. The stop says plainly that
+  nothing was saved or changed at the bank and what to send. Every check
+  stays as strict as before.
+- **Fidelity Direct no longer stops on a timestamp or a linked account in
+  the mailbox answer (#208, PR #285, thanks @MelleD).** A key such as
+  lastUpdated, lastLogin or linkedAccount was read as one that may name a
+  next page, so a harmless answer stopped every run. A key that may name a
+  page, lastPage, isLast, lastSeenId, lastUpdatedId, links or nextLink,
+  still stops the list, and now so do skip, startIndex, marker, since and
+  seek.
+- **Hanseatic Bank no longer has the four known issues 0.74.0 shipped with
+  (#176, #277, thanks @MelleD).** A row opened once more after you approve
+  the bank's second confirmation keeps its file when both opens deliver,
+  and two downloads of one open no longer send the file saved before them
+  to Manual Review. A row that shows a period is dated by the period's end,
+  and a PDF that prints none of the dates its Postbox entry shows, nor the
+  month its title names, goes to Manual Review rather than being filed.
+  That check only catches a PDF printing none of those dates, and a
+  neighboring month's statement can still pass it. A second copy of a row
+  opened again is let go only when it is that row's file byte for byte. The
+  Pilot report shows each document's kind and never its title.
+- **Santander 1Plus Visa Card opens the Postbox itself (#291, thanks
+  @MelleD).** A run on a signed-in Openbank page other than the Postbox
+  stopped while reading the list, so the Postbox had to be opened by hand
+  first. The run now sends that tab to the Postbox by its address on
+  meine.openbank.de, presses nothing on the way, and waits until the dated
+  rows have loaded and stopped changing before it reads them. A sign-in page
+  that shows up instead stops the run at once and says to sign in, and a
+  Postbox set to another tab or a filter stops it with what to choose.
+  Diagnose still reads only the page you left open.
+- **Sparkasse Pforzheim Calw presses a Postfach page button once more when
+  the first press never began, and every press that does not go through
+  says what it was waiting on (#175).** On 0.71.0, with the longer press
+  from #244, a page turn still did not go through in 30 seconds, and the
+  listing stopped before any download. Playwright had not pressed yet, as
+  it was still waiting for the button to show, hold still, turn on, come on
+  screen or come out from under something. Now the button is scrolled to,
+  the page gets a few seconds, and the button is pressed once more with
+  every check of the first press, but only while the page still shows the
+  page it showed before. A page that by then shows the page asked for is
+  read as it is, so a first press that landed late never skips a page. A
+  press Playwright may have begun is never made again. In every app, the
+  failure file and the Diagnose survey of a press that does not go through
+  now name what Playwright waited on in one word of PaperPull's own, never
+  anything the page wrote. Thanks to @MelleD for both files and for the
+  earlier fix.
+- **A shared file shapes every kind of identifier whole (#254, thanks
+  @dertbv for spotting the "be" a GUID kept).** 0.72.0 shaped a hex group
+  and a GUID whole, but other identifiers were still shaped word by word,
+  so a word of the list inside one was kept, "X7statementQ9" as
+  a9statementa9 and "acct-be-99" as it was. A run of letters and digits
+  mixed, a long run of digits glued to a word, a base64 token and a token
+  joined by - _ or . that holds a digit now leave as their shape whole,
+  keeping only their separators, in every recording, Diagnose file and
+  failure file, and in the host a refusal line names when a label is a
+  long hex id. Words and a short number, page2, statement_2031-02.pdf,
+  30000ms and Page 2 of 5, read as before.
+- **The panel's own notes in an account folder never travel to another
+  install.** The gaps you accept, the documents you have checked, when an
+  account was last checked and the folders documents were filed in are
+  kept beside an account's records and name its accounts. A repo checkout
+  used to make installs could copy them into a new one, and git could
+  offer them for a commit. Neither happens now.
+- **Hanseatic Bank opens the Postbox itself, files service notices as
+  messages, and shows no Possible gap for them (#277, thanks @MelleD).**
+  After you sign in, and after the bank's second confirmation or a second
+  sign-in, the bank shows a page other than the Postbox, and a run stopped
+  there until you opened the Postbox and started it again. A run now presses
+  the page's own Postbox link, only a link to the Postbox itself on the
+  bank's site that the app's guard passes, and carries on. When opening a
+  document takes the browser to the bank's sign-in or a code page, the run
+  waits up to three minutes for you to finish it, typing and pressing
+  nothing there, and then goes on from the Postbox. A Servicemitteilung
+  or other Mitteilung is saved as a message, in Mitteilungen, named by its
+  kind and date, never by the number in its title. Only Kontoauszug and card
+  statement series are looked at for a Possible gap, so a run of notices no
+  longer shows months missing. Any app can now name the kinds that come as a
+  series (`gap_series` in its AppSpec), and an app that names none is checked
+  as before, for every person's account. Tax words win over Mitteilung, so
+  an Ertragsmitteilung stays a tax document. The README now says that
+  opening a message marks it read.
+
 ## [0.74.0] - 2026-12-07
 
 Five new apps for German accounts, Scalable Capital, Consorsbank, Santander,

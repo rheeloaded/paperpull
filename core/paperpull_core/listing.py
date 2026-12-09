@@ -53,13 +53,18 @@ a card that said "checked" after one said something nobody had done (#148).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import secrets
+import string
 import textwrap
 
+from .characters import whole_json
 from .run_reporting import ListNotRead, under_panel
-from .storage import (atomic_write_json, now_iso, spec, unmapped_new_accounts,
-                      unmatched_account_folders)
+from .storage import (aliases_on_unaliased_accounts, atomic_write_json, now_iso, spec,
+                      unaliased_new_accounts, unmapped_new_accounts,
+                      unmatched_account_aliases, unmatched_account_folders)
 
 COMPLETE = "complete"
 STOPPED = "stopped"
@@ -71,6 +76,14 @@ WHOLE_AT = "whole_at"
 # install whose listing stopped under an older version still has it, and
 # its first Resume reads the list again as that version's would have.
 OLD_MARK = ".discovery-unfinished"
+
+# Beside the note, the account names known at the end of the last listing
+# read whole, each as a digest salted for this output folder and never as
+# the name, and how many listings have said a new one the account map does
+# not name (#280 review).
+NAMES_FILE = "account-names.json"
+# How many listings read whole say such a name before it counts as known.
+TIMES_SAID = 3
 
 log = logging.getLogger(__name__)
 
@@ -187,7 +200,10 @@ def read_whole(app) -> None:
     nothing about the rest, so a scoped listing puts back what the note
     said before it began, and no note when there was none."""
     _say_unmatched_folders(app)
-    _say_new_accounts(app)
+    _say_unmatched_aliases(app)
+    unmapped, unaliased = _new_unnamed(app, _new_account_names(app))
+    _say_new_accounts(unmapped)
+    _say_new_unaliased(unaliased)
     if not scoped(app):
         at = now_iso()
         _write(app, {"complete": True, "at": at, WHOLE_AT: at})
@@ -227,35 +243,200 @@ def _say_unmatched_folders(app) -> None:
              % (which, spec().provider))
 
 
-def _say_new_accounts(app) -> None:
-    """Say once, on the run it first appears, when this listing gave its
-    records an account name that no record held before and that the
-    account map does not name (#201, #280). A site that renames an account
-    lists its documents under the new name, and the entry for the old name
-    matches the old records, so the check above stays quiet. An app that
-    keys a record by the document's id keeps the old name in the old
-    records, so only the new name shows the rename, and it shows in every
-    app however it keys its records. A name any record held before never
-    draws this, so a closed or quiet account says nothing, and neither does
-    a first listing, which has no name to compare with. By count, never by
-    name, and never the reason a listing fails."""
+def _say_unmatched_aliases(app) -> None:
+    """Say when an entry of account_aliases (#281) names no account the
+    app has listed, the sign of an account the site renamed, whose files
+    would otherwise quietly carry the site's new name. By count, never by
+    the account's name or its alias, and never the reason a listing
+    fails, as _say_unmatched_folders says it of the account map."""
+    try:
+        records = getattr(getattr(app, "discovery", None), "data", None) or {}
+        unmatched, entries = unmatched_account_aliases(records.values())
+    except Exception as e:
+        log.info("could not compare account_aliases with the list: %s", e)
+        return
+    if unmatched:
+        which = ("The name in account_aliases is for" if entries == 1 else
+                 "%d of the %d names in account_aliases are for" % (unmatched, entries))
+        _say("%s no account %s has listed, so such an account's files carry the name "
+             "the site gives it. A site that renamed an account is the most likely reason. "
+             "Write each account in the map as the Account column of the document index "
+             "has it." % (which, spec().provider))
+    try:
+        shared = aliases_on_unaliased_accounts(records.values())
+    except Exception as e:
+        log.info("could not compare account_aliases with the listed names: %s", e)
+        return
+    if shared:
+        which = ("A name in account_aliases is" if shared == 1 else
+                 "%d names in account_aliases are" % shared)
+        _say("%s also the name %s gives another account, one the map gives no name, so "
+             "the two accounts' files share a folder. Each file keeps a name of its own. "
+             "Give that account a name in the map too, or choose another name."
+             % (which, spec().provider))
+
+
+def _new_account_names(app):
+    """The account names the records held when this listing began and the
+    ones they hold now (the discovery store's finish_listing), or None when
+    that cannot be told. Asked once, since asking ends the store's note."""
     try:
         discovery = getattr(app, "discovery", None)
-        new = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
-        if not isinstance(new, set) or not new:
-            return
-        count = unmapped_new_accounts(app.paths, new)
+        got = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
     except Exception as e:
-        log.info("could not compare the new account names with the map: %s", e)
-        return
+        log.info("could not read the new account names: %s", e)
+        return None
+    return got if isinstance(got, tuple) and len(got) == 2 else None
+
+
+def _new_unnamed(app, got) -> tuple:
+    """How many new account names the account map does not name, and how
+    many account_aliases does not, as (unmapped, unaliased), from one
+    reading of the names known (_new_unknown). (0, 0) when it cannot be
+    told, and never the reason a listing fails."""
+    if got is None:
+        return 0, 0
+    try:
+        return _new_unknown(app, *got)
+    except Exception as e:
+        log.info("could not compare the new account names with the maps: %s", e)
+        return 0, 0
+
+
+def _say_new_unaliased(count: int) -> None:
+    """Say when the records hold an account name not known at the end of
+    the last listing read whole that account_aliases does not name (#281),
+    as _say_new_accounts says it of the account map, from the same names
+    known and on as many runs. The records keep every name ever listed, so
+    an entry for an account the site renamed goes on matching the old
+    records, and only the new name shows the rename. By count, never by
+    name."""
+    if count:
+        which = "An account" if count == 1 else "%d accounts" % count
+        _say("%s %s listed for the first time %s no name in account_aliases, so %s files "
+             "carry the name the site gives %s. If the site renamed an account the map "
+             "names, write its new name in the map as the Account column of the document "
+             "index has it. Said on %d runs at most, until the map names it."
+             % (which, spec().provider, "has" if count == 1 else "have",
+                "its" if count == 1 else "their", "it" if count == 1 else "them", TIMES_SAID))
+
+
+def _say_new_accounts(count: int) -> None:
+    """Say when the records hold an account name that was not known at the
+    end of the last listing read whole and that the account map does not
+    name (#201, #280). A site that renames an account lists its documents
+    under the new name, and the entry for the old name matches the old
+    records, so the check above stays quiet. An app that keys a record by
+    the document's id keeps the old name in the old records, so only the
+    new name shows the rename, and it shows in every app however it keys
+    its records. A name known before never draws this, so a closed or quiet
+    account says nothing, and neither does a first listing, which has no
+    name to compare with.
+
+    The names known are kept from one whole listing to the next
+    (_new_unknown), so a name a listing that stopped wrote is still new at
+    the next one read whole, and such a name is said on that listing and
+    the next ones until TIMES_SAID have said it or the map names it
+    (#280 review). By count, never by name."""
     if count:
         which = "An account" if count == 1 else "%d accounts" % count
         _say("%s %s listed for the first time %s not named in account_documents_dirs, so "
              "%s documents go to the documents folder. If the site renamed an account the map "
              "names, write its new name in the map as the Account column of the document "
-             "index has it. Said once, on this run only."
+             "index has it. Said on %d runs at most, until the map names it."
              % (which, spec().provider, "is" if count == 1 else "are",
-                "its" if count == 1 else "their"))
+                "its" if count == 1 else "their", TIMES_SAID))
+
+
+def _names_path(app):
+    return app.paths.last_listing.with_name(NAMES_FILE)
+
+
+# Salt and digests are small letters only, so no digit, capital or mark of
+# a value a test or a person looks for in the output folder ever shows in
+# them by chance.
+_LETTERS = string.ascii_lowercase
+
+
+def _salt() -> str:
+    return "".join(secrets.choice(_LETTERS) for _ in range(16))
+
+
+def _digest(salt: str, name: str) -> str:
+    raw = hashlib.sha256(("%s\n%s" % (salt, name)).encode("utf-8")).digest()
+    return "".join(_LETTERS[b % 26] for b in raw[:20])
+
+
+def _kept_names(app):
+    """The salt, the known digests and the times each pending one was said,
+    as the last listing read whole kept them, or None when there is no such
+    file or it cannot be read as one."""
+    try:
+        got = whole_json(json.loads(_names_path(app).read_text(encoding="utf-8")))
+    except Exception:
+        return None
+    if not isinstance(got, dict):
+        return None
+    salt, known, told = got.get("salt"), got.get("known"), got.get("told")
+    if not (isinstance(salt, str) and salt and isinstance(known, list)
+            and isinstance(told, dict)):
+        return None
+    if not all(isinstance(d, str) for d in known):
+        return None
+    if not all(isinstance(d, str) and isinstance(n, int) and not isinstance(n, bool)
+               for d, n in told.items()):
+        return None
+    return salt, set(known), dict(told)
+
+
+def _new_unknown(app, before: set, now: set) -> tuple:
+    """How many of the account names `now` the records hold were not known
+    at the end of the last listing read whole and are not in the account
+    map, and how many of them account_aliases does not name, as (unmapped,
+    unaliased). The names known are written down for the next listing.
+    Without a kept file (an install from before it was kept, or one that
+    cannot be read) the names known are those `before` the records held as
+    this listing started. A first listing, with no name before, says none.
+    A name is said until TIMES_SAID listings have said it, or both maps
+    name it (or have no entries), and is known after that."""
+    if not before and not now:
+        # No account name to keep, as for a receipt app.
+        return 0, 0
+    kept = _kept_names(app)
+    salt = kept[0] if kept else _salt()
+    unmapped = unaliased = 0
+    if not before:
+        known, told = {_digest(salt, n) for n in now}, {}
+    else:
+        if kept:
+            known, told = kept[1], kept[2]
+        else:
+            known, told = {_digest(salt, n) for n in before}, {}
+        pending = {}
+        for name in now:
+            d = _digest(salt, name)
+            if d in known:
+                continue
+            no_folder = bool(unmapped_new_accounts(app.paths, {name}))
+            no_alias = bool(unaliased_new_accounts({name}))
+            if not (no_folder or no_alias):
+                # Both maps name it, or neither has entries to name it.
+                known.add(d)
+                continue
+            unmapped += no_folder
+            unaliased += no_alias
+            times = told.get(d, 0) + 1
+            if times >= TIMES_SAID:
+                known.add(d)
+            else:
+                pending[d] = times
+        told = pending
+    try:
+        atomic_write_json(_names_path(app), {"salt": salt, "known": sorted(known),
+                                             "told": told})
+    except Exception as e:
+        log.info("could not keep the account names known: %s", type(e).__name__)
+    return unmapped, unaliased
 
 
 def last(app) -> str:

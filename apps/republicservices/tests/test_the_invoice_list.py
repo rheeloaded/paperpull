@@ -1,0 +1,558 @@
+"""Republic Services' invoice list and each invoice's PDF, read the way
+crazyhorse90210's recording showed them (#286).
+
+The list is a table whose first cell holds one link reading the invoice
+number, four digits, a dash and nine digits. Pressing it opens a tab at a
+presigned S3 address whose file name carries the number's thirteen digits.
+These tests hold the parsing, the guards and the run around them, with a
+stand-in tab. test_the_invoices_in_a_browser.py drives a real one.
+
+Every number, date, amount and address here is invented.
+"""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import republicservices_docs as app_mod
+import republicservices_site as site
+from paperpull_core import delivery, listing, run_reporting
+from paperpull_core.testkit import StrictDelivery, text_pdf
+
+ONE = "0412-001234567"
+TWO = "0412-001234568"
+THREE = "0412-001239999"
+BUCKET = "abc-docs-billing-123456789012-us-east-1"
+HOST = BUCKET + ".s3.us-east-1.amazonaws.com"
+
+
+def pdf_url(number=ONE, host=HOST, month="March", tail="?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+            "&X-Amz-Signature=0a1b2c&x-id=GetObject"):
+    digits = number.replace("-", "")
+    return ("https://%s/pdfs/2026/%s/2026_x_x12345678901_pdf_images2026/"
+            "301234567890_%s_20260315.pdf%s" % (host, month, digits, tail))
+
+
+# -- the one control pressed -------------------------------------------------
+
+def test_an_invoice_link_is_its_number_and_nothing_else():
+    assert site.is_invoice_button(ONE)
+    assert site.is_invoice_button(" %s \n" % ONE, ONE)
+    assert site.PRESS_GUARDS == (site.is_invoice_button,)
+
+
+@pytest.mark.parametrize("label", [
+    TWO, "", "Pay", "Pay %s" % ONE, "%s Pay now" % ONE, "0412001234567", "412-001234567",
+    "0412-00123456", "0412-0012345678", "Autopay", "Schedule a pickup", None, 412,
+])
+def test_anything_else_is_not_pressed(label):
+    assert not site.is_invoice_button(label, ONE)
+
+
+# -- the PDF address -----------------------------------------------------------
+
+def test_the_recorded_address_names_its_invoice():
+    assert site.invoice_of_pdf_url(pdf_url()) == "0412001234567"
+    assert site.is_invoice_pdf_url(pdf_url(), ONE)
+    assert site.is_invoice_pdf_url(pdf_url(month="December"), ONE)
+    assert not site.is_invoice_pdf_url(pdf_url(TWO), ONE)
+
+
+@pytest.mark.parametrize("url", [
+    pdf_url().replace("https://", "http://"),
+    pdf_url(host="abc-docs-billing-us-east-1.s3.us-east-1.amazonaws.com"),
+    pdf_url(host="abc-docs-billing-123456789012-us-east-1.s3.us-west-2.amazonaws.com"),
+    pdf_url(host=HOST + ".example.net"),
+    pdf_url(host="s3.amazonaws.com"),
+    pdf_url(host=HOST.replace(".s3.", ".s3-website.")),
+    pdf_url().replace(HOST, HOST + ":8443"),
+    pdf_url().replace(HOST, "user@" + HOST),
+    pdf_url() + "#page=2",
+    pdf_url(month="Marzo"),
+    pdf_url().replace("/pdfs/", "/docs/"),
+    pdf_url().replace("0412001234567", "041200123456"),
+    pdf_url().replace(".pdf?", ".html?"),
+    "https://www.republicservices.com/billing",
+    "", None,
+])
+def test_any_other_address_is_not_an_invoice(url):
+    assert site.invoice_of_pdf_url(url) == ""
+    assert not site.is_invoice_pdf_url(url, ONE)
+
+
+# -- a row's cells ---------------------------------------------------------------
+
+@pytest.mark.parametrize("text,iso", [
+    ("03/15/2026", "2026-03-15"), ("3/5/2026", "2026-03-05"), ("2026-03-15", "2026-03-15"),
+    ("Mar 15, 2026", "2026-03-15"), ("March 15, 2026", "2026-03-15"),
+    ("Sept 1, 2026", "2026-09-01"), ("Sep. 1 2026", "2026-09-01"),
+    ("02/30/2026", ""), ("13/01/2026", ""), ("$123.45", ""), ("Due 03/15/2026", ""), ("", ""),
+])
+def test_a_cell_is_a_date_only_when_it_is_one(text, iso):
+    assert site.cell_date(text) == iso
+
+
+@pytest.mark.parametrize("text,amount", [
+    ("$123.45", "$123.45"), ("$1,234.56", "$1,234.56"), ("123.45", "123.45"),
+    ("-$12.00", "-$12.00"), ("Paid", ""), ("03/15/2026", ""), ("$12", ""),
+])
+def test_a_cell_is_an_amount_only_when_it_is_one(text, amount):
+    assert site.cell_amount(text) == amount
+
+
+def state(*rows, tables=1, odd=0, pagers=0, password=0):
+    return {"rows": [{"number": n, "cells": list(c), "table": 0} for n, *c in rows],
+            "tables": tables, "odd": odd, "pagers": pagers, "password": password}
+
+
+GOOD = state((ONE, "03/15/2026", "$123.45"), (TWO, "$118.20", "02/15/2026"))
+
+
+def test_a_list_of_invoice_rows_reads_whole():
+    got = site.invoices_of(GOOD)
+    assert got.invoices == [site.Invoice(ONE, "2026-03-15", "$123.45"),
+                            site.Invoice(TWO, "2026-02-15", "$118.20")]
+    assert got.pager is False
+
+
+def test_a_row_without_an_amount_is_read():
+    got = site.invoices_of(state((ONE, "03/15/2026", "Paid")))
+    assert got.invoices == [site.Invoice(ONE, "2026-03-15", "")]
+
+
+@pytest.mark.parametrize("bad", [
+    state((ONE, "Paid", "$12.00")),                       # no date
+    state((ONE, "03/15/2026", "04/01/2026")),              # two dates
+    state((ONE, "03/15/2026", "$1.00"), (ONE, "02/15/2026", "$2.00")),   # one number twice
+    state((ONE, "03/15/2026", "$1.00"), tables=2),         # two tables
+    state((ONE, "03/15/2026", "$1.00"), odd=1),            # a row that is not an invoice
+    state(("0412-00123456", "03/15/2026", "$1.00")),       # a number of another shape
+    {"rows": None}, None, [],
+])
+def test_anything_unsure_stops_the_listing(bad):
+    with pytest.raises(site.ListStopped):
+        site.invoices_of(bad)
+
+
+def test_a_control_for_more_is_noted_and_never_a_stop():
+    assert site.invoices_of(dict(GOOD, pagers=1)).pager is True
+
+
+def test_the_failure_file_gets_kinds_of_cells_never_words():
+    shapes = site.cell_shapes(state((ONE, "03/15/2026", "Main St Hauling 42")))
+    assert shapes == [["date", "digits"]]
+
+
+# -- the list read off a tab -----------------------------------------------------------
+
+class Tab:
+    """A stand-in tab whose page script answers with `states` one after
+    another, the last again and again."""
+
+    def __init__(self, states, url="https://www.republicservices.com/billing", password=0):
+        self.states = list(states)
+        self.url = url
+        self.password = password
+        self.waited = 0
+
+    def evaluate(self, js, *a):
+        assert js == site._ROWS_JS
+        return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+
+    def wait_for_timeout(self, ms):
+        self.waited += ms
+
+    def locator(self, selector):
+        tab = self
+
+        class L:
+            def count(self):
+                return tab.password if "password" in selector else 1
+
+            def inner_text(self, timeout=None):
+                return "Billing"
+        return L()
+
+    def title(self):
+        return "Billing"
+
+    def is_closed(self):
+        return False
+
+
+def test_the_list_is_waited_for_and_read():
+    tab = Tab([state(), state(), GOOD])
+    rows = site.collect_documents(tab)
+    assert [r["item_id"] for r in rows] == [ONE, TWO]
+    assert rows[0] == {"title": "Invoice", "date": "2026-03-15", "account": "",
+                       "category": "Statement", "item_id": ONE, "amount": "$123.45",
+                       "href": ""}
+    assert tab.waited == 2 * site.POLL_MS
+    assert site.LAST["shown"] == 2 and site.LAST["pager"] is False
+
+
+def test_a_list_that_never_shows_is_no_list_and_no_empty_history():
+    tab = Tab([state()])
+    with pytest.raises(site.NoList):
+        site.collect_documents(tab)
+    assert tab.waited >= site.LIST_WAIT_MS
+
+
+def test_a_sign_in_page_is_signed_out_never_an_empty_list():
+    with pytest.raises(site.SessionExpired):
+        site.collect_documents(Tab([state(password=1)]))
+    with pytest.raises(site.SessionExpired):
+        site.collect_documents(Tab([GOOD], url="https://www.republicservices.com/login"))
+
+
+def test_a_tab_of_another_site_is_never_read():
+    with pytest.raises(site.NoList):
+        site.collect_documents(Tab([GOOD], url="https://www.example.com/billing"))
+
+
+def test_a_scoped_run_keeps_only_its_years():
+    rows = site.collect_documents(Tab([state((ONE, "03/15/2026", ""), (TWO, "12/15/2025", ""))]),
+                                  keep=lambda year: year == "2025")
+    assert [r["item_id"] for r in rows] == [TWO]
+
+
+def test_login_proof_is_the_list():
+    assert site.shows_invoices(Tab([GOOD]))
+    assert not site.shows_invoices(Tab([state()]))
+    assert not site.shows_invoices(Tab([state((ONE, "", ""))]))
+
+
+# -- the run ---------------------------------------------------------------------
+
+def _config(tmp_path, **more):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
+        "document_types": ["Statement"], "default_start_date": "",
+        "min_pdf_bytes": 2000, "max_path_length": 240,
+        "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5, **more,
+    }), encoding="utf-8")
+    return cfg
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    """The app's own main() against a stand-in tab, nothing started."""
+    monkeypatch.delenv(run_reporting.MARK_ENV, raising=False)
+    holder = {"tab": Tab([GOOD])}
+    monkeypatch.setattr(app_mod.App, "browser", lambda self: None)
+
+    def page(self):
+        self._work_page = holder["tab"]
+        self._staged = True
+        return holder["tab"]
+    monkeypatch.setattr(app_mod.App, "page", page)
+    monkeypatch.setattr(app_mod.App, "close", lambda self: None)
+    monkeypatch.setattr(app_mod.App, "check_session", lambda self, p: None)
+    monkeypatch.setattr(app_mod.App, "_on_its_site", lambda self: holder["tab"])
+    monkeypatch.setattr(app_mod.App, "write_failure", lambda self, *a, **k: None)
+
+    def go(*argv, **cfg):
+        return app_mod.main(["--config", str(_config(tmp_path, **cfg)), *argv])
+    go.holder = holder
+    go.out = tmp_path / "out"
+    return go
+
+
+def _known(out):
+    return json.loads((out / "discovery.json").read_text(encoding="utf-8"))
+
+
+def test_discover_records_each_invoice_by_its_number_and_calls_the_list_whole(run, capsys):
+    assert run("--discover") == 0
+    known = _known(run.out)
+    assert sorted(r["document_id"] for r in known.values()) == [ONE, TWO]
+    assert all(r["title"] == "Invoice" and r["category"] == "Statement" for r in known.values())
+    assert json.loads((run.out / "last-listing.json").read_text())["complete"] is True
+    assert "Read the 2 invoice(s)" in capsys.readouterr().out
+
+
+def test_a_page_with_a_control_for_more_is_recorded_and_not_noted_whole(run, capsys):
+    """The control is never pressed. The invoices shown are recorded, the
+    listing is not noted whole, and a Resume after it stops and asks for a
+    run that lists rather than calling the run finished."""
+    run.holder["tab"] = Tab([dict(GOOD, pagers=1)])
+    run("--discover")
+    assert len(_known(run.out)) == 2
+    assert json.loads((run.out / "last-listing.json").read_text())["complete"] is False
+    assert "does not\n   press yet" in capsys.readouterr().out
+
+
+def test_no_list_records_nothing_and_stops(run, capsys):
+    run.holder["tab"] = Tab([state()])
+    with pytest.raises(SystemExit):
+        run("--discover")
+    assert not (run.out / "discovery.json").exists() or _known(run.out) == {}
+    assert "does not show your invoices" in capsys.readouterr().out
+
+
+def test_a_list_it_cannot_read_records_nothing_and_stops(run, capsys):
+    run.holder["tab"] = Tab([state((ONE, "Paid", "$1.00"))])
+    with pytest.raises(SystemExit):
+        run("--discover")
+    assert not (run.out / "discovery.json").exists() or _known(run.out) == {}
+    assert "could not be read whole" in capsys.readouterr().out
+
+
+def test_login_says_success_only_when_the_invoices_show(run, capsys):
+    run("--login")
+    assert "Success" in capsys.readouterr().out
+    run.holder["tab"] = Tab([state()])
+    run("--login")
+    said = capsys.readouterr().out
+    assert "Success" not in said and "does not show your" in said
+
+
+def _taking(monkeypatch, pdf_for):
+    asked = []
+
+    def take(page, number, date, *, staged, dl_dir=None):
+        asked.append((number, date, staged))
+        return pdf_for(number)
+    monkeypatch.setattr(site, "take_invoice", take)
+    return asked
+
+
+def test_a_pilot_saves_each_invoice_its_pdf_names(run, monkeypatch):
+    asked = _taking(monkeypatch, lambda n: text_pdf(["Republic Services", "Invoice " + n]))
+    assert run("--pilot") == 0
+    assert sorted(asked) == [(ONE, "2026-03-15", True), (TWO, "2026-02-15", True)]
+    saved = sorted(p.name for p in (run.out / "Bills").glob("*.pdf"))
+    assert len(saved) == 2
+    progress = json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
+    assert {r["state"] for r in progress.values()} == {"Completed"}
+
+
+def test_a_pdf_of_another_listed_invoice_is_destroyed_and_goes_to_review(run, monkeypatch):
+    _taking(monkeypatch, lambda n: text_pdf(["Invoice " + (TWO if n == ONE else n),
+                                              "Invoice date 02/15/2026"]))
+    assert run("--pilot") == 1
+    progress = json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
+    states = {r["document_id"]: r["state"] for r in progress.values()}
+    assert states[ONE] == "Needs Manual Review"
+    assert states[TWO] == "Completed"
+    assert len(list((run.out / "Bills").glob("*.pdf"))) == 1
+
+
+def test_an_invoice_whose_link_is_turned_off_waits_and_the_run_goes_on(run, monkeypatch,
+                                                                      capsys):
+    asked = _taking(monkeypatch, lambda n: None if n == ONE else text_pdf(["Invoice " + n]))
+    assert run("--pilot") == 0
+    assert [a[0] for a in asked] == [ONE, TWO]
+    progress = json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
+    states = {r["document_id"]: r["state"] for r in progress.values()}
+    assert ONE not in states and states[TWO] == "Completed"
+    assert "turned off on the page - left for the next run" in capsys.readouterr().out
+
+
+def test_an_invoice_no_longer_listed_stops_the_run_with_the_list_unread(run, monkeypatch):
+    """The real take_invoice, on a list that no longer shows the invoice as
+    it was listed. Nothing is pressed for it or any later one."""
+    run("--discover")
+    run.holder["tab"] = Tab([state((TWO, "02/15/2026", "$118.20"))])
+    with pytest.raises(run_reporting.ListNotRead):
+        run("--resume")
+    assert json.loads((run.out / "last-listing.json").read_text())["complete"] is False
+    assert not (run.out / "progress.json").exists() or all(
+        r.get("state") != "Failed"
+        for r in json.loads((run.out / "progress.json").read_text()).values())
+
+
+def test_a_list_that_will_not_read_again_stops_the_run_with_the_list_unread(run, monkeypatch):
+    def take(page, number, date, *, staged, dl_dir=None):
+        raise site.ListStopped("an invoice row shows no date this app reads")
+    monkeypatch.setattr(site, "take_invoice", take)
+    with pytest.raises(SystemExit):
+        run("--pilot")
+    assert json.loads((run.out / "last-listing.json").read_text())["complete"] is False
+
+
+def test_delivery_is_strict_and_checks_against_every_listed_invoice(run, monkeypatch):
+    seen = []
+    real = delivery.place
+
+    def place(data, out_path, **kw):
+        seen.append(kw)
+        return real(data, out_path, **kw)
+    monkeypatch.setattr(delivery, "place", place)
+    _taking(monkeypatch, lambda n: text_pdf(["Invoice " + n]))
+    run("--pilot", "--max-docs", "1")
+    assert seen and seen[0]["strict"] is True
+    # The number alone, which no other invoice shares, so no pool mixes.
+    assert seen[0]["expect"].number == ONE and not seen[0]["expect"].date
+    assert [(r.number, r.date, r.total) for r in seen[0]["rivals"]] == [(TWO, "", "")]
+
+
+def test_the_real_download_path_hands_place_what_it_takes(run, monkeypatch):
+    spy = StrictDelivery().install(monkeypatch)
+    _taking(monkeypatch, lambda n: text_pdf(["Invoice " + n]))
+    assert run("--pilot", "--max-docs", "1") == 0
+    assert [c.name for c in spy.calls] == ["place"]
+    assert spy.calls[0].arguments["data"][:5] == b"%PDF-"
+    assert spy.calls[0].arguments["strict"] is True
+
+
+def test_nothing_is_pressed_when_the_browser_took_no_download_folder(run, monkeypatch, capsys):
+    """The real take_invoice refuses before it reads or presses anything."""
+    def page(self):
+        self._work_page = run.holder["tab"]
+        self._staged = False
+        return run.holder["tab"]
+    monkeypatch.setattr(app_mod.App, "page", page)
+    run("--discover")
+    pressed = []
+    monkeypatch.setattr(site.pressing, "click", lambda *a, **k: pressed.append(a))
+    with pytest.raises(run_reporting.ListNotRead):
+        run("--resume")
+    assert pressed == []
+    assert "download folder could not be set" in capsys.readouterr().out
+
+
+# -- the address asked once more, through the real redirects.get -------------------------
+
+class Client:
+    """A stand-in for the browser's request context, answering each get
+    with the next of `answers`, each (status, location or body)."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.asked = []
+
+    def get(self, url, **kw):
+        self.asked.append((url, kw))
+        status, more = self.answers.pop(0)
+        body = more if isinstance(more, bytes) else b""
+        location = more if isinstance(more, str) else ""
+
+        class Resp:
+            def __init__(self):
+                self.url, self.status = url, status
+                self.headers = {"location": location} if location else {}
+
+            def body(self):
+                return body
+
+            def dispose(self):
+                pass
+        return Resp()
+
+
+def _page_with(client):
+    class Page:
+        class context:
+            request = client
+    return Page()
+
+
+def test_the_address_asked_again_gives_its_pdf_and_follows_no_redirect():
+    pdf = text_pdf(["Invoice " + ONE])
+    client = Client((200, pdf))
+    assert site._pdf_bytes(_page_with(client), pdf_url(), []) == pdf
+    assert [kw.get("max_redirects") for _u, kw in client.asked] == [0]
+
+
+@pytest.mark.parametrize("where", [pdf_url(), pdf_url(TWO), "https://example.com/x.pdf"])
+def test_a_redirect_of_the_address_asked_again_gives_nothing(where):
+    client = Client((302, where), (200, text_pdf(["Invoice " + ONE])))
+    assert site._pdf_bytes(_page_with(client), pdf_url(), []) == b""
+    assert len(client.asked) == 1
+
+
+def test_an_answer_that_is_no_pdf_gives_nothing():
+    client = Client((200, b"<html>no</html>"))
+    assert site._pdf_bytes(_page_with(client), pdf_url(), []) == b""
+
+
+# -- the browser's own copy ---------------------------------------------------------------
+
+def test_what_a_press_wrote_is_deleted_and_nothing_else(tmp_path):
+    old = tmp_path / "old.pdf"
+    old.write_bytes(b"%PDF- old")
+    before = site._entries(tmp_path)
+    (tmp_path / "301234567890_x.pdf").write_bytes(b"%PDF- new")
+    (tmp_path / "half.pdf.crdownload").write_bytes(b"%PDF")
+    assert site._drop_browser_copies(tmp_path, before, wait_seconds=0.2) == 2
+    assert list(tmp_path.iterdir()) == [old]
+
+
+def test_an_exact_copy_of_the_bytes_taken_is_deleted_even_if_it_was_there(tmp_path):
+    data = b"%PDF- the invoice"
+    (tmp_path / "copy.pdf").write_bytes(data)
+    before = site._entries(tmp_path)
+    assert site._drop_browser_copies(tmp_path, before, data, wait_seconds=0.2) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_no_folder_means_nothing_to_delete():
+    assert site._drop_browser_copies(None, {}, b"x") == 0
+
+
+def test_a_file_held_open_is_tried_again_and_then_deleted(tmp_path, monkeypatch):
+    before = site._entries(tmp_path)
+    held = tmp_path / "301234567890_x.pdf"
+    held.write_bytes(b"%PDF- new")
+    tries = []
+    real = Path.unlink
+
+    def unlink(self, *a, **k):
+        tries.append(self.name)
+        if len(tries) < 3:
+            raise PermissionError("held by the browser")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(site, "sleep", lambda s: None)
+    assert site._drop_browser_copies(tmp_path, before, wait_seconds=0.2) == 1
+    assert len(tries) == 3 and not held.exists()
+
+
+def test_a_file_that_stays_held_is_said_without_its_name(tmp_path, monkeypatch, caplog):
+    before = site._entries(tmp_path)
+    (tmp_path / "301234567890_0412001234567_20260315.pdf").write_bytes(b"%PDF- new")
+
+    def unlink(self, *a, **k):
+        raise PermissionError("held by the browser")
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(site, "RETRY_SECONDS", 0.3)
+    caplog.set_level("INFO")
+    assert site._drop_browser_copies(tmp_path, before, wait_seconds=0.2) == 0
+    said = " ".join(r.getMessage() for r in caplog.records)
+    assert "1 file(s) the browser wrote for the press could not be deleted" in said
+    assert "0412" not in said and "301234567890" not in said
+
+
+def test_a_download_that_shows_late_is_waited_for(tmp_path, monkeypatch):
+    before = site._entries(tmp_path)
+    late = tmp_path / "late.pdf"
+    calls = []
+
+    def sleep(seconds):
+        calls.append(seconds)
+        if len(calls) == 3:
+            late.write_bytes(b"%PDF- late")
+    monkeypatch.setattr(site, "sleep", sleep)
+    assert site._drop_browser_copies(tmp_path, before, began=True) == 1
+    assert not late.exists()
+
+
+def test_two_invoices_of_one_date_and_kind_are_told_apart_in_the_pilot_report(
+        run, monkeypatch, capsys):
+    run.holder["tab"] = Tab([state((ONE, "03/15/2026", "$1.00"), (TWO, "03/15/2026", "$2.00"))])
+    _taking(monkeypatch, lambda n: text_pdf(["Invoice " + (TWO if n == ONE else ONE),
+                                              "Invoice date 03/15/2026"]))
+    run("--pilot")
+    said = capsys.readouterr().out
+    assert "Needs attention:" in said, said[-3000:]
+    attention = said[said.index("Needs attention:"):]
+    assert "2026-03-15 Statement (1 of 2): " in attention
+    assert "2026-03-15 Statement (2 of 2): " in attention
+    assert ONE not in attention and TWO not in attention

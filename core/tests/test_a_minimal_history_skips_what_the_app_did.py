@@ -66,6 +66,13 @@ CARRIED_FOR = {("paperpull_core.not_shown", "asked_again"): {"notes"}}
 # Fields an app's skip decisions read that decide nothing, each with why. One
 # no longer read fails, so the list cannot outlive its reason.
 DECIDES_NOTHING = {
+    # _saved_twin compares a saved record's id by its digest, which a whole
+    # history makes from document_id and --minimal carries as
+    # document_digest in place of the id (migrate.PROVIDER_DIGESTED_IDS).
+    "bofa": {
+        "document_id": "a whole history's id, which --minimal carries only as its digest, "
+                       "document_digest, which _saved_twin compares alike",
+    },
     "robinhood": {
         "period": "copied onto a form moved to the key of its year",
         "tax_year": "read off the page's listing of the form, not a saved record",

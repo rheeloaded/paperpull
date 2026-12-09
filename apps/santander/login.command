@@ -28,7 +28,7 @@ echo 'Santander 1Plus Visa Card Documents - sign in'
 echo '============================================================'
 echo 'A browser window with a profile of its own will open. Then:'
 echo '1. Sign in to Santander 1Plus Visa Card (answer any code it sends yourself)'
-echo '2. Open Postbox, select Alle Dokumente and clear any filter'
+echo '2. Stay signed in. The run opens Postbox in that window itself'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
 echo '4. Then run:  ./paperpull santander pilot --max-docs 1'
 

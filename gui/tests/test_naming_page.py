@@ -366,3 +366,93 @@ def test_an_own_save_offers_that_app_alone(apps):
 def test_a_save_that_changed_nothing_offers_nothing(apps):
     save({"app": "target", "scope": "own", "pattern": "{date} {number}"})
     assert save({"app": "target", "scope": "own", "pattern": "{date} {number}"})["changed"] == []
+
+
+# -- account_aliases (#281) ------------------------------------------------------
+
+def _alias(d: Path, aliases) -> None:
+    written = cfg(d)
+    written["account_aliases"] = aliases
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+
+
+def test_the_preview_names_an_account_by_its_alias(apps):
+    _alias(apps["chase"], {"x1234": "Everyday Card"})
+    d = preview({"app": "chase", "pattern": "{provider}/{account}/{date} {kind}"})
+    assert d["names"][0]["new"] == "Chase/Everyday Card/2026-02-28 Statement.pdf"
+
+
+def test_a_preview_under_a_map_a_run_refuses_says_so_and_renames_nothing(apps):
+    """Every saving run stops on such a map, so the page says why, by the
+    entry's place, and shows no new name."""
+    _alias(apps["chase"], {"x1234": "Card", "y5678": "card"})
+    d = preview({"app": "chase", "pattern": "{provider}/{account}/{date} {kind}"})
+    assert d["problem"] and "Entry 2 of account_aliases" in d["problem"], d
+    assert "stops until it is changed" in d["problem"]
+    assert "Card" not in d["problem"] and "x1234" not in d["problem"], d["problem"]
+    assert all(n["new"] == n["current"] for n in d["names"]), d["names"]
+
+
+def test_the_documents_page_says_a_refused_map_and_where_a_document_belongs_is_not_told(apps):
+    d = apps["chase"]
+    written = cfg(d)
+    written.update(filename_pattern="{account}/{date} {kind}",
+                   account_aliases={"x1234": "Card", "y5678": "card"})
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    meta = {"dir": str(d)}
+    record = {"date": "2026-02-28", "category": "Statement", "account": "x1234"}
+    assert app_module._pattern_folder(meta, "primary", record) is None
+    said = app_module._aliases_refused(meta, "primary")
+    assert "Entry 2 of account_aliases" in said and "Card" not in said, said
+    written["account_aliases"] = {"x1234": "Card"}
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    assert app_module._aliases_refused(meta, "primary") == ""
+
+
+def test_the_folder_a_document_belongs_in_is_the_one_its_alias_names(apps):
+    """What the Move and its counts ask, so an aliased document already in
+    its alias's folder is where it belongs."""
+    d = apps["chase"]
+    written = cfg(d)
+    written.update(filename_pattern="{account}/{date} {kind}",
+                   account_aliases={"x1234": "Everyday Card"})
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    record = {"date": "2026-02-28", "category": "Statement", "account": "x1234"}
+    assert app_module._pattern_folder({"dir": str(d)}, "primary", record) == "Everyday Card"
+    written.pop("account_aliases")
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    assert app_module._pattern_folder({"dir": str(d)}, "primary", record) == "x1234"
+
+
+def test_under_the_default_pattern_a_refused_map_shows_no_new_name(tmp_path, monkeypatch):
+    """A file a pattern filed in folders would go back under the default,
+    but every run stops on the map, so the preview shows it staying."""
+    out = tmp_path / "out" / "Chase Statements"
+    name = "2026-02-28 Chase Checking.pdf"
+    where = out / "Statements" / "Everyday" / name
+    d = make_install(tmp_path, "Chase Statements", "Chase", "DOCUMENT", records=[
+        {"date": "2026-02-28", "summary": "Checking", "category": "Statement",
+         "account": "x1234", "pdf_filename": name, "pdf_path": str(where)}],
+        config={"account_aliases": {"x1234": "Everyday", "y5678": "everyday"}})
+    monkeypatch.setattr(app_module, "discover_apps", lambda: {"chase": {"dir": str(d)}})
+    d = preview({"app": "chase", "pattern": ""})
+    assert d["problem"] and "Entry 2 of account_aliases" in d["problem"], d
+    assert [(n["current"], n["new"]) for n in d["names"]] == [
+        ("Everyday/" + name, "Everyday/" + name)], d["names"]
+
+
+def test_the_documents_answer_says_a_refused_map(apps):
+    d = apps["chase"]
+    _alias(d, {"x1234": "Card", "y5678": "card"})
+    meta = {"dir": str(d), "name": "chase", "accounts": ["primary"]}
+    answer = app_module._documents_answer(meta, "primary", tmp_out(d),
+                                          apps={"chase": meta})
+    assert "Entry 2 of account_aliases" in answer["aliases_refused"], answer
+    _alias(d, {"x1234": "Card"})
+    answer = app_module._documents_answer(meta, "primary", tmp_out(d),
+                                          apps={"chase": meta})
+    assert answer["aliases_refused"] == ""
+
+
+def tmp_out(d: Path) -> Path:
+    return Path(cfg(d)["output_dir"])

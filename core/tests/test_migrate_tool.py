@@ -977,3 +977,39 @@ def test_kind_folders_false_is_left_out_without_a_documents_folder_and_said(tmp_
     left = []
     assert migrate.settings_to_apply(inst, cfg, {"kind_folders": True}, left_out=left) == \
         {"kind_folders": True} and left == []
+
+
+@pytest.mark.parametrize("minimal", [False, True])
+def test_a_bank_of_america_id_goes_with_minimal_only_as_its_digest(tmp_path, minimal):
+    """Bank of America's own check compares a saved statement's id and day
+    alone (PR #288), and nothing shows its id carries no account's digits,
+    so --minimal carries the id's digest in place of the id. A full export
+    keeps the record as it is."""
+    from paperpull_core import storage
+    doc_id = "DOCIDQX5550123"
+    rec = dict(_rec(), document_id=doc_id, account="Everyday Checking",
+               account_ref="ACCTREFQX0042", category="Statement")
+    key = "Statement:2026-01-31:Statement:Everyday_Checking"
+    old = tmp_path / "old"
+    _install(old, "Bank of America Statements", "Bank of America", {key: rec})
+    archive = tmp_path / "h.ppz"
+    assert migrate.export(old, archive, minimal=minimal) == 0
+    with zipfile.ZipFile(archive) as z:
+        blob = b" ".join(z.read(n) for n in z.namelist()).decode("utf-8", "ignore")
+    new = tmp_path / "new"
+    _install(new, "Bank of America Statements", "Bank of America", {})
+    assert migrate.do_import(archive, new, assume_yes=True) == 0
+    got = json.loads((new / "Bank of America Statements" / "progress.json")
+                     .read_text(encoding="utf-8"))[key]
+    if minimal:
+        assert doc_id not in blob and "document_id" not in got
+        assert got["document_digest"] == storage.document_digest(doc_id)
+        assert got["date"] == "2026-01-31" and got["downloaded_ok"] is True
+    else:
+        assert got["document_id"] == doc_id and "document_digest" not in got
+
+
+def test_no_other_provider_gets_a_digest_of_its_id():
+    rec = dict(_rec(), document_id="DOCIDQX5550123")
+    assert "document_digest" not in migrate._skip_fields(rec, "Marin Water")
+    assert "document_digest" not in migrate._skip_fields(rec, "Citi")

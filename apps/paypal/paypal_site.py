@@ -30,6 +30,10 @@ NOT COVERED
   Custom date-range statements are a request PayPal prepares, and are
   never submitted. Statements older than three years are not online.
 
+  PayPal's own page for a page it cannot load for now, seen in German on a
+  personal account (#284), raises PageUnavailable, and the run stops once,
+  says to open the statements by hand and writes a failure file.
+
   Landing on any other PayPal page that is not a sign-in page or a
   security check raises SentElsewhere, and the run stops once and names the
   page. It used to call the page a sign-in page and load the statements
@@ -89,6 +93,12 @@ from paperpull_core.dates import checked as _checked_date
 from paperpull_core.characters import whole_json
 
 log = logging.getLogger("paypal_docs.site")
+
+try:
+    from playwright.sync_api import Error as PlaywrightError
+except Exception:  # pragma: no cover, Playwright is always installed with the app
+    class PlaywrightError(Exception):
+        """Stands in when Playwright cannot be imported."""
 
 # Every host this app will read from. Anything else is refused.
 ALLOWED_HOSTS = {"paypal.com"}
@@ -159,7 +169,19 @@ SECURITY_CHALLENGE_MARKERS = [
 
 RATE_LIMIT_MARKERS = [
     "too many requests", "rate limit", "try again later",
-    "temporarily unavailable", "http error 429", "unusual traffic",
+    "http error 429", "unusual traffic",
+]
+
+# PayPal's own page for a page it could not load for now, with its button to
+# load it again. It is not a sign-in page and not a security check, and
+# nobody can answer it, so the run stops and says to open the statements by
+# hand (#284). "temporarily unavailable" sat among the rate-limit words and
+# made that page a check to wait at. The German is the sentence a tester's
+# personal account showed. No other language is listed until PayPal's own
+# words for it have been seen.
+ERROR_PAGE_MARKERS = [
+    "temporarily unavailable",
+    "vorübergehend nicht geladen werden",
 ]
 
 # What the statements page looks like, for --diagnose only.
@@ -269,10 +291,9 @@ def on_myaccount(page) -> bool:
             and u.path.startswith("/myaccount") and not looks_signed_out(page))
 
 
-def detect_security_challenge(page) -> Optional[str]:
-    """Names the passcode, CAPTCHA or throttling prompt on screen, or None.
-    Visible text only. A page's source can carry every string its scripts
-    could ever show, "verification code" included, on a normal day."""
+def _visible_text(page) -> str:
+    """The tab's title and the first of its visible text, lowercased, read
+    once for every marker list that is looked for in it."""
     try:
         title = (page.title() or "").lower()
     except Exception:
@@ -281,7 +302,18 @@ def detect_security_challenge(page) -> Optional[str]:
         body = page.locator("body").inner_text(timeout=5000).lower()
     except Exception:
         body = ""
-    hay = title + "\n" + body[:1500]
+    return title + "\n" + body[:1500]
+
+
+def detect_security_challenge(page) -> Optional[str]:
+    """Names the passcode, CAPTCHA or throttling prompt on screen, or None.
+    Visible text only. A page's source can carry every string its scripts
+    could ever show, "verification code" included, on a normal day."""
+    return _challenge_in(_visible_text(page))
+
+
+def _challenge_in(hay: str) -> Optional[str]:
+    """detect_security_challenge's answer for text already read."""
     for m in SECURITY_CHALLENGE_MARKERS:
         if m in hay:
             return f"Security challenge detected: '{m}'"
@@ -304,6 +336,27 @@ def is_safe_control(name: str) -> bool:
 
 class SessionExpired(RuntimeError):
     """PayPal answered with a sign-in page instead of the thing asked for."""
+
+
+class ListRefused(SessionExpired):
+    """The list's address answered with something other than the list, and
+    not with a sign-in page or a 401 or 403. PayPal's own error page in the
+    tab is the one known reason (#284). A SessionExpired still, so every
+    place that stops on one stops on this too."""
+
+
+def unavailable_from(page, err) -> str:
+    """Where PayPal's own error page is, as error_page() says it, when `err`
+    from asking the list or a statement could be that page's doing, and ""
+    when it could not. A sign-in answer, a 401 or 403 or a page off
+    paypal.com is a session that ended and never the error page. A refused
+    answer or a fetch that failed outright is put down to the error page
+    only when the tab shows it."""
+    if isinstance(err, SessionExpired) and not isinstance(err, ListRefused):
+        return ""
+    if not isinstance(err, (ListRefused, PlaywrightError)):
+        return ""
+    return error_page(page)
 
 
 class SentElsewhere(RuntimeError):
@@ -378,6 +431,37 @@ def landed_elsewhere(page) -> str:
     if not is_safe_url(url) or on_myaccount(page) or looks_signed_out(page):
         return ""
     if detect_security_challenge(page):
+        return ""
+    return page_named(url)
+
+
+class PageUnavailable(RuntimeError):
+    """PayPal showed its own page saying the page cannot be loaded for now
+    (#284). Not a sign-in page and not a security check. `where` is its
+    address as page_named() gives it, the shape of it only."""
+
+    def __init__(self, where: str):
+        super().__init__("PayPal showed its own error page at %s instead of the statements"
+                         % where)
+        self.where = where
+
+
+def error_page(page) -> str:
+    """Where the tab is, as page_named() says it, when it shows PayPal's own
+    page for a page that could not be loaded, and "" for anything else. A
+    sign-in page or a security check is never this page, and neither is a
+    page off paypal.com. Visible text only, as detect_security_challenge
+    reads it. The page's text is read once.
+
+    A working statements page can carry these words in a notice. So this is
+    asked only once a list or a statement did not come, and a statement is
+    put down to it only when the list does not come either. It is never
+    proof on its own that the page failed."""
+    url = page.url or ""
+    if not is_safe_url(url) or looks_signed_out(page):
+        return ""
+    hay = _visible_text(page)
+    if _challenge_in(hay) or not any(m in hay for m in ERROR_PAGE_MARKERS):
         return ""
     return page_named(url)
 
@@ -457,7 +541,7 @@ def list_statements(page) -> List[dict]:
     r = _get(page, LIST_API)
     answer = r.get("json")
     if not isinstance(answer, dict) or "data" not in answer:
-        raise SessionExpired("PayPal answered the statements list with another page")
+        raise ListRefused("PayPal answered the statements list with another page")
     return statements_in(answer)
 
 
@@ -494,12 +578,24 @@ def collect_download_docs(page) -> List[RawDoc]:
     if not goto_documents(page, fresh=True):
         if is_business_page(page.url or ""):
             return business_statements(page, landed=page.url or "")
+        where = error_page(page)
+        if where:
+            raise PageUnavailable(where)
         where = landed_elsewhere(page)
         if where:
             raise SentElsewhere(where, business=is_business_page(page.url or ""))
         raise SessionExpired("PayPal showed a sign-in page" if looks_signed_out(page)
                              else "the PayPal statements page did not open")
-    return _listed(page)
+    # The list is asked for even when the tab shows PayPal's error page, so
+    # a page that drew a notice but whose list still comes is read as it
+    # always was. Only a list that did not come is put down to that page.
+    try:
+        return _listed(page)
+    except (SessionExpired, PlaywrightError) as e:
+        where = unavailable_from(page, e)
+        if where:
+            raise PageUnavailable(where) from None
+        raise
 
 
 def parse_href(href: str) -> str:
@@ -512,6 +608,23 @@ def parse_href(href: str) -> str:
     return m.group(1) if m and month_of(m.group(1)) else ""
 
 
+def statement_key(iso_date: str, href: str = "", title: str = "") -> str:
+    """The list's month key a record's statement is asked for by, or "" when
+    the record cannot be asked for, no link and no month in its title, or a
+    month that is not the record's date. A refusal here is this app's own
+    and never the page's."""
+    key = parse_href(href) if href else ""
+    key = key or key_for(title)
+    got = month_of(key)
+    if not got:
+        log.info("no download link for %s", iso_date)
+        return ""
+    if month_end(*got) != iso_date:
+        log.info("link %s does not match the record's date %s", key, iso_date)
+        return ""
+    return key
+
+
 def download_bill(page, dl_dir, iso_date: str, out_path, href: str = "",
                   title: str = "") -> bool:
     """Fetch one statement's PDF from inside the page and write it. A
@@ -519,14 +632,8 @@ def download_bill(page, dl_dir, iso_date: str, out_path, href: str = "",
     kept for the orchestrator."""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    key = parse_href(href) if href else ""
-    key = key or key_for(title)
-    got = month_of(key)
-    if not got:
-        log.info("no download link for %s", iso_date)
-        return False
-    if month_end(*got) != iso_date:
-        log.info("link %s does not match the record's date %s", key, iso_date)
+    key = statement_key(iso_date, href, title)
+    if not key:
         return False
     if not goto_documents(page):
         return False

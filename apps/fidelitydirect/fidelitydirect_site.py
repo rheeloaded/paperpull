@@ -294,7 +294,8 @@ KNOWN_ANSWER_KEYS = frozenset((LIST_KEY,) + TOTAL_KEYS + MORE_KEYS + LAST_KEYS +
 # next_page_token and nextPageToken read alike.
 # "pag" for pagination and paging, "link" for a next link (HAL's _links).
 PAGING_WORDS = ("pag", "next", "cursor", "more", "offset", "limit", "size", "total",
-                "last", "continuation", "token", "scroll", "after", "before", "link")
+                "last", "continuation", "token", "scroll", "after", "before", "link",
+                "skip", "startindex", "marker", "since", "seek")
 # "count" only as a word of the name's own, count, itemCount or result_count,
 # never inside accounts, accountId or discount. A count of unread or new
 # messages counts messages, not pages.
@@ -305,11 +306,38 @@ def _words_of(key) -> list:
     return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", str(key))]
 
 
+# "last" before a word of when something was changed is a timestamp,
+# lastUpdated or last_login, and "linked" is an account linked to another,
+# linkedAccount. Only as words of the name's own, so lastupdated in one word
+# still stops. Words such as seen, accessed or viewed are left out, since a
+# lastSeenId is where a next page may start. A time word followed by one of
+# CURSOR_WORDS, lastUpdatedId or lastLoginToken, still stops.
+LAST_OF_A_TIME = {"updated", "modified", "changed", "login", "logon", "synced", "refreshed",
+                  "edited"}
+CURSOR_WORDS = {"id", "ids", "key", "keys", "token", "tokens", "marker", "cursor"}
+NOT_A_LINK = {"linked"}
+
+
+def _without_time_words(words: list) -> list:
+    """The words of a key's name with a timestamp's "last" and its word
+    taken out, and "linked"."""
+    kept, i = [], 0
+    while i < len(words):
+        if (words[i] == "last" and i + 1 < len(words) and words[i + 1] in LAST_OF_A_TIME
+                and not (i + 2 < len(words) and words[i + 2] in CURSOR_WORDS)):
+            i += 2
+            continue
+        if words[i] not in NOT_A_LINK:
+            kept.append(words[i])
+        i += 1
+    return kept
+
+
 def _speaks_of_paging(key) -> bool:
-    letters = re.sub(r"[^a-z]", "", str(key).lower())
+    words = _words_of(key)
+    letters = "".join(_without_time_words(words))
     if any(word in letters for word in PAGING_WORDS):
         return True
-    words = _words_of(key)
     return "count" in words and not NOT_A_PAGE_COUNT & set(words)
 
 # A row field whose name says whether a message was read, for Diagnose only.

@@ -14,12 +14,12 @@ Usage:
 Filters: --year YYYY  --start-date YYYY-MM-DD  --end-date YYYY-MM-DD
          --max-docs N  --type "Tax Document"
 
-The documents of Scalable Capital's mailbox, built from a tester's recording
-and not run on an account yet. Sign in, open the mailbox in that window,
-and leave it open.
+The documents of Scalable Capital's mailbox, built from a tester's recording.
+Sign in and leave the window open. A run opens the mailbox itself.
 
-READ-ONLY. This presses nothing on the broker's pages. It reloads the
-mailbox to hear the page's own list, and asks for a document's file from
+READ-ONLY. This presses nothing on the broker's pages. It loads the
+mailbox, by the address of the site's own mailbox link, to hear the page's
+own list, and asks for a document's file from
 inside the signed-in page. A document the mailbox shows as unread is never
 opened or fetched, since opening one marks it read, and is left waiting
 for you to open it in Scalable first. It never buys or sells, pays,
@@ -81,9 +81,13 @@ class Document:
 
     def __init__(self, title="", category="", summary="", date="", period="",
                  href="", row_index=-1, confidence="", account="",
-                 date_text="", document_id="", occurrence=0, **kw):
+                 date_text="", document_id="", occurrence=0, account_ref="", **kw):
         self.title = title
         self.account = account
+        # The whole account id as a hash (scalable_site.account_ref), which
+        # tells apart two accounts whose labels are alike. "" on a record
+        # kept before it was, until a Discover lists the document again.
+        self.account_ref = account_ref
         self.category = category
         self.summary = summary
         self.date = date
@@ -283,9 +287,12 @@ class App:
         one that stopped, never as a clean run that found nothing."""
         self.progress.save(backup=True)
         if isinstance(e, site.NotThere):
-            lines = ["The Scalable Capital tab is not on your mailbox, so nothing was "
-                     "asked of it. In that window, open the mailbox (Postfach), leave "
-                     "it there, and run this again."]
+            # The reason is one of scalable_site's own fixed phrases.
+            lines = ["The Scalable Capital tab is not on your mailbox, because %s, so "
+                     "nothing more was asked of it. PaperPull opens the mailbox only when "
+                     "a run starts, never while a run is using the tab. In that window, "
+                     "open the mailbox (Postfach) or any signed-in Scalable page, and run "
+                     "this again." % e]
         elif isinstance(e, site.SessionExpired):
             self.stats["session_expired"] = 1
             lines = ["Scalable Capital answered with a sign-in instead of your "
@@ -368,7 +375,7 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        print("Sign in, open your mailbox (Postfach), keep the window OPEN, then")
+        print("Sign in, keep the window OPEN (a run opens the mailbox itself), then")
         print(f"{after_sign_in()}.")
 
     def cmd_login(self):
@@ -401,8 +408,9 @@ class App:
             print("Look at the window, answer anything it asks, and run Login again.")
         else:
             print("Connected, but the tab is not on your mailbox, so this cannot say")
-            print("whether you are signed in. Open the mailbox (Postfach) in that")
-            print("window, then run Login again.")
+            print("whether you are signed in. A run opens the mailbox itself from a")
+            print("signed-in Scalable Capital page, and Login only looks. Open the")
+            print("mailbox (Postfach) in that window to check here, or start a run.")
         self.close()
 
     def _login_look(self, page, challenge):
@@ -434,8 +442,9 @@ class App:
 
     def _record_document(self, d: dict) -> int:
         """Record one listed read document {document_id, title, date,
-        account}. Returns 1 if new. A record already kept has its title and
-        account brought up to date, its state left as it is."""
+        account, account_ref}. Returns 1 if new. A record already kept has
+        its account brought up to date, its state left as it is, since the
+        mailbox that lists the id is the account the document is of."""
         ident = (d.get("document_id") or "").strip()
         if not ident:
             return 0
@@ -454,8 +463,15 @@ class App:
             return 0
         doc = Document(title=title, category=category, summary=summary, date=date,
                        confidence=confidence, document_id=ident,
-                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip())
-        if self.discovery.get(doc.key) is not None:
+                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
+                       account_ref=(d.get("account_ref") or "").strip())
+        kept = self.discovery.get(doc.key)
+        if kept is not None:
+            if isinstance(kept, dict) and doc.account_ref and (
+                    kept.get("account_ref") != doc.account_ref
+                    or kept.get("account") != doc.account):
+                self.discovery.update(doc.key, dict(kept, account=doc.account,
+                                                    account_ref=doc.account_ref), save=False)
             return 0
         rec = doc.to_dict()
         rec["state"] = State.DISCOVERED.value
@@ -474,8 +490,10 @@ class App:
         # A mailbox that does not answer as the recording showed stops the
         # run (scalable_site.ListStopped) and is never noted whole.
         try:
+            # The start of a run is the one place the mailbox is reached
+            # from another page of the site (scalable_site.hear).
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
-                                         config=self.config)
+                                         config=self.config, reach=True)
         except (site.NotThere, site.SessionExpired, site.ListStopped) as e:
             self.stop_with("read the mailbox", e)
         n_new = 0
@@ -486,6 +504,7 @@ class App:
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
         self._listed_account = site.listed_account()
+        self._listed_account_ref = site.listed_account_ref()
         self.stats["discovered"] = len(self.discovery.data)
         if not quiet:
             counts = site.last_counts()
@@ -503,6 +522,7 @@ class App:
         return n_new
 
     _listed_account = None
+    _listed_account_ref = ""
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -510,7 +530,13 @@ class App:
         if self._listed_account is not None:
             # The account the mailbox showed on this run's own reading. Another
             # account's documents wait for a run that lists that account.
-            docs = [d for d in docs if d.account == self._listed_account]
+            # Told apart by the whole id. This run's Discover gave every
+            # record it listed the ref, so a record without one was not
+            # listed and waits too. The label is compared only when the
+            # mailbox gave no ref at all.
+            ref = self._listed_account_ref
+            docs = [d for d in docs
+                    if (d.account_ref == ref if ref else d.account == self._listed_account)]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
@@ -624,7 +650,10 @@ class App:
 
     def refusals_stop(self) -> None:
         """Stop the run after REFUSED_IN_A_ROW refused files in a row, as one
-        that stopped, asking for the recording that would show the file."""
+        that stopped, asking for the recording that would show the file.
+        The first refused file already wrote the run's failure file, so the
+        stop's own reason replaces it, as core not_shown and pressing do."""
+        self.stats.pop("failure_files", None)
         self.write_failure("take the document",
                            # REFUSED_IN_A_ROW written as a word, in a step's lowercase
                            # words, since a format's %d would leave as its shape (core words.py).
@@ -656,7 +685,7 @@ class App:
             self.stats["duplicate_filenames"] += 1
         try:
             got = site.document_bytes(page, document_id=doc.document_id, date=doc.date,
-                                      account=doc.account)
+                                      account=doc.account, account_ref=doc.account_ref)
         except site.SessionExpired:
             print("\n  !! Scalable Capital answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")
@@ -674,7 +703,7 @@ class App:
                 return
             self._record(doc, State.FAILED, notes=note)
             self._write_row(doc, "Not saved", State.FAILED.value)
-            self.write_failure("take the document", "the document's file was not taken",
+            self.write_failure("take the document", "the document file was not taken",
                                extra={"outcome": got.outcome})
             self.stats["failed"] += 1
             print("  Nothing was saved, and the next run tries it again.")
@@ -682,10 +711,13 @@ class App:
                 self.refusals_stop()
             return
         # The day the mailbox lists it for has to be printed in it, day
-        # first. Anything else is never filed.
-        day = site.check_day(got.data, doc.date)
+        # first, or the day the same moment was in UTC when the row gives a
+        # time near midnight (scalable_site.row_days). Anything else is
+        # never filed.
+        day = site.check_day(got.data, doc.date, also=got.days)
         if day != site.SHOWS_ITS_DAY:
-            self._to_review(doc, got.data, filename, day)
+            self._to_review(doc, got.data, filename, day,
+                            report=site.day_report(got.data, doc.date, got.form))
             return
         placed = delivery.place(got.data, out_path, journal=self.journal, strict=True)
         if not placed.ok:
@@ -732,10 +764,13 @@ class App:
             self.stats["other"] += 1
         print(f"  Saved: {out_path.name}")
 
-    def _to_review(self, doc: Document, data: bytes, filename: str, day: str) -> None:
+    def _to_review(self, doc: Document, data: bytes, filename: str, day: str,
+                   report: Optional[dict] = None) -> None:
         """Keep a document whose text does not print its own day for a person
         in Manual Review, never filed. With refuse_wrong_documents set, one
-        that can be read and prints another day is not kept at all."""
+        that can be read and prints another day is not kept at all. The
+        failure file says, as yes or no only, what the row's date held and
+        whether the PDF prints the day before or after (scalable_site.day_report)."""
         why = ("The document's text could not be read to check its day" if day == site.UNREADABLE
                else "The document does not print the day the mailbox lists it for")
         strict = bool(self.config.get("refuse_wrong_documents", False))
@@ -750,7 +785,8 @@ class App:
         self.stats["manual_review"] += 1
         if day == site.NOT_ITS_DAY:
             self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
-            self.write_failure("check the saved document", "the document does not print its day")
+            self.write_failure("check the saved document", "the document does not print its day",
+                               extra={"day": dict(report or {})})
         print("  %s. %s" % (why, "It is in Manual Review, not filed." if doc.pdf_filename
                             else "Nothing was kept."))
 
@@ -857,7 +893,24 @@ class App:
         # still asked for only while the mailbox, heard again for it, says
         # it is read.
         docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        listing.resume(self, docs, self._resume_from_the_mailbox)
+
+    def _resume_from_the_mailbox(self, left: List[Document]) -> None:
+        """A Resume with documents left hears the mailbox once at its start,
+        reaching it from another signed-in page of the site as a Discover
+        does, and the first document takes that list. Every later hear stays
+        where the tab is (scalable_site.hear)."""
+        if not self.args.dry_run:
+            page = self._on_its_site()
+            if not site.on_mailbox(page):
+                self.check_session(page)
+            try:
+                site.hear(page, reach=True)
+            except site.ListStopped as e:
+                self.list_changed(e)
+            except (site.NotThere, site.SessionExpired) as e:
+                self.stop_with("read the mailbox", e)
+        self.process(left, dry_run=self.args.dry_run)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.

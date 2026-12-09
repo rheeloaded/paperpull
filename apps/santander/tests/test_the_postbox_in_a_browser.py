@@ -1,7 +1,7 @@
 """The Openbank Postbox as Santander 1Plus Visa Card shows it, in a real
 offline Chromium, with invented rows, cards and PDFs.
 
-The page is served at https://meine.openbank.de/olb/#/postbox by a route,
+The page is served at https://meine.openbank.de/olb/#/communications/postbox by a route,
 so nothing leaves the machine. Each row's download button makes a PDF from
 a blob of the page's own origin, as the portal does, and the PDF carries
 the masked card of its row in its metadata, so a test can say which row's
@@ -22,7 +22,7 @@ import storage  # noqa: F401,E402  binds this provider's AppSpec
 import santander_site as site  # noqa: E402
 from paperpull_core import intake, run_reporting  # noqa: E402
 
-POSTBOX_URL = "https://meine.openbank.de/olb/#/postbox"
+POSTBOX_URL = "https://meine.openbank.de/olb/#/communications/postbox"
 OWNER = "Dana Beispiel"
 # Invented masked cards, the shape the portal shows.
 CARD_A = "**** **** **** 4821"
@@ -95,6 +95,16 @@ TWO_CARDS = [
 PDFS = {"a-nov": pdf_of("card A november"), "b-nov": pdf_of("card B november"),
         "a-oct": pdf_of("card A october"), "chg": pdf_of("terms"),
         "big": pdf_of("big")}
+
+
+REAL_SETTLE_MS = getattr(site, "SETTLE_MS", 1000)
+
+
+@pytest.fixture(autouse=True)
+def short_settle(monkeypatch):
+    """The fixture Postbox is drawn at once, so its rows need hold still only
+    briefly. The test of a list arriving in two steps keeps the real pause."""
+    monkeypatch.setattr(site, "SETTLE_MS", 300, raising=False)
 
 
 @pytest.fixture(scope="module")
@@ -414,6 +424,31 @@ def saved(out):
     return sorted(p.read_bytes() for p in out.rglob("*.pdf"))
 
 
+def test_discover_opens_postbox_from_the_dashboard(open_postbox, run):
+    page = open_postbox()
+    page.goto("https://meine.openbank.de/olb/#/dashboard")
+    page.evaluate("""() => {
+      const groups = document.querySelector('#groups');
+      groups.hidden = true;
+      window.addEventListener('hashchange', () => {
+        setTimeout(() => { groups.hidden = false; }, 250);
+      }, {once: true});
+    }""")
+    watch_every_press(page)
+    assert run(page, "--discover") == 0
+    assert page.url == POSTBOX_URL
+    assert page.evaluate("window.clicks") == []
+    assert page.evaluate("window.others") == []
+
+
+def test_open_postbox_leaves_the_sign_in_page_alone(open_postbox):
+    page = open_postbox()
+    page.goto(site.URLS["login"])
+    with pytest.raises(site.SessionExpired):
+        site.open_postbox(page)
+    assert page.url == site.URLS["login"]
+
+
 def test_a_whole_run_saves_each_document_once_and_a_second_run_none(open_postbox, run):
     page = open_postbox()
     assert run(page, "--all", "--yes") == 0
@@ -535,3 +570,221 @@ def test_the_failure_file_holds_no_card_title_or_name_of_the_page(open_postbox, 
 def test_the_help_says_no_command_is_unbuilt():
     import santander_docs
     assert "not built" not in santander_docs.build_parser().format_help()
+
+
+# -- the run opens the Postbox itself (#291) ---------------------------------
+
+DASHBOARD_URL = "https://meine.openbank.de/olb/#/dashboard"
+
+
+def on_the_dashboard(page, on_arrival=""):
+    """Moves the Postbox tab to the signed-in dashboard, with the Postbox's
+    groups hidden, and runs `on_arrival` once the tab is sent back to it."""
+    page.goto(DASHBOARD_URL)
+    page.evaluate("""script => {
+      document.querySelector('#groups').hidden = true;
+      window.addEventListener('hashchange', () => { (0, eval)(script); }, {once: true});
+    }""", on_arrival)
+    return page
+
+
+def test_a_postbox_whose_groups_arrive_in_two_steps_is_read_whole(open_postbox, monkeypatch):
+    """The portal may draw one date group before the rest. A list read at the
+    first group would be called whole with documents missing."""
+    monkeypatch.setattr(site, "SETTLE_MS", REAL_SETTLE_MS, raising=False)
+    page = on_the_dashboard(open_postbox(), """
+      const groups = document.querySelector('#groups');
+      const later = groups.lastElementChild;
+      later.hidden = true;
+      setTimeout(() => { groups.hidden = false; }, 150);
+      setTimeout(() => { later.hidden = false; }, 600);
+    """)
+    site.open_postbox(page)
+    assert [d["date"] for d in site.collect_documents(page)] == [
+        "2026-11-15", "2026-11-15", "2026-10-15"]
+
+
+def test_a_navigation_tab_drawn_late_is_not_read_as_another_tab(open_postbox, monkeypatch):
+    # The real pause, so the tabs drawn 150 ms after the groups are well
+    # inside it however slow the browser is.
+    monkeypatch.setattr(site, "SETTLE_MS", REAL_SETTLE_MS, raising=False)
+    page = on_the_dashboard(open_postbox(), """
+      const tabs = document.querySelector('ul[class*="postboxNavigation__wrapper___"]');
+      const parent = tabs.parentNode;
+      tabs.remove();
+      setTimeout(() => { parent.prepend(tabs); }, 300);
+      setTimeout(() => { document.querySelector('#groups').hidden = false; }, 150);
+    """)
+    site.open_postbox(page)
+    assert len(site.collect_documents(page)) == 3
+
+
+def test_a_postbox_that_turns_into_the_sign_in_form_stops_as_signed_out(open_postbox):
+    """A session that ran out shows the sign-in form where the Postbox was
+    asked for. That is said as a sign-in, soon, not as an empty Postbox or
+    a filter after the whole wait."""
+    page = on_the_dashboard(open_postbox(), """
+      setTimeout(() => {
+        const form = document.createElement('form');
+        form.innerHTML = '<input type="password" name="pin">';
+        document.body.append(form);
+      }, 200);
+    """)
+    site.open_postbox(page)
+    with pytest.raises(site.SessionExpired, match="Sign in"):
+        site.collect_documents(page)
+
+
+def test_groups_that_never_come_stop_the_list_within_the_bound(open_postbox, monkeypatch):
+    monkeypatch.setattr(site, "POSTBOX_WAIT_MS", 1500)
+    page = on_the_dashboard(open_postbox())
+    site.open_postbox(page)
+    with pytest.raises(site.ListStopped, match="No dated document groups"):
+        site.collect_documents(page)
+
+
+def test_the_postbox_address_is_checked_before_the_tab_is_sent(open_postbox, monkeypatch):
+    page = on_the_dashboard(open_postbox())
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+    monkeypatch.setitem(site.URLS, "postbox",
+                        "https://meine.openbank.de.elsewhere.invalid/olb/#/communications/postbox")
+    with pytest.raises(site.ListStopped):
+        site.open_postbox(page)
+    assert page.url == DASHBOARD_URL
+    assert asked == []
+
+
+def test_a_code_prompt_on_the_dashboard_is_left_as_it_is(open_postbox):
+    page = on_the_dashboard(open_postbox())
+    page.evaluate("document.body.insertAdjacentHTML('beforeend', '<p>Bitte TAN eingeben</p>')")
+    with pytest.raises(site.ListStopped, match="prompt"):
+        site.open_postbox(page)
+    assert page.url == DASHBOARD_URL
+
+
+def test_a_tab_already_on_the_postbox_is_not_sent_anywhere(open_postbox):
+    page = open_postbox()
+    page.evaluate("window.stayed = true")
+    site.open_postbox(page)
+    assert page.url == POSTBOX_URL
+    assert page.evaluate("window.stayed") is True
+
+
+def test_a_postbox_opened_on_another_tab_says_to_choose_alle_dokumente_and_presses_nothing(
+        open_postbox, run, capsys):
+    page = on_the_dashboard(open_postbox(active="Ungelesen"), """
+      document.querySelector('#groups').hidden = false;
+    """)
+    page.evaluate("""() => document.addEventListener('click',
+        event => window.clicks.push('pressed:' + event.target.textContent), true)""")
+    with pytest.raises(SystemExit):
+        run(page, "--discover")
+    assert "Alle Dokumente" in capsys.readouterr().out
+    assert page.url == POSTBOX_URL
+    assert page.evaluate("window.clicks") == []
+
+
+def watch_every_press(page):
+    """Every press anywhere on the page that is not a row's download button
+    goes into window.others, caught before the page's own handlers. The
+    fixture's own script clicks a blob link to hand over each PDF, which is
+    no press of the run's, so only a trusted (input) click counts."""
+    page.evaluate("""() => {
+      window.others = [];
+      document.addEventListener('click', event => {
+        if (event.isTrusted
+            && !event.target.closest('div[class*="postboxItem__downloadIcon___"]'))
+          window.others.push(event.target.tagName + ':' + event.target.textContent);
+      }, true);
+    }""")
+
+
+def test_a_whole_run_from_the_dashboard_presses_only_download_buttons(open_postbox, run):
+    page = on_the_dashboard(open_postbox(), """
+      setTimeout(() => { document.querySelector('#groups').hidden = false; }, 250);
+    """)
+    watch_every_press(page)
+    assert run(page, "--all", "--yes") == 0
+    assert len(saved(run.out)) == 3
+    assert sorted(page.evaluate("window.clicks")) == ["a-nov", "a-oct", "b-nov"]
+    assert page.evaluate("window.others") == []
+
+
+def test_groups_first_seen_just_before_the_bound_still_get_their_pause(open_postbox, monkeypatch):
+    """Groups that arrive late but whole are read, not called a list that
+    kept changing."""
+    monkeypatch.setattr(site, "POSTBOX_WAIT_MS", 1000)
+    monkeypatch.setattr(site, "SETTLE_MS", 600, raising=False)
+    page = on_the_dashboard(open_postbox(), """
+      setTimeout(() => { document.querySelector('#groups').hidden = false; }, 800);
+    """)
+    site.open_postbox(page)
+    assert len(site.collect_documents(page)) == 3
+
+
+def stopped_after_the_first_document(page, run, monkeypatch):
+    import santander_docs
+
+    def stop(self, factor=1.0):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(santander_docs.App, "_delay", stop)
+    assert run(page, "--all", "--yes") == 130
+    assert len(saved(run.out)) == 1
+    monkeypatch.setattr(santander_docs.App, "_delay", lambda self, factor=1.0: None)
+
+
+def test_resume_from_the_dashboard_opens_the_postbox_and_takes_the_rest(
+        open_postbox, run, monkeypatch):
+    page = open_postbox()
+    stopped_after_the_first_document(page, run, monkeypatch)
+    on_the_dashboard(page, "document.querySelector('#groups').hidden = false;")
+    watch_every_press(page)
+    assert run(page, "--resume") == 0
+    assert page.url == POSTBOX_URL
+    assert len(saved(run.out)) == 3
+    assert page.evaluate("window.others") == []
+
+
+def test_resume_from_a_signed_out_tab_says_to_sign_in_and_goes_nowhere(
+        open_postbox, run, monkeypatch, capsys):
+    page = open_postbox()
+    stopped_after_the_first_document(page, run, monkeypatch)
+    page.goto(site.URLS["login"])
+    capsys.readouterr()
+    try:
+        run(page, "--resume")
+    except SystemExit:
+        pass
+    assert "sign in" in capsys.readouterr().out.lower()
+    assert page.url == site.URLS["login"]
+    assert len(saved(run.out)) == 1
+
+
+FULL_CARD = "4000 1234 5678 4821"
+
+
+def test_no_card_number_of_the_pdf_or_the_row_reaches_a_name_a_record_or_a_line(
+        open_postbox, run, capsys, monkeypatch):
+    """The bank's PDF prints the whole card number, which is saved as the bank
+    made it. Nothing else the run writes or says carries it, and a file's
+    name carries not even the row's masked last four."""
+    full = {key: pdf_of(f"card {FULL_CARD} {key}") for key in ("a-nov", "b-nov", "a-oct")}
+    page = open_postbox()
+    page.evaluate("pdfs => Object.assign(window.PDFS, pdfs)", full)
+    on_the_dashboard(page, "document.querySelector('#groups').hidden = false;")
+    assert run(page, "--all", "--yes") == 0
+    captured = capsys.readouterr()
+    said = captured.out + captured.err
+    pdfs = list(run.out.rglob("*.pdf"))
+    assert len(pdfs) == 3
+    digits = FULL_CARD.replace(" ", "")
+    for path in run.out.rglob("*"):
+        assert "4821" not in path.name and "7350" not in path.name
+        if path.is_file() and path.suffix.lower() != ".pdf":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            assert FULL_CARD not in text and digits not in text, path.name
+    assert FULL_CARD not in said and digits not in said
+    assert "4821" not in said and "7350" not in said
+    assert "Dana" not in said and "Beispiel" not in said

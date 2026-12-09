@@ -187,6 +187,10 @@ PDF_BUTTON_RE = re.compile(r"^\s*(download\s+pdf|view\s*\/\s*print\s+pdf)\s*$", 
 _PERIOD_RE = re.compile(
     r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})\s*[-\u2013]\s*"
     r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})", re.I)
+# A bill button's face begins with the word Bill, then its period and its
+# amount, as the tester's survey (#287) and every fixture show it. Only such
+# a button is dated as a bill (_date_texts).
+_BILL_FACE_RE = re.compile(r"\s*Bill\b", re.I)
 # The nav link that leads to the billing center, followed when the
 # candidates land somewhere else. GUESS at nothing, this is its exact text.
 BILLING_NAV_RE = re.compile(r"^\s*(billing|bill\s*&\s*payments?|bill\s+history)\s*$", re.I)
@@ -706,6 +710,21 @@ def _history_from_api(body: dict) -> List[dict]:
     return out
 
 
+def _accounts_named(bodies: list) -> set:
+    """The accounts the history answers in `bodies` name, each as its
+    number with any spaces taken out. An answer that names none adds
+    nothing."""
+    named = set()
+    for body in bodies or []:
+        content = (body or {}).get("content") if isinstance(body, dict) else None
+        number = content.get("accountNumber") if isinstance(content, dict) else None
+        if isinstance(number, (str, int)) and not isinstance(number, bool):
+            number = re.sub(r"\s+", "", str(number))
+            if number:
+                named.add(number)
+    return named
+
+
 def is_history_answer(url: str) -> bool:
     """Whether `url` is att.com's bill history call, read off the path
     alone, never its query or fragment."""
@@ -799,8 +818,16 @@ def collect_download_docs(page) -> List[RawDoc]:
     if goto_history(page, bodies):
         account = current_account_label(page)
         bills = []
-        for body in bodies:
-            bills.extend(_history_from_api(body))
+        named = len(_accounts_named(bodies))
+        if named > 1:
+            # Answers of two accounts heard on one load. None is taken for
+            # the account in focus, and the page's own buttons are read
+            # (#287 review). Counts only.
+            log.warning("the bill history answers heard named %d accounts, so none of them "
+                        "was used", named)
+        else:
+            for body in bodies:
+                bills.extend(_history_from_api(body))
         if not bills:
             bills = _history_from_buttons(page)
         for b in bills:
@@ -925,7 +952,10 @@ def _date_texts(texts: list, today, anchor_year: Optional[int] = None,
     for i in range(start, len(texts)):
         text = texts[i] or ""
         pm = _PERIOD_RE.search(text)
-        if not pm:
+        if not pm or not _BILL_FACE_RE.match(text):
+            # Only a bill's own button. Another with a period on it, ahead
+            # of the bills, would set the year for every one of them
+            # (#287 review).
             continue
         if year is None:
             month = _MONTHS[pm.group(3)[:3].lower()]
@@ -1041,7 +1071,10 @@ def _next_beside_list(page):
         return None, "unreadable", []
     last = None
     for i, s in enumerate(states):
-        if _PERIOD_RE.search((s or {}).get("text") or ""):
+        text = (s or {}).get("text") or ""
+        # A bill's own button only, as _date_texts dates them, so a period
+        # button below the bills that is not one never hides Next.
+        if _PERIOD_RE.search(text) and _BILL_FACE_RE.match(text):
             last = i
     if last is None:
         return None, "no bill list", []

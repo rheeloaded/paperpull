@@ -892,7 +892,7 @@ def test_a_year_with_none_inside_the_history_does_not_end_the_walk(attached, tmp
 
     assert "did not load" not in out and "Discovery complete" in out, out
     assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
-    assert not opened(older - 1), "the walk ends at the menu's oldest year"
+    assert not opened(older - 2), "the walk ends at the menu's oldest year, the one below only looked at"
     assert listing_note(tmp_path)["complete"] is True
 
 
@@ -907,7 +907,7 @@ def test_two_years_with_none_inside_the_history_do_not_end_the_walk(attached, tm
 
     assert "did not load" not in out and "Discovery complete" in out, out
     assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
-    assert not opened(older - 1)
+    assert not opened(older - 2)
     assert listing_note(tmp_path)["complete"] is True
 
 
@@ -923,7 +923,7 @@ def test_a_history_whose_first_year_is_the_menus_oldest_ends_there(attached, tmp
 
     assert "did not load" not in out and "Discovery complete" in out, out
     assert sorted(known(tmp_path)) == ["Online:" + FIRST_ORDER, "Online:" + SECOND_ORDER], out
-    assert not opened(older - 1)
+    assert not opened(older - 2)
     assert listing_note(tmp_path)["complete"] is True
 
 
@@ -1027,7 +1027,7 @@ def test_a_history_with_orders_in_every_year_the_menu_offers_ends_clean(attached
 
     assert "did not load" not in out and "Discovery complete" in out, out
     assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
-    assert not opened(LAST_YEAR - 1), "no year older than the menu offers is opened"
+    assert not opened(LAST_YEAR - 2), "the year below the menu's oldest is only looked at"
     assert listing_note(tmp_path)["complete"] is True
 
 
@@ -1047,7 +1047,7 @@ def test_a_0_orders_year_inside_the_history_does_not_end_the_walk_where_the_menu
 
     out = printed(capsys)
     assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
-    assert not opened(older - 1)
+    assert not opened(older - 2)
     assert listing_note(tmp_path)["complete"] is True
 
 
@@ -1088,4 +1088,87 @@ def test_a_year_taken_as_empty_stays_empty_however_the_page_changes_after(attach
     out = walk(tmp_path, attached, capsys)
 
     assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
+    assert not opened(older - 2)
+
+
+# -- a period menu that offers fewer years than the history (#282 review, S1) -----------
+
+def test_a_menu_that_leaves_out_older_years_with_orders_does_not_end_the_walk(
+        attached, tmp_path, capsys):
+    """The menu's oldest year has orders, and the year below it, which the
+    menu does not offer, lists orders of its own. The walk used to end at
+    the menu's oldest year and take the list as whole, those orders never
+    looked for. It now reads on, and ends at the first year with none after
+    them, as it did before #282."""
+    older = LAST_YEAR - 1
+    SITE.years = {THIS_YEAR: with_year_menu(orders_of(THIS_YEAR), THIS_YEAR, LAST_YEAR),
+                  LAST_YEAR: with_year_menu(orders_of(LAST_YEAR, "111-0000000-0000003",
+                                                      "111-0000000-0000004"),
+                                            LAST_YEAR, LAST_YEAR),
+                  older: with_year_menu(orders_of(older, "111-0000000-0000005",
+                                                  "111-0000000-0000006"),
+                                        THIS_YEAR, LAST_YEAR),
+                  older - 1: with_year_menu(EMPTY, THIS_YEAR, LAST_YEAR)}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert "did not load" not in out and "Discovery complete" in out, out
+    assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in range(1, 7)], out
+    assert "offers no year before %d" % LAST_YEAR in out, out
+    assert not opened(older - 2), "the walk ends at the first year with none after them"
+    assert listing_note(tmp_path)["complete"] is True
+
+
+def test_a_page_below_the_menu_that_shows_newer_orders_is_no_reason_to_read_on(
+        attached, tmp_path, capsys):
+    """The year below the menu's oldest falls back to another period, here
+    this year's orders. Those are no sign of an older history, and the walk
+    ends at the menu's oldest year as before, nothing more recorded."""
+    SITE.years = {THIS_YEAR: with_year_menu(orders_of(THIS_YEAR), THIS_YEAR, LAST_YEAR),
+                  LAST_YEAR: with_year_menu(orders_of(LAST_YEAR, "111-0000000-0000003",
+                                                      "111-0000000-0000004"),
+                                            LAST_YEAR, LAST_YEAR),
+                  LAST_YEAR - 1: with_year_menu(orders_of(THIS_YEAR, "111-0000000-0000007",
+                                                          "111-0000000-0000008"),
+                                                THIS_YEAR, LAST_YEAR)}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert "did not load" not in out and "Discovery complete" in out, out
+    assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
+    assert "offers no year before" not in out
+    assert not opened(LAST_YEAR - 2)
+    assert listing_note(tmp_path)["complete"] is True
+
+
+def test_a_menu_oldest_year_with_no_orders_ends_the_walk_without_a_look(attached, tmp_path,
+                                                                        capsys):
+    older = THIS_YEAR - 2
+    SITE.years = {THIS_YEAR: orders_of(THIS_YEAR),
+                  LAST_YEAR: no_number_year(LAST_YEAR, oldest=older),
+                  older: no_number_year(older, oldest=older)}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert "did not load" not in out and "Discovery complete" in out, out
     assert not opened(older - 1)
+    assert listing_note(tmp_path)["complete"] is True
+
+
+def test_a_robot_check_below_the_menu_is_said_and_the_walk_ends_as_before(attached, tmp_path,
+                                                                         capsys):
+    """The look below the menu's oldest year meets Amazon's check. It says
+    so in one line, and the walk ends where it did before the look was
+    added."""
+    SITE.years = {THIS_YEAR: with_year_menu(orders_of(THIS_YEAR), THIS_YEAR, LAST_YEAR),
+                  LAST_YEAR: with_year_menu(orders_of(LAST_YEAR, "111-0000000-0000003",
+                                                      "111-0000000-0000004"),
+                                            LAST_YEAR, LAST_YEAR),
+                  LAST_YEAR - 1: CHECK}
+    SITE.other_years = DECIDING
+    out = walk(tmp_path, attached, capsys)
+
+    assert "was not looked at" in out, out
+    assert sorted(known(tmp_path)) == ["Online:111-0000000-%07d" % n for n in (1, 2, 3, 4)], out
+    assert not opened(LAST_YEAR - 2)
+    assert listing_note(tmp_path)["complete"] is True

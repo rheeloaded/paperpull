@@ -76,6 +76,8 @@ FULL_PAGE = 10
 # The steps a press stops at, for the failure file (paperpull_core.pressing).
 TURN_STEP = "turn a postfach page"
 TAKE_STEP = "take a document"
+# Playwright's time for a page turn's press, the bank's answer included (#175).
+TURN_PRESS_MS = 30000
 
 
 class SessionExpired(RuntimeError):
@@ -568,7 +570,7 @@ def _pause(config=None):
         time.sleep(random.uniform(low, high))
 
 
-def _turn(page, target, config=None):
+def _turn(page, target, config=None, shown=None):
     """Press the Postfach's own numbered pager button for `target`, the press
     a person makes, and answer the page once it shows that page number.
 
@@ -578,11 +580,90 @@ def _turn(page, target, config=None):
     stay in this tab, with no row ticked, since a ticked row would go with
     the press. The pause comes first and all of this is read after it, right
     before the press, so a row ticked during the pause is seen. Nothing else
-    of the form is touched, and the page itself sends what its press sends."""
+    of the form is touched, and the page itself sends what its press sends.
+
+    A press Playwright never began, since it was still waiting for the
+    button to show, hold still, turn on, come on screen or come out from
+    under something (_PRESSED_AGAIN_FOR), is made once more (#175). The
+    button is scrolled to and the page given RETRY_WAIT_MS, and the page
+    must then still show `shown`, the page number it showed before the
+    first press, or the second press is not made. A page that shows
+    `target` by then is the first press landing late and is read as it is.
+    Any other page stops the listing. The second press goes through every
+    check the first did, and a second press that does not go through stops
+    the run as the first would have. Any other stop, a press Playwright may
+    have begun among them, is never followed by another press."""
     path = urlsplit(page.url).path
     if path not in FOLDERS.values() or not is_safe_url(page.url) or not is_safe_control(str(target)):
         raise ListStopped("The Postfach page control is outside the mailbox.")
     _pause(config)
+    try:
+        _press_turn(page, target, path)
+    except pressing.NotPressed as stop:
+        # One word of the fixed list, never what the error or the page said.
+        why = _waited_on(stop)
+        if shown is None or why not in _PRESSED_AGAIN_FOR:
+            raise
+        log.info("the press on the Postfach's page %d button did not begin (%s), "
+                 "trying it once more", target, why)
+        now = _after_a_press_not_made(page, target)
+        if now["number"] == target:
+            # The first press landed late. Its page is read once it has
+            # loaded, as a press's own page is, and as that page number.
+            return _settled(page, target)
+        if now["number"] != shown:
+            raise ListStopped("The Postfach page changed while its page press was held.") from None
+        _press_turn(page, target, path)
+    return _settled(page, target)
+
+
+# What Playwright said held a press it never began
+# (paperpull_core.pressing.waited_on), for which a page turn is pressed once
+# more. "unsure", "unknown", "not found" and "no call log" are not here,
+# since a press that may have begun is never made again.
+_PRESSED_AGAIN_FOR = frozenset(("not visible", "not still", "not enabled", "off screen",
+                                "covered", "detached"))
+
+# How long the page is given between a page press that never began and the
+# one more press it gets.
+RETRY_WAIT_MS = 3000
+
+
+def _waited_on(stop):
+    """What held a press that did not go through, in pressing's own word.
+    A turned off button with nothing over it (pressing.TurnedOff) was never
+    pressed, and reads as "not enabled"."""
+    if isinstance(stop, pressing.TurnedOff):
+        return "not enabled"
+    return str((stop.facts or {}).get("why") or "")
+
+
+def _after_a_press_not_made(page, target):
+    """The page once the pager button for `target` has been scrolled to and
+    the page given RETRY_WAIT_MS and any load it started has finished, as
+    _settled reads it. Scrolling presses nothing, and a button that cannot be scrolled to is left for the press
+    and its checks to refuse."""
+    try:
+        page.locator('%s[value="%d"]' % (PAGER_CSS, target)).first.scroll_into_view_if_needed(
+            timeout=RETRY_WAIT_MS)
+    except Exception:
+        pass
+    try:
+        page.wait_for_timeout(RETRY_WAIT_MS)
+    except Exception:
+        pass
+    # A load the first press started late is waited for as a press's own
+    # navigation is, so a page still coming in is never read in part.
+    try:
+        page.wait_for_load_state("load", timeout=15000)
+    except Exception:
+        raise ListStopped("The Postfach page did not finish loading.") from None
+    return _settled(page)
+
+
+def _press_turn(page, target, path):
+    """One press of the pager button for `target`, after every check of
+    _turn's, read again right before it."""
     found = page.evaluate(_PAGER_JS, target)
     if not isinstance(found, dict) or found.get("why") != "":
         raise ListStopped("The Postfach page control is missing or ambiguous. "
@@ -596,11 +677,11 @@ def _turn(page, target, config=None):
         raise ListStopped("The Postfach page control is missing or ambiguous.")
     # The default eight second press budget covers both Playwright's wait for
     # the button to take the press and the navigation the press starts, and
-    # the bank can need longer for either (#175). The button is still pressed
-    # once, after the same cover checks, and never pressed again.
+    # the bank can need longer for either (#175). Every press goes through
+    # the same cover checks, and _turn alone decides whether there is a
+    # second.
     pressing.click(page, button, css=pressing.BUTTONS, words=_words(), step=TURN_STEP,
-                   what="the Postfach's page %d button" % target, timeout=30000)
-    return _settled(page, target)
+                   what="the Postfach's page %d button" % target, timeout=TURN_PRESS_MS)
 
 
 def _goto_page(page, listed, target, config=None):
@@ -622,7 +703,7 @@ def _goto_page(page, listed, target, config=None):
             step = min((n for n in offered if target < n < number), default=0)
         if not step:
             raise ListStopped("The Postfach pager does not offer the page.")
-        listed = _turn(page, step, config)
+        listed = _turn(page, step, config, shown=number)
     raise ListStopped("The Postfach reached the page limit.")
 
 
@@ -667,7 +748,7 @@ def _collect(page, config=None):
             if target != number + 1:
                 raise ListStopped("The Postfach page sequence changed.")
             full = max(full, len(result["rows"]))
-            result = _turn(page, target, config)
+            result = _turn(page, target, config, shown=number)
             expected = target
     if listed and not rows:
         raise ListStopped("No Postfach row offers a direct download, so the rows have changed.")

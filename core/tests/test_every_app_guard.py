@@ -415,10 +415,10 @@ _ALLOWLIST_NAMES = {"is_safe_control", "SAFE_DOC_CONTROL_RE", "SAFE_DOC_CONTROL_
 # third list. Amazon defines no guard, so it is not here, and Gap only its
 # document allowlist.
 CLICK_NOTHING = {
-    "affirm", "amazonvisa", "amexbanking", "anthem", "apple", "bbva", "cetera", "cibc", "citi", "cloudflare", "comdirect", "consorsbank",
+    "affirm", "amazonvisa", "amexbanking", "anthem", "apple", "bbva", "cetera", "check24", "cibc", "citi", "cloudflare", "comdirect", "consorsbank",
     "direkt1822", "dkb", "ezpassva", "fedex", "fidelity", "fidelitydirect", "gap", "github", "homedepot", "ing", "invest529",
     "irs", "kroger", "lowes", "marinwater", "mbna", "myecp", "mypay", "netbenefits", "nwnatural", "optum",
-    "paylocity", "poppins", "portlandgeneral", "raisin", "renaultbank", "republicservices", "scalable", "sdge", "sonic", "strike", "stripe", "traderepublic", "tsp", "tualatin", "uber", "ubiquiti",
+    "paylocity", "poppins", "portlandgeneral", "raisin", "renaultbank", "scalable", "sdge", "sonic", "strike", "stripe", "traderepublic", "tsp", "tualatin", "uber", "ubiquiti",
     "ukg", "ups", "verizonmobile", "ziply",
 }
 # Apps that press only controls they find by a selector or by words written

@@ -919,12 +919,131 @@ def test_a_second_run_with_the_same_accounts_says_nothing(tmp_path, capsys):
     assert "account_documents_dirs" not in _said(capsys)
 
 
-def test_the_notice_is_said_once_on_the_run_the_name_first_appears(tmp_path, capsys):
+def test_the_notice_is_said_on_three_whole_listings_and_then_no_more(tmp_path, capsys):
+    # Said on one run only, a person who missed that run was never told
+    # again (#280 review, R2). Three, so a standing notice never forms.
     app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
     _listing(app, gets=["k1"], writes=[("k2", "Sapphire 1234")])
     assert "account_documents_dirs" in _said(capsys)
     _listing(app, gets=["k1", "k2"], writes=[("k3", "Sapphire 1234")])
+    assert "account_documents_dirs" in _said(capsys)
+    _listing(app, gets=["k1", "k2"])
+    assert "account_documents_dirs" in _said(capsys)
+    _listing(app, gets=["k1", "k2"])
     assert "account_documents_dirs" not in _said(capsys)
+    _listing(app, gets=["k1", "k2"])
+    assert "account_documents_dirs" not in _said(capsys)
+
+
+def test_the_notice_ends_once_the_map_names_the_new_account(tmp_path, capsys):
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k1"], writes=[("k2", "Sapphire 1234")])
+    assert "account_documents_dirs" in _said(capsys)
+    app.paths.account_documents["Sapphire 1234"] = app.paths.account_documents["Card 1234"]
+    _listing(app, gets=["k1", "k2"])
+    assert "account_documents_dirs" not in _said(capsys)
+    del app.paths.account_documents["Sapphire 1234"]
+    _listing(app, gets=["k1", "k2"])
+    said = _said(capsys)
+    assert "for the first time" not in said, "a name once mapped is known"
+
+
+def test_a_new_name_a_stopped_listing_wrote_is_still_said_at_the_next_whole_one(
+        tmp_path, capsys):
+    # The rename's first listing stopped after recording rows under the new
+    # name. The next start saw that name in the records and took it as
+    # known, so the notice was never said (#280 review, R1).
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k0", "k1"])
+    assert "account_documents_dirs" not in _said(capsys)
+    listing.started(app)
+    app.discovery.update("k2", {"account": "Sapphire 1234", "date": DATE}, save=False)
+    # It stopped here, read_whole never came.
+    _listing(app, gets=["k1", "k2"])
+    assert "for the first time" in _said(capsys)
+
+
+def test_the_names_kept_between_listings_are_never_the_names(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card Alpha", "Checking Bravo"], ["Card Alpha"])
+    _listing(app, gets=["k0", "k1"], writes=[("k2", "Sapphire Charlie")])
+    kept = app.paths.last_listing.with_name(listing.NAMES_FILE)
+    text = kept.read_text(encoding="utf-8")
+    for word in ("Card", "Alpha", "Checking", "Bravo", "Sapphire", "Charlie"):
+        assert word not in text, word
+    held = json.loads(text)
+    for value in [held["salt"]] + held["known"] + list(held["told"]):
+        assert value.isalpha() and value.islower(), "no digit or capital to match by chance"
+    other = _Listed(tmp_path / "two", ["Card Alpha"], ["Card Alpha"])
+    _listing(other, gets=["k0"])
+    text_two = other.paths.last_listing.with_name(listing.NAMES_FILE).read_text(encoding="utf-8")
+    assert not set(json.loads(text)["known"]) & set(json.loads(text_two)["known"]), \
+        "each output folder salts its own"
+
+
+def test_the_names_file_is_never_committed_from_a_checkout():
+    # A dev copy run from a checkout writes it beside discovery.json in the
+    # app's folder, where git add would pick it up (review).
+    import shutil
+    import subprocess
+    from paperpull_core import listing
+    git = shutil.which("git")
+    if not git:
+        pytest.skip("no git")
+    repo = Path(__file__).resolve().parents[2]
+    for where in ("apps/att/%s", "%s"):
+        found = subprocess.run([git, "-C", str(repo), "check-ignore", "-q",
+                                where % listing.NAMES_FILE])
+        assert found.returncode == 0, where % listing.NAMES_FILE
+
+
+def test_a_listing_of_records_with_no_account_keeps_no_names_file(tmp_path, capsys):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, [], [])
+    app.discovery.update("r0", {"date": DATE}, save=False)
+    _listing(app, gets=["r0"], writes=[("r1", "")])
+    assert not app.paths.last_listing.with_name(listing.NAMES_FILE).exists()
+
+
+@pytest.mark.parametrize("kept", ["not json", "[]", '{"salt": "", "known": [], "told": {}}',
+                                  '{"salt": "ab", "known": "x", "told": {}}'])
+def test_kept_names_that_cannot_be_read_fall_back_to_the_start(tmp_path, capsys, kept):
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    app.paths.last_listing.with_name(listing.NAMES_FILE).write_text(kept, encoding="utf-8")
+    _listing(app, gets=["k0", "k1"])
+    assert "account_documents_dirs" not in _said(capsys)
+    _listing(app, gets=["k1"], writes=[("k2", "Sapphire 1234")])
+    assert "for the first time" in _said(capsys)
+
+
+def test_a_cut_off_names_file_reads_as_nothing_known_and_the_run_goes_on(tmp_path, capsys):
+    # A file cut off as it was written, as by a power cut, is read as no
+    # file, so the names held at the start are the names known, and the
+    # next whole listing writes it whole again.
+    from paperpull_core import listing
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k0", "k1"])
+    kept = app.paths.last_listing.with_name(listing.NAMES_FILE)
+    whole = kept.read_text(encoding="utf-8")
+    kept.write_text(whole[:len(whole) // 2], encoding="utf-8")
+    assert listing._kept_names(app) is None
+    _listing(app, gets=["k1"], writes=[("k2", "Sapphire 1234")])
+    assert "for the first time" in _said(capsys)
+    assert listing._kept_names(app) is not None, "written whole again"
+
+
+def test_kept_names_that_cannot_be_written_never_fail_the_listing(tmp_path, capsys, monkeypatch):
+    from paperpull_core import listing
+
+    def refuse(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(listing, "atomic_write_json", refuse)
+    app = _Listed(tmp_path, ["Card 1234", "Checking 5678"], ["Card 1234"])
+    _listing(app, gets=["k1"], writes=[("k2", "Sapphire 1234")])
+    assert "for the first time" in _said(capsys)
 
 
 def test_unrenamed_accounts_with_only_saved_records_say_nothing(tmp_path, capsys):
@@ -1019,3 +1138,15 @@ def test_the_notice_counts_the_new_names_and_never_says_one(tmp_path, capsys, ne
     assert "renamed" in said
     for name in new + ["Card 1234", "Checking 5678"]:
         assert name not in said and name.split()[-1] not in said, said
+
+
+def test_an_account_a_combined_statement_was_also_listed_under_is_a_listed_account():
+    """A bank lists a combined statement under each account it covers, and
+    the app keeps it once, under the first, with the others in shared_with
+    (Bank of America, PR #288). Those accounts are listed accounts too, so
+    their map entries and aliases are never said to name no account."""
+    paths = SimpleNamespace(account_documents={"Savings 5678": "x", "Gone 0000": "y"})
+    records = [{"account": "Checking 1234", storage.SHARED_WITH: ["Savings 5678"]},
+               {"account": "Card 9999", storage.SHARED_WITH: "not a list"}, "not a record"]
+    assert storage.account_names(records) == {"Checking 1234", "Savings 5678", "Card 9999"}
+    assert storage.unmatched_account_folders(paths, records) == (1, 2)
