@@ -11,8 +11,7 @@ APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 sys.path.insert(0, str(APP.parents[1] / "core"))
 
-import bwbank_docs
-import bwbank_site as site
+import bwbank_batch as site
 
 
 def inbox(number):
@@ -80,7 +79,7 @@ def test_all_closes_each_result_and_downloads_both_pages(tmp_path):
             page = browser.new_page(accept_downloads=True)
             page.route("**/*", serve)
             page.goto(site.BASE + site.INBOX)
-            bwbank_docs.run(page, "all", tmp_path)
+            site.run(page, "all", tmp_path)
             assert page.url == site.BASE + site.INBOX
         finally:
             browser.close()

@@ -185,6 +185,16 @@ STOPS = {
 # The presses that leave their document and go on when something covers them
 # too, each with why. Every other one stops at a cover.
 GOES_ON_UNDER_A_COVER = {
+    ("bwbank", "_press_turn", "click", ""): (1,
+        "the Postfach's numbered page button, found only when it is turned on, a step "
+        "to the page a document is on, so a turned off one where the pager offers that "
+        "page would leave every document on it and after it unread. Its caller _turn "
+        "presses it once more while the page still shows the page before, then stops"),
+}
+
+# The presses that leave their document and go on when something covers them
+# too, each with why. Every other one stops at a cover.
+GOES_ON_UNDER_A_COVER = {
     ("amex", "list_cards"):
         "the card switcher is pressed only to learn which cards there are, which a run went "
         "without before cards were told apart, so nothing is pressed, the run says which card "
@@ -202,7 +212,7 @@ LEAVES = {
     ("coinbase", "_press_card_pdf"), ("firsthorizon", "_press"),
     ("etrade", "_catch_pdf"), ("golden1", "_catch_pdf"), ("nelnet", "_catch_pdf"),
     ("newrez", "_catch_pdf"), ("pge", "_press_once"), ("sba", "_catch_pdf"),
-    ("simmons", "_catch_document"), ("simplisafe", "_invoice_html"), ("smud", "_catch_pdf"), ("sparkassepc", "_press_link"),
+    ("simmons", "_catch_document"), ("simplisafe", "_invoice_html"), ("smud", "_catch_pdf"), ("bwbank", "_press_link"), ("sparkassepc", "_press_link"),
     ("statefarm", "_catch_pdf"),
     ("united", "press_view"), ("vanguard", "download_document"),
     ("venmo", "show_all"), ("wellsfargo", "_catch_pdf"), ("kaiser", "press_document"),
@@ -1002,8 +1012,8 @@ def _how(app: str, function: str, monkeypatch):
         return "venmo_site", _venmo, _venmo_list, VENMO_MONTH
     if (app, function) == ("simplisafe", "_invoice_html"):
         return "simplisafe_site", _simplisafe(monkeypatch), _simplisafe_link, "06/30/26"
-    if (app, function) == ("sparkassepc", "_press_link"):
-        return "sparkassepc_site", _sparkassepc, _sparkassepc_link, "30.06.2026"
+    if app in ("sparkassepc", "bwbank") and function == "_press_link":
+        return f"{app}_site", _sparkassepc, _sparkassepc_link, "30.06.2026"
     if (app, function) == ("marcus", "_press_link"):
         return "marcus_site", _marcus, _marcus_link, "****0000</td><td>Online Savings"
     if (app, function) == ("kaiser", "press_document"):

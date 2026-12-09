@@ -1,26 +1,27 @@
-# BW-Bank (LBBW) Postfach batch downloads
+# BW-Bank (LBBW)
 
-This local implementation reads the signed-in **Posteingang** and uses
-BW-Bank's native page-wide download. It saves one ZIP per page. The PDFs
-retain the names BW-Bank gives them, and no association between a ZIP
-member and a Postfach row is inferred. The download uses BW-Bank's own
-selection workflow and may change which messages the bank shows as read.
+Sign in yourself and open **Posteingang** in the BW-Bank electronic
+Postfach. PaperPull discovers the inbox page by page. The panel supports
+the standard PaperPull document workflow.
 
-Use the same Python environment as PaperPull, with Playwright available:
+## Sammeldownload
+
+The bank's page-wide ZIP download is also available from the source
+checkout:
 
 ```sh
-python apps/bwbank/bwbank_docs.py --open-browser
-python apps/bwbank/bwbank_docs.py --discover
-python apps/bwbank/bwbank_docs.py --pilot
-python apps/bwbank/bwbank_docs.py --all
+./paperpull --root apps bwbank batch-pilot
+./paperpull --root apps bwbank batch
 ```
 
-Sign in manually after opening the browser. Discover counts the visible
-rows on each page without downloading anything. Pilot downloads the
-currently displayed inbox page. All asks for confirmation, then downloads
-all pages of the inbox. Each run uses new ZIP filenames. Copy
-`config.example.json` and pass `--config` to choose a different output folder.
+The first command downloads the current inbox page. The second asks for
+confirmation and collects every page of the active inbox. PaperPull closes
+each result and continues from the inbox. The ZIPs go to `Sammeldownloads`
+inside the provider's folder, retaining the PDF names given by BW-Bank.
+The ZIPs are separate from the individual document index. The bank may
+mark documents read when it prepares a download.
 
-This implementation covers the inbox for the open login and its current
-filter. It does not merge inbox folders, switch to another login, or
-classify the individual PDFs inside the ZIP.
+The live check read 22 inbox pages and saved two batches. The offline test
+checks consecutive downloads and closing the batch results. The standard
+individual PDF workflow still needs a live check. Separate mail folders
+and account switching have not been verified.
