@@ -33,6 +33,13 @@ plans.json
 ing-accounts.json
 # The account names known at the last whole listing, as salted digests (#280).
 account-names.json
+# The panel's own notes in an account folder, which name its accounts.
+panel-accepted-gaps.json
+panel-checked.json
+panel-done.json
+documents-folders.json
+documents-folders-flat.json
+documents-filed-flat.json
 new-this-run.txt
 run-summary.txt
 # ...and any hand-made copy of them. A file like "discovery.json.pre-fix" or

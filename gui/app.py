@@ -2795,7 +2795,12 @@ _PERSONAL_RUNTIME_FILES = ("config.json", "progress.json", "discovery.json",
                            "panel-runs.json", "plans.json",
                            "new-this-run.txt", "run-summary.txt",
                            # ING's home account, remembered per install (#169).
-                           "ing-accounts.json")
+                           "ing-accounts.json",
+                           # The panel's own notes in an account folder, each
+                           # naming the account's documents or gaps.
+                           ACCEPTED_GAPS_FILE, CHECKED_FILE, DONE_FILE,
+                           "documents-folders.json", "documents-folders-flat.json",
+                           "documents-filed-flat.json")
 
 
 # The rows a ledger open in another program could not take, kept beside it
