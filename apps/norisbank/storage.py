@@ -70,7 +70,7 @@ SPEC = AppSpec(
         CsvSpec("document_index_csv", "norisbank Document Index.csv", DOCUMENT_INDEX_COLUMNS),
     ],
     config_defaults={
-        "pilot_count": 5,
+        "pilot_count": 1,
         "document_types": list(ALL_CATEGORIES) + [OTHER],
     },
     base_url="https://meine.norisbank.de/olb/",
