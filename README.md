@@ -1041,7 +1041,7 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 - ✅ All **one hundred seventeen** apps pass their tests, the one hundred one that are
   supported, the twelve still waiting for a tester and the CIBC, MBNA,
-  comdirect and CHECK24 shells, 56,297 of them
+  comdirect and CHECK24 shells, 58,220 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-08
+
+Republic Services now lists and downloads invoices, CHECK24 starts as a
+first shell, and each account can carry a name of your own in file names.
+A gap known to stay empty can be accepted in the panel. Chase, AT&T,
+Amazon, Bank of America, BBVA, PayPal, Scalable Capital, Consorsbank,
+Fidelity Direct, Hanseatic Bank, Santander and Sparkasse Pforzheim Calw
+get fixes, most of them from failure files and pull requests testers sent
+in after 0.74.0. The Windows installer and zip follow once the new signing
+certificate is in place.
+
 ### Added
 
 - **Republic Services lists and downloads invoices (#286, thanks
@@ -269,6 +280,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   failure file, and in the host a refusal line names when a label is a
   long hex id. Words and a short number, page2, statement_2031-02.pdf,
   30000ms and Page 2 of 5, read as before.
+- **The panel's own notes in an account folder never travel to another
+  install.** The gaps you accept, the documents you have checked, when an
+  account was last checked and the folders documents were filed in are
+  kept beside an account's records and name its accounts. A repo checkout
+  used to make installs could copy them into a new one, and git could
+  offer them for a commit. Neither happens now.
 - **Hanseatic Bank opens the Postbox itself, files service notices as
   messages, and shows no Possible gap for them (#277, thanks @MelleD).**
   After you sign in, and after the bank's second confirmation or a second
