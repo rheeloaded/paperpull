@@ -81,6 +81,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **ING reads every account when the Post-Box shows a second row of links
+  beside the account tabs (#169, thanks @MelleD).** On 0.75.0 a tester's
+  Post-Box showed two rows of links, one of 2 links with none selected and
+  the account row of 3 links with one selected, and the app refused both
+  and read only the account the Post-Box opens on. When several rows
+  qualify, the app now takes the one row that has at least two links and
+  exactly one of them selected, and only when exactly one row does. With
+  none or several such rows it still reads the one account and says so,
+  and it still presses nothing but the account links.
 - **The Mac's update log names no folder when a swap fails (#273).** When
   the app could not be moved aside or put back, or macOS would not open
   it, update.log kept the error mv, rm or open printed, which names the

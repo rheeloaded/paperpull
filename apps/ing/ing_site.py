@@ -1015,6 +1015,20 @@ def _evaluate_tabs(page):
                                         maxTabs=_MAX_TABS, maxBars=_MAX_BARS))
 
 
+def _the_account_row(read: dict) -> Optional[dict]:
+    """Of several rows that are not section switches, the one row with at
+    least two links and exactly one of them marked selected, only when no
+    row was left unread and exactly one row is so, or None (#169). The
+    other rows were the 2-link, none-selected rows MelleD's Postbox shows
+    beside the account switcher. Nothing is decided by a name."""
+    accounts = read["accounts"]
+    if read["bars"] != len(accounts):
+        return None
+    found = [b for b in accounts
+             if b["count"] >= 2 and sum(1 for t in b["tabs"] if t["marked"]) == 1]
+    return found[0] if len(found) == 1 else None
+
+
 def _tabs_or_why(page) -> tuple:
     """The account tabs above the list on screen, as ({"labels", "hrefs",
     "selected", "list"}, ""), with no labels when the list shows no tab bar,
@@ -1048,8 +1062,11 @@ def _tabs_or_why(page) -> tuple:
     if read["bars"] == 0:
         return {"labels": [], "hrefs": [], "selected": None, "list": read["list"]}, ""
     if read["bars"] > 1:
-        return None, _noted("the Postbox shows more than one row of account tabs")
-    bar = read["accounts"][0]
+        bar = _the_account_row(read)
+        if bar is None:
+            return None, _noted("the Postbox shows more than one row of account tabs")
+    else:
+        bar = read["accounts"][0]
     if bar["count"] > _MAX_TABS:
         return None, _noted("the Postbox shows more account tabs than this app reads")
     tabs = bar["tabs"]

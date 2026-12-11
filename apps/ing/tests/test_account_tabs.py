@@ -58,6 +58,8 @@ class TabbedBank(Bank):
         self.order_after_follow = None
         self.labels_shown = None
         self.bars = 1
+        self.extra_rows = []       # (links, marked) of other rows beside the account tabs
+        self.extra_first = False
         self.loose = 0
         self.hrefs = {}            # label -> an href to show in place of the tab's own
         self.tab_gotos = []
@@ -127,6 +129,11 @@ class TabbedBank(Bank):
                 tabs.append({"label": label, "href": href, "marked": marked, "classes": classes})
             bars = [{"count": len(tabs), "tabs": tabs[:site._MAX_TABS + 1]}
                     for _ in range(self.bars)]
+            side = [{"count": n, "tabs": [
+                {"label": "Zusatz %d-%d" % (r, k), "href": "%s?x=side%d-%d" % (LISTS[area], r, k),
+                 "marked": k < marked, "classes": ["side"]} for k in range(n)]}
+                for r, (n, marked) in enumerate(self.extra_rows)]
+            bars = side + bars if self.extra_first else bars + side
         if self.sections and (self.sections_on_followed or not followed):
             switch = [{"count": len(words), "tabs": [
                 {"label": w, "href": "%s?x=sec%d-%d" % (LISTS[area], self.version, n),
@@ -435,6 +442,46 @@ def test_two_tab_bars_leave_only_the_home_account_read(home):
     code, said = home.run("--discover")
     assert code == 0 and "more than one row of account tabs" in said
     home_only(home, said, "")
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_a_second_row_of_two_links_none_selected_is_passed_over_for_the_account_row(home, first):
+    """MelleD's Postbox (#169): a row of 2 links with none selected beside
+    the 3-link row with one selected, which is the account switcher."""
+    three_accounts(home)
+    home.bank.extra_rows = [(2, 0)]
+    home.bank.extra_first = first
+    code, said = home.run_all()
+    assert code == 0, said
+    assert "Only the account the Postbox opens on was read" not in said
+    assert home.bank.tab_gotos
+    assert sorted(home.files().values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+    assert not any("side" in url for url in home.bank.gotos)
+
+
+@pytest.mark.parametrize("rows", [
+    [(2, 1)],            # two rows, each with one selected link
+    [(3, 1)],
+    [(3, 1), (2, 0)],    # a second row with one selected, and a third none
+    [(2, 0), (2, 1)],    # two rows are so
+])
+def test_several_rows_with_one_selected_or_none_still_leave_only_the_home_account_read(
+        home, rows):
+    three_accounts(home)
+    home.bank.extra_rows = rows
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert failure_file(home)["extra"]["tabs"]["why"] == "two rows of account tabs"
+
+
+def test_two_rows_none_of_them_selected_still_leave_only_the_home_account_read(home):
+    three_accounts(home)
+    home.bank.mark = "none"
+    home.bank.extra_rows = [(2, 0)]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
 
 
 def test_a_childs_tab_read_with_an_unread_count_keeps_its_key_and_folder(home):
@@ -1225,7 +1272,7 @@ def test_the_failure_file_says_per_row_what_settles_a_second_row(home):
     home.bank.answer = {"list": True, "loose": 1, "found": 2, "bars": [
         {"count": 3, "tabs": [_pill(OWN, own, True, ("pill", "pill--active")),
                               _pill(MIA, mia), _pill(LEO, leo)]},
-        {"count": 2, "tabs": [_pill(MIA, mia, classes=("menu-entry",)),
+        {"count": 2, "tabs": [_pill(MIA, mia, True, ("menu-entry",)),
                               _pill(LEO, leo, classes=("menu-entry",))]}]}
     code, said = home.run("--discover")
     assert code == 0, said
@@ -1235,7 +1282,7 @@ def test_the_failure_file_says_per_row_what_settles_a_second_row(home):
     assert tabs["read_on"] == "postbox"
     assert tabs["rows_not_read"] == 1
     assert tabs["links_in_each_row"] == [3, 2]
-    assert tabs["marked_in_each_row"] == [1, 0]
+    assert tabs["marked_in_each_row"] == [1, 1]
     assert tabs["empty_labels_in_each_row"] == [0, 0]
     assert tabs["count_labels_in_each_row"] == [0, 0]
     assert tabs["same_links_in_each_row"] == [2, 2]
@@ -1255,7 +1302,7 @@ def test_the_failure_file_counts_empty_and_count_only_labels_and_alike_rows(home
                         "scripts": 2, "bars": [
         {"count": 3, "tabs": [_pill(OWN, POSTBOX + "?x=a1", True), _pill(MIA, POSTBOX + "?x=a2"),
                               _pill(LEO, POSTBOX + "?x=a3")]},
-        {"count": 2, "tabs": [_pill("", POSTBOX + "?x=b1"), _pill("99+", POSTBOX + "?x=b2")]}]}
+        {"count": 2, "tabs": [_pill("", POSTBOX + "?x=b1", True), _pill("99+", POSTBOX + "?x=b2")]}]}
     code, said = home.run("--discover")
     assert code == 0, said
     tabs = failure_file(home)["extra"]["tabs"]
