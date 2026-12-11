@@ -38,9 +38,10 @@ TAB_HREF = re.compile(r"x=tab(\d+)-(\d+)$")
 class FakeRoute:
     """A request of the page a route handler is asked about."""
 
-    def __init__(self, url):
+    def __init__(self, url, frame="main"):
         self.request = self
         self.url = url
+        self.frame = frame
         self.aborted = self.continued = False
 
     def is_navigation_request(self):
@@ -80,6 +81,8 @@ class TabbedBank(Bank):
         self.extra_first = False
         self.loose = 0
         self.redirect_off = ""     # another host a followed tab's page moves on to
+        self.frame_off = ""        # another host a frame inside a followed tab loads
+        self.frame_requests = []
         self.off_host_requests = []
         self.button_rows = 0       # rows of ing-buttons counted beside (None: not counted)
         self.hrefs = {}            # label -> an href to show in place of the tab's own
@@ -108,6 +111,21 @@ class TabbedBank(Bank):
                 # A tab link read from an earlier page opens nothing new.
                 self.acted.append("followed a tab link of an earlier page")
                 return
+            # The tab's own address goes through the route the app holds,
+            # which must let it on.
+            own = FakeRoute(url)
+            if self.routed:
+                self.routed(own)
+                if not own.continued:
+                    raise RuntimeError("net::ERR_FAILED")
+            if self.frame_off:
+                # A frame of another host inside the tab's page (a consent
+                # box, say) loads as the page's own.
+                frame = FakeRoute(self.frame_off, frame="consent")
+                if self.routed:
+                    self.routed(frame)
+                if not frame.aborted:
+                    self.frame_requests.append(self.frame_off)
             if self.redirect_off:
                 # The tab's page moves on to another host by a script, a new
                 # navigation the page starts, so the route sees it. Only a
@@ -542,7 +560,6 @@ def _marked_row_page(home):
     """MelleD's Postbox (#169): a row of 2 links none selected beside the
     3-link account row with one selected, 2 script links, no button row."""
     three_accounts(home)
-    own, mia, leo = (POSTBOX + "?x=Qa8zR3", POSTBOX + "?x=Wm4kP9", POSTBOX + "?x=Tc7nB2")
     home.bank.extra_rows = [(2, 0)]
     home.bank.loose = 0
 
@@ -555,9 +572,31 @@ def test_the_marked_row_is_not_read_unless_the_setting_is_true_and_the_row_is_sa
     code, said = home.run("--discover")
     assert code == 0, said
     home_only(home, said, "the Postbox shows more than one row of account tabs")
-    assert "One of the rows of links shows a selected account" in said
+    assert "One of the rows of links shows exactly one link selected" in said
     assert "read_marked_account_row" in said
     assert not home.bank.tab_gotos
+
+
+def test_a_frame_of_another_host_inside_a_followed_tab_is_left_to_load(home):
+    """A frame of another host (a consent box, say) inside a tab's page is
+    the page's as ever, never a page this app opened (review of #169)."""
+    three_accounts(home)
+    home.bank.frame_off = "https://consent.example.net/frame"
+    code, said = home.run_all()
+    assert code == 0, said
+    assert "an account tab opened another page" not in said
+    assert home.bank.frame_requests
+    assert sorted(home.files().values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+
+
+def test_no_hint_of_the_setting_when_the_row_would_then_be_refused(home):
+    """The hint is offered only for a row the setting would read, not one
+    whose names would then be refused (review of #169)."""
+    _marked_row_page(home)
+    home.bank.labels_shown = [OWN, MIA, MIA]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert "read_marked_account_row" not in said
 
 
 def test_the_marked_row_is_read_when_the_setting_is_true(home):
@@ -565,7 +604,7 @@ def test_the_marked_row_is_read_when_the_setting_is_true(home):
     home.configure(read_marked_account_row=True)
     code, said = home.run_all()
     assert code == 0, said
-    assert "One of the rows of links shows a selected account" not in said
+    assert "One of the rows of links shows exactly one link selected" not in said
     assert sorted(home.files().values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
 
 

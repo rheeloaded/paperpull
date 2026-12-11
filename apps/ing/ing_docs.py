@@ -641,9 +641,9 @@ class App:
             print("   Any other account behind a tab was not read this run. Run Diagnose with")
             print("   the Postbox open and attach its support report to the ING issue.")
         if site.tabs_not_read() and site.marked_row_offered() and not quiet:
-            print("   One of the rows of links shows a selected account. If you have checked")
-            print("   that it is your account switcher, the README explains the setting")
-            print("   read_marked_account_row, which reads that row's accounts.")
+            print("   One of the rows of links shows exactly one link selected. If you have")
+            print("   checked that it is your account switcher, the README explains the")
+            print("   setting read_marked_account_row, which reads that row's accounts.")
         if site.tabs_not_read():
             # The step and reason stay words the failure file keeps, and
             # which why it was goes beside them as a fixed code (#169).

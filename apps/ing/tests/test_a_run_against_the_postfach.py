@@ -116,6 +116,7 @@ class Bank:
         self.at_fetch = {}
         self.gotos, self.looked, self.fetched, self.stale, self.acted = [], [], [], [], []
         self.routed = None           # the handler the app put on navigations
+        self.main_frame = "main"     # the page's own frame, as a request names it
 
     def goto(self, url, **_):
         self.gotos.append(url)

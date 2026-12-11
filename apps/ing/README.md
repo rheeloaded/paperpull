@@ -153,7 +153,11 @@ card, never the whole number and never the subject.
   rows are not read. With it on, the app reads the accounts of that row and passes
   the other rows over. It still refuses when no row, or more than one row,
   shows a selected account, when a row was not read whole, or when a row
-  only filters the list. Anything but `true` counts as `false`.
+  only filters the list. Anything but `true` counts as `false`. Once a run
+  with it on has read your accounts, turning it off again stops the
+  Post-Box list rather than read one account alone, since the app then
+  knows the page shows more than one account. Turn it on again, or ask on
+  the ING issue.
 - `pilot_count`, how many documents a pilot downloads, 5 by default.
 - `delay_min_seconds` and `delay_max_seconds`, the pause between documents.
 

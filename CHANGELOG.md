@@ -96,9 +96,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   checking that the row with your selected account is the account
   switcher, which the README explains. With it off, Discover says when a
   row would have been chosen, and with it on it says when it passed over
-  another row. While an account tab opens, a page of another host that
-  the tab's page itself moves on to is refused before it is requested. It
-  still presses nothing but the account links.
+  another row. It still presses nothing but the account links.
+
+  Whatever the setting, while an account tab opens, the tab's page moving
+  on to a page of another host, by a script or a meta refresh, is now
+  refused before that page is requested. A frame of another host inside
+  the page loads as before. A server redirect is not seen this way and is
+  still caught only once the page has landed, as for every page the app
+  opens.
 - **The Mac's update log names no folder when a swap fails (#273).** When
   the app could not be moved aside or put back, or macOS would not open
   it, update.log kept the error mv, rm or open printed, which names the

@@ -1058,7 +1058,10 @@ _FILTER_WORDS = _SECTION_STATE | frozenset((
     "letztes", "vergangene", "vergangenen", "seit", "bis", "von", "ab", "tag", "tage",
     "tagen", "wochen", "monate", "monaten", "jahre", "jahren", "quartal", "quartale",
     "last", "past", "since", "from", "to", "days", "day", "weeks", "months", "years",
-    "quarter", "quarters",
+    "quarter", "quarters"))
+# Month names, a filter's only beside a year or a count ("Mai 2025"), since
+# alone some are first names ("August", "Mai", "Jan").
+_MONTH_WORDS = frozenset((
     "januar", "jänner", "februar", "märz", "maerz", "april", "mai", "juni", "juli",
     "august", "september", "oktober", "november", "dezember", "january", "february",
     "march", "may", "june", "july", "october", "december",
@@ -1073,11 +1076,13 @@ _YEAR_RANGE = re.compile(r"\d{2,4}(?:-\d{2,4})+")
 
 def _is_filter_label(label: str) -> bool:
     """Whether a label holds only filter words and counts (_FILTER_WORDS),
-    so names no account. A label with no token at all is one too."""
+    so names no account, a month name counting only beside a year or a
+    count (_MONTH_WORDS). A label with no token at all is one too."""
     text = str(label or "").translate(_HYPHENS).casefold()
-    tokens = [t.strip("-") for t in _TOKEN.findall(text)]
-    return all(_COUNT.fullmatch(t) or _YEAR_RANGE.fullmatch(t) or t in _FILTER_WORDS
-               for t in tokens if t)
+    tokens = [t for t in (t.strip("-") for t in _TOKEN.findall(text)) if t]
+    numbers = [t for t in tokens if _COUNT.fullmatch(t) or _YEAR_RANGE.fullmatch(t)]
+    return all(t in numbers or t in _FILTER_WORDS or (numbers and t in _MONTH_WORDS)
+               for t in tokens)
 
 
 def _the_account_row(read: dict) -> Optional[dict]:
@@ -1155,7 +1160,9 @@ def _tabs_or_why(page) -> tuple:
         # (read_marked_account_row), so with it off the page is refused as
         # ever, and said when a row would have been chosen.
         if not _marked_row["on"]:
-            if _chosen_row(read) is not None:
+            # Offered only for a row the setting would then read.
+            offer = _chosen_row(read)
+            if offer is not None and not _row_refusal(offer):
                 _marked_row["offered"] = True
             return None, _noted("the Postbox shows more than one row of account tabs")
         bar = _the_account_row(read)
@@ -1163,24 +1170,34 @@ def _tabs_or_why(page) -> tuple:
             return None, _noted("the Postbox shows more than one row of account tabs")
     else:
         bar = read["accounts"][0]
-    if bar["count"] > _MAX_TABS:
-        return None, _noted("the Postbox shows more account tabs than this app reads")
+    why = _row_refusal(bar)
+    if why:
+        return None, _noted(why)
     tabs = bar["tabs"]
-    labels = [t["label"] for t in tabs]
+    return {"list": True, "labels": [t["label"] for t in tabs],
+            "hrefs": [t["href"] for t in tabs], "selected": _selected_of(tabs)}, ""
+
+
+def _row_refusal(bar: dict) -> str:
+    """Why a row of tabs is not read as accounts, or "" when it is: too
+    many tabs, a label with no readable name or one that is no account's,
+    a name that leaves no folder, or two alike."""
+    if bar["count"] > _MAX_TABS:
+        return "the Postbox shows more account tabs than this app reads"
+    labels = [t["label"] for t in bar["tabs"]]
     if any(not label or len(label) > 120 for label in labels):
-        return None, _noted("an account tab carries no name this app reads")
+        return "an account tab carries no name this app reads"
     if any(_TAB_REFUSED.search(label) for label in labels):
-        return None, _noted("the account tabs hold a link that is not an account's")
+        return "the account tabs hold a link that is not an account's"
     folders = [tab_folder(label) for label in labels]
     # A folder the core takes as it stands, so a record keeps it for good
     # (storage._account_folder_of reads it again by the same rule).
     if any(not f or tab_folder(f) != f for f in folders):
-        return None, _noted("an account tab's name leaves no folder name")
+        return "an account tab's name leaves no folder name"
     if (len({label.casefold() for label in labels}) != len(labels)
             or len({f.casefold() for f in folders}) != len(folders)):
-        return None, _noted("two account tabs carry the same name")
-    return {"list": True, "labels": labels, "hrefs": [t["href"] for t in tabs],
-            "selected": _selected_of(tabs)}, ""
+        return "two account tabs carry the same name"
+    return ""
 
 
 def survey_tab_facts(page) -> dict:
@@ -1303,8 +1320,15 @@ def _enter_account(page, source: str, tab: str) -> list:
         # first address of a redirect chain, so a redirect is caught only by
         # the landing checks below, after it was followed, as for every
         # navigation of this app.
+        # Only the tab's own page, never a frame inside it: a frame of
+        # another host (a consent box, say) is the page's as ever, and the
+        # landing checks below read only the page itself.
         request = route.request
-        if request.is_navigation_request() and not is_safe_url(request.url):
+        try:
+            main = request.frame == page.main_frame
+        except Exception:
+            main = True
+        if main and request.is_navigation_request() and not is_safe_url(request.url):
             blocked.append(True)
             route.abort()
         else:
