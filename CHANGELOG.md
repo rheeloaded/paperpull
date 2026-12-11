@@ -96,7 +96,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   not be put back leaves it unsettled, never taken for a choice of its own,
   and the next save writes it again and says to close a window still open
   on it. Settings and each account's dialog show such an account. An
-  account whose settings file cannot be read is left out and said so. The settings file is now changed one key at a time under
+  account whose settings file cannot be read is left out and said so. Two
+  requests adding the same person never write over each other, and an
+  account with a browser of its own keeps it through an interrupted save. The settings file is now changed one key at a time under
   one lock, so turning off update checks, choosing a folder or saving a
   browser in two tabs at once no longer undoes the other, and a person
   added while a browser is being saved gets the browser that save chose.

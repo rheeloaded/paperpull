@@ -806,3 +806,118 @@ def test_the_panel_shows_an_unsettled_account(apps):
     page = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
     html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(encoding="utf-8")
     assert "unsettled" in page and "unsettled" in html
+
+
+def test_two_requests_adding_the_same_person_never_write_over_the_first(apps, monkeypatch):
+    import threading
+    gate, inside = threading.Event(), threading.Event()
+    real = app_module._browser_for_new
+
+    def held(config):
+        inside.set()
+        assert gate.wait(10)
+        return real(config)
+
+    monkeypatch.setattr(app_module, "_browser_for_new", held)
+    errors = []
+    a = threading.Thread(target=lambda: app_module._make_account(
+        apps["Target Receipts"], "newperson", "First Owner"))
+    a.start()
+    assert inside.wait(10)
+
+    def second():
+        try:
+            app_module._make_account(apps["Target Receipts"], "newperson", "Second Owner")
+        except HTTPException as e:
+            errors.append(e)
+
+    b = threading.Thread(target=second)
+    b.start()
+    b.join(0.3)
+    assert b.is_alive()
+    gate.set()
+    a.join(10)
+    b.join(10)
+    assert [e.status_code for e in errors] == [409]
+    assert "already has a person called newperson" in errors[0].detail
+    cfg = json.loads((apps["Target Receipts"] / "config.newperson.json").read_text())
+    assert cfg["owner"] == "First Owner"
+
+
+def test_an_install_another_request_made_meanwhile_is_never_written_over(apps, monkeypatch, tmp_path):
+    root = tmp_path / "installs"
+    root.mkdir()
+    real = app_module._copy_file
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    first_copy = {}
+
+    def copy_then_other(src, dst):
+        r = real(src, dst)
+        if not first_copy:
+            first_copy[1] = 1
+            (root / folder / "config.json").write_text('{"made": "by another request"}',
+                                                       encoding="utf-8")
+        return r
+
+    monkeypatch.setattr(app_module, "_copy_file", copy_then_other)
+    assert app_module.create_install(root, "ezpassva") == "exists"
+    assert json.loads((root / folder / "config.json").read_text()) == {"made": "by another request"}
+
+
+def test_an_interrupted_save_for_one_accounts_own_choice_keeps_it_through_a_global_save(apps, monkeypatch):
+    save_account("Target Receipts", "primary", "brave")
+    real = app_module._write_config
+
+    def crash(cfg_path, key, v, *a, **k):
+        if str(cfg_path).startswith(str(apps["Target Receipts"])):
+            raise _Crash()
+        return real(cfg_path, key, v, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", crash)
+    with pytest.raises(_Crash):
+        save_account("Target Receipts", "primary", "edge")
+    monkeypatch.setattr(app_module, "_write_config", real)
+    assert ("Target Receipts", "primary") in app_module._browser_unsettled()
+    save("opera")
+    assert browser_of(apps["Target Receipts"]) == "brave"
+    assert ("Target Receipts", "primary") in app_module._browser_own()
+    assert ("Target Receipts", "primary") in app_module._browser_unsettled()
+    got = save_account("Target Receipts", "primary", "edge")
+    assert browser_of(apps["Target Receipts"]) == "edge"
+    assert ("Target Receipts", "primary") not in app_module._browser_unsettled()
+    assert ("Target Receipts", "primary") in app_module._browser_own()
+
+
+def test_a_global_save_keeps_the_mark_of_an_account_it_could_not_read(apps, monkeypatch):
+    _follow(apps)
+    real = app_module._write_settings
+
+    def write(data):
+        if data.get(app_module.BROWSER_KEY) == "edge":
+            raise _Crash()
+        real(data)
+
+    monkeypatch.setattr(app_module, "_write_settings", write)
+    with pytest.raises(_Crash):
+        save("edge")
+    monkeypatch.setattr(app_module, "_write_settings", real)
+    cfg = apps["Target Receipts"] / "config.json"
+    good = cfg.read_text()
+    cfg.write_text("[1]", encoding="utf-8")
+    got = save("opera")
+    assert len(got["unreadable"]) == 1
+    assert ("Target Receipts", "primary") in app_module._browser_unsettled()
+    cfg.write_text(good, encoding="utf-8")
+    assert [o["app"] for o in app_module.api_browser()["own"]] == ["Amex Statements"]
+    save("opera")
+    assert browser_of(apps["Target Receipts"]) == "opera"
+    assert app_module.BROWSER_UNSETTLED_KEY not in app_module._read_settings()
+
+
+def test_a_settings_file_that_is_not_text_is_never_written_over(apps):
+    path = app_module._settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"a": "\xff\xfe"}')
+    with pytest.raises(OSError):
+        app_module._update_settings(lambda d: d.__setitem__("update_check", True))
+    assert path.read_bytes() == b'{"a": "\xff\xfe"}'

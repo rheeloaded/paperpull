@@ -219,6 +219,8 @@ def _read_settings_whole() -> dict:
         text = _settings_path().read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return {}
+    except UnicodeDecodeError:
+        raise OSError("not settings") from None
     try:
         raw = json.loads(text)
     except ValueError:
@@ -3132,6 +3134,13 @@ def _stores_set_up(info: dict, apps: dict) -> list:
     return sorted(found)
 
 
+def _made_already(config: Path) -> bool:
+    """Whether a config is there that is a file of its own, so one made
+    meanwhile is never written over. A link left in its place, or on the
+    server a second name of another file, is not one, and is replaced."""
+    return os.path.exists(config) and server_mode.own_file(config)
+
+
 def create_install(root: Path, slug: str, owner: str = "", store: str = "") -> str:
     """Make one install from its template. Returns "created" or "exists".
     Never overwrites, because an existing folder may hold years of history.
@@ -3204,6 +3213,11 @@ def create_install(root: Path, slug: str, owner: str = "", store: str = "") -> s
         # Only this step holds the lock a browser save keeps, so the config
         # is made before that save lists the accounts or after it has chosen.
         with _BROWSER_SETTINGS:
+            # Asked again here, since another request can have made this
+            # config since the folder was looked at, and it is never
+            # written over.
+            if _made_already(dst / "config.json"):
+                return "exists"
             _copy_file(example, dst / "config.json")
             _set_free_port(dst / "config.json")
             if not _browser_for_new(dst / "config.json"):
@@ -4108,6 +4122,11 @@ def _make_account(app_dir: Path, label: str, owner: str) -> Path:
     # that save lists the accounts or after it has chosen, never between.
     # Called off the event loop, since it can wait for that save.
     with _BROWSER_SETTINGS:
+        # Asked again under the lock, since another request can have made
+        # this person since the page was checked, and never written over.
+        if _made_already(app_dir / ("config.%s.json" % label)):
+            raise HTTPException(409, "%s already has a person called %s. Choose another name."
+                                % (app_dir.name, label))
         return _make_account_now(app_dir, label, owner)
 
 
@@ -7353,10 +7372,8 @@ def _save_browser(value: str) -> dict:
         old = _browser_global(data)
         own = _browser_own(data)
         unsettled = _browser_unsettled(data)
-        # An account in both lists was left unsettled by a save that did not
-        # finish, so it is written as one that follows.
-        both = own & unsettled
-        own -= unsettled
+        # An account with a browser of its own keeps it, unsettled or not,
+        # until a save for that account alone settles it.
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         accounts, unreadable = [], []
         n = 0
@@ -7450,8 +7467,13 @@ def _save_browser(value: str) -> dict:
                                    " An account with a browser set by hand was recorded as "
                                    "its own." if kept else "", lost_said(lost), skipped()))
         try:
-            _browser_update(browser=value, unsettled_drop=unsettled | {(name, account) for n, name, meta, account in targets},
-                            own_drop=both)
+            # Only what this save wrote or found already holding the new
+            # browser is settled. One it left out, an unreadable config or
+            # one with a browser of its own, keeps its mark.
+            settled = {(name, account) for n, name, meta, account in accounts
+                       if (name, account) not in own}
+            _browser_update(browser=value, unsettled_drop=settled & (unsettled | {
+                (name, account) for n, name, meta, account in targets}))
         except OSError:
             lost = put_back()
             raise HTTPException(500, "The choice could not be saved, and %s.%s%s Try again."
