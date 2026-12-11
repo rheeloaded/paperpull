@@ -2932,10 +2932,13 @@ async function dcLoad() {
   // not offered while it stands (#281).
   $('dcleftacts').hidden = Boolean(d.aliases_refused);
   $('dclefttext').textContent = d.aliases_refused ? d.aliases_refused
-    : !d.left && d.left_unknown
-      ? 'Some documents may still be in ' + d.output_dir + ' or an earlier documents folder, ' +
-        'inside ' + d.documents_dir + '. PaperPull still finds them there. ' +
-        'Preview shows what the Move would take, and Move brings it to ' + d.documents_dir + '.'
+    // Not counted when an earlier folder lies inside a documents folder, so
+    // no number is said, even beside a count of the rest, and no folder is
+    // named as where they go, since an account may have its own (#281).
+    : d.left_unknown
+      ? 'Some documents may still be in ' + d.output_dir + ' or an earlier documents folder ' +
+        'that now lies inside a documents folder. PaperPull still finds them there. ' +
+        'Preview shows which ones the Move would take and where it would put them.'
     : !d.left ? ''
     : d.documents_dir && d.kind_folders === false
       ? many(d.left, 'document') + (d.left === 1 ? ' is' : ' are') + ' still in a folder of ' +

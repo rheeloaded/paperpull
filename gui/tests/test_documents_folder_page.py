@@ -291,9 +291,13 @@ def test_the_page_says_there_may_be_documents_left_without_a_count():
     says no number of them."""
     js = (Path(app_module.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
     assert "!d.left && !d.left_unknown && !d.aliases_refused" in js
-    start = js.index("!d.left && d.left_unknown")
+    start = js.index("    : d.left_unknown")
     shown = js[start:js.index("    : !d.left ? ''", start)]
     assert "may still be in" in shown and "many(" not in shown
+    # Said before any count, so a count of only some is never shown as all,
+    # and with no one destination named, since an account may have its own.
+    assert js.index("    : d.left_unknown") < js.index("many(d.left, 'document')")
+    assert "documents_dir" not in shown
 
 
 def test_a_file_left_behind_keeps_the_move_on_offer(apps, tmp_path):
