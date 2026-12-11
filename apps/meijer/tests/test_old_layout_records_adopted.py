@@ -774,15 +774,20 @@ def test_a_progress_only_old_record_is_adopted_from_progress(tmp_path, monkeypat
     assert run_all(app, monkeypatch) == []
 
 
+# When a record was found and last touched, which a second run a second
+# later writes anew. Everything else must not change.
+WHEN = ("discovered_at", "updated_at")
+
+
 def test_a_second_discovery_changes_nothing(tmp_path, monkeypatch):
     app = make_app(tmp_path)
     put_saved(app, tmp_path)
     discover(app, monkeypatch, [NEW_1141])
     first = (json.dumps(app.progress.data, sort_keys=True),
-             {k: {f: v for f, v in r.items() if f != "discovered_at"} for k, r in app.discovery.data.items()})
+             {k: {f: v for f, v in r.items() if f not in WHEN} for k, r in app.discovery.data.items()})
     discover(app, monkeypatch, [NEW_1141])
     assert (json.dumps(app.progress.data, sort_keys=True),
-            {k: {f: v for f, v in r.items() if f != "discovered_at"} for k, r in app.discovery.data.items()}) == first
+            {k: {f: v for f, v in r.items() if f not in WHEN} for k, r in app.discovery.data.items()}) == first
 
 
 def test_an_adopted_no_longer_listed_record_is_tried_again(tmp_path, monkeypatch):
