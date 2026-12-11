@@ -176,6 +176,28 @@ def test_a_file_that_unpacks_to_more_than_its_list_says_is_not_kept(tmp_path):
         site.check_zip(path)
 
 
+def test_a_stored_file_with_a_wrong_sum_is_not_kept(tmp_path):
+    import struct
+    path = _zip(tmp_path, ["a.pdf"])
+    raw = bytearray(path.read_bytes())
+    struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + 16, 12345)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_a_file_that_unpacks_to_less_than_its_list_says_is_not_kept(tmp_path):
+    import struct
+    import zlib
+    path = _understated(tmp_path, said=100, true=100)
+    raw = bytearray(path.read_bytes())
+    at = raw.index(b"PK\x01\x02")
+    struct.pack_into("<I", raw, at + 24, 5000)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="less than it said"):
+        site.check_zip(path)
+
+
 def test_a_locked_file_is_refused_in_fixed_words_that_never_name_it(tmp_path, capsys, caplog):
     import struct
     path = tmp_path / "batch.zip"

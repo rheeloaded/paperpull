@@ -1169,24 +1169,24 @@ def _list_zip(zip_path):
             return [], ("The downloaded archive unpacks to more than %d times its "
                         "packed size" % _intake.ZIP_RATIO)
         for info in files:
-            if not _unpacks_to_what_it_said(z, info):
-                return [], "A file in the downloaded archive unpacked to more than it said"
+            refused = _unpacks_to_what_it_said(z, info)
+            if refused:
+                return [], refused
         return [i.filename for i in files], ""
 
 
-def _unpacks_to_what_it_said(z, info) -> bool:
-    """Whether a file in an archive unpacks to no more than it says it does.
-    zipfile stops a file at its declared size, so one that understates it is
-    never seen at its true size by reading it as it is. A copy of its entry
-    that allows one byte more than the limit is read instead, counted a
-    piece at a time, so no more than that is ever unpacked. A file stored
-    is as large as its packed bytes, whatever it says."""
+def _unpacks_to_what_it_said(z, info) -> str:
+    """Why a file in an archive does not unpack to what it says it does, in
+    words, or "" when it does. zipfile stops a file at its declared size, so
+    one that understates it is never seen at its true size by reading it as
+    it is. A copy of its entry that allows one byte more than the limit is
+    read instead, whether it is stored or deflated, so its sum is checked
+    too, counted a piece at a time so no more than that is ever unpacked.
+    What comes out has to be exactly as many bytes as were declared."""
     import copy
     import zipfile
 
     limit = min(info.file_size, _intake.DOCUMENT_BYTES)
-    if info.compress_type == zipfile.ZIP_STORED:
-        return info.compress_size <= limit
     probe = copy.copy(info)
     probe.file_size = _intake.DOCUMENT_BYTES + 1
     got = 0
@@ -1198,14 +1198,15 @@ def _unpacks_to_what_it_said(z, info) -> bool:
                     break
                 got += len(piece)
                 if got > limit:
-                    return False
+                    return "A file in the downloaded archive unpacked to more than it said"
     except zipfile.BadZipFile:
-        # The check against the packed bytes' own sum comes at the end, and
-        # fails when the real size is not the one it was made for.
+        # The check against the file's own sum comes at the end.
         if got > limit:
-            return False
-        raise
-    return True
+            return "A file in the downloaded archive unpacked to more than it said"
+        return "A file in the downloaded archive did not pass its own check"
+    if got != info.file_size:
+        return "A file in the downloaded archive unpacked to less than it said"
+    return ""
 
 
 class _Sink:
