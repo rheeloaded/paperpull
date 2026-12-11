@@ -219,7 +219,7 @@ def test_a_new_install_follows_the_choice_in_settings(apps, tmp_path):
     cfg.parent.mkdir()
     cfg.write_text("{}", encoding="utf-8")
     app_module._browser_for_new(cfg)
-    assert json.loads(cfg.read_text())  == {}, "nothing chosen in Settings yet"
+    assert json.loads(cfg.read_text()) == {"browser": "auto"}, "nothing chosen in Settings yet"
     save("edge")
     app_module._browser_for_new(cfg)
     assert json.loads(cfg.read_text()) == {"browser": "edge"}
@@ -240,3 +240,78 @@ def test_a_choice_no_longer_installed_is_shown_as_it_is(apps):
     got = app_module.api_browser(app="Target Receipts", account="primary")
     opera = [c for c in got["choices"] if c["value"] == "opera"]
     assert opera and opera[0]["installed"] is False
+
+
+def test_a_failed_config_write_keeps_settings_where_it_was_and_a_retry_finishes(apps, monkeypatch):
+    save("chrome")
+    real = app_module._write_config
+    broken = str(apps["Target Receipts"])
+
+    def write(cfg_path, *a, **k):
+        if str(cfg_path).startswith(broken):
+            return False
+        return real(cfg_path, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", write)
+    with pytest.raises(HTTPException) as e:
+        save("edge")
+    assert e.value.status_code == 500
+    assert app_module._read_settings()[app_module.BROWSER_KEY] == "chrome"
+    monkeypatch.setattr(app_module, "_write_config", real)
+    got = save("edge")
+    # The ones the first try wrote are not taken for choices of their own.
+    assert got["written"] == 1
+    assert app_module._read_settings()[app_module.BROWSER_KEY] == "edge"
+    assert browser_of(apps["Target Receipts"]) == "edge"
+    assert browser_of(apps["Chase Statements"]) == "edge"
+    assert [o["app"] for o in app_module.api_browser()["own"]] == ["Amex Statements"]
+
+
+def test_two_saves_at_once_keep_both_accounts_own_choice(apps, monkeypatch):
+    import threading
+    import time
+    real = app_module._read_settings
+
+    def slow():
+        data = real()
+        time.sleep(0.3)
+        return data
+
+    monkeypatch.setattr(app_module, "_read_settings", slow)
+    errors = []
+
+    def go(app, value):
+        try:
+            save_account(app, "primary", value)
+        except Exception as e:      # pragma: no cover
+            errors.append(e)
+
+    threads = [threading.Thread(target=go, args=a)
+               for a in (("Target Receipts", "edge"), ("Chase Statements", "chrome"))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert app_module._browser_own(real()) == {("Target Receipts", "primary"),
+                                               ("Chase Statements", "primary")}
+
+
+def test_a_new_person_after_an_accounts_own_choice_follows_automatic(apps, tmp_path):
+    save_account("Target Receipts", "primary", "chrome")
+    cfg = tmp_path / "new" / "config.json"
+    cfg.parent.mkdir()
+    cfg.write_text(json.dumps({"browser": "chrome", "output_dir": "."}), encoding="utf-8")
+    app_module._browser_for_new(cfg)
+    assert json.loads(cfg.read_text())["browser"] == "auto"
+    assert json.loads(cfg.read_text())["output_dir"] == "."
+
+
+def test_a_hand_edited_account_is_shown_as_its_own_before_any_save(apps):
+    (apps["Target Receipts"] / "config.json").write_text(
+        json.dumps({"output_dir": ".", "browser": "brave"}), encoding="utf-8")
+    app_module._write_settings({app_module.BROWSER_KEY: "chrome"})
+    got = app_module.api_browser(app="Target Receipts", account="primary")
+    assert got["account"]["follows"] is False
+    assert got["account"]["browser"] == "brave"
+    assert ("Target Receipts", "brave") in [(o["app"], o["browser"]) for o in got["own"]]

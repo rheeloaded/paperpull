@@ -3206,12 +3206,12 @@ def _set_setting(config: Path, key: str, value: str) -> bool:
 
 def _browser_for_new(config: Path) -> None:
     """A new install or person signs in with the browser Settings chose, once
-    one was chosen there (#302). Not on PaperPull Server, which offers none."""
+    one was chosen there (#302). Until one was, it is Automatic, written as
+    such, so the first person's own choice, which a copied config carries,
+    is never inherited. Not on PaperPull Server, which offers none."""
     if server_mode.enabled():
         return
     data = _read_settings()
-    if BROWSER_KEY not in data:
-        return
     _set_setting(config, "browser", _browser_global(data))
 
 
@@ -7075,6 +7075,10 @@ def _save_documents_root(folder: str, apply_all: bool) -> dict:
 # overwritten. Same as Settings in the account's own choice follows it again.
 # Not on PaperPull Server, where only its own Chrome is there to choose.
 
+# Held while the settings' browser choices are read, changed and written, so
+# two tabs saving an account's own choice each keep the other's.
+_BROWSER_SETTINGS = threading.Lock()
+
 BROWSER_KEY = "signin_browser"
 BROWSER_OWN_KEY = "signin_browser_own"
 BROWSER_SAME = "same"
@@ -7187,6 +7191,14 @@ def api_browser(app: str = "", account: str = "primary"):
     out = {"browser": chosen, "own": [], "choices": _browser_choices(chosen)}
     own = _browser_own(data)
     apps = discover_apps()
+    # An account whose config names another value than Settings does is its
+    # own choice, a hand-edited one included, whether or not a save has yet
+    # found it so.
+    for name, meta in apps.items():
+        for account_name in meta.get("accounts") or []:
+            if _account_config(meta, account_name).is_file() \
+                    and _browser_of(meta, account_name) != chosen:
+                own.add((name, account_name))
     for name, account_name in sorted(own):
         meta = apps.get(name)
         if meta and account_name in (meta.get("accounts") or []):
@@ -7224,35 +7236,48 @@ def _save_browser(value: str) -> dict:
     if _IMPORTING.locked():
         raise HTTPException(409, "A history file is being imported. Save this once it has "
                                  "finished.")
-    data = _read_settings()
-    old = _browser_global(data)
-    own = _browser_own(data)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    written, kept, close_first = 0, [], []
-    for name, meta in discover_apps().items():
-        for account in meta["accounts"]:
-            if (name, account) in own or not _account_config(meta, account).is_file():
-                continue
-            current = _browser_of(meta, account)
-            if current != old:
-                # A value Settings never wrote, one set by hand, is kept as
-                # this account's own, never overwritten.
-                own.add((name, account))
-                kept.append(_who_named(meta, account))
-                continue
-            if current == value:
-                continue
-            if _browser_write(meta, account, value, stamp):
-                written += 1
-                said = _browser_held(meta, account)
-                if said:
-                    close_first.append(said)
-    data[BROWSER_KEY] = value
-    _browser_own_saved(data, own)
-    try:
-        _write_settings(data)
-    except OSError as e:
-        raise HTTPException(500, "Could not save the choice (%s). Try again." % e)
+    with _BROWSER_SETTINGS:
+        data = _read_settings()
+        old = _browser_global(data)
+        own = _browser_own(data)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        written, kept, close_first, failed = 0, [], [], []
+        for name, meta in discover_apps().items():
+            for account in meta["accounts"]:
+                if (name, account) in own or not _account_config(meta, account).is_file():
+                    continue
+                current = _browser_of(meta, account)
+                # One a failed save already wrote follows Settings still, so
+                # the retry finds it as it left it.
+                if current == value:
+                    continue
+                if current != old:
+                    # A value Settings never wrote, one set by hand, is kept as
+                    # this account's own, never overwritten.
+                    own.add((name, account))
+                    kept.append(_who_named(meta, account))
+                    continue
+                if _browser_write(meta, account, value, stamp):
+                    written += 1
+                    said = _browser_held(meta, account)
+                    if said:
+                        close_first.append(said)
+                else:
+                    failed.append(_who_named(meta, account))
+        if failed:
+            # Settings keeps its old choice, so no account that could not be
+            # written is taken for one with a choice of its own, and saving
+            # again finishes the rest.
+            raise HTTPException(500, "The browser could not be changed for %s, since %s settings "
+                                     "could not be written. Nothing in Settings changed, so try "
+                                     "again." % (", ".join(failed), "its" if len(failed) == 1
+                                                 else "their"))
+        data[BROWSER_KEY] = value
+        _browser_own_saved(data, own)
+        try:
+            _write_settings(data)
+        except OSError as e:
+            raise HTTPException(500, "Could not save the choice (%s). Try again." % e)
     return {"browser": value, "written": written, "kept": kept, "close_first": close_first}
 
 
@@ -7284,27 +7309,28 @@ def _save_account_browser(body: dict) -> dict:
     if not server_mode.own_file(cfg_path):
         raise HTTPException(409, "%s's settings file is a link, so its browser was not changed."
                             % _who(name, account))
-    data = _read_settings()
-    own = _browser_own(data)
-    follows = body.get("browser") == BROWSER_SAME
-    value = _browser_global(data) if follows else _browser_body(body)
-    before = _browser_of(meta, account)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    written = before != value and _write_config(
-        cfg_path, "browser", value, stamp, why="browser",
-        when=lambda _cfg: (name, account) not in _RUNS)
-    if before != value and not written:
-        raise HTTPException(409, "%s's settings could not be written, so its browser was not "
-                                 "changed." % _who(name, account))
-    if follows:
-        own.discard((name, account))
-    else:
-        own.add((name, account))
-    _browser_own_saved(data, own)
-    try:
-        _write_settings(data)
-    except OSError as e:
-        raise HTTPException(500, "Could not save the choice (%s). Try again." % e)
+    with _BROWSER_SETTINGS:
+        data = _read_settings()
+        own = _browser_own(data)
+        follows = body.get("browser") == BROWSER_SAME
+        value = _browser_global(data) if follows else _browser_body(body)
+        before = _browser_of(meta, account)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        written = before != value and _write_config(
+            cfg_path, "browser", value, stamp, why="browser",
+            when=lambda _cfg: (name, account) not in _RUNS)
+        if before != value and not written:
+            raise HTTPException(409, "%s's settings could not be written, so its browser was not "
+                                     "changed." % _who(name, account))
+        if follows:
+            own.discard((name, account))
+        else:
+            own.add((name, account))
+        _browser_own_saved(data, own)
+        try:
+            _write_settings(data)
+        except OSError as e:
+            raise HTTPException(500, "Could not save the choice (%s). Try again." % e)
     said = _browser_held(meta, account) if written else ""
     return {"app": name, "account": account, "browser": value, "follows": follows,
             "written": bool(written), "close_first": [said] if said else []}

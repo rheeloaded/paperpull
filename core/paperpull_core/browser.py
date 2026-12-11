@@ -2349,10 +2349,18 @@ def open_local(request, timeout: float):
     sign-in step said no debugging port answered, for a browser that was
     fine. A request to this computer has no reason to leave it, so no proxy
     is asked at all.
+
+    No redirect is followed either. Whatever listens on the port can answer
+    with one to another host, and a request that was to stay on this
+    computer would then leave it. A redirect is an error, as any refusal is.
     """
     import urllib.request
 
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     return opener.open(request, timeout=timeout)
 
 

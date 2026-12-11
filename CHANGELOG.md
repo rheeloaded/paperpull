@@ -81,6 +81,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Choosing the sign-in browser in the panel is safer and more exact (#302).**
+  A request to a browser's debugging port on this computer no longer
+  follows a redirect, so a service on that port cannot send the panel's
+  check to another host, and the port is then reported as not answering.
+  Saving Settings now stops with an error, changing nothing in Settings,
+  when an account's config cannot be written, so saving again finishes
+  instead of leaving that account taken for one with a choice of its own.
+  Two tabs saving a browser for different accounts no longer lose one of
+  them. A person added before Settings chose a browser follows Automatic,
+  rather than inheriting the first person's own choice, and an account
+  whose config names another browser than Settings, one edited by hand, is
+  shown as its own choice at once rather than after the next save.
+
 - **Strike has a setting for an account with no tax section (#305, thanks
   @OberstK).** On 0.75.0 an account Strike lists no tax forms for, as a
   European account has none, saved every statement and then ended each run
