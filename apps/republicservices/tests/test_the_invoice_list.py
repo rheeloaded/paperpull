@@ -556,3 +556,26 @@ def test_two_invoices_of_one_date_and_kind_are_told_apart_in_the_pilot_report(
     assert "2026-03-15 Statement (1 of 2): " in attention
     assert "2026-03-15 Statement (2 of 2): " in attention
     assert ONE not in attention and TWO not in attention
+
+
+# -- #286: what an address heard after the press is, for a failure file ----
+
+def test_each_address_heard_is_named_by_its_kind_never_by_itself():
+    from paperpull_core import words
+    pdf = ("https://abc-docs-billing-123456789012-us-east-1.s3.us-east-1.amazonaws.com/pdfs/"
+           "2026/March/f/301234567890_0412001234567_20260315.pdf?X-Amz-Signature=0a")
+    kinds = {
+        pdf: "invoice_pdf",
+        "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html": "pdf_viewer",
+        "https://www.republicservices.com/billing": "this_site",
+        "https://example.com/x.pdf": "other_web",
+        "chrome-extension://abcdefghijklmnopabcdefghijklmnop/x.html": "other",
+        "data:application/pdf;base64,JVBERi0=": "other",
+        "": "other",
+        None: "other",
+    }
+    for url, kind in kinds.items():
+        assert site.address_kind(url) == kind, url
+    for name in set(kinds.values()) | {"tab_addresses", "inner_frames"}:
+        for part in name.split("_"):
+            assert words.shape(part) == part, name

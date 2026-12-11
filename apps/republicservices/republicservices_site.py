@@ -21,6 +21,13 @@ RECORDED
     where the bucket's name ends in twelve digits and that same region. The
     browser began a download of that address as well. Nothing on
     republicservices.com was asked by the press.
+  * SEEN ON A LIVE RUN (0.75.0). The press first asks Republic Services'
+    own payment service for the invoice's PDF and is answered with its
+    address, and the tab then opens there. A browser that shows PDFs rather
+    than downloading them draws it in its own PDF viewer, frames inside the
+    tab at chrome-extension:// and at the PDF's address once more. Those
+    frames are not where the tab went, so only the tab's own address is
+    weighed, and the frames are counted for a failure file.
   * The 13 digits are as many as the invoice number's own. That they ARE
     the invoice number without its dash is INFERRED, not shown, since the
     recording masks digits. This app reads them so (PDF_PATH_RE), and an
@@ -639,8 +646,38 @@ SECOND_WAIT_MS = 1500
 _KEPT: dict = {}
 
 
-def _stop(said: str, reason: str):
-    return pressing.no_answer("save the invoice", reason, said)
+def _stop(said: str, reason: str, facts: Optional[dict] = None):
+    stop = pressing.no_answer("save the invoice", reason, said)
+    stop.facts = dict(facts or {})
+    return stop
+
+
+# The browser's own PDF viewer, Chrome's and every browser built on it. It
+# draws a PDF a tab opens in frames inside that tab (#286).
+PDF_VIEWER_PREFIX = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/"
+
+
+def address_kind(url) -> str:
+    """What an address heard after the press is, in the app's own words,
+    for the failure file. Never the address."""
+    url = url if isinstance(url, str) else ""
+    if invoice_of_pdf_url(url):
+        return "invoice_pdf"
+    if url.startswith(PDF_VIEWER_PREFIX):
+        return "pdf_viewer"
+    if is_safe_url(url):
+        return "this_site"
+    if url.lower().startswith(("https://", "http://")):
+        return "other_web"
+    return "other"
+
+
+def _inner(frame) -> bool:
+    """True for a frame inside a tab, never the tab's own page."""
+    try:
+        return frame.parent_frame is not None
+    except Exception:
+        return False
 
 
 def _opener(p):
@@ -814,7 +851,9 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     The list is read again first and must show this invoice, by its number,
     with the date it was listed under (ListStopped otherwise, nothing
     pressed). Heard from the press on: every tab the run's page opens, every
-    navigation request and answer of such a tab, and every browser download
+    navigation request and answer of such a tab's own page (a frame inside
+    it, such as the browser's PDF viewer, is counted and not weighed), and
+    every browser download
     on the page or such a tab, which is observation only (counted, canceled
     and its file deleted, nothing of it read). Taken only when exactly one
     tab opened, at most one download began, every address heard is the
@@ -849,6 +888,10 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     addresses: list = []
     heard: list = []
     downloads: list = []
+    # Navigations of frames inside the tab, the PDF viewer's own among them
+    # (#286). They are not where the tab went, so they are counted for the
+    # failure file and nothing more.
+    inner: list = []
     armed = [False]
 
     # Observation only: a download the press began is counted and canceled,
@@ -876,10 +919,13 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         try:
             if not response.request.is_navigation_request():
                 return
-            origin = response.frame.page
+            frame = response.frame
+            origin = frame.page
         except Exception:
-            origin = None
+            frame = origin = None
         if ours(origin):
+            if frame is not None and _inner(frame):
+                return
             heard.append(response)
 
     def on_request(request):
@@ -890,10 +936,17 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         try:
             if not request.is_navigation_request():
                 return
-            origin = request.frame.page
+            frame = request.frame
+            origin = frame.page
         except Exception:
-            origin = None
+            frame = origin = None
         if ours(origin):
+            if frame is not None and _inner(frame):
+                try:
+                    inner.append(address_kind(request.url))
+                except Exception:
+                    inner.append("other")
+                return
             try:
                 addresses.append(request.url or "")
             except Exception:
@@ -939,9 +992,16 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                 addresses.append("")
         went = {a for a in addresses if a and a != "about:blank"}
         if len(went) != 1:
+            kinds: dict = {}
+            for a in went:
+                kinds[address_kind(a)] = kinds.get(address_kind(a), 0) + 1
+            framed: dict = {}
+            for k in inner:
+                framed[k] = framed.get(k, 0) + 1
             raise _stop("The invoice's tab went to %s, so nothing was taken."
                         % ("no address" if not went else "more than one address"),
-                        "the tab did not go to one address")
+                        "the tab did not go to one address",
+                        {"tab_addresses": kinds, "inner_frames": framed})
         url = went.pop()
         if is_safe_url(url) and any(m in url.lower() for m in LOGIN_URL_MARKERS):
             raise SessionExpired("the invoice's tab landed on the sign-in page")
