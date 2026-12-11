@@ -39,6 +39,21 @@ When a PDF saved and its CSV did not, the PDF is kept and the next run asks
 for the CSV alone. Set `"save_statement_csv": false` in `config.json` to
 save the PDFs only.
 
+## An account with no tax section
+
+Strike's European accounts have no tax section, and Strike answers the tax
+forms list for them with a refusal. Without help the app cannot tell that
+from a problem, so a run that saves every statement still ends as stopped,
+with the tax forms unread, and says so.
+
+If your Strike account has no tax section, set `"no_tax_section": true` in
+`config.json`. The app then never asks Strike for tax forms: a run lists and
+takes the statements and ends as a normal, whole run. Leave it off if you
+are not sure, and turn it on only for an account you know has no tax forms.
+Only `true` turns it on. If a tax form is already on record for the
+account, the app stops and says so instead of taking the setting on trust,
+and changes no record.
+
 ## One account a login
 
 The statements list names no account, so the app takes one Strike login to

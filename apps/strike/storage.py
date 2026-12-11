@@ -51,6 +51,9 @@ SPEC = AppSpec(
         "pilot_count": 5,
         # Save Strike's CSV of each monthly statement beside its PDF.
         "save_statement_csv": True,
+        # True only for a Strike account with no tax section, as a European
+        # one has none (#305). The app then never asks Strike for tax forms.
+        "no_tax_section": False,
     },
     base_url="https://dashboard.strike.me/",
     rules_filename="document_rules.json",

@@ -1,5 +1,4 @@
-"""Strike refusing the tax forms list is not a sign-out (#274), and with the
-statements list read whole it is no stop either (#305).
+"""Strike refusing the tax forms list is not a sign-out (#274).
 
 An account Strike keeps no tax forms for, one outside the US, answered the
 statements list and then 403 for the tax forms list, with a body of
@@ -8,10 +7,7 @@ Discover died after the statements list had proven the session. A 403 from
 the tax forms list, and only from it, is now proven or disproven by
 reading the statements list again. While it still reads, the statements
 are kept and taken, and the tax forms list counts as not read for this run,
-never as empty: no tax record is touched and no tax form is asked for.
-Strike lists no tax forms for such an account (European accounts have no tax
-section), so the run is a whole one for its statements, ends clean, says so
-once and writes no failure file (#305).
+never as empty, so the listing is not noted whole.
 
 These run the real App and the real strike_site, with the page that
 answers Strike's API stood in for by path. Every value is invented.
@@ -53,9 +49,9 @@ NO_FORMS = {"status": 200, "type": "application/json", "json": {"items": [], "co
 FORM = {"id": "orig-111", "year": 2025, "fileName": "Form-QZX-Sample.pdf"}
 ONE_FORM = {"status": 200, "type": "application/json", "json": {"items": [FORM], "count": 1}}
 
-TAX_LINE = "Strike lists no tax forms for this account"
-OLD_WORDS = ("would not list tax forms", "were not read, and this run is not counted",
-             "not noted as read whole")
+TAX_LINE = "Strike would not list tax forms for this account"
+FILE_REASON = "the site would not list tax forms for this account"
+OLD_WORDS = ("would not list tax forms", "were not read, and this run is not counted")
 SIGN_IN_WORDS = ("signed you out", "Sign in again", "session has expired")
 REAL_TAX_BYTES = site.tax_bytes
 REAL_STATEMENT_BYTES = site.statement_bytes
@@ -157,7 +153,7 @@ def said_signed_out(out):
 
 # -- the bug, Discover -------------------------------------------------------------
 
-def test_a_refused_tax_list_keeps_the_statements_and_the_listing_whole(
+def test_a_refused_tax_list_keeps_the_statements_and_the_listing_unfinished(
         tmp_path, monkeypatch, capsys):
     """Case 1."""
     app = make_app(tmp_path, monkeypatch, s_routes())
@@ -168,12 +164,10 @@ def test_a_refused_tax_list_keeps_the_statements_and_the_listing_whole(
     statements = records(app)
     assert len(statements) == 4 and not records(app, "Tax")
     assert {v["state"] for v in statements.values()} == {State.DISCOVERED.value}
-    assert listing.last(app) == listing.COMPLETE
+    assert listing.last(app) == listing.STOPPED
     assert "session_expired" not in app.stats
     assert out.count(TAX_LINE) == 1, out
     assert not said_signed_out(out), out
-    assert not any(w in out for w in OLD_WORDS), out
-    assert app.failures == [], "a failure was written for an account with no tax section"
 
 
 def test_the_tax_list_is_asked_once_and_the_statements_list_proves_the_session(
@@ -228,7 +222,7 @@ def test_a_tax_list_that_answers_is_read_as_before(tmp_path, monkeypatch, capsys
     assert [v["tax_id"] for v in taxes.values()] == (["orig-111"] if tax is ONE_FORM else [])
 
 
-def test_a_retried_discover_is_whole_again_and_says_the_line_once(
+def test_a_retried_discover_stays_unfinished_until_the_tax_list_answers(
         tmp_path, monkeypatch, capsys):
     """Case 5."""
     app = make_app(tmp_path, monkeypatch, s_routes())
@@ -239,7 +233,7 @@ def test_a_retried_discover_is_whole_again_and_says_the_line_once(
     assert app2.cmd_discover(quiet=True) == 0
     out = capsys.readouterr().out
     assert json.dumps(records(app2), sort_keys=True) == first
-    assert listing.last(app2) == listing.COMPLETE
+    assert listing.last(app2) == listing.STOPPED
     assert out.count(TAX_LINE) == 1, out
     app3 = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS))
     app3.cmd_discover(quiet=True)
@@ -248,6 +242,9 @@ def test_a_retried_discover_is_whole_again_and_says_the_line_once(
 
 def test_a_scoped_discover_never_leaves_the_note_complete(tmp_path, monkeypatch):
     """Case 6."""
+    whole = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS))
+    whole.cmd_discover(quiet=True)
+    assert listing.last(whole) == listing.COMPLETE
     app = make_app(tmp_path, monkeypatch, s_routes(), "--year", "2026")
     app.cmd_discover(quiet=True)
     assert {v["period"] for v in records(app).values()} >= {"2026-10", "2026-09", "2026-08"}
@@ -256,13 +253,14 @@ def test_a_scoped_discover_never_leaves_the_note_complete(tmp_path, monkeypatch)
 
 # -- Run All, Pilot and Resume ------------------------------------------------------
 
-def test_run_all_saves_every_statement_and_ends_clean(
+def test_run_all_saves_every_statement_and_ends_as_a_list_not_read(
         tmp_path, monkeypatch, capsys):
-    """Case 7 (#305). The run ends as a clean, whole run, never as a stop or
-    a sign-out, with no failure and no advice to run again."""
+    """Case 7. The run ends on ListNotRead, as a run whose list was not read
+    whole, never as a clean run or a sign-out."""
     StrictDelivery().install(monkeypatch)
     app = make_app(tmp_path, monkeypatch, s_routes())
-    app.cmd_run("all")
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
     out = capsys.readouterr().out
     done = {k: v for k, v in app.progress.data.items()}
     assert len(done) == 4 and {v["state"] for v in done.values()} == {State.COMPLETED.value}
@@ -271,12 +269,9 @@ def test_run_all_saves_every_statement_and_ends_clean(
         (2026, 8, "pdf"), (2026, 8, "csv"), (2025, None, "csv")])
     assert not [t for t in app.taken if t[0] == "tax"]
     assert "session_expired" not in app.stats
-    assert listing.last(app) == listing.COMPLETE
+    assert listing.last(app) == listing.STOPPED
     assert out.count(TAX_LINE) == 1, out
     assert not said_signed_out(out), out
-    assert app.failures == []
-    assert app.stats["failed"] == 0 and app.stats["manual_review"] == 0
-    assert "run again" not in out.lower() and "Run All again" not in out, out
 
 
 def test_pilot_saves_the_newest_two_and_says_the_tax_line(tmp_path, monkeypatch, capsys):
@@ -292,7 +287,7 @@ def test_pilot_saves_the_newest_two_and_says_the_tax_line(tmp_path, monkeypatch,
     assert out.count(TAX_LINE) == 1, out
 
 
-def test_resume_takes_what_is_left_and_ends_clean(
+def test_resume_takes_what_is_left_and_still_stops_until_the_tax_list_answers(
         tmp_path, monkeypatch, capsys):
     """Case 9."""
     StrictDelivery().install(monkeypatch)
@@ -306,7 +301,8 @@ def test_resume_takes_what_is_left_and_ends_clean(
     app.discovery.save()
     capsys.readouterr()
     again = make_app(tmp_path, monkeypatch, s_routes())
-    again.cmd_resume()
+    with pytest.raises(ListNotRead):
+        again.cmd_resume()
     out = capsys.readouterr().out
     assert sorted(again.taken) == sorted([(2026, 9, "pdf"), (2026, 9, "csv"),
                                           (2026, 8, "pdf"), (2026, 8, "csv")])
@@ -333,75 +329,87 @@ def test_a_refused_reread_for_one_form_leaves_it_and_takes_the_statements(
         tmp_path, monkeypatch, capsys):
     """Case 10, through Resume, where _tax_id reads the tax forms list for
     the form, gets REFUSED, then reads the statements list. The run takes
-    the statements after it and ends clean (#305)."""
+    the statements after it and ends on ListNotRead."""
     StrictDelivery().install(monkeypatch)
     key, before = _whole_then(tmp_path, monkeypatch)
     capsys.readouterr()
     app = make_app(tmp_path, monkeypatch, {site.STATEMENTS_API: [LIST],
                                            site.TAX_API: [REFUSED]})
-    app.cmd_resume()
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
     out = capsys.readouterr().out
     assert json.dumps(app.discovery.get(key), sort_keys=True) == before
     assert app.progress.get(key) is None, "the form's record was written"
     assert not [t for t in app.taken if t[0] == "tax"]
     assert len([t for t in app.taken if t[2] == "pdf"]) == 3
     assert {v["state"] for v in app.progress.data.values()} == {State.COMPLETED.value}
-    assert app.failures == []
+    assert listing.last(app) == listing.STOPPED
     assert app.stats["failed"] == 0 and app.stats["manual_review"] == 0
     assert [p for p, _ in app.routed.asked].count(site.TAX_API) == 1
     assert out.count(TAX_LINE) == 1, out
     assert not said_signed_out(out), out
 
 
-def test_run_all_ends_saying_the_line_once_and_never_asks_for_another_run(
+def test_run_all_ends_saying_why_without_asking_for_another_run(
         tmp_path, monkeypatch, capsys):
-    """#305. Running again cannot make Strike list tax forms, and there is
-    nothing left to do, so the closing words are the one plain line."""
+    """Review finding 1. Running again cannot make Strike list tax forms, so
+    the closing words say the statements were saved and the tax forms were
+    not read, and never send the person to the browser or to another run.
+    The listing stays unread and the run leaves on ListNotRead."""
     StrictDelivery().install(monkeypatch)
     app = make_app(tmp_path, monkeypatch, s_routes())
-    app.cmd_run("all")
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
     out = " ".join(capsys.readouterr().out.split())
-    assert "European accounts have no tax section" in out, out
-    assert out.count(TAX_LINE) == 1, out
-    for words in GENERIC_STOP + OLD_WORDS:
-        assert words not in out, out
-    assert listing.last(app) == listing.COMPLETE
+    assert "Look at the browser window" not in out, out
+    assert "either of which reads the list first" not in out, out
+    assert "statements were saved" in out, out
+    assert "so the tax forms were not read" in out, out
+    assert listing.last(app) == listing.STOPPED
 
 
 GENERIC_STOP = ("This run stops here", "Look at the browser window",
                 "either of which reads the list first")
 
 
-def test_a_resume_that_meets_the_refusal_ends_clean(tmp_path, monkeypatch, capsys):
-    """For Resume. The refusal is met in this Resume, by the tax forms list
-    read again for a form."""
+def _plain_end(out):
+    out = " ".join(out.split())
+    for words in GENERIC_STOP:
+        assert words not in out, out
+    assert "statements were saved" in out, out
+    assert "so the tax forms were not read" in out, out
+
+
+def test_a_resume_that_meets_the_refusal_ends_in_strikes_own_words(
+        tmp_path, monkeypatch, capsys):
+    """Review finding 1, for Resume. The refusal is met in this Resume, by
+    the tax forms list read again for a form."""
     StrictDelivery().install(monkeypatch)
     _whole_then(tmp_path, monkeypatch)
     capsys.readouterr()
     app = make_app(tmp_path, monkeypatch, {site.STATEMENTS_API: [LIST],
                                            site.TAX_API: [REFUSED]})
-    app.cmd_resume()
-    out = " ".join(capsys.readouterr().out.split())
-    for words in GENERIC_STOP + OLD_WORDS:
-        assert words not in out, out
-    assert app.failures == []
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    _plain_end(capsys.readouterr().out)
+    assert listing.last(app) == listing.STOPPED
 
 
-def test_a_resume_after_a_run_all_with_no_tax_section_has_nothing_left(
+def test_a_resume_after_a_refused_run_all_ends_in_strikes_own_words(
         tmp_path, monkeypatch, capsys):
-    """The Run All before it ended clean, so a Resume finds the listing whole
-    and everything taken, and asks Strike for nothing."""
+    """Review finding 1, for Resume. The refusal was met by the Run All
+    before it, and nothing is left to take."""
     StrictDelivery().install(monkeypatch)
     run = make_app(tmp_path, monkeypatch, s_routes())
-    run.cmd_run("all")
+    with pytest.raises(ListNotRead):
+        run.cmd_run("all")
     capsys.readouterr()
     app = make_app(tmp_path, monkeypatch, s_routes())
-    app.cmd_resume()
-    out = " ".join(capsys.readouterr().out.split())
-    for words in GENERIC_STOP + OLD_WORDS:
-        assert words not in out, out
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    _plain_end(capsys.readouterr().out)
     assert app.routed.asked == [], "a Resume with nothing left asked Strike for something"
-    assert listing.last(app) == listing.COMPLETE
+    assert listing.last(app) == listing.STOPPED
 
 
 def test_a_resume_after_a_list_that_stopped_otherwise_keeps_the_core_words(
@@ -410,7 +418,6 @@ def test_a_resume_after_a_list_that_stopped_otherwise_keeps_the_core_words(
     for another reason. That Resume ends as every app's does."""
     refused = make_app(tmp_path, monkeypatch, s_routes())
     refused.cmd_discover(quiet=True)
-    refused._tax_unread = True
     broken = make_app(tmp_path, monkeypatch, {
         site.STATEMENTS_API: [answer(200, json={"items": "x"})], site.TAX_API: [NO_FORMS]})
     with pytest.raises(SystemExit):
@@ -445,20 +452,222 @@ def test_a_form_not_taken_adds_nothing_to_the_duplicate_names(tmp_path, monkeypa
 def test_run_all_after_a_whole_discover_leaves_the_form_as_it_was(
         tmp_path, monkeypatch, capsys):
     """Case 10, through Run All, whose own Discover gets REFUSED, so the
-    form is not asked for again and is left as it was. The run ends clean."""
+    form is not asked for again and is left as it was. The run ends on
+    ListNotRead."""
     StrictDelivery().install(monkeypatch)
     key, before = _whole_then(tmp_path, monkeypatch)
     capsys.readouterr()
     app = make_app(tmp_path, monkeypatch, s_routes())
-    app.cmd_run("all")
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
     out = capsys.readouterr().out
     assert json.dumps(app.discovery.get(key), sort_keys=True) == before
     assert app.progress.get(key) is None
     assert not [t for t in app.taken if t[0] == "tax"]
     assert len([v for v in app.progress.data.values() if v["state"] == State.COMPLETED.value]) == 4
-    assert listing.last(app) == listing.COMPLETE
+    assert listing.last(app) == listing.STOPPED
     assert [p for p, _ in app.routed.asked].count(site.TAX_API) == 1
     assert out.count(TAX_LINE) == 1, out
+
+
+# -- the no_tax_section setting (#305) -----------------------------------------------
+
+HINT = "turn on no_tax_section in config.json"
+ON = {"no_tax_section": True}
+MARK = ".tax-forms-unread"
+
+
+def off_routes():
+    """The routes with no tax forms path at all, so asking for it fails."""
+    return {site.STATEMENTS_API: [LIST]}
+
+
+def tax_asked(app):
+    return [p for p, _ in app.routed.asked if p.startswith(site.TAX_API)]
+
+
+def test_off_by_default_a_refused_run_all_still_stops_and_gains_one_line(
+        tmp_path, monkeypatch, capsys):
+    """Off, the 403 behaves as before #305: the listing stays stopped, a
+    failure is written, and Run All leaves on ListNotRead. The stop gains
+    one plain line that does not state the cause as fact."""
+    StrictDelivery().install(monkeypatch)
+    app = make_app(tmp_path, monkeypatch, s_routes())
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
+    out = " ".join(capsys.readouterr().out.split())
+    assert listing.last(app) == listing.STOPPED
+    assert [f[0] for f in app.failures] == ["read the tax forms list"]
+    assert "statements were saved" in out and "so the tax forms were not read" in out
+    assert out.count("If your Strike account has no tax section") == 1, out
+    assert HINT in out and "European accounts do not" in out
+    assert "Look at the browser window" not in out
+
+
+def test_off_a_refused_resume_says_the_line_too(tmp_path, monkeypatch, capsys):
+    StrictDelivery().install(monkeypatch)
+    run = make_app(tmp_path, monkeypatch, s_routes())
+    with pytest.raises(ListNotRead):
+        run.cmd_run("all")
+    capsys.readouterr()
+    app = make_app(tmp_path, monkeypatch, s_routes())
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    out = " ".join(capsys.readouterr().out.split())
+    assert HINT in out, out
+    assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("value", ["true", "yes", 1, "on", None, [True], {}],
+                         ids=["string true", "yes", "one", "on", "none", "list", "dict"])
+def test_a_value_that_is_not_a_bool_true_is_off(tmp_path, monkeypatch, capsys, value):
+    app = make_app(tmp_path, monkeypatch, s_routes(), config={"no_tax_section": value})
+    assert app.no_tax_section is False
+    app.cmd_discover(quiet=True)
+    assert listing.last(app) == listing.STOPPED
+    assert tax_asked(app) == [site.TAX_API]
+
+
+def test_false_is_off(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch, s_routes(), config={"no_tax_section": False})
+    assert app.no_tax_section is False
+
+
+def test_on_discover_never_asks_for_the_tax_list_and_is_whole(
+        tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    assert app.cmd_discover(quiet=True) == 4
+    out = capsys.readouterr().out
+    assert tax_asked(app) == [], "the tax endpoint was asked for"
+    assert [p for p, _ in app.routed.asked] == [site.STATEMENTS_API]
+    assert listing.last(app) == listing.COMPLETE
+    assert out.count("no_tax_section is on") == 1, out
+    assert app.failures == []
+    assert not records(app, "Tax")
+
+
+def test_on_run_all_and_resume_end_clean_and_never_ask_for_a_tax_form(
+        tmp_path, monkeypatch, capsys):
+    StrictDelivery().install(monkeypatch)
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    app.cmd_run("all")
+    out = " ".join(capsys.readouterr().out.split())
+    assert tax_asked(app) == []
+    assert listing.last(app) == listing.COMPLETE
+    assert app.failures == []
+    assert len(app.progress.data) == 4
+    assert not [t for t in app.taken if t[0] == "tax"]
+    for words in GENERIC_STOP + OLD_WORDS + (HINT,):
+        assert words not in out, out
+    again = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    again.cmd_resume()
+    assert tax_asked(again) == [] and again.failures == []
+    assert listing.last(again) == listing.COMPLETE
+
+
+def test_on_a_sign_out_of_the_statements_list_still_stops(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch, {site.STATEMENTS_API: [answer(401)]}, config=ON)
+    with pytest.raises(site.SessionExpired):
+        app.cmd_discover(quiet=True)
+    assert listing.last(app) == listing.STOPPED
+    assert tax_asked(app) == []
+
+
+def test_on_diagnose_never_asks_for_the_tax_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(site, "survey", lambda page, *a, **kw: {"pages": [], "responses": []})
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    app.cmd_diagnose()
+    info = json.loads((app.paths.diagnostics / "diagnose-documents.json")
+                      .read_text(encoding="utf-8"))
+    assert tax_asked(app) == []
+    assert info["collected"] == 4 and info["tax_forms_read"] is False
+    assert "error" not in info
+
+
+def _hold_a_tax_record(app, where):
+    form = app_mod.App.tax_doc({"id": "orig-111", "year": 2025, "file_name": "Form-A.pdf"})
+    form.category = "Tax Document"
+    store = app.discovery if where == "discovery" else app.progress
+    store.update(form.key, dict(form.to_dict(), state=State.COMPLETED.value))
+    store.save()
+    return form.key, json.dumps(store.data[form.key], sort_keys=True)
+
+
+@pytest.mark.parametrize("where", ["discovery", "progress"])
+@pytest.mark.parametrize("command", ["discover", "run", "resume"])
+def test_on_with_a_tax_form_on_record_stops_and_leaves_the_records(
+        tmp_path, monkeypatch, capsys, where, command):
+    StrictDelivery().install(monkeypatch)
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    key, before = _hold_a_tax_record(app, where)
+    capsys.readouterr()
+    again = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    with pytest.raises(SystemExit):
+        {"discover": lambda: again.cmd_discover(quiet=True),
+         "run": lambda: again.cmd_run("all"),
+         "resume": again.cmd_resume}[command]()
+    out = " ".join(capsys.readouterr().out.split())
+    store = again.discovery if where == "discovery" else again.progress
+    assert json.dumps(store.data[key], sort_keys=True) == before
+    assert "contradicts it" in out, out
+    assert [f[0] for f in again.failures] == ["read the tax forms list"]
+    assert listing.last(again) == listing.STOPPED
+    assert again.routed.asked == [], "Strike was asked for something"
+    assert again.taken == []
+
+
+def test_the_contradiction_words_survive_in_the_real_failure_file(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON, real_failure=True)
+    _hold_a_tax_record(app, "discovery")
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    (path,) = _failure_files(app)
+    body = path.read_text(encoding="utf-8")
+    assert "a tax form is on record for an account with no tax section" in body
+
+
+def test_on_process_never_asks_for_a_tax_form_it_is_handed(tmp_path, monkeypatch):
+    """The last guard, below the contradiction check: a tax form handed to
+    process is not asked for while the setting is on."""
+    StrictDelivery().install(monkeypatch)
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    form = app_mod.App.tax_doc({"id": "orig-111", "year": 2025, "file_name": "Form-A.pdf"})
+    form.category = "Tax Document"
+    app.process([form])
+    assert tax_asked(app) == [] and app.routed.asked == []
+    assert app.taken == [] and app.stats["failed"] == 0
+
+
+def test_a_tax_record_with_the_setting_off_is_no_contradiction(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch, s_routes(tax=ONE_FORM))
+    _hold_a_tax_record(app, "discovery")
+    app.cmd_discover(quiet=True)
+    assert listing.last(app) == listing.COMPLETE
+
+
+@pytest.mark.parametrize("config", [None, ON], ids=["off", "on"])
+def test_a_mark_an_older_run_left_is_taken_away_by_the_next_listing(
+        tmp_path, monkeypatch, config):
+    """The real .tax-forms-unread file, beside last-listing.json."""
+    routes = off_routes() if config else s_routes(tax=NO_FORMS)
+    app = make_app(tmp_path, monkeypatch, routes, config=config)
+    mark = app.paths.last_listing.with_name(MARK)
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text("2026-11-30T00:00:00Z\n", encoding="utf-8")
+    app.cmd_discover(quiet=True)
+    assert not mark.exists(), "the old mark was left"
+
+
+def test_on_a_mark_an_older_run_left_does_not_stop_a_run(tmp_path, monkeypatch):
+    StrictDelivery().install(monkeypatch)
+    old = make_app(tmp_path, monkeypatch, s_routes())
+    with pytest.raises(ListNotRead):
+        old.cmd_run("all")
+    assert old.paths.last_listing.with_name(MARK).exists()
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    assert app._tax_left_unread() is False
+    app.cmd_run("all")
+    assert listing.last(app) == listing.COMPLETE
 
 
 @pytest.mark.parametrize("tax", [
@@ -467,16 +676,11 @@ def test_run_all_after_a_whole_discover_leaves_the_form_as_it_was(
     {"status": 200, "type": "application/json",
      "json": {"items": [FORM], "count": 5}}],
     ids=["500", "404", "html", "unreadable", "stops partway"])
-def test_any_other_tax_list_failure_still_stops(tmp_path, monkeypatch, capsys, tax):
-    """#305 ends clean for a 403 proven by the statements list and for
-    nothing else. Another status, an unreadable answer or a list that stops
-    partway stops the listing as before, with its failure file."""
+def test_off_any_other_tax_list_failure_still_stops(tmp_path, monkeypatch, capsys, tax):
     app = make_app(tmp_path, monkeypatch, s_routes(tax=tax))
     with pytest.raises(SystemExit):
         app.cmd_discover(quiet=True)
-    out = capsys.readouterr().out
     assert listing.last(app) == listing.STOPPED
-    assert TAX_LINE not in out, out
     assert [f[0] for f in app.failures] == ["read the documents list"]
 
 
@@ -589,7 +793,7 @@ def test_the_rule_keys_on_the_call_never_the_body(tmp_path, monkeypatch, capsys,
     """Case 17."""
     app = make_app(tmp_path, monkeypatch, s_routes(tax=tax))
     assert app.cmd_discover(quiet=True) == 4
-    assert listing.last(app) == listing.COMPLETE
+    assert listing.last(app) == listing.STOPPED
     assert capsys.readouterr().out.count(TAX_LINE) == 1
 
 
@@ -632,13 +836,18 @@ def test_nothing_of_the_refusal_reaches_a_file_or_the_screen(
         app.cmd_discover(quiet=True)
         (tmp_path / "run").mkdir()
         run = make_app(tmp_path / "run", monkeypatch, s_routes(), real_failure=True)
-        run.cmd_run("all")
+        with pytest.raises(ListNotRead):
+            run.cmd_run("all")
         run.write_run_summary()
     text = capsys.readouterr().out + caplog.text
     _no_secret_anywhere(app, text)
     _no_secret_anywhere(run, text)
     for one in (app, run):
-        assert _failure_files(one) == [], "a failure file for a run with no tax section"
+        files = _failure_files(one)
+        assert len(files) == 1, "one failure file a run"
+        for f in files:
+            body = f.read_text(encoding="utf-8")
+            assert FILE_REASON in body, "the tax forms line did not survive shaping whole"
 
 
 def test_nothing_of_the_refusal_reaches_diagnose(tmp_path, monkeypatch, capsys, caplog):
