@@ -898,8 +898,18 @@ def _greeted(text: str) -> list:
     return [(m.end(1), m.end()) for m in _GREETING_RE.finditer(text)]
 
 
+def _phrase_spans(text: str, phrases: tuple) -> list:
+    """Where a name the person typed stands in `text`, whole, in any case,
+    and glued to other letters or not (redact.set_private_phrases)."""
+    spans = []
+    for p in phrases:
+        rx = re.compile(re.escape(p).replace("\\ ", r"\s+"), re.I)
+        spans.extend(m.span() for m in rx.finditer(text))
+    return spans
+
+
 def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
-           base: frozenset = KNOWN) -> str:
+           base: frozenset = KNOWN, phrases: tuple = ()) -> str:
     # One letter and nothing else is kept. It says nothing about anyone,
     # and it is what an element's tag (p, b, i) and a step's own key are.
     # Inside a longer string a letter alone is an initial, and is shaped.
@@ -914,7 +924,7 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
     # every token against every span.
     whole = bytearray(len(text))
     for a, b in (_greeted(text) + _hex_chains(text) + _id_chains(text, vocab)
-                 + _base64_spans(text, vocab)):
+                 + _base64_spans(text, vocab) + _phrase_spans(text, phrases)):
         whole[a:b] = b"\x01" * (b - a)
     out = []
     before = ""        # the token before this one, as the page wrote it
@@ -951,17 +961,25 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
 
 @functools.lru_cache(maxsize=65536)
 def _shape_cached(text: str, words: frozenset, collapse: bool, private: tuple,
-                  base: frozenset = KNOWN) -> str:
-    return _shape(text, words, collapse, private, base)
+                  base: frozenset = KNOWN, phrases: tuple = ()) -> str:
+    return _shape(text, words, collapse, private, base, phrases)
 
 
-def shape(text, words: Iterable = (), *, collapse: bool = True) -> str:
+def _phrases() -> tuple:
+    from .redact import private_phrases
+    return private_phrases()
+
+
+def shape(text, words: Iterable = (), *, collapse: bool = True, keys: bool = False) -> str:
     """One string, every word on the list as it was and every other as its
     shape. Spaces are run together unless collapse is False."""
     text = "" if text is None else str(text)
     if not text:
         return ""
-    return _shape_cached(text, frozenset(words), collapse, _private())
+    # A key of ours is structure, read back by name (keys=True), so a name the
+    # person typed is not looked for in it.
+    return _shape_cached(text, frozenset(words), collapse, _private(),
+                         KNOWN, () if keys else _phrases())
 
 
 def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
@@ -973,7 +991,7 @@ def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
     text = "" if text is None else str(text)
     if not text:
         return ""
-    return _shape_cached(text, frozenset(words), collapse, _private(), KINDS)
+    return _shape_cached(text, frozenset(words), collapse, _private(), KINDS, _phrases())
 
 
 def shape_name(name, words: Iterable = ()) -> str:
@@ -1090,7 +1108,7 @@ def _key(k, words: frozenset, mode: str) -> str:
         return k
     k = str(k)
     if mode == FULL or (_OUR_KEY.fullmatch(k) if mode == LABEL else _FIELD_KEY.fullmatch(k)):
-        return shape(k, words)[:80]
+        return shape(k, words, keys=True)[:80]
     return shape_label(k, words)[:80]
 
 

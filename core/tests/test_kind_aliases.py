@@ -227,12 +227,13 @@ def test_an_alias_never_reaches_a_failure_file_or_a_shaped_name(tmp_path):
     load(tmp_path, {"Receipt": SECRET}, filename_pattern=naming.DEFAULT_RECEIPTS)
     name = storage.build_pdf_filename(DATE, "Coffee", "Receipt", record={"date": DATE})
     assert SECRET in str(name)
-    for text in (str(name), "saved " + str(name), SECRET.upper(), "reimbursement"):
+    for text in (str(name), "saved " + str(name), SECRET.upper()):
         shaped = words.shape_name(text)
         assert "amily" not in shaped.lower().replace("aaaaaa", "")
         for part in ("Family", "reimbursement", "4821"):
             assert part.lower() not in shaped.lower(), shaped
     assert "reimbursement" not in redact.redact("file " + str(name)).lower()
+    assert redact.redact("a FAMILY   Reimbursement 4821 b") == "a [name] b"
     assert redact.redact(SECRET) == "[name]"
 
 
@@ -251,9 +252,9 @@ def test_an_alias_does_not_reach_a_failure_file(tmp_path):
 def test_the_alias_is_forgotten_with_the_map(tmp_path):
     from paperpull_core import redact
     load(tmp_path, {"Receipt": SECRET}, filename_pattern=naming.DEFAULT_RECEIPTS)
-    assert SECRET.split()[0] in redact.private_words()
+    assert redact.private_phrases() == (SECRET,)
     naming.set_kind_aliases({})
-    assert redact.private_words() == []
+    assert redact.private_phrases() == ()
 
 
 @pytest.mark.parametrize("alias", ["Beleg (1 of 2)", "Beleg (2 OF 3) x", "(1 of 1)"])
@@ -292,3 +293,24 @@ def test_an_alias_joined_by_a_mark_is_kept_out_word_by_word(tmp_path, alias):
 def test_an_account_alias_may_hold_what_reads_as_a_part_marker():
     aliases, entry, why = naming.read_account_aliases({"checking": "Reserve (1 of 2)"})
     assert why == "" and aliases, (entry, why)
+
+
+def test_an_alias_glued_to_other_letters_is_shaped_whole(tmp_path):
+    from paperpull_core import words
+    naming.set_kind_aliases({"receipt": "receiptinvoice"})
+    for text in ("2026 receiptinvoice 12.pdf", "x RECEIPTINVOICEz y.pdf"):
+        assert "receipt" not in words.shape_name(text).lower(), text
+        assert "invoice" not in words.shape_name(text).lower(), text
+    tree = words.shape_tree({"file": "2026 receiptinvoice 12.pdf"})
+    assert "receipt" not in json.dumps(tree).lower() and "invoice" not in json.dumps(tree).lower()
+    assert "receipt" in words.shape("a receipt b")
+
+
+@pytest.mark.parametrize("alias", ["Steps", "requests", "dropped"])
+def test_an_alias_that_is_a_report_key_leaves_the_keys_alone(alias):
+    from paperpull_core import words
+    naming.set_kind_aliases({"receipt": alias})
+    out = words.shape_tree({"steps": [{"note": alias}], "requests": 3, "dropped": 1},
+                           full_list=True)
+    assert set(out) == {"steps", "requests", "dropped"}, out
+    assert alias.lower() not in json.dumps(out["steps"]).lower()
