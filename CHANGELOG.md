@@ -15,8 +15,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   billing source (#297).** One invoice row whose billing source was neither
   the current nor the older one stopped the list before anything was read. It
   is now left unsaved and counted, like the older ones, the other invoices are
-  saved, and the run says how many it left. A history with none of the
-  current invoices and only unknown ones still stops.
+  saved, and the run says how many it left. A history with unknown ones
+  and none of the current invoices still stops.
 
 - **The line for a progress file held open names the file, not its folder.**
   When progress.json could not be written because another program had it open,
