@@ -69,6 +69,14 @@ DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 # puts it back.
 TAX_UNREAD_MARK = ".tax-forms-unread"
 
+# Beside last-listing.json too, while the listing noted whole was made with
+# no_tax_section on, so it never asked for tax forms (#305). The core's note
+# says whole without saying what was left out, so with the setting turned
+# off again, a Resume must not end clean on that list. A listing that asks
+# for the tax forms takes it away as it starts. A scoped listing leaves it
+# as it was, as it leaves the note.
+TAX_NOT_ASKED_MARK = ".tax-forms-not-asked"
+
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
 
@@ -172,6 +180,10 @@ class App:
     # statements list read again (_tax_list_refused), so the tax forms list
     # counts as not read, and no tax form is asked for again in this run.
     _tax_unread = False
+    # Set when this run's own Discover read the tax forms list whole, so the
+    # run's completion is judged by that and not by a mark an earlier
+    # listing left (#305).
+    _tax_asked_this_run = False
 
     def __init__(self, args):
         self.args = args
@@ -206,6 +218,37 @@ class App:
             "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
             "validation_failures": 0, "dates": [], "new_files": [],
         }
+
+    @property
+    def no_tax_section(self) -> bool:
+        """The person's own word that this Strike account has no tax section
+        (#305). Only a true is on. Anything else, a word or a number, is
+        off, so a mistyped value never keeps the app from asking."""
+        return self.config.get("no_tax_section") is True
+
+    def _tax_on_record(self) -> bool:
+        """Whether discovery or progress already holds a tax form, which an
+        account with no tax section cannot have."""
+        for store in (self.discovery, self.progress):
+            for rec in store.data.values():
+                if isinstance(rec, dict) and rec.get("kind") == "Tax":
+                    return True
+        return False
+
+    def _stop_on_tax_contradiction(self) -> None:
+        """no_tax_section is on, yet a tax form is on record. Nothing is
+        listed or taken on a setting the records contradict, and the records
+        are left as they are. The listing stays one that stopped."""
+        if not self._tax_on_record():
+            return
+        listing.started(self)
+        self.write_failure("read the tax forms list",
+                           "a tax form is on record for an account with no tax section")
+        print("\nA tax form is on record for this account, so the no_tax_section")
+        print("setting in config.json contradicts it. Nothing was listed or taken.")
+        print("Turn no_tax_section off to read tax forms again, or ask for help if")
+        print("the form on record is not one of yours. No record was changed.")
+        raise SystemExit(0)
 
     @property
     def wants_csv(self) -> bool:
@@ -419,6 +462,9 @@ class App:
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
         self._mark_tax_unread(False)
+        if self.no_tax_section:
+            self._stop_on_tax_contradiction()
+            self._note_tax_not_asked()
         page = self.page()
         if not site.ensure_statements(page):
             self.check_session(page)
@@ -431,8 +477,11 @@ class App:
 
         try:
             statements = site.list_statements(page)
+            if self.no_tax_section:
+                print("\n  Tax forms are not asked for, because no_tax_section is on in")
+                print("  config.json. Your statements are listed and taken as usual.")
             try:
-                taxes = site.list_tax_documents(page)
+                taxes = None if self.no_tax_section else site.list_tax_documents(page)
             except site.TaxListRefused:
                 # Not a sign-out by itself (#274). The statements list is
                 # read again, and the tax forms list counts as not read.
@@ -482,14 +531,25 @@ class App:
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing). Without the
         # tax forms list it is not, and the listing stays one that stopped.
+        # With no_tax_section on, the tax forms list is never asked for, and
+        # the whole list is the statements (#305).
+        # A listing that read the tax forms list whole, unscoped, is the
+        # only one that takes the not-asked mark away (_note_tax_not_asked
+        # put it there, before anything was listed). A scoped one reads only
+        # part of the tax forms.
         if taxes is not None:
+            self._tax_asked_this_run = True
+            if not self.no_tax_section and not listing.scoped(self):
+                self._mark_tax_not_asked(False)
+        if taxes is not None or self.no_tax_section:
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print("\nDiscovery complete%s. Documents known: %d"
-                  % (" but for the tax forms" if taxes is None else "", len(docs)))
+                  % (" but for the tax forms" if taxes is None and not self.no_tax_section
+                     else "", len(docs)))
             by_cat = {}
             for d in docs:
                 by_cat.setdefault(d.category, []).append(d)
@@ -548,9 +608,62 @@ class App:
         except OSError as e:
             log.info("could not note the tax forms list as unread: %s", type(e).__name__)
 
+    def _note_tax_not_asked(self) -> None:
+        """Before anything is listed or recorded with no_tax_section on, note
+        that a listing kept in this folder was made without asking for tax
+        forms, scoped or not. Fails closed: when the note cannot be written,
+        nothing is listed, and no listing can be marked whole without it."""
+        mark = self.paths.last_listing.with_name(TAX_NOT_ASKED_MARK)
+        try:
+            atomic_write_text(mark, now_iso() + "\n")
+            return
+        except OSError as e:
+            log.info("could not note the tax forms as not asked for: %s", type(e).__name__)
+        listing.started(self)
+        self.write_failure("read the documents list",
+                           "the note of no tax forms could not be saved")
+        print("\nNothing was listed, because the note that tax forms are not asked for")
+        print("(no_tax_section is on) could not be saved in the output folder.")
+        raise SystemExit(0)
+
+    def _mark_tax_not_asked(self, asked_not: bool) -> None:
+        """Put the mark of a listing made without asking for tax forms, or
+        take it away. Never the reason a run fails."""
+        mark = self.paths.last_listing.with_name(TAX_NOT_ASKED_MARK)
+        try:
+            if asked_not:
+                atomic_write_text(mark, now_iso() + "\n")
+            else:
+                mark.unlink(missing_ok=True)
+        except OSError as e:
+            log.info("could not note the tax forms as not asked for: %s", type(e).__name__)
+
+    def _tax_not_asked(self) -> bool:
+        """Whether the listing a run carries on from was made with
+        no_tax_section on while it is now off, so the tax forms were never
+        asked for and the list is not whole for them."""
+        if self.no_tax_section or self._tax_asked_this_run:
+            # Judged by this run's own Discover, which asked for the tax
+            # forms, never by what an earlier listing left (#305).
+            return False
+        # Fails closed: only a file plainly not there is no record. Any
+        # other error is an unknown, which counts as the record being there.
+        try:
+            os.stat(self.paths.last_listing.with_name(TAX_NOT_ASKED_MARK))
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as e:
+            log.info("could not look for the tax forms not-asked note: %s", type(e).__name__)
+            return True
+        return True
+
     def _tax_left_unread(self) -> bool:
         """Whether this run, or the listing a Resume carries on from, could
         not read the tax forms list because Strike would not give it."""
+        if self.no_tax_section:
+            # Tax forms are never asked for, so a mark an older run left
+            # says nothing about this one.
+            return False
         if self._tax_unread:
             return True
         try:
@@ -565,10 +678,19 @@ class App:
         the statements, it leaves on ListNotRead, as a Resume would after
         it (paperpull_core.listing). Its words are its own, since another
         run, or a look at the browser, cannot make Strike list tax forms."""
+        if self._tax_not_asked():
+            print("\nThe last listing was made with no_tax_section on, so Strike was never")
+            print("asked for tax forms, and that setting is off now. This run does not count")
+            print("as one that read the whole list.")
+            print("Run Discover or Run All to list the tax forms, or turn no_tax_section")
+            print("back on if your Strike account has no tax section.")
+            raise ListNotRead(listing._whole_run(self))
         if self._tax_left_unread():
             print("\nYour statements were saved as usual. Strike would not list tax forms for")
             print("this account, so the tax forms were not read, and this run is not counted")
             print("as one that read the whole list.")
+            print("If your Strike account has no tax section (European accounts do not),")
+            print("turn on no_tax_section in config.json, as the README explains.")
             raise ListNotRead(listing._whole_run(self))
 
     def _tax_key(self, t: dict, occ: int) -> str:
@@ -692,6 +814,9 @@ class App:
             if self._already_done(doc):
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
+                continue
+            if doc.kind == "Tax" and self.no_tax_section:
+                print("  Not asked for, because no_tax_section is on in config.json.")
                 continue
             if doc.kind == "Tax" and self._tax_unread:
                 # Strike would not list tax forms in this run, so none is
@@ -1044,6 +1169,8 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
+        if self.no_tax_section:
+            self._stop_on_tax_contradiction()
         docs = [d for d in self._select() if not self._already_done(d)]
 
         def carry_on(left):
@@ -1053,7 +1180,7 @@ class App:
             # run again that no run can follow (#274).
             self._stop_if_tax_unread()
 
-        if not docs and self._tax_left_unread():
+        if not docs and (self._tax_left_unread() or self._tax_not_asked()):
             listing.before_resume(self)
             print("Nothing left to %s from the documents listed so far."
                   % ("continue" if under_panel() else "resume"))
@@ -1205,12 +1332,20 @@ class App:
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
             info["mapped"] = bool(site.DOCUMENT_TYPES)
-            info["survey"] = site.survey(page)
+            # With no_tax_section on, the survey follows no link, since one
+            # may be Tax Documents, which asks Strike for tax forms (#305).
+            info["survey"] = site.survey(page, max_follow=0) if self.no_tax_section \
+                else site.survey(page)
             info["samples"] = []
             if site.on_dashboard(page):
                 try:
-                    docs = site.list_documents(page)
-                    info["tax_forms_read"] = True
+                    if self.no_tax_section:
+                        # Never asked for (#305). Only the statements list.
+                        docs = site.list_statements(page)
+                        info["tax_forms_read"] = False
+                    else:
+                        docs = site.list_documents(page)
+                        info["tax_forms_read"] = True
                 except site.TaxListRefused:
                     # Strike would not list tax forms (#274). The statements
                     # list read again proves the session, or stops as a
@@ -1240,7 +1375,11 @@ class App:
               f"JSON responses seen: {len(sv.get('responses', []))}")
         print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
         if info.get("tax_forms_read") is False:
-            print("  Strike would not list tax forms for this account, so only statements are counted.")
+            if self.no_tax_section:
+                print("  Tax forms were not asked for, because no_tax_section is on, so only")
+                print("  statements are counted.")
+            else:
+                print("  Strike would not list tax forms for this account, so only statements are counted.")
         for s in info.get("samples", [])[:5]:
             print(shape_label(f"  [{s['category']}] {s['date']}  {s['summary']}  <- {s['title'][:50]}",
                               words, collapse=False))
