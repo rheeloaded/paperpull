@@ -670,6 +670,104 @@ def test_on_a_mark_an_older_run_left_does_not_stop_a_run(tmp_path, monkeypatch):
     assert listing.last(app) == listing.COMPLETE
 
 
+NOT_ASKED = ".tax-forms-not-asked"
+
+
+def _not_asked_mark(app):
+    return app.paths.last_listing.with_name(NOT_ASKED)
+
+
+def test_on_writes_the_not_asked_mark_and_a_scoped_run_leaves_it(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    app.cmd_discover(quiet=True)
+    assert _not_asked_mark(app).exists()
+    scoped2 = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS), "--year", "2026")
+    scoped2.cmd_discover(quiet=True)
+    assert _not_asked_mark(scoped2).exists(), "a scoped listing took the mark away"
+
+
+def test_a_scoped_listing_with_the_setting_on_writes_no_mark(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch, off_routes(), "--year", "2026", config=ON)
+    app.cmd_discover(quiet=True)
+    assert not _not_asked_mark(app).exists()
+
+
+def test_on_then_off_resume_does_not_end_clean(tmp_path, monkeypatch, capsys):
+    StrictDelivery().install(monkeypatch)
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    app.cmd_run("all")
+    assert listing.last(app) == listing.COMPLETE
+    capsys.readouterr()
+    off = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS))
+    with pytest.raises(ListNotRead):
+        off.cmd_resume()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "everything in scope is complete" not in out, out
+    assert "no_tax_section on" in out and "Run Discover or Run All" in out, out
+    assert off.routed.asked == [], "a Resume asked Strike for something"
+    assert _not_asked_mark(off).exists()
+
+
+def test_on_then_off_run_all_asks_for_tax_forms_and_ends_clean(
+        tmp_path, monkeypatch, capsys):
+    StrictDelivery().install(monkeypatch)
+    make_app(tmp_path, monkeypatch, off_routes(), config=ON).cmd_run("all")
+    app = make_app(tmp_path, monkeypatch, s_routes(tax=ONE_FORM))
+    app.cmd_run("all")
+    assert tax_asked(app) == [site.TAX_API] or site.TAX_API in tax_asked(app)
+    assert not _not_asked_mark(app).exists()
+    assert listing.last(app) == listing.COMPLETE
+    assert len(records(app, "Tax")) == 1
+    assert ("tax", "orig-111") in app.taken
+
+
+def test_off_on_off_ends_clean_once_discover_read_the_tax_list(tmp_path, monkeypatch, capsys):
+    StrictDelivery().install(monkeypatch)
+    make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS)).cmd_run("all")
+    make_app(tmp_path, monkeypatch, off_routes(), config=ON).cmd_discover(quiet=True)
+    stopped = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS))
+    with pytest.raises(ListNotRead):
+        stopped.cmd_resume()
+    make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS)).cmd_discover(quiet=True)
+    capsys.readouterr()
+    clean = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS))
+    clean.cmd_resume()
+    assert "everything in scope is complete" in capsys.readouterr().out
+    assert not _not_asked_mark(clean).exists()
+
+
+def test_on_resume_with_the_mark_is_clean(tmp_path, monkeypatch, capsys):
+    StrictDelivery().install(monkeypatch)
+    make_app(tmp_path, monkeypatch, off_routes(), config=ON).cmd_run("all")
+    capsys.readouterr()
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON)
+    app.cmd_resume()
+    assert "everything in scope is complete" in capsys.readouterr().out
+
+
+def test_off_discover_that_stops_clears_the_not_asked_mark(tmp_path, monkeypatch):
+    make_app(tmp_path, monkeypatch, off_routes(), config=ON).cmd_discover(quiet=True)
+    app = make_app(tmp_path, monkeypatch, s_routes(tax=answer(500, type="text/plain")))
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    assert not _not_asked_mark(app).exists()
+    assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("config, words", [
+    (ON, "Tax forms were not asked for, because no_tax_section is on"),
+    (None, "Strike would not list tax forms for this account")],
+    ids=["on", "off"])
+def test_diagnose_says_whether_tax_forms_were_asked(tmp_path, monkeypatch, capsys, config, words):
+    monkeypatch.setattr(site, "survey", lambda page, *a, **kw: {"pages": [], "responses": []})
+    app = make_app(tmp_path, monkeypatch, off_routes() if config else s_routes(), config=config)
+    app.cmd_diagnose()
+    out = " ".join(capsys.readouterr().out.split())
+    assert words in out, out
+    if config:
+        assert "would not list" not in out, out
+
+
 @pytest.mark.parametrize("tax", [
     answer(500, type="text/plain"), answer(404), answer(200, type="text/html"),
     answer(200, json={"items": "x"}),
