@@ -204,6 +204,37 @@ def decode(text, *, validate: bool = False, limit: Optional[int] = None) -> byte
     return data
 
 
+def inflate_raw_count(chunks, limit: int):
+    """How many bytes a raw DEFLATE stream (a file in a ZIP) unpacks to, as
+    (count, reached_end, left_over), the stream given a piece at a time.
+    Never more than limit + 1 bytes are unpacked and none are kept, so the
+    count is above the limit when the stream is longer. `reached_end` is
+    whether the stream's own last block came, which a stream cut short
+    never has even when it unpacks to all that was expected. `left_over` is
+    how many of the bytes given came after that last block, which is none
+    in a stream that fills what it is packed in. zlib.error for data that
+    is not DEFLATE."""
+    import zlib
+    d = zlib.decompressobj(-15)
+    count = left_over = 0
+    for chunk in chunks:
+        if d.eof:
+            left_over += len(chunk)
+            continue
+        pending = chunk
+        while not d.eof:
+            out = d.decompress(pending, min(1 << 20, limit + 1 - count))
+            count += len(out)
+            if count > limit:
+                return count, False, left_over
+            pending = d.unconsumed_tail
+            if not out and not pending:
+                break
+        if d.eof:
+            left_over += len(d.unused_data)
+    return count, d.eof, left_over
+
+
 def inflate(data: bytes, wbits: int = 15, limit: Optional[int] = None) -> bytes:
     """zlib.decompress(data, wbits), refused once it unpacks past the limit
     rather than after. Raises TooLarge, and zlib.error for data that is

@@ -81,6 +81,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **BW-Bank's ZIP check stays inside the limits every other archive is held to
+  (#295).** The check that counts the PDFs in the downloaded ZIP and refuses
+  names outside its folder opened the archive itself, with no limit. It now
+  goes through the core's one place for archives, so a ZIP larger than a
+  document may be, listing more than 1000 files, packed in a way PaperPull
+  does not read, holding a file larger than a document may be, or unpacking
+  to more than 100 times its packed size, or holding a file locked with a
+  password, is refused in fixed words that never name a file, and each file
+  is measured at the size it really unpacks to, never past its limit.
+
 - **Strike has a setting for an account with no tax section (#305, thanks
   @OberstK).** On 0.75.0 an account Strike lists no tax forms for, as a
   European account has none, saved every statement and then ended each run
