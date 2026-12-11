@@ -1155,8 +1155,8 @@ def _list_zip(zip_path):
         refused = _end_record_says(z, listed)
         if refused:
             return [], refused
-        # Every entry has its header where the list says, folders too.
-        if any(_local_header_at(z, i) is None for i in listed):
+        # Every entry, folders too, is the file its own header says.
+        if not _entries_agree(z, listed):
             return [], "A file in the downloaded archive did not pass its own check"
         files = [i for i in listed if not i.is_dir()]
         if any(i.flag_bits & 0x1 for i in files):
@@ -1249,6 +1249,47 @@ def _local_header_at(z, info):
         return None
     name, extra = struct.unpack("<HH", head[26:30])
     return info.header_offset + 30 + name + extra
+
+
+def _entries_agree(z, listed) -> bool:
+    """Whether every entry in the list is the file its own header, found
+    where the list says, describes, and no two share bytes. Same name, same
+    way of packing, same flags (the data descriptor's bit aside) and, with
+    no data descriptor, the same sum and sizes, where a size that is
+    0xFFFFFFFF is ZIP64's and left to its extra field. Each entry's header,
+    name, extra field and packed bytes begin only where the one before ends,
+    all of them before the list itself, so no file is read through another's
+    header or counted twice."""
+    import struct
+    fp = z.fp
+    spans = []
+    for info in listed:
+        start = _local_header_at(z, info)
+        if start is None:
+            return False
+        fp.seek(info.header_offset)
+        head = struct.unpack("<4s5H3L2H", fp.read(30))
+        flags, method, crc, packed, size, name_length = head[2], head[3], head[6], \
+            head[7], head[8], head[9]
+        raw = fp.read(name_length)
+        wrote = info.orig_filename.encode("utf-8" if info.flag_bits & 0x800 else "cp437",
+                                          "replace")
+        if raw != wrote or method != info.compress_type \
+                or (flags & ~0x8) != (info.flag_bits & ~0x8):
+            return False
+        if not flags & 0x8:
+            for here, said in ((crc, info.CRC), (packed, info.compress_size),
+                               (size, info.file_size)):
+                if here != 0xFFFFFFFF and here != said:
+                    return False
+        spans.append((info.header_offset, start + info.compress_size))
+    spans.sort()
+    end = 0
+    for first, last in spans:
+        if first < end:
+            return False
+        end = last
+    return end <= z.start_dir
 
 
 def _packed_whole(z, info, limit: int) -> str:

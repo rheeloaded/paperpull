@@ -163,6 +163,9 @@ def _understated(tmp_path, said=100, true=5000, name="a.pdf"):
     at = raw.index(b"PK\x01\x02")
     struct.pack_into("<I", raw, at + 16, zlib.crc32(b"\0" * said))
     struct.pack_into("<I", raw, at + 24, said)
+    # The file's own header says the same, or the two would not agree.
+    struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 14, zlib.crc32(b"\0" * said))
+    struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 22, said)
     path.write_bytes(bytes(raw))
     return path
 
@@ -181,6 +184,7 @@ def test_a_stored_file_with_a_wrong_sum_is_not_kept(tmp_path):
     path = _zip(tmp_path, ["a.pdf"])
     raw = bytearray(path.read_bytes())
     struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + 16, 12345)
+    struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 14, 12345)
     path.write_bytes(bytes(raw))
     with pytest.raises(site.PostboxError, match="its own check"):
         site.check_zip(path)
@@ -193,6 +197,7 @@ def test_a_file_that_unpacks_to_less_than_its_list_says_is_not_kept(tmp_path):
     raw = bytearray(path.read_bytes())
     at = raw.index(b"PK\x01\x02")
     struct.pack_into("<I", raw, at + 24, 5000)
+    struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 22, 5000)
     path.write_bytes(bytes(raw))
     with pytest.raises(site.PostboxError, match="less than it said"):
         site.check_zip(path)
@@ -255,6 +260,127 @@ def test_a_folder_entry_with_no_header_where_the_list_says_is_not_kept(tmp_path)
     at = raw.index(b"PK\x03\x04")
     raw[at:at + 4] = b"XXXX"
     path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_a_folder_entry_that_points_at_another_files_header_is_not_kept(tmp_path):
+    import struct
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("folder/", b"")
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    first = raw.index(b"PK\x01\x02")
+    second = raw.index(b"PK\x01\x02", first + 4)
+    struct.pack_into("<I", raw, first + 42, struct.unpack_from("<I", raw, second + 42)[0])
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_a_file_stored_in_the_list_and_deflated_in_its_header_is_not_kept(tmp_path):
+    import struct
+    path = _zip(tmp_path, ["a.pdf"])
+    raw = bytearray(path.read_bytes())
+    struct.pack_into("<H", raw, raw.index(b"PK\x03\x04") + 8, 8)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_two_files_whose_bytes_overlap_are_not_kept(tmp_path):
+    import struct
+    path = _zip(tmp_path, ["a.pdf", "b.pdf"])
+    raw = bytearray(path.read_bytes())
+    first = raw.index(b"PK\x01\x02")
+    second = raw.index(b"PK\x01\x02", first + 4)
+    # The second file's header placed inside the first's packed bytes, the
+    # first's own length run on past it, though both names and sums agree.
+    struct.pack_into("<I", raw, first + 20, 80)
+    struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 18, 80)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def _patched(tmp_path, names, edit):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        for name in names:
+            archive.writestr(name, b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    edit(raw)
+    path.write_bytes(bytes(raw))
+    return path
+
+
+def test_two_entries_that_share_one_header_are_not_kept(tmp_path):
+    import struct
+    import warnings
+
+    def share(raw):
+        first = raw.index(b"PK\x01\x02")
+        second = raw.index(b"PK\x01\x02", first + 4)
+        struct.pack_into("<I", raw, second + 42, 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        path = _patched(tmp_path, ["a.pdf", "a.pdf"], share)
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_a_file_whose_bytes_run_into_the_list_is_not_kept(tmp_path):
+    import struct
+
+    def run_on(raw):
+        struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 18, 40)
+        struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + 20, 40)
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(_patched(tmp_path, ["a.pdf"], run_on))
+
+
+@pytest.mark.parametrize("edit", [
+    lambda raw: raw.__setitem__(raw.index(b"PK\x03\x04") + 30, ord("b")),
+    lambda raw: raw.__setitem__(raw.index(b"PK\x03\x04") + 6, 2),
+    lambda raw: raw.__setitem__(raw.index(b"PK\x03\x04") + 14, 7),
+    lambda raw: raw.__setitem__(raw.index(b"PK\x03\x04") + 22, 7),
+], ids=["name", "flags", "sum", "size"])
+def test_a_header_that_disagrees_with_the_list_is_not_kept(tmp_path, edit):
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(_patched(tmp_path, ["a.pdf"], edit))
+
+
+def _agree(path):
+    with open(path, "rb") as f, ZipFile(f) as z:
+        return receipt_pdf._entries_agree(z, z.infolist())
+
+
+def test_the_rule_for_entries_alone_refuses_a_shared_header_and_a_run_into_the_list(tmp_path):
+    import struct
+    import warnings
+
+    def share(raw):
+        first = raw.index(b"PK\x01\x02")
+        second = raw.index(b"PK\x01\x02", first + 4)
+        struct.pack_into("<I", raw, second + 42, 0)
+
+    def run_on(raw):
+        struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 18, 40)
+        struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + 20, 40)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        shared = _patched(tmp_path, ["a.pdf", "a.pdf"], share)
+    assert not _agree(shared)
+    (tmp_path / "batch.zip").unlink()
+    assert not _agree(_patched(tmp_path, ["a.pdf"], run_on))
+    (tmp_path / "batch.zip").unlink()
+    assert _agree(_patched(tmp_path, ["a.pdf", "b.pdf"], lambda raw: None))
+
+
+def test_a_folder_entry_named_differently_in_its_header_is_not_kept(tmp_path):
+    path = _patched(tmp_path, ["folder/", "a.pdf"],
+                    lambda raw: raw.__setitem__(raw.index(b"PK\x03\x04") + 30, ord("g")))
     with pytest.raises(site.PostboxError, match="its own check"):
         site.check_zip(path)
 
