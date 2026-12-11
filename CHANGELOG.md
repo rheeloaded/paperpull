@@ -18,6 +18,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   saved, and the run says how many it left. A history with unknown ones
   and none of the current invoices still stops.
 
+- **A documents folder changed to its parent still shows the Move (#281).**
+  When a documents folder was changed to the folder above it, the files that
+  sat in a folder inside the new one were counted as already in place, so the
+  Documents settings showed nothing left and offered no Preview or Move,
+  though the app's own Move would take them. The page now says some may be
+  left, with no count, and offers Preview, which shows what the Move would
+  take.
+
 - **The line for a progress file held open names the file, not its folder.**
   When progress.json could not be written because another program had it open,
   the panel line gave its full path, which holds the home folder and account

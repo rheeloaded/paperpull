@@ -206,6 +206,100 @@ def test_the_page_counts_the_documents_the_move_would_take(apps, tmp_path):
     assert app_module.api_documents("Chase Statements")["left"] == 2
 
 
+def _nested(apps, tmp_path, files):
+    """Chase Statements with its documents folder Cards, the folder Cards/Bank
+    written down as one documents were moved to, and each of `files`, relative
+    to Cards, a saved and checked document."""
+    chase = apps["Chase Statements"]
+    docs = tmp_path / "Cards"
+    records = {}
+    for rel in files:
+        (docs / rel).parent.mkdir(parents=True, exist_ok=True)
+        (docs / rel).write_bytes(b"%PDF- x")
+        records[rel] = {"downloaded_ok": True, "pdf_path": str(docs / rel)}
+    (docs / "Bank").mkdir(parents=True, exist_ok=True)
+    (chase / "progress.json").write_text(json.dumps(records), encoding="utf-8")
+    (chase / "documents-folders.json").write_text(json.dumps([str(docs / "Bank")]),
+                                                  encoding="utf-8")
+    return docs
+
+
+def test_a_documents_folder_moved_up_to_its_parent_offers_the_move_without_a_count(
+        apps, tmp_path):
+    """The folder a person had set, Cards/Bank, changed to its parent, Cards
+    (#281). What it held is in a folder of its own inside the new folder.
+    What the Move takes from there is for its own plan to tell, so the page
+    says some may be left, with no count, and offers Preview and Move."""
+    docs = _nested(apps, tmp_path, ["Bank/Statements/a.pdf", "Statements/e.pdf"])
+    d = save({"app": "Chase Statements", "folder": str(docs)})
+    assert d["left_unknown"] is True and d["left"] == 0
+    assert app_module.api_documents("Chase Statements")["left_unknown"] is True
+
+
+def test_an_output_folder_inside_the_documents_folder_offers_the_move_without_a_count(
+        apps, tmp_path):
+    """The same when it is the account's own output folder that lies inside
+    the documents folder (#281), as a config written by hand has it, the page
+    refusing to save such a folder."""
+    chase = apps["Chase Statements"]
+    docs = tmp_path / "Cards"
+    out = docs / "Bank"
+    (out / "Statements").mkdir(parents=True)
+    (out / "Statements" / "a.pdf").write_bytes(b"%PDF- a")
+    (out / "Manual Review").mkdir()
+    (out / "Manual Review" / "c.pdf").write_bytes(b"%PDF- c")
+    (chase / "config.json").write_text(json.dumps({
+        "output_dir": str(out), "documents_dir": str(docs),
+        "profile_dir": "primary-profile"}), encoding="utf-8")
+    done = {"downloaded_ok": True}
+    record = {"a": dict(done, pdf_path=str(out / "Statements" / "a.pdf"))}
+    (out / "progress.json").write_text(json.dumps(record), encoding="utf-8")
+    assert app_module.api_documents("Chase Statements")["left_unknown"] is True
+    # Nothing but a file put aside in Manual Review is not a candidate.
+    record = {"c": dict(done, pdf_path=str(out / "Manual Review" / "c.pdf"))}
+    (out / "progress.json").write_text(json.dumps(record), encoding="utf-8")
+    assert app_module.api_documents("Chase Statements")["left_unknown"] is False
+
+
+def test_the_count_stays_exact_and_unflagged_when_no_folder_lies_inside_the_new_one(
+        apps, tmp_path):
+    """No folder the Move takes from is inside the documents folder, and a
+    file already in the documents folder is a document of the nested case's
+    kind that is not a candidate (#281)."""
+    chase = apps["Chase Statements"]
+    (chase / "Statements").mkdir()
+    (chase / "Statements" / "a.pdf").write_bytes(b"%PDF- a")
+    docs = tmp_path / "Cards"
+    (docs / "Statements").mkdir(parents=True)
+    (docs / "Statements" / "e.pdf").write_bytes(b"%PDF- e")
+    done = {"downloaded_ok": True}
+    (chase / "progress.json").write_text(json.dumps({
+        "a": dict(done, pdf_path=str(chase / "Statements" / "a.pdf")),
+        "e": dict(done, pdf_path=str(docs / "Statements" / "e.pdf"))}), encoding="utf-8")
+    d = save({"app": "Chase Statements", "folder": str(docs)})
+    assert d["left"] == 1 and d["left_unknown"] is False
+
+
+def test_a_nested_folder_with_no_candidate_file_offers_nothing(apps, tmp_path):
+    docs = _nested(apps, tmp_path, ["Statements/e.pdf"])
+    d = save({"app": "Chase Statements", "folder": str(docs)})
+    assert d["left"] == 0 and d["left_unknown"] is False
+
+
+def test_the_page_says_there_may_be_documents_left_without_a_count():
+    """The page shows the Move when the answer says some may be left, and
+    says no number of them."""
+    js = (Path(app_module.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    assert "!d.left && !d.left_unknown && !d.aliases_refused" in js
+    start = js.index("    : d.left_unknown")
+    shown = js[start:js.index("    : !d.left ? ''", start)]
+    assert "may still be in" in shown and "many(" not in shown
+    # Said before any count, so a count of only some is never shown as all,
+    # and with no one destination named, since an account may have its own.
+    assert js.index("    : d.left_unknown") < js.index("many(d.left, 'document')")
+    assert "documents_dir" not in shown
+
+
 def test_a_file_left_behind_keeps_the_move_on_offer(apps, tmp_path):
     """A workbook held open in a spreadsheet stays behind when its PDF moves.
     It is one document left, so the page goes on offering the Move, and a file

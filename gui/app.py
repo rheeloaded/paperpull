@@ -6920,7 +6920,13 @@ def _pattern_folder(meta: dict, account: str, record: dict) -> Optional[str]:
 
 
 def _documents_left(meta: dict, account: str) -> int:
-    """How many documents an account's records name that are saved and
+    """How many documents are counted left to move (_documents_left_and_unknown)."""
+    return _documents_left_and_unknown(meta, account)[0]
+
+
+def _documents_left_and_unknown(meta: dict, account: str) -> tuple:
+    """(how many, whether more may be left that is not counted). The count is
+    how many documents an account's records name that are saved and
     checked, and are in a folder of their kind in its own folder or in a
     documents folder it used before, and so not yet in its documents folder,
     as the Move would count them. Read from its progress.json, each file
@@ -6928,7 +6934,15 @@ def _documents_left(meta: dict, account: str) -> int:
 
     Without kind folders (#201) a document in a folder of its kind in the
     documents folder itself is not where it belongs either, and the Move
-    brings it out, so it is counted too."""
+    brings it out, so it is counted too.
+
+    When the output folder or a documents folder used before lies inside the
+    documents folder (a folder changed to its parent, #281), what the Move
+    takes from it depends on links, on which folder of a kind holds a file
+    and on the pattern, which only the Move's own plan tells. A saved and
+    checked file there is not counted, and the second answer is True, so the
+    page offers Preview, whose plan is the truth, without a count."""
+    maybe = False
     try:
         root = _account_root(meta, account)
         home = root.resolve()
@@ -6936,7 +6950,7 @@ def _documents_left(meta: dict, account: str) -> int:
         here = Path(docs).resolve() if docs else home
         roots = [home] + [r.resolve() for r in _documents_roots(root)]
     except (ValueError, OSError, RuntimeError):
-        return 0
+        return 0, False
     # The folders of a kind in the documents folder a Move empties, when it
     # is a folder of the account's own and is filed without them.
     kinds = set()
@@ -6996,6 +7010,11 @@ def _documents_left(meta: dict, account: str) -> int:
                 continue
             owner = rec.get("account")
             belongs = mapped.get(_account_name(owner), here) if isinstance(owner, str) else here
+            if any(top != belongs and top in where.parents and belongs in top.parents
+                   and not (top == home and where.relative_to(top).parts[0] in KEPT_FOLDERS)
+                   for top in roots):
+                maybe = True
+                continue
             if belongs in where.parents:
                 parts = where.relative_to(belongs).parts
                 if len(parts) >= 2 and os.path.normcase(parts[0]) in kinds:
@@ -7016,7 +7035,7 @@ def _documents_left(meta: dict, account: str) -> int:
                 if len(parts) >= least and not (top == home and parts[0] in KEPT_FOLDERS):
                     seen.add(os.path.normcase(str(where)))
                 break
-    return len(seen)
+    return len(seen), maybe
 
 
 def _move_new_documents(meta: dict, account: str, saved: list, env: dict) -> list:
@@ -7077,6 +7096,7 @@ def _documents_answer(meta: dict, account: str, root: Path, apps: dict = None) -
     if docs_root and DOCUMENTS_KEY not in _config_of(meta, account) and meta["name"] in apps:
         refused = (_in_root_problem(apps, meta["name"], account, docs_root)
                    or _root_held_problem(apps, docs_root) or "")
+    left, unknown = _documents_left_and_unknown(meta, account)
     return {"documents_dir": _documents_of(meta, account), "output_dir": str(root),
             "documents_root": docs_root,
             "follows": bool(docs_root) and _follows_root(meta, account, docs_root),
@@ -7085,7 +7105,8 @@ def _documents_answer(meta: dict, account: str, root: Path, apps: dict = None) -
             "following": following,
             "unfollowed": len(own),
             "own": own,
-            "left": _documents_left(meta, account),
+            "left": left,
+            "left_unknown": unknown,
             "aliases_refused": _aliases_refused(meta, account),
             "kind_folders": _kind_folders_of(meta, account),
             "kept": list(KEPT_FOLDERS)}
