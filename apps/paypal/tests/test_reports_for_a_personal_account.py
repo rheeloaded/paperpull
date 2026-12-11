@@ -854,3 +854,14 @@ def test_a_span_inside_a_submit_button_in_a_row_is_never_the_download_pressed(mo
     request, _ = site.statement_request(page, site.Period(start="2031-08-01", end="2031-08-31"),
                                         _view(READY))
     assert request is None
+
+
+@pytest.mark.parametrize("body", [
+    {"data": {"error": "unavailable"}},
+    {"data": {"statements": None}},
+    {"data": {"statements": "none"}},
+])
+def test_data_with_no_list_of_years_is_unread_never_an_empty_list(reports, body):
+    with pytest.raises(site.ListUnread):
+        site.collect_download_docs(_Page(_answer(body=body)))
+    assert reports.asked == 0
