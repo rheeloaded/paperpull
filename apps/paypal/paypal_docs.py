@@ -210,6 +210,9 @@ class App:
         self._reports = None
         self._unlisted = None
         self._listing_cut_short = False
+        # Whether this run has seen the reports list to its end, so a
+        # statement is never pressed for from a list read in part.
+        self._reports_whole = False
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -602,11 +605,14 @@ class App:
         SystemExit the way a run leaves on a sign-out, which the panel
         reports as a run that stopped."""
         if self._listing_cut_short:
-            print("\nPayPal's list said more statements follow, and this app could not")
-            print("page to them, so this run stops here rather than finish. Everything")
-            print("it saved is kept. Run Diagnose and attach the file it writes to the")
-            print("PayPal issue on GitHub.")
+            self._say_cut_short()
             raise SystemExit(0)
+
+    def _say_cut_short(self) -> None:
+        print("\nPayPal's list said more statements follow, and this app could not")
+        print("page to them, so this run stops here rather than finish. Everything")
+        print("it saved is kept. Run Diagnose and attach the file it writes to the")
+        print("PayPal issue on GitHub.")
 
     def cmd_discover(self, quiet: bool = False) -> int:
         # A listing that stops on the way, however it stops, is noted as one
@@ -658,6 +664,7 @@ class App:
             self._business = True
             self._reports = docs.view
             self._listing_cut_short = not docs.whole
+            self._reports_whole = docs.whole
             self._say_business_listing(docs)
             if docs.unread:
                 # Refused rather than guessed past, and written down, so the
@@ -804,8 +811,12 @@ class App:
                 # Resume reads no list of its own, so it would read the same
                 # list for its first statement and stop again (#124), and only
                 # a run that lists carries on (listing.read_again_stopped).
-                self.write_failure("read the statements list", "the list never arrived")
-                if isinstance(e, site.ReportsUnread):
+                self.write_failure("read the statements list",
+                                   "the list was cut short" if isinstance(e, site.ReportsCutShort)
+                                   else "the list never arrived")
+                if isinstance(e, site.ReportsCutShort):
+                    self._say_cut_short()
+                elif isinstance(e, site.ReportsUnread):
                     self._say_reports_unread(e)
                 else:
                     self._say_sent_elsewhere(e)
@@ -882,6 +893,25 @@ class App:
                 if known.date != mine.date]
         return same_day, near
 
+    def _whole_reports(self, page, view):
+        """The list the press is made from, once this run has seen it to its
+        end. A list that says more follows is paged through on a load of its
+        own, and when it cannot be read whole nothing is pressed for, from
+        this page or beyond it, and ReportsCutShort stops the run as a list
+        that did not end whole. The list is then loaded again at its first
+        page for the presses."""
+        if self._reports_whole or view.whole:
+            self._reports_whole = True
+            return view
+        probe = site.open_reports(page)
+        if not (probe.listed and site.read_through(page, probe)):
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen)
+        self._reports_whole = True
+        self._reports = site.open_reports(page)
+        if not self._reports.listed:
+            raise site.why_unlisted(page, self._reports)
+        return self._reports
+
     def _take_business(self, page, doc: Document, ref, out_path) -> Optional[bool]:
         """One business statement, pressed for in its own row and taken by the
         core's delivery, which arms every way a document can arrive before
@@ -900,6 +930,7 @@ class App:
                 print("     then press Resume to carry on.")
                 self._record(doc, State.DISCOVERED, notes="Session expired before download")
             raise why
+        view = self._whole_reports(page, view)
         same_day, near = self._business_rivals(ref)
         # Checked against the statements ending on its last day, or with none,
         # against those either side ending on other days.
@@ -1464,7 +1495,12 @@ class App:
                     info["row_counts"][name] = page.locator(sel).count()
                 except Exception as e:
                     info["row_counts"][name] = f"ERR {e}"
-            found_docs = site.collect_download_docs(page) if found else []
+            found_docs = site.collect_download_docs(page, page_forward=False) if found else []
+            # Diagnose presses nothing, so a reports page's later pages are
+            # not paged to, and only whether PayPal says more follow is kept.
+            info[Fixed("reports_page_used")] = bool(getattr(found_docs, "on_request", False))
+            if info[Fixed("reports_page_used")]:
+                info[Fixed("reports_more_follow")] = not found_docs.whole
             info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
                                              "account": site.redact(b.account)}
                                             for b in found_docs[:40]]
