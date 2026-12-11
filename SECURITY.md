@@ -178,9 +178,11 @@ The `.gitignore` already blocks all of the following. Do not override it.
     is the browser's own, sent where the provider's site sent it. There is
     no check across every app that stops it beforehand, and this is a known
     limit rather than a guarantee. Where an app does check the page it
-    landed on, a page of another host stops the run. ING, while it follows
-    an account tab, also refuses before it is requested any page of another
-    host that the tab's page moves on to by a script or a meta refresh.
+    landed on, a page of another host stops the run. ING, while it opens
+    an account tab and for a moment and a half after, also refuses before
+    it is requested any page of another host that the tab's page moves on
+    to by a script or a meta refresh. Once that moment is over the tab is
+    unguarded again, as every other page is.
     Blocking a server redirect hop itself would take intercepting responses
     through Chromium's own debugging protocol for every app, which is
     noted as possible future work.
