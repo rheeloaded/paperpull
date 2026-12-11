@@ -77,7 +77,7 @@ from paperpull_core import intake
 from paperpull_core import blob_capture
 from paperpull_core import capture
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
-from paperpull_core.controls import click_next_page, control_labels, is_next_control
+from paperpull_core.controls import control_labels, is_next_control
 from paperpull_core.delivery import DOWNLOAD, DocumentRequest
 from paperpull_core.identity import Identity, date_variants, on_its_own, period_variants
 from paperpull_core.identity import month_on_its_own
@@ -108,6 +108,8 @@ STATEMENTS_PAGE = BASE + "/myaccount/statements/monthly"
 LIST_API = BASE + "/myaccount/statements/api/statements"
 DOWNLOAD_PATH = "/myaccount/statements/api/statements/download"
 REPORT_TYPE = "standard"
+# The answers that say a list is not there at all, as against one that failed.
+LIST_ABSENT_STATUSES = (404, 410)
 BILLING_URL = STATEMENTS_PAGE  # the orchestrator records it as each document's source
 URLS = {
     "home": BASE + "/myaccount/summary",
@@ -345,6 +347,21 @@ class ListRefused(SessionExpired):
     place that stops on one stops on this too."""
 
 
+class ListUnread(ListRefused):
+    """The monthly list came, and some of it this app cannot read. It is
+    never taken as the whole list, and never as an absent one, so the run
+    stops (#284)."""
+
+
+class ListAbsent(ListRefused):
+    """The list's address answered that there is no such list, a 404 or a
+    410, or answered in JSON with no "data" in it at all. Some personal
+    accounts keep no monthly list and have their statements made on request
+    on the reports page instead (#284). A ListRefused still, so PayPal's own
+    error page in the tab, the one other reason for a refusal, is checked
+    first and wins (unavailable_from)."""
+
+
 def unavailable_from(page, err) -> str:
     """Where PayPal's own error page is, as error_page() says it, when `err`
     from asking the list or a statement could be that page's doing, and ""
@@ -485,14 +502,25 @@ _FETCH_JS = r"""async (url) => {
 }"""
 
 
-def _get(page, url: str) -> dict:
-    """One GET from inside the page. A sign-in answer raises SessionExpired."""
+def _get(page, url: str, soft_403: bool = False) -> dict:
+    """One GET from inside the page. A sign-in answer raises SessionExpired.
+    With `soft_403` a 403 with an HTML body, answered on a signed-in
+    paypal.com page that is not a sign-in page, is returned for the caller
+    to read, since for the monthly list it says this account has none
+    (#284). A 401, and a 403 that lands on a sign-in page or is anything
+    else, is still a session that ended."""
     if not is_safe_url(url):
         raise ValueError("refusing to fetch off paypal.com: %r" % redact(url))
     if not on_myaccount(page):
         raise SessionExpired("the PayPal tab is not on a signed-in paypal.com page")
     r = intake.evaluate(page, _FETCH_JS, url)
     landed = urlparse(r.get("url") or url).path.lower()
+    if (soft_403 and r.get("status") == 403 and r.get("json") is None
+            and "text/html" in str(r.get("ct") or "").lower()
+            and is_safe_url(r.get("url") or url)
+            and not any(m in landed for m in LOGIN_URL_MARKERS)
+            and on_myaccount(page) and not looks_signed_out(page)):
+        return r
     if (r.get("status") in (401, 403) or not is_safe_url(r.get("url") or url)
             or any(m in landed for m in LOGIN_URL_MARKERS)):
         raise SessionExpired("PayPal answered %s, which means the session has ended"
@@ -512,7 +540,7 @@ def goto_documents(page, fresh: bool = False) -> bool:
         page.goto(STATEMENTS_PAGE, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
     except Exception as e:
-        log.info("goto statements failed: %s", e)
+        log.info("goto statements failed: %s", type(e).__name__)
     return on_myaccount(page)
 
 
@@ -537,11 +565,53 @@ def statements_in(answer: dict) -> List[dict]:
     return out
 
 
+def unread_in(answer) -> int:
+    """How many parts of a monthly list answer this app cannot read, a year
+    or a month that is not an object, a year with no list of months (a
+    missing or null one included), a field of the wrong type, a month whose
+    date is not a month's key, or a list that is not one. A list that holds
+    one is not known to be whole, so it is never read as the whole list
+    (#284)."""
+    data = (answer or {}).get("data")
+    if not data:
+        return 0
+    if not isinstance(data, dict):
+        return 1
+    years = data.get("statements")
+    if not isinstance(years, list):
+        return 1
+    bad = 0
+    for y in years:
+        if not isinstance(y, dict):
+            bad += 1
+            continue
+        if not isinstance(y.get("year", ""), (str, int)):
+            bad += 1
+        months = y.get("details")
+        if not isinstance(months, list):
+            bad += 1
+            continue
+        for m in months:
+            if (not isinstance(m, dict) or not isinstance(m.get("date"), str)
+                    or not month_of(m["date"])):
+                bad += 1
+    return bad
+
+
 def list_statements(page) -> List[dict]:
-    r = _get(page, LIST_API)
+    r = _get(page, LIST_API, soft_403=True)
     answer = r.get("json")
+    status = r.get("status")
+    if status in LIST_ABSENT_STATUSES or status == 403:
+        raise ListAbsent("PayPal has no monthly statements list for this account")
+    if isinstance(status, int) and not 200 <= status < 300:
+        raise ListRefused("PayPal answered the statements list with an error")
+    # Only a 404, a 410 and the 403 above say the list is absent. A good
+    # answer with no statements field in it is one this app cannot read.
     if not isinstance(answer, dict) or "data" not in answer:
         raise ListRefused("PayPal answered the statements list with another page")
+    if unread_in(answer):
+        raise ListUnread("PayPal's monthly statements list holds a month this app could not read")
     return statements_in(answer)
 
 
@@ -565,7 +635,7 @@ def _listed(page) -> List[RawDoc]:
             for s in list_statements(page)]
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, page_forward: bool = True) -> List[RawDoc]:
     """Every monthly statement the site lists. `href` is the download
     address, built back from the month so nothing else rides along.
 
@@ -577,7 +647,7 @@ def collect_download_docs(page) -> List[RawDoc]:
     SessionExpired."""
     if not goto_documents(page, fresh=True):
         if is_business_page(page.url or ""):
-            return business_statements(page, landed=page.url or "")
+            return business_statements(page, landed=page.url or "", page_forward=page_forward)
         where = error_page(page)
         if where:
             raise PageUnavailable(where)
@@ -590,12 +660,31 @@ def collect_download_docs(page) -> List[RawDoc]:
     # a page that drew a notice but whose list still comes is read as it
     # always was. Only a list that did not come is put down to that page.
     try:
-        return _listed(page)
+        found = _listed(page)
     except (SessionExpired, PlaywrightError) as e:
         where = unavailable_from(page, e)
         if where:
             raise PageUnavailable(where) from None
-        raise
+        if not isinstance(e, ListAbsent):
+            raise
+        return _from_reports_page(page, e, page_forward)
+    return found or _from_reports_page(page, None, page_forward)
+
+
+def _from_reports_page(page, absent: Optional[Exception] = None, page_forward: bool = True):
+    """The statements a personal account keeps on the reports page, for an
+    account whose monthly list is absent or empty (#284). PayPal makes them
+    there on request, and this app never asks for one, so a page with none
+    ready is nothing found and not a failure. A page that opened but whose
+    list was not read, or any other page that does not answer, is never an
+    empty list, since nothing then says the account has no statements. It
+    raises what business_statements raises, and the run stops on it."""
+    try:
+        got = business_statements(page, page_forward=page_forward)
+    except PlaywrightError:
+        raise ReportsUnread(page_named(page.url or "")) from None
+    got.on_request = True
+    return got
 
 
 def parse_href(href: str) -> str:
@@ -1056,11 +1145,12 @@ def read_row(row) -> Tuple[str, Optional[Period]]:
 
 def row_facts(row: dict, verdict: str) -> dict:
     """What a refused report may say in a failure file. What it was read as,
-    its status and its kind of file as lowercase words, and whether its
-    duration held a date. Never its id and never its days."""
+    its status and its kind of file as one of this app's own categories,
+    and whether its duration held a date. Never a word the page supplied,
+    its id or its days.""" 
     return {"reads_as": verdict,
-            "status": _words_of(row.get("reportStatus"))[:40],
-            "type": _words_of(row.get("fileFormat"))[:40],
+            "status": status_of(row) or "unknown status",
+            "type": type_of(row) or "unknown type",
             "period": "named" if _holds_digits(row.get("duration")) else "none"}
 
 
@@ -1073,6 +1163,16 @@ class ReportsUnread(RuntimeError):
         super().__init__("PayPal's business statements page did not hand over its list")
         self.where = where
         self.seen = seen
+
+
+class ReportsCutShort(ReportsUnread):
+    """The reports list said more follows, and this app could not page to
+    all of it, so nothing is taken from it as if it were whole."""
+
+    def __init__(self, where: str, seen: int = 0):
+        super().__init__(where, seen)
+        self.args = ("PayPal's statements list said more follows, and this app could "
+                     "not page to it",)
 
 
 def is_list_answer(url: str, method: str = "") -> bool:
@@ -1159,6 +1259,8 @@ class Reports:
         self.seen = 0
         self.unread = 0
         self.forward = 0
+        # Set once the list this view holds has been paged to its end.
+        self.verified = False
 
     @property
     def listed(self) -> bool:
@@ -1175,7 +1277,7 @@ class Reports:
     @property
     def whole(self) -> bool:
         """Every page of the list was read, the last saying no more follow."""
-        return bool(self.pages) and self.more is False
+        return bool(self.pages) and self.more is False and self.unread == 0
 
     def take(self, got) -> int:
         """Add the answers a listener kept, and say how many were new pages.
@@ -1247,7 +1349,7 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
         try:
             page.goto(REPORTS_PAGE, wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
-            log.info("goto business statements failed: %s", e)
+            log.info("goto business statements failed: %s", type(e).__name__)
         _wait_for_list(page, listening, REPORTS_WAIT_MS if wait_ms is None else wait_ms)
     finally:
         listening.stop()
@@ -1257,9 +1359,111 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
 
 def next_reports_page(page) -> bool:
     """Page the business statements list forward once, by the control whose
-    label says it pages forward and nothing else (controls.click_next_page).
-    False when there is none, and nothing else is ever pressed for it."""
-    return click_next_page(page, NEXT_PAGE_SELECTOR, settle_ms=500)
+    every name it carries says it pages forward and nothing else, and none
+    the guard forbids (is_next_page_control). False when there is none, and nothing else is ever pressed for it."""
+    try:
+        loc = page.locator(NEXT_PAGE_SELECTOR)
+        count = loc.count()
+    except Exception:
+        return False
+    for i in range(min(count, 8)):
+        try:
+            el = loc.nth(i)
+            if not (el.is_visible() and el.is_enabled()):
+                continue
+            if not is_next_page_control(*read_twice(el)):
+                continue
+            if not is_plain_press(el):
+                continue
+            el.click()
+            page.wait_for_timeout(500)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+PRESS_JS = """(e) => {
+  const link = (a) => a ? {href: typeof a.href === 'string' ? a.href : null,
+                           ping: a.hasAttribute('ping')} : null;
+  const part = (x) => x ? {tag: x.tagName.toLowerCase(), type: x.getAttribute('type'),
+          inForm: !!(x.form || x.closest('form')), formAttr: x.hasAttribute('form')} : null;
+  return Object.assign(part(e), {
+          own: e.tagName.toLowerCase() === 'a' ? link(e) : null,
+          outer: link(e.closest('a')),
+          enclosing: part(e.closest('button')) });
+}"""
+
+
+def _link_ok(link) -> bool:
+    """A link's destination, as the browser resolved it, is on a host this
+    app allows, and it sends no ping to anywhere."""
+    if link is None:
+        return True
+    if not isinstance(link, dict) or link.get("ping"):
+        return False
+    href = link.get("href")
+    return href in (None, "") or is_safe_url(str(href))
+
+
+def _would_submit(part: dict) -> bool:
+    """Whether a control, as PRESS_JS describes it, would submit a form."""
+    kind = str(part.get("type") or "").lower()
+    tag = str(part.get("tag") or "")
+    if part.get("formAttr"):
+        return True
+    if tag == "input" and kind in ("submit", "image", "reset"):
+        return True
+    return tag == "button" and kind != "button" and bool(part.get("inForm"))
+
+
+def is_plain_press(el) -> bool:
+    """Whether pressing a control only moves about the page, the one guard
+    for every control this app presses on PayPal, the next-page control and
+    a row's Download alike. Refused is a control that would submit a form:
+    a button whose type attribute, read as written, is not exactly button
+    (a missing one, submit, reset, spaces around it or any value a browser
+    does not know all count as submit) when it is inside a form, a submit or
+    image input, and anything with a form attribute. A link, or a control
+    inside a link, is refused unless the address the browser resolved for
+    it (its href property, which reads backslashes and extra slashes as the
+    browser does) is on a host this app allows (is_safe_url), and a link
+    with a ping attribute is refused. A control this cannot read is
+    refused."""
+    try:
+        got = el.evaluate(PRESS_JS)
+    except Exception:
+        return False
+    if not isinstance(got, dict):
+        return False
+    enclosing = got.get("enclosing")
+    for part in (got, enclosing):
+        if part is None:
+            continue
+        if not isinstance(part, dict) or _would_submit(part):
+            return False
+    return _link_ok(got.get("own")) and _link_ok(got.get("outer"))
+
+
+def is_next_page_control(old, careful) -> bool:
+    """Whether a control pages the list forward. What it says itself, its
+    visible text, aria-label and title, read the old way and read with care
+    (CAREFUL_JS), must each say a page forward and nothing more, so one that
+    shows Next and is named Submit request is refused. No name it answers
+    to, an icon's inside it included, may be one the guard forbids, but an
+    icon's name need not say next. A control that says nothing of its own is
+    refused."""
+    if not old or not careful:
+        return False
+    own = [str(n) for n in old if str(n).strip()]
+    if careful.get("shows"):
+        own.append(str(careful["shows"]))
+    own = [n for n in own if n.strip()]
+    if not own:
+        return False
+    named = [str(n) for n in careful.get("named") or []]
+    return (all(is_next_control(n) for n in own)
+            and not any(_forbidden(n) for n in own + named))
 
 
 def more_reports(page, view: Reports) -> bool:
@@ -1289,6 +1493,9 @@ class Listing(list):
         self.counts = dict(counts or {})
         self.unread = list(unread)
         self.view = view
+        # Read from the reports page of a personal account whose monthly
+        # list is absent or empty, where PayPal makes a statement on request.
+        self.on_request = False
 
 
 def listing_of(view: Reports) -> Listing:
@@ -1345,16 +1552,25 @@ def why_unlisted(page, view: Reports, landed: str = "") -> Exception:
     return SessionExpired("the PayPal business statements page did not open")
 
 
-def business_statements(page, landed: str = "") -> Listing:
+def read_through(page, view: Reports) -> bool:
+    """Page `view` forward by the list's own next-page control until PayPal
+    says no more follow, or none can be pressed. True when the whole list
+    was read."""
+    while view.more is True and len(view.pages) < REPORTS_MAX_PAGES:
+        if not more_reports(page, view):
+            break
+    return view.whole
+
+
+def business_statements(page, landed: str = "", page_forward: bool = True) -> Listing:
     """A business account's statements, from the answer its statements page
     gets for its list, every page of it, each later page by the list's own
     next-page control. Raises why_unlisted's exception when no list came."""
     view = open_reports(page)
     if not view.listed:
         raise why_unlisted(page, view, landed)
-    while view.more is True and len(view.pages) < REPORTS_MAX_PAGES:
-        if not more_reports(page, view):
-            break
+    if page_forward:
+        read_through(page, view)
     return listing_of(view)
 
 
@@ -1498,7 +1714,8 @@ def statement_request(page, ref: Period, view: Reports,
     except Exception:
         count = 0
     found = [controls.nth(j) for j in range(count)
-             if is_download_control(*read_twice(controls.nth(j)))]
+             if is_download_control(*read_twice(controls.nth(j)))
+             and is_plain_press(controls.nth(j))]
     if len(found) != 1:
         return None, (NO_CONTROL if not found else MANY_CONTROLS)
     control = found[0]
@@ -1512,7 +1729,7 @@ def statement_request(page, ref: Period, view: Reports,
         # can be given another label.
         if choose_row(_drawn_rows(page), ref)[:2] != (chosen, level):
             raise RuntimeError("the rows no longer choose this statement's row")
-        if not is_download_control(*read_twice(control)):
+        if not is_download_control(*read_twice(control)) or not is_plain_press(control):
             raise RuntimeError("the control no longer reads as its Download")
         control.click(timeout=8000)
 
@@ -1559,7 +1776,7 @@ def taken_from_the_page(page, out_path) -> Optional[bytes]:
             data = held.read_bytes()
             return data if data[:5] == b"%PDF-" else None
     except OSError as e:
-        log.info("could not read what was asked for again: %s", e)
+        log.info("could not read what was asked for again: %s", type(e).__name__)
     finally:
         try:
             held.unlink(missing_ok=True)
@@ -1647,15 +1864,17 @@ def _value_shape(value):
 
 def _row_survey(row) -> dict:
     """One report of the list as Diagnose keeps it. What it reads as, its
-    status, kind of file, type and action as words, and its duration and
-    createdOn as they are written. Never its id."""
+    status and kind of file as this app's own categories, whether its type
+    and action name anything, and its duration and createdOn as written,
+    which the file keeps only as shapes and words on its fixed list. Never
+    a word the page supplied beyond those, and never its id."""
     verdict, _period = read_row(row)
     row = row if isinstance(row, dict) else {}
     return {"reads_as": verdict,
-            "status": _words_of(row.get("reportStatus")),
-            "type": _words_of(row.get("fileFormat")),
-            "kind": _words_of(row.get("type")),
-            "action": _words_of(row.get("action")),
+            "status": status_of(row) or "unknown status",
+            "type": type_of(row) or "unknown type",
+            "kind": "named" if _words_of(row.get("type")) else "none",
+            "action": "named" if _words_of(row.get("action")) else "none",
             "period": _value_shape(row.get("duration")),
             "created": _value_shape(row.get("createdOn"))}
 

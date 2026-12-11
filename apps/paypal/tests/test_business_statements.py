@@ -561,9 +561,9 @@ def test_no_forbidden_control_is_pressed_on_the_page(business, tmp_path, monkeyp
 
 def test_a_row_whose_status_cannot_be_read_is_refused_and_written_down(
         business, tmp_path, monkeypatch, capsys):
-    """Its status is a word nobody has seen. The row is left alone, the run
-    is not clean, and the failure file says what kind of value it was
-    without saying the value."""
+    """Its status is a word nobody has seen. The list is not known whole, so
+    nothing is recorded or saved from it, the run stops, and the failure
+    file says what kind of value it was without saying the value."""
     fake, context = business
     odd = B.ACCOUNT_ID + "5"
     fake.pages = [B.ROWS + [B.row(odd, "Jun 1, 2031 - Jun 30, 2031", status=B.HOLDER)]]
@@ -572,8 +572,8 @@ def test_a_row_whose_status_cannot_be_read_is_refused_and_written_down(
     fake.served[odd] = B.JUNE
     said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
     assert odd not in fake.pressed
-    assert "2031-06-30 PayPal Monthly Statement.pdf" not in B.statements(tmp_path)
-    assert result["failed"] == 1 and result["new_files"] == 2
+    assert B.statements(tmp_path) == {}
+    assert result["failed"] == 1 and result["new_files"] == 0 and result["stopped"] == 1
     files = sorted((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
     assert files, "no failure file was written"
     text = files[0].read_text(encoding="utf-8")
@@ -622,15 +622,15 @@ def test_a_list_of_two_pages_is_paged_by_its_own_next_control(business, tmp_path
 
 def test_a_list_that_says_more_follow_with_no_next_control_stops(business, tmp_path,
                                                                 monkeypatch, capsys):
-    """What came is saved, and the run stops as a stop rather than finish
-    clean on a list it read only part of."""
+    """Nothing is recorded or saved from a list read in part, and the run
+    stops as a stop rather than finish clean on it."""
     fake, context = business
     fake.pages = [B.ROWS, [B.row(B.OTHER_ID + "6", "May 1, 2031 - May 31, 2031")]]
     fake.next = False
     said, result, stopped = _run(monkeypatch, context, tmp_path, "--all", "--yes",
                                  capsys=capsys)
     assert stopped == 0 and result["stopped"] == 1
-    assert B.statements(tmp_path) == B.FILED
+    assert B.statements(tmp_path) == {}
     assert "could not page" in said
 
 

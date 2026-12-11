@@ -1,0 +1,867 @@
+"""A personal account with no monthly list keeps its statements on the
+reports page, made on request (#284).
+
+Every body here is invented, in the shape of the keys a recording showed
+(reports, hasMore, id, createdOn, duration, fileFormat, type, reportStatus)
+and nothing else of it. Nothing is asked of PayPal. The page is a fake whose
+answers come from a script, and the reports page is stood in for by a
+stub, so these hold the choice between the two lists, the counts and the
+words the run says.
+"""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import paypal_docs
+import paypal_site as site
+
+APP_DIR = Path(__file__).resolve().parents[1]
+
+READY = {"id": "r1", "createdOn": "2031-09-02T08:00:00Z", "duration": "2031-08-01 to 2031-08-31",
+         "fileFormat": "PDF", "type": "Statement", "action": "Download", "reportStatus": "Ready"}
+PENDING = dict(READY, id="r2", duration="2031-07-01 to 2031-07-31", reportStatus="Processing")
+CSV = dict(READY, id="r3", duration="2031-06-01 to 2031-06-30", fileFormat="CSV")
+
+MONTHLY = {"data": {"statements": [
+    {"year": "2031", "details": [{"date": "20310201"}]}]}}
+
+
+def _view(*rows, more=False):
+    view = site.Reports(None)
+    view.take([(200, [{"reports": list(rows), "hasMore": more}])])
+    return view
+
+
+class _Page:
+    url = "https://www.paypal.com/myaccount/statements/monthly"
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.calls = []
+
+    def goto(self, url, **_):
+        pass
+
+    def wait_for_timeout(self, _ms):
+        pass
+
+    def locator(self, *_):
+        class _L:
+            def count(self): return 0
+        return _L()
+
+    def evaluate(self, _js, url):
+        self.calls.append(url)
+        return self.answer
+
+
+def _answer(status=200, body=None):
+    return {"status": status, "ct": "application/json", "url": site.LIST_API, "json": body}
+
+
+@pytest.fixture()
+def reports(monkeypatch):
+    """The reports page, standing in. `read` is what it reads as, or an
+    exception to raise, and `asked` counts how often it was opened."""
+    box = type("Box", (), {"read": site.listing_of(_view(READY)), "asked": 0})()
+
+    def read(page, landed="", page_forward=True):
+        box.asked += 1
+        if isinstance(box.read, Exception):
+            raise box.read
+        return box.read
+    monkeypatch.setattr(site, "business_statements", read)
+    return box
+
+
+# -- the reports list ---------------------------------------------------------
+
+def test_a_ready_report_is_taken_and_a_pending_one_is_counted_not_failed():
+    listing = site.listing_of(_view(READY, PENDING, CSV))
+    assert [d.title for d in listing] == ["Monthly Statement - August 2031"]
+    assert listing.counts[site.READY] == 1 and listing.counts[site.NOT_READY] == 1
+    assert listing.counts[site.OTHER_TYPE] == 1
+    assert listing.unread == [], "a pending report is not a failure"
+
+
+def test_an_empty_reports_list_holds_nothing_and_is_not_a_failure():
+    listing = site.listing_of(_view())
+    assert list(listing) == [] and listing.unread == [] and listing.whole
+
+
+@pytest.mark.parametrize("body", [{"reports": "none"}, {"reports": [1]}, {"nothing": []}, "x", None])
+def test_a_list_in_another_shape_is_not_read_as_a_list(body):
+    assert site.reports_in(body) is None
+    view = site.Reports(None)
+    view.take([(200, body)])
+    assert not view.listed and view.unread == 1
+
+
+# -- the choice between the monthly list and the reports page -----------------
+
+def test_a_monthly_list_that_holds_months_is_used_and_the_reports_page_never_opened(reports):
+    page = _Page(_answer(body=MONTHLY))
+    docs = site.collect_download_docs(page)
+    assert [d.title for d in docs] == ["Monthly Statement - February 2031"]
+    assert not isinstance(docs, site.Listing) and reports.asked == 0
+
+
+@pytest.mark.parametrize("answer", [
+    _answer(body={"data": []}),            # the list is there and holds nothing
+    _answer(body={"data": {"statements": []}}),
+    _answer(404),                          # there is no such list
+    {"status": 403, "ct": "text/html", "url": site.LIST_API},   # no such list here (HTML)
+])
+def test_an_absent_or_empty_monthly_list_falls_back_to_the_reports_page(reports, answer):
+    docs = site.collect_download_docs(_Page(answer))
+    assert isinstance(docs, site.Listing) and docs.on_request
+    assert [d.title for d in docs] == ["Monthly Statement - August 2031"]
+    assert reports.asked == 1
+
+
+def test_a_list_that_failed_is_not_taken_for_an_absent_one(reports):
+    with pytest.raises(site.ListRefused):
+        site.collect_download_docs(_Page(_answer(503)))
+    assert reports.asked == 0
+
+
+@pytest.mark.parametrize("err", [site.ReportsUnread("/reports/accountStatements"),
+                                 site.SentElsewhere("/smarthelp/home")])
+def test_an_empty_monthly_list_with_an_unread_reports_page_stops_and_is_never_empty(reports, err):
+    reports.read = err
+    with pytest.raises(type(err)):
+        site.collect_download_docs(_Page(_answer(body={"data": []})))
+
+
+def test_an_absent_monthly_list_with_no_readable_reports_page_stops_too(reports):
+    reports.read = site.ReportsUnread("/reports/accountStatements")
+    with pytest.raises(site.ReportsUnread):
+        site.collect_download_docs(_Page(_answer(404)))
+
+
+def test_an_error_answer_with_a_json_body_is_a_refusal_never_an_absent_list(reports):
+    with pytest.raises(site.ListRefused) as got:
+        site.collect_download_docs(_Page(_answer(503, {"error": "unavailable"})))
+    assert not isinstance(got.value, site.ListAbsent) and reports.asked == 0
+
+
+def test_a_sign_in_found_on_the_reports_page_still_stops_the_run(monkeypatch):
+    def read(page, landed="", page_forward=True):
+        monkeypatch.setattr(site, "looks_signed_out", lambda page: True)
+        raise site.SessionExpired("PayPal showed a sign-in page")
+    monkeypatch.setattr(site, "business_statements", read)
+    with pytest.raises(site.SessionExpired):
+        site.collect_download_docs(_Page(_answer(body={"data": []})))
+
+
+def test_a_good_answer_with_no_statements_field_is_refused_never_absent(reports):
+    with pytest.raises(site.ListRefused) as got:
+        site.collect_download_docs(_Page(_answer(200, {"sys": {}})))
+    assert not isinstance(got.value, site.ListAbsent) and reports.asked == 0
+
+
+def _html(status, url=None):
+    return {"status": status, "ct": "text/html", "url": url or site.LIST_API}
+
+
+def test_a_403_html_answer_on_a_signed_in_page_is_an_absent_list(reports):
+    docs = site.collect_download_docs(_Page(_html(403)))
+    assert docs.on_request and reports.asked == 1
+
+
+@pytest.mark.parametrize("answer", [
+    {"status": 403, "ct": "text/plain", "url": site.LIST_API},
+    {"status": 403, "ct": "", "url": site.LIST_API},
+    {"status": 403, "ct": "application/xml", "url": site.LIST_API},
+    _html(401),
+    _html(403, "https://www.paypal.com/signin?returnUri=x"),
+    {"status": 403, "ct": "application/json", "url": site.LIST_API, "json": {"error": "no"}},
+])
+def test_a_401_or_a_403_that_is_a_sign_in_or_json_stays_a_sign_out(reports, answer):
+    with pytest.raises(site.SessionExpired) as got:
+        site.collect_download_docs(_Page(answer))
+    assert not isinstance(got.value, site.ListAbsent) and reports.asked == 0
+
+
+def test_a_403_on_a_page_that_looks_signed_out_stays_a_sign_out(reports, monkeypatch):
+    page = _Page(_html(403))
+    calls = {"n": 0}
+
+    def signed_out(p):
+        calls["n"] += 1
+        return calls["n"] > 1          # the tab is signed in until the answer comes
+    monkeypatch.setattr(site, "looks_signed_out", signed_out)
+    with pytest.raises(site.SessionExpired):
+        site.list_statements(page)
+
+
+class _El:
+    def __init__(self, shows="Next", aria=None, title=None, named=None, **press):
+        self.shows, self.aria, self.title = shows, aria, title
+        self.press = dict({"tag": "button", "type": "button", "inForm": False,
+                           "formAttr": False, "href": None, "ping": False,
+                           "outer_href": None, "outer_ping": False}, **press)
+        self.named = named if named is not None else [n for n in (aria, title) if n]
+        self.clicked = 0
+
+    def is_visible(self): return True
+    def is_enabled(self): return True
+    def inner_text(self, timeout=None): return self.shows
+    def get_attribute(self, name):
+        return {"aria-label": self.aria, "title": self.title}.get(name)
+    def evaluate(self, js):
+        if "closest" in js:
+            p = self.press
+            return {"tag": p["tag"], "type": p["type"], "inForm": p["inForm"],
+                    "formAttr": p["formAttr"],
+                    "enclosing": p.get("enclosing"),
+                    "own": ({"href": p["href"], "ping": p["ping"]} if p["tag"] == "a" else None),
+                    "outer": ({"href": p["outer_href"], "ping": p["outer_ping"]}
+                              if p["outer_href"] or p["outer_ping"] else None)}
+        return {"shows": self.shows, "named": self.named}
+    def click(self): self.clicked += 1
+
+
+class _Footer:
+    url = "https://www.paypal.com/reports/accountStatements"
+
+    def __init__(self, *els):
+        self.els = els
+
+    def locator(self, _sel):
+        return self
+
+    def count(self): return len(self.els)
+    def nth(self, i): return self.els[i]
+    def wait_for_timeout(self, _ms): pass
+
+
+def test_the_next_page_press_is_made_on_a_control_every_name_of_which_says_next():
+    el = _El("Next", aria="Next page")
+    assert site.next_reports_page(_Footer(el)) and el.clicked == 1
+
+
+@pytest.mark.parametrize("el", [
+    _El("Next", aria="Submit request"),            # shows one thing, is named another
+    _El("Next", aria="Next", title="Request report"),
+    _El("Next", aria="Next", named=["Create report"]),
+    _El("", aria=None),                             # names nothing
+])
+def test_a_control_that_shows_next_but_is_named_otherwise_is_never_pressed(el):
+    assert not site.next_reports_page(_Footer(el)) and el.clicked == 0
+
+
+@pytest.mark.parametrize("press", [
+    {"tag": "button", "type": None, "inForm": True},       # a form's default button submits
+    {"tag": "button", "type": "submit", "inForm": True},
+    {"tag": "input", "type": "submit"},
+    {"tag": "input", "type": "image"},
+    {"tag": "button", "type": "button", "formAttr": True},  # names a form of its own
+    {"tag": "a", "type": None, "href": "https://evil.test/reports/next"},
+    {"tag": "a", "type": None, "href": "https://outside.example/next"},   # ///outside.example/next
+    {"tag": "a", "type": None, "href": "https://outside.example/"},       # \\\\outside.example
+    {"tag": "button", "type": "invalid", "inForm": True},
+    {"tag": "button", "type": "reset", "inForm": True},
+    {"tag": "button", "type": "", "inForm": True},
+    {"tag": "button", "type": " button ", "inForm": True},
+    {"tag": "button", "type": "BUTTON ", "inForm": True},
+    {"tag": "a", "type": None, "href": "https://www.paypal.com/reports/next", "ping": True},
+    {"tag": "span", "type": None, "outer_href": "https://outside.example/"},   # inside an off-site link
+    {"tag": "span", "type": None,                                           # inside a submit button
+     "enclosing": {"tag": "button", "type": "submit", "inForm": True, "formAttr": False}},
+    {"tag": "span", "type": None,
+     "enclosing": {"tag": "button", "type": None, "inForm": True, "formAttr": False}},
+    {"tag": "span", "type": None,
+     "enclosing": {"tag": "button", "type": "button", "inForm": False, "formAttr": True}},
+    {"tag": "span", "type": None, "outer_href": "https://www.paypal.com/x", "outer_ping": True},
+    {"tag": "a", "type": None, "href": "javascript:void(0)"},
+    {"tag": "a", "type": None, "href": "http://www.paypal.com/reports/next"},
+])
+def test_a_next_control_that_would_submit_a_form_or_leave_paypal_is_never_pressed(press):
+    el = _El("Next", aria="Next page", **press)
+    assert not site.next_reports_page(_Footer(el)) and el.clicked == 0
+
+
+@pytest.mark.parametrize("press", [
+    {"tag": "button", "type": "button", "inForm": True},
+    {"tag": "button", "type": None, "inForm": False},
+    {"tag": "button", "type": "invalid", "inForm": False},
+    {"tag": "button", "type": "BUTTON", "inForm": True},
+    {"tag": "span", "type": None, "outer_href": "https://www.paypal.com/reports/accountStatements?p=2"},
+    {"tag": "a", "type": None, "href": "https://www.paypal.com/reports/accountStatements?page=2"},
+])
+def test_a_plain_next_control_is_still_pressed(press):
+    el = _El("Next", aria="Next page", **press)
+    assert site.next_reports_page(_Footer(el)) and el.clicked == 1
+
+
+def test_a_forbidden_word_in_any_name_refuses_the_press():
+    assert site.is_next_page_control(["Next"], {"shows": "Next", "named": ["Next"]})
+    assert not site.is_next_page_control(["Next"], None)
+    assert not site.is_next_page_control(["Next", "Request"], {"shows": "Next", "named": []})
+
+
+def test_the_next_page_control_is_read_only_beside_one_that_would_make_a_report():
+    bad, good = _El("Next", aria="Submit request"), _El("Next page")
+    assert site.next_reports_page(_Footer(bad, good))
+    assert bad.clicked == 0 and good.clicked == 1
+
+
+def test_a_refused_reports_row_leaves_only_this_apps_own_words_in_the_failure_facts():
+    row = dict(READY, reportStatus="Zorvexquill Holder", fileFormat="Quillzorvex")
+    facts = site.row_facts(row, site.UNREAD_STATUS)
+    assert facts == {"reads_as": "unread status", "status": "unknown status",
+                     "type": "other", "period": "named"}
+    assert "zorvex" not in json.dumps(facts).lower()
+
+
+# -- what the run says --------------------------------------------------------
+
+def _app(tmp_path, monkeypatch, found):
+    cfg = json.loads((APP_DIR / "config.example.json").read_text(encoding="utf-8"))
+    cfg.update({"owner": "Tester", "output_dir": str(tmp_path / "out"),
+                "delay_min_seconds": 0, "delay_max_seconds": 0})
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    monkeypatch.setattr(paypal_docs.App, "page", lambda self: object())
+    monkeypatch.setattr(paypal_docs.App, "_read_statements", lambda self, page: found)
+    return paypal_docs.App(paypal_docs.build_parser().parse_args(["--config", str(path)]))
+
+
+def _discover(tmp_path, monkeypatch, capsys, found):
+    app = _app(tmp_path, monkeypatch, found)
+    app.cmd_discover()
+    return app, " ".join(capsys.readouterr().out.split())
+
+
+def test_when_none_are_ready_discover_says_they_are_made_on_request_and_fails_nothing(
+        tmp_path, monkeypatch, capsys):
+    found = site.listing_of(_view(PENDING))
+    found.on_request = True
+    app, said = _discover(tmp_path, monkeypatch, capsys, found)
+    assert "makes these statements on request" in said and "request it on that page" in said
+    assert "0 ready PDF" in said and "1 not ready yet" in said
+    assert app.stats["failed"] == 0
+    assert not list((tmp_path / "out").rglob("failure*"))
+
+
+def test_an_empty_reports_page_says_the_same_and_is_nothing_found(tmp_path, monkeypatch, capsys):
+    found = site.listing_of(_view())
+    found.on_request = True
+    app, said = _discover(tmp_path, monkeypatch, capsys, found)
+    assert "on request" in said and "not a failure" in said
+    assert app.stats["failed"] == 0 and app.discovery.data == {}
+
+
+def test_ready_ones_are_recorded_under_the_same_name_a_monthly_one_has(
+        tmp_path, monkeypatch, capsys):
+    found = site.listing_of(_view(READY))
+    found.on_request = True
+    app, said = _discover(tmp_path, monkeypatch, capsys, found)
+    assert "1 ready PDF" in said
+    [rec] = app.discovery.data.values()
+    assert rec["title"] == "Monthly Statement - August 2031" and rec["date"] == "2031-08-31"
+    assert site.business_ref(rec["href"]) is not None
+
+
+def test_a_business_listing_does_not_get_the_on_request_words(tmp_path, monkeypatch, capsys):
+    _, said = _discover(tmp_path, monkeypatch, capsys, site.listing_of(_view(READY)))
+    assert "on request" not in said and "business statements" in said
+
+
+# -- the file a ready report's Download hands over ----------------------------
+
+class _Tab:
+    """A tab whose in-page answers are scripted. `link` is the one address
+    the page saved a file through."""
+    url = "https://www.paypal.com/reports/accountStatements"
+
+    def __init__(self, link, answer):
+        self.link, self.answer = link, answer
+        self.asked = []
+
+    def evaluate(self, js, *args):
+        if "__paperpullNames" in js and "map" in js:
+            return [self.link]
+        self.asked.append(js)
+        return self.answer
+
+
+def _blob(monkeypatch, data):
+    monkeypatch.setattr(site.blob_capture, "saved_links", lambda page: ["blob:https://www.paypal.com/x"])
+    monkeypatch.setattr(site.blob_capture, "take",
+                        lambda page, urls=None, opened=False: (data, "") if data else None)
+
+
+def test_a_pdf_the_page_built_is_taken(monkeypatch, tmp_path):
+    _blob(monkeypatch, b"%PDF-1.4 invented")
+    assert site.taken_from_the_page(object(), tmp_path / "s.pdf") == b"%PDF-1.4 invented"
+
+
+def test_a_blob_that_is_not_a_pdf_is_not_taken(monkeypatch, tmp_path):
+    """The core refuses a blob that does not start as a PDF, and one over
+    its size limit is refused the same way, both as nothing."""
+    _blob(monkeypatch, None)
+    assert site.taken_from_the_page(object(), tmp_path / "s.pdf") is None
+
+
+def test_an_address_asked_again_that_is_not_a_pdf_is_not_kept(monkeypatch, tmp_path):
+    out = tmp_path / "s.pdf"
+    href = "https://www.paypal.com/reports/apis/rux/reports/download/x"
+    monkeypatch.setattr(site.blob_capture, "saved_links", lambda page: [href])
+
+    def asked(page, answers, held, is_safe):
+        Path(held).write_bytes(b"<html>not a statement</html>")
+        return True
+    monkeypatch.setattr(site.capture, "ask_again", asked)
+    assert site.taken_from_the_page(object(), out) is None
+    assert not list(tmp_path.glob("*.asking"))
+
+
+def test_an_answer_over_the_limit_is_refused_by_the_core_and_gives_nothing(monkeypatch, tmp_path):
+    from paperpull_core import intake
+    href = "https://www.paypal.com/reports/apis/rux/reports/download/x"
+    monkeypatch.setattr(site.blob_capture, "saved_links", lambda page: [href])
+
+    def too_big(page, js, arg=None, limit=None):
+        raise intake.TooLarge("over the limit")
+    monkeypatch.setattr(site.intake, "evaluate", too_big)
+    page = _Tab(href, None)
+    assert site.taken_from_the_page(page, tmp_path / "s.pdf") is None
+    assert not (tmp_path / "s.pdf").exists()
+
+
+def test_an_address_off_the_reports_path_is_never_asked_for(monkeypatch, tmp_path):
+    monkeypatch.setattr(site.blob_capture, "saved_links",
+                        lambda page: ["https://www.paypal.com/myaccount/transfer/send"])
+    monkeypatch.setattr(site.capture, "ask_again",
+                        lambda *a, **k: pytest.fail("asked an address off /reports/"))
+    assert site.taken_from_the_page(object(), tmp_path / "s.pdf") is None
+
+
+def test_a_reports_listing_read_in_part_records_and_downloads_nothing(tmp_path, monkeypatch, capsys):
+    found = site.listing_of(_view(READY, more=True))
+    found.on_request = True
+    app = _app(tmp_path, monkeypatch, found)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert app.discovery.data == {}
+    assert "could not page" in " ".join(capsys.readouterr().out.split())
+
+
+def test_a_listing_read_in_part_is_never_recorded_on_the_business_path_either(
+        tmp_path, monkeypatch):
+    found = site.listing_of(_view(READY, more=True))
+    app = _app(tmp_path, monkeypatch, found)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert app.discovery.data == {}
+
+
+def test_diagnose_keeps_this_apps_own_categories_for_a_report_and_none_of_the_pages_words():
+    row = dict(READY, reportStatus="Zorvexquill Holder", fileFormat="PDF",
+               type="Zorvexquill", action="Holder Zorvex")
+    got = site._row_survey(row)
+    assert (got["status"], got["type"], got["kind"], got["action"]) == \
+        ("unknown status", "pdf", "named", "named")
+    assert "zorvex" not in json.dumps(got).lower() and "holder" not in json.dumps(got).lower()
+    assert site._row_survey(READY)["status"] == "ready"
+    assert site._row_survey(dict(READY, reportStatus="Pending"))["status"] == "not ready"
+    assert site._row_survey({})["kind"] == "none"
+
+
+# -- a monthly list this app cannot read whole --------------------------------
+
+@pytest.mark.parametrize("body", [
+    {"data": {"statements": [{"year": "2031", "details": [{}]}]}},
+    {"data": {"statements": [{"year": "2031", "details": [{"date": "2031-02"}]}]}},
+    {"data": {"statements": [{"year": "2031", "details": "none"}]}},
+    {"data": {"statements": ["x"]}},
+    {"data": {"statements": {"a": 1}}},
+    {"data": ["x"]},
+    {"data": {"statements": [{"year": "2031", "details": [{"date": "20310201"}]},
+                             {"year": "2030"}]}},                       # details missing
+    {"data": {"statements": [{"year": "2031", "details": [{"date": "20310201"}]},
+                             {"year": "2030", "details": None}]}},       # details null
+    {"data": {"statements": [{"year": ["x"], "details": [{"date": "20310201"}]}]}},
+    {"data": {"statements": [{"year": "2031", "details": [{"date": 20310201}]}]}},
+])
+def test_a_monthly_row_this_app_cannot_read_stops_the_run_and_never_falls_back(reports, body):
+    with pytest.raises(site.ListUnread):
+        site.collect_download_docs(_Page(_answer(body=body)))
+    assert reports.asked == 0
+
+
+def test_a_monthly_list_that_cannot_be_read_stops_discover_with_a_failure_file(
+        tmp_path, monkeypatch, capsys, reports):
+    app = _app(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(paypal_docs.App, "_read_statements",
+                        lambda self, page: site.collect_download_docs(
+                            _Page(_answer(body={"data": {"statements": [
+                                {"year": "2031", "details": [{}]}]}}))))
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "did not hand over the statements list" in said
+    assert app.discovery.data == {} and reports.asked == 0
+    assert list((tmp_path / "out").rglob("failure-*.json")), "no failure file was written"
+
+
+# -- the download path checks the list is whole -------------------------------
+
+class _Reopened:
+    """Stands in for the reports list the download path reopens. Each load
+    answers `loads` in turn (a list of (reports, more))."""
+
+    def __init__(self, monkeypatch, loads, pages_forward=False):
+        self.opened = 0
+        self.loads = list(loads)
+        self.paged = pages_forward
+        monkeypatch.setattr(site, "open_reports", self.open)
+        monkeypatch.setattr(site, "more_reports", self.more)
+
+    def open(self, page, wait_ms=None):
+        self.opened += 1
+        rows, more = self.loads[min(self.opened - 1, len(self.loads) - 1)]
+        return _view(*rows, more=more)
+
+    def more(self, page, view):
+        if not self.paged:
+            return False
+        view.take([(200, [{"reports": [PENDING], "hasMore": False}])])
+        return True
+
+
+def _app_for_download(tmp_path, monkeypatch):
+    return _app(tmp_path, monkeypatch, [])
+
+
+@pytest.mark.parametrize("on_first_page", [True, False])
+def test_a_reopened_list_that_cannot_be_paged_to_its_end_stops_before_any_download(
+        tmp_path, monkeypatch, on_first_page):
+    app = _app_for_download(tmp_path, monkeypatch)
+    _Reopened(monkeypatch, [([READY], True)])
+    view = _view(READY if on_first_page else PENDING, more=True)
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), view)
+
+
+def test_a_reopened_list_paged_to_its_end_is_loaded_again_at_its_first_page(
+        tmp_path, monkeypatch):
+    app = _app_for_download(tmp_path, monkeypatch)
+    gate = _Reopened(monkeypatch, [([READY], True)], pages_forward=True)
+    got = app._whole_reports(_Footer(), _view(READY, more=True))
+    assert gate.opened == 2 and len(got.pages) == 1 and got.verified
+
+
+def test_a_reload_that_says_more_follows_is_checked_though_an_earlier_load_was_whole(
+        tmp_path, monkeypatch):
+    """Discovery read every page. The list reloaded for the download says
+    more follows and its next page cannot be reached, so nothing is pressed."""
+    app = _app_for_download(tmp_path, monkeypatch)
+    whole_before = _view(READY, more=False)
+    assert whole_before.whole
+    _Reopened(monkeypatch, [([READY], True)])
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), _view(READY, more=True))     # the reloaded one
+
+
+def test_a_reload_that_changed_between_the_check_and_the_press_is_refused(
+        tmp_path, monkeypatch):
+    app = _app_for_download(tmp_path, monkeypatch)
+    _Reopened(monkeypatch, [([READY], True), ([PENDING], True)], pages_forward=True)
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), _view(READY, more=True))
+
+
+def test_a_list_holding_a_report_that_cannot_be_read_is_not_pressed_from(
+        tmp_path, monkeypatch):
+    app = _app_for_download(tmp_path, monkeypatch)
+    _Reopened(monkeypatch, [([READY, dict(READY, id="r9", reportStatus="Zorvex")], False)])
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), _view(READY, dict(READY, id="r9", reportStatus="Zorvex")))
+
+
+def test_a_list_already_whole_and_readable_is_not_opened_again(tmp_path, monkeypatch):
+    app = _app_for_download(tmp_path, monkeypatch)
+    gate = _Reopened(monkeypatch, [([READY], False)])
+    view = _view(READY, more=False)
+    assert app._whole_reports(_Footer(), view) is view and gate.opened == 0
+
+
+def test_the_run_stops_as_a_list_cut_short_when_a_download_meets_one(
+        tmp_path, monkeypatch, capsys):
+    app = _app_for_download(tmp_path, monkeypatch)
+    _Reopened(monkeypatch, [([READY], True)])
+    monkeypatch.setattr(paypal_docs.App, "_business_view",
+                        lambda self, page: _view(READY, more=True))
+    monkeypatch.setattr(paypal_docs.App, "_on_its_site", lambda self: _Footer())
+    ref = site.Period(start="2031-08-01", end="2031-08-31")
+    from paypal_docs import Document
+    doc = Document(category="Statement", date="2031-08-31", title="Monthly Statement - August 2031",
+                   summary="Monthly Statement", href=ref.href(), confidence=1.0, row_index=0)
+    app.discovery.data[doc.key] = doc.to_dict()
+    with pytest.raises(SystemExit):
+        app.process([doc])
+    said = " ".join(capsys.readouterr().out.split())
+    assert "could not page" in said
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+
+
+# -- Diagnose presses nothing -------------------------------------------------
+
+def test_diagnose_on_the_reports_fallback_never_pages_forward_and_says_whether_more_follows(
+        tmp_path, monkeypatch):
+    seen = {}
+
+    def read(page, landed="", page_forward=True):
+        seen["page_forward"] = page_forward
+        return site.listing_of(_view(READY, more=True))
+    monkeypatch.setattr(site, "business_statements", read)
+    monkeypatch.setattr(site, "more_reports",
+                        lambda *a, **k: pytest.fail("Diagnose paged forward"))
+    monkeypatch.setattr(site, "next_reports_page",
+                        lambda *a, **k: pytest.fail("Diagnose pressed a control"))
+    app = _app(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(paypal_docs.App, "page", lambda self: _DiagPage())
+    monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
+    monkeypatch.setattr(site, "survey", lambda page: {})
+    monkeypatch.setattr(site, "_listed", lambda page: [])
+    monkeypatch.setattr(site, "expand_all", lambda page: None)
+    monkeypatch.setattr(site, "scroll_full_page", lambda page: None)
+    monkeypatch.setattr(site, "collect_documents", lambda page: [])
+    app.cmd_diagnose()
+    out = json.loads(next((tmp_path / "out").rglob("diagnose-documents.json")).read_text("utf-8"))
+    assert seen["page_forward"] is False
+    assert out["reports_page_used"] is True and out["reports_more_follow"] is True
+
+
+class _DiagPage:
+    url = "https://www.paypal.com/myaccount/statements/monthly"
+
+    def title(self): return ""
+    def wait_for_timeout(self, _ms): pass
+
+    def locator(self, *_):
+        class _L:
+            def count(self): return 0
+            def all_inner_texts(self): return []
+        return _L()
+
+    def get_by_role(self, _r):
+        return self.locator()
+
+
+def test_a_file_that_cannot_be_read_back_is_logged_by_its_type_only(monkeypatch, tmp_path, caplog):
+    href = "https://www.paypal.com/reports/apis/rux/reports/download/x"
+    monkeypatch.setattr(site.blob_capture, "saved_links", lambda page: [href])
+    secret = tmp_path / "Zorvexquill-home" / "s.pdf.asking"
+
+    def asked(page, answers, held, is_safe):
+        raise PermissionError(13, "denied", str(secret))
+    monkeypatch.setattr(site.capture, "ask_again", asked)
+    with caplog.at_level("INFO"):
+        assert site.taken_from_the_page(object(), tmp_path / "s.pdf") is None
+    assert "PermissionError" in caplog.text
+    assert "Zorvexquill" not in caplog.text and "denied" not in caplog.text
+
+
+def test_a_row_that_cannot_be_read_beside_a_readable_one_records_nothing_and_stops(
+        tmp_path, monkeypatch, capsys):
+    found = site.listing_of(_view(READY, dict(READY, id="r9", reportStatus="Zorvex"), more=False))
+    assert found.whole and found.unread
+    app = _app(tmp_path, monkeypatch, found)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert app.discovery.data == {}
+    assert list((tmp_path / "out").rglob("failure-*.json"))
+    assert "zorvex" not in " ".join(
+        p.read_text("utf-8") for p in (tmp_path / "out").rglob("failure-*.json")).lower()
+
+
+class _Row:
+    def __init__(self, els):
+        self.els = els
+
+    def locator(self, _sel):
+        return _Footer(*self.els)
+
+
+class _Table:
+    def __init__(self, els):
+        self.row = _Row(els)
+
+    def locator(self, _sel):
+        return self
+
+    def nth(self, _i):
+        return self.row
+
+
+@pytest.mark.parametrize("press,asked", [
+    ({"tag": "button", "type": "button", "inForm": False}, True),
+    ({"tag": "button", "type": None, "inForm": True}, False),        # a form's Download submits
+    ({"tag": "button", "type": "invalid", "inForm": True}, False),
+    ({"tag": "button", "type": "button", "formAttr": True}, False),  # backed by a form elsewhere
+    ({"tag": "a", "type": None, "href": "https://outside.example/get"}, False),
+])
+def test_a_row_download_is_pressed_only_when_it_would_not_submit_a_form(
+        monkeypatch, press, asked):
+    monkeypatch.setattr(site, "_table_drawn", lambda page, wait_ms=0: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: ["Aug 1, 2031 - Aug 31, 2031 Download"])
+    el = _El("Download", **press)
+    page = _Table([el])
+    page.url = "https://www.paypal.com/reports/accountStatements"
+    ref = site.Period(start="2031-08-01", end="2031-08-31")
+    request, why = site.statement_request(page, ref, _view(READY))
+    assert (request is not None) is asked, why
+
+
+# -- paging, the press-time recheck and the logs ------------------------------
+
+def test_an_unreadable_answer_during_paging_means_not_whole_whatever_a_later_one_says():
+    view = site.Reports(None)
+    view.take([(200, [{"reports": [READY], "hasMore": True}])])
+    view.take([(500, None)])
+    view.take([(200, [{"reports": [PENDING], "hasMore": False}])])
+    assert view.more is False and view.unread == 1 and not view.whole
+    assert not site.listing_of(view).whole
+
+
+def test_a_probe_that_is_not_listed_at_all_is_why_it_is_not_listed_never_cut_short(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(site, "open_reports", lambda page, wait_ms=None: site.Reports(None))
+    sentinel = site.SessionExpired("PayPal showed a sign-in page")
+    monkeypatch.setattr(site, "why_unlisted", lambda page, view, landed="": sentinel)
+    with pytest.raises(site.SessionExpired) as got:
+        app._whole_reports(_Footer(), _view(READY, more=True))
+    assert got.value is sentinel and not isinstance(got.value, site.ReportsCutShort)
+
+
+def test_a_target_beyond_the_pages_that_cannot_be_paged_to_stops_the_run_not_manual_review(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, [])
+    view = _view(PENDING, more=True)
+    view.verified = True
+    monkeypatch.setattr(paypal_docs.App, "_business_view", lambda self, page: view)
+    monkeypatch.setattr(site, "more_reports", lambda page, v: False)
+    ref = site.Period(start="2031-08-01", end="2031-08-31")
+    doc = paypal_docs.Document(category="Statement", date="2031-08-31",
+                               title="Monthly Statement - August 2031", summary="Monthly Statement",
+                               href=ref.href(), confidence=1.0, row_index=0)
+    with pytest.raises(site.ReportsCutShort):
+        app._take_business(_Footer(), doc, ref, tmp_path / "s.pdf")
+    assert app.stats["manual_review"] == 0
+
+
+@pytest.mark.parametrize("change", [
+    {"inForm": True, "type": None},                    # now submits a form
+    {"tag": "a", "href": "https://outside.example/"},   # now leaves PayPal
+])
+def test_a_control_that_changes_between_the_choice_and_the_press_is_not_pressed(
+        monkeypatch, change):
+    monkeypatch.setattr(site, "_table_drawn", lambda page, wait_ms=0: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: ["Aug 1, 2031 - Aug 31, 2031 Download"])
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: True)
+    el = _El("Download", tag="button", type="button")
+    page = _Table([el])
+    page.url = "https://www.paypal.com/reports/accountStatements"
+    request, why = site.statement_request(page, site.Period(start="2031-08-01", end="2031-08-31"),
+                                          _view(READY))
+    assert request is not None, why
+    el.press.update(change)
+    with pytest.raises(RuntimeError):
+        request.trigger()
+    assert el.clicked == 0
+
+
+def test_a_control_that_still_reads_the_same_is_pressed_at_the_press(monkeypatch):
+    monkeypatch.setattr(site, "_table_drawn", lambda page, wait_ms=0: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: ["Aug 1, 2031 - Aug 31, 2031 Download"])
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: True)
+    el = _El("Download", tag="button", type="button")
+    el.click = lambda timeout=None: setattr(el, "clicked", el.clicked + 1)
+    page = _Table([el])
+    page.url = "https://www.paypal.com/reports/accountStatements"
+    request, _ = site.statement_request(page, site.Period(start="2031-08-01", end="2031-08-31"),
+                                        _view(READY))
+    request.trigger()
+    assert el.clicked == 1
+
+
+def test_an_icon_inside_a_next_control_need_not_say_next_but_may_not_be_forbidden():
+    shows = {"shows": "Next", "named": ["chevron right"]}
+    assert site.is_next_page_control(["Next"], shows)
+    assert not site.is_next_page_control(["Next"], {"shows": "Next", "named": ["Submit request"]})
+    assert not site.is_next_page_control(["Next", "Submit request"], shows)
+    assert not site.is_next_page_control(["Next"], {"shows": "Previous", "named": []})
+    assert not site.is_next_page_control([], {"shows": "", "named": ["Next"]})
+
+
+class _GotoFails:
+    url = "https://www.paypal.com/myaccount/summary"
+
+    def goto(self, *a, **k):
+        raise OSError(13, "denied", "/home/Zorvexquill/secret")
+
+    def wait_for_timeout(self, _ms): pass
+    def on(self, *a): pass
+    def remove_listener(self, *a): pass
+
+
+@pytest.mark.parametrize("call", [
+    lambda page: site.goto_documents(page, fresh=True),
+    lambda page: site.open_reports(page, wait_ms=0),
+])
+def test_a_page_that_will_not_load_is_logged_by_the_type_of_its_error_only(caplog, call):
+    with caplog.at_level("INFO"):
+        call(_GotoFails())
+    assert "PermissionError" in caplog.text
+    assert "Zorvexquill" not in caplog.text and "denied" not in caplog.text
+
+
+def test_a_matching_reload_that_also_got_an_unreadable_answer_is_not_verified(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, [])
+    box = {"n": 0}
+
+    def open_(page, wait_ms=None):
+        box["n"] += 1
+        view = _view(READY, more=True)
+        if box["n"] == 2:
+            view.take([(500, None)])
+        return view
+    monkeypatch.setattr(site, "open_reports", open_)
+    monkeypatch.setattr(site, "more_reports", lambda page, v: v.take(
+        [(200, [{"reports": [PENDING], "hasMore": False}])]) > 0)
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), _view(READY, more=True))
+
+
+def test_a_span_inside_a_submit_button_in_a_row_is_never_the_download_pressed(monkeypatch):
+    monkeypatch.setattr(site, "_table_drawn", lambda page, wait_ms=0: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: ["Aug 1, 2031 - Aug 31, 2031 Download"])
+    el = _El("Download", tag="span", type=None,
+             enclosing={"tag": "button", "type": "submit", "inForm": True, "formAttr": False})
+    page = _Table([el])
+    page.url = "https://www.paypal.com/reports/accountStatements"
+    request, _ = site.statement_request(page, site.Period(start="2031-08-01", end="2031-08-31"),
+                                        _view(READY))
+    assert request is None
+
+
+@pytest.mark.parametrize("body", [
+    {"data": {"error": "unavailable"}},
+    {"data": {"statements": None}},
+    {"data": {"statements": "none"}},
+])
+def test_data_with_no_list_of_years_is_unread_never_an_empty_list(reports, body):
+    with pytest.raises(site.ListUnread):
+        site.collect_download_docs(_Page(_answer(body=body)))
+    assert reports.asked == 0

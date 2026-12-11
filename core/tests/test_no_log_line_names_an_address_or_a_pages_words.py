@@ -390,7 +390,7 @@ LEFT = {
     "apps/paylocity/paylocity_docs.py": 1,
     "apps/paylocity/paylocity_site.py": 2,
     "apps/paypal/paypal_docs.py": 5,
-    "apps/paypal/paypal_site.py": 4,
+    "apps/paypal/paypal_site.py": 1,
     "apps/pge/pge_docs.py": 1,
     "apps/pge/pge_site.py": 6,
     "apps/portlandgeneral/portlandgeneral_docs.py": 1,

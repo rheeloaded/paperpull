@@ -116,7 +116,7 @@ def _app(tmp_path, monkeypatch, handed=None):
     app._delay = lambda *a, **kw: None
     app._already_done = lambda doc: False
     app.write_failure = lambda *a, **kw: failures.append(a)
-    app._business_view = lambda page: SimpleNamespace(listed=True)
+    app._business_view = lambda page: SimpleNamespace(listed=True, whole=True, verified=True)
     pressed = []
 
     def request(page, ref, view, rivals=()):

@@ -96,8 +96,10 @@ class _Page:
 
 
 def test_discovery_asks_the_list_endpoint():
+    clean = {"data": {"statements": [{"year": "2031", "details": [
+        _month("20310201", "February"), _month("20310101", "January")]}]}}
     page = _Page({site.LIST_API: {"status": 200, "ct": "application/json", "url": site.LIST_API,
-                                  "json": ANSWER}})
+                                  "json": clean}})
     docs = site.collect_download_docs(page)
     assert [(d.title, d.date_text, d.account) for d in docs][0] == \
         ("Monthly Statement - February 2031", "2031-02-28", "")

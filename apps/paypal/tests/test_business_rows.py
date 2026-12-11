@@ -133,11 +133,11 @@ def test_a_report_is_read_kind_first_then_status_then_days():
     assert site.read_row("not a report")[0] == site.UNREAD_TYPE
 
 
-def test_what_a_refused_report_leaves_in_a_failure_file_is_words_never_its_id_or_days():
+def test_what_a_refused_report_leaves_in_a_failure_file_is_categories_never_its_words_id_or_days():
     row = {"id": "QZ4XKRWPT7MVN", "fileFormat": "PDF", "reportStatus": "Zorvex_quill",
            "duration": "Aug 1, 2031 - Aug 31, 2031"}
     facts = site.row_facts(row, site.UNREAD_STATUS)
-    assert facts == {"reads_as": "unread status", "status": "zorvex quill", "type": "pdf",
+    assert facts == {"reads_as": "unread status", "status": "unknown status", "type": "pdf",
                      "period": "named"}
 
 

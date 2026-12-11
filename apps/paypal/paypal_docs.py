@@ -565,7 +565,11 @@ class App:
         report left alone, so nothing is skipped without a word."""
         counts = found.counts
         rows = sum(counts.values())
-        print(f"\nPayPal's list of business statements held {rows} report(s).")
+        if found.on_request:
+            print("\nPayPal keeps no monthly statements list for this account. Its reports")
+            print(f"page held {rows} report(s).")
+        else:
+            print(f"\nPayPal's list of business statements held {rows} report(s).")
         print(f"  {counts.get(site.READY, 0)} ready PDF statement(s) this app takes.")
         if counts.get(site.OTHER_TYPE):
             print(f"  {counts[site.OTHER_TYPE]} in another kind of file, like CSV, left alone.")
@@ -585,6 +589,12 @@ class App:
         if not found.whole:
             print("  PayPal said more of the list follows, and this app could not page")
             print("    to it with the list's own next-page control.")
+        if found.on_request:
+            print("  PayPal makes these statements on request on its reports page,")
+            print("    paypal.com/reports/accountStatements. A month not listed there has")
+            print("    not been made yet. To get it, request it on that page yourself, wait")
+            print("    until PayPal shows it as ready, then run this again. This app never")
+            print("    asks PayPal for one, and finding none is not a failure.")
 
     def _stop_if_cut_short(self) -> None:
         """A run that read only part of PayPal's list did not finish, and must
@@ -592,11 +602,15 @@ class App:
         SystemExit the way a run leaves on a sign-out, which the panel
         reports as a run that stopped."""
         if self._listing_cut_short:
-            print("\nPayPal's list said more statements follow, and this app could not")
-            print("page to them, so this run stops here rather than finish. Everything")
-            print("it saved is kept. Run Diagnose and attach the file it writes to the")
-            print("PayPal issue on GitHub.")
+            self._say_cut_short()
             raise SystemExit(0)
+
+    def _say_cut_short(self) -> None:
+        print("\nPayPal's list was not read to its end, since more statements follow that")
+        print("this app could not page to, or a report on it could not be read, so")
+        print("this run stops here rather than finish. Everything")
+        print("it saved is kept. Run Diagnose and attach the file it writes to the")
+        print("PayPal issue on GitHub.")
 
     def cmd_discover(self, quiet: bool = False) -> int:
         # A listing that stops on the way, however it stops, is noted as one
@@ -631,6 +645,22 @@ class App:
             self.write_failure("read the statements list", "the list never arrived")
             raise SystemExit(0)
         business = isinstance(docs, site.Listing)
+        if business and (not docs.whole or docs.unread):
+            # A list read in part, or holding a report this app could not
+            # read, is never recorded, whichever page it came from, since a
+            # run would then download what came and stop after.
+            self._business = True
+            self._reports = docs.view
+            self._listing_cut_short = True
+            self._say_business_listing(docs)
+            if docs.unread:
+                self.stats["failed"] += len(docs.unread)
+                self.write_failure("read the statements list", "a row could not be read",
+                                   postmortem={"rows": sum(docs.counts.values()),
+                                               "unread": docs.unread[:20]})
+            else:
+                self.write_failure("read the statements list", "the list was cut short")
+            self._stop_if_cut_short()
         for r in docs:
             n_new += self._record_rawdoc(r, site.REPORTS_PAGE if business else site.BILLING_URL)
         self.discovery.save()
@@ -640,13 +670,6 @@ class App:
             self._reports = docs.view
             self._listing_cut_short = not docs.whole
             self._say_business_listing(docs)
-            if docs.unread:
-                # Refused rather than guessed past, and written down, so the
-                # run does not finish clean with a statement it never read.
-                self.stats["failed"] += len(docs.unread)
-                self.write_failure("read the statements list", "a row could not be read",
-                                   postmortem={"rows": sum(docs.counts.values()),
-                                               "unread": docs.unread[:20]})
         # The whole list is in, unless it said more follow and this run could
         # not page to them, and only then may a Resume that carries on from it
         # call the run finished (paperpull_core.listing).
@@ -785,8 +808,12 @@ class App:
                 # Resume reads no list of its own, so it would read the same
                 # list for its first statement and stop again (#124), and only
                 # a run that lists carries on (listing.read_again_stopped).
-                self.write_failure("read the statements list", "the list never arrived")
-                if isinstance(e, site.ReportsUnread):
+                self.write_failure("read the statements list",
+                                   "the list was cut short" if isinstance(e, site.ReportsCutShort)
+                                   else "the list never arrived")
+                if isinstance(e, site.ReportsCutShort):
+                    self._say_cut_short()
+                elif isinstance(e, site.ReportsUnread):
                     self._say_reports_unread(e)
                 else:
                     self._say_sent_elsewhere(e)
@@ -863,6 +890,36 @@ class App:
                 if known.date != mine.date]
         return same_day, near
 
+    def _whole_reports(self, page, view):
+        """The list the press is made from, checked as it is now. Every load
+        is read to its end, whatever an earlier one said, since a list that
+        was whole once can say more follows the next time. A list that says
+        more follows is paged through on a load of its own, and when it
+        cannot be read whole, or holds a report this app cannot read,
+        nothing is pressed for, from this page or beyond it, and
+        ReportsCutShort stops the run as a list that did not end whole. The
+        list is then loaded again at its first page for the presses, and
+        that load must still say what the one paged through said."""
+        if getattr(view, "verified", False):
+            return view
+        if view.whole and not site.listing_of(view).unread:
+            view.verified = True
+            return view
+        probe = site.open_reports(page)
+        if not probe.listed:
+            raise site.why_unlisted(page, probe)
+        if not (probe.listed and site.read_through(page, probe)
+                and not site.listing_of(probe).unread):
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen)
+        again = site.open_reports(page)
+        if not again.listed:
+            raise site.why_unlisted(page, again)
+        if again.unread or again.pages[0] != probe.pages[0]:
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
+        again.verified = True
+        self._reports = again
+        return again
+
     def _take_business(self, page, doc: Document, ref, out_path) -> Optional[bool]:
         """One business statement, pressed for in its own row and taken by the
         core's delivery, which arms every way a document can arrive before
@@ -881,11 +938,17 @@ class App:
                 print("     then press Resume to carry on.")
                 self._record(doc, State.DISCOVERED, notes="Session expired before download")
             raise why
+        view = self._whole_reports(page, view)
         same_day, near = self._business_rivals(ref)
         # Checked against the statements ending on its last day, or with none,
         # against those either side ending on other days.
         rivals = same_day or near
         request, why = site.statement_request(page, ref, view, rivals=rivals)
+        if request is None and view.more is True:
+            # The statement is not on the pages read, and the list says more
+            # follow that could not be paged to, so it is not known to be
+            # missing. The run stops with its record as it was.
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen)
         if request is None:
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
                          notes="Not pressed for, because %s" % why)
@@ -1445,7 +1508,12 @@ class App:
                     info["row_counts"][name] = page.locator(sel).count()
                 except Exception as e:
                     info["row_counts"][name] = f"ERR {e}"
-            found_docs = site.collect_download_docs(page) if found else []
+            found_docs = site.collect_download_docs(page, page_forward=False) if found else []
+            # Diagnose presses nothing, so a reports page's later pages are
+            # not paged to, and only whether PayPal says more follow is kept.
+            info[Fixed("reports_page_used")] = bool(getattr(found_docs, "on_request", False))
+            if info[Fixed("reports_page_used")]:
+                info[Fixed("reports_more_follow")] = not found_docs.whole
             info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
                                              "account": site.redact(b.account)}
                                             for b in found_docs[:40]]
