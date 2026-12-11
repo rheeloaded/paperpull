@@ -25,7 +25,10 @@ Services' document storage, whose file name names that same invoice
 number. The storage is matched by its shape, not its exact name, which the
 recording hid, and will be pinned once a run on an account shows it. That
 the digits in the file name are the invoice number is read from the
-recording's shape too, and the first Pilot confirms it. The tab is closed
+recording's shape too, and the first Pilot confirms it. It makes no
+difference whether your browser downloads PDFs or shows them in its own
+PDF viewer. The viewer's frames inside the tab are not where the tab went,
+so only the tab's own address is weighed. The tab is closed
 again, and a download the browser starts with it is canceled. The file the
 browser wrote for it in PaperPull's own download folder is deleted, whether
 the invoice was saved or not, so nothing lands in your own Downloads

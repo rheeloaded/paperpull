@@ -123,8 +123,23 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
 
     def answer(route):
         url = route.request.url
-        if url.startswith(PAGE):
+        if url.startswith(PAGE + "/hop?to="):
+            # A page of the site that sends its tab on to the address given.
+            to = __import__("urllib.parse").parse.unquote(url.split("?to=", 1)[1])
+            route.fulfill(status=200, content_type="text/html",
+                          body="<script>location.replace(%s)</script>"
+                          % __import__("json").dumps(to))
+        elif url.startswith(PAGE):
             route.fulfill(status=200, content_type="text/html", body=state["html"])
+        elif url.startswith("https://" + BUCKET_HOST + "/") and state.get("viewer"):
+            # The PDF drawn in frames inside its tab, as a browser's own PDF
+            # viewer draws it (#286): one frame at another address, one at
+            # the PDF's own address once more. The bytes are the address
+            # asked again (ask_again below).
+            state["asked"].append(url)
+            route.fulfill(status=200, content_type="text/html", body=(
+                '<iframe src="%s/viewer-frame"></iframe><iframe src="%s"></iframe>'
+                % (PAGE, url.replace("&", "&amp;"))) if "frame=1" not in url else "<p>pdf</p>")
         elif url.startswith("https://" + BUCKET_HOST + "/"):
             state["asked"].append(url)
             digits = url.split("/")[-1].split("_")[1]
@@ -247,6 +262,28 @@ def test_a_link_that_opens_another_host_stops_the_run(tab):
         BUCKET_HOST, "abc-docs-billing-123456789012-us-east-1.s3.us-west-2.amazonaws.com")}))
     with pytest.raises(pressing.Stop):
         site.take_invoice(tab, ROWS[0][0], "2026-03-15", staged=True)
+    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
+
+
+def test_frames_inside_the_invoices_tab_are_not_where_it_went(tab):
+    # #286: over an attached browser that shows PDFs, its own viewer draws
+    # the PDF in frames inside the tab, which the run heard as the tab going
+    # to a second address, and every invoice stopped with nothing taken.
+    tab.state["viewer"] = True
+    tab.load()
+    data = site.take_invoice(tab, ROWS[1][0], "2026-02-15", staged=True)
+    assert data[:5] == b"%PDF-" and b"0412-001234568" in data
+    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
+
+
+def test_a_tab_that_goes_to_two_addresses_still_stops_and_says_their_kinds(tab):
+    from urllib.parse import quote
+    n = ROWS[0][0]
+    tab.load(page_html(opens={n: PAGE + "/hop?to=" + quote(pdf_url(n), safe="")}))
+    with pytest.raises(pressing.Stop) as stop:
+        site.take_invoice(tab, n, "2026-03-15", staged=True)
+    assert stop.value.reason == "the tab did not go to one address"
+    assert stop.value.facts["tab_addresses"] == {"this_site": 1, "invoice_pdf": 1}
     assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
 
 

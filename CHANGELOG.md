@@ -60,6 +60,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   names the check in the app's own words, with the HTTP status of the
   answer that stopped it, never the answer itself. Every check stays as
   strict as before.
+- **Republic Services takes an invoice that opens in the browser's own PDF
+  viewer (#286, thanks @crazyhorse90210).** On the first run against an
+  account, every invoice stopped with "the tab did not go to one address".
+  The invoice's tab opened at its PDF on Amazon S3 as it should, but the
+  browser showed the PDF rather than downloading it, and its viewer draws
+  it in frames inside the tab, which the run took for the tab going to a
+  second address. Only the tab's own address is weighed now, and the
+  viewer's frames are counted for the failure file. Every other check
+  stands. The tab has to be at one S3 address of the recorded shape that
+  names the pressed invoice, and the PDF is still taken from that exact
+  address alone. A tab that does go to two addresses still stops with
+  nothing taken, and its failure file now says what kind of address each
+  was, never the address.
 
 ## [0.75.0] - 2026-12-08
 
