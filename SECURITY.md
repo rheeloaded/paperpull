@@ -178,7 +178,8 @@ The `.gitignore` already blocks all of the following. Do not override it.
     is the browser's own, sent where the provider's site sent it. There is
     no check across every app that stops it beforehand, and this is a known
     limit rather than a guarantee. Where an app does check the page it
-    landed on, a page of another host stops the run. ING, while it opens
+    landed on, a page of another host is not read, and the run stops or, as
+    DKB's Diagnose does, goes back. ING, while it opens
     an account tab and for a moment and a half after, also refuses before
     it is requested a page of another host that the tab's own page moves
     on to by a script or a meta refresh. A frame inside the page is not
