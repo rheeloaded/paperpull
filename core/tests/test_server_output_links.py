@@ -348,14 +348,17 @@ def test_a_dangling_link_at_the_backup_name_is_never_followed(server, tmp_path, 
     assert not planted.exists() and untouched(server)
 
 
-def test_the_owner_asked_for_at_a_console_is_kept_without_following_a_link(server, monkeypatch):
-    config = server.install / "config.json"
+def test_the_owner_asked_for_at_a_console_is_kept_without_following_a_link(server, monkeypatch, capsys):
+    config = server.install / "config-acct4471.json"
     import json
     server.canary.write_text(json.dumps({"password": "kept"}), encoding="utf-8")
     os.link(server.canary, config)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr("builtins.input", lambda *_a: "Dana Example")
     assert storage.ensure_owner({}, config)["owner"] == "Dana Example"
+    said = capsys.readouterr().out
+    assert "the config file is a link in the shared folder" in said
+    assert "acct4471" not in said and "config-" not in said
     # Nothing read through the link is written back into the share.
     assert json.loads(server.canary.read_text(encoding="utf-8")) == {"password": "kept"}
     assert json.loads(config.read_text(encoding="utf-8")) == {"password": "kept"}

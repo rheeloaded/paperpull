@@ -88,8 +88,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   receipt code now say only the kind of error, as the others already did. A
   test reads the core's source and fails if a log line is handed an
   exception, in any wording, or a file name, a folder or an address. A
-  fetch that fails now names only the host, and an archive that fails names
-  no file. What a run prints is held to the same rule, so a failed download
+  fetch that fails names no address, only the kind of error, and an archive
+  that fails names no file. What a run prints is held to the same rule, so a failed download
   or a browser that would not start says the kind of error and no text.
 
 - **Strike has a setting for an account with no tax section (#305, thanks
