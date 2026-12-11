@@ -468,6 +468,12 @@ def test_with_a_brand_the_address_goes_after_the_end_of_the_switches(url, monkey
 def test_the_three_old_values_keep_their_order_and_folder(platform, prefer_real, monkeypatch,
                                                          tmp_path):
     monkeypatch.setattr(browser.sys, "platform", platform)
+    if platform == "win32":
+        # open_signin_browser reads these two to detach the browser on Windows,
+        # and subprocess has them only there, so a pretended win32 on another
+        # system brings them (their Windows values), where the code stays as it is.
+        monkeypatch.setattr(browser.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+        monkeypatch.setattr(browser.subprocess, "DETACHED_PROCESS", 0x8, raising=False)
     real = [(browser.EDGE, "/x/msedge"), (browser.CHROME, "/x/chrome")]
     bundled = ["/pw/chromium-1200/chrome-linux/chrome"]
     machine(monkeypatch, real, bundled=bundled)
