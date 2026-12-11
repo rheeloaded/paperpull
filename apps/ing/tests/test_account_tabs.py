@@ -577,6 +577,17 @@ def test_the_marked_row_is_not_read_unless_the_setting_is_true_and_the_row_is_sa
     assert not home.bank.tab_gotos
 
 
+def test_a_tab_whose_page_moves_on_to_a_subdomain_is_blocked_too(home):
+    """Only the banking host itself, never a subdomain of it (review of
+    #169), as the landing check holds a page to."""
+    three_accounts(home)
+    home.bank.redirect_off = "https://elsewhere.banking.ing.de/app/postbox"
+    code, said = home.run("--discover")
+    assert code == 1, said
+    assert home.bank.off_host_requests == []
+    assert "an account tab opened another page" in said
+
+
 def test_a_frame_of_another_host_inside_a_followed_tab_is_left_to_load(home):
     """A frame of another host (a consent box, say) inside a tab's page is
     the page's as ever, never a page this app opened (review of #169)."""

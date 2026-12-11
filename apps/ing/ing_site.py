@@ -1240,6 +1240,16 @@ def _check_home(label: str) -> None:
     _home["seen"] = _home["seen"] or mine
 
 
+def _on_banking_host(url: str) -> bool:
+    """Whether an address is https on the banking host itself, never one of
+    its subdomains, as _list_area holds a page to."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return False
+    return parts.scheme == "https" and parts.hostname == HOST and is_safe_url(url)
+
+
 def _safe_tab(href: str, source: str) -> bool:
     """Whether a tab's link is one to follow: https on the banking host, to
     the list's own page with a query, and with no word of an address that
@@ -1328,7 +1338,7 @@ def _enter_account(page, source: str, tab: str) -> list:
             main = request.frame == page.main_frame
         except Exception:
             main = True
-        if main and request.is_navigation_request() and not is_safe_url(request.url):
+        if main and request.is_navigation_request() and not _on_banking_host(request.url):
             blocked.append(True)
             route.abort()
         else:
@@ -2174,6 +2184,9 @@ def _tab_census(page) -> dict:
         # The row a run reads among several (_the_account_row), so the
         # census describes the page as the run reads it.
         one = _chosen_row(read) if _marked_row["on"] else None
+        if one is not None and _row_refusal(one):
+            # A row Discover would then refuse is no row it reads.
+            one = None
     else:
         one = None
     told = None

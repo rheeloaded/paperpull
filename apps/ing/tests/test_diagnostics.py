@@ -513,3 +513,20 @@ def test_a_row_of_year_ranges_is_never_the_account_row():
     site.set_marked_row_opt_in(True)
     bar, why = site._tabs_or_why(TabsPage(answer))
     assert bar is None and why == "the Postbox shows more than one row of account tabs"
+
+
+def test_the_census_reads_no_row_that_discover_would_then_refuse():
+    """A row marked alone but holding two alike names is refused by
+    Discover, so the census reads none (review of #169)."""
+    site.remember_home("")
+    site.set_marked_row_opt_in(True)
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 0, "bars": [
+                  _plain("Ana Beispiel", "Ben Beispiel"),
+                  _plain("Ana Beispiel", "Ana Beispiel", "Cem Beispiel", selected=1)]}
+    try:
+        census = site._tab_census(TabsPage(answer))
+        assert census["account_tabs"] == 0 and census["account_tab_selected_told"] is None
+        assert site._tabs_or_why(TabsPage(answer)) == (None, "two account tabs carry the same name")
+    finally:
+        site.remember_home("")
