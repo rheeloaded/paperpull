@@ -122,8 +122,8 @@ def set_download_dir(page, dirpath) -> bool:
         # folder, and the browser's own writes cannot be held any other way.
         log.warning("set_download_dir refused, the download folder leads outside "
                     "the data folder through a link")
-        print("The browser's downloads were not pointed at %s, since it leads outside "
-              "the data folder through a link." % dirpath)
+        print("The browser's downloads were not pointed at the download folder, since it "
+              "leads outside the data folder through a link.")
         return False
     try:
         folder = Path(dirpath).resolve()

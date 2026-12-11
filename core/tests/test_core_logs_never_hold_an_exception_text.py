@@ -76,10 +76,41 @@ def _holds_a_name(arg):
     return False
 
 
+def _is_print(node):
+    return isinstance(node.func, ast.Name) and node.func.id == "print"
+
+
 def _log_calls(tree):
     for n in ast.walk(tree):
         if isinstance(n, ast.Call) and _is_log_call(n):
             yield n
+
+
+# What a run prints goes to the panel and counts as output, so print() is held
+# to the same two rules as a log call. These few name a file the person has to
+# close or a config they have to change, which is the point of the line: the
+# ledger file (index, order or waiting csv), never a statement or a receipt.
+PRINTS_THAT_NAME_A_FILE = {
+    ("ports.py", "say_at_sign_in"),        # which other configs share a port, to change
+    ("renaming.py", "review_names"),       # which ledger files are held open
+    ("storage.py", "atomic_write_text"),   # the ledger file open in Excel
+    ("storage.py", "_open_to_append"),     # the ledger file open in Excel
+    ("storage.py", "_said_kept"),          # the ledger file and its waiting file
+}
+
+
+def _print_names_offenders():
+    found = []
+    for path in sorted(CORE.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for f in ast.walk(tree):
+            if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for c in ast.walk(f):
+                if (isinstance(c, ast.Call) and _is_print(c) and (path.name, f.name) not in PRINTS_THAT_NAME_A_FILE
+                        and any(_holds_a_name(a) for a in c.args)):
+                    found.append("%s:%d" % (path.name, c.lineno))
+    return sorted(set(found))
 
 
 def _args_of(call):
@@ -105,10 +136,10 @@ def _census(tree):
                  if isinstance(t, ast.Name)}
         for s in h.body:
             for call in ast.walk(s):
-                if not (isinstance(call, ast.Call) and _is_log_call(call)):
+                if not (isinstance(call, ast.Call) and (_is_log_call(call) or _is_print(call))):
                     continue
                 args = _args_of(call)
-                if (call.func.attr == "exception"
+                if (getattr(call.func, "attr", "") == "exception"
                         or any(k.arg == "exc_info" for k in call.keywords)
                         or (h.name and any(_holds_bare(a, h.name) for a in args))
                         or any(_names_in(a) & built for a in args)):
@@ -135,8 +166,25 @@ def test_no_core_log_call_is_handed_a_file_folder_or_address():
     assert names_offenders() == []
 
 
+def test_no_core_print_names_a_file_folder_or_address():
+    assert _print_names_offenders() == []
+
+
+def test_every_allowed_print_is_still_there():
+    """An entry that no longer matches a print is dropped, not kept."""
+    seen = set()
+    for path in CORE.rglob("*.py"):
+        for f in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                    isinstance(c, ast.Call) and _is_print(c) and any(_holds_a_name(a) for a in c.args)
+                    for c in ast.walk(f)):
+                seen.add((path.name, f.name))
+    assert PRINTS_THAT_NAME_A_FILE <= seen
+
+
 CASES = [
     "log.info('x %s', e)",
+    "print('x (%s)' % e)",
     "log.info(f'x {e}')",
     "log.info(f'x {e!r}')",
     "log.info(f'x {str(e)}')",
@@ -157,7 +205,7 @@ CLEAN = [
     "log.info('x %s', error_kind(e))",
     "log.info('x %s', e.errno)",
 ]
-NAMES = ["log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
+NAMES = ["print('x %s' % p.name)", "log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
          "log.info('x %s', str(path))", "log.info('x %s', redact(href)[:80])",
          "log.info('x %s', Path(a).parent)"]
 
@@ -179,8 +227,9 @@ def test_the_census_lets_a_kind_through(body):
 @pytest.mark.parametrize("body", NAMES)
 def test_the_name_rule_catches(body):
     tree = ast.parse(body)
-    c = next(_log_calls(tree))
-    assert any(_holds_a_name(a) for a in _args_of(c)[1:]) or any(
+    c = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and (_is_log_call(n) or _is_print(n)))
+    args = c.args if _is_print(c) else _args_of(c)[1:]
+    assert any(_holds_a_name(a) for a in args) or any(
         isinstance(a, ast.JoinedStr) and _holds_a_name(a) for a in c.args[:1])
 
 
