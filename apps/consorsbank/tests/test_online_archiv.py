@@ -486,6 +486,19 @@ def test_a_read_document_is_saved_by_its_own_direct_download(tmp_path):
     assert ACCOUNT[-4:] in saved[0].name and ACCOUNT not in saved[0].name
 
 
+def test_a_long_document_id_with_periods_is_read_and_saved(tmp_path):
+    # #178: an account in 0.75.0 gave every document an id of more than 64
+    # letters, digits, minus, under line and period characters.
+    d = doc(1)
+    d["docId"] = "eyJhbGciOiJIUzI1NiJ9.eyJkb2MiOiI0MDIxOTM4NDAxIn0.Zm9v-YmFy_" + "a" * 40
+    assert len(d["docId"]) > 64
+    app, bank = _one_saved(tmp_path, d, pdf_for(d), 'attachment; filename="%s"' % d["docFileName"])
+    (url,) = bank.downloads()
+    assert ("documents", d["docId"]) in parse_qsl(urlsplit(url).query)
+    (rec,) = app.progress.data.values()
+    assert rec["state"] == "Completed"
+
+
 def test_a_pdf_that_does_not_show_its_account_goes_to_review(tmp_path):
     d = doc(1)
     app, _ = _one_saved(tmp_path, d, pdf_for(d, account="999888777"), "")
@@ -700,7 +713,7 @@ def _stopping_bank(how):
         for d in docs:
             d["docDate"] = "1761868800000"
     elif how == "id":
-        docs[1]["docId"] = "4021938402.v2"
+        docs[1]["docId"] = "4021938402/v2"
     return bank
 
 
@@ -770,7 +783,7 @@ def test_every_list_stop_the_site_raises_names_its_kind_in_words_of_its_own():
 
 def test_every_form_name_leaves_in_a_failure_file_as_it_was_written():
     from paperpull_core import words
-    forms = {site.id_form(v) for v in (None, "", "4021938401", "a" * 65, "40.21", 7)}
+    forms = {site.id_form(v) for v in (None, "", "4021938401", "a" * 1025, "40/21", 7)}
     forms |= {site.date_form(v) for v in (None, "2026-10-31", "2026-10-31T09:14:00",
                                           "2026-10-31T09:14:00+01:00", "31.10.2026",
                                           "1761868800000", "Okt 2026", 1761868800000)}
@@ -805,14 +818,14 @@ def test_an_answer_without_a_size_count_says_so():
 
 def test_a_failure_file_names_the_characters_and_length_of_an_id_or_date_not_read(tmp_path):
     docs = [doc(1), doc(2), doc(3)]
-    docs[0]["docId"] = "4021938402.v2"
+    docs[0]["docId"] = "4021938402.v2:x"
     bank = Bank({ACCOUNT: docs}, page_size=2)
     app = _app(tmp_path, Tab(bank, [list_call(page_size=2)]), "--discover")
     with pytest.raises(SystemExit):
         app.cmd_discover()
     text, report = _failure(tmp_path)
     read = report["extra"]["list_read"]
-    assert read["id_characters"] == {"letters": 1, "numbers": 1, "period": 1}
+    assert read["id_characters"] == {"letters": 1, "numbers": 1, "period": 1, "colon": 1}
     assert read["id_length"] == {"eleven_to_twenty": 1}
     assert "date_characters" not in read
     assert "4021938402" not in text and ".v2" not in text
