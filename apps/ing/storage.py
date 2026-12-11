@@ -78,6 +78,10 @@ SPEC = AppSpec(
         "include_unread": True,
         # The Postbox archive is read as well as the Postbox.
         "read_archive": True,
+        # With several rows of links above the Postbox list, read the accounts
+        # of the one row that shows a selected account. Off until a person
+        # has checked that row is the account switcher.
+        "read_marked_account_row": False,
     },
     base_url="https://banking.ing.de/",
     rules_filename="document_rules.json",

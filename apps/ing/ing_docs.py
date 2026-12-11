@@ -237,6 +237,9 @@ class App:
         # (_remember_home).
         self._home_salt = salt or secrets.token_hex(16)
         site.remember_home(home, self._home_salt)
+        # Choosing the one row that shows a selected account, among several
+        # rows of links, is off unless the person turned it on (#169).
+        site.set_marked_row_opt_in(self.config.get("read_marked_account_row"))
 
         self._pw = None
         self._browser = None
@@ -609,6 +612,16 @@ class App:
             for n, count in enumerate(per_account, 1):
                 which = "the one the Postbox opens on" if n == 1 else f"tab {n}"
                 print(f"  Account {n} ({which}): {count} document(s) listed")
+        # Rows of links beside the account tabs, passed over as not an
+        # account's, are said, so a row that does hold accounts is never
+        # left unread in silence (#169).
+        if not quiet and site.rows_passed_over() and len(per_account) > 1:
+            n = site.rows_passed_over()
+            rows = "another row" if n == 1 else f"{n} other rows"
+            print(f"\nING also showed {rows} of links beside the account tabs, which this run")
+            print("   did not read as accounts. If an account of yours is missing from the")
+            print("   list above, run Diagnose with the Postbox open and attach its support")
+            print("   report to the ING issue.")
         # A Postbox with no row of account tabs at all is read for the
         # account it opens on, which is said too, so a person whose other
         # accounts ING draws some other way is never left to guess (#169).
@@ -627,6 +640,10 @@ class App:
             print(f"\n!! Only the account the Postbox opens on was read, since {why}.")
             print("   Any other account behind a tab was not read this run. Run Diagnose with")
             print("   the Postbox open and attach its support report to the ING issue.")
+        if site.tabs_not_read() and site.marked_row_offered() and not quiet:
+            print("   One of the rows of links shows exactly one link selected. If you have")
+            print("   checked that it is your account switcher, the README explains the")
+            print("   setting read_marked_account_row, which reads that row's accounts.")
         if site.tabs_not_read():
             # The step and reason stay words the failure file keeps, and
             # which why it was goes beside them as a fixed code (#169).

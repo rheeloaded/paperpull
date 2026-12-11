@@ -146,6 +146,18 @@ card, never the whole number and never the subject.
   document unread in ING, which has not been checked again after a reload.
   Set this to `false` to leave unread rows alone.
 - `read_archive`, `true` by default. `false` reads the Postbox only.
+- `read_marked_account_row`, `false` by default. Turn it on only if your
+  Post-Box shows more than one row of links above the documents and you
+  have checked that the row with your selected account is the account
+  switcher and that no other row holds accounts of yours, since the other
+  rows are not read. With it on, the app reads the accounts of that row and passes
+  the other rows over. It still refuses when no row, or more than one row,
+  shows a selected account, when a row was not read whole, or when a row
+  only filters the list. Anything but `true` counts as `false`. Once a run
+  with it on has read your accounts, turning it off again stops the
+  Post-Box list rather than read one account alone, since the app then
+  knows the page shows more than one account. Turn it on again, or ask on
+  the ING issue.
 - `pilot_count`, how many documents a pilot downloads, 5 by default.
 - `delay_min_seconds` and `delay_max_seconds`, the pause between documents.
 

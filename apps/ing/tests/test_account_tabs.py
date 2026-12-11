@@ -35,6 +35,25 @@ OWN, MIA, LEO = "Alex Muster", "Mia Muster", "Leo Muster"
 TAB_HREF = re.compile(r"x=tab(\d+)-(\d+)$")
 
 
+class FakeRoute:
+    """A request of the page a route handler is asked about."""
+
+    def __init__(self, url, frame="main"):
+        self.request = self
+        self.url = url
+        self.frame = frame
+        self.aborted = self.continued = False
+
+    def is_navigation_request(self):
+        return True
+
+    def abort(self):
+        self.aborted = True
+
+    def fallback(self):
+        self.continued = True
+
+
 class TabbedBank(Bank):
     """The banking tab with account tabs. `accounts` are the tab labels in
     the order shown, the first the one the plain address opens, and
@@ -58,7 +77,14 @@ class TabbedBank(Bank):
         self.order_after_follow = None
         self.labels_shown = None
         self.bars = 1
+        self.extra_rows = []       # (links, marked) of other rows beside the account tabs
+        self.extra_first = False
         self.loose = 0
+        self.redirect_off = ""     # another host a followed tab's page moves on to
+        self.frame_off = ""        # another host a frame inside a followed tab loads
+        self.frame_requests = []
+        self.off_host_requests = []
+        self.button_rows = 0       # rows of ing-buttons counted beside (None: not counted)
         self.hrefs = {}            # label -> an href to show in place of the tab's own
         self.tab_gotos = []
         # ING's section switch, rows of same-path links whose labels are its
@@ -84,6 +110,34 @@ class TabbedBank(Bank):
             if version != self.version - 1:
                 # A tab link read from an earlier page opens nothing new.
                 self.acted.append("followed a tab link of an earlier page")
+                return
+            # The tab's own address goes through the route the app holds,
+            # which must let it on.
+            own = FakeRoute(url)
+            if self.routed:
+                self.routed(own)
+                if not own.continued:
+                    raise RuntimeError("net::ERR_FAILED")
+            if self.frame_off:
+                # A frame of another host inside the tab's page (a consent
+                # box, say) loads as the page's own.
+                frame = FakeRoute(self.frame_off, frame="consent")
+                if self.routed:
+                    self.routed(frame)
+                if not frame.aborted:
+                    self.frame_requests.append(self.frame_off)
+            if self.redirect_off:
+                # The tab's page moves on to another host by a script, a new
+                # navigation the page starts, so the route sees it. Only a
+                # request the app lets through reaches it. (A server redirect
+                # is never routed, which Playwright documents.)
+                hop = FakeRoute(self.redirect_off)
+                if self.routed:
+                    self.routed(hop)
+                if hop.aborted:
+                    raise RuntimeError("net::ERR_FAILED")
+                self.off_host_requests.append(self.redirect_off)
+                self.url = self.redirect_off
                 return
             label = self.accounts[i]
             self.current = self.lands.get(label, label)
@@ -127,13 +181,20 @@ class TabbedBank(Bank):
                 tabs.append({"label": label, "href": href, "marked": marked, "classes": classes})
             bars = [{"count": len(tabs), "tabs": tabs[:site._MAX_TABS + 1]}
                     for _ in range(self.bars)]
+            side = [{"count": n, "tabs": [
+                {"label": "Zusatz %d-%d" % (r, k), "href": "%s?x=side%d-%d" % (LISTS[area], r, k),
+                 "marked": k < marked, "classes": ["side"]} for k in range(n)]}
+                for r, (n, marked) in enumerate(self.extra_rows)]
+            bars = side + bars if self.extra_first else bars + side
         if self.sections and (self.sections_on_followed or not followed):
             switch = [{"count": len(words), "tabs": [
                 {"label": w, "href": "%s?x=sec%d-%d" % (LISTS[area], self.version, n),
                  "marked": n == 0, "classes": ["btn"] + (["btn--active"] if n == 0 else [])}
                 for n, w in enumerate(words)]} for words in self.sections]
             bars = switch + bars if self.section_place == "before" else bars + switch
-        return {"list": True, "loose": self.loose, "found": len(bars), "bars": bars}
+        # The other links counted beside, as the page script answers them.
+        return {"list": True, "loose": self.loose, "found": len(bars), "bars": bars,
+                "buttons": 0, "buttonRows": self.button_rows, "scripts": 0}
 
 
 class TabHome(Home):
@@ -430,11 +491,227 @@ def test_more_tabs_than_this_app_reads_leave_only_the_home_account_read(home):
 
 
 def test_two_tab_bars_leave_only_the_home_account_read(home):
+    home.configure(read_marked_account_row=True)
     home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
     home.bank.bars = 2
     code, said = home.run("--discover")
     assert code == 0 and "more than one row of account tabs" in said
     home_only(home, said, "")
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_a_second_row_of_two_links_none_selected_is_passed_over_for_the_account_row(home, first):
+    """MelleD's Postbox (#169): a row of 2 links with none selected beside
+    the 3-link row with one selected, which is the account switcher."""
+    home.configure(read_marked_account_row=True)
+    three_accounts(home)
+    home.bank.extra_rows = [(2, 0)]
+    home.bank.extra_first = first
+    code, said = home.run_all()
+    assert code == 0, said
+    assert "Only the account the Postbox opens on was read" not in said
+    assert home.bank.tab_gotos
+    assert sorted(home.files().values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+    assert not any("side" in url for url in home.bank.gotos)
+    # The row passed over is said, never left in silence (review of #169).
+    assert "ING also showed another row of links beside the account tabs" in said
+
+
+@pytest.mark.parametrize("button_rows", [1, None])
+def test_a_row_of_buttons_beside_two_rows_still_leaves_only_the_home_account_read(
+        home, button_rows):
+    home.configure(read_marked_account_row=True)
+    three_accounts(home)
+    home.bank.extra_rows = [(2, 0)]
+    home.bank.button_rows = button_rows
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+
+
+def test_one_row_of_accounts_says_nothing_of_rows_passed_over(home):
+    three_accounts(home)
+    code, said = home.run_all()
+    assert code == 0, said
+    assert "ING also showed" not in said
+
+
+def test_a_filter_row_marking_its_current_link_is_never_read_as_accounts(home):
+    """An account row marking none beside a row that filters the list and
+    marks its current link (review of #169) leaves the home account read
+    and says why, and no filter link is followed."""
+    home.configure(read_marked_account_row=True)
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+                        "scripts": 0, "bars": [
+        {"count": 3, "tabs": [_pill(OWN, POSTBOX + "?x=a1"), _pill(MIA, POSTBOX + "?x=a2"),
+                              _pill(LEO, POSTBOX + "?x=a3")]},
+        {"count": 3, "tabs": [_pill("Alle", POSTBOX + "?x=f1", True),
+                              _pill("Ungelesen", POSTBOX + "?x=f2"),
+                              _pill("Gelesen", POSTBOX + "?x=f3")]}]}
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert not home.bank.tab_gotos
+    assert "ING also showed" not in said
+
+
+def _marked_row_page(home):
+    """MelleD's Postbox (#169): a row of 2 links none selected beside the
+    3-link account row with one selected, 2 script links, no button row."""
+    three_accounts(home)
+    home.bank.extra_rows = [(2, 0)]
+    home.bank.loose = 0
+
+
+@pytest.mark.parametrize("setting", [False, None, "true", 1, "yes", [True]])
+def test_the_marked_row_is_not_read_unless_the_setting_is_true_and_the_row_is_said(home, setting):
+    _marked_row_page(home)
+    if setting is not None:
+        home.configure(read_marked_account_row=setting)
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert "One of the rows of links shows exactly one link selected" in said
+    assert "read_marked_account_row" in said
+    assert not home.bank.tab_gotos
+
+
+def test_a_tab_whose_page_moves_on_to_a_subdomain_is_blocked_too(home):
+    """Only the banking host itself, never a subdomain of it (review of
+    #169), as the landing check holds a page to."""
+    three_accounts(home)
+    home.bank.redirect_off = "https://elsewhere.banking.ing.de/app/postbox"
+    code, said = home.run("--discover")
+    assert code == 1, said
+    assert home.bank.off_host_requests == []
+    assert "an account tab opened another page" in said
+
+
+def test_a_frame_of_another_host_inside_a_followed_tab_is_left_to_load(home):
+    """A frame of another host (a consent box, say) inside a tab's page is
+    the page's as ever, never a page this app opened (review of #169)."""
+    three_accounts(home)
+    home.bank.frame_off = "https://consent.example.net/frame"
+    code, said = home.run_all()
+    assert code == 0, said
+    assert "an account tab opened another page" not in said
+    assert home.bank.frame_requests
+    assert sorted(home.files().values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+
+
+def test_no_hint_of_the_setting_when_the_row_would_then_be_refused(home):
+    """The hint is offered only for a row the setting would read, not one
+    whose names would then be refused (review of #169)."""
+    _marked_row_page(home)
+    home.bank.labels_shown = [OWN, MIA, MIA]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert "read_marked_account_row" not in said
+
+
+def test_the_marked_row_is_read_when_the_setting_is_true(home):
+    _marked_row_page(home)
+    home.configure(read_marked_account_row=True)
+    code, said = home.run_all()
+    assert code == 0, said
+    assert "One of the rows of links shows exactly one link selected" not in said
+    assert sorted(home.files().values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+
+
+def test_no_hint_of_the_setting_when_no_row_would_have_been_chosen(home):
+    three_accounts(home)
+    home.bank.extra_rows = [(2, 1)]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert "read_marked_account_row" not in said
+
+
+def test_the_failure_file_of_a_refused_marked_row_is_the_same_with_the_setting_off(home):
+    _marked_row_page(home)
+    home.run("--discover")
+    assert failure_file(home)["extra"]["tabs"]["why"] == "two rows of account tabs"
+
+
+def test_a_tab_whose_page_moves_on_to_another_host_is_blocked_before_any_request(home):
+    three_accounts(home)
+    home.bank.redirect_off = "https://evil.example.org/phish"
+    code, said = home.run("--discover")
+    assert code == 1, said
+    assert home.bank.off_host_requests == []
+    assert "an account tab opened another page" in said
+    assert home.bank.routed is None
+
+
+@pytest.mark.parametrize("rows", [
+    [(2, 1)],            # two rows, each with one selected link
+    [(3, 1)],
+    [(3, 1), (2, 0)],    # a second row with one selected, and a third none
+    [(2, 0), (2, 1)],    # two rows are so
+])
+def test_several_rows_with_one_selected_or_none_still_leave_only_the_home_account_read(
+        home, rows):
+    home.configure(read_marked_account_row=True)
+    three_accounts(home)
+    home.bank.extra_rows = rows
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert failure_file(home)["extra"]["tabs"]["why"] == "two rows of account tabs"
+
+
+def test_a_row_selected_by_class_and_a_stray_row_with_one_marked_link_still_refuse(home):
+    home.configure(read_marked_account_row=True)
+    three_accounts(home)
+    home.bank.mark = "superset"
+    home.bank.extra_rows = [(2, 1)]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+
+
+def test_a_row_selected_by_class_beside_a_row_with_none_selected_is_read(home):
+    home.configure(read_marked_account_row=True)
+    three_accounts(home)
+    home.bank.mark = "superset"
+    home.bank.extra_rows = [(2, 0)]
+    code, said = home.run_all()
+    assert code == 0 and "Only the account the Postbox opens on was read" not in said, said
+    assert home.bank.tab_gotos
+
+
+def test_a_row_kept_short_of_its_links_beside_a_marked_row_still_refuses(home):
+    home.configure(read_marked_account_row=True)
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    n = site._MAX_TABS + 2
+    long_row = [_pill("Konto %d" % k, POSTBOX + "?x=l%d" % k, k == n - 1) for k in range(n)]
+    home.bank.answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+                        "scripts": 0, "bars": [
+        {"count": n, "tabs": long_row[:site._MAX_TABS + 1]},
+        {"count": 2, "tabs": [_pill(MIA, POSTBOX + "?x=s1", True), _pill(LEO, POSTBOX + "?x=s2")]}]}
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+
+
+def test_links_outside_the_rows_beside_two_rows_still_refuse(home):
+    home.configure(read_marked_account_row=True)
+    three_accounts(home)
+    home.bank.extra_rows = [(2, 0)]
+    home.bank.loose = 1
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+
+
+def test_two_rows_none_of_them_selected_still_leave_only_the_home_account_read(home):
+    home.configure(read_marked_account_row=True)
+    three_accounts(home)
+    home.bank.mark = "none"
+    home.bank.extra_rows = [(2, 0)]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
 
 
 def test_a_childs_tab_read_with_an_unread_count_keeps_its_key_and_folder(home):
@@ -1225,7 +1502,7 @@ def test_the_failure_file_says_per_row_what_settles_a_second_row(home):
     home.bank.answer = {"list": True, "loose": 1, "found": 2, "bars": [
         {"count": 3, "tabs": [_pill(OWN, own, True, ("pill", "pill--active")),
                               _pill(MIA, mia), _pill(LEO, leo)]},
-        {"count": 2, "tabs": [_pill(MIA, mia, classes=("menu-entry",)),
+        {"count": 2, "tabs": [_pill(MIA, mia, True, ("menu-entry",)),
                               _pill(LEO, leo, classes=("menu-entry",))]}]}
     code, said = home.run("--discover")
     assert code == 0, said
@@ -1235,7 +1512,7 @@ def test_the_failure_file_says_per_row_what_settles_a_second_row(home):
     assert tabs["read_on"] == "postbox"
     assert tabs["rows_not_read"] == 1
     assert tabs["links_in_each_row"] == [3, 2]
-    assert tabs["marked_in_each_row"] == [1, 0]
+    assert tabs["marked_in_each_row"] == [1, 1]
     assert tabs["empty_labels_in_each_row"] == [0, 0]
     assert tabs["count_labels_in_each_row"] == [0, 0]
     assert tabs["same_links_in_each_row"] == [2, 2]
@@ -1255,7 +1532,7 @@ def test_the_failure_file_counts_empty_and_count_only_labels_and_alike_rows(home
                         "scripts": 2, "bars": [
         {"count": 3, "tabs": [_pill(OWN, POSTBOX + "?x=a1", True), _pill(MIA, POSTBOX + "?x=a2"),
                               _pill(LEO, POSTBOX + "?x=a3")]},
-        {"count": 2, "tabs": [_pill("", POSTBOX + "?x=b1"), _pill("99+", POSTBOX + "?x=b2")]}]}
+        {"count": 2, "tabs": [_pill("", POSTBOX + "?x=b1", True), _pill("99+", POSTBOX + "?x=b2")]}]}
     code, said = home.run("--discover")
     assert code == 0, said
     tabs = failure_file(home)["extra"]["tabs"]

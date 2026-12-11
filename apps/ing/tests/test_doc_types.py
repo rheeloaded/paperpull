@@ -33,6 +33,7 @@ def test_the_planned_categories_have_folders_and_routes():
 def test_unread_rows_and_the_archive_are_read_unless_set_otherwise():
     assert storage.SPEC.config_defaults["include_unread"] is True
     assert storage.SPEC.config_defaults["read_archive"] is True
+    assert storage.SPEC.config_defaults["read_marked_account_row"] is False
 
 
 @pytest.mark.parametrize("text,category", [

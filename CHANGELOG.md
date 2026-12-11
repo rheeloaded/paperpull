@@ -95,6 +95,29 @@ All notable changes to PaperPull are recorded here. Versioning follows
   only value other than `true` that counts, a refused tax forms list ends a
   run as before, and the stop now says to turn the setting on if your
   account has no tax section.
+- **ING can read the accounts of one row when the Post-Box shows several
+  rows of links, if you turn it on (#169, thanks @MelleD).** On 0.75.0 a
+  tester's Post-Box showed two rows of links, one of 2 links with none
+  selected and the account row of 3 links with one selected, and the app
+  refused both and read only the account the Post-Box opens on. That is
+  still what happens by default. A new setting in config.json,
+  `read_marked_account_row` (false unless set to `true`), makes the app
+  take the one row that shows exactly one link selected, and only when
+  exactly one row does, every row was read whole, no link stands outside
+  the rows and no row of buttons is on the page. A row whose labels say
+  only what a filter says, such as "Alle", "Ungelesen", "Letzte 30 Tage"
+  or "2024-2025", is never taken for the accounts. Turn it on only after
+  checking that the row with your selected account is the account
+  switcher, which the README explains. With it off, Discover says when a
+  row would have been chosen, and with it on it says when it passed over
+  another row. It still presses nothing but the account links.
+
+  Whatever the setting, while an account tab opens, the tab's page moving
+  on to a page of another host, by a script or a meta refresh, is now
+  refused before that page is requested. A frame of another host inside
+  the page loads as before. A server redirect is not seen this way and is
+  still caught only once the page has landed, as for every page the app
+  opens.
 - **The Mac's update log names no folder when a swap fails (#273).** When
   the app could not be moved aside or put back, or macOS would not open
   it, update.log kept the error mv, rm or open printed, which names the

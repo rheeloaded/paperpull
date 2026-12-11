@@ -115,6 +115,8 @@ class Bank:
         # What changes on the site as a document is fetched, by its name.
         self.at_fetch = {}
         self.gotos, self.looked, self.fetched, self.stale, self.acted = [], [], [], [], []
+        self.routed = None           # the handler the app put on navigations
+        self.main_frame = "main"     # the page's own frame, as a request names it
 
     def goto(self, url, **_):
         self.gotos.append(url)
@@ -127,6 +129,12 @@ class Bank:
 
     def wait_for_timeout(self, _ms):
         pass
+
+    def route(self, _pattern, handler):
+        self.routed = handler
+
+    def unroute(self, _pattern, handler=None):
+        self.routed = None
 
     def title(self):
         return "Internetbanking"

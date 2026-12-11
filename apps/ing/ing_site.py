@@ -768,6 +768,12 @@ def tab_digest(label: str, salt: str = "") -> str:
 _home: dict = {"stored": "", "seen": "", "salt": "", "section": False}
 # What kept this listing to the home account although tabs were shown.
 _tabs_note: List[str] = []
+# Rows of links passed over beside the account row chosen among several
+# (_the_account_row), counted for Discover to say (rows_passed_over).
+_passed: dict = {"rows": 0}
+# Whether the person turned on read_marked_account_row (set_marked_row_opt_in),
+# and whether a run saw a row it would have chosen with that off.
+_marked_row: dict = {"on": False, "offered": False}
 # The tab bars the last read found, as counts (_bar_facts), and the counts
 # each why was noted with, for the failure file (tab_stop_facts).
 _last_facts: dict = {}
@@ -786,6 +792,9 @@ def remember_home(digest: str, salt: str = "") -> None:
     _home["stored"] = "" if _home["section"] else (digest or "")
     _home["seen"] = ""
     del _tabs_note[:]
+    _passed["rows"] = 0
+    _marked_row["on"] = False
+    _marked_row["offered"] = False
     _last_facts.clear()
     _why_facts.clear()
 
@@ -794,6 +803,28 @@ def tabs_not_read() -> List[str]:
     """Why the account tabs were left unread this run, so only the account
     the Postbox opens on was read. Names no tab."""
     return list(dict.fromkeys(_tabs_note))
+
+
+def set_marked_row_opt_in(on) -> None:
+    """Whether a Postbox showing several rows of links may be read by the one
+    row that shows a selected link (read_marked_account_row, off by default,
+    #169). Only a true boolean turns it on. Set once a run, after
+    remember_home, which turns it off."""
+    _marked_row["on"] = on is True
+
+
+def marked_row_offered() -> bool:
+    """Whether this run found, with the setting off, one row it would have
+    read as the accounts, so Discover can say the setting exists. Names no
+    tab."""
+    return _marked_row["offered"]
+
+
+def rows_passed_over() -> int:
+    """How many rows of links beside the account tabs this run passed over
+    as not an account's (_the_account_row), so Discover says so rather than
+    leave a row of accounts unread in silence. 0 when there was one row."""
+    return _passed["rows"]
 
 
 def home_seen() -> str:
@@ -1015,6 +1046,89 @@ def _evaluate_tabs(page):
                                         maxTabs=_MAX_TABS, maxBars=_MAX_BARS))
 
 
+# What a row of links that filters or sorts one list says, rather than
+# naming an account: state words, "all", "read", sort words, and counts and
+# years (_COUNT). A row of several is never taken for the account row when
+# a label holds nothing else (_is_filter_label).
+_FILTER_WORDS = _SECTION_STATE | frozenset((
+    "alle", "alles", "all", "aktuelles", "gelesen", "gelesene", "gelesenen", "read", "filter",
+    "sortieren", "sortiert", "sort", "datum", "date", "neueste", "älteste",
+    "aelteste", "newest", "oldest", "heute", "today", "woche", "week", "monat",
+    "month", "jahr", "year", "zeitraum", "period", "letzte", "letzten", "letzter",
+    "letztes", "vergangene", "vergangenen", "seit", "bis", "von", "ab", "tag", "tage",
+    "tagen", "wochen", "monate", "monaten", "jahre", "jahren", "quartal", "quartale",
+    "last", "past", "since", "from", "to", "days", "day", "weeks", "months", "years",
+    "quarter", "quarters", "anzeigen", "zeigen", "nur", "ohne", "mit", "show", "only",
+    "with", "without", "aufsteigend", "absteigend", "ascending", "descending",
+    "zuerst", "first", "nach", "by"))
+# Month names, a filter's only beside a year or a count ("Mai 2025"), since
+# alone some are first names ("August", "Mai", "Jan").
+_MONTH_WORDS = frozenset((
+    "januar", "jänner", "februar", "märz", "maerz", "april", "mai", "juni", "juli",
+    "august", "september", "oktober", "november", "dezember", "january", "february",
+    "march", "may", "june", "july", "october", "december",
+    "jan", "feb", "mär", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "okt", "oct",
+    "nov", "dez", "dec"))
+
+
+# A year range as a filter writes it, "2024-2025" or "24-25" (a slash splits
+# tokens, so "2024/25" is two counts already).
+_YEAR_RANGE = re.compile(r"\d{2,4}(?:-\d{2,4})+")
+
+
+def _is_filter_label(label: str) -> bool:
+    """Whether a label holds only filter words and counts (_FILTER_WORDS),
+    so names no account, a month name counting only beside a year or a
+    count (_MONTH_WORDS). A label with no token at all is one too."""
+    text = str(label or "").translate(_HYPHENS).casefold()
+    tokens = [t for t in (t.strip("-") for t in _TOKEN.findall(text)) if t]
+    numbers = [t for t in tokens if _COUNT.fullmatch(t) or _YEAR_RANGE.fullmatch(t)]
+    return all(t in numbers or t in _FILTER_WORDS or (numbers and t in _MONTH_WORDS)
+               for t in tokens)
+
+
+def _the_account_row(read: dict) -> Optional[dict]:
+    """_chosen_row, and the rows passed over are counted for Discover to say
+    (rows_passed_over). Only when the person turned the setting on."""
+    bar = _chosen_row(read)
+    if bar is not None:
+        _passed["rows"] = max(_passed["rows"], len(read["accounts"]) - 1)
+    return bar
+
+
+def _chosen_row(read: dict) -> Optional[dict]:
+    """Of several rows that are not section switches, the one row with at
+    least two links and exactly one of them shown selected, by the same
+    evidence _selected_of reads (a marker, else a class that alone sets one
+    link apart), only when exactly one row is so (#169). None when a row was
+    left unread or kept short of its links, or links lie outside the rows,
+    since an unread one could be the switcher or hold more accounts. None
+    too when a label of that row holds only filter words (_is_filter_label),
+    since a filter's row marks its current link the way a switcher does
+    and may stand beside an account row that marks none."""
+    accounts = read["accounts"]
+    if read["bars"] != len(accounts) or read["loose"]:
+        return None
+    # A row drawn as ing-buttons is counted apart (button_rows), never read,
+    # and may be the switcher or hold more accounts, so a page showing one,
+    # or one whose buttons were not counted, is not chosen from either.
+    if read["button_rows"] != 0:
+        return None
+    if any(b["count"] != len(b["tabs"]) for b in accounts):
+        return None
+    found = [b for b in accounts
+             if b["count"] >= 2 and _selected_of(b["tabs"]) is not None]
+    if len(found) != 1:
+        return None
+    # Every other row shows no link marked at all, so a row whose selection
+    # cannot be told (two marked, say) is never passed over as not one.
+    if any(t["marked"] for b in accounts if b is not found[0] for t in b["tabs"]):
+        return None
+    if any(_is_filter_label(t["label"]) for t in found[0]["tabs"]):
+        return None
+    return found[0]
+
+
 def _tabs_or_why(page) -> tuple:
     """The account tabs above the list on screen, as ({"labels", "hrefs",
     "selected", "list"}, ""), with no labels when the list shows no tab bar,
@@ -1048,26 +1162,48 @@ def _tabs_or_why(page) -> tuple:
     if read["bars"] == 0:
         return {"labels": [], "hrefs": [], "selected": None, "list": read["list"]}, ""
     if read["bars"] > 1:
-        return None, _noted("the Postbox shows more than one row of account tabs")
-    bar = read["accounts"][0]
-    if bar["count"] > _MAX_TABS:
-        return None, _noted("the Postbox shows more account tabs than this app reads")
+        # Choosing one row among several is the person's to turn on
+        # (read_marked_account_row), so with it off the page is refused as
+        # ever, and said when a row would have been chosen.
+        if not _marked_row["on"]:
+            # Offered only for a row the setting would then read.
+            offer = _chosen_row(read)
+            if offer is not None and not _row_refusal(offer):
+                _marked_row["offered"] = True
+            return None, _noted("the Postbox shows more than one row of account tabs")
+        bar = _the_account_row(read)
+        if bar is None:
+            return None, _noted("the Postbox shows more than one row of account tabs")
+    else:
+        bar = read["accounts"][0]
+    why = _row_refusal(bar)
+    if why:
+        return None, _noted(why)
     tabs = bar["tabs"]
-    labels = [t["label"] for t in tabs]
+    return {"list": True, "labels": [t["label"] for t in tabs],
+            "hrefs": [t["href"] for t in tabs], "selected": _selected_of(tabs)}, ""
+
+
+def _row_refusal(bar: dict) -> str:
+    """Why a row of tabs is not read as accounts, or "" when it is: too
+    many tabs, a label with no readable name or one that is no account's,
+    a name that leaves no folder, or two alike."""
+    if bar["count"] > _MAX_TABS:
+        return "the Postbox shows more account tabs than this app reads"
+    labels = [t["label"] for t in bar["tabs"]]
     if any(not label or len(label) > 120 for label in labels):
-        return None, _noted("an account tab carries no name this app reads")
+        return "an account tab carries no name this app reads"
     if any(_TAB_REFUSED.search(label) for label in labels):
-        return None, _noted("the account tabs hold a link that is not an account's")
+        return "the account tabs hold a link that is not an account's"
     folders = [tab_folder(label) for label in labels]
     # A folder the core takes as it stands, so a record keeps it for good
     # (storage._account_folder_of reads it again by the same rule).
     if any(not f or tab_folder(f) != f for f in folders):
-        return None, _noted("an account tab's name leaves no folder name")
+        return "an account tab's name leaves no folder name"
     if (len({label.casefold() for label in labels}) != len(labels)
             or len({f.casefold() for f in folders}) != len(folders)):
-        return None, _noted("two account tabs carry the same name")
-    return {"list": True, "labels": labels, "hrefs": [t["href"] for t in tabs],
-            "selected": _selected_of(tabs)}, ""
+        return "two account tabs carry the same name"
+    return ""
 
 
 def survey_tab_facts(page) -> dict:
@@ -1108,6 +1244,16 @@ def _check_home(label: str) -> None:
     if expected and mine != expected:
         raise ListStopped(_HOME_MOVED)
     _home["seen"] = _home["seen"] or mine
+
+
+def _on_banking_host(url: str) -> bool:
+    """Whether an address is https on the banking host itself, never one of
+    its subdomains, as _list_area holds a page to."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return False
+    return parts.scheme == "https" and parts.hostname == HOST and is_safe_url(url)
 
 
 def _safe_tab(href: str, source: str) -> bool:
@@ -1181,14 +1327,53 @@ def _enter_account(page, source: str, tab: str) -> list:
     href = bar["hrefs"][mine[0]]
     if not _safe_tab(href, source):
         raise ListStopped("an account tab links to an address this app does not follow")
+    blocked = []
+
+    def keep_on_host(route):
+        # A navigation to another host that the page starts while the tab
+        # opens, by a script or a meta refresh, is never requested. A server
+        # redirect is not seen here: Playwright calls a route only for the
+        # first address of a redirect chain, so a redirect is caught only by
+        # the landing checks below, after it was followed, as for every
+        # navigation of this app.
+        # Only the tab's own page, never a frame inside it: a frame of
+        # another host (a consent box, say) is the page's as ever, and the
+        # landing checks below read only the page itself.
+        request = route.request
+        try:
+            main = request.frame == page.main_frame
+        except Exception:
+            main = True
+        if main and request.is_navigation_request() and not _on_banking_host(request.url):
+            blocked.append(True)
+            route.abort()
+        else:
+            # fallback, not continue_, so a route the context holds still answers
+            route.fallback()
+
     try:
-        page.goto(href, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(1500)
+        page.route("**/*", keep_on_host)
     except Exception as e:
-        log.info("an account tab did not open: %s", type(e).__name__)
-        if looks_signed_out(page):
-            raise SessionExpired("ING shows its sign-in page") from None
+        log.info("an account tab could not be guarded: %s", type(e).__name__)
         raise ListStopped("an account tab did not open") from None
+    try:
+        try:
+            page.goto(href, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(1500)
+        except Exception as e:
+            log.info("an account tab did not open: %s", type(e).__name__)
+            if blocked:
+                raise ListStopped("an account tab opened another page") from None
+            if looks_signed_out(page):
+                raise SessionExpired("ING shows its sign-in page") from None
+            raise ListStopped("an account tab did not open") from None
+    finally:
+        try:
+            page.unroute("**/*", keep_on_host)
+        except Exception:
+            pass
+    if blocked:
+        raise ListStopped("an account tab opened another page")
     if looks_signed_out(page):
         raise SessionExpired("ING shows its sign-in page")
     if _list_area(page.url or "") != source:
@@ -1999,7 +2184,17 @@ def _tab_census(page) -> dict:
     if read is None:
         return {Fixed("account_tabs_read"): False}
     facts = _bar_facts(read)
-    one = read["accounts"][0] if read["bars"] == 1 else None
+    if read["bars"] == 1:
+        one = read["accounts"][0]
+    elif read["bars"] > 1 and not read["mixed"]:
+        # The row a run reads among several (_the_account_row), so the
+        # census describes the page as the run reads it.
+        one = _chosen_row(read) if _marked_row["on"] else None
+        if one is not None and _row_refusal(one):
+            # A row Discover would then refuse is no row it reads.
+            one = None
+    else:
+        one = None
     told = None
     if one is not None and len(one["tabs"]) == one["count"]:
         told = _selected_of(one["tabs"]) is not None

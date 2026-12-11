@@ -417,3 +417,134 @@ def test_the_support_report_names_no_tab_beside_two_rows(app):
     assert tabs["same_labels_in_each_row"] == [2, 2]
     for leak in ("Ana", "Ben", "Cleo", "Beispiel", "x=t1", "pill"):
         assert leak not in text
+
+
+# -- the account row among several rows (#169) -----------------------------------------
+
+@pytest.mark.parametrize("label", [
+    "Alle", "Ungelesen", "Gelesen (12)", "Ungelesene 3", "All", "Unread", "2025", "99+",
+    "Neueste", "Zeitraum", "Aktuelles Jahr", "Letzte 30 Tage", "Letzte 90 Tage",
+    "Letzte 12 Monate", "Seit 2024", "Last 30 days", "2024 - 2025", "Januar 2025",
+    "Februar 2025", "März 2025", "Dez 2024", "May 2025", "Alle anzeigen", "Nur ungelesene",
+    "Aufsteigend", "Neueste zuerst", "Show all", ""])
+def test_a_label_of_only_filter_words_names_no_account(label):
+    assert site._is_filter_label(label)
+
+
+@pytest.mark.parametrize("label", [
+    "Ana Beispiel", "Gemeinschaftskonto", "Extra-Konto 1234", "Alle Muster", "Depot",
+    "August", "Mai", "Jan", "April"])
+def test_a_label_with_a_name_is_no_filter(label):
+    assert not site._is_filter_label(label)
+
+
+def _plain(*labels, selected=None):
+    return {"count": len(labels), "tabs": [
+        {"label": label, "href": POSTBOX + "?x=p%d" % n, "marked": n == selected,
+         "classes": ["pill"]} for n, label in enumerate(labels)]}
+
+
+def test_a_filter_row_marked_beside_an_account_row_marking_none_is_never_the_account_row():
+    """A row filtering the list marks its current link the way a switcher
+    does, beside an account row that marks none (review of #169)."""
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 0, "bars": [
+        _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel"),
+        _plain("Alle", "Ungelesen", "Gelesen", selected=0)]}
+    # The same rows with names in the filter's place are read, so the
+    # refusal below is the filter words' alone.
+    named = {**answer, "bars": [answer["bars"][0],
+                                _plain("Dora Beispiel", "Emil Beispiel", "Finn Beispiel",
+                                       selected=0)]}
+    site.set_marked_row_opt_in(True)
+    assert site._tabs_or_why(TabsPage(named))[1] == ""
+    site.remember_home("")
+    site.set_marked_row_opt_in(True)
+    bar, why = site._tabs_or_why(TabsPage(answer))
+    assert bar is None and why == "the Postbox shows more than one row of account tabs"
+    assert site.rows_passed_over() == 0
+
+
+def test_the_census_describes_the_row_a_run_reads_among_several():
+    site.remember_home("")
+    site.set_marked_row_opt_in(True)
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 2, "bars": [
+        _plain("Ana Beispiel", "Ben Beispiel"),
+        _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel", selected=1)]}
+    census = site._tab_census(TabsPage(answer))
+    assert census["account_tabs"] == 3 and census["account_tab_selected_told"] is True
+    assert site.rows_passed_over() == 0
+    bar, why = site._tabs_or_why(TabsPage(answer))
+    assert why == "" and bar["selected"] == 1
+    assert site.rows_passed_over() == 1
+    site.remember_home("")
+    assert site.rows_passed_over() == 0
+
+
+@pytest.mark.parametrize("button_rows", [1, None])
+def test_a_row_of_buttons_beside_two_rows_leaves_none_chosen(button_rows):
+    """A row drawn as ing-buttons is counted apart and never read, so a
+    page showing one, or whose buttons were not counted, is not chosen
+    from (review of #169)."""
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 2,
+              "buttonRows": button_rows, "scripts": 0, "bars": [
+                  _plain("Ana Beispiel", "Ben Beispiel"),
+                  _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel", selected=1)]}
+    if button_rows is None:
+        answer["buttons"] = None
+    bar, why = site._tabs_or_why(TabsPage(answer))
+    assert bar is None and why == "the Postbox shows more than one row of account tabs"
+
+
+@pytest.mark.parametrize("label,filter_label", [
+    ("2024-2025", True), ("2024/25", True), ("24/25", True), ("2024\u20132025", True),
+    ("2024", True), ("Alle 2024-2025", True), ("Ana Beispiel", False),
+    ("Ana 2024-2025", False)])
+def test_a_year_or_a_year_range_is_a_filter_token(label, filter_label):
+    assert site._is_filter_label(label) is filter_label
+
+
+def test_a_row_of_year_ranges_is_never_the_account_row():
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 0, "bars": [
+        _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel"),
+        _plain("2023-2024", "2024/25", "24/25", selected=0)]}
+    site.remember_home("")
+    site.set_marked_row_opt_in(True)
+    bar, why = site._tabs_or_why(TabsPage(answer))
+    assert bar is None and why == "the Postbox shows more than one row of account tabs"
+
+
+def test_the_census_reads_no_row_that_discover_would_then_refuse():
+    """A row marked alone but holding two alike names is refused by
+    Discover, so the census reads none (review of #169)."""
+    site.remember_home("")
+    site.set_marked_row_opt_in(True)
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 0, "bars": [
+                  _plain("Ana Beispiel", "Ben Beispiel"),
+                  _plain("Ana Beispiel", "Ana Beispiel", "Cem Beispiel", selected=1)]}
+    try:
+        census = site._tab_census(TabsPage(answer))
+        assert census["account_tabs"] == 0 and census["account_tab_selected_told"] is None
+        assert site._tabs_or_why(TabsPage(answer)) == (None, "two account tabs carry the same name")
+    finally:
+        site.remember_home("")
+
+
+def test_a_second_row_with_two_links_marked_leaves_none_chosen():
+    """A row whose selection cannot be told, two links marked, may hold
+    accounts, so it is never passed over (review of #169)."""
+    site.remember_home("")
+    site.set_marked_row_opt_in(True)
+    two = _plain("Dora Beispiel", "Emil Beispiel", "Finn Beispiel", selected=0)
+    two["tabs"][1]["marked"] = True
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 0, "bars": [
+                  _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel", selected=1), two]}
+    try:
+        bar, why = site._tabs_or_why(TabsPage(answer))
+        assert bar is None and why == "the Postbox shows more than one row of account tabs"
+    finally:
+        site.remember_home("")
