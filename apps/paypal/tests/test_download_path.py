@@ -107,7 +107,6 @@ def _app(tmp_path, monkeypatch, handed=None):
     app._reports = None
     app._unlisted = None
     app._listing_cut_short = False
-    app._reports_whole = False
     failures = []
     app.page = lambda: object()
     app.check_session = lambda page: None
@@ -117,7 +116,7 @@ def _app(tmp_path, monkeypatch, handed=None):
     app._delay = lambda *a, **kw: None
     app._already_done = lambda doc: False
     app.write_failure = lambda *a, **kw: failures.append(a)
-    app._business_view = lambda page: SimpleNamespace(listed=True, whole=True)
+    app._business_view = lambda page: SimpleNamespace(listed=True, whole=True, verified=True)
     pressed = []
 
     def request(page, ref, view, rivals=()):

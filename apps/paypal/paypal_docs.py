@@ -210,9 +210,6 @@ class App:
         self._reports = None
         self._unlisted = None
         self._listing_cut_short = False
-        # Whether this run has seen the reports list to its end, so a
-        # statement is never pressed for from a list read in part.
-        self._reports_whole = False
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -609,8 +606,9 @@ class App:
             raise SystemExit(0)
 
     def _say_cut_short(self) -> None:
-        print("\nPayPal's list said more statements follow, and this app could not")
-        print("page to them, so this run stops here rather than finish. Everything")
+        print("\nPayPal's list was not read to its end, since more statements follow that")
+        print("this app could not page to, or a report on it could not be read, so")
+        print("this run stops here rather than finish. Everything")
         print("it saved is kept. Run Diagnose and attach the file it writes to the")
         print("PayPal issue on GitHub.")
 
@@ -647,14 +645,21 @@ class App:
             self.write_failure("read the statements list", "the list never arrived")
             raise SystemExit(0)
         business = isinstance(docs, site.Listing)
-        if business and not docs.whole:
-            # A list read in part is never recorded, whichever page it came
-            # from, since a run would then download what came and stop after.
+        if business and (not docs.whole or docs.unread):
+            # A list read in part, or holding a report this app could not
+            # read, is never recorded, whichever page it came from, since a
+            # run would then download what came and stop after.
             self._business = True
             self._reports = docs.view
             self._listing_cut_short = True
             self._say_business_listing(docs)
-            self.write_failure("read the statements list", "the list was cut short")
+            if docs.unread:
+                self.stats["failed"] += len(docs.unread)
+                self.write_failure("read the statements list", "a row could not be read",
+                                   postmortem={"rows": sum(docs.counts.values()),
+                                               "unread": docs.unread[:20]})
+            else:
+                self.write_failure("read the statements list", "the list was cut short")
             self._stop_if_cut_short()
         for r in docs:
             n_new += self._record_rawdoc(r, site.REPORTS_PAGE if business else site.BILLING_URL)
@@ -664,15 +669,7 @@ class App:
             self._business = True
             self._reports = docs.view
             self._listing_cut_short = not docs.whole
-            self._reports_whole = docs.whole
             self._say_business_listing(docs)
-            if docs.unread:
-                # Refused rather than guessed past, and written down, so the
-                # run does not finish clean with a statement it never read.
-                self.stats["failed"] += len(docs.unread)
-                self.write_failure("read the statements list", "a row could not be read",
-                                   postmortem={"rows": sum(docs.counts.values()),
-                                               "unread": docs.unread[:20]})
         # The whole list is in, unless it said more follow and this run could
         # not page to them, and only then may a Resume that carries on from it
         # call the run finished (paperpull_core.listing).
@@ -894,23 +891,32 @@ class App:
         return same_day, near
 
     def _whole_reports(self, page, view):
-        """The list the press is made from, once this run has seen it to its
-        end. A list that says more follows is paged through on a load of its
-        own, and when it cannot be read whole nothing is pressed for, from
-        this page or beyond it, and ReportsCutShort stops the run as a list
-        that did not end whole. The list is then loaded again at its first
-        page for the presses."""
-        if self._reports_whole or view.whole:
-            self._reports_whole = True
+        """The list the press is made from, checked as it is now. Every load
+        is read to its end, whatever an earlier one said, since a list that
+        was whole once can say more follows the next time. A list that says
+        more follows is paged through on a load of its own, and when it
+        cannot be read whole, or holds a report this app cannot read,
+        nothing is pressed for, from this page or beyond it, and
+        ReportsCutShort stops the run as a list that did not end whole. The
+        list is then loaded again at its first page for the presses, and
+        that load must still say what the one paged through said."""
+        if getattr(view, "verified", False):
+            return view
+        if view.whole and not site.listing_of(view).unread:
+            view.verified = True
             return view
         probe = site.open_reports(page)
-        if not (probe.listed and site.read_through(page, probe)):
+        if not (probe.listed and site.read_through(page, probe)
+                and not site.listing_of(probe).unread):
             raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen)
-        self._reports_whole = True
-        self._reports = site.open_reports(page)
-        if not self._reports.listed:
-            raise site.why_unlisted(page, self._reports)
-        return self._reports
+        again = site.open_reports(page)
+        if not again.listed:
+            raise site.why_unlisted(page, again)
+        if again.pages[0] != probe.pages[0]:
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
+        again.verified = True
+        self._reports = again
+        return again
 
     def _take_business(self, page, doc: Document, ref, out_path) -> Optional[bool]:
         """One business statement, pressed for in its own row and taken by the

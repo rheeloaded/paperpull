@@ -220,7 +220,11 @@ def test_a_control_that_shows_next_but_is_named_otherwise_is_never_pressed(el):
     {"tag": "input", "type": "image"},
     {"tag": "button", "type": "button", "formAttr": True},  # names a form of its own
     {"tag": "a", "type": None, "href": "https://evil.test/reports/next"},
-    {"tag": "a", "type": None, "href": "//evil.test/next"},
+    {"tag": "a", "type": None, "href": "https://outside.example/next"},   # ///outside.example/next
+    {"tag": "a", "type": None, "href": "https://outside.example/"},       # \\\\outside.example
+    {"tag": "button", "type": "invalid", "inForm": True},
+    {"tag": "button", "type": "reset", "inForm": True},
+    {"tag": "button", "type": "", "inForm": True},
     {"tag": "a", "type": None, "href": "javascript:void(0)"},
     {"tag": "a", "type": None, "href": "http://www.paypal.com/reports/next"},
 ])
@@ -232,7 +236,7 @@ def test_a_next_control_that_would_submit_a_form_or_leave_paypal_is_never_presse
 @pytest.mark.parametrize("press", [
     {"tag": "button", "type": "button", "inForm": True},
     {"tag": "button", "type": None, "inForm": False},
-    {"tag": "a", "type": None, "href": "/reports/accountStatements?page=2"},
+    {"tag": "button", "type": "invalid", "inForm": False},
     {"tag": "a", "type": None, "href": "https://www.paypal.com/reports/accountStatements?page=2"},
 ])
 def test_a_plain_next_control_is_still_pressed(press):
@@ -424,6 +428,12 @@ def test_diagnose_keeps_this_apps_own_categories_for_a_report_and_none_of_the_pa
     {"data": {"statements": ["x"]}},
     {"data": {"statements": {"a": 1}}},
     {"data": ["x"]},
+    {"data": {"statements": [{"year": "2031", "details": [{"date": "20310201"}]},
+                             {"year": "2030"}]}},                       # details missing
+    {"data": {"statements": [{"year": "2031", "details": [{"date": "20310201"}]},
+                             {"year": "2030", "details": None}]}},       # details null
+    {"data": {"statements": [{"year": ["x"], "details": [{"date": "20310201"}]}]}},
+    {"data": {"statements": [{"year": "2031", "details": [{"date": 20310201}]}]}},
 ])
 def test_a_monthly_row_this_app_cannot_read_stops_the_run_and_never_falls_back(reports, body):
     with pytest.raises(site.ListUnread):
@@ -449,18 +459,20 @@ def test_a_monthly_list_that_cannot_be_read_stops_discover_with_a_failure_file(
 # -- the download path checks the list is whole -------------------------------
 
 class _Reopened:
-    """Stands in for the reports list the download path reopens."""
+    """Stands in for the reports list the download path reopens. Each load
+    answers `loads` in turn (a list of (reports, more))."""
 
-    def __init__(self, monkeypatch, *, more, pages_forward):
+    def __init__(self, monkeypatch, loads, pages_forward=False):
         self.opened = 0
-        self.more_after = more
+        self.loads = list(loads)
         self.paged = pages_forward
         monkeypatch.setattr(site, "open_reports", self.open)
         monkeypatch.setattr(site, "more_reports", self.more)
 
     def open(self, page, wait_ms=None):
         self.opened += 1
-        return _view(READY, more=self.more_after)
+        rows, more = self.loads[min(self.opened - 1, len(self.loads) - 1)]
+        return _view(*rows, more=more)
 
     def more(self, page, view):
         if not self.paged:
@@ -470,32 +482,58 @@ class _Reopened:
 
 
 def _app_for_download(tmp_path, monkeypatch):
-    app = _app(tmp_path, monkeypatch, [])
-    return app
+    return _app(tmp_path, monkeypatch, [])
 
 
 @pytest.mark.parametrize("on_first_page", [True, False])
 def test_a_reopened_list_that_cannot_be_paged_to_its_end_stops_before_any_download(
         tmp_path, monkeypatch, on_first_page):
     app = _app_for_download(tmp_path, monkeypatch)
-    _Reopened(monkeypatch, more=True, pages_forward=False)
+    _Reopened(monkeypatch, [([READY], True)])
     view = _view(READY if on_first_page else PENDING, more=True)
     with pytest.raises(site.ReportsCutShort):
         app._whole_reports(_Footer(), view)
-    assert app._reports_whole is False
 
 
 def test_a_reopened_list_paged_to_its_end_is_loaded_again_at_its_first_page(
         tmp_path, monkeypatch):
     app = _app_for_download(tmp_path, monkeypatch)
-    gate = _Reopened(monkeypatch, more=True, pages_forward=True)
+    gate = _Reopened(monkeypatch, [([READY], True)], pages_forward=True)
     got = app._whole_reports(_Footer(), _view(READY, more=True))
-    assert app._reports_whole and gate.opened == 2 and len(got.pages) == 1
+    assert gate.opened == 2 and len(got.pages) == 1 and got.verified
 
 
-def test_a_list_already_whole_is_not_opened_again(tmp_path, monkeypatch):
+def test_a_reload_that_says_more_follows_is_checked_though_an_earlier_load_was_whole(
+        tmp_path, monkeypatch):
+    """Discovery read every page. The list reloaded for the download says
+    more follows and its next page cannot be reached, so nothing is pressed."""
     app = _app_for_download(tmp_path, monkeypatch)
-    gate = _Reopened(monkeypatch, more=False, pages_forward=False)
+    whole_before = _view(READY, more=False)
+    assert whole_before.whole
+    _Reopened(monkeypatch, [([READY], True)])
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), _view(READY, more=True))     # the reloaded one
+
+
+def test_a_reload_that_changed_between_the_check_and_the_press_is_refused(
+        tmp_path, monkeypatch):
+    app = _app_for_download(tmp_path, monkeypatch)
+    _Reopened(monkeypatch, [([READY], True), ([PENDING], True)], pages_forward=True)
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), _view(READY, more=True))
+
+
+def test_a_list_holding_a_report_that_cannot_be_read_is_not_pressed_from(
+        tmp_path, monkeypatch):
+    app = _app_for_download(tmp_path, monkeypatch)
+    _Reopened(monkeypatch, [([READY, dict(READY, id="r9", reportStatus="Zorvex")], False)])
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), _view(READY, dict(READY, id="r9", reportStatus="Zorvex")))
+
+
+def test_a_list_already_whole_and_readable_is_not_opened_again(tmp_path, monkeypatch):
+    app = _app_for_download(tmp_path, monkeypatch)
+    gate = _Reopened(monkeypatch, [([READY], False)])
     view = _view(READY, more=False)
     assert app._whole_reports(_Footer(), view) is view and gate.opened == 0
 
@@ -503,7 +541,7 @@ def test_a_list_already_whole_is_not_opened_again(tmp_path, monkeypatch):
 def test_the_run_stops_as_a_list_cut_short_when_a_download_meets_one(
         tmp_path, monkeypatch, capsys):
     app = _app_for_download(tmp_path, monkeypatch)
-    _Reopened(monkeypatch, more=True, pages_forward=False)
+    _Reopened(monkeypatch, [([READY], True)])
     monkeypatch.setattr(paypal_docs.App, "_business_view",
                         lambda self, page: _view(READY, more=True))
     monkeypatch.setattr(paypal_docs.App, "_on_its_site", lambda self: _Footer())
@@ -575,3 +613,54 @@ def test_a_file_that_cannot_be_read_back_is_logged_by_its_type_only(monkeypatch,
         assert site.taken_from_the_page(object(), tmp_path / "s.pdf") is None
     assert "PermissionError" in caplog.text
     assert "Zorvexquill" not in caplog.text and "denied" not in caplog.text
+
+
+def test_a_row_that_cannot_be_read_beside_a_readable_one_records_nothing_and_stops(
+        tmp_path, monkeypatch, capsys):
+    found = site.listing_of(_view(READY, dict(READY, id="r9", reportStatus="Zorvex"), more=False))
+    assert found.whole and found.unread
+    app = _app(tmp_path, monkeypatch, found)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert app.discovery.data == {}
+    assert list((tmp_path / "out").rglob("failure-*.json"))
+    assert "zorvex" not in " ".join(
+        p.read_text("utf-8") for p in (tmp_path / "out").rglob("failure-*.json")).lower()
+
+
+class _Row:
+    def __init__(self, els):
+        self.els = els
+
+    def locator(self, _sel):
+        return _Footer(*self.els)
+
+
+class _Table:
+    def __init__(self, els):
+        self.row = _Row(els)
+
+    def locator(self, _sel):
+        return self
+
+    def nth(self, _i):
+        return self.row
+
+
+@pytest.mark.parametrize("press,asked", [
+    ({"tag": "button", "type": "button", "inForm": False}, True),
+    ({"tag": "button", "type": None, "inForm": True}, False),        # a form's Download submits
+    ({"tag": "button", "type": "invalid", "inForm": True}, False),
+    ({"tag": "button", "type": "button", "formAttr": True}, False),  # backed by a form elsewhere
+    ({"tag": "a", "type": None, "href": "https://outside.example/get"}, False),
+])
+def test_a_row_download_is_pressed_only_when_it_would_not_submit_a_form(
+        monkeypatch, press, asked):
+    monkeypatch.setattr(site, "_table_drawn", lambda page, wait_ms=0: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: ["Aug 1, 2031 - Aug 31, 2031 Download"])
+    el = _El("Download", **press)
+    page = _Table([el])
+    page.url = "https://www.paypal.com/reports/accountStatements"
+    ref = site.Period(start="2031-08-01", end="2031-08-31")
+    request, why = site.statement_request(page, ref, _view(READY))
+    assert (request is not None) is asked, why

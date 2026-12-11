@@ -70,7 +70,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urlparse
 
 from paperpull_core import shared_folder
 from paperpull_core import intake
@@ -556,9 +556,11 @@ def statements_in(answer: dict) -> List[dict]:
 
 def unread_in(answer) -> int:
     """How many parts of a monthly list answer this app cannot read, a year
-    or a month that is not an object, a month whose date is not a month's
-    key, or a list that is not one. A list that holds one is not known to
-    be whole, so it is never read as the whole list (#284)."""
+    or a month that is not an object, a year with no list of months (a
+    missing or null one included), a field of the wrong type, a month whose
+    date is not a month's key, or a list that is not one. A list that holds
+    one is not known to be whole, so it is never read as the whole list
+    (#284)."""
     data = (answer or {}).get("data")
     if not data:
         return 0
@@ -574,14 +576,15 @@ def unread_in(answer) -> int:
         if not isinstance(y, dict):
             bad += 1
             continue
+        if not isinstance(y.get("year", ""), (str, int)):
+            bad += 1
         months = y.get("details")
-        if months is None:
-            continue
         if not isinstance(months, list):
             bad += 1
             continue
         for m in months:
-            if not isinstance(m, dict) or not month_of(str(m.get("date") or "")):
+            if (not isinstance(m, dict) or not isinstance(m.get("date"), str)
+                    or not month_of(m["date"])):
                 bad += 1
     return bad
 
@@ -1249,6 +1252,8 @@ class Reports:
         self.seen = 0
         self.unread = 0
         self.forward = 0
+        # Set once the list this view holds has been paged to its end.
+        self.verified = False
 
     @property
     def listed(self) -> bool:
@@ -1361,7 +1366,7 @@ def next_reports_page(page) -> bool:
                 continue
             if not is_next_page_control(*read_twice(el)):
                 continue
-            if not is_plain_press(el, page.url or ""):
+            if not is_plain_press(el):
                 continue
             el.click()
             page.wait_for_timeout(500)
@@ -1372,15 +1377,20 @@ def next_reports_page(page) -> bool:
 
 
 PRESS_JS = """(e) => ({tag: e.tagName.toLowerCase(), type: e.getAttribute('type'),
-  inForm: !!e.closest('form'), formAttr: e.hasAttribute('form'),
-  href: e.getAttribute('href')})"""
+  inForm: !!(e.form || e.closest('form')), formAttr: e.hasAttribute('form'),
+  href: typeof e.href === 'string' ? e.href : null})"""
 
 
-def is_plain_press(el, here: str = "") -> bool:
-    """Whether pressing a control only moves about the page. Refused is a
-    control that would submit a form, a button of no type or of type submit
-    inside one, a submit or image input, or anything whose form attribute
-    names a form, and a link whose address is not on a host this app allows
+def is_plain_press(el) -> bool:
+    """Whether pressing a control only moves about the page, the one guard
+    for every control this app presses on PayPal, the next-page control and
+    a row's Download alike. Refused is a control that would submit a form:
+    a button whose type is not button, a missing one or reset or any value
+    a browser does not know all counting as submit, when it is inside a form
+    or has a form attribute, a submit or image input, and anything with a
+    form attribute. A link is refused unless the address the browser
+    resolved for it (its href property, which reads backslashes and extra
+    slashes as the browser does) is on a host this app allows
     (is_safe_url). A control this cannot read is refused."""
     try:
         got = el.evaluate(PRESS_JS)
@@ -1392,17 +1402,13 @@ def is_plain_press(el, here: str = "") -> bool:
     tag = str(got.get("tag") or "")
     if got.get("formAttr"):
         return False
-    if tag == "input" and kind in ("submit", "image", "button", "reset"):
+    if tag == "input" and kind in ("submit", "image", "reset"):
         return False
-    if tag == "button" and kind in ("", "submit") and got.get("inForm"):
+    if tag == "button" and kind != "button" and got.get("inForm"):
         return False
     href = got.get("href")
     if href not in (None, ""):
-        try:
-            where = urljoin(here, str(href))
-        except ValueError:
-            return False
-        return is_safe_url(where)
+        return is_safe_url(str(href))
     return True
 
 
@@ -1672,7 +1678,8 @@ def statement_request(page, ref: Period, view: Reports,
     except Exception:
         count = 0
     found = [controls.nth(j) for j in range(count)
-             if is_download_control(*read_twice(controls.nth(j)))]
+             if is_download_control(*read_twice(controls.nth(j)))
+             and is_plain_press(controls.nth(j))]
     if len(found) != 1:
         return None, (NO_CONTROL if not found else MANY_CONTROLS)
     control = found[0]
@@ -1686,7 +1693,7 @@ def statement_request(page, ref: Period, view: Reports,
         # can be given another label.
         if choose_row(_drawn_rows(page), ref)[:2] != (chosen, level):
             raise RuntimeError("the rows no longer choose this statement's row")
-        if not is_download_control(*read_twice(control)):
+        if not is_download_control(*read_twice(control)) or not is_plain_press(control):
             raise RuntimeError("the control no longer reads as its Download")
         control.click(timeout=8000)
 
