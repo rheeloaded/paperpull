@@ -565,7 +565,11 @@ class App:
         report left alone, so nothing is skipped without a word."""
         counts = found.counts
         rows = sum(counts.values())
-        print(f"\nPayPal's list of business statements held {rows} report(s).")
+        if found.on_request:
+            print("\nPayPal keeps no monthly statements list for this account. Its reports")
+            print(f"page held {rows} report(s).")
+        else:
+            print(f"\nPayPal's list of business statements held {rows} report(s).")
         print(f"  {counts.get(site.READY, 0)} ready PDF statement(s) this app takes.")
         if counts.get(site.OTHER_TYPE):
             print(f"  {counts[site.OTHER_TYPE]} in another kind of file, like CSV, left alone.")
@@ -585,6 +589,12 @@ class App:
         if not found.whole:
             print("  PayPal said more of the list follows, and this app could not page")
             print("    to it with the list's own next-page control.")
+        if found.on_request:
+            print("  PayPal makes these statements on request on its reports page,")
+            print("    paypal.com/reports/accountStatements. A month not listed there has")
+            print("    not been made yet. To get it, request it on that page yourself, wait")
+            print("    until PayPal shows it as ready, then run this again. This app never")
+            print("    asks PayPal for one, and finding none is not a failure.")
 
     def _stop_if_cut_short(self) -> None:
         """A run that read only part of PayPal's list did not finish, and must

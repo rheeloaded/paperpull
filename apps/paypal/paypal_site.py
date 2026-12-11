@@ -108,6 +108,8 @@ STATEMENTS_PAGE = BASE + "/myaccount/statements/monthly"
 LIST_API = BASE + "/myaccount/statements/api/statements"
 DOWNLOAD_PATH = "/myaccount/statements/api/statements/download"
 REPORT_TYPE = "standard"
+# The answers that say a list is not there at all, as against one that failed.
+LIST_ABSENT_STATUSES = (404, 410)
 BILLING_URL = STATEMENTS_PAGE  # the orchestrator records it as each document's source
 URLS = {
     "home": BASE + "/myaccount/summary",
@@ -345,6 +347,15 @@ class ListRefused(SessionExpired):
     place that stops on one stops on this too."""
 
 
+class ListAbsent(ListRefused):
+    """The list's address answered that there is no such list, a 404 or a
+    410, or answered in JSON with no "data" in it at all. Some personal
+    accounts keep no monthly list and have their statements made on request
+    on the reports page instead (#284). A ListRefused still, so PayPal's own
+    error page in the tab, the one other reason for a refusal, is checked
+    first and wins (unavailable_from)."""
+
+
 def unavailable_from(page, err) -> str:
     """Where PayPal's own error page is, as error_page() says it, when `err`
     from asking the list or a statement could be that page's doing, and ""
@@ -540,7 +551,11 @@ def statements_in(answer: dict) -> List[dict]:
 def list_statements(page) -> List[dict]:
     r = _get(page, LIST_API)
     answer = r.get("json")
-    if not isinstance(answer, dict) or "data" not in answer:
+    if r.get("status") in LIST_ABSENT_STATUSES:
+        raise ListAbsent("PayPal has no monthly statements list for this account")
+    if isinstance(answer, dict) and "data" not in answer:
+        raise ListAbsent("PayPal's monthly statements list holds no statements field")
+    if not isinstance(answer, dict):
         raise ListRefused("PayPal answered the statements list with another page")
     return statements_in(answer)
 
@@ -590,12 +605,38 @@ def collect_download_docs(page) -> List[RawDoc]:
     # a page that drew a notice but whose list still comes is read as it
     # always was. Only a list that did not come is put down to that page.
     try:
-        return _listed(page)
+        found = _listed(page)
     except (SessionExpired, PlaywrightError) as e:
         where = unavailable_from(page, e)
         if where:
             raise PageUnavailable(where) from None
-        raise
+        if not isinstance(e, ListAbsent):
+            raise
+        return _from_reports_page(page, e)
+    return found or _from_reports_page(page, None)
+
+
+def _from_reports_page(page, absent: Optional[Exception]):
+    """The statements a personal account keeps on the reports page, for an
+    account whose monthly list is absent or empty (#284). PayPal makes them
+    there on request, and this app never asks for one, so a page with none
+    ready is nothing found and not a failure. A sign-in page or a security
+    check stops the run as it always does. Any other page that does not
+    answer leaves the run as it was before, the empty list as it was, or
+    the absent list's own stop."""
+    try:
+        got = business_statements(page)
+    except SessionExpired:
+        if looks_signed_out(page) or detect_security_challenge(page):
+            raise
+    except (ReportsUnread, SentElsewhere, PlaywrightError) as e:
+        log.info("the reports page did not answer: %s", type(e).__name__)
+    else:
+        got.on_request = True
+        return got
+    if absent is not None:
+        raise absent
+    return []
 
 
 def parse_href(href: str) -> str:
@@ -1289,6 +1330,9 @@ class Listing(list):
         self.counts = dict(counts or {})
         self.unread = list(unread)
         self.view = view
+        # Read from the reports page of a personal account whose monthly
+        # list is absent or empty, where PayPal makes a statement on request.
+        self.on_request = False
 
 
 def listing_of(view: Reports) -> Listing:
