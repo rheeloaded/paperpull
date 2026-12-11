@@ -244,6 +244,7 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
     invoices = {}
     seen = []
     legacy = 0
+    other = 0
     _RUN.clear()
     for n in range(1, MAX_PAGES + 1):
         rows, has_next = _history_page(page, account, n)
@@ -262,8 +263,11 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
                 legacy += 1
                 continue
             if source != "stripe":
-                raise ListStopped("Cloudflare returned an invoice with an unrecognized billing source",
-                                  kind="billing source not read")
+                # A billing source this app has not met. Left and counted,
+                # like the older one, so one such row does not stop a list
+                # whose other invoices can be saved (#297).
+                other += 1
+                continue
             invoice_id, number, occurred = (row.get(k) or "" for k in ("invoice_id", "receipt_id", "occurred_at"))
             if (not isinstance(invoice_id, str) or not INVOICE_ID.fullmatch(invoice_id)
                     or not isinstance(number, str)
@@ -291,7 +295,7 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
         if not has_next:
             if _account(page.url) != account:
                 raise ListStopped("The selected Cloudflare account changed.", kind="account changed")
-            _RUN.update(page=page, account=tag, invoices=invoices, legacy=legacy)
+            _RUN.update(page=page, account=tag, invoices=invoices, legacy=legacy, other=other)
             return tag, invoices
         seen.append(rows)
         page.wait_for_timeout(350)
@@ -309,6 +313,12 @@ def legacy_count() -> int:
     """How many invoices of Cloudflare's older billing the last whole list
     held, none of which this app saves. Nought after a list that stopped."""
     return int(_RUN.get("legacy", 0))
+
+
+def other_source_count() -> int:
+    """How many invoices of a billing source this app does not know the last
+    whole list held, none of which it saves. Nought after a list that stopped."""
+    return int(_RUN.get("other", 0))
 
 
 def _printed_number(text: str, number: str) -> bool:

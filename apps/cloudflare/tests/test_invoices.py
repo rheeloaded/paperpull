@@ -213,7 +213,16 @@ def test_a_mixed_history_still_lists_stripe_invoices_on_all_pages():
     assert len(site.collect_download_docs(page)) == 2
 
 
-@pytest.mark.parametrize("malformed", [{"source": None}, {"source": "strpie"}, {"invoice_id": None}])
+@pytest.mark.parametrize("source", [None, "strpie", "paddle", 7])
+def test_an_invoice_of_another_billing_source_is_counted_and_the_rest_saved(source):
+    page = Page()
+    page.pages[1] = ([{"type": "invoice", "source": source}, entry(FIRST)], True)
+    assert len(site.collect_download_docs(page)) == 2
+    assert site.other_source_count() == 1
+    assert site.legacy_count() == 0
+
+
+@pytest.mark.parametrize("malformed", [{"invoice_id": None}])
 def test_does_not_silently_skip_an_unreadable_invoice(malformed):
     page = Page()
     page.pages[1] = ([entry(FIRST) | malformed], False)
@@ -316,6 +325,19 @@ def test_legacy_invoices_the_app_does_not_save_are_counted_and_said(tmp_path, mo
     said = capsys.readouterr().out
     assert "3 older Cloudflare invoices" in said and "not saved" in said, said
     assert site.legacy_count() == 3
+
+
+def test_invoices_of_another_billing_source_are_said_not_saved(tmp_path, monkeypatch, capsys):
+    page = Page()
+    page.pages[1] = ([{"type": "invoice", "source": "paddle"}, entry(FIRST)], True)
+    page.pages[2] = ([entry(SECOND), {"type": "invoice", "source": "other"}], False)
+    app = _app(tmp_path, monkeypatch)
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    capsys.readouterr()
+    assert app.cmd_discover(quiet=True) == 2
+    said = capsys.readouterr().out
+    assert "2 Cloudflare invoices from a billing system PaperPull does not know" in said, said
+    assert "paddle" not in said
 
 
 def test_a_history_with_no_legacy_invoice_says_nothing_of_them(tmp_path, monkeypatch, capsys):
