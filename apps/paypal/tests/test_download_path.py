@@ -107,6 +107,7 @@ def _app(tmp_path, monkeypatch, handed=None):
     app._reports = None
     app._unlisted = None
     app._listing_cut_short = False
+    app._reports_whole = False
     failures = []
     app.page = lambda: object()
     app.check_session = lambda page: None
