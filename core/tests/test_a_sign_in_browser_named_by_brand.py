@@ -611,3 +611,19 @@ def test_null_is_auto_as_a_missing_value_is(value, monkeypatch, tmp_path):
     launched = machine(monkeypatch, [(browser.EDGE, "/x/msedge"), (browser.CHROME, "/x/chrome")])
     assert browser.open_signin_browser(tmp_path / "p", PORT, URL, mode=value) == browser.EDGE
     assert folder_of(launched[0]) == (tmp_path / "p").resolve()
+
+
+# -- #302: the brands the panel offers are the ones installed here ---------
+
+def test_installed_brands_are_the_brands_a_sign_in_would_find(monkeypatch):
+    monkeypatch.setattr(browser, "_real_browsers", lambda: [
+        (browser.CHROME, "/usr/bin/chromium"), (browser.OPERA, "/usr/bin/opera"),
+        (browser.EDGE, "/usr/bin/microsoft-edge"), (browser.CHROME, "/usr/bin/google-chrome")])
+    assert browser.installed_brands() == ["edge", "chrome", "opera"]
+    for brand in browser.installed_brands():
+        assert browser.browser_candidates(mode=brand), brand
+
+
+def test_with_no_browser_installed_no_brand_is_offered(monkeypatch):
+    monkeypatch.setattr(browser, "_real_browsers", lambda: [])
+    assert browser.installed_brands() == []

@@ -924,8 +924,23 @@ download a private copy of Chromium instead, and asks first.
 
 ### Can I choose the browser it signs in with?
 
-Yes, with the `"browser"` setting in each provider's `config.json`. To sign
-in with Google Chrome on a computer that also has Edge, put this line in it.
+Yes. In the panel, **Settings** has a **Sign-in browser** choice for every
+provider, Automatic or any of Edge, Chrome, Brave, Vivaldi and Opera that
+is installed on this computer. To choose one for a single provider, or one
+person on it, use **Sign-in browser** in its **More** menu, where **Same as
+Settings** follows the choice in Settings again. A provider with a browser
+of its own keeps it when Settings changes, and so does one whose
+`config.json` already named a browser by hand, which Settings lists rather
+than overwrites. Providers and people added later start with the choice in
+Settings. Before you save, the panel says that a newly chosen browser costs
+one more sign-in, and after it, when a browser window is still open on a
+provider's sign-in port, that the window is to be closed first.
+
+Either way the panel writes the `"browser"` setting into each provider's
+`config.json`, a copy of the old file kept in its Backups folder, so the
+command line reads the same choice. You can also set it there yourself. To
+sign in with Google Chrome on a computer that also has Edge, put this line
+in it.
 
 ```json
 "browser": "chrome"
@@ -950,7 +965,8 @@ When a browser is already open on the provider's port, the sign-in uses it.
 Edge can be told from the others there, so with `"browser": "chrome"` and
 Edge on the port the sign-in asks you to close Edge, but Chrome, Brave,
 Vivaldi and Opera all answer alike and are not told apart. On PaperPull
-Server only Chrome is there, so `auto` and `chrome` open the same window.
+Server only Chrome is there, so `auto` and `chrome` open the same window,
+and the panel offers no choice.
 
 ### Will it download the same document twice?
 

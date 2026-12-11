@@ -415,6 +415,15 @@ def browser_setting(value) -> Optional[str]:
     return word if word in BROWSER_VALUES else None
 
 
+def installed_brands() -> List[str]:
+    """The brands of BRANDS installed on this computer, as the setting names
+    them and in BRANDS' order, for the panel to offer (#302). A brand is
+    installed when a sign-in set to it would find it (browser_candidates),
+    so on Linux a distro Chromium counts as chrome there too."""
+    names = {name for name, _path in _real_browsers()}
+    return [key for key, name in BRANDS.items() if name in names]
+
+
 def _may_fetch(mode: str) -> bool:
     """Whether a sign-in set to `mode` may be offered the bundled Chromium.
     Only auto and bundled may. Installed and a named brand never are."""

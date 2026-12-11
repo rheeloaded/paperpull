@@ -1,0 +1,242 @@
+"""The sign-in browser, chosen in the panel (#302).
+
+Settings chooses one for every account that follows it, an account's More
+menu one for that account alone, and either is written into the account's
+config as its "browser" setting (#222), so the command line and a run read
+the same one. The panel's settings keep only Settings' choice and which
+accounts have one of their own. A value a config names that Settings never
+wrote, one set by hand, is kept and listed as that account's own. Only the
+values the setting already takes are accepted. Not on PaperPull Server.
+
+The endpoints are called directly, the way the rest of this suite does.
+Every folder is a throwaway one under tmp_path, and every name is invented.
+"""
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+app_module = pytest.importorskip("app")
+pytest.importorskip("fastapi")
+from fastapi import HTTPException            # noqa: E402
+
+
+class _Req:
+    def __init__(self, body):
+        self._body = body
+
+    async def json(self):
+        return self._body
+
+
+def install(root: Path, name: str, accounts=("primary",), browser=None) -> Path:
+    d = root / name
+    d.mkdir(parents=True)
+    for account in accounts:
+        cfg_name = "config.json" if account == "primary" else "config.%s.json" % account
+        cfg = {"output_dir": ".", "cdp_url": "http://127.0.0.1:%d" % (9400 + len(account))}
+        if browser is not None:
+            cfg["browser"] = browser
+        (d / cfg_name).write_text(json.dumps(cfg), encoding="utf-8")
+    return d
+
+
+@pytest.fixture
+def apps(tmp_path, monkeypatch):
+    root = tmp_path / "PaperPull"
+    found = {"Chase Statements": install(root, "Chase Statements", ("primary", "spouse")),
+             "Target Receipts": install(root, "Target Receipts"),
+             "Amex Statements": install(root, "Amex Statements", browser="bundled")}
+    metas = {name: {"name": name, "dir": str(d), "accounts": app_module._accounts(d)}
+             for name, d in found.items()}
+    monkeypatch.setattr(app_module, "discover_apps", lambda: metas)
+    monkeypatch.setattr(app_module, "_SAMPLE", None)
+    monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
+    monkeypatch.setattr(app_module, "_settings_path",
+                        lambda: tmp_path / "panel" / "settings.json")
+    from paperpull_core import browser
+    monkeypatch.setattr(browser, "installed_brands", lambda: ["edge", "chrome"])
+    monkeypatch.setattr(browser, "debug_port_holder", lambda port, timeout=1.5: None)
+    return found
+
+
+def save(value):
+    return asyncio.run(app_module.api_browser_save(_Req({"browser": value})))
+
+
+def save_account(app, account, value):
+    return asyncio.run(app_module.api_browser_account(
+        _Req({"app": app, "account": account, "browser": value})))
+
+
+def browser_of(d: Path, name="config.json"):
+    return json.loads((d / name).read_text(encoding="utf-8")).get("browser")
+
+
+def test_the_choices_are_automatic_and_the_brands_installed_here(apps):
+    got = app_module.api_browser()
+    assert got["browser"] == "auto"
+    assert [c["value"] for c in got["choices"]] == ["auto", "edge", "chrome"]
+    assert got["choices"][0]["name"] == "Automatic"
+
+
+def test_settings_writes_its_choice_into_every_account_that_follows_it(apps):
+    got = save("chrome")
+    assert got["written"] == 3
+    assert browser_of(apps["Chase Statements"]) == "chrome"
+    assert browser_of(apps["Chase Statements"], "config.spouse.json") == "chrome"
+    assert browser_of(apps["Target Receipts"]) == "chrome"
+    # Each config's copy is kept before it is written.
+    assert list((apps["Target Receipts"] / "Backups").glob("browser-*/config.json"))
+    assert app_module._read_settings()[app_module.BROWSER_KEY] == "chrome"
+    assert app_module.api_browser()["browser"] == "chrome"
+
+
+def test_a_value_set_by_hand_is_kept_and_listed_as_that_accounts_own(apps):
+    got = save("chrome")
+    assert browser_of(apps["Amex Statements"]) == "bundled"
+    assert got["kept"] == ["Amex"]
+    own = app_module.api_browser()["own"]
+    assert [(o["app"], o["browser"]) for o in own] == [("Amex Statements", "bundled")]
+    # And still kept when Settings changes again.
+    save("edge")
+    assert browser_of(apps["Amex Statements"]) == "bundled"
+    assert browser_of(apps["Target Receipts"]) == "edge"
+
+
+def test_an_account_with_one_of_its_own_keeps_it_when_settings_changes(apps):
+    got = save_account("Target Receipts", "primary", "edge")
+    assert got["written"] and not got["follows"]
+    assert browser_of(apps["Target Receipts"]) == "edge"
+    save("chrome")
+    assert browser_of(apps["Target Receipts"]) == "edge"
+    assert browser_of(apps["Chase Statements"]) == "chrome"
+    account = app_module.api_browser(app="Target Receipts", account="primary")["account"]
+    assert account == {"app": "Target Receipts", "account": "primary", "browser": "edge",
+                       "follows": False, "has_config": True}
+
+
+def test_same_as_settings_follows_settings_again(apps):
+    save("chrome")
+    save_account("Chase Statements", "spouse", "edge")
+    got = save_account("Chase Statements", "spouse", "same")
+    assert got["follows"] and got["browser"] == "chrome"
+    assert browser_of(apps["Chase Statements"], "config.spouse.json") == "chrome"
+    save("auto")
+    assert browser_of(apps["Chase Statements"], "config.spouse.json") == "auto"
+
+
+def test_one_persons_choice_leaves_the_other_person_alone(apps):
+    save_account("Chase Statements", "spouse", "edge")
+    assert browser_of(apps["Chase Statements"], "config.spouse.json") == "edge"
+    assert browser_of(apps["Chase Statements"]) is None
+
+
+@pytest.mark.parametrize("value", ["firefox", "/usr/bin/chrome", "", None, 3, ["chrome"], "same"])
+def test_settings_takes_only_a_value_the_setting_takes(apps, value):
+    with pytest.raises(HTTPException) as refused:
+        save(value)
+    assert refused.value.status_code == 400
+    assert "auto" in refused.value.detail and "opera" in refused.value.detail
+    assert app_module.BROWSER_KEY not in app_module._read_settings()
+    assert browser_of(apps["Target Receipts"]) is None
+
+
+@pytest.mark.parametrize("value", ["safari", "Chrome --no-sandbox", "", None])
+def test_an_accounts_choice_takes_only_a_value_the_setting_takes(apps, value):
+    with pytest.raises(HTTPException) as refused:
+        save_account("Target Receipts", "primary", value)
+    assert refused.value.status_code == 400
+    assert browser_of(apps["Target Receipts"]) is None
+
+
+def test_a_value_is_written_as_the_core_reads_it(apps):
+    save_account("Target Receipts", "primary", "  Chrome ")
+    assert browser_of(apps["Target Receipts"]) == "chrome"
+
+
+def test_an_account_the_panel_did_not_find_is_refused(apps):
+    with pytest.raises(HTTPException) as refused:
+        save_account("Target Receipts", "../elsewhere", "chrome")
+    assert refused.value.status_code == 404
+    with pytest.raises(HTTPException):
+        save_account("Nobody Statements", "primary", "chrome")
+
+
+def test_an_account_whose_run_is_going_is_not_changed(apps, monkeypatch):
+    monkeypatch.setitem(app_module._RUNS, ("Target Receipts", "primary"), {"action": "all"})
+    with pytest.raises(HTTPException) as refused:
+        save_account("Target Receipts", "primary", "chrome")
+    assert refused.value.status_code == 409
+    assert browser_of(apps["Target Receipts"]) is None
+
+
+def test_a_window_open_on_the_port_is_said_to_close_first(apps, monkeypatch):
+    from paperpull_core import browser
+    monkeypatch.setattr(browser, "debug_port_holder", lambda port, timeout=1.5: "Edg/131.0")
+    got = save_account("Target Receipts", "primary", "chrome")
+    assert len(got["close_first"]) == 1
+    assert "Close it before the next sign-in" in got["close_first"][0]
+    assert "Target" in got["close_first"][0]
+    many = save("edge")
+    assert len(many["close_first"]) == 2
+    # Nothing is said when the value did not change.
+    assert save_account("Target Receipts", "primary", "chrome")["close_first"] == []
+
+
+def test_nothing_is_said_of_a_port_nobody_holds(apps):
+    assert save_account("Target Receipts", "primary", "chrome")["close_first"] == []
+
+
+@pytest.mark.parametrize("call", [
+    lambda: app_module._desktop_only(),
+])
+def test_the_server_offers_no_choice(apps, monkeypatch, call):
+    monkeypatch.setenv("PAPERPULL_SERVER", "1")
+    monkeypatch.setattr(app_module.server_mode, "enabled", lambda: True)
+    with pytest.raises(HTTPException) as refused:
+        call()
+    assert refused.value.status_code == 404
+
+
+def test_the_routes_are_desktop_only():
+    wanted = {("GET", "/api/browser"), ("POST", "/api/browser"), ("POST", "/api/browser/account")}
+    seen = set()
+    for route in app_module.app.routes:
+        for method in getattr(route, "methods", None) or ():
+            if (method, getattr(route, "path", "")) in wanted:
+                deps = {d.call for d in route.dependant.dependencies}
+                assert app_module._desktop_only in deps, route.path
+                seen.add((method, route.path))
+    assert seen == wanted
+
+
+def test_a_new_install_follows_the_choice_in_settings(apps, tmp_path):
+    cfg = tmp_path / "new" / "config.json"
+    cfg.parent.mkdir()
+    cfg.write_text("{}", encoding="utf-8")
+    app_module._browser_for_new(cfg)
+    assert json.loads(cfg.read_text())  == {}, "nothing chosen in Settings yet"
+    save("edge")
+    app_module._browser_for_new(cfg)
+    assert json.loads(cfg.read_text()) == {"browser": "edge"}
+
+
+def test_a_new_install_on_the_server_is_left_alone(apps, tmp_path, monkeypatch):
+    save("edge")
+    monkeypatch.setattr(app_module.server_mode, "enabled", lambda: True)
+    cfg = tmp_path / "new" / "config.json"
+    cfg.parent.mkdir()
+    cfg.write_text("{}", encoding="utf-8")
+    app_module._browser_for_new(cfg)
+    assert json.loads(cfg.read_text()) == {}
+
+
+def test_a_choice_no_longer_installed_is_shown_as_it_is(apps):
+    save_account("Target Receipts", "primary", "opera")
+    got = app_module.api_browser(app="Target Receipts", account="primary")
+    opera = [c for c in got["choices"] if c["value"] == "opera"]
+    assert opera and opera[0]["installed"] is False
