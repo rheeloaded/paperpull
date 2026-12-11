@@ -11,6 +11,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Choose the sign-in browser in the panel (#302).** The `"browser"`
+  setting (#222) could only be changed by editing each provider's
+  config.json, so someone whose computer opened Edge for every sign-in had
+  no way in the panel to choose Chrome. Settings now has a Sign-in browser
+  choice for every provider, Automatic or a brand installed on this
+  computer, and each account's More menu has one for that account alone,
+  with Same as Settings to follow Settings again. Either is written into
+  the account's config.json as its `"browser"` setting, a copy kept in
+  Backups, so the command line reads the same choice. An account with a
+  browser of its own, or a config that named one by hand, keeps it when
+  Settings changes, and Settings lists them. Providers and people added
+  later start with the choice in Settings. The panel says before saving
+  that a newly chosen browser costs one more sign-in, and after it, when a
+  window is still open on an account's sign-in port, to close it first.
+  Automatic is unchanged, Edge first on Windows. PaperPull Server offers no
+  choice, since only its own Chrome is there.
 - **norisbank, the Postfach (#294, PR #296, thanks @MelleD).** Reads the
   documents Nachrichten shows and saves the ones you have already opened,
   each by its own row's menu and that menu's Herunterladen entry, once its

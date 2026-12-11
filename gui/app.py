@@ -3166,6 +3166,7 @@ def create_install(root: Path, slug: str, owner: str = "", store: str = "") -> s
         # private report of 2026-11-10).
         _copy_file(example, dst / "config.json")
         _set_free_port(dst / "config.json")
+        _browser_for_new(dst / "config.json")
     if owner:
         _set_owner(dst / "config.json", owner)
     # The store goes in whatever else happens, since an install that read
@@ -3201,6 +3202,17 @@ def _set_setting(config: Path, key: str, value: str) -> bool:
     except (OSError, ValueError):
         return False
     return True
+
+
+def _browser_for_new(config: Path) -> None:
+    """A new install or person signs in with the browser Settings chose, once
+    one was chosen there (#302). Not on PaperPull Server, which offers none."""
+    if server_mode.enabled():
+        return
+    data = _read_settings()
+    if BROWSER_KEY not in data:
+        return
+    _set_setting(config, "browser", _browser_global(data))
 
 
 def _set_free_port(config: Path) -> None:
@@ -4077,6 +4089,9 @@ def _make_account(app_dir: Path, label: str, owner: str) -> Path:
         # make_config puts the profile in the account's own folder, which on
         # the server is the shared folder, so it moves to the profiles volume.
         _set_profile(Path(dest), server_mode.profile_for(app_dir.name, label))
+    # A new person follows Settings' sign-in browser, never the first
+    # person's own choice, which make_config copies with the rest (#302).
+    _browser_for_new(Path(dest))
     return Path(dest)
 
 
@@ -7041,6 +7056,258 @@ def _save_documents_root(folder: str, apply_all: bool) -> dict:
     return {"documents_root": folder, "written": old != folder or bool(written),
             "configs": written, "following": following, "unfollowed": len(own),
             "own": own, "missed": missed}
+
+
+# -- the sign-in browser (#302) ------------------------------------------------
+#
+# Each account's config has taken a "browser" setting since #222, read by
+# its sign-in alike from the panel, the command line and PaperPull Server.
+# Settings chooses one for every account and an account's More menu one for
+# that account alone, and either is written into the config as that same
+# setting, so nothing else reads a second place. The panel's settings keep
+# only which value Settings chose (BROWSER_KEY) and which accounts have one
+# of their own (BROWSER_OWN_KEY), and a run never reads either.
+#
+# Settings writes its choice into every account that follows it. An account
+# follows it until one is chosen for it alone, and also stops following when
+# its config names another value than the one Settings had, one written by
+# hand say, which is then kept and listed as that account's own rather than
+# overwritten. Same as Settings in the account's own choice follows it again.
+# Not on PaperPull Server, where only its own Chrome is there to choose.
+
+BROWSER_KEY = "signin_browser"
+BROWSER_OWN_KEY = "signin_browser_own"
+BROWSER_SAME = "same"
+BROWSER_NAMES = {"auto": "Automatic", "installed": "A browser on this computer",
+                 "bundled": "PaperPull's own Chromium", "edge": "Microsoft Edge",
+                 "chrome": "Google Chrome", "brave": "Brave", "vivaldi": "Vivaldi",
+                 "opera": "Opera"}
+
+
+def _browser_core():
+    from paperpull_core import browser
+    return browser
+
+
+def _browser_value(value):
+    """A "browser" value as the core reads it (browser_setting), or None."""
+    return _browser_core().browser_setting(value)
+
+
+def _browser_global(data: Optional[dict] = None) -> str:
+    data = _read_settings() if data is None else data
+    return _browser_value(data.get(BROWSER_KEY)) or "auto"
+
+
+def _browser_own(data: Optional[dict] = None) -> set:
+    data = _read_settings() if data is None else data
+    own = data.get(BROWSER_OWN_KEY)
+    return {(str(p[0]), str(p[1])) for p in own if isinstance(p, list) and len(p) == 2} \
+        if isinstance(own, list) else set()
+
+
+def _browser_own_saved(data: dict, own: set) -> None:
+    data[BROWSER_OWN_KEY] = sorted([a, b] for a, b in own)
+    if not data[BROWSER_OWN_KEY]:
+        data.pop(BROWSER_OWN_KEY)
+
+
+def _browser_choices(*also) -> list:
+    """Automatic, then each brand installed here, then any value in `also`
+    a config or Settings names already, so a choice made before is shown as
+    it is rather than as another."""
+    try:
+        brands = _browser_core().installed_brands()
+    except Exception:
+        brands = []
+    values = ["auto"] + list(brands)
+    for v in also:
+        if v and v not in values:
+            values.append(v)
+    return [{"value": v, "name": BROWSER_NAMES.get(v, v), "installed": v in brands or v == "auto"
+             or v in ("installed", "bundled")} for v in values]
+
+
+def _browser_of(meta: dict, account: str):
+    """The account's "browser" setting, read as a run reads it: "auto" when
+    it names none, None when it names one PaperPull does not know."""
+    return _browser_value(_config_of(meta, account).get("browser"))
+
+
+def _browser_held(meta: dict, account: str) -> str:
+    """What to say when a browser is already open on the account's sign-in
+    port, or "". The next sign-in attaches to that window, whichever brand
+    it is, or refuses it when it can tell the brand is another, so either
+    way the window is closed first (core browser.open_signin_browser)."""
+    port = _sign_in_port(meta, account)
+    if not port:
+        return ""
+    try:
+        held = _browser_core().debug_port_holder(str(port))
+    except Exception:
+        return ""
+    if not held:
+        return ""
+    return ("A browser window is still open on %s's sign-in port, %d. Close it before the "
+            "next sign-in, since the sign-in uses the window already open there."
+            % (_who_named(meta, account), port))
+
+
+def _who_named(meta: dict, account: str) -> str:
+    provider = _provider_of(meta)[0]
+    return provider if account == "primary" else "%s (%s)" % (provider, account)
+
+
+def _browser_body(body) -> str:
+    """The value a request asks for, or a 400 naming the values there are."""
+    value = body.get("browser") if isinstance(body, dict) else None
+    # The page always names one, so an empty value, which a run reads as
+    # auto, is refused here rather than written.
+    known = _browser_value(value) if isinstance(value, str) and value.strip() else None
+    if known is None:
+        raise HTTPException(400, "browser must be one of %s" % ", ".join(BROWSER_NAMES))
+    return known
+
+
+def _browser_write(meta: dict, account: str, value: str, stamp: str) -> bool:
+    cfg_path = _account_config(meta, account)
+    if not cfg_path.is_file():
+        return False
+    return _write_config(cfg_path, "browser", value, stamp, why="browser")
+
+
+@app.get("/api/browser", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
+                                       Depends(_desktop_only)])
+def api_browser(app: str = "", account: str = "primary"):
+    """The sign-in browser Settings chose and what can be chosen, and with
+    `app` that account's own, which follows Settings unless one was chosen
+    for it."""
+    data = _read_settings()
+    chosen = _browser_global(data)
+    out = {"browser": chosen, "own": [], "choices": _browser_choices(chosen)}
+    own = _browser_own(data)
+    apps = discover_apps()
+    for name, account_name in sorted(own):
+        meta = apps.get(name)
+        if meta and account_name in (meta.get("accounts") or []):
+            out["own"].append({"app": name, "account": account_name,
+                               "who": _who_named(meta, account_name),
+                               "browser": _browser_of(meta, account_name)})
+    if app:
+        if app not in apps:
+            raise HTTPException(404, "That account is no longer here. Reload the page.")
+        account = _account_named(apps[app], account)
+        value = _browser_of(apps[app], account)
+        out["account"] = {"app": app, "account": account, "browser": value,
+                          "follows": (app, account) not in own,
+                          "has_config": _account_config(apps[app], account).is_file()}
+        out["choices"] = _browser_choices(chosen, value)
+    return out
+
+
+@app.post("/api/browser", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
+                                        Depends(_desktop_only), Depends(_not_in_sample)])
+async def api_browser_save(request: Request):
+    """Choose the sign-in browser for every account that follows Settings,
+    written into each one's config, a copy of each kept in Backups first."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "expected a JSON body")
+    value = _browser_body(body)
+    # Off the event loop, since every account's config is read and written
+    # and each port is asked whether a browser is open on it.
+    return await to_thread.run_sync(_save_browser, value)
+
+
+def _save_browser(value: str) -> dict:
+    if _IMPORTING.locked():
+        raise HTTPException(409, "A history file is being imported. Save this once it has "
+                                 "finished.")
+    data = _read_settings()
+    old = _browser_global(data)
+    own = _browser_own(data)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    written, kept, close_first = 0, [], []
+    for name, meta in discover_apps().items():
+        for account in meta["accounts"]:
+            if (name, account) in own or not _account_config(meta, account).is_file():
+                continue
+            current = _browser_of(meta, account)
+            if current != old:
+                # A value Settings never wrote, one set by hand, is kept as
+                # this account's own, never overwritten.
+                own.add((name, account))
+                kept.append(_who_named(meta, account))
+                continue
+            if current == value:
+                continue
+            if _browser_write(meta, account, value, stamp):
+                written += 1
+                said = _browser_held(meta, account)
+                if said:
+                    close_first.append(said)
+    data[BROWSER_KEY] = value
+    _browser_own_saved(data, own)
+    try:
+        _write_settings(data)
+    except OSError as e:
+        raise HTTPException(500, "Could not save the choice (%s). Try again." % e)
+    return {"browser": value, "written": written, "kept": kept, "close_first": close_first}
+
+
+@app.post("/api/browser/account", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
+                                                Depends(_desktop_only), Depends(_not_in_sample)])
+async def api_browser_account(request: Request):
+    """Choose the sign-in browser for one account alone, or with "same" have
+    it follow Settings again, written into that account's config."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "expected a JSON body")
+    body = body if isinstance(body, dict) else {}
+    return await to_thread.run_sync(_save_account_browser, body)
+
+
+def _save_account_browser(body: dict) -> dict:
+    name = str(body.get("app") or "")
+    apps = discover_apps()
+    if name not in apps:
+        raise HTTPException(404, "That account is no longer here. Reload the page.")
+    meta = apps[name]
+    account = _account_named(meta, body.get("account"))
+    if (name, account) in _RUNS:
+        raise HTTPException(409, "Wait for the run on %s to finish first." % _who(name, account))
+    cfg_path = _account_config(meta, account)
+    if not cfg_path.is_file():
+        raise HTTPException(404, NO_CONFIG_YET % _who(name, account))
+    if not server_mode.own_file(cfg_path):
+        raise HTTPException(409, "%s's settings file is a link, so its browser was not changed."
+                            % _who(name, account))
+    data = _read_settings()
+    own = _browser_own(data)
+    follows = body.get("browser") == BROWSER_SAME
+    value = _browser_global(data) if follows else _browser_body(body)
+    before = _browser_of(meta, account)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    written = before != value and _write_config(
+        cfg_path, "browser", value, stamp, why="browser",
+        when=lambda _cfg: (name, account) not in _RUNS)
+    if before != value and not written:
+        raise HTTPException(409, "%s's settings could not be written, so its browser was not "
+                                 "changed." % _who(name, account))
+    if follows:
+        own.discard((name, account))
+    else:
+        own.add((name, account))
+    _browser_own_saved(data, own)
+    try:
+        _write_settings(data)
+    except OSError as e:
+        raise HTTPException(500, "Could not save the choice (%s). Try again." % e)
+    said = _browser_held(meta, account) if written else ""
+    return {"app": name, "account": account, "browser": value, "follows": follows,
+            "written": bool(written), "close_first": [said] if said else []}
 
 
 # -- the terms of use ---------------------------------------------------------

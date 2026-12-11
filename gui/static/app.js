@@ -758,6 +758,7 @@ function openMenu(btn) {
       menuItem('mark-done', k, P.check, r.marked_done ? 'Undo marked done' : 'Mark as done',
         r.marked_done ? 'Put this account back on the list' : 'Take this account off the list for now') +
       menuItem('owner', k, P.pencil, 'Name on the account', 'Change the name PaperPull uses for this account') +
+      (!SERVER ? menuItem('browser', k, P.lock, 'Sign-in browser', 'Choose the browser its sign-in window opens') : '') +
       menuItem('person', k, P.person, 'Add another person', 'Their own sign-in window, folder and download history') +
       menuItem('remove', k, P.box, 'Remove from PaperPull', 'Moves its folder to Removed. Nothing is deleted');
   }
@@ -2771,6 +2772,76 @@ function renderSettings() {
   const theme = store.get('theme') || 'system';
   for (const el of document.querySelectorAll('input[name=theme]')) el.checked = el.value === theme;
   openDocuments();
+  openBrowserChoice();
+}
+// The sign-in browser (#302). Settings chooses one for every account that
+// follows it, an account's More menu one for that account alone, and the
+// panel writes either into the account's config as its "browser" setting.
+// Not on PaperPull Server, where only its own Chrome is there.
+let BR = null;
+function brOptions(choices, chosen, same) {
+  return (same ? '<option value="same"' + (chosen === 'same' ? ' selected' : '') + '>' + esc(same) + '</option>' : '') +
+    choices.map(c => '<option value="' + esc(c.value) + '"' + (c.value === chosen ? ' selected' : '') + '>' +
+      esc(c.name + (c.installed ? '' : ' (not on this computer)')) + '</option>').join('');
+}
+// Said before saving, once another browser is picked than the one in use.
+function brNote(picked, was, el) {
+  const changes = picked && picked !== was;
+  el.hidden = !changes;
+  el.textContent = changes ? 'A newly chosen browser opens on a profile of its own, so the next sign-in to each ' +
+    'provider that changes asks you to sign in once more. Your usual browsing is not touched.' : '';
+}
+async function openBrowserChoice() {
+  const card = $('g-browsercard');
+  card.hidden = SERVER || inSample() || Boolean(META.fresh_checkout) || !Object.keys(META.apps || {}).length;
+  if (card.hidden) return;
+  try { BR = await getJSON('/api/browser'); } catch (e) { card.hidden = true; return; }
+  $('brpick').innerHTML = brOptions(BR.choices, BR.browser);
+  brNote($('brpick').value, BR.browser, $('brnote'));
+  $('brown').hidden = !BR.own.length;
+  $('brownlist').innerHTML = BR.own.map(o => '<li>' + esc(o.who) + ', ' +
+    esc((BR.choices.find(c => c.value === o.browser) || {name: o.browser || 'a value PaperPull does not know'}).name) + '</li>').join('');
+}
+async function brSave() {
+  const picked = $('brpick').value;
+  let d;
+  try { d = await postJSON('/api/browser', {browser: picked}); }
+  catch (e) { $('brmsg').textContent = e.message; return; }
+  const name = (BR.choices.find(c => c.value === picked) || {name: picked}).name;
+  $('brmsg').textContent = 'Saved. ' + (d.written ? many(d.written, 'account') + ' now ' + (d.written === 1 ? 'signs' : 'sign') +
+    ' in with ' + name + '.' : 'No account needed changing.') +
+    (d.kept.length ? ' ' + many(d.kept.length, 'account') + ' kept a browser of ' + (d.kept.length === 1 ? 'its' : 'their') + ' own.' : '');
+  $('brclose').hidden = !d.close_first.length;
+  $('brclose').innerHTML = d.close_first.map(t => '<li>' + esc(t) + '</li>').join('');
+  await openBrowserChoice();
+}
+async function openBrowserDlg(r) {
+  DLG_ROW = r;
+  $('bw-err').hidden = true;
+  let d;
+  try { d = await getJSON('/api/browser?' + new URLSearchParams({app: r.app, account: r.account})); }
+  catch (e) { notice(e.message, 'warn'); return; }
+  BR = d;
+  const a = d.account;
+  const settingsName = (d.choices.find(c => c.value === d.browser) || {name: d.browser}).name;
+  $('bw-title').textContent = 'Sign-in browser for ' + r.provider + (whoOf(r) && r.account !== 'primary' ? ' (' + whoOf(r) + ')' : '');
+  $('bw-pick').innerHTML = brOptions(d.choices, a.follows ? 'same' : a.browser, 'Same as Settings, ' + settingsName);
+  $('bw-pick').dataset.was = a.follows ? d.browser : (a.browser || '');
+  brNote(bwPicked(), $('bw-pick').dataset.was, $('bw-note'));
+  if (!a.has_config) { $('bw-err').textContent = 'This account has no settings yet. Sign in to it once with Open sign-in window first.'; $('bw-err').hidden = false; }
+  $('dlg-browser').showModal();
+}
+// The value the account would sign in with, Settings' own for Same as Settings.
+function bwPicked() { const v = $('bw-pick').value; return v === 'same' && BR ? BR.browser : v; }
+async function bwGo() {
+  const r = DLG_ROW, err = $('bw-err');
+  let d;
+  try { d = await postJSON('/api/browser/account', {app: r.app, account: r.account, browser: $('bw-pick').value}); }
+  catch (e) { err.textContent = e.message; err.hidden = false; return; }
+  $('dlg-browser').close();
+  const name = ((BR && BR.choices.find(c => c.value === d.browser)) || {name: d.browser}).name;
+  notice((d.follows ? r.provider + ' follows Settings and signs in with ' : r.provider + ' now signs in with ') + name + '.' +
+    (d.close_first.length ? ' ' + d.close_first.join(' ') : ''), d.close_first.length ? 'warn' : 'ok');
 }
 // The documents folder (#102). One folder for every provider, each provider's
 // person given a folder of their own inside it, or one of their own set here,
@@ -2996,6 +3067,7 @@ const DO = {
   },
   'person': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openPerson(r); },
   'owner': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openOwner(r); },
+  'browser': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openBrowserDlg(r); },
   'mark-done': async el => {
     const r = rowByKey(el.dataset.key);
     closeMenus();
@@ -3062,6 +3134,8 @@ const DO = {
   'rs-go': () => rsGo(),
   'ps-go': () => psGo(),
   'on-go': () => onGo(),
+  'bw-go': () => bwGo(),
+  'br-save': () => brSave(),
   'rm-go': () => rmGo(),
   'gp-go': () => gpGo(),
   'rn-preview': () => rnRun(false),
@@ -3176,6 +3250,8 @@ document.addEventListener('change', e => {
   else if (t.id === 'rs-year' || t.id === 'rs-start' || t.id === 'rs-end') rsLabel();
   else if (t.name === 'theme') { store.set('theme', t.value); applyTheme(); }
   else if (t.id === 'dcpick') dcLoad();
+  else if (t.id === 'brpick' && BR) brNote(t.value, BR.browser, $('brnote'));
+  else if (t.id === 'bw-pick') brNote(bwPicked(), t.dataset.was, $('bw-note'));
   else if (t.id === 'hxfile') planHistory();
   else if (t.id === 'nmapp') loadNaming();
   else if (t.name === 'nmscope') { if (NM) { $('nmpattern').value = (nmScopeValue() === 'own' ? NM.own : '') || NM.shared || NM.default; nmFromText(); } }

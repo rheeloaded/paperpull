@@ -295,6 +295,12 @@ ROUTES = {
                                               desktop="reads", server="reads"),
     ("POST", "/api/account/owner"): dict(body={"app": SHOP, "account": "primary", "owner": "An Invented Name"},
                                          desktop="changes", server="changes"),
+    # The sign-in browser (#302), written to the settings file and the
+    # configs. Not on the server, where only its own Chrome is there.
+    ("GET", "/api/browser"): dict(desktop="reads", server="reads"),
+    ("POST", "/api/browser"): dict(body={"browser": "chrome"}, desktop="changes", server="reads"),
+    ("POST", "/api/browser/account"): dict(body={"app": SHOP, "account": "primary", "browser": "chrome"},
+                                           desktop="changes", server="reads"),
     ("GET", "/api/history/export"): dict(desktop="reads", server="reads"),
     ("POST", "/api/history/plan"): dict(body=_history, desktop="reads", server="reads"),
     ("POST", "/api/history/import"): dict(body=_history, desktop="changes", server="changes"),

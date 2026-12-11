@@ -321,6 +321,23 @@ __CSS__
         <pre class="log short" id="dclog" hidden></pre>
       </div></div>
     </section>
+    <section class="card pad stack" aria-labelledby="g-browser" id="g-browsercard" hidden>
+      <h2 id="g-browser">Sign-in browser</h2>
+      <div class="group">
+      <p class="hint">The browser Open sign-in window opens for every provider, unless one is chosen for a
+        provider alone under its More menu. Automatic uses a browser already on this computer, Microsoft Edge
+        first, and offers PaperPull's own Chromium only when there is none.</p>
+      <label class="field" for="brpick">Sign-in browser<select id="brpick"></select></label>
+      <p class="hint" id="brnote" hidden></p>
+      <div class="row-actions"><button class="btn btn-s" type="button" data-do="br-save">Save</button>
+        <span class="hint" id="brmsg" role="status"></span></div>
+      <div id="brown" class="stack" hidden>
+        <p class="hint">These accounts have a browser of their own and keep it. Choose Same as Settings under an
+          account's More menu to have it follow this choice again.</p>
+        <ul class="small" id="brownlist" style="margin:0;padding-left:20px"></ul>
+      </div>
+      <ul class="small" id="brclose" style="margin:0;padding-left:20px" hidden></ul></div>
+    </section>
     <section class="card pad stack" aria-labelledby="hxhead" id="stmove">
       <div id="movebox" class="stack">
         <h2 id="hxhead">Move to another computer</h2>
@@ -509,6 +526,22 @@ __CSS__
     </div>
     <div class="dlg-foot"><button class="btn btn-s" value="cancel" formnovalidate>Cancel</button>
       <button class="btn btn-p" type="button" data-do="on-go">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-browser" aria-labelledby="bw-title">
+  <form method="dialog">
+    <div class="dlg-head"><div class="icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg></div>
+      <div><h2 id="bw-title">Sign-in browser</h2>
+        <p>The browser Open sign-in window opens for this account. Same as Settings follows the choice in
+          Settings.</p></div></div>
+    <div class="dlg-body">
+      <label class="field" for="bw-pick">Sign-in browser<select id="bw-pick"></select></label>
+      <p class="hint" id="bw-note" hidden></p>
+      <p class="err" id="bw-err" role="alert" hidden></p>
+    </div>
+    <div class="dlg-foot"><button class="btn btn-s" value="cancel" formnovalidate>Cancel</button>
+      <button class="btn btn-p" type="button" data-do="bw-go">Save</button></div>
   </form>
 </dialog>
 
