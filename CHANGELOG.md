@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-11
+
+BW-Bank and norisbank read their Postfach, contributed by a tester, AOK
+starts as a first shell, and PayPal reads the reports page for a personal
+account with no monthly statements list. The sign-in browser can be chosen
+in the panel, and each kind can carry a name of your own in file names.
+The core's logs and prints name no path, address or error text, and ING,
+Strike, Consorsbank, Sparkasse Pforzheim Calw and Republic Services get
+fixes, most of them from failure files and pull requests testers sent in
+after 0.75.0.
+
 ### Added
 
 - **PayPal reads the reports page for a personal account with no monthly
