@@ -168,6 +168,22 @@ The `.gitignore` already blocks all of the following. Do not override it.
     that browser no address for any host but Target's, and prints nothing
     once the page has left Target
     (`core/tests/test_headless_render_keeps_to_the_provider.py`).
+  - **A page the browser opens follows the provider's own redirects.**
+    When an app opens a page in the signed-in browser, the address is
+    checked against the allowlist before the browser goes there. If the
+    provider's own server then answers with a redirect, the browser follows
+    it the way it would for a person, before PaperPull sees where it led,
+    since Playwright's request routing is shown only the first address of
+    a redirect chain and so cannot hold a hop to another host. That request
+    is the browser's own, sent where the provider's site sent it. There is
+    no check across every app that stops it beforehand, and this is a known
+    limit rather than a guarantee. Where an app does check the page it
+    landed on, a page of another host stops the run. ING, while it follows
+    an account tab, also refuses before it is requested any page of another
+    host that the tab's page moves on to by a script or a meta refresh.
+    Blocking a server redirect hop itself would take intercepting responses
+    through Chromium's own debugging protocol for every app, which is
+    noted as possible future work.
 - **Every browser starts inside its sandbox.** A browser an app starts
   itself goes through the core, which always asks for Chromium's sandbox,
   refuses any setting that would turn it off, takes no switch it has not
