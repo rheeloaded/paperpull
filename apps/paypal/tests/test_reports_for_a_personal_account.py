@@ -175,6 +175,9 @@ def test_a_403_html_answer_on_a_signed_in_page_is_an_absent_list(reports):
 
 
 @pytest.mark.parametrize("answer", [
+    {"status": 403, "ct": "text/plain", "url": site.LIST_API},
+    {"status": 403, "ct": "", "url": site.LIST_API},
+    {"status": 403, "ct": "application/xml", "url": site.LIST_API},
     _html(401),
     _html(403, "https://www.paypal.com/signin?returnUri=x"),
     {"status": 403, "ct": "application/json", "url": site.LIST_API, "json": {"error": "no"}},
@@ -216,6 +219,7 @@ class _El:
             p = self.press
             return {"tag": p["tag"], "type": p["type"], "inForm": p["inForm"],
                     "formAttr": p["formAttr"],
+                    "enclosing": p.get("enclosing"),
                     "own": ({"href": p["href"], "ping": p["ping"]} if p["tag"] == "a" else None),
                     "outer": ({"href": p["outer_href"], "ping": p["outer_ping"]}
                               if p["outer_href"] or p["outer_ping"] else None)}
@@ -268,6 +272,12 @@ def test_a_control_that_shows_next_but_is_named_otherwise_is_never_pressed(el):
     {"tag": "button", "type": "BUTTON ", "inForm": True},
     {"tag": "a", "type": None, "href": "https://www.paypal.com/reports/next", "ping": True},
     {"tag": "span", "type": None, "outer_href": "https://outside.example/"},   # inside an off-site link
+    {"tag": "span", "type": None,                                           # inside a submit button
+     "enclosing": {"tag": "button", "type": "submit", "inForm": True, "formAttr": False}},
+    {"tag": "span", "type": None,
+     "enclosing": {"tag": "button", "type": None, "inForm": True, "formAttr": False}},
+    {"tag": "span", "type": None,
+     "enclosing": {"tag": "button", "type": "button", "inForm": False, "formAttr": True}},
     {"tag": "span", "type": None, "outer_href": "https://www.paypal.com/x", "outer_ping": True},
     {"tag": "a", "type": None, "href": "javascript:void(0)"},
     {"tag": "a", "type": None, "href": "http://www.paypal.com/reports/next"},
@@ -814,3 +824,33 @@ def test_a_page_that_will_not_load_is_logged_by_the_type_of_its_error_only(caplo
         call(_GotoFails())
     assert "PermissionError" in caplog.text
     assert "Zorvexquill" not in caplog.text and "denied" not in caplog.text
+
+
+def test_a_matching_reload_that_also_got_an_unreadable_answer_is_not_verified(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, [])
+    box = {"n": 0}
+
+    def open_(page, wait_ms=None):
+        box["n"] += 1
+        view = _view(READY, more=True)
+        if box["n"] == 2:
+            view.take([(500, None)])
+        return view
+    monkeypatch.setattr(site, "open_reports", open_)
+    monkeypatch.setattr(site, "more_reports", lambda page, v: v.take(
+        [(200, [{"reports": [PENDING], "hasMore": False}])]) > 0)
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), _view(READY, more=True))
+
+
+def test_a_span_inside_a_submit_button_in_a_row_is_never_the_download_pressed(monkeypatch):
+    monkeypatch.setattr(site, "_table_drawn", lambda page, wait_ms=0: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: ["Aug 1, 2031 - Aug 31, 2031 Download"])
+    el = _El("Download", tag="span", type=None,
+             enclosing={"tag": "button", "type": "submit", "inForm": True, "formAttr": False})
+    page = _Table([el])
+    page.url = "https://www.paypal.com/reports/accountStatements"
+    request, _ = site.statement_request(page, site.Period(start="2031-08-01", end="2031-08-31"),
+                                        _view(READY))
+    assert request is None

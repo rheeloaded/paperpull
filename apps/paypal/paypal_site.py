@@ -516,7 +516,7 @@ def _get(page, url: str, soft_403: bool = False) -> dict:
     r = intake.evaluate(page, _FETCH_JS, url)
     landed = urlparse(r.get("url") or url).path.lower()
     if (soft_403 and r.get("status") == 403 and r.get("json") is None
-            and "json" not in str(r.get("ct") or "").lower()
+            and "text/html" in str(r.get("ct") or "").lower()
             and is_safe_url(r.get("url") or url)
             and not any(m in landed for m in LOGIN_URL_MARKERS)
             and on_myaccount(page) and not looks_signed_out(page)):
@@ -578,8 +578,6 @@ def unread_in(answer) -> int:
     if not isinstance(data, dict):
         return 1
     years = data.get("statements")
-    if years is None:
-        return 0
     if not isinstance(years, list):
         return 1
     bad = 0
@@ -1388,10 +1386,12 @@ def next_reports_page(page) -> bool:
 PRESS_JS = """(e) => {
   const link = (a) => a ? {href: typeof a.href === 'string' ? a.href : null,
                            ping: a.hasAttribute('ping')} : null;
-  return {tag: e.tagName.toLowerCase(), type: e.getAttribute('type'),
-          inForm: !!(e.form || e.closest('form')), formAttr: e.hasAttribute('form'),
+  const part = (x) => x ? {tag: x.tagName.toLowerCase(), type: x.getAttribute('type'),
+          inForm: !!(x.form || x.closest('form')), formAttr: x.hasAttribute('form')} : null;
+  return Object.assign(part(e), {
           own: e.tagName.toLowerCase() === 'a' ? link(e) : null,
-          outer: link(e.closest('a'))};
+          outer: link(e.closest('a')),
+          enclosing: part(e.closest('button')) });
 }"""
 
 
@@ -1404,6 +1404,17 @@ def _link_ok(link) -> bool:
         return False
     href = link.get("href")
     return href in (None, "") or is_safe_url(str(href))
+
+
+def _would_submit(part: dict) -> bool:
+    """Whether a control, as PRESS_JS describes it, would submit a form."""
+    kind = str(part.get("type") or "").lower()
+    tag = str(part.get("tag") or "")
+    if part.get("formAttr"):
+        return True
+    if tag == "input" and kind in ("submit", "image", "reset"):
+        return True
+    return tag == "button" and kind != "button" and bool(part.get("inForm"))
 
 
 def is_plain_press(el) -> bool:
@@ -1425,14 +1436,12 @@ def is_plain_press(el) -> bool:
         return False
     if not isinstance(got, dict):
         return False
-    kind = str(got.get("type") or "").lower()
-    tag = str(got.get("tag") or "")
-    if got.get("formAttr"):
-        return False
-    if tag == "input" and kind in ("submit", "image", "reset"):
-        return False
-    if tag == "button" and kind != "button" and got.get("inForm"):
-        return False
+    enclosing = got.get("enclosing")
+    for part in (got, enclosing):
+        if part is None:
+            continue
+        if not isinstance(part, dict) or _would_submit(part):
+            return False
     return _link_ok(got.get("own")) and _link_ok(got.get("outer"))
 
 
