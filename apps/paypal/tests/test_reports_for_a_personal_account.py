@@ -367,3 +367,15 @@ def test_a_listing_read_in_part_is_never_recorded_on_the_business_path_either(
     with pytest.raises(SystemExit):
         app.cmd_discover()
     assert app.discovery.data == {}
+
+
+def test_diagnose_keeps_this_apps_own_categories_for_a_report_and_none_of_the_pages_words():
+    row = dict(READY, reportStatus="Zorvexquill Holder", fileFormat="PDF",
+               type="Zorvexquill", action="Holder Zorvex")
+    got = site._row_survey(row)
+    assert (got["status"], got["type"], got["kind"], got["action"]) == \
+        ("unknown status", "pdf", "named", "named")
+    assert "zorvex" not in json.dumps(got).lower() and "holder" not in json.dumps(got).lower()
+    assert site._row_survey(READY)["status"] == "ready"
+    assert site._row_survey(dict(READY, reportStatus="Pending"))["status"] == "not ready"
+    assert site._row_survey({})["kind"] == "none"

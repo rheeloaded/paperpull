@@ -1725,15 +1725,17 @@ def _value_shape(value):
 
 def _row_survey(row) -> dict:
     """One report of the list as Diagnose keeps it. What it reads as, its
-    status, kind of file, type and action as words, and its duration and
-    createdOn as they are written. Never its id."""
+    status and kind of file as this app's own categories, whether its type
+    and action name anything, and its duration and createdOn as written,
+    which the file keeps only as shapes and words on its fixed list. Never
+    a word the page supplied beyond those, and never its id."""
     verdict, _period = read_row(row)
     row = row if isinstance(row, dict) else {}
     return {"reads_as": verdict,
-            "status": _words_of(row.get("reportStatus")),
-            "type": _words_of(row.get("fileFormat")),
-            "kind": _words_of(row.get("type")),
-            "action": _words_of(row.get("action")),
+            "status": status_of(row) or "unknown status",
+            "type": type_of(row) or "unknown type",
+            "kind": "named" if _words_of(row.get("type")) else "none",
+            "action": "named" if _words_of(row.get("action")) else "none",
             "period": _value_shape(row.get("duration")),
             "created": _value_shape(row.get("createdOn"))}
 
