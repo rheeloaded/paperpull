@@ -81,6 +81,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Strike ends a run clean when the account has no tax section (#305,
+  thanks @OberstK).** On 0.75.0 an account that Strike lists no tax forms
+  for, as a European account has none, saved every statement and then
+  ended each run as stopped, with a failure file saying the site would not
+  list tax forms. When the statements list reads whole in the same run and
+  Strike refuses the tax forms list, the run now ends as a whole run for
+  the statements, says once that Strike lists no tax forms for this
+  account so none were read, and writes no failure file or advice to run
+  again. The tax forms are never counted as listed and no tax record is
+  touched. A refusal the statements list does not explain is still a
+  sign-out, and any other tax forms list failure still stops the run.
 - **The Mac's update log names no folder when a swap fails (#273).** When
   the app could not be moved aside or put back, or macOS would not open
   it, update.log kept the error mv, rm or open printed, which names the
