@@ -434,8 +434,9 @@ def test_a_restore_that_fails_is_unsettled_and_the_retry_writes_it_as_a_follower
     assert "unsettled" in e.value.detail and "stayed as it was" in e.value.detail
     s = app_module._read_settings()
     assert s[app_module.BROWSER_KEY] == "chrome"
-    assert s[app_module.BROWSER_UNSETTLED_KEY] == [["Chase Statements", "primary"],
-                                                    ["Chase Statements", "spouse"]]
+    assert sorted(s[app_module.BROWSER_UNSETTLED_KEY]) == [
+        "Chase Statements\nprimary", "Chase Statements\nspouse"]
+    assert {m["by"] for m in s[app_module.BROWSER_UNSETTLED_KEY].values()} == {"global"}
     got = app_module.api_browser()
     assert [o["app"] for o in got["unsettled"]] == ["Chase Statements"] * 2
     assert "Chase Statements" not in [o["app"] for o in got["own"]]
@@ -864,7 +865,7 @@ def test_an_install_another_request_made_meanwhile_is_never_written_over(apps, m
     assert json.loads((root / folder / "config.json").read_text()) == {"made": "by another request"}
 
 
-def test_an_interrupted_save_for_one_accounts_own_choice_keeps_it_through_a_global_save(apps, monkeypatch):
+def test_an_interrupted_save_for_one_accounts_own_choice_is_finished_never_overwritten(apps, monkeypatch):
     save_account("Target Receipts", "primary", "brave")
     real = app_module._write_config
 
@@ -877,15 +878,113 @@ def test_an_interrupted_save_for_one_accounts_own_choice_keeps_it_through_a_glob
     with pytest.raises(_Crash):
         save_account("Target Receipts", "primary", "edge")
     monkeypatch.setattr(app_module, "_write_config", real)
-    assert ("Target Receipts", "primary") in app_module._browser_unsettled()
+    mark = app_module._browser_marks()[("Target Receipts", "primary")]
+    assert mark["by"] == "account" and mark["to"] == "edge" and mark["own"] is True
+    got = app_module.api_browser(app="Target Receipts", account="primary")
+    assert got["account"]["unsettled"] and got["account"]["follows"] is False
     save("opera")
-    assert browser_of(apps["Target Receipts"]) == "brave"
-    assert ("Target Receipts", "primary") in app_module._browser_own()
-    assert ("Target Receipts", "primary") in app_module._browser_unsettled()
-    got = save_account("Target Receipts", "primary", "edge")
+    # The explicit choice wins, and the global save did not rewrite it.
     assert browser_of(apps["Target Receipts"]) == "edge"
-    assert ("Target Receipts", "primary") not in app_module._browser_unsettled()
     assert ("Target Receipts", "primary") in app_module._browser_own()
+    assert ("Target Receipts", "primary") not in app_module._browser_unsettled()
+
+
+def test_a_hand_edited_account_whose_own_save_was_interrupted_keeps_the_choice_made(apps, monkeypatch):
+    app_module._write_settings({app_module.BROWSER_KEY: "chrome"})
+    (apps["Target Receipts"] / "config.json").write_text(
+        json.dumps({"output_dir": ".", "browser": "brave"}), encoding="utf-8")
+    real = app_module._write_config
+
+    def crash(cfg_path, key, v, *a, **k):
+        if str(cfg_path).startswith(str(apps["Target Receipts"])):
+            raise _Crash()
+        return real(cfg_path, key, v, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", crash)
+    with pytest.raises(_Crash):
+        save_account("Target Receipts", "primary", "edge")
+    monkeypatch.setattr(app_module, "_write_config", real)
+    save("opera")
+    assert browser_of(apps["Target Receipts"]) == "edge"
+    assert ("Target Receipts", "primary") in app_module._browser_own()
+    save("vivaldi")
+    assert browser_of(apps["Target Receipts"]) == "edge"
+
+
+def test_a_follower_unreadable_during_a_save_is_written_as_a_follower_once_readable(apps):
+    _follow(apps)
+    cfg = apps["Target Receipts"] / "config.json"
+    good = cfg.read_text()
+    cfg.write_text("[1]", encoding="utf-8")
+    got = save("edge")
+    assert len(got["unreadable"]) == 1
+    mark = app_module._browser_marks()[("Target Receipts", "primary")]
+    assert mark["by"] == "global" and mark["to"] == "edge"
+    cfg.write_text(good, encoding="utf-8")        # still on Chrome
+    assert ("Target Receipts", "primary") not in app_module._browser_own()
+    save("opera")
+    assert browser_of(apps["Target Receipts"]) == "opera"
+    assert ("Target Receipts", "primary") not in app_module._browser_own()
+    assert app_module.BROWSER_UNSETTLED_KEY not in app_module._read_settings()
+
+
+def test_the_older_list_of_unsettled_accounts_is_read_as_followers(apps):
+    _follow(apps, "edge")
+    data = app_module._read_settings()
+    data[app_module.BROWSER_UNSETTLED_KEY] = [["Target Receipts", "primary"]]
+    app_module._write_settings(data)
+    marks = app_module._browser_marks()
+    assert marks == {("Target Receipts", "primary"):
+                     {"by": "global", "to": None, "own": False, "follow": False}}
+    assert app_module.api_browser()["unsettled"][0]["app"] == "Target Receipts"
+    save("opera")
+    assert browser_of(apps["Target Receipts"]) == "opera"
+    assert ("Target Receipts", "primary") not in app_module._browser_own()
+    assert app_module.BROWSER_UNSETTLED_KEY not in app_module._read_settings()
+
+
+def test_a_second_install_of_a_provider_is_whole_when_the_first_fails_its_browser(apps, monkeypatch, tmp_path):
+    import threading
+    gate, inside = threading.Event(), threading.Event()
+    real = app_module._browser_for_new
+    calls = []
+
+    def held(config):
+        calls.append(1)
+        if len(calls) == 1:
+            inside.set()
+            assert gate.wait(10)
+            return False
+        return real(config)
+
+    monkeypatch.setattr(app_module, "_browser_for_new", held)
+    root = tmp_path / "installs"
+    root.mkdir()
+    out = {}
+
+    def first():
+        try:
+            app_module.create_install(root, "ezpassva")
+        except HTTPException as e:
+            out["first"] = e.status_code
+
+    def second():
+        out["second"] = app_module.create_install(root, "ezpassva")
+
+    a = threading.Thread(target=first)
+    a.start()
+    assert inside.wait(10)
+    b = threading.Thread(target=second)
+    b.start()
+    b.join(0.5)
+    assert b.is_alive(), "the second install waits for the first"
+    gate.set()
+    a.join(10)
+    b.join(10)
+    assert out["first"] == 500 and out["second"] == "created"
+    made = root / next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    assert (made / "config.json").is_file() and any(made.rglob("*.py"))
+    assert len(list(made.rglob("*.py"))) >= 1
 
 
 def test_a_global_save_keeps_the_mark_of_an_account_it_could_not_read(apps, monkeypatch):

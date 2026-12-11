@@ -3141,7 +3141,19 @@ def _made_already(config: Path) -> bool:
     return os.path.exists(config) and server_mode.own_file(config)
 
 
+# Held for the whole of one install being made, from looking for its folder
+# to the end of its clean-up, so two requests for one provider never copy the
+# template into one folder together, and one's clean-up never takes away
+# what the other has copied. Taken before _BROWSER_SETTINGS, never after.
+_INSTALLING = threading.Lock()
+
+
 def create_install(root: Path, slug: str, owner: str = "", store: str = "") -> str:
+    with _INSTALLING:
+        return _create_install_now(root, slug, owner, store)
+
+
+def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "") -> str:
     """Make one install from its template. Returns "created" or "exists".
     Never overwrites, because an existing folder may hold years of history.
     For a provider with a store per country, `store` is the one it reads,
@@ -7170,9 +7182,15 @@ _BROWSER_SETTINGS = threading.RLock()
 
 BROWSER_KEY = "signin_browser"
 BROWSER_OWN_KEY = "signin_browser_own"
-# Accounts whose config could not be put back to what it held after a save
-# failed. Their browser is neither Settings' nor a choice of their own, and
-# the next save for every account writes them as it does those that follow.
+# Accounts a save was changing and may not have finished, each with what it
+# was after, so recovery never has to guess from a value that differs. A
+# mapping from the account to {"by": "global" or "account", "to": the browser
+# it was to hold, "own": whether it had a choice of its own before, "follow":
+# whether a save for the account alone chose Same as Settings}. By "global"
+# the account was a follower and the next save for every account writes it as
+# one. By "account" it was the person's own explicit choice, which no save
+# for every account overwrites. A list of pairs, as an earlier version
+# wrote it, is read as by "global".
 BROWSER_UNSETTLED_KEY = "signin_browser_unsettled"
 BROWSER_SAME = "same"
 BROWSER_NAMES = {"auto": "Automatic", "installed": "A browser on this computer",
@@ -7207,25 +7225,62 @@ def _browser_own(data: Optional[dict] = None) -> set:
     return _browser_pairs(data, BROWSER_OWN_KEY)
 
 
-def _browser_unsettled(data: Optional[dict] = None) -> set:
-    return _browser_pairs(data, BROWSER_UNSETTLED_KEY)
-
-
 def _browser_pairs_saved(data: dict, key: str, pairs: set) -> None:
     data[key] = sorted([a, b] for a, b in pairs)
     if not data[key]:
         data.pop(key)
 
 
-def _browser_update(own_add=(), own_drop=(), unsettled_add=(), unsettled_drop=(),
+def _mark_key(name: str, account: str) -> str:
+    return "%s\n%s" % (name, account)
+
+
+def _browser_marks(data: Optional[dict] = None) -> dict:
+    """The unsettled accounts, as {(app, account): {"by", "to", "own", "follow"}}."""
+    data = _read_settings() if data is None else data
+    got = data.get(BROWSER_UNSETTLED_KEY)
+    out = {}
+    if isinstance(got, dict):
+        for key, mark in got.items():
+            name, _, account = str(key).partition("\n")
+            mark = mark if isinstance(mark, dict) else {}
+            to = mark.get("to")
+            out[(name, account)] = {
+                "by": "account" if mark.get("by") == "account" else "global",
+                "to": to if isinstance(to, str) else None,
+                "own": mark.get("own") is True, "follow": mark.get("follow") is True}
+    elif isinstance(got, list):
+        for p in got:
+            if isinstance(p, list) and len(p) == 2:
+                out[(str(p[0]), str(p[1]))] = {"by": "global", "to": None, "own": False,
+                                               "follow": False}
+    return out
+
+
+def _browser_unsettled(data: Optional[dict] = None) -> set:
+    return set(_browser_marks(data))
+
+
+def _mark(by: str, to, own: bool = False, follow: bool = False) -> dict:
+    return {"by": by, "to": to, "own": own, "follow": follow}
+
+
+def _browser_update(own_add=(), own_drop=(), unsettled_add=None, unsettled_drop=(),
                     browser=None) -> None:
     """The browser keys of the settings, changed through _update_settings:
-    only these keys are written, from the file as it is now."""
+    only these keys are written, from the file as it is now. Marks dropped
+    first, then those in `unsettled_add`, a mapping of account to mark."""
     def change(data):
         own = (_browser_own(data) | set(own_add)) - set(own_drop)
-        unsettled = (_browser_unsettled(data) | set(unsettled_add)) - set(unsettled_drop)
+        marks = _browser_marks(data)
+        for key in unsettled_drop:
+            marks.pop(key, None)
+        marks.update(unsettled_add or {})
         _browser_pairs_saved(data, BROWSER_OWN_KEY, own)
-        _browser_pairs_saved(data, BROWSER_UNSETTLED_KEY, unsettled)
+        if marks:
+            data[BROWSER_UNSETTLED_KEY] = {_mark_key(a, b): m for (a, b), m in sorted(marks.items())}
+        else:
+            data.pop(BROWSER_UNSETTLED_KEY, None)
         if browser is not None:
             data[BROWSER_KEY] = browser
     _update_settings(change)
@@ -7371,11 +7426,9 @@ def _save_browser(value: str) -> dict:
         data = _read_settings()
         old = _browser_global(data)
         own = _browser_own(data)
-        unsettled = _browser_unsettled(data)
-        # An account with a browser of its own keeps it, unsettled or not,
-        # until a save for that account alone settles it.
+        marks = _browser_marks(data)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        accounts, unreadable = [], []
+        accounts, unreadable, unread = [], [], []
         n = 0
         for name, meta in discover_apps().items():
             for account in meta["accounts"]:
@@ -7385,16 +7438,17 @@ def _save_browser(value: str) -> dict:
                 if not isinstance(_read_json(_account_config(meta, account)), dict):
                     # Left out, and no choice of its own either.
                     unreadable.append("account %d's settings file could not be read" % n)
+                    unread.append((name, account))
                     continue
                 accounts.append((n, name, meta, account))
-        # A config naming another value than Settings does was set by hand.
-        # It is recorded as that account's own, and saved before anything
-        # else changes, so no later save, this one failing or not, takes it
-        # for one that follows Settings and overwrites it. An account that a
-        # save left unsettled is not one of them, and is written like those
-        # that follow.
+        # A config naming another value than Settings does, in an account no
+        # save was changing, was set by hand. It is recorded as that
+        # account's own, and saved before anything else changes, so no later
+        # save, this one failing or not, takes it for one that follows
+        # Settings and overwrites it. An account with a mark is never
+        # guessed at from its value, since the mark says what was meant.
         found = [(name, account) for n, name, meta, account in accounts
-                 if (name, account) not in own and (name, account) not in unsettled
+                 if (name, account) not in own and (name, account) not in marks
                  and _browser_of(meta, account) != old]
         kept = [_who_named(meta, account) for n, name, meta, account in accounts
                 if (name, account) in found]
@@ -7405,15 +7459,45 @@ def _save_browser(value: str) -> dict:
             except OSError:
                 raise HTTPException(500, "The choice could not be saved, so nothing was changed. "
                                          "Try again.")
-        targets = [(n, name, meta, account) for n, name, meta, account in accounts
-                   if (name, account) not in own and _browser_of(meta, account) != value]
-        # What is about to change is written down first, as unsettled, so a
-        # crash, a restart or a put back that fails leaves each of these
-        # accounts unsettled and never taken for a choice of its own. If it
-        # cannot be written, no config is touched.
-        if targets:
+        # What each account is to hold. One a save for it alone was
+        # changing is finished as that choice, its own with that value, or
+        # following Settings. A follower is written the new choice. One with
+        # a choice of its own and no mark is left alone.
+        targets, verified, finish, notes = [], [], {}, {}
+        for n, name, meta, account in accounts:
+            key = (name, account)
+            mark = marks.get(key)
+            if mark and mark["by"] == "account":
+                goal = value if mark["follow"] else (mark["to"] or _browser_of(meta, account))
+                finish[key] = mark
+            elif key in own:
+                continue
+            else:
+                goal = value
+                if mark is None and _browser_of(meta, account) != value:
+                    notes[key] = _mark("global", value)
+                elif mark is not None:
+                    notes[key] = _mark("global", value)
+            if _browser_of(meta, account) != goal:
+                targets.append((n, name, meta, account, goal))
+            elif mark is not None:
+                verified.append((n, name, meta, account))
+        # An unreadable follower is recorded as one, by this save, so once
+        # it can be read it is written like the rest, never taken for a
+        # choice of its own.
+        for key in unread:
+            mark = marks.get(key)
+            if mark is None and key not in own:
+                notes[key] = _mark("global", value)
+            elif mark is not None and mark["by"] == "global" and key not in own:
+                notes[key] = _mark("global", value)
+        # What is about to change is written down first, so a crash, a
+        # restart or a put back that fails leaves each of these accounts
+        # marked and never taken for a choice of its own. If it cannot be
+        # written, no config is touched.
+        if notes:
             try:
-                _browser_update(unsettled_add=[(name, account) for n, name, meta, account in targets])
+                _browser_update(unsettled_add=notes)
             except OSError:
                 raise HTTPException(500, "The choice could not be saved, so no account was "
                                          "changed.%s Try again." % (
@@ -7423,25 +7507,29 @@ def _save_browser(value: str) -> dict:
         # when one cannot be written they all go back, so a retry finds
         # exactly what this save found.
         done, failed = [], None
-        for n, name, meta, account in targets:
+        for n, name, meta, account, goal in targets:
             was = _config_of(meta, account).get("browser")
-            if _browser_write(meta, account, value, stamp):
+            if _browser_write(meta, account, goal, stamp):
                 done.append((n, name, meta, account, was if isinstance(was, str) else ""))
             else:
                 failed = (n, meta)
                 break
 
         def put_back() -> list:
-            """Every config written goes back. The accounts that went back
-            are no longer marked unsettled, if that can be saved, and the
-            numbers of the ones that would not are returned, still marked."""
+            """Every config written goes back. The marks the save made for
+            accounts that went back are taken away again, or put back as they
+            were, if that can be saved, and the numbers of the accounts that
+            would not go back are returned, still marked."""
             lost = [n for n, name, meta, account, was in done
                     if _browser_restore(meta, account, was, stamp) is False]
-            clear = [(name, account) for n, name, meta, account in targets
-                     if (name, account) not in unsettled
-                     and n not in lost]
+            lost_keys = {(name, account) for n, name, meta, account, was in done
+                         if n in lost}
+            clear = [key for key in notes if key not in marks and key not in lost_keys
+                     and key not in unread]
+            again = {key: marks[key] for key in notes if key in marks and key not in lost_keys
+                     and key not in unread}
             try:
-                _browser_update(unsettled_drop=clear)
+                _browser_update(unsettled_drop=clear, unsettled_add=again)
             except OSError:
                 # They stay marked, which only has the next save write them.
                 pass
@@ -7466,24 +7554,24 @@ def _save_browser(value: str) -> dict:
                                 % (failed[0], _provider_named(failed[1]), left(lost),
                                    " An account with a browser set by hand was recorded as "
                                    "its own." if kept else "", lost_said(lost), skipped()))
+        # Settled by this save, so their marks go. One a save for it alone
+        # was changing becomes its own choice, or follows Settings again.
+        settled = [(name, account) for n, name, meta, account, goal in targets] \
+            + [(name, account) for n, name, meta, account in verified]
+        settled += [key for key in finish if key not in settled]
         try:
-            # Only what this save wrote or found already holding the new
-            # browser is settled. One it left out, an unreadable config or
-            # one with a browser of its own, keeps its mark.
-            settled = {(name, account) for n, name, meta, account in accounts
-                       if (name, account) not in own}
-            _browser_update(browser=value, unsettled_drop=settled & (unsettled | {
-                (name, account) for n, name, meta, account in targets}))
+            _browser_update(
+                browser=value, unsettled_drop=settled,
+                own_add=[key for key, m in finish.items() if not m["follow"]],
+                own_drop=[key for key, m in finish.items() if m["follow"]])
         except OSError:
             lost = put_back()
             raise HTTPException(500, "The choice could not be saved, and %s.%s%s Try again."
                                 % (left(lost), lost_said(lost), skipped()))
-        # Every account that now holds the new browser and had not before
-        # is asked whether a window is open on its port, those written here
-        # and those an earlier save wrote and left unsettled.
-        changed = [(meta, account) for n, name, meta, account in accounts
-                   if (name, account) in unsettled and (name, account) not in own
-                   and _browser_of(meta, account) == value]
+        # Every account that now holds a browser it did not before is asked
+        # whether a window is open on its port, those written here and those
+        # an earlier save wrote and left marked.
+        changed = [(meta, account) for n, name, meta, account in verified]
         changed += [(meta, account) for n, name, meta, account, was in done]
         written = len(done)
     # Asked of each port outside the lock, since each can take a while.
@@ -7536,22 +7624,31 @@ def _save_account_browser(body: dict) -> dict:
         was = was if isinstance(was, str) else ""
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         here = (name, account)
-        # Written down first as unsettled, so what a crash or a put back that
-        # fails leaves is never taken for a choice of its own.
+        own_before = here in _browser_own(data)
+        prior = _browser_marks(data).get(here)
+        # What was chosen is written down first, as the person's own explicit
+        # choice, so a crash or a put back that fails is finished as that
+        # choice and never undone by a save for every account. If it cannot
+        # be written, the config is not touched.
         if before != value:
             try:
-                _browser_update(unsettled_add=[here])
+                _browser_update(unsettled_add={here: _mark("account", value, own_before, follows)})
             except OSError:
                 raise HTTPException(500, "The choice could not be saved, so the browser was not "
                                          "changed. Try again.")
+
+        def forget():
+            """The mark as it was before this save, once the config is as it was."""
+            try:
+                _browser_update(unsettled_drop=[here], unsettled_add={here: prior} if prior else None)
+            except OSError:
+                pass
+
         written = before != value and _write_config(
             cfg_path, "browser", value, stamp, why="browser",
             when=lambda _cfg: (name, account) not in _RUNS)
         if before != value and not written:
-            try:
-                _browser_update(unsettled_drop=[here] if here not in _browser_unsettled(data) else [])
-            except OSError:
-                pass
+            forget()
             raise HTTPException(409, "%s's settings could not be written, so its browser was not "
                                      "changed." % _who(name, account))
         try:
@@ -7561,10 +7658,7 @@ def _save_account_browser(body: dict) -> dict:
         except OSError:
             put_back = written and _browser_restore(meta, account, was, stamp) is False
             if written and not put_back:
-                try:
-                    _browser_update(unsettled_drop=[here] if here not in _browser_unsettled(data) else [])
-                except OSError:
-                    pass
+                forget()
             raise HTTPException(500, "The choice could not be saved, and %s. Try again." % (
                 "the browser could not be put back as it was, so it is unsettled for this account"
                 if put_back else "the browser was left as it was"))
