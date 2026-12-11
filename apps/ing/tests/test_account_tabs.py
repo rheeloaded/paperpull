@@ -457,6 +457,33 @@ def test_a_second_row_of_two_links_none_selected_is_passed_over_for_the_account_
     assert home.bank.tab_gotos
     assert sorted(home.files().values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
     assert not any("side" in url for url in home.bank.gotos)
+    # The row passed over is said, never left in silence (review of #169).
+    assert "ING also showed another row of links beside the account tabs" in said
+
+
+def test_one_row_of_accounts_says_nothing_of_rows_passed_over(home):
+    three_accounts(home)
+    code, said = home.run_all()
+    assert code == 0, said
+    assert "ING also showed" not in said
+
+
+def test_a_filter_row_marking_its_current_link_is_never_read_as_accounts(home):
+    """An account row marking none beside a row that filters the list and
+    marks its current link (review of #169) leaves the home account read
+    and says why, and no filter link is followed."""
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.answer = {"list": True, "loose": 0, "found": 2, "bars": [
+        {"count": 3, "tabs": [_pill(OWN, POSTBOX + "?x=a1"), _pill(MIA, POSTBOX + "?x=a2"),
+                              _pill(LEO, POSTBOX + "?x=a3")]},
+        {"count": 3, "tabs": [_pill("Alle", POSTBOX + "?x=f1", True),
+                              _pill("Ungelesen", POSTBOX + "?x=f2"),
+                              _pill("Gelesen", POSTBOX + "?x=f3")]}]}
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert not home.bank.tab_gotos
+    assert "ING also showed" not in said
 
 
 @pytest.mark.parametrize("rows", [

@@ -768,6 +768,9 @@ def tab_digest(label: str, salt: str = "") -> str:
 _home: dict = {"stored": "", "seen": "", "salt": "", "section": False}
 # What kept this listing to the home account although tabs were shown.
 _tabs_note: List[str] = []
+# Rows of links passed over beside the account row chosen among several
+# (_the_account_row), counted for Discover to say (rows_passed_over).
+_passed: dict = {"rows": 0}
 # The tab bars the last read found, as counts (_bar_facts), and the counts
 # each why was noted with, for the failure file (tab_stop_facts).
 _last_facts: dict = {}
@@ -786,6 +789,7 @@ def remember_home(digest: str, salt: str = "") -> None:
     _home["stored"] = "" if _home["section"] else (digest or "")
     _home["seen"] = ""
     del _tabs_note[:]
+    _passed["rows"] = 0
     _last_facts.clear()
     _why_facts.clear()
 
@@ -794,6 +798,13 @@ def tabs_not_read() -> List[str]:
     """Why the account tabs were left unread this run, so only the account
     the Postbox opens on was read. Names no tab."""
     return list(dict.fromkeys(_tabs_note))
+
+
+def rows_passed_over() -> int:
+    """How many rows of links beside the account tabs this run passed over
+    as not an account's (_the_account_row), so Discover says so rather than
+    leave a row of accounts unread in silence. 0 when there was one row."""
+    return _passed["rows"]
 
 
 def home_seen() -> str:
@@ -1015,14 +1026,36 @@ def _evaluate_tabs(page):
                                         maxTabs=_MAX_TABS, maxBars=_MAX_BARS))
 
 
+# What a row of links that filters or sorts one list says, rather than
+# naming an account: state words, "all", "read", sort words, and counts and
+# years (_COUNT). A row of several is never taken for the account row when
+# a label holds nothing else (_is_filter_label).
+_FILTER_WORDS = _SECTION_STATE | frozenset((
+    "alle", "alles", "all", "aktuelles", "gelesen", "gelesene", "gelesenen", "read", "filter",
+    "sortieren", "sortiert", "sort", "datum", "date", "neueste", "älteste",
+    "aelteste", "newest", "oldest", "heute", "today", "woche", "week", "monat",
+    "month", "jahr", "year", "zeitraum", "period"))
+
+
+def _is_filter_label(label: str) -> bool:
+    """Whether a label holds only filter words and counts (_FILTER_WORDS),
+    so names no account. A label with no token at all is one too."""
+    text = str(label or "").translate(_HYPHENS).casefold()
+    tokens = [t.strip("-") for t in _TOKEN.findall(text)]
+    return all(_COUNT.fullmatch(t) or t in _FILTER_WORDS for t in tokens if t)
+
+
 def _the_account_row(read: dict) -> Optional[dict]:
     """Of several rows that are not section switches, the one row with at
     least two links and exactly one of them shown selected, by the same
     evidence _selected_of reads (a marker, else a class that alone sets one
     link apart), only when exactly one row is so (#169). None when a row was
     left unread or kept short of its links, or links lie outside the rows,
-    since an unread one could be the switcher or hold more accounts. Nothing
-    is decided by a name."""
+    since an unread one could be the switcher or hold more accounts. None
+    too when a label of that row holds only filter words (_is_filter_label),
+    since a filter's row marks its current link the way a switcher does
+    and may stand beside an account row that marks none. The rows passed
+    over are counted for Discover to say (rows_passed_over)."""
     accounts = read["accounts"]
     if read["bars"] != len(accounts) or read["loose"]:
         return None
@@ -1030,7 +1063,12 @@ def _the_account_row(read: dict) -> Optional[dict]:
         return None
     found = [b for b in accounts
              if b["count"] >= 2 and _selected_of(b["tabs"]) is not None]
-    return found[0] if len(found) == 1 else None
+    if len(found) != 1:
+        return None
+    if any(_is_filter_label(t["label"]) for t in found[0]["tabs"]):
+        return None
+    _passed["rows"] = max(_passed["rows"], len(accounts) - 1)
+    return found[0]
 
 
 def _tabs_or_why(page) -> tuple:
@@ -2020,7 +2058,16 @@ def _tab_census(page) -> dict:
     if read is None:
         return {Fixed("account_tabs_read"): False}
     facts = _bar_facts(read)
-    one = read["accounts"][0] if read["bars"] == 1 else None
+    if read["bars"] == 1:
+        one = read["accounts"][0]
+    elif read["bars"] > 1 and not read["mixed"]:
+        # The row a run reads among several (_the_account_row), so the
+        # census describes the page as the run reads it.
+        held = _passed["rows"]
+        one = _the_account_row(read)
+        _passed["rows"] = held
+    else:
+        one = None
     told = None
     if one is not None and len(one["tabs"]) == one["count"]:
         told = _selected_of(one["tabs"]) is not None

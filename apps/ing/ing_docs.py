@@ -609,6 +609,16 @@ class App:
             for n, count in enumerate(per_account, 1):
                 which = "the one the Postbox opens on" if n == 1 else f"tab {n}"
                 print(f"  Account {n} ({which}): {count} document(s) listed")
+        # Rows of links beside the account tabs, passed over as not an
+        # account's, are said, so a row that does hold accounts is never
+        # left unread in silence (#169).
+        if not quiet and site.rows_passed_over() and len(per_account) > 1:
+            n = site.rows_passed_over()
+            rows = "another row" if n == 1 else f"{n} other rows"
+            print(f"\nING also showed {rows} of links beside the account tabs, which this run")
+            print("   did not read as accounts. If an account of yours is missing from the")
+            print("   list above, run Diagnose with the Postbox open and attach its support")
+            print("   report to the ING issue.")
         # A Postbox with no row of account tabs at all is read for the
         # account it opens on, which is said too, so a person whose other
         # accounts ING draws some other way is never left to guess (#169).

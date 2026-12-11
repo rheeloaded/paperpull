@@ -417,3 +417,50 @@ def test_the_support_report_names_no_tab_beside_two_rows(app):
     assert tabs["same_labels_in_each_row"] == [2, 2]
     for leak in ("Ana", "Ben", "Cleo", "Beispiel", "x=t1", "pill"):
         assert leak not in text
+
+
+# -- the account row among several rows (#169) -----------------------------------------
+
+@pytest.mark.parametrize("label", [
+    "Alle", "Ungelesen", "Gelesen (12)", "Ungelesene 3", "All", "Unread", "2025", "99+",
+    "Neueste", "Zeitraum", "Aktuelles Jahr", ""])
+def test_a_label_of_only_filter_words_names_no_account(label):
+    assert site._is_filter_label(label)
+
+
+@pytest.mark.parametrize("label", [
+    "Ana Beispiel", "Gemeinschaftskonto", "Extra-Konto 1234", "Alle Muster", "Depot"])
+def test_a_label_with_a_name_is_no_filter(label):
+    assert not site._is_filter_label(label)
+
+
+def _plain(*labels, selected=None):
+    return {"count": len(labels), "tabs": [
+        {"label": label, "href": POSTBOX + "?x=p%d" % n, "marked": n == selected,
+         "classes": ["pill"]} for n, label in enumerate(labels)]}
+
+
+def test_a_filter_row_marked_beside_an_account_row_marking_none_is_never_the_account_row():
+    """A row filtering the list marks its current link the way a switcher
+    does, beside an account row that marks none (review of #169)."""
+    answer = {"list": True, "loose": 0, "found": 2, "bars": [
+        _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel"),
+        _plain("Alle", "Ungelesen", "Gelesen", selected=0)]}
+    bar, why = site._tabs_or_why(TabsPage(answer))
+    assert bar is None and why == "the Postbox shows more than one row of account tabs"
+    assert site.rows_passed_over() == 0
+
+
+def test_the_census_describes_the_row_a_run_reads_among_several():
+    site.remember_home("")
+    answer = {"list": True, "loose": 0, "found": 2, "bars": [
+        _plain("Ana Beispiel", "Ben Beispiel"),
+        _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel", selected=1)]}
+    census = site._tab_census(TabsPage(answer))
+    assert census["account_tabs"] == 3 and census["account_tab_selected_told"] is True
+    assert site.rows_passed_over() == 0
+    bar, why = site._tabs_or_why(TabsPage(answer))
+    assert why == "" and bar["selected"] == 1
+    assert site.rows_passed_over() == 1
+    site.remember_home("")
+    assert site.rows_passed_over() == 0
