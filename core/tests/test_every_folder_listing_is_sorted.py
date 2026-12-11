@@ -40,7 +40,7 @@ ORDER_REACHES_NOTHING = {
         "counts the installs",
     ("gui/app.py", "_server_template_for", "root.iterdir()"):
         "takes a template only when exactly one matches",
-    ("gui/app.py", "create_install", "src.rglob('*')"):
+    ("gui/app.py", "_create_install_now", "src.rglob('*')"):
         "copies every file the template ships, and nothing reports the order",
     ("gui/app.py", "ensure_core", "venv.rglob('paperpull_core/__init__.py')"):
         "takes the core copy in a venv, which holds one, and stops at the first "
