@@ -453,8 +453,10 @@ def test_a_filter_row_marked_beside_an_account_row_marking_none_is_never_the_acc
     named = {**answer, "bars": [answer["bars"][0],
                                 _plain("Dora Beispiel", "Emil Beispiel", "Finn Beispiel",
                                        selected=0)]}
+    site.set_marked_row_opt_in(True)
     assert site._tabs_or_why(TabsPage(named))[1] == ""
     site.remember_home("")
+    site.set_marked_row_opt_in(True)
     bar, why = site._tabs_or_why(TabsPage(answer))
     assert bar is None and why == "the Postbox shows more than one row of account tabs"
     assert site.rows_passed_over() == 0
@@ -462,6 +464,7 @@ def test_a_filter_row_marked_beside_an_account_row_marking_none_is_never_the_acc
 
 def test_the_census_describes_the_row_a_run_reads_among_several():
     site.remember_home("")
+    site.set_marked_row_opt_in(True)
     answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
               "scripts": 2, "bars": [
         _plain("Ana Beispiel", "Ben Beispiel"),
@@ -487,5 +490,24 @@ def test_a_row_of_buttons_beside_two_rows_leaves_none_chosen(button_rows):
                   _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel", selected=1)]}
     if button_rows is None:
         answer["buttons"] = None
+    bar, why = site._tabs_or_why(TabsPage(answer))
+    assert bar is None and why == "the Postbox shows more than one row of account tabs"
+
+
+@pytest.mark.parametrize("label,filter_label", [
+    ("2024-2025", True), ("2024/25", True), ("24/25", True), ("2024\u20132025", True),
+    ("2024", True), ("Alle 2024-2025", True), ("Ana Beispiel", False),
+    ("Ana 2024-2025", False)])
+def test_a_year_or_a_year_range_is_a_filter_token(label, filter_label):
+    assert site._is_filter_label(label) is filter_label
+
+
+def test_a_row_of_year_ranges_is_never_the_account_row():
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 0, "bars": [
+        _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel"),
+        _plain("2023-2024", "2024/25", "24/25", selected=0)]}
+    site.remember_home("")
+    site.set_marked_row_opt_in(True)
     bar, why = site._tabs_or_why(TabsPage(answer))
     assert bar is None and why == "the Postbox shows more than one row of account tabs"

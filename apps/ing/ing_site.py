@@ -771,6 +771,9 @@ _tabs_note: List[str] = []
 # Rows of links passed over beside the account row chosen among several
 # (_the_account_row), counted for Discover to say (rows_passed_over).
 _passed: dict = {"rows": 0}
+# Whether the person turned on read_marked_account_row (set_marked_row_opt_in),
+# and whether a run saw a row it would have chosen with that off.
+_marked_row: dict = {"on": False, "offered": False}
 # The tab bars the last read found, as counts (_bar_facts), and the counts
 # each why was noted with, for the failure file (tab_stop_facts).
 _last_facts: dict = {}
@@ -790,6 +793,8 @@ def remember_home(digest: str, salt: str = "") -> None:
     _home["seen"] = ""
     del _tabs_note[:]
     _passed["rows"] = 0
+    _marked_row["on"] = False
+    _marked_row["offered"] = False
     _last_facts.clear()
     _why_facts.clear()
 
@@ -798,6 +803,21 @@ def tabs_not_read() -> List[str]:
     """Why the account tabs were left unread this run, so only the account
     the Postbox opens on was read. Names no tab."""
     return list(dict.fromkeys(_tabs_note))
+
+
+def set_marked_row_opt_in(on) -> None:
+    """Whether a Postbox showing several rows of links may be read by the one
+    row that shows a selected link (read_marked_account_row, off by default,
+    #169). Only a true boolean turns it on. Set once a run, after
+    remember_home, which turns it off."""
+    _marked_row["on"] = on is True
+
+
+def marked_row_offered() -> bool:
+    """Whether this run found, with the setting off, one row it would have
+    read as the accounts, so Discover can say the setting exists. Names no
+    tab."""
+    return _marked_row["offered"]
 
 
 def rows_passed_over() -> int:
@@ -1041,15 +1061,30 @@ _FILTER_WORDS = _SECTION_STATE | frozenset((
     "quarter", "quarters"))
 
 
+# A year range as a filter writes it, "2024-2025" or "24-25" (a slash splits
+# tokens, so "2024/25" is two counts already).
+_YEAR_RANGE = re.compile(r"\d{2,4}(?:-\d{2,4})+")
+
+
 def _is_filter_label(label: str) -> bool:
     """Whether a label holds only filter words and counts (_FILTER_WORDS),
     so names no account. A label with no token at all is one too."""
     text = str(label or "").translate(_HYPHENS).casefold()
     tokens = [t.strip("-") for t in _TOKEN.findall(text)]
-    return all(_COUNT.fullmatch(t) or t in _FILTER_WORDS for t in tokens if t)
+    return all(_COUNT.fullmatch(t) or _YEAR_RANGE.fullmatch(t) or t in _FILTER_WORDS
+               for t in tokens if t)
 
 
 def _the_account_row(read: dict) -> Optional[dict]:
+    """_chosen_row, and the rows passed over are counted for Discover to say
+    (rows_passed_over). Only when the person turned the setting on."""
+    bar = _chosen_row(read)
+    if bar is not None:
+        _passed["rows"] = max(_passed["rows"], len(read["accounts"]) - 1)
+    return bar
+
+
+def _chosen_row(read: dict) -> Optional[dict]:
     """Of several rows that are not section switches, the one row with at
     least two links and exactly one of them shown selected, by the same
     evidence _selected_of reads (a marker, else a class that alone sets one
@@ -1058,8 +1093,7 @@ def _the_account_row(read: dict) -> Optional[dict]:
     since an unread one could be the switcher or hold more accounts. None
     too when a label of that row holds only filter words (_is_filter_label),
     since a filter's row marks its current link the way a switcher does
-    and may stand beside an account row that marks none. The rows passed
-    over are counted for Discover to say (rows_passed_over)."""
+    and may stand beside an account row that marks none."""
     accounts = read["accounts"]
     if read["bars"] != len(accounts) or read["loose"]:
         return None
@@ -1076,7 +1110,6 @@ def _the_account_row(read: dict) -> Optional[dict]:
         return None
     if any(_is_filter_label(t["label"]) for t in found[0]["tabs"]):
         return None
-    _passed["rows"] = max(_passed["rows"], len(accounts) - 1)
     return found[0]
 
 
@@ -1113,6 +1146,13 @@ def _tabs_or_why(page) -> tuple:
     if read["bars"] == 0:
         return {"labels": [], "hrefs": [], "selected": None, "list": read["list"]}, ""
     if read["bars"] > 1:
+        # Choosing one row among several is the person's to turn on
+        # (read_marked_account_row), so with it off the page is refused as
+        # ever, and said when a row would have been chosen.
+        if not _marked_row["on"]:
+            if _chosen_row(read) is not None:
+                _marked_row["offered"] = True
+            return None, _noted("the Postbox shows more than one row of account tabs")
         bar = _the_account_row(read)
         if bar is None:
             return None, _noted("the Postbox shows more than one row of account tabs")
@@ -1249,14 +1289,41 @@ def _enter_account(page, source: str, tab: str) -> list:
     href = bar["hrefs"][mine[0]]
     if not _safe_tab(href, source):
         raise ListStopped("an account tab links to an address this app does not follow")
+    blocked = []
+
+    def keep_on_host(route):
+        # A page of another host is never requested, a redirect hop included.
+        request = route.request
+        if request.is_navigation_request() and not is_safe_url(request.url):
+            blocked.append(True)
+            route.abort()
+        else:
+            # fallback, not continue_, so a route the context holds still answers
+            route.fallback()
+
     try:
-        page.goto(href, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(1500)
+        page.route("**/*", keep_on_host)
     except Exception as e:
-        log.info("an account tab did not open: %s", type(e).__name__)
-        if looks_signed_out(page):
-            raise SessionExpired("ING shows its sign-in page") from None
+        log.info("an account tab could not be guarded: %s", type(e).__name__)
         raise ListStopped("an account tab did not open") from None
+    try:
+        try:
+            page.goto(href, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(1500)
+        except Exception as e:
+            log.info("an account tab did not open: %s", type(e).__name__)
+            if blocked:
+                raise ListStopped("an account tab opened another page") from None
+            if looks_signed_out(page):
+                raise SessionExpired("ING shows its sign-in page") from None
+            raise ListStopped("an account tab did not open") from None
+    finally:
+        try:
+            page.unroute("**/*", keep_on_host)
+        except Exception:
+            pass
+    if blocked:
+        raise ListStopped("an account tab opened another page")
     if looks_signed_out(page):
         raise SessionExpired("ING shows its sign-in page")
     if _list_area(page.url or "") != source:
@@ -2072,9 +2139,7 @@ def _tab_census(page) -> dict:
     elif read["bars"] > 1 and not read["mixed"]:
         # The row a run reads among several (_the_account_row), so the
         # census describes the page as the run reads it.
-        held = _passed["rows"]
-        one = _the_account_row(read)
-        _passed["rows"] = held
+        one = _chosen_row(read) if _marked_row["on"] else None
     else:
         one = None
     told = None

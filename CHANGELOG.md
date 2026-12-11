@@ -81,20 +81,24 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- **ING reads every account when the Post-Box shows a second row of links
-  beside the account tabs (#169, thanks @MelleD).** On 0.75.0 a tester's
-  Post-Box showed two rows of links, one of 2 links with none selected and
-  the account row of 3 links with one selected, and the app refused both
-  and read only the account the Post-Box opens on. The app now takes the
-  one row that shows exactly one link selected, and only when exactly one
-  row does, every row was read whole and no link stands outside the rows.
-  A row whose labels say only what a filter says, such as "Alle" or
-  "Ungelesen" or "Letzte 30 Tage", is never taken for the accounts, and
-  no row is chosen when the page also shows a row of buttons. Discover
-  says when it passed over another row, so a row that does hold accounts
-  is never left unread in silence. Otherwise it still reads the one
-  account and says why, and it still presses nothing but the account
-  links.
+- **ING can read the accounts of one row when the Post-Box shows several
+  rows of links, if you turn it on (#169, thanks @MelleD).** On 0.75.0 a
+  tester's Post-Box showed two rows of links, one of 2 links with none
+  selected and the account row of 3 links with one selected, and the app
+  refused both and read only the account the Post-Box opens on. That is
+  still what happens by default. A new setting in config.json,
+  `read_marked_account_row` (false unless set to `true`), makes the app
+  take the one row that shows exactly one link selected, and only when
+  exactly one row does, every row was read whole, no link stands outside
+  the rows and no row of buttons is on the page. A row whose labels say
+  only what a filter says, such as "Alle", "Ungelesen", "Letzte 30 Tage"
+  or "2024-2025", is never taken for the accounts. Turn it on only after
+  checking that the row with your selected account is the account
+  switcher, which the README explains. With it off, Discover says when a
+  row would have been chosen, and with it on it says when it passed over
+  another row. Following an account tab now also refuses any page of
+  another host, a redirect included, before it is requested. It still
+  presses nothing but the account links.
 - **The Mac's update log names no folder when a swap fails (#273).** When
   the app could not be moved aside or put back, or macOS would not open
   it, update.log kept the error mv, rm or open printed, which names the

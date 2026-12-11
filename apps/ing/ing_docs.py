@@ -237,6 +237,9 @@ class App:
         # (_remember_home).
         self._home_salt = salt or secrets.token_hex(16)
         site.remember_home(home, self._home_salt)
+        # Choosing the one row that shows a selected account, among several
+        # rows of links, is off unless the person turned it on (#169).
+        site.set_marked_row_opt_in(self.config.get("read_marked_account_row"))
 
         self._pw = None
         self._browser = None
@@ -637,6 +640,10 @@ class App:
             print(f"\n!! Only the account the Postbox opens on was read, since {why}.")
             print("   Any other account behind a tab was not read this run. Run Diagnose with")
             print("   the Postbox open and attach its support report to the ING issue.")
+        if site.tabs_not_read() and site.marked_row_offered() and not quiet:
+            print("   One of the rows of links shows a selected account. If you have checked")
+            print("   that it is your account switcher, the README explains the setting")
+            print("   read_marked_account_row, which reads that row's accounts.")
         if site.tabs_not_read():
             # The step and reason stay words the failure file keeps, and
             # which why it was goes beside them as a fixed code (#169).

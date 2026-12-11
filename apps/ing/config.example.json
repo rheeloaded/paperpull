@@ -21,5 +21,6 @@
   "pilot_count": 5,
   "include_unread": true,
   "read_archive": true,
+  "read_marked_account_row": false,
   "browser": "auto"
 }
