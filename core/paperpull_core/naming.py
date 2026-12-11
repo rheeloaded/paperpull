@@ -92,6 +92,12 @@ _ACCOUNT_ALIASES: dict = {}
 # stops a second download stay as they were, and Rename moves each file
 # to its new name.
 KIND_ALIASES_KEY = "kind_aliases"
+
+# The "(1 of 3)" that marks one file of several for a document. Rename reads
+# it back from a file name (renaming._part_of), so a name of the person's own
+# may not hold it (read_kind_aliases), or Rename would take the name for a
+# part and add another.
+PART_MARKER = re.compile(r"\((\d+) of (\d+)\)", re.IGNORECASE)
 _KIND_ALIASES: dict = {}
 # Every name Windows keeps for a device, which an alias may not be, with or
 # without an ending (read_account_aliases).
@@ -473,6 +479,9 @@ def _alias_problem(alias: str) -> str:
     if alias.split(".")[0].strip().upper() in _DEVICE_NAMES:
         return ("its name is one Windows keeps for a device, as it keeps CON, "
                 "COM1 or CONIN$, and no folder can have it there")
+    if PART_MARKER.search(alias):
+        return ("its name holds a part marker such as (1 of 2), which Rename reads as "
+                "one file of several and would add another to")
     if any(unicodedata.category(c) == "Cf" for c in alias):
         return ("its name holds an invisible character that changes how text "
                 "is shown, a right-to-left mark say, so the folder would not "
@@ -485,6 +494,11 @@ def set_kind_aliases(aliases) -> None:
     them, {} for none. load_config sets them for every config it reads."""
     global _KIND_ALIASES
     _KIND_ALIASES = dict(aliases or {})
+    # A name of the person's own is text they typed, and it becomes part of
+    # every file name, which a run prints. It is kept out of a diagnostic file
+    # and a recording as the owner's name is (#300).
+    from .redact import set_private_phrases
+    set_private_phrases(_KIND_ALIASES.values())
 
 
 def kind_aliases() -> dict:
@@ -613,7 +627,8 @@ def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",
 
 def preview(pattern: str, record, *, provider: str, owner: str = "",
             receipts: bool = False, document_type: str = "",
-            aliases: Optional[dict] = None, kinds: Optional[dict] = None) -> str:
+            aliases: Optional[dict] = None, kinds: Optional[dict] = None,
+            part: Optional[tuple] = None) -> str:
     """A document's name under `pattern`, the way a run would build it,
     without binding an app. For the control panel's preview. A pattern that
     puts files in folders gives the folders first, each followed by a /, as
@@ -635,7 +650,7 @@ def preview(pattern: str, record, *, provider: str, owner: str = "",
     fields = fields_of(record, date=(date or "0000-00-00").strip(),
                        summary=title_case(summary or "Purchase"),
                        kind=document_type, provider=provider,
-                       owner=(owner or "").strip(), receipts=receipts,
+                       owner=(owner or "").strip(), part=part, receipts=receipts,
                        aliases=aliases or {}, kinds=kinds or {})
     name = file_name_of(render_path(pattern, fields))
     return "%s/%s" % (name.folder, name) if name.folder else str(name)

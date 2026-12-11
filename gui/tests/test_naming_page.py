@@ -498,3 +498,18 @@ def test_the_documents_page_says_a_refused_kind_map(apps):
 def test_an_import_says_a_kind_map_it_left_out():
     said = app_module._left_out_note(["kind_aliases"])
     assert "Its kind_aliases map was left out" in said, said
+
+
+def test_the_default_preview_shows_what_rename_proposes_with_an_alias(apps):
+    written = cfg(apps["target"])
+    written["kind_aliases"] = {"Receipt": "Beleg"}
+    (apps["target"] / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    d = preview({"app": "target", "pattern": app_module._naming().DEFAULT_RECEIPTS})
+    news = {n["current"]: n["new"] for n in d["names"]}
+    assert news["2026-03-09 Target Coffee Receipt.pdf"] == "2026-03-09 Target Coffee Beleg.pdf"
+    assert all(n["new"].endswith("Beleg.pdf") for n in d["names"]), d
+
+
+def test_the_default_preview_without_an_alias_is_the_stored_name(apps):
+    d = preview({"app": "target", "pattern": app_module._naming().DEFAULT_RECEIPTS})
+    assert all(n["new"] == n["current"] for n in d["names"]), d

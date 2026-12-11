@@ -1962,7 +1962,7 @@ def _record_key(row: dict):
     return ("doc", _first(row, _DATE_KEYS), (row.get("Document Title") or "").strip())
 
 
-_PART = re.compile(r"\((\d+) of (\d+)\)", re.IGNORECASE)
+from .naming import PART_MARKER as _PART
 
 # On a row _invoices_alone builds for a file a document's record lists. It is
 # never written to the index.

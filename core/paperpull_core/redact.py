@@ -80,6 +80,12 @@ _MASKED_TAIL_RE = re.compile(r"([.*•xX]{2,}[\s)\]-]{0,3})\d{2,}")
 # the file. A tester found his in one (#35).
 _PRIVATE_WORDS: list = []
 
+# Names the person typed that become part of a file name, each as a whole
+# and in its parts (set_private_phrases). Kept apart from the owner's, which
+# the orchestrator replaces for every survey and recording.
+_PRIVATE_PHRASES: list = []
+_PHRASE_WORDS: list = []
+
 # Titles and suffixes are not names, and redacting them would turn every
 # "Jr" and "II" on the page into [name].
 _NOT_A_NAME = {"mr", "mrs", "ms", "dr", "jr", "sr", "ii", "iii"}
@@ -99,10 +105,29 @@ def set_private_words(words) -> None:
                 _PRIVATE_WORDS.append(part)
 
 
+def set_private_phrases(phrases) -> None:
+    """Names the person typed that a file name carries, a kind_aliases name
+    say, kept out of a diagnostic file as the owner's name is. Each is
+    removed whole, and each of its words of two letters or more is taken
+    off the list of words a name may keep. Passing none clears them."""
+    _PRIVATE_PHRASES.clear()
+    _PHRASE_WORDS.clear()
+    for p in phrases or []:
+        p = " ".join(str(p or "").split())
+        if len(p) < 2:
+            continue
+        _PRIVATE_PHRASES.append(p)
+        for part in re.split(r"[\s,]+", p):
+            if len(part) >= 2 and part.lower() not in _NOT_A_NAME:
+                _PHRASE_WORDS.append(part)
+    _PRIVATE_PHRASES.sort(key=len, reverse=True)
+
+
 def private_words() -> list:
-    """What set_private_words is currently holding. For tests and for an
-    app that wants to say in its own output how many it is guarding."""
-    return list(_PRIVATE_WORDS)
+    """What set_private_words and set_private_phrases are currently holding.
+    For tests and for an app that wants to say in its own output how many
+    it is guarding."""
+    return list(_PRIVATE_WORDS) + list(_PHRASE_WORDS)
 
 
 def redact(text: str) -> str:
@@ -113,7 +138,7 @@ def redact(text: str) -> str:
     text = _PATH_TOKEN_RE.sub("...", text)
     text = _MONEY_RE.sub("$x.xx", text)
     text = _MASKED_TAIL_RE.sub(lambda m: m.group(1) + "####", text)
-    for word in _PRIVATE_WORDS:
+    for word in _PRIVATE_PHRASES + _PRIVATE_WORDS + _PHRASE_WORDS:
         text = re.sub(re.escape(word), "[name]", text, flags=re.I)
     return _ID_RE.sub(lambda m: "#" * len(m.group(0)), text)
 

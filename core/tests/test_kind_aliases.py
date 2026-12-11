@@ -213,3 +213,61 @@ def test_an_import_takes_no_kind_map_a_run_would_refuse(tmp_path, kinds):
     assert migrate.settings_to_apply(install, {}, {"kind_aliases": kinds},
                                      left_out=left_out) == {}
     assert left_out == (["kind_aliases"] if kinds else [])
+
+
+# -- what review of #300 found -----------------------------------------------------
+
+SECRET = "Family reimbursement 4821"
+
+
+def test_an_alias_never_reaches_a_failure_file_or_a_shaped_name(tmp_path):
+    """A name of the person's own is part of every file name a run prints,
+    so it is kept out of what is shared as the owner's name is."""
+    from paperpull_core import redact, words
+    load(tmp_path, {"Receipt": SECRET}, filename_pattern=naming.DEFAULT_RECEIPTS)
+    name = storage.build_pdf_filename(DATE, "Coffee", "Receipt", record={"date": DATE})
+    assert SECRET in str(name)
+    for text in (str(name), "saved " + str(name), SECRET.upper(), "reimbursement"):
+        shaped = words.shape_name(text)
+        assert "amily" not in shaped.lower().replace("aaaaaa", "")
+        for part in ("Family", "reimbursement", "4821"):
+            assert part.lower() not in shaped.lower(), shaped
+    assert "reimbursement" not in redact.redact("file " + str(name)).lower()
+    assert redact.redact(SECRET) == "[name]"
+
+
+def test_an_alias_does_not_reach_a_failure_file(tmp_path):
+    from paperpull_core.failure import write_failure
+    load(tmp_path, {"Receipt": SECRET}, filename_pattern=naming.DEFAULT_RECEIPTS)
+    name = str(storage.build_pdf_filename(DATE, "Coffee", "Receipt", record={"date": DATE}))
+    path = write_failure(tmp_path / "diag", "run", "save a file", reason="x",
+                         extra={"file": name}, provider="Testco")
+    assert path
+    text = Path(path).read_text(encoding="utf-8")
+    for part in ("Family", "reimbursement", "4821"):
+        assert part.lower() not in text.lower(), part
+
+
+def test_the_alias_is_forgotten_with_the_map(tmp_path):
+    from paperpull_core import redact
+    load(tmp_path, {"Receipt": SECRET}, filename_pattern=naming.DEFAULT_RECEIPTS)
+    assert SECRET.split()[0] in redact.private_words()
+    naming.set_kind_aliases({})
+    assert redact.private_words() == []
+
+
+@pytest.mark.parametrize("alias", ["Beleg (1 of 2)", "Beleg (2 OF 3) x", "(1 of 1)"])
+def test_an_alias_holding_a_part_marker_is_refused(alias):
+    kinds, entry, why = naming.read_kind_aliases({"Receipt": alias})
+    assert kinds == {} and entry == 1 and "part marker" in why, why
+
+
+def test_a_refused_marker_is_the_one_rename_reads_and_a_plain_alias_survives_it(tmp_path):
+    from paperpull_core import renaming
+    load(tmp_path, {"Receipt": "Beleg (nr 2)"}, filename_pattern=naming.DEFAULT_RECEIPTS)
+    name = str(storage.build_pdf_filename(DATE, "Coffee", "Receipt", record={"date": DATE}))
+    assert name.endswith("Beleg (nr 2).pdf")
+    assert renaming._part_of({"PDF Filename": name}) is None
+    assert renaming._PART is naming.PART_MARKER
+    misread = "%s Coffee Beleg (1 of 2).pdf" % DATE
+    assert renaming._part_of({"PDF Filename": misread}) == (1, 2)
