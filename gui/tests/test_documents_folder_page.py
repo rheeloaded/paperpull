@@ -212,6 +212,9 @@ def test_a_documents_folder_moved_up_to_its_parent_still_has_its_documents_left(
     and the page counted nothing left, though the Move takes the folders of
     a kind out of it into Cards. What is already in Cards stays uncounted."""
     chase = apps["Chase Statements"]
+    (chase / "storage.py").write_text(
+        'SPEC = AppSpec(provider="Chase", kind=DOCUMENT, folders=[\n'
+        '    Folder("statements", "Statements"), *INFRASTRUCTURE_FOLDERS])\n', encoding="utf-8")
     docs = tmp_path / "Cards"
     earlier = docs / "Bank"
     (earlier / "Statements").mkdir(parents=True)
@@ -226,12 +229,56 @@ def test_a_documents_folder_moved_up_to_its_parent_still_has_its_documents_left(
     assert save({"app": "Chase Statements", "folder": str(docs)})["left"] == 1
 
 
+def _moved_up(apps, tmp_path, history, files, **config_more):
+    """Chase Statements with its documents folder set to Cards, the folders
+    named in `history` written down as ones documents were moved to, and
+    each of `files` a saved and checked document, relative to Cards."""
+    chase = apps["Chase Statements"]
+    (chase / "storage.py").write_text(
+        'SPEC = AppSpec(provider="Chase", kind=DOCUMENT, folders=[\n'
+        '    Folder("statements", "Statements"), *INFRASTRUCTURE_FOLDERS])\n', encoding="utf-8")
+    docs = tmp_path / "Cards"
+    done = {"downloaded_ok": True}
+    records = {}
+    for rel in files:
+        (docs / rel).parent.mkdir(parents=True, exist_ok=True)
+        (docs / rel).write_bytes(b"%PDF- x")
+        records[rel] = dict(done, pdf_path=str(docs / rel))
+    (chase / "progress.json").write_text(json.dumps(records), encoding="utf-8")
+    (chase / "documents-folders.json").write_text(
+        json.dumps([str(docs / h) for h in history]), encoding="utf-8")
+    cfg = json.loads((chase / "config.json").read_text(encoding="utf-8"))
+    cfg.update(documents_dir=str(docs), **config_more)
+    (chase / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    return app_module.api_documents("Chase Statements")["left"]
+
+
+def test_a_used_before_folder_that_is_a_kind_folder_of_the_new_one_leaves_its_files(
+        apps, tmp_path):
+    """Cards/Statements is a folder of a kind of Cards, so a document in it is
+    where the Move would leave it (#281)."""
+    assert _moved_up(apps, tmp_path, ["Statements"], ["Statements/2026/a.pdf"]) == 0
+
+
+def test_without_kind_folders_a_used_before_folder_inside_a_kind_folder_is_moved_out(
+        apps, tmp_path):
+    """Kind folders were on when Cards/Statements/Archive was the documents
+    folder, and are off now, so the Move takes Cards/Statements out into
+    Cards, the document in Archive with it (#281)."""
+    left = _moved_up(apps, tmp_path, ["Statements/Archive"], ["Statements/Archive/a.pdf"],
+                     kind_folders=False)
+    assert left == 1
+
+
 def test_an_output_folder_inside_the_documents_folder_still_has_its_documents_left(
         apps, tmp_path):
     """The same when it is the account's own output folder that lies inside
     the documents folder (#281), as a config written by hand has it, the page
     refusing to save such a folder."""
     chase = apps["Chase Statements"]
+    (chase / "storage.py").write_text(
+        'SPEC = AppSpec(provider="Chase", kind=DOCUMENT, folders=[\n'
+        '    Folder("statements", "Statements"), *INFRASTRUCTURE_FOLDERS])\n', encoding="utf-8")
     docs = tmp_path / "Cards"
     out = docs / "Bank"
     (out / "Statements").mkdir(parents=True)

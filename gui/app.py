@@ -6965,6 +6965,36 @@ def _documents_left(meta: dict, account: str) -> int:
             except (OSError, RuntimeError, ValueError):
                 continue
     seen = set()
+    folder_names = [os.path.normcase(n) for n in _kind_folder_names(Path(meta["dir"]))] \
+        if meta.get("dir") else []
+    filed_flat = bool(docs and meta.get("dir")) and not _kind_folders_of(meta, account)
+
+    def _moved_from_nested(where: Path, belongs: Path, rec: dict) -> bool:
+        """Whether the Move takes a file, in a folder that a root inside the
+        documents folder `belongs` holds, out of where it is: it is inside a
+        folder of a kind of a root, or inside a root filed without kind
+        folders, that is not the folder it would be moved to."""
+        sources = []
+        for top in roots + ([belongs] if filed_flat else []):
+            for name in folder_names:
+                sources.append((top / name, belongs if filed_flat else belongs / name))
+        if filed_flat:
+            sources += [(r, belongs) for r in flat_roots]
+        for source, target in sources:
+            if source == target or source not in where.parents:
+                continue
+            if filed_flat and target == belongs and source == belongs / source.name:
+                # Without kind folders a pattern may make a folder of that
+                # name, and a document already in the folder its pattern
+                # files it in stays (core renaming, review of #217).
+                parts = where.relative_to(belongs).parts
+                folder = _pattern_folder(meta, account, rec)
+                if folder is not None and os.path.normcase(folder.replace("\\", "/")) == \
+                        os.path.normcase("/".join(parts[:-1])):
+                    continue
+            return True
+        return False
+
     for rec in data.values() if isinstance(data, dict) else ():
         if not isinstance(rec, dict) or not (
                 rec.get("downloaded_ok") is True or rec.get("state") in ("Completed",
@@ -7004,6 +7034,15 @@ def _documents_left(meta: dict, account: str) -> int:
             inside = any(top != belongs and top in where.parents and belongs in top.parents
                          and not (top == home and where.relative_to(top).parts[0] in KEPT_FOLDERS)
                          for top in roots)
+            if inside and folder_names:
+                # A folder the Move takes documents from lies inside the one
+                # they go to, so what it does is told as core storage's
+                # documents_moves tells it, a folder of a kind in each root
+                # to the same folder in the documents folder, or to the
+                # documents folder itself without kind folders (#201).
+                if _moved_from_nested(where, belongs, rec):
+                    seen.add(os.path.normcase(str(where)))
+                continue
             if belongs in where.parents and not inside:
                 parts = where.relative_to(belongs).parts
                 if len(parts) >= 2 and os.path.normcase(parts[0]) in kinds:
