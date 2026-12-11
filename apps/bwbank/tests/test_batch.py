@@ -3,7 +3,7 @@ from io import BytesIO
 from pathlib import Path
 import sys
 from urllib.parse import parse_qs, urlsplit
-from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile, ZipInfo
 
 import pytest
 from playwright.sync_api import sync_playwright
@@ -383,6 +383,47 @@ def test_a_folder_entry_named_differently_in_its_header_is_not_kept(tmp_path):
                     lambda raw: raw.__setitem__(raw.index(b"PK\x03\x04") + 30, ord("g")))
     with pytest.raises(site.PostboxError, match="its own check"):
         site.check_zip(path)
+
+
+def test_a_name_that_reads_two_ways_is_not_kept(tmp_path):
+    def cut(raw):
+        for head, at in ((b"PK\x03\x04", 30), (b"PK\x01\x02", 46)):
+            i = raw.index(head) + at
+            raw[i + 1:i + 2] = b"\x00"
+    with pytest.raises(site.PostboxError, match="named in a way"):
+        site.check_zip(_patched(tmp_path, ["a.pdf"], cut))
+
+
+def test_a_second_name_in_a_unicode_path_field_is_not_kept(tmp_path):
+    import struct
+    path = tmp_path / "batch.zip"
+    info = ZipInfo("a.pdf")
+    body = b"\x01" + b"\0\0\0\0" + b"../x.pdf"
+    info.extra = struct.pack("<HH", 0x7075, len(body)) + body
+    with ZipFile(path, "w") as archive:
+        archive.writestr(info, b"%PDF-1.7")
+    with pytest.raises(site.PostboxError, match="named in a way"):
+        site.check_zip(path)
+
+
+def test_an_empty_deflated_file_is_whole(tmp_path):
+    import struct
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("a.pdf", b"%PDF-1.7")
+        archive.writestr("note.txt", b"")
+    raw = bytearray(path.read_bytes())
+    # The second file, packed as deflated with nothing packed and nothing said.
+    first = raw.index(b"PK\x03\x04")
+    second = raw.index(b"PK\x03\x04", first + 4)
+    struct.pack_into("<H", raw, second + 8, 8)
+    at = raw.index(b"PK\x01\x02")
+    at = raw.index(b"PK\x01\x02", at + 4)
+    struct.pack_into("<H", raw, at + 10, 8)
+    path.write_bytes(bytes(raw))
+    with ZipFile(path) as archive:
+        assert archive.read("note.txt") == b""
+    assert site.check_zip(path) == (1, 1)
 
 
 def test_bytes_after_the_end_of_a_packed_stream_are_not_kept(tmp_path):
