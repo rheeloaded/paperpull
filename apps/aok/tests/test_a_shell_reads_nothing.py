@@ -373,9 +373,9 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_pat
     monkeypatch.setattr(app_mod.browser_launcher, "open_signin_browser", open_signin_browser)
     monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
     app = _app(tmp_path, "--open-browser")
-    app.config["cdp_url"] = "http://127.0.0.1:9340"
+    app.config["cdp_url"] = "http://127.0.0.1:9341"
     app.cmd_open_browser()
-    assert opened == [("9340", "https://meine.aok.de/", True)]
+    assert opened == [("9341", "https://meine.aok.de/", True)]
     said = " ".join(capsys.readouterr().out.split())
     assert "press Record steps (More, then Get help), and click your way to one document" in said
     assert "pilot" not in said.lower() and "newest few" not in said

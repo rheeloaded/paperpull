@@ -26,7 +26,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   insurance, asking for a certificate, a chosen tariff, an appointment,
   granting access to the patient record or anything else, canceling a
   membership, paying or changing the bank details, and changing settings.
-  Port 9340, the person's own Edge or Chrome first.
+  Port 9341, the person's own Edge or Chrome first.
 
 ### Fixed
 
