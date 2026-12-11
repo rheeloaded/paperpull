@@ -149,7 +149,8 @@ card, never the whole number and never the subject.
 - `read_marked_account_row`, `false` by default. Turn it on only if your
   Post-Box shows more than one row of links above the documents and you
   have checked that the row with your selected account is the account
-  switcher. With it on, the app reads the accounts of that row and passes
+  switcher and that no other row holds accounts of yours, since the other
+  rows are not read. With it on, the app reads the accounts of that row and passes
   the other rows over. It still refuses when no row, or more than one row,
   shows a selected account, when a row was not read whole, or when a row
   only filters the list. Anything but `true` counts as `false`.

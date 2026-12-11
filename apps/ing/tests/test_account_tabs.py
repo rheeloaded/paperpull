@@ -79,7 +79,7 @@ class TabbedBank(Bank):
         self.extra_rows = []       # (links, marked) of other rows beside the account tabs
         self.extra_first = False
         self.loose = 0
-        self.redirect_off = ""     # an address a followed tab redirects to
+        self.redirect_off = ""     # another host a followed tab's page moves on to
         self.off_host_requests = []
         self.button_rows = 0       # rows of ing-buttons counted beside (None: not counted)
         self.hrefs = {}            # label -> an href to show in place of the tab's own
@@ -109,8 +109,10 @@ class TabbedBank(Bank):
                 self.acted.append("followed a tab link of an earlier page")
                 return
             if self.redirect_off:
-                # The tab's address answers with a redirect to another host.
-                # Only a request the app lets through reaches it.
+                # The tab's page moves on to another host by a script, a new
+                # navigation the page starts, so the route sees it. Only a
+                # request the app lets through reaches it. (A server redirect
+                # is never routed, which Playwright documents.)
                 hop = FakeRoute(self.redirect_off)
                 if self.routed:
                     self.routed(hop)
@@ -581,7 +583,7 @@ def test_the_failure_file_of_a_refused_marked_row_is_the_same_with_the_setting_o
     assert failure_file(home)["extra"]["tabs"]["why"] == "two rows of account tabs"
 
 
-def test_a_tab_that_redirects_off_host_is_blocked_before_any_request(home):
+def test_a_tab_whose_page_moves_on_to_another_host_is_blocked_before_any_request(home):
     three_accounts(home)
     home.bank.redirect_off = "https://evil.example.org/phish"
     code, said = home.run("--discover")

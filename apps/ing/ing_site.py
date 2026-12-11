@@ -1058,7 +1058,12 @@ _FILTER_WORDS = _SECTION_STATE | frozenset((
     "letztes", "vergangene", "vergangenen", "seit", "bis", "von", "ab", "tag", "tage",
     "tagen", "wochen", "monate", "monaten", "jahre", "jahren", "quartal", "quartale",
     "last", "past", "since", "from", "to", "days", "day", "weeks", "months", "years",
-    "quarter", "quarters"))
+    "quarter", "quarters",
+    "januar", "jänner", "februar", "märz", "maerz", "april", "mai", "juni", "juli",
+    "august", "september", "oktober", "november", "dezember", "january", "february",
+    "march", "may", "june", "july", "october", "december",
+    "jan", "feb", "mär", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "okt", "oct",
+    "nov", "dez", "dec"))
 
 
 # A year range as a filter writes it, "2024-2025" or "24-25" (a slash splits
@@ -1292,7 +1297,12 @@ def _enter_account(page, source: str, tab: str) -> list:
     blocked = []
 
     def keep_on_host(route):
-        # A page of another host is never requested, a redirect hop included.
+        # A navigation to another host that the page starts while the tab
+        # opens, by a script or a meta refresh, is never requested. A server
+        # redirect is not seen here: Playwright calls a route only for the
+        # first address of a redirect chain, so a redirect is caught only by
+        # the landing checks below, after it was followed, as for every
+        # navigation of this app.
         request = route.request
         if request.is_navigation_request() and not is_safe_url(request.url):
             blocked.append(True)

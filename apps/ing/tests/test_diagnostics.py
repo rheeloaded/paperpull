@@ -424,7 +424,8 @@ def test_the_support_report_names_no_tab_beside_two_rows(app):
 @pytest.mark.parametrize("label", [
     "Alle", "Ungelesen", "Gelesen (12)", "Ungelesene 3", "All", "Unread", "2025", "99+",
     "Neueste", "Zeitraum", "Aktuelles Jahr", "Letzte 30 Tage", "Letzte 90 Tage",
-    "Letzte 12 Monate", "Seit 2024", "Last 30 days", "2024 - 2025", ""])
+    "Letzte 12 Monate", "Seit 2024", "Last 30 days", "2024 - 2025", "Januar 2025",
+    "Februar 2025", "März", "Dez 2024", "May 2025", ""])
 def test_a_label_of_only_filter_words_names_no_account(label):
     assert site._is_filter_label(label)
 
