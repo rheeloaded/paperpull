@@ -1017,15 +1017,19 @@ def _evaluate_tabs(page):
 
 def _the_account_row(read: dict) -> Optional[dict]:
     """Of several rows that are not section switches, the one row with at
-    least two links and exactly one of them marked selected, only when no
-    row was left unread and exactly one row is so, or None (#169). The
-    other rows were the 2-link, none-selected rows MelleD's Postbox shows
-    beside the account switcher. Nothing is decided by a name."""
+    least two links and exactly one of them shown selected, by the same
+    evidence _selected_of reads (a marker, else a class that alone sets one
+    link apart), only when exactly one row is so (#169). None when a row was
+    left unread or kept short of its links, or links lie outside the rows,
+    since an unread one could be the switcher or hold more accounts. Nothing
+    is decided by a name."""
     accounts = read["accounts"]
-    if read["bars"] != len(accounts):
+    if read["bars"] != len(accounts) or read["loose"]:
+        return None
+    if any(b["count"] != len(b["tabs"]) for b in accounts):
         return None
     found = [b for b in accounts
-             if b["count"] >= 2 and sum(1 for t in b["tabs"] if t["marked"]) == 1]
+             if b["count"] >= 2 and _selected_of(b["tabs"]) is not None]
     return found[0] if len(found) == 1 else None
 
 

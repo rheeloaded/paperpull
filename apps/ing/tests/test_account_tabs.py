@@ -475,6 +475,45 @@ def test_several_rows_with_one_selected_or_none_still_leave_only_the_home_accoun
     assert failure_file(home)["extra"]["tabs"]["why"] == "two rows of account tabs"
 
 
+def test_a_row_selected_by_class_and_a_stray_row_with_one_marked_link_still_refuse(home):
+    three_accounts(home)
+    home.bank.mark = "superset"
+    home.bank.extra_rows = [(2, 1)]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+
+
+def test_a_row_selected_by_class_beside_a_row_with_none_selected_is_read(home):
+    three_accounts(home)
+    home.bank.mark = "superset"
+    home.bank.extra_rows = [(2, 0)]
+    code, said = home.run_all()
+    assert code == 0 and "Only the account the Postbox opens on was read" not in said, said
+    assert home.bank.tab_gotos
+
+
+def test_a_row_kept_short_of_its_links_beside_a_marked_row_still_refuses(home):
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    n = site._MAX_TABS + 2
+    long_row = [_pill("Konto %d" % k, POSTBOX + "?x=l%d" % k, k == n - 1) for k in range(n)]
+    home.bank.answer = {"list": True, "loose": 0, "found": 2, "bars": [
+        {"count": n, "tabs": long_row[:site._MAX_TABS + 1]},
+        {"count": 2, "tabs": [_pill(MIA, POSTBOX + "?x=s1", True), _pill(LEO, POSTBOX + "?x=s2")]}]}
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+
+
+def test_links_outside_the_rows_beside_two_rows_still_refuse(home):
+    three_accounts(home)
+    home.bank.extra_rows = [(2, 0)]
+    home.bank.loose = 1
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+
+
 def test_two_rows_none_of_them_selected_still_leave_only_the_home_account_read(home):
     three_accounts(home)
     home.bank.mark = "none"
