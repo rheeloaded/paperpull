@@ -3,7 +3,7 @@
   "owner_in_filename": false,
   "output_dir": ".",
   "profile_dir": "./bwbank-browser-profile",
-  "cdp_url": "http://127.0.0.1:9340",
+  "cdp_url": "http://127.0.0.1:9342",
   "document_types": [
     "Statement",
     "Credit Card Statement",
