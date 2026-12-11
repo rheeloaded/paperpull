@@ -89,10 +89,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   one row that shows exactly one link selected, and only when exactly one
   row does, every row was read whole and no link stands outside the rows.
   A row whose labels say only what a filter says, such as "Alle" or
-  "Ungelesen", is never taken for the accounts. Discover says when it
-  passed over another row, so a row that does hold accounts is never left
-  unread in silence. Otherwise it still reads the one account and says
-  why, and it still presses nothing but the account links.
+  "Ungelesen" or "Letzte 30 Tage", is never taken for the accounts, and
+  no row is chosen when the page also shows a row of buttons. Discover
+  says when it passed over another row, so a row that does hold accounts
+  is never left unread in silence. Otherwise it still reads the one
+  account and says why, and it still presses nothing but the account
+  links.
 - **The Mac's update log names no folder when a swap fails (#273).** When
   the app could not be moved aside or put back, or macOS would not open
   it, update.log kept the error mv, rm or open printed, which names the

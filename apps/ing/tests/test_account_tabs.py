@@ -61,6 +61,7 @@ class TabbedBank(Bank):
         self.extra_rows = []       # (links, marked) of other rows beside the account tabs
         self.extra_first = False
         self.loose = 0
+        self.button_rows = 0       # rows of ing-buttons counted beside (None: not counted)
         self.hrefs = {}            # label -> an href to show in place of the tab's own
         self.tab_gotos = []
         # ING's section switch, rows of same-path links whose labels are its
@@ -140,7 +141,9 @@ class TabbedBank(Bank):
                  "marked": n == 0, "classes": ["btn"] + (["btn--active"] if n == 0 else [])}
                 for n, w in enumerate(words)]} for words in self.sections]
             bars = switch + bars if self.section_place == "before" else bars + switch
-        return {"list": True, "loose": self.loose, "found": len(bars), "bars": bars}
+        # The other links counted beside, as the page script answers them.
+        return {"list": True, "loose": self.loose, "found": len(bars), "bars": bars,
+                "buttons": 0, "buttonRows": self.button_rows, "scripts": 0}
 
 
 class TabHome(Home):
@@ -461,6 +464,17 @@ def test_a_second_row_of_two_links_none_selected_is_passed_over_for_the_account_
     assert "ING also showed another row of links beside the account tabs" in said
 
 
+@pytest.mark.parametrize("button_rows", [1, None])
+def test_a_row_of_buttons_beside_two_rows_still_leaves_only_the_home_account_read(
+        home, button_rows):
+    three_accounts(home)
+    home.bank.extra_rows = [(2, 0)]
+    home.bank.button_rows = button_rows
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "the Postbox shows more than one row of account tabs")
+
+
 def test_one_row_of_accounts_says_nothing_of_rows_passed_over(home):
     three_accounts(home)
     code, said = home.run_all()
@@ -473,7 +487,8 @@ def test_a_filter_row_marking_its_current_link_is_never_read_as_accounts(home):
     marks its current link (review of #169) leaves the home account read
     and says why, and no filter link is followed."""
     home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
-    home.bank.answer = {"list": True, "loose": 0, "found": 2, "bars": [
+    home.bank.answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+                        "scripts": 0, "bars": [
         {"count": 3, "tabs": [_pill(OWN, POSTBOX + "?x=a1"), _pill(MIA, POSTBOX + "?x=a2"),
                               _pill(LEO, POSTBOX + "?x=a3")]},
         {"count": 3, "tabs": [_pill("Alle", POSTBOX + "?x=f1", True),

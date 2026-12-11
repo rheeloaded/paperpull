@@ -423,7 +423,8 @@ def test_the_support_report_names_no_tab_beside_two_rows(app):
 
 @pytest.mark.parametrize("label", [
     "Alle", "Ungelesen", "Gelesen (12)", "Ungelesene 3", "All", "Unread", "2025", "99+",
-    "Neueste", "Zeitraum", "Aktuelles Jahr", ""])
+    "Neueste", "Zeitraum", "Aktuelles Jahr", "Letzte 30 Tage", "Letzte 90 Tage",
+    "Letzte 12 Monate", "Seit 2024", "Last 30 days", "2024 - 2025", ""])
 def test_a_label_of_only_filter_words_names_no_account(label):
     assert site._is_filter_label(label)
 
@@ -443,9 +444,17 @@ def _plain(*labels, selected=None):
 def test_a_filter_row_marked_beside_an_account_row_marking_none_is_never_the_account_row():
     """A row filtering the list marks its current link the way a switcher
     does, beside an account row that marks none (review of #169)."""
-    answer = {"list": True, "loose": 0, "found": 2, "bars": [
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 0, "bars": [
         _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel"),
         _plain("Alle", "Ungelesen", "Gelesen", selected=0)]}
+    # The same rows with names in the filter's place are read, so the
+    # refusal below is the filter words' alone.
+    named = {**answer, "bars": [answer["bars"][0],
+                                _plain("Dora Beispiel", "Emil Beispiel", "Finn Beispiel",
+                                       selected=0)]}
+    assert site._tabs_or_why(TabsPage(named))[1] == ""
+    site.remember_home("")
     bar, why = site._tabs_or_why(TabsPage(answer))
     assert bar is None and why == "the Postbox shows more than one row of account tabs"
     assert site.rows_passed_over() == 0
@@ -453,7 +462,8 @@ def test_a_filter_row_marked_beside_an_account_row_marking_none_is_never_the_acc
 
 def test_the_census_describes_the_row_a_run_reads_among_several():
     site.remember_home("")
-    answer = {"list": True, "loose": 0, "found": 2, "bars": [
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 2, "bars": [
         _plain("Ana Beispiel", "Ben Beispiel"),
         _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel", selected=1)]}
     census = site._tab_census(TabsPage(answer))
@@ -464,3 +474,18 @@ def test_the_census_describes_the_row_a_run_reads_among_several():
     assert site.rows_passed_over() == 1
     site.remember_home("")
     assert site.rows_passed_over() == 0
+
+
+@pytest.mark.parametrize("button_rows", [1, None])
+def test_a_row_of_buttons_beside_two_rows_leaves_none_chosen(button_rows):
+    """A row drawn as ing-buttons is counted apart and never read, so a
+    page showing one, or whose buttons were not counted, is not chosen
+    from (review of #169)."""
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 2,
+              "buttonRows": button_rows, "scripts": 0, "bars": [
+                  _plain("Ana Beispiel", "Ben Beispiel"),
+                  _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel", selected=1)]}
+    if button_rows is None:
+        answer["buttons"] = None
+    bar, why = site._tabs_or_why(TabsPage(answer))
+    assert bar is None and why == "the Postbox shows more than one row of account tabs"

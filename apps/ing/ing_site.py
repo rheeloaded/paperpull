@@ -1034,7 +1034,11 @@ _FILTER_WORDS = _SECTION_STATE | frozenset((
     "alle", "alles", "all", "aktuelles", "gelesen", "gelesene", "gelesenen", "read", "filter",
     "sortieren", "sortiert", "sort", "datum", "date", "neueste", "älteste",
     "aelteste", "newest", "oldest", "heute", "today", "woche", "week", "monat",
-    "month", "jahr", "year", "zeitraum", "period"))
+    "month", "jahr", "year", "zeitraum", "period", "letzte", "letzten", "letzter",
+    "letztes", "vergangene", "vergangenen", "seit", "bis", "von", "ab", "tag", "tage",
+    "tagen", "wochen", "monate", "monaten", "jahre", "jahren", "quartal", "quartale",
+    "last", "past", "since", "from", "to", "days", "day", "weeks", "months", "years",
+    "quarter", "quarters"))
 
 
 def _is_filter_label(label: str) -> bool:
@@ -1058,6 +1062,11 @@ def _the_account_row(read: dict) -> Optional[dict]:
     over are counted for Discover to say (rows_passed_over)."""
     accounts = read["accounts"]
     if read["bars"] != len(accounts) or read["loose"]:
+        return None
+    # A row drawn as ing-buttons is counted apart (button_rows), never read,
+    # and may be the switcher or hold more accounts, so a page showing one,
+    # or one whose buttons were not counted, is not chosen from either.
+    if read["button_rows"] != 0:
         return None
     if any(b["count"] != len(b["tabs"]) for b in accounts):
         return None
