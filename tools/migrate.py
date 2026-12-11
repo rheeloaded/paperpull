@@ -368,8 +368,9 @@ NAMING_KEYS = ("filename_pattern", "filename_pattern_receipts",
 # paths, and travel with the patterns that use them, so a pattern with
 # {account} names the same folders on the new computer and Rename there
 # moves nothing back. Taken only as a map a run would use whole
-# (naming.read_account_aliases).
-ALIAS_KEYS = ("account_aliases",)
+# (naming.read_account_aliases). The names {kind} writes for each kind
+# (#300) travel the same way (naming.read_kind_aliases).
+ALIAS_KEYS = ("account_aliases", "kind_aliases")
 # What load_config gives every app, so an install made before its
 # config.example.json existed still carries them.
 CORE_SETTINGS = ("owner", "owner_in_filename", "default_start_date", "min_pdf_bytes",
@@ -620,14 +621,15 @@ def _same_kind(ref, value) -> bool:
     return value is None or isinstance(value, (str, int, float))
 
 
-def _aliases_kept(value) -> bool:
-    """Whether account_aliases from a file is a map a run would use whole.
-    One it would refuse would stop every download run on the new computer,
-    so it is not taken."""
+def _aliases_kept(value, key: str = "account_aliases") -> bool:
+    """Whether account_aliases, or kind_aliases, from a file is a map a run
+    would use whole. One it would refuse would stop every download run on
+    the new computer, so it is not taken."""
     from paperpull_core import naming
     if not isinstance(value, dict) or not value:
         return False
-    _aliases, _entry, why = naming.read_account_aliases(value)
+    read = naming.read_kind_aliases if key == "kind_aliases" else naming.read_account_aliases
+    _aliases, _entry, why = read(value)
     return not why
 
 
@@ -659,9 +661,9 @@ def settings_to_apply(install: Path, cfg: dict, settings: dict, check_pattern=No
         ref = example.get(key, cfg.get(key, CORE_DEFAULTS.get(key)))
         if ref is not None and not _same_kind(ref, value):
             continue
-        if key in ALIAS_KEYS and not _aliases_kept(value):
+        if key in ALIAS_KEYS and not _aliases_kept(value, key):
             if left_out is not None and value not in ({}, None):
-                left_out.append(ALIASES_LEFT_OUT)
+                left_out.append(key)
             continue
         if key in NAMING_KEYS:
             if not isinstance(value, str):

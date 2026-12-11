@@ -9,6 +9,23 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Each kind can carry a name of your own in file names (#300, thanks
+  @MelleD).** `{kind}` writes a document's kind in English, Statement,
+  Tax Document, Other Document. A `kind_aliases` map in a provider's
+  config.json gives each kind the name `{kind}` writes instead,
+  Kontoauszüge or Steuerbescheinigungen say, in folders and file names
+  alike. Only the name changes: the records keep the kind, nothing is
+  downloaded again, and Rename moves the files saved before into the new
+  names and back again. The folder each kind is filed in keeps its name.
+  A map a run cannot use whole stops a run that saves or moves documents
+  and says which entry by its place, by the rules `account_aliases`
+  follows, and two kinds may not share one name. The File names preview
+  shows the names, and Import history carries the map with the naming
+  pattern. docs/file-naming.md says how, under "A name of your own for
+  each kind".
+
 ## [0.75.0] - 2026-12-08
 
 Republic Services now lists and downloads invoices, CHECK24 starts as a

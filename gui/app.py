@@ -4238,7 +4238,8 @@ def _left_out_note(left_out: list) -> str:
     not repeated, since a provider's own address can name an employer.
     "kind_folders" is said apart, since it was left out for another reason
     (tools/migrate.py settings_to_apply)."""
-    addresses = sorted(set(k for k in left_out if k not in ("kind_folders", "account_aliases")))
+    addresses = sorted(set(k for k in left_out
+                           if k not in ("kind_folders", "account_aliases", "kind_aliases")))
     said = []
     if addresses:
         said.append("Its %s was left out, since it is not an address on the provider's own "
@@ -4257,6 +4258,15 @@ def _left_out_note(left_out: list) -> str:
                     "config.json, as docs/file-naming.md says."
                     % ("Its account_aliases map was" if one
                        else "%d account_aliases maps were" % refused,
+                       "it" if one else "them", "it" if one else "them"))
+    refused = left_out.count("kind_aliases")
+    if refused:
+        one = refused == 1
+        said.append("%s left out, since this copy of PaperPull would refuse %s, and every "
+                    "run that saves or moves documents would stop. Write %s again in "
+                    "config.json, as docs/file-naming.md says."
+                    % ("Its kind_aliases map was" if one
+                       else "%d kind_aliases maps were" % refused,
                        "it" if one else "them", "it" if one else "them"))
     return " ".join(said)
 
@@ -5961,6 +5971,8 @@ async def api_naming_preview(request: Request):
     kind = _naming_kind(d)
     cfg = _read_json(d / "config.json") or {}
     aliases, refused = _aliases_of(naming, cfg)
+    kinds, kinds_refused = _kinds_of(naming, cfg)
+    refused = refused or kinds_refused
     # A map every run refuses renames nothing, so the names stay as they
     # are and the page says why, rather than show the site's names.
     problem = problem or refused or None
@@ -5982,7 +5994,7 @@ async def api_naming_preview(request: Request):
                     receipts=(kind == "receipts"),
                     document_type=(str(r.get("document_type") or "Receipt")
                                    if kind == "receipts" else ""),
-                    aliases=aliases)
+                    aliases=aliases, **({"kinds": kinds} if kinds else {}))
             except Exception:
                 new = current
         names.append({"current": current, "new": new})
@@ -6668,6 +6680,24 @@ def _aliases_of(naming, cfg: dict) -> tuple:
     return {}, (ALIASES_REFUSED % (which, why))
 
 
+def _kinds_of(naming, cfg: dict) -> tuple:
+    """The names a config's kind_aliases gives the kinds {kind} renders, as
+    a run takes them (core naming.read_kind_aliases, #300), and what the
+    page says of a map every saving run refuses, "" for one it takes. ({},
+    "") for a core from before it."""
+    read = getattr(naming, "read_kind_aliases", None)
+    if read is None or not isinstance(cfg, dict):
+        return {}, ""
+    try:
+        kinds, entry, why = read(cfg.get(getattr(naming, "KIND_ALIASES_KEY", "kind_aliases")))
+    except Exception:
+        return {}, ""
+    if not why:
+        return kinds, ""
+    which = ("Entry %d of kind_aliases" % entry) if entry else "kind_aliases"
+    return {}, (ALIASES_REFUSED % (which, why))
+
+
 # What the File names and Documents pages say of an account_aliases map a
 # run refuses (core storage.set_account_aliases).
 ALIASES_REFUSED = ("%s in this config.json cannot be used, since %s. Every run that saves or "
@@ -6697,7 +6727,8 @@ def _pattern_folder(meta: dict, account: str, record: dict) -> Optional[str]:
     if not pattern or naming.check(pattern):
         return ""
     aliases, refused = _aliases_of(naming, cfg)
-    if refused:
+    kinds, kinds_refused = _kinds_of(naming, cfg)
+    if refused or kinds_refused:
         # Where a run would file it cannot be told while every run stops.
         return None
     try:
@@ -6706,7 +6737,7 @@ def _pattern_folder(meta: dict, account: str, record: dict) -> Optional[str]:
             receipts=(kind == "receipts"),
             document_type=(str(record.get("document_type") or "Receipt")
                            if kind == "receipts" else ""),
-            aliases=aliases)
+            aliases=aliases, **({"kinds": kinds} if kinds else {}))
     except Exception:
         return None
     return named.rpartition("/")[0]
@@ -6891,7 +6922,8 @@ def _aliases_refused(meta: dict, account: str) -> str:
     naming = _naming()
     if naming is None:
         return ""
-    return _aliases_of(naming, _config_of(meta, account))[1]
+    cfg = _config_of(meta, account)
+    return _aliases_of(naming, cfg)[1] or _kinds_of(naming, cfg)[1]
 
 
 async def _folder_body(request: Request) -> dict:
