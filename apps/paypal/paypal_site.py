@@ -77,7 +77,7 @@ from paperpull_core import intake
 from paperpull_core import blob_capture
 from paperpull_core import capture
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
-from paperpull_core.controls import click_next_page, control_labels, is_next_control
+from paperpull_core.controls import control_labels, is_next_control
 from paperpull_core.delivery import DOWNLOAD, DocumentRequest
 from paperpull_core.identity import Identity, date_variants, on_its_own, period_variants
 from paperpull_core.identity import month_on_its_own
@@ -551,8 +551,13 @@ def statements_in(answer: dict) -> List[dict]:
 def list_statements(page) -> List[dict]:
     r = _get(page, LIST_API)
     answer = r.get("json")
-    if r.get("status") in LIST_ABSENT_STATUSES:
+    status = r.get("status")
+    if status in LIST_ABSENT_STATUSES:
         raise ListAbsent("PayPal has no monthly statements list for this account")
+    if isinstance(status, int) and not 200 <= status < 300:
+        raise ListRefused("PayPal answered the statements list with an error")
+    # Only a good answer with no statements field in it says the list is
+    # absent. An error answer, JSON body or not, was refused just above.
     if isinstance(answer, dict) and "data" not in answer:
         raise ListAbsent("PayPal's monthly statements list holds no statements field")
     if not isinstance(answer, dict):
@@ -616,27 +621,20 @@ def collect_download_docs(page) -> List[RawDoc]:
     return found or _from_reports_page(page, None)
 
 
-def _from_reports_page(page, absent: Optional[Exception]):
+def _from_reports_page(page, absent: Optional[Exception] = None):
     """The statements a personal account keeps on the reports page, for an
     account whose monthly list is absent or empty (#284). PayPal makes them
     there on request, and this app never asks for one, so a page with none
-    ready is nothing found and not a failure. A sign-in page or a security
-    check stops the run as it always does. Any other page that does not
-    answer leaves the run as it was before, the empty list as it was, or
-    the absent list's own stop."""
+    ready is nothing found and not a failure. A page that opened but whose
+    list was not read, or any other page that does not answer, is never an
+    empty list, since nothing then says the account has no statements. It
+    raises what business_statements raises, and the run stops on it."""
     try:
         got = business_statements(page)
-    except SessionExpired:
-        if looks_signed_out(page) or detect_security_challenge(page):
-            raise
-    except (ReportsUnread, SentElsewhere, PlaywrightError) as e:
-        log.info("the reports page did not answer: %s", type(e).__name__)
-    else:
-        got.on_request = True
-        return got
-    if absent is not None:
-        raise absent
-    return []
+    except PlaywrightError:
+        raise ReportsUnread(page_named(page.url or "")) from None
+    got.on_request = True
+    return got
 
 
 def parse_href(href: str) -> str:
@@ -1097,11 +1095,12 @@ def read_row(row) -> Tuple[str, Optional[Period]]:
 
 def row_facts(row: dict, verdict: str) -> dict:
     """What a refused report may say in a failure file. What it was read as,
-    its status and its kind of file as lowercase words, and whether its
-    duration held a date. Never its id and never its days."""
+    its status and its kind of file as one of this app's own categories,
+    and whether its duration held a date. Never a word the page supplied,
+    its id or its days.""" 
     return {"reads_as": verdict,
-            "status": _words_of(row.get("reportStatus"))[:40],
-            "type": _words_of(row.get("fileFormat"))[:40],
+            "status": status_of(row) or "unknown status",
+            "type": type_of(row) or "unknown type",
             "period": "named" if _holds_digits(row.get("duration")) else "none"}
 
 
@@ -1298,9 +1297,44 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
 
 def next_reports_page(page) -> bool:
     """Page the business statements list forward once, by the control whose
-    label says it pages forward and nothing else (controls.click_next_page).
-    False when there is none, and nothing else is ever pressed for it."""
-    return click_next_page(page, NEXT_PAGE_SELECTOR, settle_ms=500)
+    every name it carries says it pages forward and nothing else, and none
+    the guard forbids (is_next_page_control). False when there is none, and nothing else is ever pressed for it."""
+    try:
+        loc = page.locator(NEXT_PAGE_SELECTOR)
+        count = loc.count()
+    except Exception:
+        return False
+    for i in range(min(count, 8)):
+        try:
+            el = loc.nth(i)
+            if not (el.is_visible() and el.is_enabled()):
+                continue
+            if not is_next_page_control(*read_twice(el)):
+                continue
+            el.click()
+            page.wait_for_timeout(500)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def is_next_page_control(old, careful) -> bool:
+    """Whether a control pages the list forward, by every name it carries,
+    its visible text, aria-label and title read the old way and read with
+    care (CAREFUL_JS). Each must say a page forward and nothing more, so
+    one that shows Next and is named Submit request is refused, and none
+    may name a word the guard forbids. A control that names nothing is
+    refused."""
+    if not old or not careful:
+        return False
+    names = list(old) + list(careful.get("named") or [])
+    if careful.get("shows"):
+        names.append(careful["shows"])
+    names = [str(n) for n in names if str(n).strip()]
+    if not names:
+        return False
+    return all(is_next_control(n) and not _forbidden(n) for n in names)
 
 
 def more_reports(page, view: Reports) -> bool:

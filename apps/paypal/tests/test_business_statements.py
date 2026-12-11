@@ -622,15 +622,15 @@ def test_a_list_of_two_pages_is_paged_by_its_own_next_control(business, tmp_path
 
 def test_a_list_that_says_more_follow_with_no_next_control_stops(business, tmp_path,
                                                                 monkeypatch, capsys):
-    """What came is saved, and the run stops as a stop rather than finish
-    clean on a list it read only part of."""
+    """Nothing is recorded or saved from a list read in part, and the run
+    stops as a stop rather than finish clean on it."""
     fake, context = business
     fake.pages = [B.ROWS, [B.row(B.OTHER_ID + "6", "May 1, 2031 - May 31, 2031")]]
     fake.next = False
     said, result, stopped = _run(monkeypatch, context, tmp_path, "--all", "--yes",
                                  capsys=capsys)
     assert stopped == 0 and result["stopped"] == 1
-    assert B.statements(tmp_path) == B.FILED
+    assert B.statements(tmp_path) == {}
     assert "could not page" in said
 
 

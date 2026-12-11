@@ -130,15 +130,24 @@ def test_a_list_that_failed_is_not_taken_for_an_absent_one(reports):
     assert reports.asked == 0
 
 
-def test_an_empty_monthly_list_with_no_readable_reports_page_is_empty_as_it_was(reports):
+@pytest.mark.parametrize("err", [site.ReportsUnread("/reports/accountStatements"),
+                                 site.SentElsewhere("/smarthelp/home")])
+def test_an_empty_monthly_list_with_an_unread_reports_page_stops_and_is_never_empty(reports, err):
+    reports.read = err
+    with pytest.raises(type(err)):
+        site.collect_download_docs(_Page(_answer(body={"data": []})))
+
+
+def test_an_absent_monthly_list_with_no_readable_reports_page_stops_too(reports):
     reports.read = site.ReportsUnread("/reports/accountStatements")
-    assert site.collect_download_docs(_Page(_answer(body={"data": []}))) == []
-
-
-def test_an_absent_monthly_list_with_no_readable_reports_page_stops_as_it_did(reports):
-    reports.read = site.SentElsewhere("/smarthelp/home")
-    with pytest.raises(site.ListAbsent):
+    with pytest.raises(site.ReportsUnread):
         site.collect_download_docs(_Page(_answer(404)))
+
+
+def test_an_error_answer_with_a_json_body_is_a_refusal_never_an_absent_list(reports):
+    with pytest.raises(site.ListRefused) as got:
+        site.collect_download_docs(_Page(_answer(503, {"error": "unavailable"})))
+    assert not isinstance(got.value, site.ListAbsent) and reports.asked == 0
 
 
 def test_a_sign_in_found_on_the_reports_page_still_stops_the_run(monkeypatch):
@@ -150,17 +159,71 @@ def test_a_sign_in_found_on_the_reports_page_still_stops_the_run(monkeypatch):
         site.collect_download_docs(_Page(_answer(body={"data": []})))
 
 
-def test_an_answer_with_no_statements_field_stops_as_absent_when_the_reports_page_is_unread(reports):
-    reports.read = site.ReportsUnread("/reports/accountStatements")
-    with pytest.raises(site.ListAbsent):
-        site.collect_download_docs(_Page(_answer(200, {"sys": {}})))
+def test_a_good_answer_with_no_statements_field_is_absent_and_falls_back(reports):
+    docs = site.collect_download_docs(_Page(_answer(200, {"sys": {}})))
+    assert docs.on_request and reports.asked == 1
 
 
-def test_the_reports_page_is_still_read_only_and_never_asked_for_a_report(reports):
-    src = (APP_DIR / "paypal_site.py").read_text(encoding="utf-8")
-    assert "def _from_reports_page" in src
-    body = src.split("def _from_reports_page")[1].split("\ndef ")[0]
-    assert "click" not in body and "post" not in body.lower()
+class _El:
+    def __init__(self, shows="Next", aria=None, title=None, named=None):
+        self.shows, self.aria, self.title = shows, aria, title
+        self.named = named if named is not None else [n for n in (aria, title) if n]
+        self.clicked = 0
+
+    def is_visible(self): return True
+    def is_enabled(self): return True
+    def inner_text(self, timeout=None): return self.shows
+    def get_attribute(self, name):
+        return {"aria-label": self.aria, "title": self.title}.get(name)
+    def evaluate(self, _js): return {"shows": self.shows, "named": self.named}
+    def click(self): self.clicked += 1
+
+
+class _Footer:
+    def __init__(self, *els):
+        self.els = els
+
+    def locator(self, _sel):
+        return self
+
+    def count(self): return len(self.els)
+    def nth(self, i): return self.els[i]
+    def wait_for_timeout(self, _ms): pass
+
+
+def test_the_next_page_press_is_made_on_a_control_every_name_of_which_says_next():
+    el = _El("Next", aria="Next page")
+    assert site.next_reports_page(_Footer(el)) and el.clicked == 1
+
+
+@pytest.mark.parametrize("el", [
+    _El("Next", aria="Submit request"),            # shows one thing, is named another
+    _El("Next", aria="Next", title="Request report"),
+    _El("Next", aria="Next", named=["Create report"]),
+    _El("", aria=None),                             # names nothing
+])
+def test_a_control_that_shows_next_but_is_named_otherwise_is_never_pressed(el):
+    assert not site.next_reports_page(_Footer(el)) and el.clicked == 0
+
+
+def test_a_forbidden_word_in_any_name_refuses_the_press():
+    assert site.is_next_page_control(["Next"], {"shows": "Next", "named": ["Next"]})
+    assert not site.is_next_page_control(["Next"], None)
+    assert not site.is_next_page_control(["Next", "Request"], {"shows": "Next", "named": []})
+
+
+def test_the_next_page_control_is_read_only_beside_one_that_would_make_a_report():
+    bad, good = _El("Next", aria="Submit request"), _El("Next page")
+    assert site.next_reports_page(_Footer(bad, good))
+    assert bad.clicked == 0 and good.clicked == 1
+
+
+def test_a_refused_reports_row_leaves_only_this_apps_own_words_in_the_failure_facts():
+    row = dict(READY, reportStatus="Zorvexquill Holder", fileFormat="Quillzorvex")
+    facts = site.row_facts(row, site.UNREAD_STATUS)
+    assert facts == {"reads_as": "unread status", "status": "unknown status",
+                     "type": "other", "period": "named"}
+    assert "zorvex" not in json.dumps(facts).lower()
 
 
 # -- what the run says --------------------------------------------------------
@@ -285,3 +348,22 @@ def test_an_address_off_the_reports_path_is_never_asked_for(monkeypatch, tmp_pat
     monkeypatch.setattr(site.capture, "ask_again",
                         lambda *a, **k: pytest.fail("asked an address off /reports/"))
     assert site.taken_from_the_page(object(), tmp_path / "s.pdf") is None
+
+
+def test_a_reports_listing_read_in_part_records_and_downloads_nothing(tmp_path, monkeypatch, capsys):
+    found = site.listing_of(_view(READY, more=True))
+    found.on_request = True
+    app = _app(tmp_path, monkeypatch, found)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert app.discovery.data == {}
+    assert "could not page" in " ".join(capsys.readouterr().out.split())
+
+
+def test_a_listing_read_in_part_is_never_recorded_on_the_business_path_either(
+        tmp_path, monkeypatch):
+    found = site.listing_of(_view(READY, more=True))
+    app = _app(tmp_path, monkeypatch, found)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert app.discovery.data == {}

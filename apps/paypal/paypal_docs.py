@@ -641,6 +641,15 @@ class App:
             self.write_failure("read the statements list", "the list never arrived")
             raise SystemExit(0)
         business = isinstance(docs, site.Listing)
+        if business and not docs.whole:
+            # A list read in part is never recorded, whichever page it came
+            # from, since a run would then download what came and stop after.
+            self._business = True
+            self._reports = docs.view
+            self._listing_cut_short = True
+            self._say_business_listing(docs)
+            self.write_failure("read the statements list", "the list was cut short")
+            self._stop_if_cut_short()
         for r in docs:
             n_new += self._record_rawdoc(r, site.REPORTS_PAGE if business else site.BILLING_URL)
         self.discovery.save()
