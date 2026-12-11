@@ -686,10 +686,63 @@ def test_on_writes_the_not_asked_mark_and_a_scoped_run_leaves_it(tmp_path, monke
     assert _not_asked_mark(scoped2).exists(), "a scoped listing took the mark away"
 
 
-def test_a_scoped_listing_with_the_setting_on_writes_no_mark(tmp_path, monkeypatch):
+def test_a_scoped_listing_with_the_setting_on_writes_the_mark_and_an_off_resume_stops(
+        tmp_path, monkeypatch, capsys):
+    """A fresh install: a scoped Discover with the setting on, then the
+    setting off and a Resume. The records say nothing of tax forms, so the
+    mark must."""
+    StrictDelivery().install(monkeypatch)
     app = make_app(tmp_path, monkeypatch, off_routes(), "--year", "2026", config=ON)
     app.cmd_discover(quiet=True)
-    assert not _not_asked_mark(app).exists()
+    assert _not_asked_mark(app).exists()
+    capsys.readouterr()
+    off = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS), "--year", "2026")
+    with pytest.raises(ListNotRead):
+        off.cmd_resume()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "everything in scope is complete" not in out, out
+    assert "no_tax_section on" in out, out
+
+
+def test_the_mark_that_cannot_be_written_stops_before_anything_is_listed(
+        tmp_path, monkeypatch, capsys):
+    """Fails closed: no record, no whole note, a failure with the app's own
+    words, and the next off Resume does not end clean."""
+    real = app_mod.atomic_write_text
+
+    def refuse(path, text, *a, **kw):
+        if Path(path).name == NOT_ASKED:
+            raise OSError("no room")
+        return real(path, text, *a, **kw)
+    monkeypatch.setattr(app_mod, "atomic_write_text", refuse)
+    app = make_app(tmp_path, monkeypatch, off_routes(), config=ON, real_failure=True)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    assert listing.last(app) == listing.STOPPED
+    assert not records(app)
+    assert app.routed.asked == []
+    (path,) = _failure_files(app)
+    assert "the note of no tax forms could not be saved" in path.read_text(
+        encoding="utf-8")
+    monkeypatch.setattr(app_mod, "atomic_write_text", real)
+    off = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS))
+    with pytest.raises(ListNotRead):
+        off.cmd_resume()
+
+
+def test_a_scoped_off_run_is_judged_by_its_own_listing_not_an_earlier_mark(
+        tmp_path, monkeypatch, capsys):
+    StrictDelivery().install(monkeypatch)
+    make_app(tmp_path, monkeypatch, off_routes(), config=ON).cmd_discover(quiet=True)
+    scoped = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS), "--year", "2026")
+    scoped.cmd_run("all")
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Run Discover or Run All" not in out, out
+    assert site.TAX_API in tax_asked(scoped)
+    assert _not_asked_mark(scoped).exists(), "a scoped run took the mark away"
+    later = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS))
+    with pytest.raises(ListNotRead):
+        later.cmd_resume()
 
 
 def test_on_then_off_resume_does_not_end_clean(tmp_path, monkeypatch, capsys):
@@ -745,12 +798,13 @@ def test_on_resume_with_the_mark_is_clean(tmp_path, monkeypatch, capsys):
     assert "everything in scope is complete" in capsys.readouterr().out
 
 
-def test_off_discover_that_stops_clears_the_not_asked_mark(tmp_path, monkeypatch):
+def test_off_discover_that_does_not_read_the_tax_list_keeps_the_not_asked_mark(
+        tmp_path, monkeypatch):
     make_app(tmp_path, monkeypatch, off_routes(), config=ON).cmd_discover(quiet=True)
     app = make_app(tmp_path, monkeypatch, s_routes(tax=answer(500, type="text/plain")))
     with pytest.raises(SystemExit):
         app.cmd_discover(quiet=True)
-    assert not _not_asked_mark(app).exists()
+    assert _not_asked_mark(app).exists()
     assert listing.last(app) == listing.STOPPED
 
 
@@ -955,3 +1009,24 @@ def test_nothing_of_the_refusal_reaches_diagnose(tmp_path, monkeypatch, capsys, 
         app = make_app(tmp_path, monkeypatch, s_routes(), real_failure=True)
         app.cmd_diagnose()
     _no_secret_anywhere(app, capsys.readouterr().out + caplog.text)
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+def test_diagnose_survey_follows_no_link_when_on(tmp_path, monkeypatch, on):
+    """A survey that follows a Tax Documents link asks Strike for tax forms.
+    With the setting on it follows none, and with it off it is as before."""
+    seen = []
+
+    def survey(page, dwell_ms=4000, max_follow=4):
+        seen.append(max_follow)
+        if max_follow:
+            page.evaluate("click", {"path": site.TAX_API, "accept": "application/json"})
+        return {"pages": [], "responses": []}
+    monkeypatch.setattr(site, "survey", survey)
+    routes = off_routes() if on else s_routes(tax=NO_FORMS)
+    app = make_app(tmp_path, monkeypatch, routes, config=ON if on else None)
+    app.cmd_diagnose()
+    if on:
+        assert seen == [0] and tax_asked(app) == []
+    else:
+        assert seen == [4] and tax_asked(app)

@@ -180,6 +180,10 @@ class App:
     # statements list read again (_tax_list_refused), so the tax forms list
     # counts as not read, and no tax form is asked for again in this run.
     _tax_unread = False
+    # Set when this run's own Discover read the tax forms list whole, so the
+    # run's completion is judged by that and not by a mark an earlier
+    # listing left (#305).
+    _tax_asked_this_run = False
 
     def __init__(self, args):
         self.args = args
@@ -458,10 +462,9 @@ class App:
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
         self._mark_tax_unread(False)
-        if not listing.scoped(self):
-            self._mark_tax_not_asked(False)
         if self.no_tax_section:
             self._stop_on_tax_contradiction()
+            self._note_tax_not_asked()
         page = self.page()
         if not site.ensure_statements(page):
             self.check_session(page)
@@ -530,10 +533,14 @@ class App:
         # tax forms list it is not, and the listing stays one that stopped.
         # With no_tax_section on, the tax forms list is never asked for, and
         # the whole list is the statements (#305).
-        # The mark goes first, since it says nothing while the note says
-        # stopped, and read_whole is the last word on the listing.
-        if self.no_tax_section and not listing.scoped(self):
-            self._mark_tax_not_asked(True)
+        # A listing that read the tax forms list whole, unscoped, is the
+        # only one that takes the not-asked mark away (_note_tax_not_asked
+        # put it there, before anything was listed). A scoped one reads only
+        # part of the tax forms.
+        if taxes is not None:
+            self._tax_asked_this_run = True
+            if not self.no_tax_section and not listing.scoped(self):
+                self._mark_tax_not_asked(False)
         if taxes is not None or self.no_tax_section:
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
@@ -601,6 +608,24 @@ class App:
         except OSError as e:
             log.info("could not note the tax forms list as unread: %s", type(e).__name__)
 
+    def _note_tax_not_asked(self) -> None:
+        """Before anything is listed or recorded with no_tax_section on, note
+        that a listing kept in this folder was made without asking for tax
+        forms, scoped or not. Fails closed: when the note cannot be written,
+        nothing is listed, and no listing can be marked whole without it."""
+        mark = self.paths.last_listing.with_name(TAX_NOT_ASKED_MARK)
+        try:
+            atomic_write_text(mark, now_iso() + "\n")
+            return
+        except OSError as e:
+            log.info("could not note the tax forms as not asked for: %s", type(e).__name__)
+        listing.started(self)
+        self.write_failure("read the documents list",
+                           "the note of no tax forms could not be saved")
+        print("\nNothing was listed, because the note that tax forms are not asked for")
+        print("(no_tax_section is on) could not be saved in the output folder.")
+        raise SystemExit(0)
+
     def _mark_tax_not_asked(self, asked_not: bool) -> None:
         """Put the mark of a listing made without asking for tax forms, or
         take it away. Never the reason a run fails."""
@@ -617,7 +642,9 @@ class App:
         """Whether the listing a run carries on from was made with
         no_tax_section on while it is now off, so the tax forms were never
         asked for and the list is not whole for them."""
-        if self.no_tax_section:
+        if self.no_tax_section or self._tax_asked_this_run:
+            # Judged by this run's own Discover, which asked for the tax
+            # forms, never by what an earlier listing left (#305).
             return False
         try:
             return self.paths.last_listing.with_name(TAX_NOT_ASKED_MARK).exists()
@@ -1299,7 +1326,10 @@ class App:
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
             info["mapped"] = bool(site.DOCUMENT_TYPES)
-            info["survey"] = site.survey(page)
+            # With no_tax_section on, the survey follows no link, since one
+            # may be Tax Documents, which asks Strike for tax forms (#305).
+            info["survey"] = site.survey(page, max_follow=0) if self.no_tax_section \
+                else site.survey(page)
             info["samples"] = []
             if site.on_dashboard(page):
                 try:
