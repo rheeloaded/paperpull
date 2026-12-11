@@ -272,8 +272,8 @@ def test_two_saves_at_once_keep_both_accounts_own_choice(apps, monkeypatch):
     import time
     real = app_module._read_settings
 
-    def slow():
-        data = real()
+    def slow(strict=False):
+        data = real(strict)
         time.sleep(0.3)
         return data
 
@@ -1192,3 +1192,16 @@ def test_a_rollback_puts_back_a_value_that_was_not_a_string_and_a_key_that_was_n
     after = json.loads((chase / "config.json").read_text())
     assert after["browser"] is False
     assert "browser" not in json.loads((chase / "config.spouse.json").read_text())
+
+
+def test_an_install_whose_browser_cannot_be_saved_says_what_is_left_of_its_folder(apps, monkeypatch, tmp_path):
+    monkeypatch.setattr(app_module, "_browser_for_new", lambda config: False)
+    root = tmp_path / "installs"
+    root.mkdir()
+    with pytest.raises(HTTPException) as e:
+        app_module.create_install(root, "ezpassva")
+    assert "browser could not be saved" in e.value.detail and "Nothing was left" in e.value.detail
+    monkeypatch.setattr(app_module.shutil, "rmtree", lambda *a, **k: None)
+    with pytest.raises(HTTPException) as e:
+        app_module.create_install(root, "ezpassva")
+    assert "could not be taken away whole" in e.value.detail

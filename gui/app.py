@@ -173,12 +173,25 @@ def _settings_path() -> Path:
         / "paperpull" / "settings.json"
 
 
-def _read_settings() -> dict:
+def _read_settings(strict: bool = False) -> dict:
+    """The settings, {} when they cannot be read. With `strict`, {} only
+    for a file that is not there, and an unreadable, undecodable or invalid
+    one raises OSError, so a change is never made on top of one it could not
+    read."""
     try:
         raw = json.loads(_settings_path().read_text(encoding="utf-8-sig"))
-        return raw if isinstance(raw, dict) else {}
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError):
+        # UnicodeDecodeError is a ValueError, and so is bad JSON.
+        if strict:
+            raise OSError("not settings") from None
+        return {}
+    if not isinstance(raw, dict):
+        if strict:
+            raise OSError("not settings")
+        return {}
+    return raw
 
 
 def _write_settings(data: dict) -> None:
@@ -212,22 +225,7 @@ def _update_settings(change) -> bool:
 
 
 def _read_settings_whole() -> dict:
-    """The settings file as it is, {} only when there is none. A file that
-    cannot be read or is not an object raises OSError, so a change made on
-    top of it never writes over what it could not read."""
-    try:
-        text = _settings_path().read_text(encoding="utf-8-sig")
-    except FileNotFoundError:
-        return {}
-    except UnicodeDecodeError:
-        raise OSError("not settings") from None
-    try:
-        raw = json.loads(text)
-    except ValueError:
-        raise OSError("not settings") from None
-    if not isinstance(raw, dict):
-        raise OSError("not settings")
-    return raw
+    return _read_settings(strict=True)
 
 
 def apps_root() -> Path:
@@ -3235,8 +3233,13 @@ def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "",
             _set_free_port(dst / "config.json")
             if not _browser_for_new(dst / "config.json"):
                 shutil.rmtree(dst, ignore_errors=True)
+                # Said as a store that could not be saved is, when the folder
+                # cannot be taken away whole.
+                left = (" Its folder %s could not be taken away whole, so delete it before "
+                        "trying again." % dst if os.path.lexists(dst)
+                        else " Nothing was left in %s. Try again." % root)
                 raise HTTPException(500, "%s could not be set up, since its browser could not be "
-                                         "saved in its config.json. Try again." % info["provider"])
+                                         "saved in its config.json.%s" % (info["provider"], left))
             if made is not None:
                 # With the browser it was just given, so a later pass only
                 # touches one that still holds it.
