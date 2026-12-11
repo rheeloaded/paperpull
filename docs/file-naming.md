@@ -342,6 +342,11 @@ now. Capitals and the spaces around and between its words do not count.
   carries it, and only a map a run there would use whole. Unlike
   `account_aliases`, a person added with Add a person keeps it, since it
   names no account of anyone's. The File names preview shows each name.
+* **What a shared failure file or recording keeps of a name.** A word of
+  a kind's name that is also an ordinary English word the app knows,
+  `Family` say, reads in a shared copy like any other word, and a word
+  the app does not know, `Familie` say, is left out of it. A name made
+  only of common English words can therefore be read in what you share.
 
 **Rename** moves files into the folders a pattern names and back out of
 them, the same way a download would file them now. Changing back to a
