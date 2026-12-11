@@ -2418,8 +2418,9 @@ def _say_review_undone(e: BaseException, writing: str, moved: bool, stuck: list,
     if stuck:
         print("%s, and the receipt could not be put back under the name it had, so rename "
               "it back to that by hand." % what)
-        print("  %d of them %s under a name it did not have."
-              % (len(stuck), "is" if len(stuck) == 1 else "are"))
+        for where, old in stuck:
+            print("  %s" % where.name)
+            print("    back to %s" % old.name)
     elif moved:
         print("%s, so the receipt was put back under the name it had." % what)
     else:

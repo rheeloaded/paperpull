@@ -93,6 +93,7 @@ def _log_calls(tree):
 PRINTS_THAT_NAME_A_FILE = {
     ("ports.py", "say_at_sign_in"),        # which other configs share a port, to change
     ("renaming.py", "review_names"),       # which ledger files are held open
+    ("renaming.py", "_say_review_undone"), # each receipt's current and old name, which the person renames back by hand
     ("storage.py", "atomic_write_text"),   # the ledger file open in Excel
     ("storage.py", "_open_to_append"),     # the ledger file open in Excel
     ("storage.py", "_said_kept"),          # the ledger file and its waiting file
