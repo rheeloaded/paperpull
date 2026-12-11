@@ -169,8 +169,11 @@ The `.gitignore` already blocks all of the following. Do not override it.
     once the page has left Target
     (`core/tests/test_headless_render_keeps_to_the_provider.py`).
   - **A page the browser opens follows the provider's own redirects.**
-    When an app opens a page in the signed-in browser, the address is
-    checked against the allowlist before the browser goes there. If the
+    When an app loads an address it holds in the signed-in browser, the
+    address is checked against the allowlist before the browser goes
+    there. A link a page offers and an app presses is a different path,
+    where the press is what is guarded, not always where the link leads.
+    If the
     provider's own server then answers with a redirect, the browser follows
     it the way it would for a person, before PaperPull sees where it led,
     since Playwright's request routing is shown only the first address of
