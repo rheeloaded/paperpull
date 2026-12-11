@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Consorsbank reads an Online-Archiv whose document ids are long or
+  hold a period (#178, thanks @MelleD).** On 0.75.0 a tester's list
+  stopped with "id not read": every id ran past 64 characters and held
+  periods, and the app took only letters, digits, minus and under line, at
+  most 64. An id may now hold periods too and run to 1024 characters. An id
+  with any other character, such as a slash or a space, still stops the
+  list with nothing saved.
+
 ## [0.75.0] - 2026-12-08
 
 Republic Services now lists and downloads invoices, CHECK24 starts as a
