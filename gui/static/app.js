@@ -2810,9 +2810,12 @@ async function brSave() {
   let d;
   try { d = await postJSON('/api/browser', {browser: picked}); }
   catch (e) { $('brmsg').textContent = e.message; return; }
-  const name = (BR.choices.find(c => c.value === picked) || {name: picked}).name;
-  $('brmsg').textContent = 'Saved. ' + (d.written ? many(d.written, 'account') + ' now ' + (d.written === 1 ? 'signs' : 'sign') +
-    ' in with ' + name + '.' : 'No account needed changing.') +
+  // Each account written is worded from its own result, since one finished
+  // from an earlier save of its own holds the browser it was given, not
+  // the one chosen here.
+  const named = v => (BR.choices.find(c => c.value === v) || {name: v || 'a browser PaperPull does not know'}).name;
+  const each = (d.results || []).map(r => 'Account ' + r.account + ' (' + r.provider + ') now signs in with ' + named(r.browser) + '.');
+  $('brmsg').textContent = 'Saved. ' + (each.length ? each.join(' ') : 'No account needed changing.') +
     (d.kept.length ? ' ' + many(d.kept.length, 'account') + ' kept a browser of ' + (d.kept.length === 1 ? 'its' : 'their') + ' own.' : '') +
     (d.unreadable && d.unreadable.length ? ' Left out, since ' + d.unreadable.join('; ') + '.' : '');
   $('brclose').hidden = !d.close_first.length;

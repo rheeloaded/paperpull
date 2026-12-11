@@ -101,7 +101,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   never overwritten by a save for every account, and a follower that could
   not be read during a save is written like the rest once it can be. Two
   requests adding the same person, or installing the same provider, never
-  write over each other or take away what the other copied. The settings file is now changed one key at a time under
+  write over each other or take away what the other copied.
+  An account that could not be read during a save is judged once it can
+  be, a follower if it still holds what Settings held, its own if not. A
+  provider installed into a new folder takes the browser Settings holds when
+  the folder is saved, and the panel says what each account now signs in with. The settings file is now changed one key at a time under
   one lock, so turning off update checks, choosing a folder or saving a
   browser in two tabs at once no longer undoes the other, and a person
   added while a browser is being saved gets the browser that save chose.

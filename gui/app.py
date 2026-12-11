@@ -3148,12 +3148,13 @@ def _made_already(config: Path) -> bool:
 _INSTALLING = threading.Lock()
 
 
-def create_install(root: Path, slug: str, owner: str = "", store: str = "") -> str:
+def create_install(root: Path, slug: str, owner: str = "", store: str = "", made=None) -> str:
     with _INSTALLING:
-        return _create_install_now(root, slug, owner, store)
+        return _create_install_now(root, slug, owner, store, made)
 
 
-def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "") -> str:
+def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "",
+                        made=None) -> str:
     """Make one install from its template. Returns "created" or "exists".
     Never overwrites, because an existing folder may hold years of history.
     For a provider with a store per country, `store` is the one it reads,
@@ -3236,6 +3237,8 @@ def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "")
                 shutil.rmtree(dst, ignore_errors=True)
                 raise HTTPException(500, "%s could not be set up, since its browser could not be "
                                          "saved in its config.json. Try again." % info["provider"])
+            if made is not None:
+                made.append(dst / "config.json")
     if owner:
         _set_owner(dst / "config.json", owner)
     # The store goes in whatever else happens, since an install that read
@@ -3759,15 +3762,35 @@ def api_providers():
             "suggested_root": str(suggested), "server": server_mode.enabled()}
 
 
-def _create_each(root: Path, slugs: list, stores: dict, owner: str):
-    created, existed = [], []
+def _installs_made() -> None:
+    """Called once the installs of a request are made and before the folder
+    they are in is published, where a test can stop it."""
+
+
+def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: bool):
+    created, existed, configs = [], [], []
     for slug in slugs:
         if not isinstance(slug, str):
             continue
         store = stores.get(slug)
         result = create_install(root, slug, owner=owner,
-                                store=store if isinstance(store, str) else "")
+                                store=store if isinstance(store, str) else "", made=configs)
         (created if result == "created" else existed).append(slug)
+    _installs_made()
+    if publish:
+        # The folder is published under the lock a browser save holds, and
+        # the new configs are given the browser Settings holds by then. A
+        # save that ran before looked at the folder the panel had, not this
+        # one, and would have left them on the browser they were made with.
+        with _BROWSER_SETTINGS:
+            try:
+                _update_settings(lambda d: d.__setitem__("apps_root", str(root.resolve())))
+            except OSError as e:
+                raise HTTPException(500, "Could not save the folder (%s). Try again." % e)
+            for config in configs:
+                if not _browser_for_new(config):
+                    raise HTTPException(500, "The folder was saved, but the browser could not be "
+                                             "saved in a new config. Try again.")
     return created, existed
 
 
@@ -3812,13 +3835,8 @@ async def api_create(request: Request):
         raise HTTPException(400, "expected the stores as an object")
     # Off the event loop, since a browser save holds what each new config
     # waits for.
-    created, existed = await to_thread.run_sync(_create_each, root, slugs, stores, owner)
-
-    if not server:
-        try:
-            _update_settings(lambda d: d.__setitem__("apps_root", str(root.resolve())))
-        except OSError as e:
-            raise HTTPException(500, "Could not save the folder (%s). Try again." % e)
+    created, existed = await to_thread.run_sync(_create_each, root, slugs, stores, owner,
+                                                not server)
     global _STATUS_MOD
     _STATUS_MOD = None
     return {"root": str(root.resolve()), "created": created, "existed": existed,
@@ -7186,9 +7204,13 @@ BROWSER_OWN_KEY = "signin_browser_own"
 # was after, so recovery never has to guess from a value that differs. A
 # mapping from the account to {"by": "global" or "account", "to": the browser
 # it was to hold, "own": whether it had a choice of its own before, "follow":
-# whether a save for the account alone chose Same as Settings}. By "global"
-# the account was a follower and the next save for every account writes it as
-# one. By "account" it was the person's own explicit choice, which no save
+# whether a save for the account alone chose Same as Settings, "from": the
+# browser in Settings before, and "unknown": true for an account whose config
+# could not be read, so that nobody knew it followed}. By "global" the
+# account was a follower and the next save for every account writes it as
+# one. An unknown one is judged by its config once it can be read, a follower
+# when it still holds "from" and a hand edit, so its own, when it holds
+# anything else. By "account" it was the person's own explicit choice, which no save
 # for every account overwrites. A list of pairs, as an earlier version
 # wrote it, is read as by "global".
 BROWSER_UNSETTLED_KEY = "signin_browser_unsettled"
@@ -7245,15 +7267,18 @@ def _browser_marks(data: Optional[dict] = None) -> dict:
             name, _, account = str(key).partition("\n")
             mark = mark if isinstance(mark, dict) else {}
             to = mark.get("to")
+            frm = mark.get("from")
             out[(name, account)] = {
                 "by": "account" if mark.get("by") == "account" else "global",
                 "to": to if isinstance(to, str) else None,
-                "own": mark.get("own") is True, "follow": mark.get("follow") is True}
+                "own": mark.get("own") is True, "follow": mark.get("follow") is True,
+                "from": frm if isinstance(frm, str) else None,
+                "unknown": mark.get("unknown") is True}
     elif isinstance(got, list):
         for p in got:
             if isinstance(p, list) and len(p) == 2:
                 out[(str(p[0]), str(p[1]))] = {"by": "global", "to": None, "own": False,
-                                               "follow": False}
+                                               "follow": False, "from": None, "unknown": False}
     return out
 
 
@@ -7261,8 +7286,9 @@ def _browser_unsettled(data: Optional[dict] = None) -> set:
     return set(_browser_marks(data))
 
 
-def _mark(by: str, to, own: bool = False, follow: bool = False) -> dict:
-    return {"by": by, "to": to, "own": own, "follow": follow}
+def _mark(by: str, to, own: bool = False, follow: bool = False, frm=None,
+          unknown: bool = False) -> dict:
+    return {"by": by, "to": to, "own": own, "follow": follow, "from": frm, "unknown": unknown}
 
 
 def _browser_update(own_add=(), own_drop=(), unsettled_add=None, unsettled_drop=(),
@@ -7450,6 +7476,13 @@ def _save_browser(value: str) -> dict:
         found = [(name, account) for n, name, meta, account in accounts
                  if (name, account) not in own and (name, account) not in marks
                  and _browser_of(meta, account) != old]
+        # An account that could not be read when it was marked is judged now
+        # it can be. Holding what Settings held then, it followed. Holding
+        # anything else, it was set by hand, and is its own.
+        hand = {(name, account) for n, name, meta, account in accounts
+                if marks.get((name, account), {}).get("unknown")
+                and _browser_of(meta, account) != marks[(name, account)]["from"]}
+        found += sorted(hand)
         kept = [_who_named(meta, account) for n, name, meta, account in accounts
                 if (name, account) in found]
         own |= set(found)
@@ -7467,6 +7500,8 @@ def _save_browser(value: str) -> dict:
         for n, name, meta, account in accounts:
             key = (name, account)
             mark = marks.get(key)
+            if key in hand:
+                continue
             if mark and mark["by"] == "account":
                 goal = value if mark["follow"] else (mark["to"] or _browser_of(meta, account))
                 finish[key] = mark
@@ -7475,9 +7510,9 @@ def _save_browser(value: str) -> dict:
             else:
                 goal = value
                 if mark is None and _browser_of(meta, account) != value:
-                    notes[key] = _mark("global", value)
+                    notes[key] = _mark("global", value, frm=old)
                 elif mark is not None:
-                    notes[key] = _mark("global", value)
+                    notes[key] = _mark("global", value, frm=mark["from"] or old)
             if _browser_of(meta, account) != goal:
                 targets.append((n, name, meta, account, goal))
             elif mark is not None:
@@ -7488,9 +7523,10 @@ def _save_browser(value: str) -> dict:
         for key in unread:
             mark = marks.get(key)
             if mark is None and key not in own:
-                notes[key] = _mark("global", value)
+                notes[key] = _mark("global", value, frm=old, unknown=True)
             elif mark is not None and mark["by"] == "global" and key not in own:
-                notes[key] = _mark("global", value)
+                notes[key] = _mark("global", value, frm=mark["from"] or old,
+                                   unknown=mark["unknown"])
         # What is about to change is written down first, so a crash, a
         # restart or a put back that fails leaves each of these accounts
         # marked and never taken for a choice of its own. If it cannot be
@@ -7559,6 +7595,7 @@ def _save_browser(value: str) -> dict:
         settled = [(name, account) for n, name, meta, account, goal in targets] \
             + [(name, account) for n, name, meta, account in verified]
         settled += [key for key in finish if key not in settled]
+        settled += [key for key in hand if key not in settled]
         try:
             _browser_update(
                 browser=value, unsettled_drop=settled,
@@ -7574,6 +7611,12 @@ def _save_browser(value: str) -> dict:
         changed = [(meta, account) for n, name, meta, account in verified]
         changed += [(meta, account) for n, name, meta, account, was in done]
         written = len(done)
+        # What was written, account by account, for the panel to word each,
+        # never assuming the browser chosen here, since an account finished
+        # from an earlier save of its own holds the one it was given.
+        results = [{"account": n, "provider": _provider_named(meta),
+                    "browser": _browser_of(meta, account)}
+                   for n, name, meta, account, was in done]
     # Asked of each port outside the lock, since each can take a while.
     close_first, seen = [], set()
     for meta, account in changed:
@@ -7584,7 +7627,7 @@ def _save_browser(value: str) -> dict:
         if said:
             close_first.append(said)
     return {"browser": value, "written": written, "kept": kept, "close_first": close_first,
-            "unreadable": unreadable}
+            "unreadable": unreadable, "results": results}
 
 
 @app.post("/api/browser/account", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
@@ -7662,7 +7705,9 @@ def _save_account_browser(body: dict) -> dict:
             raise HTTPException(500, "The choice could not be saved, and %s. Try again." % (
                 "the browser could not be put back as it was, so it is unsettled for this account"
                 if put_back else "the browser was left as it was"))
-    said = _browser_held(meta, account) if written else ""
+    # Asked when a mark was cleared as well, since an earlier try may have
+    # written the browser and left a window open on the old one.
+    said = _browser_held(meta, account) if (written or prior) else ""
     return {"app": name, "account": account, "browser": value, "follows": follows,
             "written": bool(written), "close_first": [said] if said else []}
 

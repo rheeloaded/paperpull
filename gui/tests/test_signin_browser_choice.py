@@ -935,7 +935,8 @@ def test_the_older_list_of_unsettled_accounts_is_read_as_followers(apps):
     app_module._write_settings(data)
     marks = app_module._browser_marks()
     assert marks == {("Target Receipts", "primary"):
-                     {"by": "global", "to": None, "own": False, "follow": False}}
+                     {"by": "global", "to": None, "own": False, "follow": False,
+                      "from": None, "unknown": False}}
     assert app_module.api_browser()["unsettled"][0]["app"] == "Target Receipts"
     save("opera")
     assert browser_of(apps["Target Receipts"]) == "opera"
@@ -1020,3 +1021,123 @@ def test_a_settings_file_that_is_not_text_is_never_written_over(apps):
     with pytest.raises(OSError):
         app_module._update_settings(lambda d: d.__setitem__("update_check", True))
     assert path.read_bytes() == b'{"a": "\xff\xfe"}'
+
+
+def test_a_hand_edited_account_unreadable_during_a_save_is_never_taken_for_a_follower(apps):
+    app_module._write_settings({app_module.BROWSER_KEY: "chrome"})
+    cfg = apps["Target Receipts"] / "config.json"
+    cfg.write_text(json.dumps({"output_dir": ".", "browser": "brave"}), encoding="utf-8")
+    hand = cfg.read_text()
+    cfg.write_text("[1]", encoding="utf-8")
+    save("edge")
+    mark = app_module._browser_marks()[("Target Receipts", "primary")]
+    assert mark["unknown"] is True and mark["from"] == "chrome" and mark["to"] == "edge"
+    cfg.write_text(hand, encoding="utf-8")
+    got = save("opera")
+    assert browser_of(apps["Target Receipts"]) == "brave"
+    assert ("Target Receipts", "primary") in app_module._browser_own()
+    assert ("Target Receipts", "primary") not in app_module._browser_unsettled()
+    assert got["written"] >= 0
+    save("vivaldi")
+    assert browser_of(apps["Target Receipts"]) == "brave"
+
+
+def test_a_follower_unreadable_during_a_save_holding_what_settings_held_is_written(apps):
+    app_module._write_settings({app_module.BROWSER_KEY: "chrome"})
+    cfg = apps["Target Receipts"] / "config.json"
+    cfg.write_text(json.dumps({"output_dir": ".", "browser": "chrome"}), encoding="utf-8")
+    good = cfg.read_text()
+    cfg.write_text("[1]", encoding="utf-8")
+    save("edge")
+    cfg.write_text(good, encoding="utf-8")
+    save("opera")
+    assert browser_of(apps["Target Receipts"]) == "opera"
+    assert ("Target Receipts", "primary") not in app_module._browser_own()
+
+
+def test_every_follower_mark_keeps_the_browser_settings_held_before(apps, monkeypatch):
+    _follow(apps)
+    real = app_module._write_settings
+
+    def write(data):
+        if data.get(app_module.BROWSER_KEY) == "edge":
+            raise _Crash()
+        real(data)
+
+    monkeypatch.setattr(app_module, "_write_settings", write)
+    with pytest.raises(_Crash):
+        save("edge")
+    assert {m["from"] for m in app_module._browser_marks().values()} == {"chrome"}
+
+
+def test_a_provider_installed_into_a_new_folder_ends_on_the_browser_chosen_meanwhile(apps, monkeypatch, tmp_path):
+    import threading
+    _follow(apps)
+    gate, inside = threading.Event(), threading.Event()
+
+    def stopped():
+        inside.set()
+        assert gate.wait(10)
+
+    monkeypatch.setattr(app_module, "_installs_made", stopped)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    t = threading.Thread(target=lambda: app_module._create_each(root, ["ezpassva"], {}, "", True))
+    t.start()
+    assert inside.wait(10)
+    save("edge")                      # looks at the folder the panel has, not the new one
+    gate.set()
+    t.join(10)
+    made = root / next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    assert browser_of(made) == "edge"
+    assert app_module._read_settings()["apps_root"] == str(root.resolve())
+
+
+def test_the_save_says_what_each_account_now_holds(apps, monkeypatch):
+    save_account("Target Receipts", "primary", "brave")
+    real = app_module._write_config
+
+    def crash(cfg_path, key, v, *a, **k):
+        if str(cfg_path).startswith(str(apps["Target Receipts"])):
+            raise _Crash()
+        return real(cfg_path, key, v, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", crash)
+    with pytest.raises(_Crash):
+        save_account("Target Receipts", "primary", "edge")
+    monkeypatch.setattr(app_module, "_write_config", real)
+    got = save("opera")
+    mine = [r for r in got["results"] if r["provider"] == "Target"]
+    assert mine == [{"account": mine[0]["account"], "provider": "Target", "browser": "edge"}]
+    assert "results" in (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
+
+
+def _interrupted_after_the_config(apps, monkeypatch):
+    save_account("Target Receipts", "primary", "chrome")
+    real = app_module._browser_update
+
+    def update(**k):
+        if k.get("unsettled_drop") == [("Target Receipts", "primary")] and "own_add" in k:
+            raise _Crash()
+        return real(**k)
+
+    monkeypatch.setattr(app_module, "_browser_update", update)
+    with pytest.raises(_Crash):
+        save_account("Target Receipts", "primary", "edge")
+    monkeypatch.setattr(app_module, "_browser_update", real)
+    from paperpull_core import browser
+    monkeypatch.setattr(browser, "debug_port_holder", lambda port, timeout=1.5: "chrome")
+
+
+def test_a_retried_account_save_that_only_clears_the_mark_still_warns(apps, monkeypatch):
+    _interrupted_after_the_config(apps, monkeypatch)
+    assert browser_of(apps["Target Receipts"]) == "edge"
+    got = save_account("Target Receipts", "primary", "edge")
+    assert got["written"] is False and len(got["close_first"]) == 1
+
+
+def test_a_global_save_that_finishes_an_account_mark_without_writing_still_warns(apps, monkeypatch):
+    _interrupted_after_the_config(apps, monkeypatch)
+    got = save("opera")
+    assert any("Target" in t for t in got["close_first"])
+    assert browser_of(apps["Target Receipts"]) == "edge"
