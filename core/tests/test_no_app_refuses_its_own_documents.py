@@ -67,6 +67,17 @@ ALLOWED_TO = {
     # Kaiser presses exact controls on the row, including Download PDF for
     # forms and notices. The names below describe the resulting files.
     "kaiser": {"Medical Bill", "Premium Bill", "Explanation of Benefits", "Tax Form 1095"},
+    # norisbank's guard takes only the whole labels of a row's own menu
+    # button and its Herunterladen entry, and every document is pressed by
+    # its own row's menu, never by its name.
+    "norisbank": {"Depotauszug", "Ertraegnisaufstellung", "Ertragsabrechnung", "Finanzreport",
+                  "Freistellungsauftrag", "Informationsbogen Einlagensicherung",
+                  "Jahressteuerbescheinigung", "Kapitalmassnahme", "Kontoauszug",
+                  "Kosteninformation", "Kreditkartenabrechnung", "Mitteilung",
+                  "Preis- und Leistungsverzeichnis", "Rechnungsabschluss", "Sparplanabrechnung",
+                  "Steuerbescheinigung", "Verlustbescheinigung", "Vertragsinformation",
+                  "Vollmacht", "Wertpapierabrechnung", "Wertpapierabrechnung Kauf",
+                  "Wertpapierabrechnung Verkauf"},
 }
 
 

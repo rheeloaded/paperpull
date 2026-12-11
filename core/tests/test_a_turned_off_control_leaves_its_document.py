@@ -940,6 +940,19 @@ def _santander_row(off):
     )
 
 
+def _norisbank_row(off):
+    return (
+        '<cirrus-file-row><db-list-row>'
+        '<span class="file-row__title" data-test="name">Kontoauszug</span>'
+        '<span data-test="date">30.06.2026</span>'
+        '<div data-test="menu"><button type="button" aria-expanded="true" '
+        'aria-controls="file-menu">Dokumentaktionen</button></div>'
+        '</db-list-row></cirrus-file-row>'
+        '<div role="menu" id="file-menu">'
+        + _button(off, "Herunterladen", role="menuitem") + '</div>'
+    )
+
+
 def _hanseatic(site, page, out, staging, trace):
     return site._press_document(page, page.locator("#get"))
 
@@ -960,6 +973,12 @@ def _how(app: str, function: str, monkeypatch):
             return site.download_document(page, "Abrechnung 06/26", "2026-06-30", out)
 
         return "santander_site", download, _santander_row, "June 30, 2026"
+    if (app, function) == ("norisbank", "download_document"):
+        def download(site, page, out, staging, trace):
+            monkeypatch.setattr(site, "is_postbox", lambda page: True)
+            return site.download_document(page, "Kontoauszug", "2026-06-30", out)
+
+        return "norisbank_site", download, _norisbank_row, "30.06.2026"
     if (app, function) == ("hanseatic", "_press_document"):
         return "hanseatic_site", _hanseatic, _hanseatic_row, "30.06.2026"
     if function == "_catch_pdf":

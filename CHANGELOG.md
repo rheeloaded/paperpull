@@ -9,6 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **norisbank, the Postfach (#294, PR #296, thanks @MelleD).** Reads the
+  documents Nachrichten shows and saves the ones you have already opened,
+  each by its own row's menu and that menu's Herunterladen entry, once its
+  title, date and account match exactly one row of the list. Nothing else
+  on the site is pressed. A row shown as unread waits until you open it at
+  norisbank, since opening it here would mark it read, and rows that share
+  a title, date and account are left alone. Discover says how many of each
+  it left. A Postfach that shows a further page or a show-more control
+  stops the list with nothing recorded, since this app presses neither.
+  Run on the contributor's own account, whose Pilot saved one PDF.
+
 ### Fixed
 
 - **Consorsbank reads an Online-Archiv whose document ids are long or
