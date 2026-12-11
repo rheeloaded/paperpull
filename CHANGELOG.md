@@ -18,6 +18,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   most 64. An id may now hold periods too and run to 1024 characters. An id
   with any other character, such as a slash or a space, still stops the
   list with nothing saved.
+- **Sparkasse Pforzheim Calw stops once when its browser tab closes
+  (#175, PR #301, thanks @MelleD).** A tab or window that closed partway
+  through a download run failed every document after it, one by one. The
+  run now stops at the first, keeps what it saved, and leaves the rest for
+  Resume.
 
 ## [0.75.0] - 2026-12-08
 
