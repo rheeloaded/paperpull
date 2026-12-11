@@ -1,0 +1,57 @@
+{
+  "_comment": "Editable rules mapping AOK document titles to filename summaries. Case-insensitive regexes matched against the title, checked in order: tax, then insurance, then statement. Written from what a statutory health insurer's postbox usually holds (#303), in the words its letters usually carry, none of them seen on AOK's site yet. Repair once the app is built from a recording of a real postbox.",
+  "tax_rules": [
+    {
+      "pattern": "bescheinigung\\s+(ue|ü)ber\\s+(die\\s+)?(gezahlten?\\s+)?beitr(ae|ä)ge|beitragsbescheinigung|steuer|\\bfinanzamt",
+      "summary": "Beitragsbescheinigung"
+    }
+  ],
+  "insurance_rules": [
+    {
+      "pattern": "mitgliedsbescheinigung|mitgliedschaftsbescheinigung",
+      "summary": "Mitgliedsbescheinigung"
+    },
+    {
+      "pattern": "versicherungsbescheinigung|versicherungsnachweis",
+      "summary": "Versicherungsbescheinigung"
+    },
+    {
+      "pattern": "familienversicherung",
+      "summary": "Familienversicherung"
+    },
+    {
+      "pattern": "bescheinigung|nachweis",
+      "summary": "Bescheinigung"
+    }
+  ],
+  "statement_rules": [
+    {
+      "pattern": "beitragsbescheid|beitragsfestsetzung|beitragsrechnung|beitrags(ue|ü)bersicht",
+      "summary": "Beitragsbescheid"
+    },
+    {
+      "pattern": "krankengeld",
+      "summary": "Krankengeld"
+    },
+    {
+      "pattern": "kostenerstattung|erstattung",
+      "summary": "Kostenerstattung"
+    },
+    {
+      "pattern": "bonus",
+      "summary": "Bonusprogramm"
+    },
+    {
+      "pattern": "leistungsbescheid|bewilligung|genehmigung|ablehnung|bescheid",
+      "summary": "Bescheid"
+    },
+    {
+      "pattern": "abrechnung|rechnung|(ue|ü)bersicht",
+      "summary": "Abrechnung"
+    },
+    {
+      "pattern": "schreiben|mitteilung|information|brief",
+      "summary": "Schreiben"
+    }
+  ]
+}

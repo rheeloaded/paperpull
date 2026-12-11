@@ -21,6 +21,7 @@
     "amexbanking": {"gets": "Checking and savings statements and tax forms", "group": "banks", "note": "Tested on Business Checking. For an American Express card, choose American Express"},
     "amfam": {"gets": "Billing statements and any tax form listed with them", "group": "insurance", "tested": false},
     "anthem": {"gets": "Claims (EOBs), plan documents, ID cards and letters", "group": "insurance"},
+    "aok": {"gets": "Letters, certificates and notices in the Meine AOK postbox", "group": "insurance", "tested": false, "shell": true, "note": "Not built yet, it opens the site for you to sign in and nothing more"},
     "apple": {"gets": "Receipts for App Store purchases, subscriptions and Apple Store orders", "group": "shopping"},
     "applecard": {"gets": "Apple Card and Savings statements and tax forms", "group": "banks"},
     "att": {"gets": "Monthly bills for wireless, fiber and internet", "group": "bills"},

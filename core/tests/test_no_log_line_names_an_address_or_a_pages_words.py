@@ -300,6 +300,8 @@ LEFT = {
     "apps/amfam/amfam_site.py": 3,
     "apps/anthem/anthem_docs.py": 3,
     "apps/anthem/anthem_site.py": 10,
+    "apps/aok/aok_docs.py": 1,
+    "apps/aok/aok_site.py": 1,
     "apps/apple/apple_receipts.py": 4,
     "apps/applecard/applecard_docs.py": 1,
     "apps/applecard/applecard_site.py": 3,
