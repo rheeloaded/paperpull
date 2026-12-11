@@ -108,8 +108,12 @@ DOWNLOAD_PATH = "/web-document-service/api/users/%s/documents/downloads/v1"
 # held 17 documents on one page.
 MAX_PAGES = 200
 
-# A docId, a user and an account are digits or letters and nothing else.
-_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# A user and an account are digits. A docId is letters, digits, minus,
+# under line and period, and may run long: an account a tester read in
+# 0.75.0 gave every document an id of more than 64 such characters (#178).
+# Nothing else is taken, so an id can never carry a slash, a space or a
+# character a query would have to read twice.
+_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,1024}")
 _DIGITS_RE = re.compile(r"\d{1,20}")
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -770,7 +774,7 @@ def id_form(value) -> str:
         return "empty"
     if _ID_RE.fullmatch(text):
         return "letters_and_numbers"
-    if re.fullmatch(r"[A-Za-z0-9_-]+", text):
+    if re.fullmatch(r"[A-Za-z0-9_.-]+", text):
         return "too_many_characters"
     return "other_characters"
 
