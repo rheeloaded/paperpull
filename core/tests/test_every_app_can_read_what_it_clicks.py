@@ -73,6 +73,21 @@ class Control:
     def scroll_into_view_if_needed(self, timeout=None):
         pass
 
+    # An app whose guards ask the page about a control (PayPal's PRESS_JS,
+    # where it sits, and CAREFUL_JS, what it shows and is named) is told it
+    # is a plain link with no form around it that shows its text and is
+    # named by its label, which is what an ordinary Next is. Any other
+    # script is not answered, as before.
+    press_js = careful_js = None
+
+    def evaluate(self, js, arg=None):
+        if self.press_js is not None and js == self.press_js:
+            return {"tag": "a", "type": None, "inForm": False, "formAttr": False,
+                    "own": {"href": None, "ping": False}, "outer": None, "enclosing": None}
+        if self.careful_js is not None and js == self.careful_js:
+            return {"shows": self.text, "named": [self.aria] if self.aria else []}
+        raise AttributeError("evaluate")
+
 
 def page_showing(control, site=None):
     """A page whose only pagination candidate is this control. For an app
@@ -157,6 +172,8 @@ def test_an_ordinary_next_control_is_still_clicked(app):
     clicked = 0
     for label in ("Next", "Next page", ">"):
         control = Control(text=label, aria=exact_label(site) or "Next")
+        control.press_js = getattr(site, "PRESS_JS", None)
+        control.careful_js = getattr(site, "CAREFUL_JS", None)
         try:
             run_each(site, app, page_showing(control, site))
         except Exception:
