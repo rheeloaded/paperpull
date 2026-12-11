@@ -213,13 +213,39 @@ def test_a_mixed_history_still_lists_stripe_invoices_on_all_pages():
     assert len(site.collect_download_docs(page)) == 2
 
 
-@pytest.mark.parametrize("source", [None, "strpie", "paddle", 7])
-def test_an_invoice_of_another_billing_source_is_counted_and_the_rest_saved(source):
+@pytest.mark.parametrize("source", ["paddle", "strpie", "bank_transfer", "v2"])
+def test_an_invoice_of_another_billing_source_is_counted_and_the_rest_saved(source, tmp_path):
     page = Page()
     page.pages[1] = ([{"type": "invoice", "source": source}, entry(FIRST)], True)
-    assert len(site.collect_download_docs(page)) == 2
+    docs = site.collect_download_docs(page)
+    assert len(docs) == 2
     assert site.other_source_count() == 1
     assert site.legacy_count() == 0
+    for i, (doc, invoice_id) in enumerate(zip(docs, (FIRST, SECOND))):
+        target = tmp_path / f"{i}.pdf"
+        assert site.download_bill(page, doc.date_text, target,
+                                  account=doc.account, document_id=doc.document_id)
+        assert target.read_bytes() == page.pdfs[invoice_id]
+
+
+@pytest.mark.parametrize("source", [None, 7, "", "Paddle", "a b", "x" * 40, ["stripe"]])
+def test_an_unreadable_billing_source_still_stops_the_list(source):
+    page = Page()
+    page.pages[1] = ([{"type": "invoice", "source": source}, entry(FIRST)], True)
+    with pytest.raises(site.ListStopped) as stop:
+        site.collect_download_docs(page)
+    assert stop.value.kind == "billing source not read"
+    assert site.other_source_count() == 0
+
+
+def test_an_invoice_with_no_billing_source_still_stops_the_list():
+    page = Page()
+    row = entry(FIRST)
+    del row["source"]
+    page.pages[1] = ([row], False)
+    with pytest.raises(site.ListStopped) as stop:
+        site.collect_download_docs(page)
+    assert stop.value.kind == "billing source not read"
 
 
 @pytest.mark.parametrize("malformed", [{"invoice_id": None}])
@@ -338,6 +364,18 @@ def test_invoices_of_another_billing_source_are_said_not_saved(tmp_path, monkeyp
     said = capsys.readouterr().out
     assert "2 Cloudflare invoices from a billing system PaperPull does not know" in said, said
     assert "paddle" not in said
+
+
+def test_one_invoice_of_another_billing_source_is_said_in_the_singular(tmp_path, monkeypatch, capsys):
+    page = Page()
+    page.pages[1] = ([{"type": "invoice", "source": "paddle"}, entry(FIRST)], True)
+    app = _app(tmp_path, monkeypatch)
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    capsys.readouterr()
+    assert app.cmd_discover(quiet=True) == 2
+    said = capsys.readouterr().out
+    assert ("1 Cloudflare invoice from a billing system PaperPull does not know is listed "
+            "but not saved") in said and "download it yourself" in said, said
 
 
 def test_a_history_with_no_legacy_invoice_says_nothing_of_them(tmp_path, monkeypatch, capsys):

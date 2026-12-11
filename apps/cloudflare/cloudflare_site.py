@@ -52,6 +52,9 @@ class SessionExpired(RuntimeError):
     """The dashboard asked the account holder to sign in again."""
 
 
+BILLING_SOURCE = re.compile(r"[a-z][a-z0-9_]{0,30}")
+
+
 class ListStopped(RuntimeError):
     """The selected account's invoice list could not be read to its end.
 
@@ -263,9 +266,12 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
                 legacy += 1
                 continue
             if source != "stripe":
-                # A billing source this app has not met. Left and counted,
-                # like the older one, so one such row does not stop a list
-                # whose other invoices can be saved (#297).
+                if not isinstance(source, str) or not BILLING_SOURCE.fullmatch(source):
+                    raise ListStopped("Cloudflare returned an invoice with an unrecognized billing source",
+                                      kind="billing source not read")
+                # A billing source read as a word this app has not met. Left
+                # and counted, like the older one, so one such row does not
+                # stop a list whose other invoices can be saved (#297).
                 other += 1
                 continue
             invoice_id, number, occurred = (row.get(k) or "" for k in ("invoice_id", "receipt_id", "occurred_at"))
