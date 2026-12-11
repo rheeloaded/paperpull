@@ -183,9 +183,11 @@ The `.gitignore` already blocks all of the following. Do not override it.
     it is requested any page of another host that the tab's page moves on
     to by a script or a meta refresh. Once that moment is over the tab is
     unguarded again, as every other page is.
-    Blocking a server redirect hop itself would take intercepting responses
-    through Chromium's own debugging protocol for every app, which is
-    noted as possible future work.
+    Target's headless renderer above already holds every hop, through
+    Chromium's own debugging protocol on a browser that is the renderer's
+    alone. The signed-in browser is the person's and holds their own tabs,
+    so doing the same there would take holding only the run's own tab's
+    requests, which is noted as possible future work.
 - **Every browser starts inside its sandbox.** A browser an app starts
   itself goes through the core, which always asks for Chromium's sandbox,
   refuses any setting that would turn it off, takes no switch it has not
