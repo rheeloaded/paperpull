@@ -81,6 +81,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **The run log no longer holds an exception's own text (core).** An
+  error's text can carry a whole file path, which names the home folder and
+  the account folders, or page text or an address, and a log can be shared.
+  Thirty-one lines in the core's listing, delivery, capture, blob capture and
+  receipt code now say only the kind of error, as the others already did. A
+  test reads the core's source and fails if a log line is handed an
+  exception again.
+
 - **Strike has a setting for an account with no tax section (#305, thanks
   @OberstK).** On 0.75.0 an account Strike lists no tax forms for, as a
   European account has none, saved every statement and then ended each run

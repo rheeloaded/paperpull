@@ -122,7 +122,7 @@ def set_download_dir(page, dirpath) -> bool:
         cdp.send("Browser.setDownloadBehavior",
                  {"behavior": "allow", "downloadPath": str(folder), "eventsEnabled": True})
     except Exception as e:
-        log.info("set_download_dir failed: %s", e)
+        log.info("set_download_dir failed: %s", type(e).__name__)
         return False
     return True
 
@@ -646,7 +646,7 @@ def fetch_pdf(page, href: str, is_safe_url, *, zip_ok: bool = False) -> Optional
         resp = redirects.get(page.context.request, href, is_safe_url, timeout=60000)
         body = intake.body(resp) if resp.ok else b""
     except Exception as e:
-        log.info("fetch %s failed: %s", redact(href)[:80], e)
+        log.info("fetch %s failed: %s", redact(href)[:80], type(e).__name__)
         return None
     return body if is_document(body, zip_ok) else None
 
@@ -675,7 +675,7 @@ def take_new_tab(page, new_pages, out_path: Path, is_safe_url) -> bool:
                 shared_folder.write_bytes(out_path, data)
                 return True
         except Exception as e:
-            log.info("tab capture failed: %s", e)
+            log.info("tab capture failed: %s", type(e).__name__)
     return False
 
 
@@ -707,7 +707,7 @@ def take_same_tab(page, start_url: str, out_path: Path, trace, is_safe_url) -> b
     except intake.TooLarge:
         refused = True
     except Exception as e:
-        log.info("same-tab fetch failed: %s", e)
+        log.info("same-tab fetch failed: %s", type(e).__name__)
     if body[:5] != b"%PDF-" and not refused:
         try:
             b64 = fetch_as_b64(page, url, no_redirect=True)
@@ -815,7 +815,7 @@ def ask_again(page, answers: list, out_path: Path, is_safe_url, *, zip_ok: bool 
         data = intake.decode(b64)
     except Exception as e:
         log.info("asking again for %s failed: %s", redact(url)[:80],
-                 (str(e).splitlines() or [type(e).__name__])[0][:90])
+                 type(e).__name__)
         return False
     if is_document(data, zip_ok):
         shared_folder.write_bytes(out_path, data)

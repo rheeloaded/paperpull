@@ -1092,7 +1092,7 @@ def open_zip(zip_path, set_aside=None) -> OpenedZip:
                     refused = ("The PDF in the downloaded archive unpacked to more than "
                                "it said", "", "")
     except Exception as e:
-        log.warning("could not open the archive %s: %s", zip_path.name, e)
+        log.warning("could not open the archive %s: %s", zip_path.name, type(e).__name__)
         _discard(tmp)
         return _kept(zip_path, set_aside, "The downloaded archive could not be opened",
                      "the archive could not be opened")
@@ -1113,7 +1113,7 @@ def open_zip(zip_path, set_aside=None) -> OpenedZip:
     try:
         os.replace(tmp, zip_path)
     except OSError as e:
-        log.warning("could not put the PDF from %s in place: %s", zip_path.name, e)
+        log.warning("could not put the PDF from %s in place: %s", zip_path.name, type(e).__name__)
         _discard(tmp)
         return _kept(zip_path, set_aside,
                      "The PDF in the downloaded archive could not be put in place",
@@ -1262,7 +1262,7 @@ def _set_aside(path: Path, folder=None) -> Optional[Path]:
         _shared_folder.move(path, target)
         return target
     except OSError as e:
-        log.warning("could not keep the archive %s: %s", path.name, e)
+        log.warning("could not keep the archive %s: %s", path.name, type(e).__name__)
         return path if path.exists() else None
 
 
