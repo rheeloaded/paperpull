@@ -659,7 +659,7 @@ class App:
                                    postmortem={"rows": sum(docs.counts.values()),
                                                "unread": docs.unread[:20]})
             else:
-                self.write_failure("read the statements list", "the list was cut short")
+                self.write_failure("read the statements list", "the list was not read whole")
             self._stop_if_cut_short()
         for r in docs:
             n_new += self._record_rawdoc(r, site.REPORTS_PAGE if business else site.BILLING_URL)
@@ -809,7 +809,7 @@ class App:
                 # list for its first statement and stop again (#124), and only
                 # a run that lists carries on (listing.read_again_stopped).
                 self.write_failure("read the statements list",
-                                   "the list was cut short" if isinstance(e, site.ReportsCutShort)
+                                   "the list was not read whole" if isinstance(e, site.ReportsCutShort)
                                    else "the list never arrived")
                 if isinstance(e, site.ReportsCutShort):
                     self._say_cut_short()
