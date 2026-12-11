@@ -17,7 +17,6 @@ import filecmp
 import logging
 import os
 import re
-from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Optional
 
@@ -26,26 +25,6 @@ from .receipt_pdf import ZIP_MAGIC
 from .redact import redact
 
 log = logging.getLogger("paperpull.capture")
-
-
-_TWO_PART_SUFFIXES = {"co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "co.nz",
-                      "co.jp", "com.br", "co.za", "com.mx", "co.in"}
-
-
-def _host(url) -> str:
-    """The address's registrable domain and nothing else, for a log that can
-    be shared. A path or query can hold a statement's date or an id, and a
-    subdomain an account number (123456789.example.com), so only the last two
-    labels stay, or three under a public suffix such as co.uk."""
-    try:
-        host = (urlsplit(str(url)).hostname or "").rstrip(".").lower()
-        labels = host.split(".")
-        if len(labels) < 2 or all(l.isdigit() for l in labels):
-            return "an address"
-        keep = 3 if ".".join(labels[-2:]) in _TWO_PART_SUFFIXES else 2
-        return redact(".".join(labels[-keep:])) or "an address"
-    except Exception:
-        return "an address"
 
 
 # A browser writes a download under a temporary name and renames it when it
@@ -668,7 +647,7 @@ def fetch_pdf(page, href: str, is_safe_url, *, zip_ok: bool = False) -> Optional
         resp = redirects.get(page.context.request, href, is_safe_url, timeout=60000)
         body = intake.body(resp) if resp.ok else b""
     except Exception as e:
-        log.info("fetch from %s failed: %s", _host(href), type(e).__name__)
+        log.info("a document fetch failed: %s", type(e).__name__)
         return None
     return body if is_document(body, zip_ok) else None
 
@@ -836,12 +815,12 @@ def ask_again(page, answers: list, out_path: Path, is_safe_url, *, zip_ok: bool 
         b64 = intake.evaluate(page, ASK_AGAIN_JS, {"url": url, "ms": ASK_AGAIN_MS})
         data = intake.decode(b64)
     except Exception as e:
-        log.info("asking again at %s failed: %s", _host(url), type(e).__name__)
+        log.info("asking again failed: %s", type(e).__name__)
         return False
     if is_document(data, zip_ok):
         shared_folder.write_bytes(out_path, data)
         return True
-    log.info("asked again at %s, which gave no document", _host(url))
+    log.info("asking again gave no document")
     return False
 
 

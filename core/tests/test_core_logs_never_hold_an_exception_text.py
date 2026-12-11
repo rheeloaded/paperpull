@@ -55,18 +55,9 @@ PATH_WORDS = {"url", "href", "path", "dirpath", "folder", "zip_path", "src", "de
 
 def _holds_a_name(arg):
     """True when a log argument may print a file, folder or address."""
-    # _host(url) is the one way an address is named: its host and no more.
-    hosted = {id(m) for c in ast.walk(arg) if isinstance(c, ast.Call)
-              and getattr(c.func, "id", "") == "_host" for m in ast.walk(c)}
     for n in ast.walk(arg):
-        if id(n) in hosted:
-            continue
-        if isinstance(n, ast.Attribute) and n.attr in ("name", "stem", "parent", "suffix") \
-                and not (isinstance(n.value, ast.Call) and getattr(n.value.func, "id", "") == "type") \
-                and not (isinstance(n.value, ast.Name) and n.value.id == "os") \
-                and not (n.attr == "name" and isinstance(n.value, ast.Attribute) and n.value.attr == "__class__"):
-            if n.attr == "name" and isinstance(n.value, ast.Call):
-                continue
+        # .name, .stem, .parent and .suffix on any receiver, Path(value).name too.
+        if isinstance(n, ast.Attribute) and n.attr in ("name", "stem", "parent", "suffix"):
             return True
         if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("Path", "str", "repr") \
                 and any(isinstance(a, ast.Name) and a.id in PATH_WORDS for a in n.args):
@@ -211,7 +202,7 @@ CLEAN = [
     "log.info('x %s', error_kind(e))",
     "log.info('x %s', e.errno)",
 ]
-NAMES = ["log.info('saved %s' % path)", "log.info('saved {}'.format(path))", "print('x %s' % p.name)", "log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
+NAMES = ["log.info('x %s', Path(value).name)", "log.info('x %s', a.b.stem)", "log.info('saved %s' % path)", "log.info('saved {}'.format(path))", "print('x %s' % p.name)", "log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
          "log.info('x %s', str(path))", "log.info('x %s', redact(href)[:80])",
          "log.info('x %s', Path(a).parent)"]
 
@@ -281,28 +272,16 @@ def test_an_archive_that_cannot_be_opened_keeps_its_name_out_of_the_log(caplog, 
     assert "2026-11-30" not in caplog.text and "Statement" not in caplog.text
 
 
-@pytest.mark.parametrize("url,host", [
-    ("https://bank.example/statements/2026-11-30.pdf?id=77", "bank.example"),
-    ("https://123456789.newrez.com/statement.pdf", "newrez.com"),
-    ("https://a.b.account42.example.co.uk/x", "example.co.uk"),
-    ("https://10.0.0.1/x", "an address"),
-    ("", "an address"),
-])
-def test_an_address_is_named_by_its_registrable_domain_only(url, host):
-    from paperpull_core import capture
-    assert capture._host(url) == host
-
-
 SECRET_URL = "https://123456789.newrez.com/statements/2026-11-30.pdf?id=77&token=abc"
 
 
-def _only_the_domain(text):
-    for secret in ("123456789", "statements", "2026-11-30", "token", "id=77", "/home/alex", "Statements"):
+def _no_address(text):
+    for secret in ("newrez", "123456789", "statements", "2026-11-30", "token", "id=77",
+                   "/home/alex", "Statements", "https", "refused"):
         assert secret not in text
-    assert "newrez.com" in text
 
 
-def test_a_fetch_that_fails_names_only_the_domain(caplog, monkeypatch):
+def test_a_fetch_that_fails_names_no_address(caplog, monkeypatch):
     from types import SimpleNamespace
     from paperpull_core import capture
 
@@ -312,11 +291,11 @@ def test_a_fetch_that_fails_names_only_the_domain(caplog, monkeypatch):
     page = SimpleNamespace(context=SimpleNamespace(request=None))
     with caplog.at_level(logging.DEBUG):
         assert capture.fetch_pdf(page, SECRET_URL, lambda u: True) is None
-    assert "fetch from newrez.com failed: PermissionError" in caplog.text
-    _only_the_domain(caplog.text)
+    assert "a document fetch failed: PermissionError" in caplog.text
+    _no_address(caplog.text)
 
 
-def test_asking_again_that_fails_names_only_the_domain(caplog, monkeypatch, tmp_path):
+def test_asking_again_that_fails_names_no_address(caplog, monkeypatch, tmp_path):
     from types import SimpleNamespace
     from paperpull_core import capture
 
@@ -326,11 +305,11 @@ def test_asking_again_that_fails_names_only_the_domain(caplog, monkeypatch, tmp_
     page = SimpleNamespace(url="https://www.newrez.com/home")
     with caplog.at_level(logging.DEBUG):
         assert capture.ask_again(page, [("GET", SECRET_URL)], tmp_path / "x.pdf", lambda u: True) is False
-    assert "asking again at newrez.com failed: PermissionError" in caplog.text
-    _only_the_domain(caplog.text)
+    assert "asking again failed: PermissionError" in caplog.text
+    _no_address(caplog.text)
 
 
-def test_asking_again_that_gives_nothing_names_only_the_domain(caplog, monkeypatch, tmp_path):
+def test_asking_again_that_gives_nothing_names_no_address(caplog, monkeypatch, tmp_path):
     from types import SimpleNamespace
     from paperpull_core import capture
     monkeypatch.setattr(capture.intake, "evaluate", lambda *a, **k: "")
@@ -338,5 +317,33 @@ def test_asking_again_that_gives_nothing_names_only_the_domain(caplog, monkeypat
     page = SimpleNamespace(url="https://www.newrez.com/home")
     with caplog.at_level(logging.DEBUG):
         assert capture.ask_again(page, [("GET", SECRET_URL)], tmp_path / "x.pdf", lambda u: True) is False
-    assert "asked again at newrez.com, which gave no document" in caplog.text
-    _only_the_domain(caplog.text)
+    assert "asking again gave no document" in caplog.text
+    _no_address(caplog.text)
+
+
+def test_a_first_download_that_cannot_start_prints_the_kind_and_no_path(monkeypatch, capsys):
+    from paperpull_core import browser
+
+    def cannot(*a, **k):
+        raise OSError(2, "no such file", PATH)
+    monkeypatch.setattr(browser, "bundled_chromium_present", lambda: False)
+    monkeypatch.setattr(browser, "browser_install_command", lambda: ["x"])
+    monkeypatch.setattr(browser.subprocess, "call", cannot)
+    assert browser.fetch_bundled_chromium(assume_yes=True) is False
+    said = capsys.readouterr().out
+    assert "Could not start the download (FileNotFoundError)" in said
+    assert "/home/alex" not in said and "no such file" not in said
+
+
+def test_a_browser_that_would_not_start_prints_the_kind_and_no_path(monkeypatch, capsys, tmp_path):
+    from paperpull_core import browser
+
+    def cannot(*a, **k):
+        raise OSError(13, "refused", PATH)
+    monkeypatch.setattr(browser.subprocess, "Popen", cannot)
+    monkeypatch.setattr(browser, "signin_address_ok", lambda url: True)
+    monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
+    assert browser._launch("/x/chrome", "Chrome", tmp_path / "p", "9222", "https://bank.example/") is None
+    said = capsys.readouterr().out
+    assert "Chrome would not start (PermissionError)" in said
+    assert "/home/alex" not in said and "refused" not in said
