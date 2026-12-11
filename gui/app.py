@@ -6974,26 +6974,38 @@ def _documents_left(meta: dict, account: str) -> int:
         documents folder `belongs` holds, out of where it is: it is inside a
         folder of a kind of a root, or inside a root filed without kind
         folders, that is not the folder it would be moved to."""
-        sources = []
-        for top in roots + ([belongs] if filed_flat else []):
-            for name in folder_names:
-                sources.append((top / name, belongs if filed_flat else belongs / name))
+        # Each folder is taken where it really is, links followed, as core
+        # keys its moves (renaming _resolved), and a file is the business of
+        # the deepest folder holding it, as renaming _Homes.home chooses.
+        pairs = [(top / name, belongs if filed_flat else belongs / name)
+                 for top in roots + ([belongs] if filed_flat else []) for name in folder_names]
+        if not filed_flat:
+            # The documents folder's own folders of a kind, where a document
+            # is as it should be.
+            pairs += [(belongs / name, belongs / name) for name in folder_names]
         if filed_flat:
-            sources += [(r, belongs) for r in flat_roots]
-        for source, target in sources:
-            if source == target or source not in where.parents:
+            pairs += [(r, belongs) for r in flat_roots]
+        found = None
+        for source, target in pairs:
+            try:
+                source, target = source.resolve(), target.resolve()
+            except (OSError, RuntimeError, ValueError):
                 continue
-            if filed_flat and target == belongs and source == belongs / source.name:
-                # Without kind folders a pattern may make a folder of that
-                # name, and a document already in the folder its pattern
-                # files it in stays (core renaming, review of #217).
-                parts = where.relative_to(belongs).parts
-                folder = _pattern_folder(meta, account, rec)
-                if folder is not None and os.path.normcase(folder.replace("\\", "/")) == \
-                        os.path.normcase("/".join(parts[:-1])):
-                    continue
-            return True
-        return False
+            if source in where.parents and (found is None
+                                            or len(source.parts) > len(found[0].parts)):
+                found = (source, target)
+        if found is None or found[0] == found[1]:
+            return False
+        if filed_flat and found[1] == belongs:
+            # Without kind folders a pattern may make a folder of that name,
+            # and a document already in the folder its pattern files it in
+            # stays, whichever folder it is in (core renaming kept_name,
+            # review of #217).
+            folder = _pattern_folder(meta, account, rec)
+            if folder is not None and os.path.normcase(folder.replace("\\", "/")) == \
+                    os.path.normcase("/".join(where.relative_to(belongs).parts[:-1])):
+                return False
+        return True
 
     for rec in data.values() if isinstance(data, dict) else ():
         if not isinstance(rec, dict) or not (

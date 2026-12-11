@@ -270,6 +270,76 @@ def test_without_kind_folders_a_used_before_folder_inside_a_kind_folder_is_moved
     assert left == 1
 
 
+def test_a_linked_kind_folder_of_a_used_before_folder_is_followed_to_where_it_is(
+        apps, tmp_path):
+    """Cards/Bank/Statements is a link to Cards/Bank/Archive. The document is
+    in Archive, where the Move, which keys its folders by where they are,
+    takes it from (#281)."""
+    docs = tmp_path / "Cards"
+    (docs / "Bank" / "Archive").mkdir(parents=True)
+    try:
+        (docs / "Bank" / "Statements").symlink_to(docs / "Bank" / "Archive",
+                                                  target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    assert _moved_up(apps, tmp_path, ["Bank"], ["Bank/Archive/a.pdf"]) == 1
+
+
+def test_a_document_belongs_to_the_deepest_folder_it_is_filed_in(apps, tmp_path):
+    """History Library and Library/Statements/Cards/Statements, the documents
+    folder Library/Statements/Cards. A document in the documents folder's own
+    Statements is in a folder of its kind there already, though Library's
+    Statements holds it too (#281)."""
+    chase = apps["Chase Statements"]
+    (chase / "storage.py").write_text(
+        'SPEC = AppSpec(provider="Chase", kind=DOCUMENT, folders=[\n'
+        '    Folder("statements", "Statements"), *INFRASTRUCTURE_FOLDERS])\n', encoding="utf-8")
+    library = tmp_path / "Library"
+    docs = library / "Statements" / "Cards"
+    pdf = docs / "Statements" / "a.pdf"
+    pdf.parent.mkdir(parents=True)
+    pdf.write_bytes(b"%PDF- x")
+    (chase / "progress.json").write_text(json.dumps({
+        "a": {"downloaded_ok": True, "pdf_path": str(pdf)}}), encoding="utf-8")
+    (chase / "documents-folders.json").write_text(
+        json.dumps([str(library), str(docs / "Statements")]), encoding="utf-8")
+    cfg = json.loads((chase / "config.json").read_text(encoding="utf-8"))
+    (chase / "config.json").write_text(json.dumps(dict(cfg, documents_dir=str(docs))),
+                                       encoding="utf-8")
+    assert app_module.api_documents("Chase Statements")["left"] == 0
+
+
+def test_without_kind_folders_a_document_in_the_folder_its_pattern_files_it_in_stays(
+        apps, tmp_path):
+    """Kind folders off, a used before flat folder Cards/Bank/Archive, and a
+    pattern that files the document in Bank/Archive, where it
+    is (#281). Filed in another folder by its pattern, it is left to move."""
+    chase = apps["Chase Statements"]
+    docs = tmp_path / "Cards"
+    pdf = docs / "Bank" / "Archive" / "2026-01-31 Statement.pdf"
+    pdf.parent.mkdir(parents=True)
+    pdf.write_bytes(b"%PDF- x")
+    (chase / "documents-folders-flat.json").write_text(
+        json.dumps([str(docs / "Bank")]), encoding="utf-8")
+
+    def left(account):
+        (chase / "progress.json").write_text(json.dumps({"a": {
+            "downloaded_ok": True, "pdf_path": str(pdf), "date": "2026-01-31",
+            "summary": "Statement", "account": account, "category": "Statement"}}),
+            encoding="utf-8")
+        return app_module.api_documents("Chase Statements")["left"]
+
+    _moved_up(apps, tmp_path, ["Bank/Archive"], [], kind_folders=False,
+              filename_pattern="{provider}/{account}/{date} {summary}")
+    (chase / "documents-folders-flat.json").write_text(
+        json.dumps([str(docs / "Bank" / "Archive")]), encoding="utf-8")
+    cfg = json.loads((chase / "config.json").read_text(encoding="utf-8"))
+    cfg.update(filename_pattern="{owner}/{account}/{date} {summary}", owner="Bank")
+    (chase / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    assert left("Archive") == 0
+    assert left("Elsewhere") == 1
+
+
 def test_an_output_folder_inside_the_documents_folder_still_has_its_documents_left(
         apps, tmp_path):
     """The same when it is the account's own output folder that lies inside
