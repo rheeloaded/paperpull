@@ -2927,11 +2927,15 @@ async function dcLoad() {
   $('drownlist').innerHTML = own.map(o => '<li>' + esc(named(o)) + ' keeps ' +
     esc(o.folder || "its provider's folder") + '</li>').join('');
   $('drapplyall').hidden = !own.length;
-  $('dcleft').hidden = !d.left && !d.aliases_refused;
+  $('dcleft').hidden = !d.left && !d.left_unknown && !d.aliases_refused;
   // A map every saving run refuses moves nothing, so Preview and Move are
   // not offered while it stands (#281).
   $('dcleftacts').hidden = Boolean(d.aliases_refused);
   $('dclefttext').textContent = d.aliases_refused ? d.aliases_refused
+    : !d.left && d.left_unknown
+      ? 'Some documents may still be in ' + d.output_dir + ' or an earlier documents folder, ' +
+        'inside ' + d.documents_dir + '. PaperPull still finds them there. ' +
+        'Preview shows what the Move would take, and Move brings it to ' + d.documents_dir + '.'
     : !d.left ? ''
     : d.documents_dir && d.kind_folders === false
       ? many(d.left, 'document') + (d.left === 1 ? ' is' : ' are') + ' still in a folder of ' +

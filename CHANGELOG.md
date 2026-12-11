@@ -15,9 +15,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   When a documents folder was changed to the folder above it, the files that
   sat in a folder inside the new one were counted as already in place, so the
   Documents settings showed nothing left and offered no Preview or Move,
-  though the app's own Move would take them. They are counted as the Move
-  takes them now, and a file the Move would leave where it is, such as one in
-  a kind folder of the new folder, is not counted.
+  though the app's own Move would take them. The page now says some may be
+  left, with no count, and offers Preview, which shows what the Move would
+  take.
 
 - **The line for a progress file held open names the file, not its folder.**
   When progress.json could not be written because another program had it open,
