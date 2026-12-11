@@ -246,7 +246,8 @@ def _bundle(path, marker, version, fmt=plistlib.FMT_XML):
 
 
 def _swap(tmp_path, pid, *, old_exists=True, staged=True, old_version="0.64.0",
-          new_version="0.66.0", open_fails=False, old_fmt=plistlib.FMT_XML):
+          new_version="0.66.0", open_fails=False, old_fmt=plistlib.FMT_XML,
+          mv_fails_from=0, mv_error="Operation not permitted"):
     parent = tmp_path / "Applications"
     parent.mkdir(exist_ok=True)
     old = parent / "PaperPull.app"
@@ -262,8 +263,18 @@ def _swap(tmp_path, pid, *, old_exists=True, staged=True, old_version="0.64.0",
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     (bindir / "open").write_text('#!/bin/bash\necho "$@" >> "%s"\n%s' % (
-        tmp_path / "opened", "exit 1\n" if open_fails else ""))
+        tmp_path / "opened",
+        'echo "LSOpenURLsWithRole() failed for $1" >&2\nexit 1\n' if open_fails else ""))
     (bindir / "open").chmod(0o755)
+    if mv_fails_from:
+        # mv as macOS prints a refusal, naming both paths in full (#273). The
+        # calls before the mv_fails_from'th do the real move.
+        (bindir / "mv").write_text(
+            '#!/bin/bash\nn=$(( $(cat "%(c)s" 2>/dev/null || echo 0) + 1 )); echo $n > "%(c)s"\n'
+            'if [ $n -lt %(k)d ]; then exec /bin/mv "$@"; fi\n'
+            'echo "mv: rename $1 to $2: %(e)s" >&2\nexit 1\n'
+            % {"c": tmp_path / "mv_calls", "k": mv_fails_from, "e": mv_error})
+        (bindir / "mv").chmod(0o755)
     script.write_text(updater.SWAP_SCRIPT)
     script.chmod(0o700)
     log = tmp_path / "update.log"
@@ -307,7 +318,8 @@ def test_the_log_says_when_macos_will_not_open_the_new_app(tmp_path):
     parent, old, new, work, log = _swap(tmp_path, _gone_pid(), open_fails=True)
     lines = log.read_text().splitlines()
     assert "replaced, the app is now 0.66.0" in lines
-    assert "macOS would not open the app, open it from Applications" in lines
+    assert "macOS would not open the app, since a reason PaperPull does not know, "\
+           "open it from Applications" in lines
     assert str(tmp_path) not in log.read_text()
     assert not any(line.startswith("asked macOS to open") for line in lines)
 
@@ -2147,3 +2159,51 @@ def test_no_spreadsheet_is_built_while_the_panel_restarts_to_update(panel, tmp_p
     said = asyncio.run(consume())
     assert not began.exists()
     assert "restarting to update" in said and "event: done\ndata: 1" in said
+
+
+# -- #273: what a failed swap writes names no folder ----------------------
+
+def _no_folder_in(log, tmp_path):
+    text = log.read_text()
+    assert str(tmp_path) not in text and "/Users/" not in text and "PaperPull.app to" not in text
+    return text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the swap script is for the Mac")
+def test_a_new_app_that_is_not_there_is_said_without_a_path(tmp_path):
+    parent, old, new, work, log = _swap(tmp_path, _gone_pid(), staged=False)
+    lines = _no_folder_in(log, tmp_path).splitlines()
+    assert "could not put the new app in place, since it was not there" in lines
+    assert "the old one is back" in lines
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the swap script is for the Mac")
+@pytest.mark.parametrize("error, kind", [
+    ("Operation not permitted", "macOS did not permit it"),
+    ("Permission denied", "permission was denied"),
+    ("No space left on device", "the disk is full"),
+    ("Something else /Users/dana/x", "a reason PaperPull does not know"),
+])
+def test_an_app_that_cannot_be_moved_aside_says_why_by_kind(tmp_path, error, kind):
+    parent, old, new, work, log = _swap(tmp_path, _gone_pid(), mv_fails_from=1, mv_error=error)
+    lines = _no_folder_in(log, tmp_path).splitlines()
+    assert "could not move the installed app aside, since %s, nothing changed" % kind in lines
+    assert (old / "v").read_text() == "old" and not new.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the swap script is for the Mac")
+def test_an_old_app_that_cannot_be_put_back_says_where_it_is_and_how_to_see_it(tmp_path):
+    parent, old, new, work, log = _swap(tmp_path, _gone_pid(), mv_fails_from=2)
+    lines = _no_folder_in(log, tmp_path).splitlines()
+    assert "could not put the new app in place, since macOS did not permit it" in lines
+    assert "the old one could not be put back either, since macOS did not permit it" in lines
+    assert "it is kept beside where the app was, as .PaperPull.old.app" in lines
+    assert any("Command-Shift-." in line for line in lines)
+    assert any("rename it PaperPull.app" in line for line in lines)
+    assert (parent / ".PaperPull.old.app" / "v").read_text() == "old"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the swap script is for the Mac")
+def test_an_open_that_fails_names_no_path(tmp_path):
+    parent, old, new, work, log = _swap(tmp_path, _gone_pid(), open_fails=True)
+    _no_folder_in(log, tmp_path)
