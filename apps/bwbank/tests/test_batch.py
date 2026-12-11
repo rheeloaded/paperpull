@@ -3,7 +3,7 @@ from io import BytesIO
 from pathlib import Path
 import sys
 from urllib.parse import parse_qs, urlsplit
-from zipfile import ZipFile
+from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile
 
 import pytest
 from playwright.sync_api import sync_playwright
@@ -13,6 +13,7 @@ sys.path.insert(0, str(APP))
 sys.path.insert(0, str(APP.parents[1] / "core"))
 
 import bwbank_batch as site
+from paperpull_core import intake, receipt_pdf
 
 
 def inbox(number):
@@ -114,4 +115,62 @@ def test_a_file_that_is_not_a_zip_is_not_kept(tmp_path):
     path = tmp_path / "batch.zip"
     path.write_bytes(b"PK\x03\x04 not really")
     with pytest.raises(site.PostboxError):
+        site.check_zip(path)
+
+
+def test_a_zip_listing_more_files_than_paperpull_opens_is_not_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(intake, "ZIP_MEMBERS", 3)
+    with pytest.raises(site.PostboxError, match="more than PaperPull opens"):
+        site.check_zip(_zip(tmp_path, [f"{n}.pdf" for n in range(4)]))
+    assert site.check_zip(_zip(tmp_path, [f"{n}.pdf" for n in range(3)])) == (3, 0)
+
+
+def test_a_zip_with_a_file_over_the_size_limit_is_not_kept(tmp_path, monkeypatch):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("a.pdf", b"\0" * 5000)
+    assert path.stat().st_size < 1000
+    monkeypatch.setattr(intake, "DOCUMENT_BYTES", 1000)
+    with pytest.raises(site.PostboxError, match="larger than a document"):
+        site.check_zip(path)
+
+
+def test_a_zip_larger_than_a_document_may_be_is_not_kept(tmp_path, monkeypatch):
+    path = _zip(tmp_path, ["a.pdf"])
+    monkeypatch.setattr(intake, "DOCUMENT_BYTES", path.stat().st_size - 1)
+    with pytest.raises(site.PostboxError, match="larger than a document"):
+        site.check_zip(path)
+
+
+def test_a_zip_that_unpacks_far_past_its_size_is_not_kept(tmp_path):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("a.pdf", b"\0" * (intake.ZIP_RATIO_FROM + 1024 * 1024))
+    assert path.stat().st_size * intake.ZIP_RATIO < intake.ZIP_RATIO_FROM
+    with pytest.raises(site.PostboxError, match="times its packed size"):
+        site.check_zip(path)
+
+
+def test_a_file_that_unpacks_to_more_than_it_said_is_not_kept(tmp_path, monkeypatch):
+    path = _zip(tmp_path, ["a.pdf"])
+    real = receipt_pdf._copy_counted
+    monkeypatch.setattr(receipt_pdf, "_copy_counted", lambda src, dst, limit: real(src, dst, 0))
+    with pytest.raises(site.PostboxError, match="more than it said"):
+        site.check_zip(path)
+
+
+def test_a_zip_packed_a_way_paperpull_does_not_read_is_not_kept(tmp_path):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_BZIP2) as archive:
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    with pytest.raises(site.PostboxError, match="stored or deflated"):
+        site.check_zip(path)
+
+
+def test_a_zip_of_many_small_files_that_unpack_far_together_is_not_kept(tmp_path):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        for n in range(3):
+            archive.writestr(f"{n}.pdf", b"\0" * (4 * 1024 * 1024))
+    with pytest.raises(site.PostboxError, match="times its packed size"):
         site.check_zip(path)

@@ -34,10 +34,12 @@ def check_zip(path):
     it opens, holds a PDF and names no file outside the folder it would be
     unpacked to, so a ZIP that could write elsewhere is never kept."""
     try:
-        with zipfile.ZipFile(path) as archive:
-            names = [info.filename for info in archive.infolist() if not info.is_dir()]
+        names, why = receipt_pdf.list_zip(path)
     except (zipfile.BadZipFile, OSError):
         raise PostboxError("BW-Bank's ZIP could not be opened.") from None
+    if why:
+        raise PostboxError("BW-Bank's ZIP was not kept. %s." % why.replace(
+            "The downloaded archive", "The ZIP").replace("downloaded archive", "ZIP"))
     for name in names:
         plain = name.replace("\\", "/")
         if plain.startswith("/") or ":" in plain or ".." in plain.split("/"):

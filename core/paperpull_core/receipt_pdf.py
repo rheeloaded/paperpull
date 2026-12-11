@@ -1121,6 +1121,57 @@ def open_zip(zip_path, set_aside=None) -> OpenedZip:
     return OpenedZip(pdf=zip_path)
 
 
+def list_zip(zip_path):
+    """The names of the files in an archive that is only looked into, never
+    unpacked, as (names, why). `why` is the words for the limit it met, or
+    "" when it is within them, and then `names` is every file listed, the
+    folders left out. Held to the limits open_zip holds. The archive is no
+    larger than a document may be, lists no more files than ZIP_MEMBERS,
+    packs each stored or deflated, and each is no larger than a document
+    may be nor unpacks to more than ZIP_RATIO times its packed size, nor
+    do all of them together. Each file is counted as it is read, whatever
+    the archive says of it, and never read past its limit. An archive that
+    cannot be opened raises OSError or zipfile.BadZipFile as zipfile does."""
+    import zipfile
+
+    zip_path = Path(zip_path)
+    refused = _archive_too_big(zip_path)
+    if refused:
+        return [], refused[0]
+    with _open_archive(zip_path) as f, zipfile.ZipFile(f) as z:
+        listed = z.infolist()
+        if len(listed) > _intake.ZIP_MEMBERS:
+            return [], ("The downloaded archive listed %d files, more than PaperPull "
+                        "opens" % len(listed))
+        files = [i for i in listed if not i.is_dir()]
+        if any(i.compress_type not in _ZIP_METHODS for i in files):
+            return [], ("The downloaded archive was packed in a way PaperPull does not "
+                        "open, only stored or deflated")
+        total = 0
+        for info in files:
+            refused = _unpacks_too_far(info)
+            if refused:
+                return [], refused[0]
+            total += info.file_size
+        packed = max(1, _intake.size_of(zip_path))
+        if total > _intake.ZIP_RATIO_FROM and total > _intake.ZIP_RATIO * packed:
+            return [], ("The downloaded archive unpacks to more than %d times its "
+                        "packed size" % _intake.ZIP_RATIO)
+        for info in files:
+            with z.open(info) as src:
+                if not _copy_counted(src, _Sink(), min(info.file_size, _intake.DOCUMENT_BYTES)):
+                    return [], "A file in the downloaded archive unpacked to more than it said"
+        return [i.filename for i in files], ""
+
+
+class _Sink:
+    """A file that keeps nothing, for counting what is read."""
+
+    @staticmethod
+    def write(data):
+        return len(data)
+
+
 # The ways of packing a file that are read a piece at a time with a bound
 # on what each piece unpacks to.
 _ZIP_METHODS = (0, 8)  # zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED
