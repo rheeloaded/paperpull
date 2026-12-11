@@ -17,6 +17,7 @@ import filecmp
 import logging
 import os
 import re
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Optional
 
@@ -25,6 +26,15 @@ from .receipt_pdf import ZIP_MAGIC
 from .redact import redact
 
 log = logging.getLogger("paperpull.capture")
+
+
+def _host(url) -> str:
+    """The address's host and nothing after it, for a log that can be shared,
+    since a path or query can hold a statement's date or an id."""
+    try:
+        return urlsplit(str(url)).hostname or "an address"
+    except Exception:
+        return "an address"
 
 # A browser writes a download under a temporary name and renames it when it
 # finishes, so a file still carrying one of these is not ours yet.
@@ -110,8 +120,8 @@ def set_download_dir(page, dirpath) -> bool:
         # A download folder in the shared folder that is a link, or sits
         # behind one, would have the browser write outside the data
         # folder, and the browser's own writes cannot be held any other way.
-        log.warning("set_download_dir refused, %s leads outside the data folder "
-                    "through a link", dirpath)
+        log.warning("set_download_dir refused, the download folder leads outside "
+                    "the data folder through a link")
         print("The browser's downloads were not pointed at %s, since it leads outside "
               "the data folder through a link." % dirpath)
         return False
@@ -517,8 +527,8 @@ def clear_archived_copies(dl_dir, archived) -> tuple:
     # Said on the run that clears something, and not on every run after it
     # while files the archive cannot vouch for stay.
     if removed:
-        log.info("removed %d exact copies of archived documents from %s, and left "
-                 "%d other files there", removed, folder.name, kept)
+        log.info("removed %d exact copies of archived documents from a folder, and left "
+                 "%d other files there", removed, kept)
     return removed, kept
 
 
@@ -646,7 +656,7 @@ def fetch_pdf(page, href: str, is_safe_url, *, zip_ok: bool = False) -> Optional
         resp = redirects.get(page.context.request, href, is_safe_url, timeout=60000)
         body = intake.body(resp) if resp.ok else b""
     except Exception as e:
-        log.info("fetch %s failed: %s", redact(href)[:80], type(e).__name__)
+        log.info("fetch from %s failed: %s", _host(href), type(e).__name__)
         return None
     return body if is_document(body, zip_ok) else None
 
@@ -814,13 +824,12 @@ def ask_again(page, answers: list, out_path: Path, is_safe_url, *, zip_ok: bool 
         b64 = intake.evaluate(page, ASK_AGAIN_JS, {"url": url, "ms": ASK_AGAIN_MS})
         data = intake.decode(b64)
     except Exception as e:
-        log.info("asking again for %s failed: %s", redact(url)[:80],
-                 type(e).__name__)
+        log.info("asking again at %s failed: %s", _host(url), type(e).__name__)
         return False
     if is_document(data, zip_ok):
         shared_folder.write_bytes(out_path, data)
         return True
-    log.info("asked again, %s gave no document", redact(url)[:80])
+    log.info("asked again at %s, which gave no document", _host(url))
     return False
 
 

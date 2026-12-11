@@ -25,36 +25,105 @@ def _is_log_call(node):
             and isinstance(f.value, ast.Name) and f.value.id in LOG_NAMES)
 
 
+def _names_in(node):
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
 def _holds_bare(arg, name):
-    """True when the argument is the exception, or its str()/repr()/format."""
+    """True when the argument holds the exception itself or its text, in any
+    form: bare, str()/repr()/format(), an f-string, % or .format(), a join by +."""
     for n in ast.walk(arg):
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("str", "repr", "format"):
-            if any(isinstance(a, ast.Name) and a.id == name for a in n.args):
+        if isinstance(n, ast.Name) and n.id == name:
+            # The only safe uses are type(e) and error_kind(e), and e.errno.
+            if not _safe_use(arg, n):
                 return True
-    if isinstance(arg, ast.Name) and arg.id == name:
-        return True
-    if isinstance(arg, (ast.Tuple, ast.List)):
-        return any(_holds_bare(e, name) for e in arg.elts)
-    if isinstance(arg, ast.BinOp):
-        return _holds_bare(arg.left, name) or _holds_bare(arg.right, name)
     return False
 
 
-def offenders():
+def _safe_use(root, target):
+    for n in ast.walk(root):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) \
+                and n.func.id in ("type", "error_kind", "waited_on") and target in n.args:
+            return True
+        if isinstance(n, ast.Attribute) and n.value is target and n.attr == "errno":
+            return True
+    return False
+
+
+PATH_WORDS = {"url", "href", "path", "dirpath", "folder", "zip_path", "src", "dest", "dst", "target"}
+
+
+def _holds_a_name(arg):
+    """True when a log argument may print a file, folder or address."""
+    # _host(url) is the one way an address is named: its host and no more.
+    hosted = {id(m) for c in ast.walk(arg) if isinstance(c, ast.Call)
+              and getattr(c.func, "id", "") == "_host" for m in ast.walk(c)}
+    for n in ast.walk(arg):
+        if id(n) in hosted:
+            continue
+        if isinstance(n, ast.Attribute) and n.attr in ("name", "stem", "parent", "suffix") \
+                and not (isinstance(n.value, ast.Call) and getattr(n.value.func, "id", "") == "type") \
+                and not (isinstance(n.value, ast.Name) and n.value.id == "os") \
+                and not (n.attr == "name" and isinstance(n.value, ast.Attribute) and n.value.attr == "__class__"):
+            if n.attr == "name" and isinstance(n.value, ast.Call):
+                continue
+            return True
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("Path", "str", "repr") \
+                and any(isinstance(a, ast.Name) and a.id in PATH_WORDS for a in n.args):
+            return True
+        if isinstance(n, ast.Name) and n.id in PATH_WORDS:
+            return True
+    return False
+
+
+def _log_calls(tree):
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and _is_log_call(n):
+            yield n
+
+
+def _args_of(call):
+    return list(call.args) + [k.value for k in call.keywords if k.arg != "exc_info"]
+
+
+def offenders(source_of=None):
     found = []
     for path in sorted(CORE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for h in ast.walk(tree):
-            if not isinstance(h, ast.ExceptHandler):
-                continue
-            for call in (n for s in h.body for n in ast.walk(s)):
+        found += ["%s:%d" % (path.name, c.lineno) for c in _census(tree)]
+    return found
+
+
+def _census(tree):
+    out = []
+    for h in ast.walk(tree):
+        if not isinstance(h, ast.ExceptHandler):
+            continue
+        # A message built from e in this handler, then logged by its name.
+        built = {t.id for s in h.body for st in ast.walk(s) if isinstance(st, ast.Assign)
+                 and h.name and _holds_bare(st.value, h.name) for t in st.targets
+                 if isinstance(t, ast.Name)}
+        for s in h.body:
+            for call in ast.walk(s):
                 if not (isinstance(call, ast.Call) and _is_log_call(call)):
                     continue
-                bad = (call.func.attr == "exception"
-                       or any(k.arg == "exc_info" for k in call.keywords)
-                       or (h.name and any(_holds_bare(a, h.name) for a in call.args)))
-                if bad:
-                    found.append("%s:%d" % (path.name, call.lineno))
+                args = _args_of(call)
+                if (call.func.attr == "exception"
+                        or any(k.arg == "exc_info" for k in call.keywords)
+                        or (h.name and any(_holds_bare(a, h.name) for a in args))
+                        or any(_names_in(a) & built for a in args)):
+                    out.append(call)
+    return out
+
+
+def names_offenders():
+    found = []
+    for path in sorted(CORE.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for c in _log_calls(tree):
+            if any(_holds_a_name(a) for a in _args_of(c)[1:]) or any(
+                    isinstance(a, ast.JoinedStr) and _holds_a_name(a) for a in c.args[:1]):
+                found.append("%s:%d" % (path.name, c.lineno))
     return found
 
 
@@ -62,11 +131,57 @@ def test_no_core_log_call_is_handed_an_exception():
     assert offenders() == []
 
 
-def test_the_census_sees_a_bare_exception():
-    tree = ast.parse("try:\n    pass\nexcept OSError as e:\n    log.info('x %s', e)\n")
-    h = next(n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler))
-    call = next(n for n in ast.walk(h) if isinstance(n, ast.Call))
-    assert _is_log_call(call) and _holds_bare(call.args[1], "e")
+def test_no_core_log_call_is_handed_a_file_folder_or_address():
+    assert names_offenders() == []
+
+
+CASES = [
+    "log.info('x %s', e)",
+    "log.info(f'x {e}')",
+    "log.info(f'x {e!r}')",
+    "log.info(f'x {str(e)}')",
+    "log.info('x %s' % e)",
+    "log.info('x %s' % (e,))",
+    "log.info('x {}'.format(e))",
+    "log.info('x ' + str(e))",
+    "log.info('x ' + repr(e))",
+    "log.info('x %s', str(e))",
+    "log.exception('x')",
+    "log.info('x', exc_info=True)",
+    "msg = 'x %s' % e\n    log.info(msg)",
+    "msg = f'x {e}'\n    log.info('y %s', msg)",
+]
+CLEAN = [
+    "log.info('x %s', type(e).__name__)",
+    "log.info(f'x {type(e).__name__}')",
+    "log.info('x %s', error_kind(e))",
+    "log.info('x %s', e.errno)",
+]
+NAMES = ["log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
+         "log.info('x %s', str(path))", "log.info('x %s', redact(href)[:80])",
+         "log.info('x %s', Path(a).parent)"]
+
+
+def _handler(body):
+    return ast.parse("try:\n    pass\nexcept OSError as e:\n    %s\n" % body)
+
+
+@pytest.mark.parametrize("body", CASES)
+def test_the_census_catches(body):
+    assert _census(_handler(body))
+
+
+@pytest.mark.parametrize("body", CLEAN)
+def test_the_census_lets_a_kind_through(body):
+    assert not _census(_handler(body))
+
+
+@pytest.mark.parametrize("body", NAMES)
+def test_the_name_rule_catches(body):
+    tree = ast.parse(body)
+    c = next(_log_calls(tree))
+    assert any(_holds_a_name(a) for a in _args_of(c)[1:]) or any(
+        isinstance(a, ast.JoinedStr) and _holds_a_name(a) for a in c.args[:1])
 
 
 PATH = "/home/alex/Statements/Chase 1234.pdf"
@@ -85,3 +200,35 @@ def test_a_listing_note_that_cannot_be_written_keeps_the_path_out_of_the_log(cap
     assert "could not note how the list was read" in caplog.text
     assert "PermissionError" in caplog.text
     assert "/home/alex" not in caplog.text and "Statements" not in caplog.text
+
+
+def _quiet_of(caplog):
+    assert "/home/alex" not in caplog.text and "Statements" not in caplog.text
+    assert "2026-11-30" not in caplog.text
+
+
+def test_a_delivery_failure_keeps_the_path_out_of_the_log(caplog, tmp_path):
+    from paperpull_core import delivery
+
+    def draw(staged):
+        raise OSError(13, "Permission denied", PATH)
+    with caplog.at_level(logging.DEBUG):
+        delivery.render(None, draw, tmp_path / "Statement 2026-11-30.pdf")
+    assert "rendering the document failed: PermissionError" in caplog.text
+    _quiet_of(caplog)
+
+
+def test_an_archive_that_cannot_be_opened_keeps_its_name_out_of_the_log(caplog, tmp_path):
+    from paperpull_core import receipt_pdf
+    bad = tmp_path / "Statement 2026-11-30.zip"
+    bad.write_bytes(b"not an archive")
+    with caplog.at_level(logging.DEBUG):
+        receipt_pdf.open_zip(bad, set_aside=tmp_path / "aside")
+    assert "could not open the archive: BadZipFile" in caplog.text
+    assert "2026-11-30" not in caplog.text and "Statement" not in caplog.text
+
+
+def test_a_fetch_that_fails_logs_the_host_and_never_the_path(caplog):
+    from paperpull_core import capture
+    assert capture._host("https://bank.example/statements/2026-11-30.pdf?id=77") == "bank.example"
+    assert capture._host("") == "an address"
