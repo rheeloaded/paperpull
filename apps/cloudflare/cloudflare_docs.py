@@ -373,6 +373,13 @@ class App:
                   f"earlier billing system {'are' if many else 'is'} listed but not saved "
                   "by PaperPull. Open the Dashboard's Invoices page to download "
                   f"{'them' if many else 'it'} yourself.")
+        other = site.other_source_count()
+        if other:
+            many = other != 1
+            print(f"  {other} Cloudflare invoice{'s' if many else ''} from a billing system "
+                  f"PaperPull does not know {'are' if many else 'is'} listed but not saved. "
+                  "Open the Dashboard's Invoices page to download "
+                  f"{'them' if many else 'it'} yourself.")
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).

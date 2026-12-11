@@ -52,6 +52,9 @@ class SessionExpired(RuntimeError):
     """The dashboard asked the account holder to sign in again."""
 
 
+BILLING_SOURCE = re.compile(r"[a-z][a-z0-9_]{0,30}")
+
+
 class ListStopped(RuntimeError):
     """The selected account's invoice list could not be read to its end.
 
@@ -236,6 +239,8 @@ def _history_page(page, account: str, page_number: int) -> tuple[list, bool]:
 
 
 def _invoices(page) -> tuple[str, dict[str, Invoice]]:
+    # Cleared first, so no count of an earlier list outlives one that stops.
+    _RUN.clear()
     account = _account(page.url)
     if not account:
         raise ListStopped("Open Invoices and documents for your Cloudflare account.",
@@ -244,7 +249,7 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
     invoices = {}
     seen = []
     legacy = 0
-    _RUN.clear()
+    other = 0
     for n in range(1, MAX_PAGES + 1):
         rows, has_next = _history_page(page, account, n)
         added = 0
@@ -262,8 +267,14 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
                 legacy += 1
                 continue
             if source != "stripe":
-                raise ListStopped("Cloudflare returned an invoice with an unrecognized billing source",
-                                  kind="billing source not read")
+                if not isinstance(source, str) or not BILLING_SOURCE.fullmatch(source):
+                    raise ListStopped("Cloudflare returned an invoice with an unrecognized billing source",
+                                      kind="billing source not read")
+                # A billing source read as a word this app has not met. Left
+                # and counted, like the older one, so one such row does not
+                # stop a list whose other invoices can be saved (#297).
+                other += 1
+                continue
             invoice_id, number, occurred = (row.get(k) or "" for k in ("invoice_id", "receipt_id", "occurred_at"))
             if (not isinstance(invoice_id, str) or not INVOICE_ID.fullmatch(invoice_id)
                     or not isinstance(number, str)
@@ -291,7 +302,14 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
         if not has_next:
             if _account(page.url) != account:
                 raise ListStopped("The selected Cloudflare account changed.", kind="account changed")
-            _RUN.update(page=page, account=tag, invoices=invoices, legacy=legacy)
+            if other and not invoices:
+                # Every invoice of a source this app does not know, and none
+                # it saves, reads more like Cloudflare naming its billing anew
+                # than like a second billing system, so the run stops rather
+                # than finish having saved nothing (#297).
+                raise ListStopped("Cloudflare returned no invoice of a billing source this app saves",
+                                  kind="billing source not read")
+            _RUN.update(page=page, account=tag, invoices=invoices, legacy=legacy, other=other)
             return tag, invoices
         seen.append(rows)
         page.wait_for_timeout(350)
@@ -309,6 +327,12 @@ def legacy_count() -> int:
     """How many invoices of Cloudflare's older billing the last whole list
     held, none of which this app saves. Nought after a list that stopped."""
     return int(_RUN.get("legacy", 0))
+
+
+def other_source_count() -> int:
+    """How many invoices of a billing source this app does not know the last
+    whole list held, none of which it saves. Nought after a list that stopped."""
+    return int(_RUN.get("other", 0))
 
 
 def _printed_number(text: str, number: str) -> bool:
