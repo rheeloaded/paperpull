@@ -11,6 +11,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **PayPal reads the reports page for a personal account with no monthly
+  list (#284).** Some personal accounts have no monthly statements list,
+  and PayPal makes their statements on request on its reports page. When
+  the monthly list is absent or holds nothing, Discover now reads that page
+  and takes every statement already made and ready as a PDF, named and
+  skipped as already saved the same way as a monthly one. A report not
+  ready yet is skipped and counted, and is taken by a later run. The app
+  never asks PayPal to make a report. When none are ready, or a month is
+  missing, the run says in plain words that PayPal makes these on request
+  and that you can request one on the reports page. That is nothing found,
+  not a failure.
 - **Choose the sign-in browser in the panel (#302).** The `"browser"`
   setting (#222) could only be changed by editing each provider's
   config.json, so someone whose computer opened Edge for every sign-in had

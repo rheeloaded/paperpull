@@ -30,6 +30,19 @@ date-range statements are a request PayPal prepares, and are never
 submitted. PayPal keeps three years online, so run this at least once a
 year to keep a full history.
 
+## Personal accounts with no monthly list
+
+Some personal accounts have no monthly statements list. PayPal makes their
+statements on request on its reports page (`paypal.com/reports/accountStatements`)
+and lists each there once it is ready. When the monthly list is absent or
+empty, the app reads that page and takes every statement already made and
+ready, as a PDF, named and kept the same way as a monthly one. It never
+asks PayPal to make a report. A report still being made is skipped and
+counted, and a later run takes it. If none are ready or a month is
+missing, the run says so: request that month on the reports page yourself,
+wait until PayPal shows it as ready, then run again. Finding none is not a
+failure.
+
 ## Business accounts
 
 Asked for these statements, PayPal sends a business account to its
