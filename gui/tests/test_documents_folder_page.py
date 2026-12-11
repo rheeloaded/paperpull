@@ -206,6 +206,48 @@ def test_the_page_counts_the_documents_the_move_would_take(apps, tmp_path):
     assert app_module.api_documents("Chase Statements")["left"] == 2
 
 
+def test_a_documents_folder_moved_up_to_its_parent_still_has_its_documents_left(apps, tmp_path):
+    """The folder a person had set, Cards/Bank, changed to its parent, Cards
+    (#281). What it held is in a folder of its own inside the new folder,
+    and the page counted nothing left, though the Move takes the folders of
+    a kind out of it into Cards. What is already in Cards stays uncounted."""
+    chase = apps["Chase Statements"]
+    docs = tmp_path / "Cards"
+    earlier = docs / "Bank"
+    (earlier / "Statements").mkdir(parents=True)
+    (earlier / "Statements" / "d.pdf").write_bytes(b"%PDF- d")
+    (docs / "Statements").mkdir()
+    (docs / "Statements" / "e.pdf").write_bytes(b"%PDF- e")
+    (chase / "documents-folders.json").write_text(json.dumps([str(earlier)]), encoding="utf-8")
+    done = {"downloaded_ok": True}
+    (chase / "progress.json").write_text(json.dumps({
+        "d": dict(done, pdf_path=str(earlier / "Statements" / "d.pdf")),
+        "e": dict(done, pdf_path=str(docs / "Statements" / "e.pdf"))}), encoding="utf-8")
+    assert save({"app": "Chase Statements", "folder": str(docs)})["left"] == 1
+
+
+def test_an_output_folder_inside_the_documents_folder_still_has_its_documents_left(
+        apps, tmp_path):
+    """The same when it is the account's own output folder that lies inside
+    the documents folder (#281), as a config written by hand has it, the page
+    refusing to save such a folder."""
+    chase = apps["Chase Statements"]
+    docs = tmp_path / "Cards"
+    out = docs / "Bank"
+    (out / "Statements").mkdir(parents=True)
+    (out / "Statements" / "a.pdf").write_bytes(b"%PDF- a")
+    (out / "Manual Review").mkdir()
+    (out / "Manual Review" / "c.pdf").write_bytes(b"%PDF- c")
+    (chase / "config.json").write_text(json.dumps({
+        "output_dir": str(out), "documents_dir": str(docs),
+        "profile_dir": "primary-profile"}), encoding="utf-8")
+    done = {"downloaded_ok": True}
+    (out / "progress.json").write_text(json.dumps({
+        "a": dict(done, pdf_path=str(out / "Statements" / "a.pdf")),
+        "c": dict(done, pdf_path=str(out / "Manual Review" / "c.pdf"))}), encoding="utf-8")
+    assert app_module.api_documents("Chase Statements")["left"] == 1
+
+
 def test_a_file_left_behind_keeps_the_move_on_offer(apps, tmp_path):
     """A workbook held open in a spreadsheet stays behind when its PDF moves.
     It is one document left, so the page goes on offering the Move, and a file

@@ -6996,7 +6996,15 @@ def _documents_left(meta: dict, account: str) -> int:
                 continue
             owner = rec.get("account")
             belongs = mapped.get(_account_name(owner), here) if isinstance(owner, str) else here
-            if belongs in where.parents:
+            # A file in a folder of the documents folder that is the output
+            # folder, or a documents folder used before, itself (a folder
+            # moved up to its parent, #281) is not where it belongs yet: the
+            # Move takes the folders of a kind out of those roots whether or
+            # not they lie inside the documents folder.
+            inside = any(top != belongs and top in where.parents and belongs in top.parents
+                         and not (top == home and where.relative_to(top).parts[0] in KEPT_FOLDERS)
+                         for top in roots)
+            if belongs in where.parents and not inside:
                 parts = where.relative_to(belongs).parts
                 if len(parts) >= 2 and os.path.normcase(parts[0]) in kinds:
                     # Not one a pattern's folder of that name holds, where

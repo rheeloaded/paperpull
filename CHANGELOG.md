@@ -11,6 +11,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **A documents folder changed to its parent still shows the Move (#281).**
+  When a documents folder was changed to the folder above it, the files that
+  sat in a folder inside the new one were counted as already in place, so the
+  Documents settings showed nothing left and offered no Preview or Move,
+  though the app's own Move would take them. They are counted as the Move
+  takes them now.
+
 - **The line for a progress file held open names the file, not its folder.**
   When progress.json could not be written because another program had it open,
   the panel line gave its full path, which holds the home folder and account
