@@ -515,28 +515,294 @@ def test_turning_update_checks_off_during_a_browser_save_survives(apps, monkeypa
     assert s[app_module.BROWSER_KEY] == "edge"
 
 
+def _hold_the_save(monkeypatch):
+    """A save that stops inside its first config write until released."""
+    import threading
+    gate, inside = threading.Event(), threading.Event()
+    real = app_module._browser_write
+
+    def write(meta, account, value, stamp):
+        inside.set()
+        assert gate.wait(10)
+        return real(meta, account, value, stamp)
+
+    monkeypatch.setattr(app_module, "_browser_write", write)
+    return gate, inside
+
+
 def test_a_person_added_while_a_save_waits_is_not_left_on_the_old_browser(apps, monkeypatch):
     import threading
     _follow(apps)
-    gate, inside = threading.Event(), threading.Event()
-    real = app_module._browser_held
-
-    def held(meta, account):
-        inside.set()
-        gate.wait(5)
-        return real(meta, account)
-
-    monkeypatch.setattr(app_module, "_browser_held", held)
+    gate, inside = _hold_the_save(monkeypatch)
     t = threading.Thread(target=lambda: save("edge"))
     t.start()
-    assert inside.wait(5)
-    made = []
-    m = threading.Thread(target=lambda: made.append(
-        app_module._make_account(apps["Target Receipts"], "newperson", "")))
+    assert inside.wait(10)
+    m = threading.Thread(target=lambda: app_module._make_account(
+        apps["Target Receipts"], "newperson", ""))
     m.start()
     m.join(0.3)
     assert m.is_alive(), "the person is made after the save, not during it"
     gate.set()
-    t.join()
+    t.join(10)
     m.join(10)
     assert browser_of(apps["Target Receipts"], "config.newperson.json") == "edge"
+
+
+def test_a_provider_installed_while_a_save_waits_gets_the_browser_it_chose(apps, monkeypatch, tmp_path):
+    import threading
+    _follow(apps)
+    gate, inside = _hold_the_save(monkeypatch)
+    t = threading.Thread(target=lambda: save("edge"))
+    t.start()
+    assert inside.wait(10)
+    root = tmp_path / "installs"
+    root.mkdir()
+    m = threading.Thread(target=lambda: app_module.create_install(root, "ezpassva"))
+    m.start()
+    m.join(0.5)
+    assert m.is_alive(), "the config is made after the save"
+    gate.set()
+    t.join(10)
+    m.join(10)
+    made = root / next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    assert browser_of(made) == "edge"
+
+
+def test_the_template_copy_does_not_wait_for_a_save(apps, monkeypatch, tmp_path):
+    """Only the config step takes the lock, so the copy of the template is
+    done while a save is still waiting."""
+    import threading
+    _follow(apps)
+    gate, inside = _hold_the_save(monkeypatch)
+    t = threading.Thread(target=lambda: save("edge"))
+    t.start()
+    assert inside.wait(10)
+    root = tmp_path / "installs"
+    root.mkdir()
+    reached = threading.Event()
+    real = app_module._copy_file
+
+    def copy(src, dst):
+        if Path(dst).name == "config.json":
+            reached.set()
+        return real(src, dst)
+
+    monkeypatch.setattr(app_module, "_copy_file", copy)
+    m = threading.Thread(target=lambda: app_module.create_install(root, "ezpassva"))
+    m.start()
+    m.join(0.5)
+    assert any(root.rglob("*.py")) and not reached.is_set()
+    gate.set()
+    t.join(10)
+    m.join(10)
+    assert reached.is_set()
+
+
+def test_adding_a_person_or_provider_never_takes_a_lock_on_the_event_loop():
+    import inspect
+    for fn in (app_module.api_account, app_module.api_create):
+        src = inspect.getsource(fn)
+        assert "_BROWSER_SETTINGS" not in src
+        assert "to_thread.run_sync" in src
+
+
+def test_what_is_about_to_change_is_written_down_before_any_config(apps, monkeypatch):
+    _follow(apps)
+    seen = []
+    real = app_module._browser_write
+
+    def write(meta, account, value, stamp):
+        seen.append(sorted(app_module._read_settings().get(app_module.BROWSER_UNSETTLED_KEY, [])))
+        return real(meta, account, value, stamp)
+
+    monkeypatch.setattr(app_module, "_browser_write", write)
+    save("edge")
+    assert seen and all(len(x) == 3 for x in seen)
+    assert app_module.BROWSER_UNSETTLED_KEY not in app_module._read_settings()
+
+
+def test_a_save_that_cannot_write_it_down_touches_no_config(apps, monkeypatch):
+    _follow(apps)
+    real = app_module._write_settings
+
+    def write(data):
+        if app_module.BROWSER_UNSETTLED_KEY in data:
+            raise OSError("disk full")
+        real(data)
+
+    monkeypatch.setattr(app_module, "_write_settings", write)
+    with pytest.raises(HTTPException) as e:
+        save("edge")
+    assert browser_of(apps["Target Receipts"]) == "chrome"
+    assert "disk" not in e.value.detail
+
+
+class _Crash(BaseException):
+    pass
+
+
+def test_a_crash_after_the_configs_leaves_them_unsettled_never_own(apps, monkeypatch):
+    _follow(apps)
+    real = app_module._write_settings
+
+    def write(data):
+        if data.get(app_module.BROWSER_KEY) == "edge":
+            raise _Crash()
+        real(data)
+
+    monkeypatch.setattr(app_module, "_write_settings", write)
+    with pytest.raises(_Crash):
+        save("edge")
+    monkeypatch.setattr(app_module, "_write_settings", real)
+    assert browser_of(apps["Target Receipts"]) == "edge"
+    got = app_module.api_browser(app="Target Receipts", account="primary")
+    assert got["account"]["unsettled"] and got["account"]["follows"] is False
+    assert [o["app"] for o in got["own"]] == ["Amex Statements"]
+    assert len(got["unsettled"]) == 3
+    save("opera")
+    assert browser_of(apps["Target Receipts"]) == "opera"
+    assert app_module.BROWSER_UNSETTLED_KEY not in app_module._read_settings()
+    assert [o["app"] for o in app_module.api_browser()["own"]] == ["Amex Statements"]
+
+
+def test_when_the_put_back_and_every_later_settings_write_fail_they_stay_unsettled(apps, monkeypatch):
+    _follow(apps)
+    real_settings, real_config = app_module._write_settings, app_module._write_config
+    calls = []
+
+    def write_settings(data):
+        # The record of the hand-edited account and the note of what is
+        # about to change get through, and nothing after them.
+        if app_module.BROWSER_UNSETTLED_KEY in data and not calls:
+            calls.append(1)
+            return real_settings(data)
+        if app_module.BROWSER_UNSETTLED_KEY not in data and not calls:
+            return real_settings(data)
+        raise OSError("disk full")
+
+    def write_config(cfg_path, key, v, *a, **k):
+        if "restored" in str(k.get("why", "")):
+            return False
+        return real_config(cfg_path, key, v, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_settings", write_settings)
+    monkeypatch.setattr(app_module, "_write_config", write_config)
+    with pytest.raises(HTTPException) as e:
+        save("edge")
+    assert "unsettled" in e.value.detail and "disk" not in e.value.detail
+    monkeypatch.setattr(app_module, "_write_settings", real_settings)
+    monkeypatch.setattr(app_module, "_write_config", real_config)
+    assert len(app_module.api_browser()["unsettled"]) == 3
+    assert [o["app"] for o in app_module.api_browser()["own"]] == ["Amex Statements"]
+    save("edge")
+    assert [o["app"] for o in app_module.api_browser()["own"]] == ["Amex Statements"]
+
+
+def test_a_retry_that_finds_an_unsettled_account_already_changed_still_warns(apps, monkeypatch):
+    _follow(apps)
+    real = app_module._write_config
+
+    def write_config(cfg_path, key, v, *a, **k):
+        if "restored" in str(k.get("why", "")) and str(cfg_path).startswith(str(apps["Chase Statements"])):
+            return False
+        if str(cfg_path).startswith(str(apps["Target Receipts"])) and v == "edge":
+            return False
+        return real(cfg_path, key, v, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", write_config)
+    with pytest.raises(HTTPException):
+        save("edge")
+    monkeypatch.setattr(app_module, "_write_config", real)
+    from paperpull_core import browser
+    monkeypatch.setattr(browser, "debug_port_holder", lambda port, timeout=1.5: "chrome")
+    got = save("edge")
+    # The two Chase configs were left on Edge, and the Target one written now.
+    assert len(got["close_first"]) == 3
+
+
+def test_a_failed_save_names_the_account_by_number_and_provider_only(apps, monkeypatch):
+    _follow(apps)
+    _break(monkeypatch, apps["Chase Statements"] / "config.spouse.json")
+    # Break the spouse config alone, which a person's label names.
+    real = app_module._write_config
+
+    def write(cfg_path, key, v, *a, **k):
+        if Path(cfg_path).name == "config.spouse.json" and v == "edge":
+            return False
+        return real(cfg_path, key, v, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", write)
+    with pytest.raises(HTTPException) as e:
+        save("edge")
+    msg = e.value.detail
+    assert "account" in msg and "Chase" in msg
+    assert "spouse" not in msg and str(apps["Chase Statements"]) not in msg
+    assert "settings.json" not in msg
+    # Nothing was lost, so it may say no account was left changed.
+    assert "no account was left changed" in msg
+
+
+def test_a_lost_account_is_not_said_to_be_left_unchanged(apps, monkeypatch):
+    _follow(apps)
+    _break(monkeypatch, apps["Target Receipts"], restore=True)
+    with pytest.raises(HTTPException) as e:
+        save("edge")
+    assert "no account was left changed" not in e.value.detail
+    assert "unsettled" in e.value.detail
+
+
+def test_an_account_whose_config_is_not_an_object_is_left_out_and_said_once(apps):
+    _follow(apps)
+    (apps["Target Receipts"] / "config.json").write_text("[1, 2]", encoding="utf-8")
+    got = save("edge")
+    assert len(got["unreadable"]) == 1 and "could not be read" in got["unreadable"][0]
+    assert "Target" not in got["unreadable"][0]
+    assert ("Target Receipts", "primary") not in app_module._browser_own()
+    assert browser_of(apps["Chase Statements"]) == "edge"
+
+
+def test_an_unreadable_settings_file_is_never_written_over(apps):
+    path = app_module._settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{ not json", encoding="utf-8")
+    with pytest.raises(OSError) as e:
+        app_module._update_settings(lambda d: d.__setitem__("update_check", True))
+    assert str(path) not in str(e.value)
+    assert path.read_text(encoding="utf-8") == "{ not json"
+    path.unlink()
+    assert app_module._update_settings(lambda d: d.__setitem__("update_check", True))
+
+
+def test_a_new_person_whose_browser_cannot_be_written_is_not_left_on_the_copied_one(apps, monkeypatch):
+    save_account("Target Receipts", "primary", "chrome")
+    monkeypatch.setattr(app_module, "_browser_for_new", lambda config: False)
+    with pytest.raises(HTTPException):
+        app_module._make_account(apps["Target Receipts"], "newperson", "")
+    assert not (apps["Target Receipts"] / "config.newperson.json").exists()
+
+
+def test_a_single_account_whose_settings_cannot_be_written_is_put_back(apps, monkeypatch):
+    real = app_module._write_settings
+    seen = []
+
+    def write(data):
+        seen.append(1)
+        if len(seen) > 1:
+            raise OSError("disk full")
+        real(data)
+
+    monkeypatch.setattr(app_module, "_write_settings", write)
+    with pytest.raises(HTTPException) as e:
+        save_account("Target Receipts", "primary", "chrome")
+    assert "disk" not in e.value.detail
+    assert browser_of(apps["Target Receipts"]) is None
+    monkeypatch.setattr(app_module, "_write_settings", real)
+    # Left marked, which only has the next save write it again.
+    save("edge")
+    assert app_module.BROWSER_UNSETTLED_KEY not in app_module._read_settings()
+
+
+def test_the_panel_shows_an_unsettled_account(apps):
+    page = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text(encoding="utf-8")
+    html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(encoding="utf-8")
+    assert "unsettled" in page and "unsettled" in html

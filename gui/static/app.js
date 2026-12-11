@@ -2799,8 +2799,11 @@ async function openBrowserChoice() {
   $('brpick').innerHTML = brOptions(BR.choices, BR.browser);
   brNote($('brpick').value, BR.browser, $('brnote'));
   $('brown').hidden = !BR.own.length;
-  $('brownlist').innerHTML = BR.own.map(o => '<li>' + esc(o.who) + ', ' +
-    esc((BR.choices.find(c => c.value === o.browser) || {name: o.browser || 'a value PaperPull does not know'}).name) + '</li>').join('');
+  const brName = o => esc((BR.choices.find(c => c.value === o.browser) || {name: o.browser || 'a value PaperPull does not know'}).name);
+  $('brownlist').innerHTML = BR.own.map(o => '<li>' + esc(o.who) + ', ' + brName(o) + '</li>').join('');
+  // Accounts a save that stopped left unsettled, listed beside the ones with a browser of their own.
+  $('brunsettled').hidden = !BR.unsettled.length;
+  $('brunsettledlist').innerHTML = BR.unsettled.map(o => '<li>' + esc(o.who) + ', ' + brName(o) + '</li>').join('');
 }
 async function brSave() {
   const picked = $('brpick').value;
@@ -2810,7 +2813,8 @@ async function brSave() {
   const name = (BR.choices.find(c => c.value === picked) || {name: picked}).name;
   $('brmsg').textContent = 'Saved. ' + (d.written ? many(d.written, 'account') + ' now ' + (d.written === 1 ? 'signs' : 'sign') +
     ' in with ' + name + '.' : 'No account needed changing.') +
-    (d.kept.length ? ' ' + many(d.kept.length, 'account') + ' kept a browser of ' + (d.kept.length === 1 ? 'its' : 'their') + ' own.' : '');
+    (d.kept.length ? ' ' + many(d.kept.length, 'account') + ' kept a browser of ' + (d.kept.length === 1 ? 'its' : 'their') + ' own.' : '') +
+    (d.unreadable && d.unreadable.length ? ' Left out, since ' + d.unreadable.join('; ') + '.' : '');
   $('brclose').hidden = !d.close_first.length;
   $('brclose').innerHTML = d.close_first.map(t => '<li>' + esc(t) + '</li>').join('');
   await openBrowserChoice();
@@ -2825,6 +2829,8 @@ async function openBrowserDlg(r) {
   const a = d.account;
   const settingsName = (d.choices.find(c => c.value === d.browser) || {name: d.browser}).name;
   $('bw-title').textContent = 'Sign-in browser for ' + r.provider + (whoOf(r) && r.account !== 'primary' ? ' (' + whoOf(r) + ')' : '');
+  // An unsettled account is not shown as following Settings, since what it signs in with may not be Settings'.
+  $('bw-unsettled').hidden = !a.unsettled;
   $('bw-pick').innerHTML = brOptions(d.choices, a.follows ? 'same' : a.browser, 'Same as Settings, ' + settingsName);
   $('bw-pick').dataset.was = a.follows ? d.browser : (a.browser || '');
   brNote(bwPicked(), $('bw-pick').dataset.was, $('bw-note'));

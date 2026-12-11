@@ -91,9 +91,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   still says to close an open window, and takes no account for one with a
   choice of its own. A browser named by hand in a config is recorded as
   that account's own at the first save, even one that then fails, so no
-  later save overwrites it. An account that could not be put back is
-  listed as unsettled, never as a choice of its own, and the next save
-  writes it again. The settings file is now changed one key at a time under
+  later save overwrites it. What a save is about to change is written
+  down first as unsettled, so a crash, a restart or an account that could
+  not be put back leaves it unsettled, never taken for a choice of its own,
+  and the next save writes it again and says to close a window still open
+  on it. Settings and each account's dialog show such an account. An
+  account whose settings file cannot be read is left out and said so. The settings file is now changed one key at a time under
   one lock, so turning off update checks, choosing a folder or saving a
   browser in two tabs at once no longer undoes the other, and a person
   added while a browser is being saved gets the browser that save chose.
