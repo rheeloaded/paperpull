@@ -2,9 +2,10 @@
 from datetime import datetime
 from pathlib import Path
 import re
+import zipfile
 from urllib.parse import urlsplit
 
-from paperpull_core import pressing, receipt_pdf, shared_folder
+from paperpull_core import intake, pressing, receipt_pdf, shared_folder
 from paperpull_core.recorder import PASSWORD_FIELD
 from paperpull_core.words import words_for
 
@@ -26,6 +27,25 @@ ALLOWED_CONTROLS = {"Seite auswählen", "Auswahl: Herunterladen", ACTIONS_LABEL,
 
 class PostboxError(RuntimeError):
     """The expected BW-Bank inbox controls could not be verified."""
+
+
+def check_zip(path):
+    """The number of PDFs and of other files in a ZIP. It is kept only when
+    it opens, holds a PDF and names no file outside the folder it would be
+    unpacked to, so a ZIP that could write elsewhere is never kept."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = [info.filename for info in archive.infolist() if not info.is_dir()]
+    except (zipfile.BadZipFile, OSError):
+        raise PostboxError("BW-Bank's ZIP could not be opened.") from None
+    for name in names:
+        plain = name.replace("\\", "/")
+        if plain.startswith("/") or ":" in plain or ".." in plain.split("/"):
+            raise PostboxError("BW-Bank's ZIP names a file outside its own folder.")
+    pdfs = sum(1 for name in names if name.lower().endswith(".pdf"))
+    if not pdfs:
+        raise PostboxError("BW-Bank's ZIP holds no PDF.")
+    return pdfs, len(names) - pdfs
 
 
 def is_safe_url(url):
@@ -162,12 +182,19 @@ def capture_page(page, target: Path):
         raise PostboxError("The ZIP download did not come from BW-Bank.")
     temporary = target.with_suffix(".partial")
     try:
-        receipt_pdf.save_download(download, temporary)
+        try:
+            receipt_pdf.save_download(download, temporary)
+        except (intake.TooLarge, intake.TooSlow) as why:
+            raise PostboxError("The BW-Bank ZIP was not saved. %s" % why) from None
         if not receipt_pdf.is_zip(temporary):
             raise PostboxError("BW-Bank did not deliver a ZIP archive.")
+        pdfs, others = check_zip(temporary)
         shared_folder.write_bytes(target, temporary.read_bytes())
     finally:
         temporary.unlink(missing_ok=True)
+    if pdfs != count or others:
+        print(f"  The ZIP holds {pdfs} PDF(s) and {others} other file(s) "
+              f"for {count} selected row(s).", flush=True)
     return count
 
 

@@ -1185,9 +1185,12 @@ def main(argv=None):
         if getattr(args, "open_browser", False):
             app.cmd_open_browser()
         elif getattr(args, "batch", False) or getattr(args, "batch_pilot", False):
-            if args.batch and not args.yes and browser_launcher.ask_or_none(
-                    "Type YES to download every visible inbox page: ") != "YES":
-                return 0
+            if args.batch and not args.yes:
+                print("This saves a BW-Bank ZIP of every Posteingang page.")
+                print("Type YES to continue:")
+                if ask("> ").strip().upper() != "YES":
+                    print("Aborted. (Save one page first if you haven't: --batch-pilot)")
+                    return 0
             import bwbank_batch
             try:
                 bwbank_batch.run(app.page(), "pilot" if args.batch_pilot else "all",

@@ -5,6 +5,7 @@ import sys
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
+import pytest
 from playwright.sync_api import sync_playwright
 
 APP = Path(__file__).resolve().parents[1]
@@ -86,3 +87,31 @@ def test_all_closes_each_result_and_downloads_both_pages(tmp_path):
 
     assert saved == [1, 2]
     assert len(list(tmp_path.glob("*.zip"))) == 2
+
+
+def _zip(tmp_path, names):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        for name in names:
+            archive.writestr(name, b"%PDF-1.7")
+    return path
+
+
+def test_a_zip_is_counted_by_its_pdfs_and_other_files(tmp_path):
+    assert site.check_zip(_zip(tmp_path, ["a.pdf", "sub/b.PDF", "note.txt"])) == (2, 1)
+
+
+@pytest.mark.parametrize("names", [
+    ["../a.pdf"], ["/a.pdf"], ["sub/../../a.pdf"], ["C:/a.pdf"], ["..\\a.pdf"],
+    ["note.txt"], [],
+])
+def test_a_zip_that_could_write_elsewhere_or_holds_no_pdf_is_not_kept(tmp_path, names):
+    with pytest.raises(site.PostboxError):
+        site.check_zip(_zip(tmp_path, names))
+
+
+def test_a_file_that_is_not_a_zip_is_not_kept(tmp_path):
+    path = tmp_path / "batch.zip"
+    path.write_bytes(b"PK\x03\x04 not really")
+    with pytest.raises(site.PostboxError):
+        site.check_zip(path)
