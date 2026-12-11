@@ -28,13 +28,25 @@ from .redact import redact
 log = logging.getLogger("paperpull.capture")
 
 
+_TWO_PART_SUFFIXES = {"co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "co.nz",
+                      "co.jp", "com.br", "co.za", "com.mx", "co.in"}
+
+
 def _host(url) -> str:
-    """The address's host and nothing after it, for a log that can be shared,
-    since a path or query can hold a statement's date or an id."""
+    """The address's registrable domain and nothing else, for a log that can
+    be shared. A path or query can hold a statement's date or an id, and a
+    subdomain an account number (123456789.example.com), so only the last two
+    labels stay, or three under a public suffix such as co.uk."""
     try:
-        return urlsplit(str(url)).hostname or "an address"
+        host = (urlsplit(str(url)).hostname or "").rstrip(".").lower()
+        labels = host.split(".")
+        if len(labels) < 2 or all(l.isdigit() for l in labels):
+            return "an address"
+        keep = 3 if ".".join(labels[-2:]) in _TWO_PART_SUFFIXES else 2
+        return redact(".".join(labels[-keep:])) or "an address"
     except Exception:
         return "an address"
+
 
 # A browser writes a download under a temporary name and renames it when it
 # finishes, so a file still carrying one of these is not ours yet.

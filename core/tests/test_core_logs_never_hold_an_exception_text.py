@@ -148,13 +148,18 @@ def _census(tree):
     return out
 
 
+def _call_names_a_name(c):
+    """Every argument counts, the format string too: 'saved %s' % path and
+    'saved {}'.format(path) are the first argument."""
+    return any(_holds_a_name(a) for a in _args_of(c))
+
+
 def names_offenders():
     found = []
     for path in sorted(CORE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for c in _log_calls(tree):
-            if any(_holds_a_name(a) for a in _args_of(c)[1:]) or any(
-                    isinstance(a, ast.JoinedStr) and _holds_a_name(a) for a in c.args[:1]):
+            if _call_names_a_name(c):
                 found.append("%s:%d" % (path.name, c.lineno))
     return found
 
@@ -206,7 +211,7 @@ CLEAN = [
     "log.info('x %s', error_kind(e))",
     "log.info('x %s', e.errno)",
 ]
-NAMES = ["print('x %s' % p.name)", "log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
+NAMES = ["log.info('saved %s' % path)", "log.info('saved {}'.format(path))", "print('x %s' % p.name)", "log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
          "log.info('x %s', str(path))", "log.info('x %s', redact(href)[:80])",
          "log.info('x %s', Path(a).parent)"]
 
@@ -229,9 +234,7 @@ def test_the_census_lets_a_kind_through(body):
 def test_the_name_rule_catches(body):
     tree = ast.parse(body)
     c = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and (_is_log_call(n) or _is_print(n)))
-    args = c.args if _is_print(c) else _args_of(c)[1:]
-    assert any(_holds_a_name(a) for a in args) or any(
-        isinstance(a, ast.JoinedStr) and _holds_a_name(a) for a in c.args[:1])
+    assert any(_holds_a_name(a) for a in c.args) if _is_print(c) else _call_names_a_name(c)
 
 
 PATH = "/home/alex/Statements/Chase 1234.pdf"
@@ -278,7 +281,62 @@ def test_an_archive_that_cannot_be_opened_keeps_its_name_out_of_the_log(caplog, 
     assert "2026-11-30" not in caplog.text and "Statement" not in caplog.text
 
 
-def test_a_fetch_that_fails_logs_the_host_and_never_the_path(caplog):
+@pytest.mark.parametrize("url,host", [
+    ("https://bank.example/statements/2026-11-30.pdf?id=77", "bank.example"),
+    ("https://123456789.newrez.com/statement.pdf", "newrez.com"),
+    ("https://a.b.account42.example.co.uk/x", "example.co.uk"),
+    ("https://10.0.0.1/x", "an address"),
+    ("", "an address"),
+])
+def test_an_address_is_named_by_its_registrable_domain_only(url, host):
     from paperpull_core import capture
-    assert capture._host("https://bank.example/statements/2026-11-30.pdf?id=77") == "bank.example"
-    assert capture._host("") == "an address"
+    assert capture._host(url) == host
+
+
+SECRET_URL = "https://123456789.newrez.com/statements/2026-11-30.pdf?id=77&token=abc"
+
+
+def _only_the_domain(text):
+    for secret in ("123456789", "statements", "2026-11-30", "token", "id=77", "/home/alex", "Statements"):
+        assert secret not in text
+    assert "newrez.com" in text
+
+
+def test_a_fetch_that_fails_names_only_the_domain(caplog, monkeypatch):
+    from types import SimpleNamespace
+    from paperpull_core import capture
+
+    def boom(*a, **k):
+        raise OSError(13, "refused " + SECRET_URL, PATH)
+    monkeypatch.setattr(capture.redirects, "get", boom)
+    page = SimpleNamespace(context=SimpleNamespace(request=None))
+    with caplog.at_level(logging.DEBUG):
+        assert capture.fetch_pdf(page, SECRET_URL, lambda u: True) is None
+    assert "fetch from newrez.com failed: PermissionError" in caplog.text
+    _only_the_domain(caplog.text)
+
+
+def test_asking_again_that_fails_names_only_the_domain(caplog, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from paperpull_core import capture
+
+    def boom(*a, **k):
+        raise OSError(13, "refused " + SECRET_URL, PATH)
+    monkeypatch.setattr(capture.intake, "evaluate", boom)
+    page = SimpleNamespace(url="https://www.newrez.com/home")
+    with caplog.at_level(logging.DEBUG):
+        assert capture.ask_again(page, [("GET", SECRET_URL)], tmp_path / "x.pdf", lambda u: True) is False
+    assert "asking again at newrez.com failed: PermissionError" in caplog.text
+    _only_the_domain(caplog.text)
+
+
+def test_asking_again_that_gives_nothing_names_only_the_domain(caplog, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from paperpull_core import capture
+    monkeypatch.setattr(capture.intake, "evaluate", lambda *a, **k: "")
+    monkeypatch.setattr(capture.intake, "decode", lambda b: b"")
+    page = SimpleNamespace(url="https://www.newrez.com/home")
+    with caplog.at_level(logging.DEBUG):
+        assert capture.ask_again(page, [("GET", SECRET_URL)], tmp_path / "x.pdf", lambda u: True) is False
+    assert "asked again at newrez.com, which gave no document" in caplog.text
+    _only_the_domain(caplog.text)
