@@ -77,8 +77,9 @@ def test_backup_file_timestamped_no_overwrite(tmp_path):
 # -- the save every app makes on its way out --------------------------------------
 
 def _line(path) -> str:
-    return ("  ! %s could not be written, so it keeps what was last saved in it. Close any "
-            "program that has it open before the next run." % path)
+    return ("  ! %s in this app's output folder could not be written, so it keeps what was "
+            "last saved in it. Close any program that has it open before the next run."
+            % Path(path).name)
 
 
 @pytest.fixture
@@ -141,6 +142,19 @@ def test_a_held_file_saved_on_the_way_out_is_waited_for_then_named(tmp_path, hel
     assert out.splitlines()[-1] == _line(store.path)
     assert _saved_keys(store) == ["Online:1"]
     assert not list(tmp_path.glob("*.tmp")), "the copy it could not put in place was left"
+
+
+def test_the_line_for_a_held_file_names_the_file_and_never_its_folder(tmp_path, held, capsys):
+    """People paste the panel into issues, and a full path holds the home
+    folder and account folders. The line names progress.json only."""
+    folder = tmp_path / "Jane Doe account folder"
+    folder.mkdir()
+    store = _a_store(folder)
+    held.files.add(store.path)
+    store.save(leaving=True)
+    out = capsys.readouterr().out
+    assert "  ! progress.json in this app's output folder could not be written" in out
+    assert "Jane Doe" not in out and str(tmp_path) not in out, out
 
 
 @pytest.mark.parametrize("waited", ["by Rename's check", "by a save that gave up"])

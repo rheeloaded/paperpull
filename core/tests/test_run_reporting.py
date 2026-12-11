@@ -229,8 +229,9 @@ def test_each_provider_writes_its_result_when_its_run_state_is_held(entry, tmp_p
         scope["main"]([])
     out = capsys.readouterr().out
     assert stop.value.code == 1
-    assert ("  ! %s could not be written, so it keeps what was last saved in it. Close any "
-            "program that has it open before the next run." % progress) in out.splitlines()
+    assert ("  ! %s in this app's output folder could not be written, so it keeps what was last "
+            "saved in it. Close any program that has it open before the next run."
+            % progress.name) in out.splitlines()
     assert _result(out)["stopped"] == 1
     assert len(tries) == storage._LOCKED_TRIES + 1, "it waited for the file again on its way out"
     assert (tmp_path / "discovery.json").exists(), "the save after it was never reached"
