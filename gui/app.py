@@ -7180,6 +7180,14 @@ def _browser_write(meta: dict, account: str, value: str, stamp: str) -> bool:
     return _write_config(cfg_path, "browser", value, stamp, why="browser")
 
 
+def _browser_restore(meta: dict, account: str, was: str, stamp: str) -> bool:
+    """An account's "browser" put back as it was before a save that failed,
+    taken out again when it named none."""
+    cfg_path = _account_config(meta, account)
+    return _write_config(cfg_path, "browser", was, stamp, why="browser-restored") \
+        or (_config_of(meta, account).get("browser") or "") == was
+
+
 @app.get("/api/browser", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
                                        Depends(_desktop_only)])
 def api_browser(app: str = "", account: str = "primary"):
@@ -7241,42 +7249,59 @@ def _save_browser(value: str) -> dict:
         old = _browser_global(data)
         own = _browser_own(data)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        written, kept, close_first, failed = 0, [], [], []
-        for name, meta in discover_apps().items():
-            for account in meta["accounts"]:
-                if (name, account) in own or not _account_config(meta, account).is_file():
-                    continue
-                current = _browser_of(meta, account)
-                # One a failed save already wrote follows Settings still, so
-                # the retry finds it as it left it.
-                if current == value:
-                    continue
-                if current != old:
-                    # A value Settings never wrote, one set by hand, is kept as
-                    # this account's own, never overwritten.
-                    own.add((name, account))
-                    kept.append(_who_named(meta, account))
-                    continue
-                if _browser_write(meta, account, value, stamp):
-                    written += 1
-                    said = _browser_held(meta, account)
-                    if said:
-                        close_first.append(said)
-                else:
-                    failed.append(_who_named(meta, account))
+        accounts = [(name, meta, account) for name, meta in discover_apps().items()
+                    for account in meta["accounts"]
+                    if _account_config(meta, account).is_file()]
+        # A config naming another value than Settings does was set by hand.
+        # It is recorded as that account's own, and saved before anything
+        # else changes, so no later save, this one failing or not, takes it
+        # for one that follows Settings and overwrites it.
+        kept = []
+        for name, meta, account in accounts:
+            if (name, account) not in own and _browser_of(meta, account) != old:
+                own.add((name, account))
+                kept.append(_who_named(meta, account))
+        if kept:
+            _browser_own_saved(data, own)
+            try:
+                _write_settings(data)
+            except OSError as e:
+                raise HTTPException(500, "Could not save the choice (%s). Try again." % e)
+        # All the configs or none. Each one written keeps what it held, and
+        # when one cannot be written they all go back, so a retry finds
+        # exactly what this save found.
+        done, failed = [], []
+        for n, (name, meta, account) in enumerate(accounts, 1):
+            if (name, account) in own or _browser_of(meta, account) == value:
+                continue
+            was = _config_of(meta, account).get("browser")
+            if _browser_write(meta, account, value, stamp):
+                done.append((n, meta, account, was if isinstance(was, str) else ""))
+            else:
+                failed.append(_who_named(meta, account))
+                break
         if failed:
-            # Settings keeps its old choice, so no account that could not be
-            # written is taken for one with a choice of its own, and saving
-            # again finishes the rest.
-            raise HTTPException(500, "The browser could not be changed for %s, since %s settings "
-                                     "could not be written. Nothing in Settings changed, so try "
-                                     "again." % (", ".join(failed), "its" if len(failed) == 1
-                                                 else "their"))
+            lost = [str(n) for n, meta, account, was in done
+                    if _browser_restore(meta, account, was, stamp) is False]
+            raise HTTPException(500, "The browser could not be changed for %s, since its settings "
+                                     "could not be written, so no account was changed and Settings "
+                                     "is as it was. Try again.%s"
+                                % (failed[0], "" if not lost else
+                                   " Account %s of the list could not be put back as it was, so "
+                                   "check its browser in its More menu." % ", ".join(lost)))
+        close_first = []
+        for n, meta, account, was in done:
+            said = _browser_held(meta, account)
+            if said:
+                close_first.append(said)
+        written = len(done)
         data[BROWSER_KEY] = value
         _browser_own_saved(data, own)
         try:
             _write_settings(data)
         except OSError as e:
+            for n, meta, account, was in done:
+                _browser_restore(meta, account, was, stamp)
             raise HTTPException(500, "Could not save the choice (%s). Try again." % e)
     return {"browser": value, "written": written, "kept": kept, "close_first": close_first}
 

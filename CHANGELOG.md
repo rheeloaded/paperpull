@@ -85,9 +85,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   A request to a browser's debugging port on this computer no longer
   follows a redirect, so a service on that port cannot send the panel's
   check to another host, and the port is then reported as not answering.
-  Saving Settings now stops with an error, changing nothing in Settings,
-  when an account's config cannot be written, so saving again finishes
-  instead of leaving that account taken for one with a choice of its own.
+  Saving Settings now stops with an error when an account's config cannot
+  be written, putting back every account it had changed and changing
+  nothing in Settings, so saving again starts from the same place, still
+  says to close an open window, and takes no account for one with a choice
+  of its own. A browser named by hand in a config is recorded as that
+  account's own at the first save, so no later save overwrites it.
   Two tabs saving a browser for different accounts no longer lose one of
   them. A person added before Settings chose a browser follows Automatic,
   rather than inheriting the first person's own choice, and an account

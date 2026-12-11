@@ -259,8 +259,8 @@ def test_a_failed_config_write_keeps_settings_where_it_was_and_a_retry_finishes(
     assert app_module._read_settings()[app_module.BROWSER_KEY] == "chrome"
     monkeypatch.setattr(app_module, "_write_config", real)
     got = save("edge")
-    # The ones the first try wrote are not taken for choices of their own.
-    assert got["written"] == 1
+    # The first try put back what it wrote, so this one writes every account.
+    assert got["written"] == 3
     assert app_module._read_settings()[app_module.BROWSER_KEY] == "edge"
     assert browser_of(apps["Target Receipts"]) == "edge"
     assert browser_of(apps["Chase Statements"]) == "edge"
@@ -315,3 +315,88 @@ def test_a_hand_edited_account_is_shown_as_its_own_before_any_save(apps):
     assert got["account"]["follows"] is False
     assert got["account"]["browser"] == "brave"
     assert ("Target Receipts", "brave") in [(o["app"], o["browser"]) for o in got["own"]]
+
+
+def test_a_hand_edited_browser_survives_two_global_saves(apps):
+    (apps["Target Receipts"] / "config.json").write_text(
+        json.dumps({"output_dir": ".", "browser": "edge"}), encoding="utf-8")
+    app_module._write_settings({app_module.BROWSER_KEY: "chrome"})
+    save("edge")
+    # Found and recorded by the first save, though it already matched.
+    assert ("Target Receipts", "primary") in app_module._browser_own(app_module._read_settings())
+    save("opera")
+    assert browser_of(apps["Target Receipts"]) == "edge"
+
+
+def test_a_failed_save_puts_every_config_back_so_the_next_one_reaches_all(apps, monkeypatch):
+    for d in (apps["Chase Statements"], apps["Target Receipts"]):
+        for f in d.glob("config*.json"):
+            c = json.loads(f.read_text())
+            c["browser"] = "chrome"
+            f.write_text(json.dumps(c))
+    app_module._write_settings({app_module.BROWSER_KEY: "chrome"})
+    real = app_module._write_config
+    broken = str(apps["Target Receipts"])
+
+    def write(cfg_path, key, value, *a, **k):
+        if str(cfg_path).startswith(broken) and value == "edge":
+            return False
+        return real(cfg_path, key, value, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", write)
+    with pytest.raises(HTTPException):
+        save("edge")
+    # Nothing changed, in the settings or in any config.
+    assert app_module._browser_global() == "chrome"
+    assert browser_of(apps["Chase Statements"]) == "chrome"
+    assert browser_of(apps["Chase Statements"], "config.spouse.json") == "chrome"
+    monkeypatch.setattr(app_module, "_write_config", real)
+    save("opera")
+    assert browser_of(apps["Chase Statements"]) == "opera"
+    assert browser_of(apps["Target Receipts"]) == "opera"
+    assert [o["app"] for o in app_module.api_browser()["own"]] == ["Amex Statements"]
+
+
+def test_a_retry_after_a_partial_failure_still_says_to_close_the_window(apps, monkeypatch):
+    for d in (apps["Chase Statements"], apps["Target Receipts"]):
+        for f in d.glob("config*.json"):
+            c = json.loads(f.read_text())
+            c["browser"] = "chrome"
+            f.write_text(json.dumps(c))
+    app_module._write_settings({app_module.BROWSER_KEY: "chrome"})
+    from paperpull_core import browser
+    monkeypatch.setattr(browser, "debug_port_holder", lambda port, timeout=1.5: "chrome")
+    real = app_module._write_config
+    broken = str(apps["Target Receipts"])
+
+    def write(cfg_path, key, value, *a, **k):
+        if str(cfg_path).startswith(broken) and value == "edge":
+            return False
+        return real(cfg_path, key, value, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", write)
+    with pytest.raises(HTTPException):
+        save("edge")
+    monkeypatch.setattr(app_module, "_write_config", real)
+    got = save("edge")
+    assert got["written"] == 3 and len(got["close_first"]) == 3
+
+
+def test_a_restore_that_fails_is_said_by_the_accounts_number_never_a_path(apps, monkeypatch):
+    app_module._write_settings({app_module.BROWSER_KEY: "auto"})
+    for f in list(apps["Amex Statements"].glob("config*.json")):
+        f.write_text(json.dumps({"output_dir": ".", "browser": "auto"}))
+    real = app_module._write_config
+    broken = str(apps["Target Receipts"])
+
+    def write(cfg_path, key, value, *a, **k):
+        if str(cfg_path).startswith(broken) and value == "edge":
+            return False
+        if value in ("auto", "") and "browser-restored" in str(k.get("why", "")):
+            return False
+        return real(cfg_path, key, value, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", write)
+    with pytest.raises(HTTPException) as e:
+        save("edge")
+    assert "Account" in e.value.detail and str(apps["Chase Statements"]) not in e.value.detail
