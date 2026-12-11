@@ -95,7 +95,7 @@ def _write(app, note: dict) -> bool:
     try:
         atomic_write_json(app.paths.last_listing, note)
     except Exception as e:
-        log.info("could not note how the list was read: %s", e)
+        log.info("could not note how the list was read: %s", type(e).__name__)
         return False
     return True
 
@@ -174,7 +174,7 @@ def started(app) -> None:
         try:
             discovery.start_listing()
         except Exception as e:
-            log.info("could not note the account names before a listing: %s", e)
+            log.info("could not note the account names before a listing: %s", type(e).__name__)
     before = _before(app)
     # Only a start that was noted may be put back at the end. A note that
     # could not be written leaves an older listing's on disk.
@@ -191,7 +191,7 @@ def started(app) -> None:
         try:
             _old_mark(app).unlink(missing_ok=True)
         except OSError as e:
-            log.info("could not take away the old mark of a listing: %s", e)
+            log.info("could not take away the old mark of a listing: %s", type(e).__name__)
 
 
 def read_whole(app) -> None:
@@ -218,7 +218,7 @@ def read_whole(app) -> None:
     try:
         app.paths.last_listing.unlink(missing_ok=True)
     except OSError as e:
-        log.info("could not take away the note of a scoped listing: %s", e)
+        log.info("could not take away the note of a scoped listing: %s", type(e).__name__)
 
 
 def _say_unmatched_folders(app) -> None:
@@ -232,7 +232,7 @@ def _say_unmatched_folders(app) -> None:
         records = getattr(getattr(app, "discovery", None), "data", None) or {}
         unmatched, entries = unmatched_account_folders(app.paths, records.values())
     except Exception as e:
-        log.info("could not compare the account map with the list: %s", e)
+        log.info("could not compare the account map with the list: %s", type(e).__name__)
         return
     if unmatched:
         which = ("The folder in account_documents_dirs names" if entries == 1 else
@@ -253,7 +253,7 @@ def _say_unmatched_aliases(app) -> None:
         records = getattr(getattr(app, "discovery", None), "data", None) or {}
         unmatched, entries = unmatched_account_aliases(records.values())
     except Exception as e:
-        log.info("could not compare account_aliases with the list: %s", e)
+        log.info("could not compare account_aliases with the list: %s", type(e).__name__)
         return
     if unmatched:
         which = ("The name in account_aliases is for" if entries == 1 else
@@ -265,7 +265,7 @@ def _say_unmatched_aliases(app) -> None:
     try:
         shared = aliases_on_unaliased_accounts(records.values())
     except Exception as e:
-        log.info("could not compare account_aliases with the listed names: %s", e)
+        log.info("could not compare account_aliases with the listed names: %s", type(e).__name__)
         return
     if shared:
         which = ("A name in account_aliases is" if shared == 1 else
@@ -284,7 +284,7 @@ def _new_account_names(app):
         discovery = getattr(app, "discovery", None)
         got = discovery.finish_listing() if hasattr(discovery, "finish_listing") else None
     except Exception as e:
-        log.info("could not read the new account names: %s", e)
+        log.info("could not read the new account names: %s", type(e).__name__)
         return None
     return got if isinstance(got, tuple) and len(got) == 2 else None
 
@@ -299,7 +299,7 @@ def _new_unnamed(app, got) -> tuple:
     try:
         return _new_unknown(app, *got)
     except Exception as e:
-        log.info("could not compare the new account names with the maps: %s", e)
+        log.info("could not compare the new account names with the maps: %s", type(e).__name__)
         return 0, 0
 
 

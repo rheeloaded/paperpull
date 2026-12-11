@@ -1234,8 +1234,8 @@ def ensure_owner(config: dict, config_path) -> dict:
         if shared_folder.on_server() and shared_folder.linked(config_path):
             # Read through a link, so writing it back would copy whatever it
             # leads to into the shared folder.
-            print("Your name was not saved, since %s is a link in the shared folder."
-                  % Path(config_path).name)
+            print("Your name was not saved, since the config file is a link in the shared "
+                  "folder.")
             return config
         if shared_folder.on_server():
             # Replaced rather than written in place, so a link left at

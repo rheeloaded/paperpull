@@ -491,7 +491,7 @@ def _finish(staged: Path, out_path: Path, expect, strict: bool,
         # file it was replacing.
         os.replace(str(staged), str(out_path))
     except OSError as e:
-        log.info("could not put the document in place: %s", e)
+        log.info("could not put the document in place: %s", type(e).__name__)
         _clear(staged)
         # Not NOTHING. The document came and was checked, and a sync
         # client or a scanner held the folder. RedCard presses the
@@ -541,7 +541,7 @@ def place(data: bytes, out_path, *, expect: Optional[Identity] = None,
     try:
         shared_folder.write_bytes(staged, data)
     except OSError as e:
-        log.info("could not stage the answer the app already had: %s", e)
+        log.info("could not stage the answer the app already had: %s", type(e).__name__)
         return Delivery(NOTHING, ASK, armed=(ASK,))
 
     note("download", mechanism=ASK, got=True,
@@ -582,7 +582,7 @@ def render(page, draw, out_path, *, expect: Optional[Identity] = None,
     try:
         draw(staged)
     except Exception as e:
-        log.info("rendering the document failed: %s", e)
+        log.info("rendering the document failed: %s", type(e).__name__)
         _clear(staged)
         note("verify", outcome=NOTHING, mechanism=RENDERED)
         return Delivery(NOTHING, RENDERED, armed=(RENDERED,))
@@ -619,7 +619,7 @@ def _acquire(page, request, staged: Path, is_safe_url, dl_dir, settle_ms,
         try:
             body = capture.fetch_pdf(page, request.url, is_safe_url)
         except Exception as e:
-            log.info("asking for the document failed: %s", e)
+            log.info("asking for the document failed: %s", type(e).__name__)
             body = None
         if not body and intake.refused_count() > said:
             # Larger than a document may be. Pressing for it as well would
@@ -632,7 +632,7 @@ def _acquire(page, request, staged: Path, is_safe_url, dl_dir, settle_ms,
                 note("download", mechanism=ASK, got=True)
                 return ASK, armed, rejected
             except OSError as e:
-                log.info("could not stage the answer: %s", e)
+                log.info("could not stage the answer: %s", type(e).__name__)
         note("download", mechanism=ASK, got=False)
 
     if request.trigger is None:
@@ -643,7 +643,7 @@ def _acquire(page, request, staged: Path, is_safe_url, dl_dir, settle_ms,
         try:
             request.trigger()
         except Exception as e:
-            log.info("the request could not be made: %s", e)
+            log.info("the request could not be made: %s", type(e).__name__)
             note("download", mechanism="trigger", got=False)
             return "", armed, rejected
 
@@ -662,7 +662,7 @@ def _acquire(page, request, staged: Path, is_safe_url, dl_dir, settle_ms,
                 try:
                     request.while_waiting()
                 except Exception as e:
-                    log.info("waiting-work raised, still waiting: %s", e)
+                    log.info("waiting-work raised, still waiting: %s", type(e).__name__)
             try:
                 page.wait_for_timeout(POLL_MS)
             except Exception:
@@ -699,7 +699,7 @@ def _read_race(page, watch, staged: Path, is_safe_url, request, rejected):
                 rejected.append(DOWNLOAD)
                 _clear(staged)
             except Exception as e:
-                log.info("saving the download failed: %s", e)
+                log.info("saving the download failed: %s", type(e).__name__)
         elif mechanism == RESPONSE and watch.body:
             # Already in hand. No second request, which matters where the
             # address was signed for one use.
@@ -708,7 +708,7 @@ def _read_race(page, watch, staged: Path, is_safe_url, request, rejected):
                 yield RESPONSE
                 return
             except OSError as e:
-                log.info("could not stage the answer read in flight: %s", e)
+                log.info("could not stage the answer read in flight: %s", type(e).__name__)
         elif mechanism == TAB:
             if watch.new_pages:
                 try:
@@ -717,7 +717,7 @@ def _read_race(page, watch, staged: Path, is_safe_url, request, rejected):
                         yield TAB
                         return
                 except Exception as e:
-                    log.info("reading the new tab failed: %s", e)
+                    log.info("reading the new tab failed: %s", type(e).__name__)
             # This tab may have become the document rather than opening
             # one, which is a thing PG&E does and which looks from
             # outside exactly like nothing happening.
@@ -727,14 +727,14 @@ def _read_race(page, watch, staged: Path, is_safe_url, request, rejected):
                     yield TAB
                     return
             except Exception as e:
-                log.info("reading this tab failed: %s", e)
+                log.info("reading this tab failed: %s", type(e).__name__)
         elif mechanism == FOLDER and watch.dl_dir:
             try:
                 if capture.take_new_pdf(watch.dl_dir, watch.before, staged):
                     yield FOLDER
                     return
             except Exception as e:
-                log.info("taking the saved file failed: %s", e)
+                log.info("taking the saved file failed: %s", type(e).__name__)
 
 
 def _finished_in_bounds(page, watch) -> bool:

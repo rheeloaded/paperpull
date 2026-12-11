@@ -228,7 +228,7 @@ def test_the_clearing_is_left_to_itself(machine, tmp_path):
 
 def test_a_clearing_that_cannot_start_costs_only_the_space(machine, monkeypatch, tmp_path):
     def cannot(*a, **k):
-        raise OSError("no such file")
+        raise OSError("no such file /home/alex/Chromium")
     monkeypatch.setattr(browser.subprocess, "Popen", cannot)
     machine.answers = ["y"]
     assert _sign_in(tmp_path) == browser.CHROMIUM
@@ -577,11 +577,13 @@ def test_a_question_nobody_answers_is_no_answer(machine, monkeypatch, tmp_path, 
 
 def test_a_download_that_cannot_start_goes_on_with_the_old_build(machine, monkeypatch, tmp_path, capsys):
     def cannot(cmd, **kw):
-        raise OSError("no such file")
+        raise OSError("no such file /home/alex/Chromium")
     monkeypatch.setattr(browser.subprocess, "call", cannot)
     machine.answers = ["y", "y"]
     assert _offer() is False
-    assert "Could not start the download (no such file)" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "Could not start the download (OSError)" in said
+    assert "/home/alex" not in said
     assert _sign_in(tmp_path) == browser.CHROMIUM
     assert machine.opened == [(machine.old, "profile")]
     assert machine.cleared == []

@@ -708,7 +708,7 @@ def fetch_bundled_chromium(assume_yes: bool = False) -> bool:
     try:
         rc = subprocess.call(cmd)
     except OSError as e:
-        print("Could not start the download (%s)." % e)
+        print("Could not start the download (%s)." % type(e).__name__)
         return False
     if rc != 0 or not bundled_chromium_present():
         print()
@@ -905,7 +905,7 @@ def offer_chromium_update(have: int, want: int, assume_yes: bool = False) -> Opt
         print("and you will be asked again at the next sign-in.")
         return False
     except OSError as e:
-        print("Could not start the download (%s)." % e)
+        print("Could not start the download (%s)." % type(e).__name__)
         return False
     newest = _bundled_chromium()
     if rc != 0 or not newest or _build_number(newest[0]) < want:
@@ -1984,7 +1984,7 @@ def _launch(exe: str, name: str, profile_dir, port: str,
         # sat there ready. The file was checked for before this, so a failure
         # here is the interesting kind: security software holding an unsigned
         # binary, a permission, an update swapping the executable out.
-        print("\n%s would not start (%s)." % (name, e))
+        print("\n%s would not start (%s)." % (name, type(e).__name__))
         return None
 
     # Launching is not the same as listening, and the difference used to be

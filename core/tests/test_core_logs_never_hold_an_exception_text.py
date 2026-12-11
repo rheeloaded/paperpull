@@ -1,0 +1,381 @@
+"""A log that can be shared never holds an exception's own text (#core-log).
+
+An OSError's text names the whole path, which holds the user's home folder and
+account folders; other exceptions carry page text or an address. So a log line
+in the core names the exception's type (or error_kind) and never the exception.
+
+The census reads the source: inside an `except ... as e` it finds each log
+call that is handed `e` bare, `str(e)`, `repr(e)`, `exc_info=` or is
+`log.exception`. No allowlist is needed.
+"""
+import ast
+import logging
+from pathlib import Path
+
+import pytest
+
+CORE = Path(__file__).resolve().parent.parent / "paperpull_core"
+LOG_METHODS = {"debug", "info", "warning", "warn", "error", "critical", "exception", "log"}
+LOG_NAMES = {"log", "logger", "logging", "_log", "LOG"}
+
+
+def _is_log_call(node):
+    f = node.func
+    return (isinstance(f, ast.Attribute) and f.attr in LOG_METHODS
+            and isinstance(f.value, ast.Name) and f.value.id in LOG_NAMES)
+
+
+def _names_in(node):
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
+def _holds_bare(arg, name):
+    """True when the argument holds the exception itself or its text, in any
+    form: bare, str()/repr()/format(), an f-string, % or .format(), a join by +."""
+    for n in ast.walk(arg):
+        if isinstance(n, ast.Name) and n.id == name:
+            # The only safe uses are type(e) and error_kind(e), and e.errno.
+            if not _safe_use(arg, n):
+                return True
+    return False
+
+
+def _safe_use(root, target):
+    for n in ast.walk(root):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) \
+                and n.func.id in ("type", "error_kind", "waited_on") and target in n.args:
+            return True
+        if isinstance(n, ast.Attribute) and n.value is target and n.attr == "errno":
+            return True
+    return False
+
+
+PATH_WORDS = {"url", "href", "path", "dirpath", "folder", "zip_path", "src", "dest", "dst", "target"}
+
+
+ADDRESS_ATTRS = ("url", "href", "path", "src", "dest")
+
+
+def _holds_a_name(arg, built=frozenset()):
+    """True when a log argument may print a file, folder or address, or a
+    variable the same function built from one (`msg = str(path)`)."""
+    for n in ast.walk(arg):
+        if isinstance(n, ast.Name) and n.id in built:
+            return True
+        if isinstance(n, ast.Attribute) and n.attr in ADDRESS_ATTRS:
+            return True
+        # .name, .stem, .parent and .suffix on any receiver, Path(value).name too.
+        if isinstance(n, ast.Attribute) and n.attr in ("name", "stem", "parent", "suffix"):
+            return True
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("Path", "str", "repr") \
+                and any(isinstance(a, ast.Name) and a.id in PATH_WORDS for a in n.args):
+            return True
+        if isinstance(n, ast.Name) and n.id in PATH_WORDS:
+            return True
+    return False
+
+
+def _is_print(node):
+    return isinstance(node.func, ast.Name) and node.func.id == "print"
+
+
+def _log_calls(tree):
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and _is_log_call(n):
+            yield n
+
+
+# What a run prints goes to the panel and counts as output, so print() is held
+# to the same two rules as a log call. These few name a file the person has to
+# close or a config they have to change, which is the point of the line: the
+# ledger file (index, order or waiting csv), never a statement or a receipt.
+PRINTS_THAT_NAME_A_FILE = {
+    ("ports.py", "say_at_sign_in"),        # which other configs share a port, to change
+    ("renaming.py", "review_names"),       # which ledger files are held open
+    ("renaming.py", "_say_review_undone"), # each receipt's current and old name, which the person renames back by hand
+    ("storage.py", "atomic_write_text"),   # the ledger file open in Excel
+    ("storage.py", "_open_to_append"),     # the ledger file open in Excel
+    ("storage.py", "save"),                # the progress file held open, by its full path; 123 tests and every app expect this line, so it is for a later task
+    ("storage.py", "_said_kept"),          # the ledger file and its waiting file
+}
+
+
+def _print_names_offenders():
+    found = []
+    for path in sorted(CORE.rglob("*.py")):
+        for f, c, built in _calls_with_what_was_built(ast.parse(path.read_text(encoding="utf-8"))):
+            if (_is_print(c) and (path.name, getattr(f, "name", "")) not in PRINTS_THAT_NAME_A_FILE
+                    and _call_names_a_name(c, built)):
+                found.append("%s:%d" % (path.name, c.lineno))
+    return sorted(set(found))
+
+
+def _args_of(call):
+    return list(call.args) + [k.value for k in call.keywords if k.arg != "exc_info"]
+
+
+def offenders(source_of=None):
+    found = []
+    for path in sorted(CORE.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        found += ["%s:%d" % (path.name, c.lineno) for c in _census(tree)]
+    return found
+
+
+def _census(tree):
+    out = []
+    for h in ast.walk(tree):
+        if not isinstance(h, ast.ExceptHandler):
+            continue
+        # A message built from e in this handler, then logged by its name.
+        built = {t.id for s in h.body for st in ast.walk(s) if isinstance(st, ast.Assign)
+                 and h.name and _holds_bare(st.value, h.name) for t in st.targets
+                 if isinstance(t, ast.Name)}
+        for s in h.body:
+            for call in ast.walk(s):
+                if not (isinstance(call, ast.Call) and (_is_log_call(call) or _is_print(call))):
+                    continue
+                args = _args_of(call)
+                if (getattr(call.func, "attr", "") == "exception"
+                        or any(k.arg == "exc_info" for k in call.keywords)
+                        or (h.name and any(_holds_bare(a, h.name) for a in args))
+                        or any(_names_in(a) & built for a in args)):
+                    out.append(call)
+    return out
+
+
+def _call_names_a_name(c, built=frozenset()):
+    """Every argument counts, the format string too: 'saved %s' % path and
+    'saved {}'.format(path) are the first argument."""
+    args = c.args if _is_print(c) else _args_of(c)
+    return any(_holds_a_name(a, built) for a in args)
+
+
+def _built_from_a_name(func):
+    """Variables a function assigns from a file, folder or address."""
+    def text_of(v):
+        return (isinstance(v, (ast.JoinedStr, ast.BinOp))
+                or (isinstance(v, ast.Call) and (getattr(v.func, "id", "") in ("str", "repr", "Path")
+                                                 or getattr(v.func, "attr", "") in ("as_posix", "format", "joinpath"))))
+    return frozenset(t.id for st in ast.walk(func) if isinstance(st, ast.Assign)
+                     and text_of(st.value) and _holds_a_name(st.value)
+                     for t in st.targets if isinstance(t, ast.Name))
+
+
+def _calls_with_what_was_built(tree):
+    """Each log or print call with the names its own function built, and a
+    function's own calls only once."""
+    seen = set()
+    for f in ast.walk(tree):
+        if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            built = _built_from_a_name(f)
+            for c in ast.walk(f):
+                if isinstance(c, ast.Call) and (_is_log_call(c) or _is_print(c)) and id(c) not in seen:
+                    seen.add(id(c))
+                    yield f, c, built
+    for c in ast.walk(tree):
+        if isinstance(c, ast.Call) and (_is_log_call(c) or _is_print(c)) and id(c) not in seen:
+            yield None, c, frozenset()
+
+
+def names_offenders():
+    found = []
+    for path in sorted(CORE.rglob("*.py")):
+        for f, c, built in _calls_with_what_was_built(ast.parse(path.read_text(encoding="utf-8"))):
+            if _is_log_call(c) and _call_names_a_name(c, built):
+                found.append("%s:%d" % (path.name, c.lineno))
+    return found
+
+
+def test_no_core_log_call_is_handed_an_exception():
+    assert offenders() == []
+
+
+def test_no_core_log_call_is_handed_a_file_folder_or_address():
+    assert names_offenders() == []
+
+
+def test_no_core_print_names_a_file_folder_or_address():
+    assert _print_names_offenders() == []
+
+
+def test_every_allowed_print_is_still_there():
+    """An entry that no longer matches a print is dropped, not kept."""
+    seen = set()
+    for path in CORE.rglob("*.py"):
+        for f in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                    isinstance(c, ast.Call) and _is_print(c) and any(_holds_a_name(a) for a in c.args)
+                    for c in ast.walk(f)):
+                seen.add((path.name, f.name))
+    assert PRINTS_THAT_NAME_A_FILE <= seen
+
+
+CASES = [
+    "log.info('x %s', e)",
+    "print('x (%s)' % e)",
+    "log.info(f'x {e}')",
+    "log.info(f'x {e!r}')",
+    "log.info(f'x {str(e)}')",
+    "log.info('x %s' % e)",
+    "log.info('x %s' % (e,))",
+    "log.info('x {}'.format(e))",
+    "log.info('x ' + str(e))",
+    "log.info('x ' + repr(e))",
+    "log.info('x %s', str(e))",
+    "log.exception('x')",
+    "log.info('x', exc_info=True)",
+    "msg = 'x %s' % e\n    log.info(msg)",
+    "msg = f'x {e}'\n    log.info('y %s', msg)",
+]
+CLEAN = [
+    "log.info('x %s', type(e).__name__)",
+    "log.info(f'x {type(e).__name__}')",
+    "log.info('x %s', error_kind(e))",
+    "log.info('x %s', e.errno)",
+]
+NAMES = ["log.info('x %s', page.url)", "msg = str(path)\nlog.info(msg)", "m = path.as_posix()\nprint(m)", "m = f'a {url}'\nlog.info('x %s', m)", "log.info('x %s', Path(value).name)", "log.info('x %s', a.b.stem)", "log.info('saved %s' % path)", "log.info('saved {}'.format(path))", "print('x %s' % p.name)", "log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
+         "log.info('x %s', str(path))", "log.info('x %s', redact(href)[:80])",
+         "log.info('x %s', Path(a).parent)"]
+
+
+def _handler(body):
+    return ast.parse("try:\n    pass\nexcept OSError as e:\n    %s\n" % body)
+
+
+@pytest.mark.parametrize("body", CASES)
+def test_the_census_catches(body):
+    assert _census(_handler(body))
+
+
+@pytest.mark.parametrize("body", CLEAN)
+def test_the_census_lets_a_kind_through(body):
+    assert not _census(_handler(body))
+
+
+@pytest.mark.parametrize("body", NAMES)
+def test_the_name_rule_catches(body):
+    tree = ast.parse("def f():\n" + "".join("    %s\n" % l for l in body.splitlines()))
+    assert any(_call_names_a_name(c, built) for f, c, built in _calls_with_what_was_built(tree)
+               if f is not None)
+
+
+PATH = "/home/alex/Statements/Chase 1234.pdf"
+
+
+def test_a_listing_note_that_cannot_be_written_keeps_the_path_out_of_the_log(caplog, monkeypatch):
+    from types import SimpleNamespace
+    from paperpull_core import listing
+
+    def boom(*a, **k):
+        raise OSError(13, "Permission denied", PATH)
+    monkeypatch.setattr(listing, "atomic_write_json", boom)
+    app = SimpleNamespace(paths=SimpleNamespace(last_listing=Path(PATH)))
+    with caplog.at_level(logging.DEBUG):
+        assert listing._write(app, {}) is False
+    assert "could not note how the list was read" in caplog.text
+    assert "PermissionError" in caplog.text
+    assert "/home/alex" not in caplog.text and "Statements" not in caplog.text
+
+
+def _quiet_of(caplog):
+    assert "/home/alex" not in caplog.text and "Statements" not in caplog.text
+    assert "2026-11-30" not in caplog.text
+
+
+def test_a_delivery_failure_keeps_the_path_out_of_the_log(caplog, tmp_path):
+    from paperpull_core import delivery
+
+    def draw(staged):
+        raise OSError(13, "Permission denied", PATH)
+    with caplog.at_level(logging.DEBUG):
+        delivery.render(None, draw, tmp_path / "Statement 2026-11-30.pdf")
+    assert "rendering the document failed: PermissionError" in caplog.text
+    _quiet_of(caplog)
+
+
+def test_an_archive_that_cannot_be_opened_keeps_its_name_out_of_the_log(caplog, tmp_path):
+    from paperpull_core import receipt_pdf
+    bad = tmp_path / "Statement 2026-11-30.zip"
+    bad.write_bytes(b"not an archive")
+    with caplog.at_level(logging.DEBUG):
+        receipt_pdf.open_zip(bad, set_aside=tmp_path / "aside")
+    assert "could not open the archive: BadZipFile" in caplog.text
+    assert "2026-11-30" not in caplog.text and "Statement" not in caplog.text
+
+
+SECRET_URL = "https://123456789.newrez.com/statements/2026-11-30.pdf?id=77&token=abc"
+
+
+def _no_address(text):
+    for secret in ("newrez", "123456789", "statements", "2026-11-30", "token", "id=77",
+                   "/home/alex", "Statements", "https", "refused"):
+        assert secret not in text
+
+
+def test_a_fetch_that_fails_names_no_address(caplog, monkeypatch):
+    from types import SimpleNamespace
+    from paperpull_core import capture
+
+    def boom(*a, **k):
+        raise OSError(13, "refused " + SECRET_URL, PATH)
+    monkeypatch.setattr(capture.redirects, "get", boom)
+    page = SimpleNamespace(context=SimpleNamespace(request=None))
+    with caplog.at_level(logging.DEBUG):
+        assert capture.fetch_pdf(page, SECRET_URL, lambda u: True) is None
+    assert "a document fetch failed: PermissionError" in caplog.text
+    _no_address(caplog.text)
+
+
+def test_asking_again_that_fails_names_no_address(caplog, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from paperpull_core import capture
+
+    def boom(*a, **k):
+        raise OSError(13, "refused " + SECRET_URL, PATH)
+    monkeypatch.setattr(capture.intake, "evaluate", boom)
+    page = SimpleNamespace(url="https://www.newrez.com/home")
+    with caplog.at_level(logging.DEBUG):
+        assert capture.ask_again(page, [("GET", SECRET_URL)], tmp_path / "x.pdf", lambda u: True) is False
+    assert "asking again failed: PermissionError" in caplog.text
+    _no_address(caplog.text)
+
+
+def test_asking_again_that_gives_nothing_names_no_address(caplog, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from paperpull_core import capture
+    monkeypatch.setattr(capture.intake, "evaluate", lambda *a, **k: "")
+    monkeypatch.setattr(capture.intake, "decode", lambda b: b"")
+    page = SimpleNamespace(url="https://www.newrez.com/home")
+    with caplog.at_level(logging.DEBUG):
+        assert capture.ask_again(page, [("GET", SECRET_URL)], tmp_path / "x.pdf", lambda u: True) is False
+    assert "asking again gave no document" in caplog.text
+    _no_address(caplog.text)
+
+
+def test_a_first_download_that_cannot_start_prints_the_kind_and_no_path(monkeypatch, capsys):
+    from paperpull_core import browser
+
+    def cannot(*a, **k):
+        raise OSError(2, "no such file", PATH)
+    monkeypatch.setattr(browser, "bundled_chromium_present", lambda: False)
+    monkeypatch.setattr(browser, "browser_install_command", lambda: ["x"])
+    monkeypatch.setattr(browser.subprocess, "call", cannot)
+    assert browser.fetch_bundled_chromium(assume_yes=True) is False
+    said = capsys.readouterr().out
+    assert "Could not start the download (FileNotFoundError)" in said
+    assert "/home/alex" not in said and "no such file" not in said
+
+
+def test_a_browser_that_would_not_start_prints_the_kind_and_no_path(monkeypatch, capsys, tmp_path):
+    from paperpull_core import browser
+
+    def cannot(*a, **k):
+        raise OSError(13, "refused", PATH)
+    monkeypatch.setattr(browser.subprocess, "Popen", cannot)
+    monkeypatch.setattr(browser, "signin_address_ok", lambda url: True)
+    monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
+    assert browser._launch("/x/chrome", "Chrome", tmp_path / "p", "9222", "https://bank.example/") is None
+    said = capsys.readouterr().out
+    assert "Chrome would not start (PermissionError)" in said
+    assert "/home/alex" not in said and "refused" not in said

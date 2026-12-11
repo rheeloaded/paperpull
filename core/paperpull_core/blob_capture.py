@@ -143,7 +143,7 @@ def arm(page) -> bool:
     try:
         return bool(page.evaluate(HOOK_JS))
     except Exception as e:
-        log.info("blob hook not armed: %s", e)
+        log.info("blob hook not armed: %s", type(e).__name__)
         return False
 
 
@@ -226,10 +226,10 @@ def close_new_tabs(page, before, armed_at=None, wait_ms: int = 5000) -> None:
                 ctx.wait_for_event("page", timeout=200)
             except Exception as e:
                 if type(e).__name__ != "TimeoutError":
-                    log.info("could not wait for a tab: %s", e)
+                    log.info("could not wait for a tab: %s", type(e).__name__)
                     break
         opened = [p for p in ctx.pages if p not in before]
     except Exception as e:
-        log.info("could not tell which tabs a press opened: %s", e)
+        log.info("could not tell which tabs a press opened: %s", type(e).__name__)
         return
     close_tabs(opened)
