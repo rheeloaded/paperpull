@@ -21,6 +21,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
   it left. A Postfach that shows a further page or a show-more control
   stops the list with nothing recorded, since this app presses neither.
   Run on the contributor's own account, whose Pilot saved one PDF.
+- **AOK, a first shell for a tester (#303, thanks @OberstK).** Add it
+  from the panel, sign in with Open sign-in window, and press Record steps
+  (More, then Get help) for one trip to a document in the postbox. That
+  recording is what the real app is built from. The shell opens Meine AOK,
+  meine.aok.de, the sign-in every regional AOK shares, in a browser
+  profile of its own and does nothing more. It presses nothing on the site
+  and acts only on meine.aok.de, never on the regional AOKs' public pages
+  elsewhere on aok.de. Discover, Pilot and Run All say it is not built yet
+  and stop, and Resume says nothing has been listed yet, so nothing is
+  listed or downloaded. Login names a sign-in page or a check and never
+  says you are signed in. Its guard reads German and English and refuses
+  sending a sick note or a bill, applying for a benefit, a card or family
+  insurance, asking for a certificate, a chosen tariff, an appointment,
+  granting access to the patient record or anything else, canceling a
+  membership, paying or changing the bank details, and changing settings.
+  Port 9341, the person's own Edge or Chrome first.
 
 ### Fixed
 
