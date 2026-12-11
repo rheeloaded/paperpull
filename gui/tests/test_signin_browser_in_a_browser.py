@@ -113,7 +113,7 @@ def test_settings_offers_automatic_and_the_brands_here_and_saves(browser, base, 
     assert said[0] and "profile of its own" in said[1] and "sign in once more" in said[1], said
     tab.evaluate("async () => { await brSave(); }")
     msg = tab.evaluate("document.getElementById('brmsg').textContent")
-    assert "1 account now signs in with Google Chrome" in msg, msg
+    assert "now signs in with Google Chrome" in msg, msg
     assert _browser_of(chase) == "chrome"
     assert not errors, errors
     tab.close()

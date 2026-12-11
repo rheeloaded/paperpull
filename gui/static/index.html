@@ -336,6 +336,13 @@ __CSS__
           account's More menu to have it follow this choice again.</p>
         <ul class="small" id="brownlist" style="margin:0;padding-left:20px"></ul>
       </div>
+      <div id="brunsettled" class="stack" hidden>
+        <p class="hint">The browser for these accounts is unsettled, since an earlier save stopped before it was
+          done. Saving a choice here finishes an account that follows Settings. An account that was being given
+          a browser of its own is finished by that save too, with the browser it was given, and its own dialog
+          under More can choose again.</p>
+        <ul class="small" id="brunsettledlist" style="margin:0;padding-left:20px"></ul>
+      </div>
       <ul class="small" id="brclose" style="margin:0;padding-left:20px" hidden></ul></div>
     </section>
     <section class="card pad stack" aria-labelledby="hxhead" id="stmove">
@@ -538,6 +545,7 @@ __CSS__
     <div class="dlg-body">
       <label class="field" for="bw-pick">Sign-in browser<select id="bw-pick"></select></label>
       <p class="hint" id="bw-note" hidden></p>
+      <p class="hint" id="bw-unsettled" hidden>The browser for this account is unsettled; save a choice to settle it.</p>
       <p class="err" id="bw-err" role="alert" hidden></p>
     </div>
     <div class="dlg-foot"><button class="btn btn-s" value="cancel" formnovalidate>Cancel</button>

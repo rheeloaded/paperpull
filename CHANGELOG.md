@@ -91,6 +91,42 @@ All notable changes to PaperPull are recorded here. Versioning follows
   password, is refused in fixed words that never name a file, and each file
   is measured at the size it really unpacks to, never past its limit.
 
+- **Choosing the sign-in browser in the panel is safer and more exact (#302).**
+  A request to a browser's debugging port on this computer no longer
+  follows a redirect, so a service on that port cannot send the panel's
+  check to another host, and the port is then reported as not answering.
+  Saving Settings now stops with an error when an account's config cannot
+  be written, putting back every account it had changed. The browser in
+  Settings stays as it was, so saving again starts from the same place,
+  still says to close an open window, and takes no account for one with a
+  choice of its own. A browser named by hand in a config is recorded as
+  that account's own at the first save, even one that then fails, so no
+  later save overwrites it. What a save is about to change is written
+  down first as unsettled, so a crash, a restart or an account that could
+  not be put back leaves it unsettled, never taken for a choice of its own,
+  and the next save writes it again and says to close a window still open
+  on it. Settings and each account's dialog show such an account. An
+  account whose settings file cannot be read is left out and said so. Each such mark says what the save meant, so an
+  account being given a browser of its own is finished as that choice and
+  never overwritten by a save for every account, and a follower that could
+  not be read during a save is written like the rest once it can be. Two
+  requests adding the same person, or installing the same provider, never
+  write over each other or take away what the other copied.
+  An account that could not be read during a save is judged once it can
+  be, a follower if it still holds what Settings held, its own if not. A
+  provider installed into a new folder takes the browser Settings holds when
+  the folder is saved, and the panel says what each account now signs in with. That last pass leaves
+  alone any new config a save changed since, and a failed save puts back a
+  browser value exactly as it was, whatever kind it was or absent. The settings file is now changed one key at a time under
+  one lock, so turning off update checks, choosing a folder or saving a
+  browser in two tabs at once no longer undoes the other, and a person
+  added while a browser is being saved gets the browser that save chose.
+  Two tabs saving a browser for different accounts no longer lose one of
+  them. A person added before Settings chose a browser follows Automatic,
+  rather than inheriting the first person's own choice, and an account
+  whose config names another browser than Settings, one edited by hand, is
+  shown as its own choice at once rather than after the next save.
+
 - **Strike has a setting for an account with no tax section (#305, thanks
   @OberstK).** On 0.75.0 an account Strike lists no tax forms for, as a
   European account has none, saved every statement and then ended each run
