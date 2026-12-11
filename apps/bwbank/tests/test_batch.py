@@ -151,12 +151,59 @@ def test_a_zip_that_unpacks_far_past_its_size_is_not_kept(tmp_path):
         site.check_zip(path)
 
 
-def test_a_file_that_unpacks_to_more_than_it_said_is_not_kept(tmp_path, monkeypatch):
-    path = _zip(tmp_path, ["a.pdf"])
-    real = receipt_pdf._copy_counted
-    monkeypatch.setattr(receipt_pdf, "_copy_counted", lambda src, dst, limit: real(src, dst, 0))
+def _understated(tmp_path, said=100, true=5000, name="a.pdf"):
+    """A deflated file whose list says it is `said` bytes, with the sum made
+    over those, though it unpacks to `true`."""
+    import struct
+    import zlib
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr(name, b"\0" * true)
+    raw = bytearray(path.read_bytes())
+    at = raw.index(b"PK\x01\x02")
+    struct.pack_into("<I", raw, at + 16, zlib.crc32(b"\0" * said))
+    struct.pack_into("<I", raw, at + 24, said)
+    path.write_bytes(bytes(raw))
+    return path
+
+
+def test_a_file_that_unpacks_to_more_than_its_list_says_is_not_kept(tmp_path):
+    path = _understated(tmp_path)
+    # Read as it says, zipfile stops at the size and finds the sum right.
+    with ZipFile(path) as archive:
+        assert archive.read("a.pdf") == b"\0" * 100
     with pytest.raises(site.PostboxError, match="more than it said"):
         site.check_zip(path)
+
+
+def test_a_locked_file_is_refused_in_fixed_words_that_never_name_it(tmp_path, capsys, caplog):
+    import struct
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("KONTO4711.pdf", b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    for head, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        struct.pack_into("<H", raw, raw.index(head) + flags, 1)
+    path.write_bytes(bytes(raw))
+    caplog.set_level("DEBUG")
+    with pytest.raises(site.PostboxError, match="password") as why:
+        site.check_zip(path)
+    seen = str(why.value) + capsys.readouterr().out + caplog.text
+    assert "KONTO4711" not in seen
+
+
+def test_a_zip_zipfile_cannot_read_says_nothing_of_its_files(tmp_path, monkeypatch, caplog):
+    import zipfile
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("File 'KONTO4711.pdf' is encrypted")
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("KONTO4711.pdf", b"%PDF-1.7")
+    monkeypatch.setattr(zipfile.ZipFile, "open", boom)
+    caplog.set_level("DEBUG")
+    with pytest.raises(site.PostboxError) as why:
+        site.check_zip(path)
+    assert "KONTO4711" not in str(why.value) + caplog.text
 
 
 def test_a_zip_packed_a_way_paperpull_does_not_read_is_not_kept(tmp_path):

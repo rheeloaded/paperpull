@@ -1127,14 +1127,23 @@ def list_zip(zip_path):
     "" when it is within them, and then `names` is every file listed, the
     folders left out. Held to the limits open_zip holds. The archive is no
     larger than a document may be, lists no more files than ZIP_MEMBERS,
-    packs each stored or deflated, and each is no larger than a document
-    may be nor unpacks to more than ZIP_RATIO times its packed size, nor
-    do all of them together. Each file is counted as it is read, whatever
-    the archive says of it, and never read past its limit. An archive that
-    cannot be opened raises OSError or zipfile.BadZipFile as zipfile does."""
+    packs each stored or deflated and none locked with a password, and each
+    is no larger than a document may be nor unpacks to more than ZIP_RATIO
+    times its packed size, nor do all of them together. Each file is
+    measured at the size it really unpacks to, whatever the archive says of
+    it, and never read past its limit. An archive that cannot be read says
+    so in fixed words, never in zipfile's own, which hold a file's name."""
+    zip_path = Path(zip_path)
+    try:
+        return _list_zip(zip_path)
+    except Exception as e:
+        log.debug("could not look into the archive: %s", type(e).__name__)
+        return [], "The downloaded archive could not be opened"
+
+
+def _list_zip(zip_path):
     import zipfile
 
-    zip_path = Path(zip_path)
     refused = _archive_too_big(zip_path)
     if refused:
         return [], refused[0]
@@ -1144,6 +1153,8 @@ def list_zip(zip_path):
             return [], ("The downloaded archive listed %d files, more than PaperPull "
                         "opens" % len(listed))
         files = [i for i in listed if not i.is_dir()]
+        if any(i.flag_bits & 0x1 for i in files):
+            return [], "The downloaded archive held a file locked with a password"
         if any(i.compress_type not in _ZIP_METHODS for i in files):
             return [], ("The downloaded archive was packed in a way PaperPull does not "
                         "open, only stored or deflated")
@@ -1158,10 +1169,43 @@ def list_zip(zip_path):
             return [], ("The downloaded archive unpacks to more than %d times its "
                         "packed size" % _intake.ZIP_RATIO)
         for info in files:
-            with z.open(info) as src:
-                if not _copy_counted(src, _Sink(), min(info.file_size, _intake.DOCUMENT_BYTES)):
-                    return [], "A file in the downloaded archive unpacked to more than it said"
+            if not _unpacks_to_what_it_said(z, info):
+                return [], "A file in the downloaded archive unpacked to more than it said"
         return [i.filename for i in files], ""
+
+
+def _unpacks_to_what_it_said(z, info) -> bool:
+    """Whether a file in an archive unpacks to no more than it says it does.
+    zipfile stops a file at its declared size, so one that understates it is
+    never seen at its true size by reading it as it is. A copy of its entry
+    that allows one byte more than the limit is read instead, counted a
+    piece at a time, so no more than that is ever unpacked. A file stored
+    is as large as its packed bytes, whatever it says."""
+    import copy
+    import zipfile
+
+    limit = min(info.file_size, _intake.DOCUMENT_BYTES)
+    if info.compress_type == zipfile.ZIP_STORED:
+        return info.compress_size <= limit
+    probe = copy.copy(info)
+    probe.file_size = _intake.DOCUMENT_BYTES + 1
+    got = 0
+    try:
+        with z.open(probe) as src:
+            while True:
+                piece = src.read(min(1 << 20, limit - got + 1))
+                if not piece:
+                    break
+                got += len(piece)
+                if got > limit:
+                    return False
+    except zipfile.BadZipFile:
+        # The check against the packed bytes' own sum comes at the end, and
+        # fails when the real size is not the one it was made for.
+        if got > limit:
+            return False
+        raise
+    return True
 
 
 class _Sink:
