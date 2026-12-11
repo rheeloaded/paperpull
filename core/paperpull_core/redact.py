@@ -117,7 +117,9 @@ def set_private_phrases(phrases) -> None:
         if len(p) < 2:
             continue
         _PRIVATE_PHRASES.append(p)
-        for part in re.split(r"[\s,]+", p):
+        # On every character that is no letter or digit, since a shape reads
+        # "Receipt-Invoice" as the two words it is made of.
+        for part in re.split(r"[\W_]+", p):
             if len(part) >= 2 and part.lower() not in _NOT_A_NAME:
                 _PHRASE_WORDS.append(part)
     _PRIVATE_PHRASES.sort(key=len, reverse=True)

@@ -463,7 +463,7 @@ def read_account_aliases(raw) -> tuple:
     return aliases, 0, ""
 
 
-def _alias_problem(alias: str) -> str:
+def _alias_problem(alias: str, kind: bool = False) -> str:
     """Why `alias`, already stripped and in NFC, cannot be a name a pattern
     writes as one folder, or "" when it can (read_account_aliases,
     read_kind_aliases)."""
@@ -479,7 +479,7 @@ def _alias_problem(alias: str) -> str:
     if alias.split(".")[0].strip().upper() in _DEVICE_NAMES:
         return ("its name is one Windows keeps for a device, as it keeps CON, "
                 "COM1 or CONIN$, and no folder can have it there")
-    if PART_MARKER.search(alias):
+    if kind and PART_MARKER.search(alias):
         return ("its name holds a part marker such as (1 of 2), which Rename reads as "
                 "one file of several and would add another to")
     if any(unicodedata.category(c) == "Cf" for c in alias):
@@ -557,7 +557,7 @@ def read_kind_aliases(raw) -> tuple:
         if not on_one_line(value):
             return {}, n, "its name holds a line break or another control character"
         alias = unicodedata.normalize("NFC", value.strip())
-        problem = _alias_problem(alias)
+        problem = _alias_problem(alias, kind=True)
         if problem:
             return {}, n, problem
         if kind in aliases:

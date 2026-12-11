@@ -513,3 +513,16 @@ def test_the_default_preview_shows_what_rename_proposes_with_an_alias(apps):
 def test_the_default_preview_without_an_alias_is_the_stored_name(apps):
     d = preview({"app": "target", "pattern": app_module._naming().DEFAULT_RECEIPTS})
     assert all(n["new"] == n["current"] for n in d["names"]), d
+
+
+def test_the_default_preview_keeps_a_part_before_an_order_number(apps):
+    d = apps["target"]
+    written = cfg(d)
+    written["kind_aliases"] = {"Receipt": "Beleg"}
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    out = tmp_out(d)
+    (out / "progress.json").write_text(json.dumps({"0": {
+        "purchase_date": "2026-03-09", "summary": "Coffee", "order_number": "1234",
+        "pdf_filename": "2026-03-09 Target Coffee Receipt (1 of 2) 1234.pdf"}}), encoding="utf-8")
+    got = preview({"app": "target", "pattern": app_module._naming().DEFAULT_RECEIPTS})
+    assert got["names"][0]["new"] == "2026-03-09 Target Coffee Beleg (1 of 2).pdf", got

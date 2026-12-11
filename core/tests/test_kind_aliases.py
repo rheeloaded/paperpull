@@ -271,3 +271,24 @@ def test_a_refused_marker_is_the_one_rename_reads_and_a_plain_alias_survives_it(
     assert renaming._PART is naming.PART_MARKER
     misread = "%s Coffee Beleg (1 of 2).pdf" % DATE
     assert renaming._part_of({"PDF Filename": misread}) == (1, 2)
+
+
+@pytest.mark.parametrize("alias", ["Receipt-Invoice", "Receipt_Invoice", "Receipt.Invoice",
+                                   "Receipt/Invoice"])
+def test_an_alias_joined_by_a_mark_is_kept_out_word_by_word(tmp_path, alias):
+    import json as _json
+    from paperpull_core import redact, words
+    naming.set_kind_aliases({"receipt": alias})
+    for text in (alias, "x %s.pdf" % alias):
+        assert "invoice" not in words.shape_name(text).lower(), text
+        assert "receipt" not in words.shape_name(text).lower(), text
+    assert "invoice" not in redact.redact("a %s b" % alias).lower()
+    out = tmp_path / "rec.json"
+    words.write_shaped(out, {"saved": alias})
+    assert "invoice" not in out.read_text(encoding="utf-8").lower()
+    assert "receipt" not in out.read_text(encoding="utf-8").lower()
+
+
+def test_an_account_alias_may_hold_what_reads_as_a_part_marker():
+    aliases, entry, why = naming.read_account_aliases({"checking": "Reserve (1 of 2)"})
+    assert why == "" and aliases, (entry, why)

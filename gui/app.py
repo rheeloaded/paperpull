@@ -6007,15 +6007,17 @@ async def api_naming_preview(request: Request):
             # a kind_aliases name changes (#300), so it is what Rename
             # would propose for it, the stored name with its kind renamed.
             try:
-                found = list(naming.PART_MARKER.finditer(Path(new).stem))
+                # Where Rename finds it, before an order number too.
+                from paperpull_core import renaming
+                part = renaming._part_of({
+                    "PDF Filename": new,
+                    "Order or Receipt Number": str(r.get("order_number") or "")})
                 new = naming.preview(
                     naming.DEFAULT_RECEIPTS, r, provider=provider,
                     owner=(cfg.get("owner") or "") if cfg.get("owner_in_filename") else "",
                     receipts=True,
                     document_type=str(r.get("document_type") or "Receipt"),
-                    aliases=aliases, kinds=kinds,
-                    part=((int(found[-1].group(1)), int(found[-1].group(2)))
-                          if found and Path(new).stem.endswith(found[-1].group(0)) else None))
+                    aliases=aliases, kinds=kinds, part=part)
             except Exception:
                 new = current
         if pattern and not problem:
