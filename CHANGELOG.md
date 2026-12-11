@@ -37,6 +37,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   granting access to the patient record or anything else, canceling a
   membership, paying or changing the bank details, and changing settings.
   Port 9341, the person's own Edge or Chrome first.
+- **BW-Bank, the electronic Postfach (#173, PR #295, thanks @MelleD).**
+  Built on the Sparkasse Pforzheim Calw app, since the Postfach is of the
+  same family. It reads Posteingang page by page in the signed-in tab and
+  presses only the Postfach's own page buttons and each document's own
+  direct download link. From the command line, `batch-pilot` and `batch`
+  also save the bank's own ZIP of one inbox page or of every page, into
+  Sammeldownloads inside the provider's folder. A ZIP is kept only when it
+  opens, holds a PDF and names no file outside its own folder, and a ZIP
+  larger than a document may be stops the batch with nothing kept. The
+  contributor ran the batch on their own account over 22 pages. The
+  panel's own workflow has not been run on an account yet.
 
 ### Fixed
 

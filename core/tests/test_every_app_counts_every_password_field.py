@@ -67,6 +67,9 @@ NAMED = {
     "sparkassepc": "The signed-in Postfach keeps a password field in hidden sign-in UI. "
                    "The contributor's live session had the Postfach form and document rows "
                    "but no visible password field (#216).",
+    "bwbank": "A clone of the Sparkasse Pforzheim Calw app for a Postfach of the same "
+              "family. The contributor's live session read 22 Posteingang pages with no "
+              "visible password field (#173, PR #295).",
     "marinwater": "The contributor's signed-in Paymentus landing page keeps a password field it "
                   "never draws, as the app's own browser test models it. Login says signed in "
                   "only once Bill History is read whole, and the list's own check counts every "
