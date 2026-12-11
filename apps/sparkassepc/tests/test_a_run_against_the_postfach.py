@@ -505,6 +505,34 @@ def test_one_document_without_a_pdf_fails_alone_and_the_run_goes_on(home, how):
     assert home.on_disk() == ["P1", "P2"]
 
 
+def test_a_closed_browser_target_stops_without_failing_remaining_documents(home, monkeypatch):
+    home.bank.folders["Posteingang"] = many("P", 3)
+    home.run("--discover")
+    closed = home.context.new_page()
+    closed.close()
+    original_download = docs.App.download_one
+    attempts = []
+
+    def interrupted(app, page, document, filename):
+        attempts.append(document.date)
+        if len(attempts) == 2:
+            closed.title()
+        return original_download(app, page, document, filename)
+
+    monkeypatch.setattr(docs.App, "download_one", interrupted)
+    with pytest.raises(SystemExit) as stop:
+        home.run("--resume")
+    assert stop.value.code == 0
+    assert "browser tab or window closed" in home.capsys.readouterr().out
+    assert len(attempts) == 2
+    assert len(home.on_disk()) == 1
+    assert "Failed" not in home.states()
+    assert home.listed_whole()
+
+    assert home.run("--resume")[0] == 0
+    assert len(home.on_disk()) == 3
+
+
 def test_a_signed_out_answer_stops_the_run_with_nothing_recorded_against_it(home):
     home.bank.folders["Posteingang"] = many("P", 12)
     home.run("--discover")
