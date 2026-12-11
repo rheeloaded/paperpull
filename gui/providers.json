@@ -99,7 +99,7 @@
     "simplisafe": {"gets": "Monitoring invoices from the SimpliSafe account page", "group": "bills"},
     "smud": {"gets": "Monthly bills", "group": "bills"},
     "sonic": {"gets": "Internet bill PDFs from Sonic Member Tools", "group": "bills"},
-    "bwbank": {"gets": "Account statements and Postfach PDFs", "group": "banks", "tested": false, "note": "The inbox and page-wide batch ZIP downloads were checked live."},
+    "bwbank": {"gets": "Account statements and Postfach PDFs", "group": "banks", "tested": false, "note": "Not run on an account in the panel yet. Reads Posteingang page by page"},
     "sparkassepc": {"gets": "Account statements and other Postfach PDFs", "group": "banks", "note": "Tested on one account so far"},
     "spectrum": {"gets": "Internet and Mobile statements, about a year online", "group": "bills"},
     "starlink": {"gets": "PDF invoices from Starlink Billing", "group": "bills"},
