@@ -84,6 +84,15 @@ _FOLDER = "\x00"
 # again, and Rename moves each file to its new name.
 ALIASES_KEY = "account_aliases"
 _ACCOUNT_ALIASES: dict = {}
+# The name {kind} renders for each kind, from kind_aliases in an app's
+# config (#300), keyed by the kind as {kind} renders it without the map,
+# Statement or Tax Document say, compared without case. load_config sets it
+# for a run. Only the name changes, as with account_aliases: a record keeps
+# its category, so the folder a document is filed in, its key and what
+# stops a second download stay as they were, and Rename moves each file
+# to its new name.
+KIND_ALIASES_KEY = "kind_aliases"
+_KIND_ALIASES: dict = {}
 # Every name Windows keeps for a device, which an alias may not be, with or
 # without an ending (read_account_aliases).
 _DEVICE_NAMES = frozenset(
@@ -415,7 +424,7 @@ def read_account_aliases(raw) -> tuple:
         return {}, 0, "it is not a mapping of account names to the names files carry"
     import unicodedata
     from .run_reporting import on_one_line
-    from .storage import FOLDER_MAX, _folder_name, account_name
+    from .storage import account_name
     aliases: dict = {}
     place: dict = {}
     taken: dict = {}
@@ -430,21 +439,9 @@ def read_account_aliases(raw) -> tuple:
         if not on_one_line(value):
             return {}, n, "its name holds a line break or another control character"
         alias = unicodedata.normalize("NFC", value.strip())
-        if not alias:
-            return {}, n, "its name is empty"
-        if _folder_name(alias) != alias:
-            return {}, n, (
-                "its name could not be a folder's name as it stands. A name may not hold "
-                '/ \\ : * ? " < > or |, start or end with a dot or a space, be a name '
-                "Windows keeps for a device such as CON, or be longer than %d characters"
-                % FOLDER_MAX)
-        if alias.split(".")[0].strip().upper() in _DEVICE_NAMES:
-            return {}, n, ("its name is one Windows keeps for a device, as it keeps CON, "
-                           "COM1 or CONIN$, and no folder can have it there")
-        if any(unicodedata.category(c) == "Cf" for c in alias):
-            return {}, n, ("its name holds an invisible character that changes how text "
-                           "is shown, a right-to-left mark say, so the folder would not "
-                           "read as it was written")
+        problem = _alias_problem(alias)
+        if problem:
+            return {}, n, problem
         if account in aliases:
             if aliases[account] != alias:
                 return {}, n, ("it names the same account as entry %d, with another name"
@@ -460,9 +457,115 @@ def read_account_aliases(raw) -> tuple:
     return aliases, 0, ""
 
 
+def _alias_problem(alias: str) -> str:
+    """Why `alias`, already stripped and in NFC, cannot be a name a pattern
+    writes as one folder, or "" when it can (read_account_aliases,
+    read_kind_aliases)."""
+    import unicodedata
+    from .storage import FOLDER_MAX, _folder_name
+    if not alias:
+        return "its name is empty"
+    if _folder_name(alias) != alias:
+        return ("its name could not be a folder's name as it stands. A name may not hold "
+                '/ \\ : * ? " < > or |, start or end with a dot or a space, be a name '
+                "Windows keeps for a device such as CON, or be longer than %d characters"
+                % FOLDER_MAX)
+    if alias.split(".")[0].strip().upper() in _DEVICE_NAMES:
+        return ("its name is one Windows keeps for a device, as it keeps CON, "
+                "COM1 or CONIN$, and no folder can have it there")
+    if any(unicodedata.category(c) == "Cf" for c in alias):
+        return ("its name holds an invisible character that changes how text "
+                "is shown, a right-to-left mark say, so the folder would not "
+                "read as it was written")
+    return ""
+
+
+def set_kind_aliases(aliases) -> None:
+    """The names {kind} renders for this run, as read_kind_aliases took
+    them, {} for none. load_config sets them for every config it reads."""
+    global _KIND_ALIASES
+    _KIND_ALIASES = dict(aliases or {})
+
+
+def kind_aliases() -> dict:
+    """The kind names this run names files with (set_kind_aliases)."""
+    return dict(_KIND_ALIASES)
+
+
+def kind_alias_of(kind: str, aliases: Optional[dict] = None) -> str:
+    """The name {kind} renders for `kind`, its alias when the map names it,
+    compared without case and around spaces, else the kind as it is.
+    `aliases` left out is this run's map."""
+    mapped = _KIND_ALIASES if aliases is None else aliases
+    if not kind or not mapped:
+        return kind
+    return mapped.get(_kind_key(kind), kind)
+
+
+def _kind_key(kind: str) -> str:
+    import unicodedata
+    return " ".join(unicodedata.normalize("NFC", str(kind)).split()).casefold()
+
+
+def read_kind_aliases(raw) -> tuple:
+    """kind_aliases as a config holds them, read for naming (#300).
+
+    Returns (aliases, entry, why) as read_account_aliases does: `aliases`
+    maps each kind, compared without case, to the name {kind} renders, and
+    is {} for none and for a map that cannot be used, `entry` is the place
+    of the first entry that keeps it from being used, 0 for the map as a
+    whole, and `why` says why.
+
+    Every entry has to be usable, or none is used, and a name is held to
+    the rules an account's alias is (_alias_problem). Two kinds given one
+    name are refused, compared without case, since a pattern that tells
+    kinds apart by {kind} would put both in one folder. One kind named
+    twice with two names is refused, as the name a run used would depend
+    on the map's order. Two kinds may swap their names, as two accounts
+    may, since each file is still named for its own record."""
+    if raw is None or raw == {}:
+        return {}, 0, ""
+    if not isinstance(raw, dict):
+        return {}, 0, "it is not a mapping of kinds to the names files carry"
+    import unicodedata
+    from .run_reporting import on_one_line
+    aliases: dict = {}
+    place: dict = {}
+    taken: dict = {}
+    for n, (key, value) in enumerate(raw.items(), 1):
+        if not isinstance(key, str) or not on_one_line(key):
+            return {}, n, "its kind holds a line break or another control character"
+        kind = _kind_key(key)
+        if not kind:
+            return {}, n, "it names no kind"
+        if not isinstance(value, str):
+            return {}, n, "its name is not text"
+        if not on_one_line(value):
+            return {}, n, "its name holds a line break or another control character"
+        alias = unicodedata.normalize("NFC", value.strip())
+        problem = _alias_problem(alias)
+        if problem:
+            return {}, n, problem
+        if kind in aliases:
+            if aliases[kind] != alias:
+                return {}, n, ("it names the same kind as entry %d, with another name"
+                               % place[kind])
+            continue
+        folded = alias.casefold()
+        if folded in taken:
+            return {}, n, ("it gives a kind the name entry %d gives another kind, and "
+                           "files of the two kinds could not be told apart"
+                           % place[taken[folded]])
+        aliases[kind] = alias
+        place[kind] = n
+        taken[folded] = kind
+    return aliases, 0, ""
+
+
 def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",
               provider: str = "", owner: str = "", part=None,
-              receipts: bool = False, aliases: Optional[dict] = None) -> dict:
+              receipts: bool = False, aliases: Optional[dict] = None,
+              kinds: Optional[dict] = None) -> dict:
     """The naming fields for one document.
 
     `record` is the app's own record, an object or a dict, and anything it
@@ -471,7 +574,9 @@ def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",
     from and the defaults must not change a single one. {account} is the
     name account_aliases gives the record's account, from `aliases` or,
     left out, from the config the run loaded (#281), and the account as
-    the record has it when no alias names it."""
+    the record has it when no alias names it. {kind} is the name
+    kind_aliases gives the kind, from `kinds` or, left out, from the config
+    the run loaded (#300)."""
     def get(*names):
         for name in names:
             if isinstance(record, dict):
@@ -492,8 +597,8 @@ def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",
         "owner": owner,
         # A statement's kind is its category, Statement or Tax Document.
         # A receipt's is its document type, Receipt or Invoice.
-        "kind": kind or (get("document_type", "category") if receipts
-                         else get("category", "document_type")),
+        "kind": kind_alias_of(kind or (get("document_type", "category") if receipts
+                                       else get("category", "document_type")), kinds),
         "summary": summary or get("summary"),
         "number": get("order_number", "document_id"),
         "account": alias_of(get("account"), aliases),
@@ -508,7 +613,7 @@ def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",
 
 def preview(pattern: str, record, *, provider: str, owner: str = "",
             receipts: bool = False, document_type: str = "",
-            aliases: Optional[dict] = None) -> str:
+            aliases: Optional[dict] = None, kinds: Optional[dict] = None) -> str:
     """A document's name under `pattern`, the way a run would build it,
     without binding an app. For the control panel's preview. A pattern that
     puts files in folders gives the folders first, each followed by a /, as
@@ -519,7 +624,8 @@ def preview(pattern: str, record, *, provider: str, owner: str = "",
     the app passed at the time, which is not in the record, and the name
     already on disk is the preview. `aliases` is the account's
     account_aliases as read_account_aliases takes them, {} or None for
-    none, so a preview never uses a map some run loaded before."""
+    none, so a preview never uses a map some run loaded before, and
+    `kinds` the account's kind_aliases as read_kind_aliases takes them."""
     from .storage import file_name_of, title_case
     date = ""
     summary = ""
@@ -530,7 +636,7 @@ def preview(pattern: str, record, *, provider: str, owner: str = "",
                        summary=title_case(summary or "Purchase"),
                        kind=document_type, provider=provider,
                        owner=(owner or "").strip(), receipts=receipts,
-                       aliases=aliases or {})
+                       aliases=aliases or {}, kinds=kinds or {})
     name = file_name_of(render_path(pattern, fields))
     return "%s/%s" % (name.folder, name) if name.folder else str(name)
 
@@ -545,7 +651,7 @@ def fill_rates(records, receipts: bool = False) -> dict:
         if not isinstance(r, dict):
             continue
         n += 1
-        f = fields_of(r, receipts=receipts, provider="x", aliases={})
+        f = fields_of(r, receipts=receipts, provider="x", aliases={}, kinds={})
         for name in FIELDS:
             if name == "owner":
                 continue

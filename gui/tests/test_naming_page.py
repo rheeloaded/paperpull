@@ -456,3 +456,45 @@ def test_the_documents_answer_says_a_refused_map(apps):
 
 def tmp_out(d: Path) -> Path:
     return Path(cfg(d)["output_dir"])
+
+
+# -- kind_aliases (#300) ---------------------------------------------------------
+
+def _kinds(d: Path, kinds) -> None:
+    written = cfg(d)
+    written["kind_aliases"] = kinds
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+
+
+def test_the_preview_names_a_kind_by_its_alias(apps):
+    _kinds(apps["chase"], {"Statement": "Kontoauszüge"})
+    d = preview({"app": "chase", "pattern": "{account}/{kind}/{date} {provider}"})
+    assert d["names"][0]["new"] == "x1234/Kontoauszüge/2026-02-28 Chase.pdf"
+
+
+def test_a_preview_under_a_kind_map_a_run_refuses_says_so_and_renames_nothing(apps):
+    _kinds(apps["chase"], {"Statement": "Belege", "Tax Document": "belege"})
+    d = preview({"app": "chase", "pattern": "{account}/{kind}/{date} {provider}"})
+    assert d["problem"] and "Entry 2 of kind_aliases" in d["problem"], d
+    assert all(n["new"] == n["current"] for n in d["names"]), d["names"]
+
+
+def test_the_documents_page_says_a_refused_kind_map(apps):
+    d = apps["chase"]
+    written = cfg(d)
+    written.update(filename_pattern="{kind}/{date} {provider}",
+                   kind_aliases={"Statement": "Belege", "Tax Document": "belege"})
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    meta = {"dir": str(d)}
+    record = {"date": "2026-02-28", "category": "Statement", "account": "x1234"}
+    assert app_module._pattern_folder(meta, "primary", record) is None
+    assert "Entry 2 of kind_aliases" in app_module._aliases_refused(meta, "primary")
+    written["kind_aliases"] = {"Statement": "Belege"}
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    assert app_module._aliases_refused(meta, "primary") == ""
+    assert app_module._pattern_folder(meta, "primary", record) == "Belege"
+
+
+def test_an_import_says_a_kind_map_it_left_out():
+    said = app_module._left_out_note(["kind_aliases"])
+    assert "Its kind_aliases map was left out" in said, said

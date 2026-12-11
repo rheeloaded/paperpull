@@ -127,6 +127,7 @@ def bind(spec) -> None:
     _FLAT.clear()
     from . import naming
     naming.set_account_aliases({})
+    naming.set_kind_aliases({})
     _CONFIG_READ = _CONFIG_GIVEN = None
     from . import receipt_pdf
     receipt_pdf.bind(spec)
@@ -393,6 +394,8 @@ def load_config(path: Optional[Path] = None) -> dict:
     set_kind_folders(cfg, path)
     # What {account} renders for each account (#281).
     set_account_aliases(cfg, path)
+    # And what {kind} renders for each kind (#300).
+    set_kind_aliases(cfg, path)
     global _CONFIG_READ, _CONFIG_GIVEN
     _CONFIG_READ, _CONFIG_GIVEN = path, given
     return cfg
@@ -452,6 +455,12 @@ def _not_on_one_line(cfg, path) -> str:
             for text in (key, value):
                 if isinstance(text, str) and not on_one_line(text):
                     return "Entry %d of account_aliases in %s %s" % (n, name, _held(text))
+    kinds = cfg.get("kind_aliases")
+    if isinstance(kinds, dict):
+        for n, (key, value) in enumerate(kinds.items(), 1):
+            for text in (key, value):
+                if isinstance(text, str) and not on_one_line(text):
+                    return "Entry %d of kind_aliases in %s %s" % (n, name, _held(text))
     return ""
 
 
@@ -646,6 +655,34 @@ def set_account_aliases(cfg: dict, path) -> Dict[str, str]:
         cfg[naming.ALIASES_KEY] = dict(aliases)
     naming.set_account_aliases(aliases)
     return dict(aliases)
+
+
+def set_kind_aliases(cfg: dict, path) -> Dict[str, str]:
+    """Take the names a config's kind_aliases gives the kinds {kind}
+    renders (#300), and return them by kind, compared without case.
+
+    Used whole or not at all (naming.read_kind_aliases), and a map that
+    cannot be used stops a run that may save or move a document, as a
+    refused account_aliases does, for the same reason: new documents and
+    the ones Rename moved would carry two names for one kind."""
+    from . import naming
+    naming.set_kind_aliases({})
+    raw = cfg.get(naming.KIND_ALIASES_KEY)
+    kinds, entry, why = naming.read_kind_aliases(raw)
+    if why:
+        name = Path(path).name if path else "config.json"
+        which = ("Entry %d of kind_aliases in %s" % (entry, name) if entry
+                 else "kind_aliases in %s" % name)
+        _refused(
+            "%s cannot be used, since %s. This run stopped before saving or moving "
+            "anything, so no file is named by part of the map. Change the entry, or take "
+            "it out, and run again." % (which, why),
+            "%s cannot be used, since %s" % (which, why))
+        kinds = {}
+    if raw is not None:
+        cfg[naming.KIND_ALIASES_KEY] = dict(raw) if not why and isinstance(raw, dict) else {}
+    naming.set_kind_aliases(kinds)
+    return dict(kinds)
 
 
 def unmatched_account_aliases(records) -> Tuple[int, int]:
@@ -2062,7 +2099,9 @@ def build_pdf_filename(purchase_date: str, summary: str,
         # The default says exactly what the call said, and nothing the
         # record adds. A statements app passes no kind, and filling it
         # from the record's category would rename every statement.
-        fields["kind"] = document_type or ""
+        # kind_aliases renames it there too (#300), and Rename rebuilds it
+        # from the kind the index row keeps, so the two agree.
+        fields["kind"] = naming.kind_alias_of(document_type or "")
     try:
         parts = naming.render_path(chosen, fields)
     except naming.PatternError:

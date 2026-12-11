@@ -297,6 +297,52 @@ decomposed accent is one name.
   is written in config.json by hand, and the File names preview shows
   each alias.
 
+### A name of your own for each kind
+
+`{kind}` writes a document's kind in English, `Statement`, `Tax
+Document`, `Other Document`, `Receipt` or `Invoice`, whatever language
+the site is in. `"kind_aliases"` in a config.json (#300) gives each kind
+the name `{kind}` writes instead, each kind written as `{kind}` writes it
+now. Capitals and the spaces around and between its words do not count.
+
+```json
+{
+  "filename_pattern": "{account}/{year}/{kind}/{date} {summary}",
+  "kind_aliases": {
+    "Statement": "Kontoauszüge",
+    "Tax Document": "Steuerbescheinigungen",
+    "Other Document": "Sonstige Dokumente"
+  }
+}
+```
+
+* **Only the name changes.** The records keep the kind as the app knows
+  it, so adding or changing a name never downloads a document again, and
+  **Rename** moves the files already saved to their new names and
+  folders, and back again when an entry is taken out.
+* **The folder of each kind is not renamed.** A document is still filed
+  in the app's folder for its kind, `Statements` say, or, with
+  `"kind_folders": false`, straight in the documents folder. The map
+  renames only what `{kind}` writes inside it.
+* **The usual names change too, where they carry a kind.** A receipt's
+  usual name ends in `Receipt` or `Invoice`, and a tax form's in `Tax
+  Document`, and those take the name in the map. A statement's usual
+  name carries no kind and stays as it is.
+* **A kind the map leaves out keeps its name.**
+* **The map is used whole or not at all,** held to the rules an
+  account's alias is held to above, and said the same way, by its place
+  in the map. Two kinds may not share one name, however its capitals are
+  written, since a pattern that tells kinds apart by `{kind}` would put
+  them in one folder. One kind written twice may not have two names. Two
+  kinds may swap names, since each file is still named for its own
+  record, but a name that is another kind's English name is easy to
+  misread. Login and the Support report still run, without the map, and
+  say so.
+* **The map travels with the file naming pattern.** Import history
+  carries it, and only a map a run there would use whole. Unlike
+  `account_aliases`, a person added with Add a person keeps it, since it
+  names no account of anyone's. The File names preview shows each name.
+
 **Rename** moves files into the folders a pattern names and back out of
 them, the same way a download would file them now. Changing back to a
 pattern with no `/` moves every file back to the folder of its kind. The
