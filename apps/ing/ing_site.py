@@ -1058,7 +1058,9 @@ _FILTER_WORDS = _SECTION_STATE | frozenset((
     "letztes", "vergangene", "vergangenen", "seit", "bis", "von", "ab", "tag", "tage",
     "tagen", "wochen", "monate", "monaten", "jahre", "jahren", "quartal", "quartale",
     "last", "past", "since", "from", "to", "days", "day", "weeks", "months", "years",
-    "quarter", "quarters"))
+    "quarter", "quarters", "anzeigen", "zeigen", "nur", "ohne", "mit", "show", "only",
+    "with", "without", "aufsteigend", "absteigend", "ascending", "descending",
+    "zuerst", "first", "nach", "by"))
 # Month names, a filter's only beside a year or a count ("Mai 2025"), since
 # alone some are first names ("August", "Mai", "Jan").
 _MONTH_WORDS = frozenset((
@@ -1117,6 +1119,10 @@ def _chosen_row(read: dict) -> Optional[dict]:
     found = [b for b in accounts
              if b["count"] >= 2 and _selected_of(b["tabs"]) is not None]
     if len(found) != 1:
+        return None
+    # Every other row shows no link marked at all, so a row whose selection
+    # cannot be told (two marked, say) is never passed over as not one.
+    if any(t["marked"] for b in accounts if b is not found[0] for t in b["tabs"]):
         return None
     if any(_is_filter_label(t["label"]) for t in found[0]["tabs"]):
         return None

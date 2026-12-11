@@ -425,7 +425,8 @@ def test_the_support_report_names_no_tab_beside_two_rows(app):
     "Alle", "Ungelesen", "Gelesen (12)", "Ungelesene 3", "All", "Unread", "2025", "99+",
     "Neueste", "Zeitraum", "Aktuelles Jahr", "Letzte 30 Tage", "Letzte 90 Tage",
     "Letzte 12 Monate", "Seit 2024", "Last 30 days", "2024 - 2025", "Januar 2025",
-    "Februar 2025", "März 2025", "Dez 2024", "May 2025", ""])
+    "Februar 2025", "März 2025", "Dez 2024", "May 2025", "Alle anzeigen", "Nur ungelesene",
+    "Aufsteigend", "Neueste zuerst", "Show all", ""])
 def test_a_label_of_only_filter_words_names_no_account(label):
     assert site._is_filter_label(label)
 
@@ -528,5 +529,22 @@ def test_the_census_reads_no_row_that_discover_would_then_refuse():
         census = site._tab_census(TabsPage(answer))
         assert census["account_tabs"] == 0 and census["account_tab_selected_told"] is None
         assert site._tabs_or_why(TabsPage(answer)) == (None, "two account tabs carry the same name")
+    finally:
+        site.remember_home("")
+
+
+def test_a_second_row_with_two_links_marked_leaves_none_chosen():
+    """A row whose selection cannot be told, two links marked, may hold
+    accounts, so it is never passed over (review of #169)."""
+    site.remember_home("")
+    site.set_marked_row_opt_in(True)
+    two = _plain("Dora Beispiel", "Emil Beispiel", "Finn Beispiel", selected=0)
+    two["tabs"][1]["marked"] = True
+    answer = {"list": True, "loose": 0, "found": 2, "buttons": 0, "buttonRows": 0,
+              "scripts": 0, "bars": [
+                  _plain("Ana Beispiel", "Ben Beispiel", "Cem Beispiel", selected=1), two]}
+    try:
+        bar, why = site._tabs_or_why(TabsPage(answer))
+        assert bar is None and why == "the Postbox shows more than one row of account tabs"
     finally:
         site.remember_home("")
