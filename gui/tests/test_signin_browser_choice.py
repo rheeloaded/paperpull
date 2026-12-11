@@ -116,7 +116,7 @@ def test_an_account_with_one_of_its_own_keeps_it_when_settings_changes(apps):
     assert browser_of(apps["Chase Statements"]) == "chrome"
     account = app_module.api_browser(app="Target Receipts", account="primary")["account"]
     assert account == {"app": "Target Receipts", "account": "primary", "browser": "edge",
-                       "follows": False, "has_config": True}
+                       "follows": False, "unsettled": False, "has_config": True}
 
 
 def test_same_as_settings_follows_settings_again(apps):
@@ -400,3 +400,143 @@ def test_a_restore_that_fails_is_said_by_the_accounts_number_never_a_path(apps, 
     with pytest.raises(HTTPException) as e:
         save("edge")
     assert "Account" in e.value.detail and str(apps["Chase Statements"]) not in e.value.detail
+
+
+def _follow(apps, value="chrome"):
+    for d in (apps["Chase Statements"], apps["Target Receipts"]):
+        for f in d.glob("config*.json"):
+            c = json.loads(f.read_text())
+            c["browser"] = value
+            f.write_text(json.dumps(c))
+    app_module._write_settings({app_module.BROWSER_KEY: value})
+
+
+def _break(monkeypatch, app_dir, value="edge", restore=False):
+    real = app_module._write_config
+
+    def write(cfg_path, key, v, *a, **k):
+        if str(cfg_path).startswith(str(app_dir)) and v == value:
+            return False
+        if restore and "restored" in str(k.get("why", "")):
+            return False
+        return real(cfg_path, key, v, *a, **k)
+
+    monkeypatch.setattr(app_module, "_write_config", write)
+    return real
+
+
+def test_a_restore_that_fails_is_unsettled_and_the_retry_writes_it_as_a_follower(apps, monkeypatch):
+    _follow(apps)
+    real = _break(monkeypatch, apps["Target Receipts"], restore=True)
+    # The restore of the account written first fails too.
+    with pytest.raises(HTTPException) as e:
+        save("edge")
+    assert "unsettled" in e.value.detail and "stayed as it was" in e.value.detail
+    s = app_module._read_settings()
+    assert s[app_module.BROWSER_KEY] == "chrome"
+    assert s[app_module.BROWSER_UNSETTLED_KEY] == [["Chase Statements", "primary"],
+                                                    ["Chase Statements", "spouse"]]
+    got = app_module.api_browser()
+    assert [o["app"] for o in got["unsettled"]] == ["Chase Statements"] * 2
+    assert "Chase Statements" not in [o["app"] for o in got["own"]]
+    monkeypatch.setattr(app_module, "_write_config", real)
+    save("opera")
+    assert browser_of(apps["Chase Statements"]) == "opera"
+    assert browser_of(apps["Chase Statements"], "config.spouse.json") == "opera"
+    s = app_module._read_settings()
+    assert app_module.BROWSER_UNSETTLED_KEY not in s
+    assert [o["app"] for o in app_module.api_browser()["own"]] == ["Amex Statements"]
+
+
+def test_a_final_settings_write_that_fails_reports_the_rollback_and_never_drops_it(apps, monkeypatch):
+    _follow(apps)
+    real_write = app_module._write_settings
+    real = app_module._write_config
+
+    def write_config(cfg_path, key, v, *a, **k):
+        if "restored" in str(k.get("why", "")) and str(cfg_path).startswith(str(apps["Chase Statements"])):
+            return False
+        return real(cfg_path, key, v, *a, **k)
+
+    def write_settings(data):
+        if data.get(app_module.BROWSER_KEY) == "edge":
+            raise OSError("disk full")
+        real_write(data)
+
+    monkeypatch.setattr(app_module, "_write_config", write_config)
+    monkeypatch.setattr(app_module, "_write_settings", write_settings)
+    with pytest.raises(HTTPException) as e:
+        save("edge")
+    assert "unsettled" in e.value.detail
+    assert app_module._browser_unsettled() == {("Chase Statements", "primary"),
+                                               ("Chase Statements", "spouse")}
+    monkeypatch.setattr(app_module, "_write_config", real)
+    monkeypatch.setattr(app_module, "_write_settings", real_write)
+    save("edge")
+    assert [o["app"] for o in app_module.api_browser()["own"]] == ["Amex Statements"]
+    assert browser_of(apps["Chase Statements"]) == "edge"
+
+
+def test_a_failed_save_says_the_global_choice_stayed_and_a_hand_edit_was_recorded(apps, monkeypatch):
+    _follow(apps)
+    (apps["Chase Statements"] / "config.spouse.json").write_text(
+        json.dumps({"output_dir": ".", "browser": "brave"}))
+    _break(monkeypatch, apps["Target Receipts"])
+    with pytest.raises(HTTPException) as e:
+        save("edge")
+    assert "stayed as it was" in e.value.detail and "recorded as its own" in e.value.detail
+    s = app_module._read_settings()
+    assert s[app_module.BROWSER_KEY] == "chrome"
+    assert ["Chase Statements", "spouse"] in s[app_module.BROWSER_OWN_KEY]
+
+
+def test_turning_update_checks_off_during_a_browser_save_survives(apps, monkeypatch):
+    import threading
+    _follow(apps)
+    app_module._write_settings({app_module.BROWSER_KEY: "chrome", "update_check": True,
+                                "update_latest": {"version": "9.9.9"}})
+    gate, inside = threading.Event(), threading.Event()
+    real = app_module._browser_held
+
+    def held(meta, account):
+        inside.set()
+        gate.wait(5)
+        return real(meta, account)
+
+    monkeypatch.setattr(app_module, "_browser_held", held)
+    t = threading.Thread(target=lambda: save("edge"))
+    t.start()
+    assert inside.wait(5)
+    asyncio.run(app_module.api_update_setting(_Req({"check": False})))
+    gate.set()
+    t.join()
+    s = app_module._read_settings()
+    assert s["update_check"] is False and "update_latest" not in s
+    assert s[app_module.BROWSER_KEY] == "edge"
+
+
+def test_a_person_added_while_a_save_waits_is_not_left_on_the_old_browser(apps, monkeypatch):
+    import threading
+    _follow(apps)
+    gate, inside = threading.Event(), threading.Event()
+    real = app_module._browser_held
+
+    def held(meta, account):
+        inside.set()
+        gate.wait(5)
+        return real(meta, account)
+
+    monkeypatch.setattr(app_module, "_browser_held", held)
+    t = threading.Thread(target=lambda: save("edge"))
+    t.start()
+    assert inside.wait(5)
+    made = []
+    m = threading.Thread(target=lambda: made.append(
+        app_module._make_account(apps["Target Receipts"], "newperson", "")))
+    m.start()
+    m.join(0.3)
+    assert m.is_alive(), "the person is made after the save, not during it"
+    gate.set()
+    t.join()
+    m.join(10)
+    assert browser_of(apps["Target Receipts"], "config.newperson.json") == "edge"
