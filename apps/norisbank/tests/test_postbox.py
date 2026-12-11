@@ -91,3 +91,65 @@ def test_run_downloads_only_the_read_row_from_its_own_menu(tmp_path, monkeypatch
 
     assert requests == [site.BASE + "/document-read.pdf"]
     assert len(list(tmp_path.rglob("*.pdf"))) == 1
+
+
+def _page_with(playwright, html):
+    browser = playwright.chromium.launch(args=[
+        "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",
+    ])
+    page = browser.new_page()
+    page.route("**/*", lambda route: route.fulfill(
+        content_type="text/html; charset=utf-8", body='<meta charset="utf-8">' + html))
+    page.goto(site.BASE + "/#" + site.POSTBOX + "test")
+    return browser, page
+
+
+def test_a_postfach_showing_more_rows_is_not_read_whole():
+    import pytest
+    with sync_playwright() as playwright:
+        browser, page = _page_with(playwright, row("read") + "<button>Mehr anzeigen</button>")
+        try:
+            with pytest.raises(site.ListStopped, match="not read whole"):
+                site.list_documents(page)
+        finally:
+            browser.close()
+
+
+def test_a_rows_own_menu_is_not_taken_for_more_rows():
+    with sync_playwright() as playwright:
+        browser, page = _page_with(playwright, row("one") + row("two"))
+        try:
+            assert len(site.list_documents(page)) == 2
+        finally:
+            browser.close()
+
+
+def test_unread_and_alike_rows_are_counted_and_left():
+    with sync_playwright() as playwright:
+        browser, page = _page_with(playwright, row("a", unread=True) + row("b") + row("b"))
+        try:
+            assert site.collect_documents(page) == []
+            assert site.left_aside() == {"unread": 1, "alike": 2}
+        finally:
+            browser.close()
+
+
+def test_a_menu_button_under_another_label_is_never_pressed(tmp_path):
+    import pytest
+    html = row("read").replace(">Aktionen<", ">Konto schliessen<")
+    with sync_playwright() as playwright:
+        browser, page = _page_with(playwright, html)
+        try:
+            with pytest.raises(site.ListStopped, match="label"):
+                site.download_document(page, "Kontoauszug read", "2026-11-01",
+                                       tmp_path / "x.pdf")
+            assert page.locator('[aria-expanded="true"]').count() == 0
+        finally:
+            browser.close()
+
+
+def test_the_guard_takes_only_the_menu_labels():
+    for label in ("Herunterladen", "Download", "Aktionen", "Dokumentaktionen"):
+        assert site.is_safe_control(label), label
+    for label in ("Kontoauszug", "Löschen", "Als gelesen markieren", "Überweisen", ""):
+        assert not site.is_safe_control(label), label

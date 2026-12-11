@@ -341,6 +341,13 @@ class App:
                                          config=self.config)
         except site.ListStopped as error:
             self._stop_listing(error)
+        left = site.left_aside()
+        if left["unread"] and not quiet:
+            print(f"  {left['unread']} document(s) shown as unread wait until you open them "
+                  "at norisbank. Opening one here would mark it read.")
+        if left["alike"] and not quiet:
+            print(f"  {left['alike']} document(s) share a title, date and account with another "
+                  "row, so none of them is opened. Nothing was saved for them.")
         n_new = 0
         numbers = stable_occurrences(raw, self.discovery.data, fields=("title", "date", "account"))
         for document, occurrence in zip(raw, numbers):

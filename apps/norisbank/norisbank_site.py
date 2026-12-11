@@ -101,7 +101,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
 
 # What a document control may look like. A control must match this AND not
 # match the blocklist.
-SAFE_DOC_CONTROL_RE = re.compile(r"^(?:Herunterladen|Download|Dokumentaktionen)$", re.I)
+SAFE_DOC_CONTROL_RE = re.compile(r"^(?:Herunterladen|Download|(?:Dokument)?aktionen)$", re.I)
 
 
 def is_safe_control(name: str) -> bool:
@@ -202,6 +202,39 @@ DOWNLOAD_LABEL = "Herunterladen"
 
 FALLBACK = {"document rows": ROWS}
 
+# A control that would show more rows or a further page. This app presses
+# none of them, so a Postfach that shows one is not read whole and the list
+# stops, as Santander's does. After mehr, weitere or ältere only a word for
+# documents may follow, so "Mehr erfahren" or "Weitere Informationen" on a
+# banner is not one, and "Weiter" alone is not either.
+MORE_WORDS = (r"(?:dokumente|nachrichten|eintr(?:ä|ae)ge|seiten|mitteilungen|"
+              r"documents|messages|entries|items)")
+MORE_LABEL = re.compile(
+    r"^\s*(?:(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+" + MORE_WORDS + r")?"
+    r"(?:\s+(?:anzeigen|laden))?|"
+    r"alle(?:\s+" + MORE_WORDS + r")?\s+(?:anzeigen|laden)|"
+    r"(?:load|show)\s+(?:more|older|all)(?:\s+" + MORE_WORDS + r")?|"
+    r"n(?:ä|ae)chste\s+seite|next\s+page)"
+    r"(?:\s*\(\s*\d+\s*\))?\s*$", re.I)
+PAGER = ('db-pagination, [class*="pagination" i], nav[aria-label*="seite" i], '
+         'nav[aria-label*="page" i]')
+
+# How many listed rows the last read left aside, by why. Counts only.
+_left = {"unread": 0, "alike": 0}
+
+
+def left_aside() -> dict:
+    return dict(_left)
+
+
+def _shows_more(page) -> bool:
+    """True when the page shows a pager or a control for more rows outside
+    a document row. A row's own menu says nothing of a further page."""
+    more = [control for role in ("button", "link")
+            for control in page.get_by_role(role, name=MORE_LABEL).all()
+            if not control.locator("xpath=ancestor::cirrus-file-row").count()]
+    return any(control.is_visible() for control in more + page.locator(PAGER).all())
+
 
 def is_postbox(page):
     return is_safe_url(page.url) and urlsplit(page.url).fragment.startswith(POSTBOX)
@@ -219,6 +252,9 @@ def list_documents(page):
     })""")
     if not records:
         raise ListStopped("No visible norisbank Postfach rows were found.")
+    if _shows_more(page):
+        raise ListStopped("The norisbank Postfach shows a further page or a show-more control, "
+                          "which this app does not press, so its list is not read whole.")
     documents = []
     for row in records:
         if not row["title"]:
@@ -235,6 +271,9 @@ def collect_documents(page, keep=None, config=None):
     rows = list_documents(page)
     counts = Counter((row["title"], row["date"], row["account"]) for row in rows)
     # A row without an unambiguous identity should never be opened.
+    alike = [row for row in rows if counts[row["title"], row["date"], row["account"]] > 1]
+    _left.update(unread=sum(1 for row in rows if row["unread"] and row not in alike),
+                 alike=len(alike))
     return [row for row in rows if not row["unread"]
             and counts[row["title"], row["date"], row["account"]] == 1
             and (keep is None or keep(row["date"]))]
@@ -263,6 +302,10 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
     menu = row.locator('[data-test="menu"] button')
     if menu.count() != 1 or not menu.is_visible() or not menu.is_enabled():
         raise ListStopped("The document's own norisbank menu is missing or unavailable.")
+    # The menu button is pressed only under a label the guard takes.
+    label = (menu.get_attribute("aria-label") or menu.inner_text() or "").strip()
+    if not is_safe_control(label):
+        raise ListStopped("The document's own norisbank menu has a label this app does not press.")
     words = words_for("norisbank")
     if menu.get_attribute("aria-expanded") != "true":
         try:
@@ -275,7 +318,10 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", menu_id):
         raise ListStopped("The selected document is not linked to its actions menu.")
     actions = page.locator(f'[role="menu"][id="{menu_id}"]:visible')
-    actions.wait_for(timeout=5000)
+    try:
+        actions.wait_for(timeout=5000)
+    except Exception:
+        raise ListStopped("The document's own norisbank menu did not open.") from None
     item = actions.get_by_role("menuitem", name=DOWNLOAD_LABEL, exact=True)
     if item.count() != 1 or not is_safe_control(DOWNLOAD_LABEL):
         raise ListStopped("The row's Herunterladen menu entry is missing or ambiguous.")
