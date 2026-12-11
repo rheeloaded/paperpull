@@ -168,6 +168,32 @@ The `.gitignore` already blocks all of the following. Do not override it.
     that browser no address for any host but Target's, and prints nothing
     once the page has left Target
     (`core/tests/test_headless_render_keeps_to_the_provider.py`).
+  - **A page the browser opens follows the provider's own redirects.**
+    When an app loads an address it holds in the signed-in browser, the
+    address is checked against the allowlist before the browser goes
+    there. A link a page offers and an app presses is a different path,
+    where the press is what is guarded, not always where the link leads.
+    If the
+    provider's own server then answers with a redirect, the browser follows
+    it the way it would for a person, before PaperPull sees where it led,
+    since Playwright's request routing is shown only the first address of
+    a redirect chain and so cannot hold a hop to another host. That request
+    is the browser's own, sent where the provider's site sent it. There is
+    no check across every app that stops it beforehand, and this is a known
+    limit rather than a guarantee. Where an app does check the page it
+    landed on, a page of another host is not read, and the run stops or, as
+    DKB's Diagnose does, goes back. ING, while it opens
+    an account tab and for a moment and a half after, also refuses before
+    it is requested a page of another host that the tab's own page moves
+    on to by a script or a meta refresh. A frame inside the page is not
+    held, so a frame that loads or moves to another host is let through as
+    it would be for a person. Once that moment is over the tab is
+    unguarded again, as every other page is.
+    Target's headless renderer above already holds every hop, through
+    Chromium's own debugging protocol on a browser that is the renderer's
+    alone. The signed-in browser is the person's and holds their own tabs,
+    so doing the same there would take holding only the run's own tab's
+    requests, which is noted as possible future work.
 - **Every browser starts inside its sandbox.** A browser an app starts
   itself goes through the core, which always asks for Chromium's sandbox,
   refuses any setting that would turn it off, takes no switch it has not
