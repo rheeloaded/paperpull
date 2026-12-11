@@ -232,6 +232,55 @@ def test_a_deflate_stream_cut_before_its_end_is_not_kept(tmp_path):
         site.check_zip(path)
 
 
+@pytest.mark.parametrize("where", ["end", "member"])
+def test_an_archive_in_more_than_one_part_is_not_kept(tmp_path, where):
+    import struct
+    path = _zip(tmp_path, ["a.pdf"])
+    raw = bytearray(path.read_bytes())
+    if where == "end":
+        struct.pack_into("<H", raw, raw.rindex(b"PK\x05\x06") + 4, 1)
+    else:
+        struct.pack_into("<H", raw, raw.index(b"PK\x01\x02") + 34, 1)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="more than one part"):
+        site.check_zip(path)
+
+
+def test_a_folder_entry_with_no_header_where_the_list_says_is_not_kept(tmp_path):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("folder/", b"")
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    at = raw.index(b"PK\x03\x04")
+    raw[at:at + 4] = b"XXXX"
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_bytes_after_the_end_of_a_packed_stream_are_not_kept(tmp_path):
+    import struct
+    import zlib
+    body = b"%PDF-1.7 " * 20
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = packer.compress(body) + packer.flush() + b"junk"
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("a.pdf", packed)
+    raw = bytearray(path.read_bytes())
+    for head, kind, crc_at, size_at in ((b"PK\x03\x04", 8, 14, 22), (b"PK\x01\x02", 10, 16, 24)):
+        at = raw.index(head)
+        struct.pack_into("<H", raw, at + kind, 8)
+        struct.pack_into("<I", raw, at + crc_at, zlib.crc32(body))
+        struct.pack_into("<I", raw, at + size_at, len(body))
+    path.write_bytes(bytes(raw))
+    with ZipFile(path) as archive:
+        assert archive.read("a.pdf") == body
+    with pytest.raises(site.PostboxError, match="after the end"):
+        site.check_zip(path)
+
+
 def test_a_locked_file_is_refused_in_fixed_words_that_never_name_it(tmp_path, capsys, caplog):
     import struct
     path = tmp_path / "batch.zip"

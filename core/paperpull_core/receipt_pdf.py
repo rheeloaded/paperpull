@@ -1152,9 +1152,12 @@ def _list_zip(zip_path):
         if len(listed) > _intake.ZIP_MEMBERS:
             return [], ("The downloaded archive listed %d files, more than PaperPull "
                         "opens" % len(listed))
-        if _declared_entries(z) != len(listed):
-            return [], ("The downloaded archive's list of files did not match its "
-                        "own count of them")
+        refused = _end_record_says(z, listed)
+        if refused:
+            return [], refused
+        # Every entry has its header where the list says, folders too.
+        if any(_local_header_at(z, i) is None for i in listed):
+            return [], "A file in the downloaded archive did not pass its own check"
         files = [i for i in listed if not i.is_dir()]
         if any(i.flag_bits & 0x1 for i in files):
             return [], "The downloaded archive held a file locked with a password"
@@ -1214,12 +1217,38 @@ def _unpacks_to_what_it_said(z, info) -> str:
     return ""
 
 
-def _declared_entries(z) -> int:
-    """How many files the archive's end record says it lists, ZIP64 included."""
+def _end_record_says(z, listed) -> str:
+    """Why an archive's end record does not describe one whole file whose
+    list is the one zipfile read, in words, or "". It lists as many files
+    as the list holds, all on this disk, and its list begins on this disk,
+    and no file begins on another (an archive in parts is not one file
+    here). ZIP64's own end record is read by zipfile's reader of it."""
     import zipfile
     z.fp.seek(0)
     end = zipfile._EndRecData(z.fp)
-    return int(end[zipfile._ECD_ENTRIES_TOTAL]) if end else -1
+    if not end:
+        return "The downloaded archive could not be opened"
+    if int(end[zipfile._ECD_ENTRIES_TOTAL]) != len(listed) or \
+            int(end[zipfile._ECD_ENTRIES_THIS_DISK]) != len(listed):
+        return ("The downloaded archive's list of files did not match its "
+                "own count of them")
+    if int(end[zipfile._ECD_DISK_NUMBER]) or int(end[zipfile._ECD_DISK_START]) \
+            or any(i.volume for i in listed):
+        return "The downloaded archive was in more than one part"
+    return ""
+
+
+def _local_header_at(z, info):
+    """The file's own header found where the list says, with the packed
+    bytes' start after it, or None."""
+    import struct
+    fp = z.fp
+    fp.seek(info.header_offset)
+    head = fp.read(30)
+    if len(head) < 30 or head[:4] != b"PK\x03\x04":
+        return None
+    name, extra = struct.unpack("<HH", head[26:30])
+    return info.header_offset + 30 + name + extra
 
 
 def _packed_whole(z, info, limit: int) -> str:
@@ -1228,14 +1257,11 @@ def _packed_whole(z, info, limit: int) -> str:
     the stream, so one cut short that still unpacks to all of it is read as
     whole. The packed bytes are read from where the file's own header says
     they begin, a piece at a time, into intake.inflate_raw_count."""
-    import struct
     fp = z.fp
-    fp.seek(info.header_offset)
-    head = fp.read(30)
-    if len(head) < 30 or head[:4] != b"PK\x03\x04":
+    start = _local_header_at(z, info)
+    if start is None:
         return "A file in the downloaded archive did not pass its own check"
-    name, extra = struct.unpack("<HH", head[26:30])
-    fp.seek(info.header_offset + 30 + name + extra)
+    fp.seek(start)
 
     def pieces():
         left = info.compress_size
@@ -1246,13 +1272,15 @@ def _packed_whole(z, info, limit: int) -> str:
             left -= len(piece)
             yield piece
 
-    count, whole = _intake.inflate_raw_count(pieces(), limit)
+    count, whole, left_over = _intake.inflate_raw_count(pieces(), limit)
     if count > limit:
         return "A file in the downloaded archive unpacked to more than it said"
     if count != info.file_size:
         return "A file in the downloaded archive unpacked to less than it said"
     if not whole:
         return "A file in the downloaded archive was packed in a stream that does not end"
+    if left_over:
+        return "A file in the downloaded archive held bytes after the end of its packed stream"
     return ""
 
 
