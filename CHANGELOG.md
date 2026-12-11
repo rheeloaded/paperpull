@@ -9,6 +9,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The line for a progress file held open names the file, not its folder.**
+  When progress.json could not be written because another program had it open,
+  the panel line gave its full path, which holds the home folder and account
+  folders, and people paste that panel into issues. It now says progress.json
+  in this app's output folder and nothing more of where it is.
+
 ## [0.76.0] - 2026-12-11
 
 BW-Bank and norisbank read their Postfach, contributed by a tester, AOK
@@ -103,11 +111,6 @@ after 0.75.0.
 
 ### Fixed
 
-- **The line for a progress file held open names the file, not its folder.**
-  When progress.json could not be written because another program had it open,
-  the panel line gave its full path, which holds the home folder and account
-  folders, and people paste that panel into issues. It now says progress.json
-  in this app's output folder and nothing more of where it is.
 - **BW-Bank's ZIP check stays inside the limits every other archive is held to
   (#295).** The check that counts the PDFs in the downloaded ZIP and refuses
   names outside its folder opened the archive itself, with no limit. It now
