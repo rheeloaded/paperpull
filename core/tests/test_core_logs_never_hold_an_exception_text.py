@@ -95,7 +95,7 @@ PRINTS_THAT_NAME_A_FILE = {
     ("renaming.py", "_say_review_undone"), # each receipt's current and old name, which the person renames back by hand
     ("storage.py", "atomic_write_text"),   # the ledger file open in Excel
     ("storage.py", "_open_to_append"),     # the ledger file open in Excel
-    ("storage.py", "save"),                # the progress file held open, by its full path; 123 tests and every app expect this line, so it is for a later task
+    ("storage.py", "save"),                # the progress file held open, by its own name only (never its folder)
     ("storage.py", "_said_kept"),          # the ledger file and its waiting file
 }
 

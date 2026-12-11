@@ -3104,9 +3104,9 @@ class JsonStore:
             self._as_written = now
         except PermissionError:
             _UNSAVED.append(str(self.path))
-            print("  ! %s could not be written, so it keeps what was last saved in it. "
-                  "Close any program that has it open before the next run." % self.path,
-                  flush=True)
+            print("  ! %s in this app's output folder could not be written, so it keeps "
+                  "what was last saved in it. Close any program that has it open before "
+                  "the next run." % self.path.name, flush=True)
 
     def get(self, key: str) -> Optional[dict]:
         if not self._loaded:

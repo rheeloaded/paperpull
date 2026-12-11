@@ -75,8 +75,9 @@ def ended_with_its_result(home, names: dict, code, out: str, progress: Path) -> 
     assert code == 1, said[-1500:]
     assert "Nothing was renamed, since progress.json could not be written" in said, (
         said[-1500:])
-    assert ("  ! %s could not be written, so it keeps what was last saved in it. Close any "
-            "program that has it open before the next run." % progress) not in out.splitlines(), (
+    assert ("  ! %s in this app's output folder could not be written, so it keeps what was last "
+            "saved in it. Close any program that has it open before the next run."
+            % progress.name) not in out.splitlines(), (
         said[-1500:])
     results = [json.loads(line[len(PREFIX):]) for line in out.splitlines()
                if line.startswith(PREFIX)]
