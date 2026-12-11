@@ -80,10 +80,10 @@ _MASKED_TAIL_RE = re.compile(r"([.*•xX]{2,}[\s)\]-]{0,3})\d{2,}")
 # the file. A tester found his in one (#35).
 _PRIVATE_WORDS: list = []
 
-# Names the person typed that become part of a file name, each as a whole
-# and in its parts (set_private_phrases). Kept apart from the owner's, which
-# the orchestrator replaces for every survey and recording.
-_PRIVATE_PHRASES: list = []
+# The uncommon words of names the person typed that become part of a file
+# name (set_private_alias_words). Kept apart from the owner's, which the
+# orchestrator replaces for every survey and recording.
+_ALIAS_WORDS: list = []
 
 # Titles and suffixes are not names, and redacting them would turn every
 # "Jr" and "II" on the page into [name].
@@ -104,30 +104,29 @@ def set_private_words(words) -> None:
                 _PRIVATE_WORDS.append(part)
 
 
-def set_private_phrases(phrases) -> None:
-    """Names the person typed that a file name carries, a kind_aliases name
-    say, kept out of a diagnostic file as the owner's name is. Each is
-    removed whole and without regard to case, from the raw text and even
-    when glued to other letters (words.shape, redact), and never word by
-    word, since a word of it may be a key of ours or be rebuilt from the
-    words on the list. Passing none clears them."""
-    _PRIVATE_PHRASES.clear()
-    for p in phrases or []:
-        p = " ".join(str(p or "").split())
-        if len(p) >= 2 and p not in _PRIVATE_PHRASES:
-            _PRIVATE_PHRASES.append(p)
-    _PRIVATE_PHRASES.sort(key=len, reverse=True)
-
-
-def private_phrases() -> tuple:
-    """What set_private_phrases is holding, longest first."""
-    return tuple(_PRIVATE_PHRASES)
+def set_private_alias_words(names) -> None:
+    """The words of names the person typed that a file name carries, a
+    kind_aliases name say, kept out of a diagnostic file as the owner's name
+    is. Each name is split on every character that is no letter or digit, and
+    each word of two characters or more that is not a common word (words.KNOWN
+    and words.KINDS) is held. A common word, Receipt or Steps or recording,
+    says nothing about anyone and may be a key or a value of ours, so it is
+    left as it is. Passing none clears them."""
+    from .words import KINDS, KNOWN
+    _ALIAS_WORDS.clear()
+    for name in names or []:
+        for part in re.split(r"[\W_]+", str(name or "")):
+            if (len(part) >= 2 and part.lower() not in _NOT_A_NAME
+                    and part.lower() not in KNOWN and part.lower() not in KINDS
+                    and part not in _ALIAS_WORDS):
+                _ALIAS_WORDS.append(part)
 
 
 def private_words() -> list:
-    """What set_private_words is currently holding. For tests and for an
-    app that wants to say in its own output how many it is guarding."""
-    return list(_PRIVATE_WORDS)
+    """What set_private_words and set_private_alias_words are currently
+    holding. For tests and for an app that wants to say in its own output
+    how many it is guarding."""
+    return list(_PRIVATE_WORDS) + list(_ALIAS_WORDS)
 
 
 def redact(text: str) -> str:
@@ -138,8 +137,8 @@ def redact(text: str) -> str:
     text = _PATH_TOKEN_RE.sub("...", text)
     text = _MONEY_RE.sub("$x.xx", text)
     text = _MASKED_TAIL_RE.sub(lambda m: m.group(1) + "####", text)
-    for word in _PRIVATE_PHRASES + _PRIVATE_WORDS:
-        text = re.sub(re.escape(word).replace("\\ ", r"\s+"), "[name]", text, flags=re.I)
+    for word in _PRIVATE_WORDS + _ALIAS_WORDS:
+        text = re.sub(re.escape(word), "[name]", text, flags=re.I)
     return _ID_RE.sub(lambda m: "#" * len(m.group(0)), text)
 
 # ---------------------------------------------------------------------------

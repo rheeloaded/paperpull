@@ -351,24 +351,3 @@ def test_where_a_download_came_from_keeps_no_word_off_the_list(channel):
     text = json.dumps(report).lower()
     for canary in CANARIES:
         assert canary.lower() not in text, "%s came out" % canary
-
-
-@pytest.mark.parametrize("alias", ["Steps", "requests", "dropped", "effect"])
-def test_a_kind_alias_named_like_a_report_key_leaves_the_keys_as_they_are(alias, tmp_path):
-    """The recorder reads report["steps"] back after it writes the file, so a
-    name the person gave a kind may not turn a key of ours into a shape."""
-    from paperpull_core import naming, redact, words
-    naming.set_kind_aliases({"receipt": alias})
-    try:
-        rec, page = recording()
-        click(page, "Download")
-        report = rec.stop()
-        out = tmp_path / "recording.json"
-        words.write_shaped(out, report, full_list=True)
-        back = json.loads(out.read_text(encoding="utf-8"))
-        assert back["steps"], back.keys()
-        assert set(back) == set(report)
-        assert set(back["steps"][0]) == set(report["steps"][0])
-    finally:
-        naming.set_kind_aliases({})
-        assert redact.private_phrases() == ()

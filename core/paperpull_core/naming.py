@@ -496,9 +496,9 @@ def set_kind_aliases(aliases) -> None:
     _KIND_ALIASES = dict(aliases or {})
     # A name of the person's own is text they typed, and it becomes part of
     # every file name, which a run prints. It is kept out of a diagnostic file
-    # and a recording as the owner's name is (#300).
-    from .redact import set_private_phrases
-    set_private_phrases(_KIND_ALIASES.values())
+    # and a recording as the owner's name is, by its uncommon words (#300).
+    from .redact import set_private_alias_words
+    set_private_alias_words(_KIND_ALIASES.values())
 
 
 def kind_aliases() -> dict:
