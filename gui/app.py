@@ -3238,7 +3238,9 @@ def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "",
                 raise HTTPException(500, "%s could not be set up, since its browser could not be "
                                          "saved in its config.json. Try again." % info["provider"])
             if made is not None:
-                made.append(dst / "config.json")
+                # With the browser it was just given, so a later pass only
+                # touches one that still holds it.
+                made.append((dst / "config.json", _browser_global(_read_settings())))
     if owner:
         _set_owner(dst / "config.json", owner)
     # The store goes in whatever else happens, since an install that read
@@ -3787,7 +3789,15 @@ def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: boo
                 _update_settings(lambda d: d.__setitem__("apps_root", str(root.resolve())))
             except OSError as e:
                 raise HTTPException(500, "Could not save the folder (%s). Try again." % e)
-            for config in configs:
+            own, marks = _browser_own(), _browser_marks()
+            for config, first in configs:
+                # Only a config still its own as made: no choice of its own, no
+                # mark, and still the browser it was given. Anything a save
+                # changed since is left as that save left it.
+                key = (config.parent.name, "primary")
+                if key in own or key in marks or _browser_of(
+                        {"dir": str(config.parent), "accounts": ["primary"]}, "primary") != first:
+                    continue
                 if not _browser_for_new(config):
                     raise HTTPException(500, "The folder was saved, but the browser could not be "
                                              "saved in a new config. Try again.")
@@ -5987,8 +5997,15 @@ def _naming_app(name: str) -> Path:
     return Path(apps[name]["dir"])
 
 
+# A key's value exactly as a config held it, for putting it back: a JSON
+# value of any kind, or _ABSENT for a key the config did not have.
+_ABSENT = object()
+_RAW_UNSET = object()
+
+
 def _write_config(cfg_path: Path, key: str, value: str, stamp: str,
-                  why: str = "naming", keep_empty: bool = False, when=None) -> bool:
+                  why: str = "naming", keep_empty: bool = False, when=None,
+                  raw=_RAW_UNSET) -> bool:
     """Set or clear one key, backed up first and written in one step, so a
     crash part way leaves the old file whole. The copy goes in
     Backups/<why>-<stamp>. With keep_empty an empty value is written as
@@ -5999,7 +6016,7 @@ def _write_config(cfg_path: Path, key: str, value: str, stamp: str,
         return False
     # One write at a time (_CONFIG_WRITES), the config read inside it.
     with _CONFIG_WRITES:
-        return _write_config_now(cfg_path, key, value, stamp, why, keep_empty, when)
+        return _write_config_now(cfg_path, key, value, stamp, why, keep_empty, when, raw)
 
 
 # Held while one config is read, copied and written, by every writer of an
@@ -6012,18 +6029,30 @@ _CONFIG_WRITES = threading.Lock()
 
 
 def _write_config_now(cfg_path: Path, key: str, value: str, stamp: str, why: str,
-                      keep_empty: bool, when=None) -> bool:
+                      keep_empty: bool, when=None, raw=_RAW_UNSET) -> bool:
     current = _read_json(cfg_path)
     if not isinstance(current, dict):
         return False
     if when is not None and not when(current):
         return False
-    if keep_empty and not value:
+    if raw is not _RAW_UNSET:
+        # Put back exactly as it was, whatever kind of value it was.
+        if raw is _ABSENT:
+            if key not in current:
+                return False
+            current.pop(key)
+        else:
+            if key in current and json.dumps(current[key]) == json.dumps(raw):
+                return False
+            current[key] = raw
+    elif keep_empty and not value:
         if current.get(key) == "":
             return False
     elif (current.get(key) or "") == value:
         return False
-    if value or keep_empty:
+    if raw is not _RAW_UNSET:
+        pass
+    elif value or keep_empty:
         current[key] = value
     else:
         current.pop(key, None)
@@ -7376,12 +7405,14 @@ def _browser_write(meta: dict, account: str, value: str, stamp: str) -> bool:
     return _write_config(cfg_path, "browser", value, stamp, why="browser")
 
 
-def _browser_restore(meta: dict, account: str, was: str, stamp: str) -> bool:
-    """An account's "browser" put back as it was before a save that failed,
-    taken out again when it named none."""
+def _browser_restore(meta: dict, account: str, was, stamp: str) -> bool:
+    """An account's "browser" put back exactly as it was before a save that
+    failed, a value of any kind or the key taken out again when it had none."""
     cfg_path = _account_config(meta, account)
-    return _write_config(cfg_path, "browser", was, stamp, why="browser-restored") \
-        or (_config_of(meta, account).get("browser") or "") == was
+    now = _config_of(meta, account).get("browser", _ABSENT)
+    return _write_config(cfg_path, "browser", "", stamp, why="browser-restored", raw=was) \
+        or (now is _ABSENT and was is _ABSENT) \
+        or (now is not _ABSENT and was is not _ABSENT and json.dumps(now) == json.dumps(was))
 
 
 @app.get("/api/browser", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
@@ -7544,9 +7575,9 @@ def _save_browser(value: str) -> dict:
         # exactly what this save found.
         done, failed = [], None
         for n, name, meta, account, goal in targets:
-            was = _config_of(meta, account).get("browser")
+            was = _config_of(meta, account).get("browser", _ABSENT)
             if _browser_write(meta, account, goal, stamp):
-                done.append((n, name, meta, account, was if isinstance(was, str) else ""))
+                done.append((n, name, meta, account, was))
             else:
                 failed = (n, meta)
                 break
@@ -7663,8 +7694,7 @@ def _save_account_browser(body: dict) -> dict:
         follows = body.get("browser") == BROWSER_SAME
         value = _browser_global(data) if follows else _browser_body(body)
         before = _browser_of(meta, account)
-        was = _config_of(meta, account).get("browser")
-        was = was if isinstance(was, str) else ""
+        was = _config_of(meta, account).get("browser", _ABSENT)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         here = (name, account)
         own_before = here in _browser_own(data)

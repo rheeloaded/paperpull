@@ -1141,3 +1141,54 @@ def test_a_global_save_that_finishes_an_account_mark_without_writing_still_warns
     got = save("opera")
     assert any("Target" in t for t in got["close_first"])
     assert browser_of(apps["Target Receipts"]) == "edge"
+
+
+def test_an_install_leaves_alone_what_a_save_changed_before_its_last_pass(apps, monkeypatch, tmp_path):
+    import threading
+    _follow(apps)
+    root = tmp_path / "installs"
+    root.mkdir()
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    live = dict(app_module.discover_apps())
+
+    def discover():
+        out = dict(live)
+        d = root / folder
+        if (d / "config.json").is_file():
+            out[folder] = {"name": folder, "dir": str(d), "accounts": app_module._accounts(d)}
+        return out
+
+    monkeypatch.setattr(app_module, "discover_apps", discover)
+    gate, inside = threading.Event(), threading.Event()
+
+    def stopped():
+        inside.set()
+        assert gate.wait(10)
+
+    monkeypatch.setattr(app_module, "_installs_made", stopped)
+    t = threading.Thread(target=lambda: app_module._create_each(root, ["ezpassva"], {}, "", True))
+    t.start()
+    assert inside.wait(10)
+    # The new config is visible and holds Chrome, and a tab gives it a choice of its own.
+    # It is chosen as the browser it already holds, and Settings then moves on.
+    save_account(folder, "primary", "chrome")
+    save("edge")
+    gate.set()
+    t.join(10)
+    assert browser_of(root / folder) == "chrome"
+    assert (folder, "primary") in app_module._browser_own()
+
+
+def test_a_rollback_puts_back_a_value_that_was_not_a_string_and_a_key_that_was_not_there(apps, monkeypatch):
+    chase = apps["Chase Statements"]
+    cfg = json.loads((chase / "config.json").read_text())
+    cfg["browser"] = False
+    (chase / "config.json").write_text(json.dumps(cfg))
+    app_module._browser_update(unsettled_add={
+        ("Chase Statements", "primary"): app_module._mark("account", "chrome")})
+    _break(monkeypatch, apps["Target Receipts"], value="opera")
+    with pytest.raises(HTTPException):
+        save("opera")
+    after = json.loads((chase / "config.json").read_text())
+    assert after["browser"] is False
+    assert "browser" not in json.loads((chase / "config.spouse.json").read_text())

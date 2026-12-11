@@ -105,7 +105,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   An account that could not be read during a save is judged once it can
   be, a follower if it still holds what Settings held, its own if not. A
   provider installed into a new folder takes the browser Settings holds when
-  the folder is saved, and the panel says what each account now signs in with. The settings file is now changed one key at a time under
+  the folder is saved, and the panel says what each account now signs in with. That last pass leaves
+  alone any new config a save changed since, and a failed save puts back a
+  browser value exactly as it was, whatever kind it was or absent. The settings file is now changed one key at a time under
   one lock, so turning off update checks, choosing a folder or saving a
   browser in two tabs at once no longer undoes the other, and a person
   added while a browser is being saved gets the browser that save chose.
