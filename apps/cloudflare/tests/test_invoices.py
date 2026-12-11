@@ -249,6 +249,17 @@ def test_a_history_of_only_unknown_billing_sources_stops_the_list():
     assert site.other_source_count() == 0
 
 
+def test_a_list_that_stops_at_once_keeps_no_count_of_the_last_one(monkeypatch):
+    page = Page()
+    page.pages[1] = ([{"type": "invoice", "source": "paddle"}, entry(FIRST)], True)
+    site.collect_download_docs(page)
+    assert site.other_source_count() == 1
+    monkeypatch.setattr(site, "_account", lambda url: "")
+    with pytest.raises(site.ListStopped):
+        site.collect_download_docs(page)
+    assert site.other_source_count() == 0 and site.legacy_count() == 0
+
+
 def test_an_invoice_with_no_billing_source_still_stops_the_list():
     page = Page()
     row = entry(FIRST)

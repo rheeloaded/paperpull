@@ -239,6 +239,8 @@ def _history_page(page, account: str, page_number: int) -> tuple[list, bool]:
 
 
 def _invoices(page) -> tuple[str, dict[str, Invoice]]:
+    # Cleared first, so no count of an earlier list outlives one that stops.
+    _RUN.clear()
     account = _account(page.url)
     if not account:
         raise ListStopped("Open Invoices and documents for your Cloudflare account.",
@@ -248,7 +250,6 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
     seen = []
     legacy = 0
     other = 0
-    _RUN.clear()
     for n in range(1, MAX_PAGES + 1):
         rows, has_next = _history_page(page, account, n)
         added = 0
