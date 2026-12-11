@@ -39,4 +39,5 @@ newest few first. Then say in
 [#173](https://github.com/rheeloaded/paperpull/issues/173) how many
 documents Discover read and whether the saved PDFs are the ones they are
 named for. If a run stops, attach the `failure-*.json` from the
-Diagnostics folder after reading it through.
+Diagnostics folder after reading it through. It holds counts and states,
+with no text from your account in it.
