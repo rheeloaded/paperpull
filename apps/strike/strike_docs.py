@@ -646,10 +646,16 @@ class App:
             # Judged by this run's own Discover, which asked for the tax
             # forms, never by what an earlier listing left (#305).
             return False
+        # Fails closed: only a file plainly not there is no record. Any
+        # other error is an unknown, which counts as the record being there.
         try:
-            return self.paths.last_listing.with_name(TAX_NOT_ASKED_MARK).exists()
-        except OSError:
+            os.stat(self.paths.last_listing.with_name(TAX_NOT_ASKED_MARK))
+        except (FileNotFoundError, NotADirectoryError):
             return False
+        except OSError as e:
+            log.info("could not look for the tax forms not-asked note: %s", type(e).__name__)
+            return True
+        return True
 
     def _tax_left_unread(self) -> bool:
         """Whether this run, or the listing a Resume carries on from, could

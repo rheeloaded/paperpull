@@ -1030,3 +1030,27 @@ def test_diagnose_survey_follows_no_link_when_on(tmp_path, monkeypatch, on):
         assert seen == [0] and tax_asked(app) == []
     else:
         assert seen == [4] and tax_asked(app)
+
+
+@pytest.mark.parametrize("error", [PermissionError("no"), OSError(5, "io")],
+                         ids=["permission", "io"])
+def test_a_note_that_cannot_be_looked_for_counts_as_there(tmp_path, monkeypatch, capsys, error):
+    """Fails closed: after a statements-only listing, an off Resume whose
+    lookup of the not-asked note raises must not end clean."""
+    StrictDelivery().install(monkeypatch)
+    make_app(tmp_path, monkeypatch, off_routes(), config=ON).cmd_run("all")
+    _not_asked_mark(make_app(tmp_path, monkeypatch, off_routes())).unlink()
+    capsys.readouterr()
+    app = make_app(tmp_path, monkeypatch, s_routes(tax=NO_FORMS))
+    real = app_mod.os.stat
+
+    def stat(path, *a, **kw):
+        if Path(path).name == NOT_ASKED:
+            raise error
+        return real(path, *a, **kw)
+    monkeypatch.setattr(app_mod.os, "stat", stat)
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "everything in scope is complete" not in out, out
+    assert "no_tax_section on" in out, out
