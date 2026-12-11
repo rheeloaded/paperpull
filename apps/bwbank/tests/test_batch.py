@@ -198,6 +198,40 @@ def test_a_file_that_unpacks_to_less_than_its_list_says_is_not_kept(tmp_path):
         site.check_zip(path)
 
 
+def test_an_end_record_that_counts_more_files_than_the_list_holds_is_not_kept(tmp_path):
+    import struct
+    path = _zip(tmp_path, ["a.pdf"])
+    raw = bytearray(path.read_bytes())
+    at = raw.rindex(b"PK\x05\x06")
+    struct.pack_into("<HH", raw, at + 8, 2, 2)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="own count"):
+        site.check_zip(path)
+
+
+def test_a_deflate_stream_cut_before_its_end_is_not_kept(tmp_path):
+    import struct
+    import zlib
+    body = b"%PDF-1.7 " * 20
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    cut = packer.compress(body) + packer.flush(zlib.Z_SYNC_FLUSH)
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("a.pdf", cut)
+    raw = bytearray(path.read_bytes())
+    crc = zlib.crc32(body)
+    for head, kind, crc_at, size_at in ((b"PK\x03\x04", 8, 14, 22), (b"PK\x01\x02", 10, 16, 24)):
+        at = raw.index(head)
+        struct.pack_into("<H", raw, at + kind, 8)
+        struct.pack_into("<I", raw, at + crc_at, crc)
+        struct.pack_into("<I", raw, at + size_at, len(body))
+    path.write_bytes(bytes(raw))
+    with ZipFile(path) as archive:
+        assert archive.read("a.pdf") == body
+    with pytest.raises(site.PostboxError, match="does not end"):
+        site.check_zip(path)
+
+
 def test_a_locked_file_is_refused_in_fixed_words_that_never_name_it(tmp_path, capsys, caplog):
     import struct
     path = tmp_path / "batch.zip"

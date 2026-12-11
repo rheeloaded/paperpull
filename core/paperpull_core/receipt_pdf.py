@@ -1152,6 +1152,9 @@ def _list_zip(zip_path):
         if len(listed) > _intake.ZIP_MEMBERS:
             return [], ("The downloaded archive listed %d files, more than PaperPull "
                         "opens" % len(listed))
+        if _declared_entries(z) != len(listed):
+            return [], ("The downloaded archive's list of files did not match its "
+                        "own count of them")
         files = [i for i in listed if not i.is_dir()]
         if any(i.flag_bits & 0x1 for i in files):
             return [], "The downloaded archive held a file locked with a password"
@@ -1206,6 +1209,50 @@ def _unpacks_to_what_it_said(z, info) -> str:
         return "A file in the downloaded archive did not pass its own check"
     if got != info.file_size:
         return "A file in the downloaded archive unpacked to less than it said"
+    if info.compress_type == zipfile.ZIP_DEFLATED:
+        return _packed_whole(z, info, limit)
+    return ""
+
+
+def _declared_entries(z) -> int:
+    """How many files the archive's end record says it lists, ZIP64 included."""
+    import zipfile
+    z.fp.seek(0)
+    end = zipfile._EndRecData(z.fp)
+    return int(end[zipfile._ECD_ENTRIES_TOTAL]) if end else -1
+
+
+def _packed_whole(z, info, limit: int) -> str:
+    """Why a deflated file's packed bytes are not a whole DEFLATE stream that
+    unpacks to the size it said, or "". zipfile does not look for the end of
+    the stream, so one cut short that still unpacks to all of it is read as
+    whole. The packed bytes are read from where the file's own header says
+    they begin, a piece at a time, into intake.inflate_raw_count."""
+    import struct
+    fp = z.fp
+    fp.seek(info.header_offset)
+    head = fp.read(30)
+    if len(head) < 30 or head[:4] != b"PK\x03\x04":
+        return "A file in the downloaded archive did not pass its own check"
+    name, extra = struct.unpack("<HH", head[26:30])
+    fp.seek(info.header_offset + 30 + name + extra)
+
+    def pieces():
+        left = info.compress_size
+        while left > 0:
+            piece = fp.read(min(1 << 20, left))
+            if not piece:
+                return
+            left -= len(piece)
+            yield piece
+
+    count, whole = _intake.inflate_raw_count(pieces(), limit)
+    if count > limit:
+        return "A file in the downloaded archive unpacked to more than it said"
+    if count != info.file_size:
+        return "A file in the downloaded archive unpacked to less than it said"
+    if not whole:
+        return "A file in the downloaded archive was packed in a stream that does not end"
     return ""
 
 
