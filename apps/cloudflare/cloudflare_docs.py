@@ -357,7 +357,8 @@ class App:
             print("Cloudflare signed out before the invoice list could be read.")
             raise SystemExit(0)
         except site.ListStopped as stop:
-            self.write_failure("read the invoice list", "the invoice list did not answer")
+            self.write_failure("read the invoice list", "the invoice list did not answer",
+                               stop=stop)
             print(f"Cloudflare invoice discovery stopped. {stop}")
             raise SystemExit(0)
         for r in docs:
@@ -504,7 +505,8 @@ class App:
     def list_changed(self, stop) -> None:
         """Leave the invoice pending when the list or session needs attention."""
         log.info("Cloudflare invoice download stopped before the selected document was saved")
-        self.write_failure("read the invoices list again", "the invoices list did not answer")
+        self.write_failure("read the invoices list again", "the invoices list did not answer",
+                           stop=stop)
         listing.read_again_stopped(self, (
             f"Cloudflare invoice download stopped. {stop}"))
 
@@ -787,7 +789,7 @@ class App:
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
-                      postmortem: dict = None) -> None:
+                      postmortem: dict = None, stop=None) -> None:
         """What the page looked like when this went wrong, to a file.
 
         Written without anybody having to know to ask for it, because a
@@ -799,7 +801,12 @@ class App:
         is still sitting on the thing that broke."""
         if self.stats.get("failure_files"):
             return
-        extra = {"postmortem": postmortem} if postmortem else None
+        extra = {"postmortem": postmortem} if postmortem else {}
+        # Which check stopped the list, in this app's own words, and the
+        # HTTP status of the answer that stopped it, never the answer (#297).
+        if isinstance(stop, site.ListStopped):
+            extra["list_stop"] = {"kind": stop.kind, "status": stop.status}
+        extra = extra or None
         # A checkpoint at the moment it gave up. It is also what makes the
         # journal when nothing had written to it yet, and every tester file
         # sent in on 2026-09-25 came back without one for that reason.

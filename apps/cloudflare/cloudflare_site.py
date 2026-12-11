@@ -53,7 +53,21 @@ class SessionExpired(RuntimeError):
 
 
 class ListStopped(RuntimeError):
-    """The selected account's invoice list could not be read to its end."""
+    """The selected account's invoice list could not be read to its end.
+
+    `kind` names the check that stopped it in a few lowercase words of this
+    file's own, and `status` the HTTP status of the answer that stopped it,
+    if one did. A failure file carries both and nothing else (#297)."""
+
+    kind = "stopped"
+    status = None
+
+    def __init__(self, message: str = "", *, kind: str = "", status=None):
+        super().__init__(message)
+        if kind:
+            self.kind = kind
+        if type(status) is int:
+            self.status = status
 
 
 @dataclass(frozen=True)
@@ -168,7 +182,7 @@ def _answers_signed_out(response) -> bool:
 
 def _history_page(page, account: str, page_number: int) -> tuple[list, bool]:
     if _account(page.url) != account:
-        raise ListStopped("The selected Cloudflare account changed.")
+        raise ListStopped("The selected Cloudflare account changed.", kind="account changed")
     response = None
     endpoint = f"{BASE}/api/v4/accounts/{account}/billing/history"
     try:
@@ -178,32 +192,44 @@ def _history_page(page, account: str, page_number: int) -> tuple[list, bool]:
         if response.status == 401:
             raise SessionExpired()
         if response.status == 429:
-            raise ListStopped("Cloudflare is limiting invoice requests. Try again later.")
+            raise ListStopped("Cloudflare is limiting invoice requests. Try again later.",
+                              kind="rate limited", status=429)
         if response.status == 403 and _answers_signed_out(response):
             raise SessionExpired()
         if response.status == 403:
             raise ListStopped("Cloudflare refused the invoice history. The signed-in user may "
-                              "not have billing access to this account")
+                              "not have billing access to this account",
+                              kind="history refused", status=403)
         if response.status != 200:
-            raise ListStopped("Cloudflare did not answer the invoice history request")
+            raise ListStopped("Cloudflare did not answer the invoice history request",
+                              kind="history not answered", status=response.status)
         data = whole_json(json.loads(intake.text_of(response, limit=LIST_BYTES)))
         rows, info = data.get("result"), data.get("result_info")
         if (data.get("success") is not True or not isinstance(rows, list)
                 or not isinstance(info, dict) or type(info.get("next_page")) is not bool):
-            raise ListStopped("Cloudflare did not return a readable invoice history")
+            raise ListStopped("Cloudflare did not return a readable invoice history",
+                              kind="history not readable", status=200)
         returned_page = info.get("page")
         # The dashboard can omit pagination metadata on its empty first page.
         empty_history = page_number == 1 and not rows and not info["next_page"]
         if ((type(returned_page) is not int or returned_page != page_number)
                 and not (empty_history and returned_page is None)):
-            raise ListStopped("Cloudflare returned a different or incomplete invoice history page")
+            raise ListStopped("Cloudflare returned a different or incomplete invoice history page",
+                              kind="history page not the one asked")
         if not rows and info["next_page"]:
-            raise ListStopped("Cloudflare returned a different or incomplete invoice history page")
+            raise ListStopped("Cloudflare returned a different or incomplete invoice history page",
+                              kind="history page empty with more")
         return rows, info["next_page"]
     except (SessionExpired, ListStopped):
         raise
     except Exception:
-        raise ListStopped("Cloudflare did not return a readable invoice history") from None
+        # No answer at all, a request that failed on its way, is told apart
+        # from an answer that came back and could not be read.
+        if response is None:
+            raise ListStopped("Cloudflare did not answer the invoice history request",
+                              kind="history request failed") from None
+        raise ListStopped("Cloudflare did not return a readable invoice history",
+                          kind="history not readable", status=response.status) from None
     finally:
         if response is not None:
             response.dispose()
@@ -212,7 +238,8 @@ def _history_page(page, account: str, page_number: int) -> tuple[list, bool]:
 def _invoices(page) -> tuple[str, dict[str, Invoice]]:
     account = _account(page.url)
     if not account:
-        raise ListStopped("Open Invoices and documents for your Cloudflare account.")
+        raise ListStopped("Open Invoices and documents for your Cloudflare account.",
+                          kind="no account open")
     tag = _tag(account)
     invoices = {}
     seen = []
@@ -223,7 +250,8 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
         added = 0
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("type"), str):
-                raise ListStopped("Cloudflare returned an unrecognized billing row")
+                raise ListStopped("Cloudflare returned an unrecognized billing row",
+                                  kind="billing row not read")
             if row["type"] != "invoice":
                 continue
             source = row.get("source")
@@ -234,35 +262,41 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
                 legacy += 1
                 continue
             if source != "stripe":
-                raise ListStopped("Cloudflare returned an invoice with an unrecognized billing source")
+                raise ListStopped("Cloudflare returned an invoice with an unrecognized billing source",
+                                  kind="billing source not read")
             invoice_id, number, occurred = (row.get(k) or "" for k in ("invoice_id", "receipt_id", "occurred_at"))
             if (not isinstance(invoice_id, str) or not INVOICE_ID.fullmatch(invoice_id)
                     or not isinstance(number, str)
                     or not RECEIPT_NUMBER.fullmatch(number) or not isinstance(occurred, str)):
-                raise ListStopped("Cloudflare returned an unrecognized invoice")
+                raise ListStopped("Cloudflare returned an unrecognized invoice",
+                                  kind="invoice not read")
             try:
                 date = datetime.fromisoformat(occurred.replace("Z", "+00:00")).date().isoformat()
             except ValueError:
-                raise ListStopped("Cloudflare returned an unrecognized invoice date") from None
+                raise ListStopped("Cloudflare returned an unrecognized invoice date",
+                                  kind="invoice date not read") from None
             key = _tag(f"{tag}:{invoice_id.lower()}")
             invoice = Invoice(invoice_id.lower(), number, date)
             if key in invoices and invoices[key] != invoice:
-                raise ListStopped("Cloudflare returned conflicting records for an invoice")
+                raise ListStopped("Cloudflare returned conflicting records for an invoice",
+                                  kind="invoice records conflict")
             if key not in invoices:
                 invoices[key] = invoice
                 added += 1
         # Detect the API returning the previous page again even if it claims
         # to be the last one, before treating the archive as fully listed.
         if rows and not added and rows in seen:
-            raise ListStopped("Cloudflare repeated an invoice history page")
+            raise ListStopped("Cloudflare repeated an invoice history page",
+                              kind="history page repeated")
         if not has_next:
             if _account(page.url) != account:
-                raise ListStopped("The selected Cloudflare account changed.")
+                raise ListStopped("The selected Cloudflare account changed.", kind="account changed")
             _RUN.update(page=page, account=tag, invoices=invoices, legacy=legacy)
             return tag, invoices
         seen.append(rows)
         page.wait_for_timeout(350)
-    raise ListStopped("Cloudflare invoice history exceeded the page limit")
+    raise ListStopped("Cloudflare invoice history exceeded the page limit",
+                      kind="too many pages")
 
 
 def collect_download_docs(page) -> list[RawDoc]:
@@ -300,7 +334,8 @@ def _fetch_invoice(page, selected: str, invoice_id: str) -> bytes:
         if response.status in (401, 403):
             raise SessionExpired()
         if response.status == 429:
-            raise ListStopped("Cloudflare is limiting invoice requests. Try again later.")
+            raise ListStopped("Cloudflare is limiting invoice requests. Try again later.",
+                              kind="rate limited", status=429)
         content_type = response.headers.get("content-type", "").split(";", 1)[0].lower().strip()
         if response.status != 200 or content_type != "application/pdf":
             raise SessionExpired()
@@ -335,7 +370,8 @@ def _refuse(why: str) -> bool:
 def download_bill(page, date: str, out_path: Path, *, account: str, document_id: str) -> bool:
     _REFUSAL["why"] = ""
     if not account or account_tag(page) != account:
-        raise ListStopped("Reopen the Cloudflare account that owns this invoice.")
+        raise ListStopped("Reopen the Cloudflare account that owns this invoice.",
+                          kind="other account open")
     if _RUN.get("page") is not page or _RUN.get("account") != account:
         _invoices(page)
     invoice = _RUN["invoices"].get(document_id)
@@ -343,7 +379,7 @@ def download_bill(page, date: str, out_path: Path, *, account: str, document_id:
         return _refuse("gone")
     selected = _account(page.url)
     if not selected or _tag(selected) != account:
-        raise ListStopped("The selected Cloudflare account changed.")
+        raise ListStopped("The selected Cloudflare account changed.", kind="account changed")
     try:
         data = _fetch_invoice(page, selected, invoice.invoice_id)
     except SessionExpired:

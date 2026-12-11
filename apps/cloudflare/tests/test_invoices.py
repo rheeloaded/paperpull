@@ -653,3 +653,60 @@ def test_login_says_signed_out_only_on_the_signed_out_code(tmp_path, monkeypatch
     app.cmd_login()
     out = capsys.readouterr().out
     assert said in out and not_said not in out and "Success" not in out, out
+
+
+# -- #297: a failure file names the check that stopped the list ----------
+
+def _failing_get(url, **kw):
+    raise RuntimeError("net::ERR_SYNTHETIC https://dash.cloudflare.com/" + ACCOUNT)
+
+
+@pytest.mark.parametrize("status, body, kind", [
+    (302, b"", "history not answered"),
+    (500, b"<html>error</html>", "history not answered"),
+    (403, b"<html>Forbidden</html>", "history refused"),
+    (429, b"", "rate limited"),
+    (200, b"<html>not json</html>", "history not readable"),
+    (200, json.dumps({"success": False, "result": None}).encode(), "history not readable"),
+])
+def test_each_stop_of_the_history_names_its_check_and_status(status, body, kind):
+    page = _answering(Page(), status, body)
+    with pytest.raises(site.ListStopped) as stop:
+        site.collect_download_docs(page)
+    assert (stop.value.kind, stop.value.status) == (kind, status)
+
+
+def test_a_history_request_that_failed_on_its_way_is_told_apart():
+    page = Page()
+    page.context = SimpleNamespace(request=SimpleNamespace(get=_failing_get))
+    with pytest.raises(site.ListStopped) as stop:
+        site.collect_download_docs(page)
+    assert (stop.value.kind, stop.value.status) == ("history request failed", None)
+
+
+def test_every_stop_of_the_list_has_a_kind_of_its_own_words():
+    import ast
+    from paperpull_core import failure
+    tree = ast.parse(Path(site.__file__).read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", "") == "ListStopped"]
+    assert len(calls) >= 20
+    for call in calls:
+        kind = [k.value for k in call.keywords if k.arg == "kind"]
+        assert kind and isinstance(kind[0], ast.Constant), ast.unparse(call)
+        assert failure._only_safe(kind[0].value) == kind[0].value
+
+
+def test_a_discover_failure_file_says_which_check_stopped_the_list(tmp_path, monkeypatch, capsys):
+    app = _app(tmp_path, monkeypatch)
+    page = _answering(Page(), 302, b"")
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    assert "discovery stopped" in capsys.readouterr().out
+    files = list(Path(app.paths.diagnostics).glob("failure-*.json"))
+    assert len(files) == 1
+    text = files[0].read_text(encoding="utf-8")
+    report = json.loads(text)
+    assert report["extra"]["list_stop"] == {"kind": "history not answered", "status": 302}
+    assert ACCOUNT not in text

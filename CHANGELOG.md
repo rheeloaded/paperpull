@@ -23,6 +23,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   through a download run failed every document after it, one by one. The
   run now stops at the first, keeps what it saved, and leaves the rest for
   Resume.
+- **A Cloudflare list that stops now says which check stopped it (#297,
+  thanks @alfiro).** Every stop of the invoice list wrote the same reason
+  to its failure file, "the invoice list did not answer", so a file sent in
+  could not tell a refused or redirected history apart from an answer that
+  could not be read or a row the app does not know. The failure file now
+  names the check in the app's own words, with the HTTP status of the
+  answer that stopped it, never the answer itself. Every check stays as
+  strict as before.
 
 ## [0.75.0] - 2026-12-08
 
