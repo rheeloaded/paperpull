@@ -65,6 +65,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **The Mac's update log names no folder when a swap fails (#273).** When
+  the app could not be moved aside or put back, or macOS would not open
+  it, update.log kept the error mv, rm or open printed, which names the
+  app's full path and with it the Mac user name. Only PaperPull's own
+  lines reach the log now, each failure with its reason by kind, such as
+  "permission was denied" or "the disk is full". When the old app could
+  not be put back, the log also says how to show the hidden
+  .PaperPull.old.app in Finder and to rename it PaperPull.app.
 - **Consorsbank reads an Online-Archiv whose document ids are long or
   hold a period (#178, thanks @MelleD).** On 0.75.0 a tester's list
   stopped with "id not read": every id ran past 64 characters and held

@@ -507,8 +507,24 @@ SWAP_SCRIPT = r"""#!/bin/bash
 # Arguments: panel pid, installed app, staged app, backup path, log file.
 PID="$1"; OLD="$2"; NEW="$3"; BAK="$4"; LOG="$5"
 mkdir -p "$(dirname "$LOG")"
-exec >>"$LOG" 2>&1
+# Only this script's own lines reach the log. What mv, rm or open print on
+# their own names the app's full path, which holds the Mac user name (#273),
+# so each failure is said in PaperPull's words, with its reason by kind.
+exec >>"$LOG" 2>/dev/null
 echo "== $(date) update starting"
+why() {  # the kind of an error a command printed, never its words
+  case "$1" in
+    *"Operation not permitted"*) echo "macOS did not permit it" ;;
+    *"Permission denied"*) echo "permission was denied" ;;
+    *"No space left"*) echo "the disk is full" ;;
+    *"Read-only file system"*) echo "the disk is read-only" ;;
+    *"Resource busy"*|*"Device busy"*) echo "a file was in use" ;;
+    *"No such file"*) echo "it was not there" ;;
+    *"File exists"*|*"Directory not empty"*) echo "something was already in its place" ;;
+    "") echo "no reason was given" ;;
+    *) echo "a reason PaperPull does not know" ;;
+  esac
+}
 version_of() {  # a bundle's CFBundleShortVersionString (build_macos writes XML), or unknown
   v="$(sed -n '/<key>CFBundleShortVersionString<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;q;}' "$1/Contents/Info.plist" 2>/dev/null)"
   echo "${v:-unknown}"
@@ -529,28 +545,32 @@ if alive; then
   [ -n "$HERE" ] && rm -rf "$HERE"
   exit 1
 fi
-rm -rf "$BAK"
-if mv "$OLD" "$BAK"; then
-  if mv "$NEW" "$OLD"; then
-    rm -rf "$BAK"
+rm -rf "$BAK" 2>/dev/null
+if err="$(mv "$OLD" "$BAK" 2>&1)"; then
+  if err="$(mv "$NEW" "$OLD" 2>&1)"; then
+    rm -rf "$BAK" 2>/dev/null
     echo "replaced, the app is now $(version_of "$OLD")"
   else
-    rm -rf "$NEW"
-    if mv "$BAK" "$OLD"; then
-      echo "could not put the new app in place, the old one is back"
+    echo "could not put the new app in place, since $(why "$err")"
+    rm -rf "$NEW" 2>/dev/null
+    if err="$(mv "$BAK" "$OLD" 2>&1)"; then
+      echo "the old one is back"
     else
-      echo "could not put the new app in place, and the old one could not be put back, it is beside it as $(basename "$BAK")"
+      echo "the old one could not be put back either, since $(why "$err")"
+      echo "it is kept beside where the app was, as $(basename "$BAK")"
+      echo "Finder hides a name that starts with a dot. In that folder press Command-Shift-. (period)"
+      echo "to show it, then rename it PaperPull.app"
     fi
   fi
 else
-  rm -rf "$NEW"
-  echo "could not move the installed app aside, nothing changed"
+  echo "could not move the installed app aside, since $(why "$err"), nothing changed"
+  rm -rf "$NEW" 2>/dev/null
 fi
 if [ -d "$OLD" ]; then
-  if open "$OLD"; then  # macOS took the request, which is all open can say
+  if err="$(open "$OLD" 2>&1)"; then  # macOS took the request, which is all open can say
     echo "asked macOS to open $(version_of "$OLD")"
   else
-    echo "macOS would not open the app, open it from Applications"
+    echo "macOS would not open the app, since $(why "$err"), open it from Applications"
   fi
 fi
 [ -n "$HERE" ] && rm -rf "$HERE"
