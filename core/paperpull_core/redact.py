@@ -80,6 +80,11 @@ _MASKED_TAIL_RE = re.compile(r"([.*•xX]{2,}[\s)\]-]{0,3})\d{2,}")
 # the file. A tester found his in one (#35).
 _PRIVATE_WORDS: list = []
 
+# The uncommon words of names the person typed that become part of a file
+# name (set_private_alias_words). Kept apart from the owner's, which the
+# orchestrator replaces for every survey and recording.
+_ALIAS_WORDS: list = []
+
 # Titles and suffixes are not names, and redacting them would turn every
 # "Jr" and "II" on the page into [name].
 _NOT_A_NAME = {"mr", "mrs", "ms", "dr", "jr", "sr", "ii", "iii"}
@@ -99,10 +104,36 @@ def set_private_words(words) -> None:
                 _PRIVATE_WORDS.append(part)
 
 
+def set_private_alias_words(names) -> None:
+    """The words of names the person typed that a file name carries, a
+    kind_aliases name say, kept out of a diagnostic file as the owner's name
+    is. Each name is split on every character that is no letter or digit, and
+    each word of two characters or more that is not a common word (words.KNOWN
+    and words.KINDS) is held. A common word, Receipt or Steps or recording,
+    says nothing about anyone and may be a key or a value of ours, so it is
+    left as it is. Passing none clears them."""
+    from .words import KINDS, KNOWN
+    new: list = []
+    for name in names or []:
+        for part in re.split(r"[\W_]+", str(name or "")):
+            if (len(part) >= 2 and part.lower() not in _NOT_A_NAME
+                    and part.lower() not in KNOWN and part.lower() not in KINDS
+                    and part not in new):
+                new.append(part)
+    _ALIAS_WORDS[:] = new
+
+
 def private_words() -> list:
-    """What set_private_words is currently holding. For tests and for an
-    app that wants to say in its own output how many it is guarding."""
+    """What set_private_words is currently holding, the owner's. For tests
+    and for an app that merges more into it (set_private_words(private_words()
+    + new)), which must never carry an alias word into the owner's list."""
     return list(_PRIVATE_WORDS)
+
+
+def alias_words() -> list:
+    """What set_private_alias_words is holding, the uncommon words of the
+    names given to kinds. words.shape and redact take these with the owner's."""
+    return list(_ALIAS_WORDS)
 
 
 def redact(text: str) -> str:
@@ -113,7 +144,7 @@ def redact(text: str) -> str:
     text = _PATH_TOKEN_RE.sub("...", text)
     text = _MONEY_RE.sub("$x.xx", text)
     text = _MASKED_TAIL_RE.sub(lambda m: m.group(1) + "####", text)
-    for word in _PRIVATE_WORDS:
+    for word in _PRIVATE_WORDS + _ALIAS_WORDS:
         text = re.sub(re.escape(word), "[name]", text, flags=re.I)
     return _ID_RE.sub(lambda m: "#" * len(m.group(0)), text)
 

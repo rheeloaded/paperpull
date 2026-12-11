@@ -213,3 +213,156 @@ def test_an_import_takes_no_kind_map_a_run_would_refuse(tmp_path, kinds):
     assert migrate.settings_to_apply(install, {}, {"kind_aliases": kinds},
                                      left_out=left_out) == {}
     assert left_out == (["kind_aliases"] if kinds else [])
+
+
+# -- what review of #300 found -----------------------------------------------------
+
+SECRET = "Family reimbursement 4821"
+
+
+def test_an_alias_never_reaches_a_failure_file_or_a_shaped_name(tmp_path):
+    """The uncommon words of a name of the person's own are kept out of what
+    is shared as the owner's name is, and a common one, Family, is not."""
+    from paperpull_core import redact, words
+    load(tmp_path, {"Receipt": SECRET}, filename_pattern=naming.DEFAULT_RECEIPTS)
+    name = storage.build_pdf_filename(DATE, "Coffee", "Receipt", record={"date": DATE})
+    assert SECRET in str(name)
+    for text in (str(name), "saved " + str(name), SECRET.upper()):
+        shaped = words.shape_name(text)
+        for part in ("reimbursement", "4821"):
+            assert part in text.lower() or part in text
+            assert part not in shaped.lower(), shaped
+    assert "reimbursement" not in redact.redact("file " + str(name)).lower()
+    assert redact.redact("a REIMBURSEMENT b") == "a [name] b"
+
+
+def test_an_alias_does_not_reach_a_failure_file(tmp_path):
+    """A plain-words value is one _only_safe keeps, so only the alias's
+    registration keeps its word out of the file."""
+    from paperpull_core.failure import write_failure
+    load(tmp_path, {"Receipt": "Family reimbsxyzzy"}, filename_pattern=naming.DEFAULT_RECEIPTS)
+    path = write_failure(tmp_path / "diag", "run", "save a file", reason="x",
+                         extra={"saved": "saved reimbsxyzzy"}, provider="Testco")
+    text = Path(path).read_text(encoding="utf-8")
+    assert "saved" in text.lower()
+    assert "reimbsxyzzy" not in text.lower()
+
+
+def test_the_alias_is_forgotten_with_the_map(tmp_path):
+    from paperpull_core import redact
+    load(tmp_path, {"Receipt": SECRET}, filename_pattern=naming.DEFAULT_RECEIPTS)
+    assert "reimbursement" in redact.alias_words()
+    assert "Family" not in redact.alias_words()
+    naming.set_kind_aliases({})
+    assert redact.alias_words() == []
+
+
+def test_a_name_in_an_alias_is_shaped_everywhere_and_a_common_word_stays():
+    from paperpull_core import redact, words
+    naming.set_kind_aliases({"receipt": "Müller Familie"})
+    assert "Müller" in redact.alias_words() and "Familie" in redact.alias_words()
+    assert words.shape("the Müller and") == "the aaaaaa and"
+    assert words.shape("the Family and") == "the Family and"
+    naming.set_kind_aliases({"receipt": "Reimb4821"})
+    import json as _json
+    assert words.shape_name("x Reimb4821 y.pdf") == "a aaaaa9999 a.pdf"
+    assert "reimb" not in _json.dumps(words.shape_tree({"f": "Reimb4821.pdf"})).lower()
+    assert redact.redact("see reimb4821") == "see [name]"
+
+
+def test_the_words_of_an_alias_are_split_on_every_mark():
+    from paperpull_core import redact
+    naming.set_kind_aliases({"receipt": "Bryanfamily-Reimb_Xyzzy.Plugh/Receipt"})
+    assert redact.alias_words() == ["Bryanfamily", "Reimb", "Xyzzy", "Plugh"]
+
+
+def test_a_hyphenated_alias_of_common_words_is_left_as_it_is():
+    from paperpull_core import words
+    naming.set_kind_aliases({"receipt": "Receipt-Invoice"})
+    assert words.shape("the Receipt-Invoice and") == "the Receipt-Invoice and"
+
+
+@pytest.mark.parametrize("alias", ["recording", "Steps", "paperpull", "kind", "requests"])
+def test_an_alias_never_changes_a_key_or_value_a_recording_needs(alias, tmp_path):
+    """Run through a full recording, written and read back by
+    tools/read_recording.py, as a report of ours is."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import read_recording
+    from paperpull_core import words
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_a_recording_keeps_no_word_off_the_list import click, recording
+    naming.set_kind_aliases({"receipt": alias})
+    rec, page = recording()
+    click(page, "Download")
+    report = rec.stop()
+    out = tmp_path / "recording.json"
+    words.write_shaped(out, report, full_list=True)
+    back = read_recording.load(out)
+    assert back["kind"] == "paperpull-recording"
+    assert set(back) == set(report)
+    assert read_recording.steps_of(back)
+    assert set(back["steps"][0]) == set(report["steps"][0])
+
+
+@pytest.mark.parametrize("alias", ["Beleg (1 of 2)", "Beleg (2 OF 3) x", "(1 of 1)"])
+def test_an_alias_holding_a_part_marker_is_refused(alias):
+    kinds, entry, why = naming.read_kind_aliases({"Receipt": alias})
+    assert kinds == {} and entry == 1 and "part marker" in why, why
+
+
+def test_a_refused_marker_is_the_one_rename_reads_and_a_plain_alias_survives_it(tmp_path):
+    from paperpull_core import renaming
+    load(tmp_path, {"Receipt": "Beleg (nr 2)"}, filename_pattern=naming.DEFAULT_RECEIPTS)
+    name = str(storage.build_pdf_filename(DATE, "Coffee", "Receipt", record={"date": DATE}))
+    assert name.endswith("Beleg (nr 2).pdf")
+    assert renaming._part_of({"PDF Filename": name}) is None
+    assert renaming._PART is naming.PART_MARKER
+    misread = "%s Coffee Beleg (1 of 2).pdf" % DATE
+    assert renaming._part_of({"PDF Filename": misread}) == (1, 2)
+
+
+def test_an_account_alias_may_hold_what_reads_as_a_part_marker():
+    aliases, entry, why = naming.read_account_aliases({"checking": "Reserve (1 of 2)"})
+    assert why == "" and aliases, (entry, why)
+
+
+
+
+def test_an_alias_word_among_the_apps_own_words_is_not_hidden():
+    from paperpull_core import words
+    naming.set_kind_aliases({"receipt": "Kroger Beleg"})
+    own = words.words_for("Kroger")
+    assert words.shape("a kroger.com page", own) == "a kroger.com page"
+    assert words.shape("a Beleg page", own) == "a aaaaa page"
+    assert words.shape("a kroger.com page") != "a kroger.com page"
+
+
+def test_a_merge_through_private_words_never_copies_an_alias_word_over(tmp_path):
+    from paperpull_core import redact
+    redact.set_private_words(["June Price"])
+    naming.set_kind_aliases({"receipt": "Reimbsxyzzy"})
+    redact.set_private_words(redact.private_words() + ["Merged"])
+    assert redact.private_words() == ["June", "Price", "Merged"]
+    assert redact.alias_words() == ["Reimbsxyzzy"]
+    naming.set_kind_aliases({"receipt": "Other"})
+    redact.set_private_words(redact.private_words() + ["More"])
+    assert "Reimbsxyzzy" not in redact.private_words() + redact.alias_words()
+    naming.set_kind_aliases({})
+    assert redact.alias_words() == []
+    redact.set_private_words([])
+
+
+def test_a_refused_map_leaves_no_alias_word_behind(tmp_path):
+    from paperpull_core import redact
+    load(tmp_path, {"Receipt": "Reimbsxyzzy"})
+    assert redact.alias_words() == ["Reimbsxyzzy"]
+    with pytest.raises(SystemExit):
+        load(tmp_path, {"Receipt": "Reimbsxyzzy", "Invoice": "reimbsxyzzy"})
+    assert redact.alias_words() == []
+
+
+@pytest.mark.parametrize("alias", ["1 of 2", "12 OF 30"])
+def test_an_alias_that_is_itself_a_part_is_refused(alias):
+    kinds, entry, why = naming.read_kind_aliases({"Receipt": alias})
+    assert kinds == {} and entry == 1 and "part" in why, why
+    assert naming.read_account_aliases({"checking": alias})[2] == ""

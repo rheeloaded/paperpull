@@ -138,6 +138,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   that fails names no file. What a run prints is held to the same rule, so a failed download
   or a browser that would not start says the kind of error and no text.
 
+- **A kind name of your own stays out of what you share, and cannot be
+  mistaken for a part (#300, thanks @MelleD, who asked for it).** A
+  `kind_aliases` name is text you typed that becomes part of every file
+  name, and a run prints file names, so it now gets the protection the
+  owner's name has: the words of it that are not common words are kept
+  out of failure files, diagnostic files and recordings, and a common word
+  such as Receipt stays as it is. A name holding what reads as a part
+  marker, `Beleg (1 of 2)` say, is refused with the entry said by its
+  place, since Rename would take it for one file of several and add
+  another. The File names preview under the default pattern now shows the
+  name Rename would propose with the alias, not the name the file has.
 - **Strike has a setting for an account with no tax section (#305, thanks
   @OberstK).** On 0.75.0 an account Strike lists no tax forms for, as a
   European account has none, saved every statement and then ended each run
