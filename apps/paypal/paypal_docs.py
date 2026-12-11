@@ -906,6 +906,8 @@ class App:
             view.verified = True
             return view
         probe = site.open_reports(page)
+        if not probe.listed:
+            raise site.why_unlisted(page, probe)
         if not (probe.listed and site.read_through(page, probe)
                 and not site.listing_of(probe).unread):
             raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen)
@@ -942,6 +944,11 @@ class App:
         # against those either side ending on other days.
         rivals = same_day or near
         request, why = site.statement_request(page, ref, view, rivals=rivals)
+        if request is None and view.more is True:
+            # The statement is not on the pages read, and the list says more
+            # follow that could not be paged to, so it is not known to be
+            # missing. The run stops with its record as it was.
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen)
         if request is None:
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
                          notes="Not pressed for, because %s" % why)

@@ -502,14 +502,25 @@ _FETCH_JS = r"""async (url) => {
 }"""
 
 
-def _get(page, url: str) -> dict:
-    """One GET from inside the page. A sign-in answer raises SessionExpired."""
+def _get(page, url: str, soft_403: bool = False) -> dict:
+    """One GET from inside the page. A sign-in answer raises SessionExpired.
+    With `soft_403` a 403 with an HTML body, answered on a signed-in
+    paypal.com page that is not a sign-in page, is returned for the caller
+    to read, since for the monthly list it says this account has none
+    (#284). A 401, and a 403 that lands on a sign-in page or is anything
+    else, is still a session that ended."""
     if not is_safe_url(url):
         raise ValueError("refusing to fetch off paypal.com: %r" % redact(url))
     if not on_myaccount(page):
         raise SessionExpired("the PayPal tab is not on a signed-in paypal.com page")
     r = intake.evaluate(page, _FETCH_JS, url)
     landed = urlparse(r.get("url") or url).path.lower()
+    if (soft_403 and r.get("status") == 403 and r.get("json") is None
+            and "json" not in str(r.get("ct") or "").lower()
+            and is_safe_url(r.get("url") or url)
+            and not any(m in landed for m in LOGIN_URL_MARKERS)
+            and on_myaccount(page) and not looks_signed_out(page)):
+        return r
     if (r.get("status") in (401, 403) or not is_safe_url(r.get("url") or url)
             or any(m in landed for m in LOGIN_URL_MARKERS)):
         raise SessionExpired("PayPal answered %s, which means the session has ended"
@@ -529,7 +540,7 @@ def goto_documents(page, fresh: bool = False) -> bool:
         page.goto(STATEMENTS_PAGE, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
     except Exception as e:
-        log.info("goto statements failed: %s", e)
+        log.info("goto statements failed: %s", type(e).__name__)
     return on_myaccount(page)
 
 
@@ -590,18 +601,16 @@ def unread_in(answer) -> int:
 
 
 def list_statements(page) -> List[dict]:
-    r = _get(page, LIST_API)
+    r = _get(page, LIST_API, soft_403=True)
     answer = r.get("json")
     status = r.get("status")
-    if status in LIST_ABSENT_STATUSES:
+    if status in LIST_ABSENT_STATUSES or status == 403:
         raise ListAbsent("PayPal has no monthly statements list for this account")
     if isinstance(status, int) and not 200 <= status < 300:
         raise ListRefused("PayPal answered the statements list with an error")
-    # Only a good answer with no statements field in it says the list is
-    # absent. An error answer, JSON body or not, was refused just above.
-    if isinstance(answer, dict) and "data" not in answer:
-        raise ListAbsent("PayPal's monthly statements list holds no statements field")
-    if not isinstance(answer, dict):
+    # Only a 404, a 410 and the 403 above say the list is absent. A good
+    # answer with no statements field in it is one this app cannot read.
+    if not isinstance(answer, dict) or "data" not in answer:
         raise ListRefused("PayPal answered the statements list with another page")
     if unread_in(answer):
         raise ListUnread("PayPal's monthly statements list holds a month this app could not read")
@@ -1270,7 +1279,7 @@ class Reports:
     @property
     def whole(self) -> bool:
         """Every page of the list was read, the last saying no more follow."""
-        return bool(self.pages) and self.more is False
+        return bool(self.pages) and self.more is False and self.unread == 0
 
     def take(self, got) -> int:
         """Add the answers a listener kept, and say how many were new pages.
@@ -1376,29 +1385,47 @@ def next_reports_page(page) -> bool:
     return False
 
 
-PRESS_JS = """(e) => ({tag: e.tagName.toLowerCase(), type: e.getAttribute('type'),
-  inForm: !!(e.form || e.closest('form')), formAttr: e.hasAttribute('form'),
-  href: typeof e.href === 'string' ? e.href : null})"""
+PRESS_JS = """(e) => {
+  const link = (a) => a ? {href: typeof a.href === 'string' ? a.href : null,
+                           ping: a.hasAttribute('ping')} : null;
+  return {tag: e.tagName.toLowerCase(), type: e.getAttribute('type'),
+          inForm: !!(e.form || e.closest('form')), formAttr: e.hasAttribute('form'),
+          own: e.tagName.toLowerCase() === 'a' ? link(e) : null,
+          outer: link(e.closest('a'))};
+}"""
+
+
+def _link_ok(link) -> bool:
+    """A link's destination, as the browser resolved it, is on a host this
+    app allows, and it sends no ping to anywhere."""
+    if link is None:
+        return True
+    if not isinstance(link, dict) or link.get("ping"):
+        return False
+    href = link.get("href")
+    return href in (None, "") or is_safe_url(str(href))
 
 
 def is_plain_press(el) -> bool:
     """Whether pressing a control only moves about the page, the one guard
     for every control this app presses on PayPal, the next-page control and
     a row's Download alike. Refused is a control that would submit a form:
-    a button whose type is not button, a missing one or reset or any value
-    a browser does not know all counting as submit, when it is inside a form
-    or has a form attribute, a submit or image input, and anything with a
-    form attribute. A link is refused unless the address the browser
-    resolved for it (its href property, which reads backslashes and extra
-    slashes as the browser does) is on a host this app allows
-    (is_safe_url). A control this cannot read is refused."""
+    a button whose type attribute, read as written, is not exactly button
+    (a missing one, submit, reset, spaces around it or any value a browser
+    does not know all count as submit) when it is inside a form, a submit or
+    image input, and anything with a form attribute. A link, or a control
+    inside a link, is refused unless the address the browser resolved for
+    it (its href property, which reads backslashes and extra slashes as the
+    browser does) is on a host this app allows (is_safe_url), and a link
+    with a ping attribute is refused. A control this cannot read is
+    refused."""
     try:
         got = el.evaluate(PRESS_JS)
     except Exception:
         return False
     if not isinstance(got, dict):
         return False
-    kind = str(got.get("type") or "").strip().lower()
+    kind = str(got.get("type") or "").lower()
     tag = str(got.get("tag") or "")
     if got.get("formAttr"):
         return False
@@ -1406,28 +1433,28 @@ def is_plain_press(el) -> bool:
         return False
     if tag == "button" and kind != "button" and got.get("inForm"):
         return False
-    href = got.get("href")
-    if href not in (None, ""):
-        return is_safe_url(str(href))
-    return True
+    return _link_ok(got.get("own")) and _link_ok(got.get("outer"))
 
 
 def is_next_page_control(old, careful) -> bool:
-    """Whether a control pages the list forward, by every name it carries,
-    its visible text, aria-label and title read the old way and read with
-    care (CAREFUL_JS). Each must say a page forward and nothing more, so
-    one that shows Next and is named Submit request is refused, and none
-    may name a word the guard forbids. A control that names nothing is
+    """Whether a control pages the list forward. What it says itself, its
+    visible text, aria-label and title, read the old way and read with care
+    (CAREFUL_JS), must each say a page forward and nothing more, so one that
+    shows Next and is named Submit request is refused. No name it answers
+    to, an icon's inside it included, may be one the guard forbids, but an
+    icon's name need not say next. A control that says nothing of its own is
     refused."""
     if not old or not careful:
         return False
-    names = list(old) + list(careful.get("named") or [])
+    own = [str(n) for n in old if str(n).strip()]
     if careful.get("shows"):
-        names.append(careful["shows"])
-    names = [str(n) for n in names if str(n).strip()]
-    if not names:
+        own.append(str(careful["shows"]))
+    own = [n for n in own if n.strip()]
+    if not own:
         return False
-    return all(is_next_control(n) and not _forbidden(n) for n in names)
+    named = [str(n) for n in careful.get("named") or []]
+    return (all(is_next_control(n) for n in own)
+            and not any(_forbidden(n) for n in own + named))
 
 
 def more_reports(page, view: Reports) -> bool:
