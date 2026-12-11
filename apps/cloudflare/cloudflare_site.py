@@ -301,6 +301,13 @@ def _invoices(page) -> tuple[str, dict[str, Invoice]]:
         if not has_next:
             if _account(page.url) != account:
                 raise ListStopped("The selected Cloudflare account changed.", kind="account changed")
+            if other and not invoices:
+                # Every invoice of a source this app does not know, and none
+                # it saves, reads more like Cloudflare naming its billing anew
+                # than like a second billing system, so the run stops rather
+                # than finish having saved nothing (#297).
+                raise ListStopped("Cloudflare returned no invoice of a billing source this app saves",
+                                  kind="billing source not read")
             _RUN.update(page=page, account=tag, invoices=invoices, legacy=legacy, other=other)
             return tag, invoices
         seen.append(rows)

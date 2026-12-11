@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cloudflare_docs as app_mod
 import cloudflare_site as site
+from paperpull_core import listing
 from paperpull_core.testkit import text_pdf
 
 ACCOUNT = "0" * 32
@@ -238,6 +239,16 @@ def test_an_unreadable_billing_source_still_stops_the_list(source):
     assert site.other_source_count() == 0
 
 
+def test_a_history_of_only_unknown_billing_sources_stops_the_list():
+    page = Page()
+    other = {"type": "invoice", "source": "stripe_v2"}
+    page.pages = {1: ([other, other], False)}
+    with pytest.raises(site.ListStopped) as stop:
+        site.collect_download_docs(page)
+    assert stop.value.kind == "billing source not read"
+    assert site.other_source_count() == 0
+
+
 def test_an_invoice_with_no_billing_source_still_stops_the_list():
     page = Page()
     row = entry(FIRST)
@@ -364,6 +375,8 @@ def test_invoices_of_another_billing_source_are_said_not_saved(tmp_path, monkeyp
     said = capsys.readouterr().out
     assert "2 Cloudflare invoices from a billing system PaperPull does not know" in said, said
     assert "paddle" not in said
+    # Every row was read and the ones left are said, so the list is whole.
+    assert listing.last(app) == listing.COMPLETE
 
 
 def test_one_invoice_of_another_billing_source_is_said_in_the_singular(tmp_path, monkeypatch, capsys):
