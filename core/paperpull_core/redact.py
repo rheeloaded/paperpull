@@ -113,20 +113,27 @@ def set_private_alias_words(names) -> None:
     says nothing about anyone and may be a key or a value of ours, so it is
     left as it is. Passing none clears them."""
     from .words import KINDS, KNOWN
-    _ALIAS_WORDS.clear()
+    new: list = []
     for name in names or []:
         for part in re.split(r"[\W_]+", str(name or "")):
             if (len(part) >= 2 and part.lower() not in _NOT_A_NAME
                     and part.lower() not in KNOWN and part.lower() not in KINDS
-                    and part not in _ALIAS_WORDS):
-                _ALIAS_WORDS.append(part)
+                    and part not in new):
+                new.append(part)
+    _ALIAS_WORDS[:] = new
 
 
 def private_words() -> list:
-    """What set_private_words and set_private_alias_words are currently
-    holding. For tests and for an app that wants to say in its own output
-    how many it is guarding."""
-    return list(_PRIVATE_WORDS) + list(_ALIAS_WORDS)
+    """What set_private_words is currently holding, the owner's. For tests
+    and for an app that merges more into it (set_private_words(private_words()
+    + new)), which must never carry an alias word into the owner's list."""
+    return list(_PRIVATE_WORDS)
+
+
+def alias_words() -> list:
+    """What set_private_alias_words is holding, the uncommon words of the
+    names given to kinds. words.shape and redact take these with the owner's."""
+    return list(_ALIAS_WORDS)
 
 
 def redact(text: str) -> str:

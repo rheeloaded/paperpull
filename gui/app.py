@@ -6003,21 +6003,20 @@ async def api_naming_preview(request: Request):
         # goes back to the folder of its kind, under the name it has.
         new = current if pattern or refused else str(r.get("pdf_filename") or "")
         if not pattern and kinds and not problem and kind == "receipts":
-            # Under the default a name is what the app built, which only
-            # a kind_aliases name changes (#300), so it is what Rename
-            # would propose for it, the stored name with its kind renamed.
+            # Under the default a name is what the app built, which only a
+            # kind_aliases name changes (#300), so only the kind word of the
+            # stored name is replaced, its part marker, order number and every
+            # other tail kept as they are.
             try:
-                # Where Rename finds it, before an order number too.
-                from paperpull_core import renaming
-                part = renaming._part_of({
-                    "PDF Filename": new,
-                    "Order or Receipt Number": str(r.get("order_number") or "")})
-                new = naming.preview(
-                    naming.DEFAULT_RECEIPTS, r, provider=provider,
-                    owner=(cfg.get("owner") or "") if cfg.get("owner_in_filename") else "",
-                    receipts=True,
-                    document_type=str(r.get("document_type") or "Receipt"),
-                    aliases=aliases, kinds=kinds, part=part)
+                named = str(r.get("document_type") or "Receipt")
+                alias = naming.kind_alias_of(named, kinds)
+                stem, dot, ext = new.rpartition(".")
+                if not dot:
+                    stem, ext = new, ""
+                hits = list(re.finditer(r"(?<!\w)%s(?!\w)" % re.escape(named), stem, re.I))
+                if alias != named and hits:
+                    h = hits[-1]
+                    new = stem[:h.start()] + alias + stem[h.end():] + (dot + ext if dot else "")
             except Exception:
                 new = current
         if pattern and not problem:

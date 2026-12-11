@@ -479,6 +479,9 @@ def _alias_problem(alias: str, kind: bool = False) -> str:
     if alias.split(".")[0].strip().upper() in _DEVICE_NAMES:
         return ("its name is one Windows keeps for a device, as it keeps CON, "
                 "COM1 or CONIN$, and no folder can have it there")
+    if kind and re.fullmatch(r"\d+ of \d+", alias, re.IGNORECASE):
+        return ("its name reads as a part, such as 1 of 2, and a pattern with ({kind}) "
+                "would make it a part marker Rename adds another to")
     if kind and PART_MARKER.search(alias):
         return ("its name holds a part marker such as (1 of 2), which Rename reads as "
                 "one file of several and would add another to")

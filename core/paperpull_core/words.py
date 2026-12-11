@@ -570,14 +570,23 @@ def words_for(provider: str = "", site=None) -> frozenset:
 
 
 @functools.lru_cache(maxsize=64)
-def _vocabulary(words: frozenset, private: tuple, base: frozenset = KNOWN) -> frozenset:
-    """The list, the app's own words, and never the owner's."""
-    return (base | words) - frozenset(private)
+def _vocabulary(words: frozenset, private: tuple, base: frozenset = KNOWN,
+                alias: tuple = ()) -> frozenset:
+    """The list, the app's own words, and never the owner's, nor the words of
+    a name the person gave a kind (redact.alias_words), except one that is
+    among the app's own words, the provider's name or its host, which the
+    app writes in every file it shares."""
+    return (base | words) - frozenset(private) - (frozenset(alias) - words)
 
 
 def _private() -> tuple:
     from .redact import private_words
     return tuple(sorted({w.lower() for w in private_words()}))
+
+
+def _alias() -> tuple:
+    from .redact import alias_words
+    return tuple(sorted({w.lower() for w in alias_words()}))
 
 
 # The only words of two letters a run may be split into. Any word of the
@@ -899,7 +908,7 @@ def _greeted(text: str) -> list:
 
 
 def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
-           base: frozenset = KNOWN) -> str:
+           base: frozenset = KNOWN, alias: tuple = ()) -> str:
     # One letter and nothing else is kept. It says nothing about anyone,
     # and it is what an element's tag (p, b, i) and a step's own key are.
     # Inside a longer string a letter alone is an initial, and is shaped.
@@ -907,7 +916,7 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
         return text.strip() if collapse else text
     text = _emails(text)
     text = _MONEY_RE.sub(AMOUNT, text)
-    vocab = _vocabulary(words, private, base)
+    vocab = _vocabulary(words, private, base, alias)
     # A greeting's name, a GUID, an identifier joined by - _ or . and a
     # base64 token are shaped whole, whatever their words. Marked once by
     # position, so a page of a thousand dates costs one pass rather than
@@ -951,8 +960,8 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
 
 @functools.lru_cache(maxsize=65536)
 def _shape_cached(text: str, words: frozenset, collapse: bool, private: tuple,
-                  base: frozenset = KNOWN) -> str:
-    return _shape(text, words, collapse, private, base)
+                  base: frozenset = KNOWN, alias: tuple = ()) -> str:
+    return _shape(text, words, collapse, private, base, alias)
 
 
 def shape(text, words: Iterable = (), *, collapse: bool = True) -> str:
@@ -961,7 +970,7 @@ def shape(text, words: Iterable = (), *, collapse: bool = True) -> str:
     text = "" if text is None else str(text)
     if not text:
         return ""
-    return _shape_cached(text, frozenset(words), collapse, _private())
+    return _shape_cached(text, frozenset(words), collapse, _private(), KNOWN, _alias())
 
 
 def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
@@ -973,7 +982,7 @@ def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
     text = "" if text is None else str(text)
     if not text:
         return ""
-    return _shape_cached(text, frozenset(words), collapse, _private(), KINDS)
+    return _shape_cached(text, frozenset(words), collapse, _private(), KINDS, _alias())
 
 
 def shape_name(name, words: Iterable = ()) -> str:

@@ -525,4 +525,36 @@ def test_the_default_preview_keeps_a_part_before_an_order_number(apps):
         "purchase_date": "2026-03-09", "summary": "Coffee", "order_number": "1234",
         "pdf_filename": "2026-03-09 Target Coffee Receipt (1 of 2) 1234.pdf"}}), encoding="utf-8")
     got = preview({"app": "target", "pattern": app_module._naming().DEFAULT_RECEIPTS})
-    assert got["names"][0]["new"] == "2026-03-09 Target Coffee Beleg (1 of 2).pdf", got
+    assert got["names"][0]["new"] == "2026-03-09 Target Coffee Beleg (1 of 2) 1234.pdf", got
+
+
+def test_two_same_day_receipts_keep_their_own_tails_in_the_default_preview(apps):
+    d = apps["target"]
+    written = cfg(d)
+    written["kind_aliases"] = {"Receipt": "Beleg"}
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    (tmp_out(d) / "progress.json").write_text(json.dumps({
+        "0": {"purchase_date": "2026-03-09", "summary": "Coffee", "order_number": "111",
+              "pdf_filename": "2026-03-09 Target Coffee Receipt.pdf"},
+        "1": {"purchase_date": "2026-03-09", "summary": "Coffee", "order_number": "1234",
+              "pdf_filename": "2026-03-09 Target Coffee Receipt 1234.pdf"},
+        "2": {"purchase_date": "2026-03-08", "summary": "Tea", "order_number": "5",
+              "pdf_filename": "2026-03-08 Target Tea.pdf"}}), encoding="utf-8")
+    got = preview({"app": "target", "pattern": app_module._naming().DEFAULT_RECEIPTS})
+    news = {n["current"]: n["new"] for n in got["names"]}
+    assert news["2026-03-09 Target Coffee Receipt.pdf"] == "2026-03-09 Target Coffee Beleg.pdf"
+    assert news["2026-03-09 Target Coffee Receipt 1234.pdf"] == \
+        "2026-03-09 Target Coffee Beleg 1234.pdf"
+    assert news["2026-03-08 Target Tea.pdf"] == "2026-03-08 Target Tea.pdf"
+
+
+def test_a_statements_app_with_an_alias_shows_its_stored_name_under_the_default(apps):
+    out = tmp_out(apps["chase"])
+    (out / "progress.json").write_text(json.dumps({"0": {
+        "date": "2026-02-28", "summary": "Checking", "category": "Statement",
+        "account": "x1234", "pdf_filename": "2026-02-28 Chase Checking Receipt.pdf"}}),
+        encoding="utf-8")
+    _kinds(apps["chase"], {"Statement": "Kontoauszüge", "Receipt": "Beleg"})
+    d = preview({"app": "chase", "pattern": app_module._naming().DEFAULT_RECEIPTS})
+    assert all(n["new"] == n["current"] == "2026-02-28 Chase Checking Receipt.pdf"
+               for n in d["names"]), d
