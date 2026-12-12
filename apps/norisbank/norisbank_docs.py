@@ -185,7 +185,8 @@ class App:
             mine = [p for p in ctx.pages if not p.is_closed() and site.is_safe_url(p.url or "")]
             postboxes = [p for p in mine if site.is_postbox(p)]
             if len(postboxes) > 1:
-                raise site.ListStopped("Leave only one norisbank Postbox tab open.")
+                raise site.ListStopped("Leave only one norisbank Postbox tab open.",
+                                       guard="multiple_postbox_tabs")
             if not postboxes and self._work_page in mine:
                 return self._work_page
             self._work_page = tabs.pick(ctx, postboxes or mine, site.looks_signed_out,
@@ -214,7 +215,8 @@ class App:
 
     def check_session(self, page) -> None:
         if not site.is_safe_url(page.url or ""):
-            raise site.ListStopped("Open Postbox in the signed-in norisbank window.")
+            raise site.ListStopped("Open Postbox in the signed-in norisbank window.",
+                                   guard="outside_norisbank_portal")
         # Both of these used to wait at a prompt. Under the panel there is
         # nobody to answer, and waiting there took the run down with an
         # end-of-file rather than saying what had happened, so when there
@@ -240,7 +242,8 @@ class App:
                 raise SystemExit(0)
 
     def _stop_listing(self, error: site.ListStopped) -> None:
-        self.write_failure("read the documents list", "the list stopped partway")
+        self.write_failure("read the documents list", "the list stopped partway",
+                           extra={error.guard: True})
         listing.read_again_stopped(self, str(error))
 
     # -- commands ----------------------------------------------------------

@@ -11,6 +11,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **norisbank names the check that stopped the documents list (#294, thanks @MelleD).**
+  The failure file says which check stopped the run using a yes or no field.
+
 - **The first ten apps name only the kind of an error in their logs (#308).**
   They no longer write a traceback either. An error can carry a file path, an
   address or words from the page. A test
