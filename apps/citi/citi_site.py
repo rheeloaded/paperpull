@@ -420,7 +420,7 @@ def goto_documents(page) -> bool:
         page.goto(STATEMENTS_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
     except Exception as e:
-        log.info("goto statements failed: %s", e)
+        log.info("goto statements failed (%s)", type(e).__name__)
     return on_statements_page(page)
 
 

@@ -764,7 +764,7 @@ class App:
                 print("\nInterrupted. Progress is saved, run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Unhandled failure on %s", purchase.key)
+                log.error("Unhandled failure on a purchase (%s)", type(e).__name__)
                 self._record_state(purchase, State.FAILED, notes=f"Unhandled error, {e}")
                 self.stats["failed"] += 1
             self._delay()
@@ -838,7 +838,7 @@ class App:
             self._signed_out(e.side, e.page)
             return False
         except Exception as e:
-            log.exception("Saving the receipt failed for %s", purchase.key)
+            log.error("Saving a receipt failed (%s)", type(e).__name__)
             self._record_state(purchase, State.FAILED,
                                notes=f"Saving the receipt failed, {e}")
             self.stats["failed"] += 1

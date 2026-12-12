@@ -500,7 +500,7 @@ class App:
                 # the run clean, with documents still to download.
                 raise SystemExit(0)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("A document failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()

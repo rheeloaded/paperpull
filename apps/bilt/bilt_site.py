@@ -1834,7 +1834,7 @@ def download_statement(page, run: Run, out_path, *, card_id: str, statement_id: 
     try:
         listing = read_listing(page, run)
     except ListStopped as stop:
-        log.info("the list stopped while looking for the statement dated %s: %s", iso_date, stop)
+        log.info("the list stopped while looking for the statement (%s)", type(stop).__name__)
         _note(trace, note="the list stopped")
         raise _page_stopped(stop)
     if listing.card_id != card_id:
@@ -1849,7 +1849,7 @@ def download_statement(page, run: Run, out_path, *, card_id: str, statement_id: 
     try:
         return _catch_statement(page, run, target, out_path, trace, own_files=own_files)
     except ListStopped as stop:
-        log.info("the statement dated %s was not saved: %s", iso_date, stop)
+        log.info("the statement was not saved (%s)", type(stop).__name__)
         _note(trace, note="the statement's button was not pressed")
         raise _page_stopped(stop)
     except SessionExpired:
