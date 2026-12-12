@@ -542,6 +542,186 @@ def test_a_streamed_file_whose_descriptor_has_no_signature_is_kept(tmp_path):
     assert site.check_zip(path) == (1, 0)
 
 
+def _forged(prefix: bytes, target: int) -> bytes:
+    """Four bytes that, after `prefix`, make a CRC-32 of `target`."""
+    import zlib
+    table = []
+    for n in range(256):
+        c = n
+        for _ in range(8):
+            c = (c >> 1) ^ 0xEDB88320 if c & 1 else c >> 1
+        table.append(c)
+    top = {entry >> 24: n for n, entry in enumerate(table)}
+    want = target ^ 0xFFFFFFFF
+    steps = []
+    for _ in range(4):
+        n = top[want >> 24]
+        steps.append(n)
+        want = ((want ^ table[n]) << 8) & 0xFFFFFFFF
+    state = zlib.crc32(prefix) ^ 0xFFFFFFFF
+    out = bytearray()
+    for n in reversed(steps):
+        out.append((state ^ n) & 0xFF)
+        state = (state >> 8) ^ table[n]
+    assert zlib.crc32(prefix + bytes(out)) == target
+    return bytes(out)
+
+
+def _end_moved(raw, by):
+    import struct
+    end = raw.rindex(b"PK\x05\x06")
+    struct.pack_into("<I", raw, end + 16, struct.unpack_from("<I", raw, end + 16)[0] + by)
+
+
+@pytest.mark.parametrize("method", [ZIP_DEFLATED, 0], ids=["deflated", "stored"])
+def test_a_streamed_file_whose_sum_looks_like_the_signature_is_kept(tmp_path, method):
+    body = b"%PDF-1.7 "
+    body += _forged(body, 0x08074B50)
+    stream = _Stream()
+    with ZipFile(stream, "w", method) as archive:
+        archive.writestr("a.pdf", body)
+    raw = bytearray(stream.data)
+    at = raw.index(b"PK\x07\x08")
+    assert raw[at + 4:at + 8] == b"PK\x07\x08"
+    # The descriptor written without its signature, its sum then first.
+    del raw[at:at + 4]
+    _end_moved(raw, -4)
+    path = tmp_path / "batch.zip"
+    path.write_bytes(bytes(raw))
+    assert site.check_zip(path) == (1, 0)
+
+
+def test_a_sixty_four_bit_descriptor_is_not_read_as_two_halves(tmp_path):
+    import struct
+    stream = _Stream()
+    with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("a.pdf", b"")
+    raw = bytearray(stream.data)
+    at = raw.index(b"PK\x07\x08")
+    assert raw[at + 4:at + 16] == struct.pack("<3L", 0, 2, 0)
+    path = tmp_path / "batch.zip"
+    path.write_bytes(bytes(raw))
+    assert site.check_zip(path) == (1, 0)
+    # The same file with the sizes as eight bytes each, low halves 2 and 0.
+    raw[at + 8:at + 16] = struct.pack("<QQ", 2, 0)
+    _end_moved(raw, 8)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_an_entry_with_a_zip64_extra_field_is_not_kept(tmp_path):
+    import struct
+    path = tmp_path / "batch.zip"
+    info = ZipInfo("a.pdf")
+    info.extra = struct.pack("<HH", 1, 0)
+    with ZipFile(path, "w") as archive:
+        archive.writestr(info, b"%PDF-1.7")
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+@pytest.mark.parametrize("where", ["local", "list"])
+def test_a_zip64_extra_field_in_only_one_header_is_not_kept(tmp_path, where):
+    import struct
+    path = tmp_path / "batch.zip"
+    info = ZipInfo("a.pdf")
+    info.extra = struct.pack("<HH", 1, 0)
+    with ZipFile(path, "w") as archive:
+        archive.writestr(info, b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    # The other header's field is made another kind.
+    head = b"PK\x01\x02" if where == "local" else b"PK\x03\x04"
+    at = raw.index(head) + (46 if head == b"PK\x01\x02" else 30) + len("a.pdf")
+    assert raw[at:at + 2] == b"\x01\x00"
+    raw[at:at + 2] = b"\x99\x99"
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_an_archive_with_a_zip64_end_record_is_not_kept(tmp_path):
+    import struct
+    path = _patched(tmp_path, ["a.pdf"], lambda raw: None)
+    assert site.check_zip(path) == (1, 0)
+    raw = bytearray(path.read_bytes())
+    end = raw.rindex(b"PK\x05\x06")
+    size, offset = struct.unpack_from("<LL", raw, end + 12)
+    record = struct.pack("<4sQHHLLQQQQ", b"PK\x06\x06", 44, 45, 45, 0, 0, 1, 1, size, offset)
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, end, 1)
+    raw[end:end] = record + locator
+    path.write_bytes(bytes(raw))
+    with ZipFile(path) as archive:
+        assert archive.namelist() == ["a.pdf"]
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+@pytest.mark.parametrize("junk", [b"junk", b"\0" * 4])
+@pytest.mark.parametrize("signed", [True, False])
+def test_bytes_between_a_descriptor_and_what_follows_it_are_not_kept(tmp_path, junk, signed):
+    stream = _Stream()
+    with ZipFile(stream, "w") as archive:
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    raw = bytearray(stream.data)
+    at = raw.index(b"PK\x07\x08")
+    if not signed:
+        del raw[at:at + 4]
+        _end_moved(raw, -4)
+    at = raw.index(b"PK\x01\x02")
+    raw[at:at] = junk
+    _end_moved(raw, len(junk))
+    path = tmp_path / "batch.zip"
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def _folder_packed(tmp_path, packed):
+    """A folder entry that says it is empty and deflated, with `packed`
+    in the place of its packed bytes."""
+    import struct
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("folder/", packed)
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    for head, kind, crc_at, size_at in ((b"PK\x03\x04", 8, 14, 22), (b"PK\x01\x02", 10, 16, 24)):
+        at = raw.index(head)
+        struct.pack_into("<H", raw, at + kind, 8)
+        struct.pack_into("<I", raw, at + crc_at, 0)
+        struct.pack_into("<I", raw, at + size_at, 0)
+    path.write_bytes(bytes(raw))
+    return path
+
+
+def test_a_deflated_folder_with_bytes_after_its_empty_stream_is_not_kept(tmp_path):
+    with pytest.raises(site.PostboxError, match="folder in the ZIP held data"):
+        site.check_zip(_folder_packed(tmp_path, b"\x03\x00junk"))
+    assert site.check_zip(_folder_packed(tmp_path, b"\x03\x00")) == (1, 0)
+
+
+def test_a_folders_packed_bytes_are_read_a_piece_at_a_time(tmp_path, monkeypatch):
+    import zlib
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = packer.compress(b"x") + packer.flush() + b"j" * 100000
+    path = _folder_packed(tmp_path, packed)
+    sizes = []
+    real = intake.inflate_raw_count
+
+    def spy(chunks, limit, seen=None):
+        def record():
+            for chunk in chunks:
+                sizes.append(len(chunk))
+                yield chunk
+        return real(record(), limit, seen)
+    monkeypatch.setattr(intake, "inflate_raw_count", spy)
+    with pytest.raises(site.PostboxError, match="folder in the ZIP held data"):
+        site.check_zip(path)
+    # Stopped at the first byte that came out, not read to the end.
+    assert sizes and max(sizes) <= 4096 and sum(sizes) <= 4096
+
+
 @pytest.mark.parametrize("what", ["sum", "packed", "size", "missing"])
 def test_a_streamed_file_whose_descriptor_disagrees_or_is_missing_is_not_kept(tmp_path, what):
     import struct

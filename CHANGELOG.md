@@ -15,7 +15,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   longer keeps a ZIP with a ZIP64 size in a file's own header, a data
   descriptor that is missing or disagrees with the list, a file flagged patched
   or strongly locked, or a folder entry that unpacks to data, and says so in
-  the app's own words. A streamed ZIP with a valid descriptor is kept. A packed file is now unpacked once, to count it, find its end and
+  the app's own words. A streamed ZIP with a valid descriptor is kept, whether or not it
+  carries the descriptor's signature, and a ZIP64 archive or entry is not. A packed file is now unpacked once, to count it, find its end and
   check its sum together. The core's opening of a ZIP no longer clips a PDF
   whose list understates its size, and keeps the archive for a person instead.
 

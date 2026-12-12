@@ -1212,9 +1212,19 @@ def _folder_holds_data(z, info) -> bool:
     if start is None:
         return True
     z.fp.seek(start)
-    count, whole, _ = _intake.inflate_raw_count(
-        iter([z.fp.read(info.compress_size)]), 0)
-    return count > 0 or not whole
+
+    def pieces():
+        left = info.compress_size
+        while left > 0:
+            piece = z.fp.read(min(4096, left))
+            if not piece:
+                return
+            left -= len(piece)
+            yield piece
+
+    # Read a piece at a time, stopping at the first byte that comes out.
+    count, whole, left_over = _intake.inflate_raw_count(pieces(), 0)
+    return count > 0 or not whole or bool(left_over)
 
 
 def _unpacks_to_what_it_said(z, info) -> str:
@@ -1305,6 +1315,17 @@ def _named_two_ways(info) -> bool:
     return False
 
 
+def _has_zip64_field(extra: bytes) -> bool:
+    """Whether an extra field holds ZIP64's own record (0x0001)."""
+    import struct
+    while len(extra) >= 4:
+        kind, size = struct.unpack("<HH", extra[:4])
+        if kind == 1:
+            return True
+        extra = extra[4 + size:]
+    return False
+
+
 def _entries_agree(z, listed) -> bool:
     """Whether every entry in the list is the file its own header, found
     where the list says, describes, and no two share bytes. Same name, same
@@ -1316,14 +1337,32 @@ def _entries_agree(z, listed) -> bool:
     all of them before the list itself, so no file is read through another's
     header or counted twice."""
     import struct
+    import zipfile
     fp = z.fp
+    # Where a file or the list may begin, which a descriptor ends at.
+    known = {i.header_offset for i in listed} | {z.start_dir}
+    # ZIP64 is not followed. Its end record, or its extra field
+    # (0x0001) on an entry, refuses the archive.
+    end = zipfile._EndRecData(fp)
+    if not end:
+        return False
+    # zipfile reads a ZIP64 end record in place of the plain one, so the
+    # record it read tells which one the archive has.
+    if end[zipfile._ECD_SIGNATURE] != zipfile.stringEndArchive:
+        return False
     spans = []
     for info in listed:
         start = _local_header_at(z, info)
         if start is None:
             return False
+        if _has_zip64_field(info.extra):
+            return False
         fp.seek(info.header_offset)
         head = struct.unpack("<4s5H3L2H", fp.read(30))
+        fp.seek(info.header_offset + 30 + head[9])
+        if _has_zip64_field(fp.read(head[10])):
+            return False
+        fp.seek(info.header_offset + 30)
         flags, method, crc, packed, size, name_length = head[2], head[3], head[6], \
             head[7], head[8], head[9]
         raw = fp.read(name_length)
@@ -1344,15 +1383,24 @@ def _entries_agree(z, listed) -> bool:
             if any(here not in (0, said) for here, said in
                    ((crc, info.CRC), (packed, info.compress_size), (size, info.file_size))):
                 return False
+            # Read both ways, with the signature and without (a sum may be
+            # the signature's own bytes), 32-bit fields only. The one that
+            # says what the list says and ends where another file or the
+            # list begins is the descriptor, so a 64-bit one is never read
+            # as two halves.
             fp.seek(after)
             tail = fp.read(16)
-            if tail[:4] == b"PK\x07\x08":
-                tail, after = tail[4:16], after + 16
-            else:
-                tail, after = tail[:12], after + 12
-            if len(tail) < 12 or struct.unpack("<3L", tail) != (
-                    info.CRC, info.compress_size, info.file_size):
+            said = (info.CRC, info.compress_size, info.file_size)
+            ends = None
+            if tail[:4] == b"PK\x07\x08" and len(tail) == 16 and \
+                    struct.unpack("<3L", tail[4:]) == said and after + 16 in known:
+                ends = after + 16
+            elif len(tail) >= 12 and struct.unpack("<3L", tail[:12]) == said \
+                    and after + 12 in known:
+                ends = after + 12
+            if ends is None:
                 return False
+            after = ends
         elif crc != info.CRC or packed != info.compress_size or size != info.file_size:
             return False
         spans.append((info.header_offset, after))
