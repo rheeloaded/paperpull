@@ -569,3 +569,24 @@ def test_a_pdf_whose_header_gives_more_than_the_list_is_kept_not_filed(tmp_path,
     assert not raw[local + 6] & 0x8
     opened = _kept_not_filed(tmp_path, out)
     assert "its own check" in opened.reason
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_a_small_pdf_written_with_zip64_is_filed_as_before(tmp_path, method):
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method) as z:
+        with z.open("1099R.pdf", "w", force_zip64=True) as member:
+            member.write(PDF)
+    raw = buf.getvalue()
+    assert b"PK\x06\x06" not in raw
+    import struct
+    local = raw.index(b"PK\x03\x04")
+    assert 0xFFFFFFFF in struct.unpack_from("<2L", raw, local + 18) or \
+        raw[local + 6] & 0x8
+    out.write_bytes(raw)
+    opened = receipt_pdf.open_zip(out, review(tmp_path))
+    assert opened.pdf == out and opened.kept is None
+    assert out.read_bytes() == PDF
+    assert leftovers(tmp_path) == []

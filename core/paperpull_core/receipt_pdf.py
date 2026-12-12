@@ -1088,7 +1088,7 @@ def open_zip(zip_path, set_aside=None) -> OpenedZip:
                 refused = _unpacks_too_far(found[0])
                 # Its own header has to say what the list says of it, or
                 # the list's sizes and sum may describe only a part of it.
-                if not refused and not _entries_agree(z, [found[0]]):
+                if not refused and not _entries_agree(z, [found[0]], zip64=True):
                     refused = ("The PDF in the downloaded archive did not pass its own "
                                "check", "", "")
             if pdfs == 1 and not others and not refused:
@@ -1361,13 +1361,14 @@ def _has_zip64_field(extra: bytes) -> bool:
     return False
 
 
-def _entries_agree(z, listed) -> bool:
+def _entries_agree(z, listed, zip64: bool = False) -> bool:
     """Whether every entry in the list is the file its own header, found
     where the list says, describes, and no two share bytes. Same name, same
     way of packing, same flags (the data descriptor's bit aside) and, with
     no data descriptor, the same sum and sizes, and no ZIP64 (a size of
     0xFFFFFFFF, an extra field of ZIP64's, its end record), which is
-    refused rather than followed. Each entry's header, name, extra field and packed bytes begin only where the one before ends,
+    refused rather than followed, unless `zip64` allows it, when a size of
+    0xFFFFFFFF is left to the extra field as it always was. Each entry's header, name, extra field and packed bytes begin only where the one before ends,
     all of them before the list itself, so no file is read through another's
     header or counted twice."""
     import struct
@@ -1380,19 +1381,19 @@ def _entries_agree(z, listed) -> bool:
         return False
     # zipfile reads a ZIP64 end record in place of the plain one, so the
     # record it read tells which one the archive has.
-    if end[zipfile._ECD_SIGNATURE] != zipfile.stringEndArchive:
+    if not zip64 and end[zipfile._ECD_SIGNATURE] != zipfile.stringEndArchive:
         return False
     spans = []
     for info in listed:
         start = _local_header_at(z, info)
         if start is None:
             return False
-        if _has_zip64_field(info.extra):
+        if not zip64 and _has_zip64_field(info.extra):
             return False
         fp.seek(info.header_offset)
         head = struct.unpack("<4s5H3L2H", fp.read(30))
         fp.seek(info.header_offset + 30 + head[9])
-        if _has_zip64_field(fp.read(head[10])):
+        if not zip64 and _has_zip64_field(fp.read(head[10])):
             return False
         fp.seek(info.header_offset + 30)
         flags, method, crc, packed, size, name_length = head[2], head[3], head[6], \
@@ -1404,15 +1405,18 @@ def _entries_agree(z, listed) -> bool:
                 or (flags & ~0x8) != (info.flag_bits & ~0x8):
             return False
         # A size of 0xFFFFFFFF is ZIP64's, said in an extra field that is
-        # not read here, so it is refused.
-        if 0xFFFFFFFF in (packed, size):
+        # not read here, so it is refused unless ZIP64 is allowed, and then
+        # that size is not compared, as it was not before.
+        if not zip64 and 0xFFFFFFFF in (packed, size):
             return False
         # With a data descriptor the sum and sizes are said after the packed
         # bytes, where they are not read, so the header's are not held to
         # the list's.
-        if not flags & 0x8 and (
-                crc != info.CRC or packed != info.compress_size or size != info.file_size):
-            return False
+        if not flags & 0x8:
+            for here, said in ((crc, info.CRC), (packed, info.compress_size),
+                               (size, info.file_size)):
+                if here != said and not (zip64 and here == 0xFFFFFFFF):
+                    return False
         spans.append((info.header_offset, start + info.compress_size))
     spans.sort()
     end = 0
