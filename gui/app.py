@@ -5993,6 +5993,12 @@ def _newest_saved(records, n=3):
     return saved[:n]
 
 
+def _preview_record_kind(record, receipts):
+    if receipts:
+        return str(record.get("document_type") or "Receipt")
+    return str(record.get("category") or record.get("document_type") or "")
+
+
 def _naming_app(name: str) -> Path:
     apps = discover_apps()
     if name not in apps:
@@ -6128,6 +6134,7 @@ async def api_naming_preview(request: Request):
         pattern = ""
     problem = naming.check(pattern) if pattern else None
     kind = _naming_kind(d)
+    receipts = kind == "receipts"
     cfg = _read_json(d / "config.json") or {}
     aliases, refused = _aliases_of(naming, cfg)
     kinds, kinds_refused = _kinds_of(naming, cfg)
@@ -6137,8 +6144,23 @@ async def api_naming_preview(request: Request):
     problem = problem or refused or None
     provider = _provider_name(d)
     out = _naming_output(d)
+    records = _naming_records(d)
+    compare_kinds = bool(pattern and kinds and not problem)
+    samples = _newest_saved(records, n=None if compare_kinds else 3)
+    if compare_kinds:
+        # Keep the usual three examples and show the newest of any kind
+        # they miss, so an older kind can still be seen under this pattern.
+        newest, samples = samples, samples[:3]
+        seen = {naming._kind_key(_preview_record_kind(r, receipts)) for r in samples}
+        for r in newest[3:]:
+            key = naming._kind_key(_preview_record_kind(r, receipts))
+            if key not in seen:
+                samples.append(r)
+                seen.add(key)
     names = []
-    for r in _newest_saved(_naming_records(d)):
+    rendered_kinds = {}
+    clash = False
+    for r in samples:
         # With the folders a pattern filed it in, as the new name shows the
         # folders it would be filed in.
         current = _named_where(r, out, server_mode.with_home(cfg.get(DOCUMENTS_KEY)) if isinstance(
@@ -6146,7 +6168,7 @@ async def api_naming_preview(request: Request):
         # The default names no folder, so a file a pattern put in folders
         # goes back to the folder of its kind, under the name it has.
         new = current if pattern or refused else str(r.get("pdf_filename") or "")
-        if not pattern and kinds and not problem and kind == "receipts":
+        if not pattern and kinds and not problem and receipts:
             # Under the default a name is what the app built, which only a
             # kind_aliases name changes (#300), so only the kind word of the
             # stored name is replaced, its part marker, order number and every
@@ -6165,15 +6187,25 @@ async def api_naming_preview(request: Request):
                 new = current
         if pattern and not problem:
             try:
+                from paperpull_core import renaming
+                part = renaming._part_of({
+                    "PDF Filename": str(r.get("pdf_filename") or ""),
+                    "Order or Receipt Number": str(r.get("order_number") or "")})
                 new = naming.preview(
                     pattern, r, provider=provider, owner=cfg.get("owner") or "",
-                    receipts=(kind == "receipts"),
-                    document_type=(str(r.get("document_type") or "Receipt")
-                                   if kind == "receipts" else ""),
-                    aliases=aliases, **({"kinds": kinds} if kinds else {}))
+                    receipts=receipts,
+                    document_type=_preview_record_kind(r, receipts) if receipts else "",
+                    aliases=aliases, part=part, **({"kinds": kinds} if kinds else {}))
             except Exception:
                 new = current
+            else:
+                if compare_kinds:
+                    key = naming._kind_key(_preview_record_kind(r, receipts))
+                    first_kind = rendered_kinds.setdefault(new.lower(), key)
+                    clash |= first_kind != key
         names.append({"current": current, "new": new})
+    if clash:
+        problem = "With this pattern, %s in the preview." % naming.KIND_NAMES_CLASH
     return {"problem": problem, "names": names}
 
 

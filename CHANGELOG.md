@@ -11,6 +11,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **The File names preview shows kind aliases under a custom pattern (#307, #300).**
+  It shows an example from each saved kind and says when files of two
+  kinds would have the same name under the pattern.
+
 - **Cloudflare no longer stops the whole run at an invoice of an unknown
   billing source (#297).** One invoice row whose billing source was neither
   the current nor the older one stopped the list before anything was read. It
