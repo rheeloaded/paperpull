@@ -29,7 +29,7 @@ def _holds_bare(arg, name):
     """True when the argument holds the exception itself or its text, in any
     form: bare, str()/repr()/format(), an f-string, % or .format(), a join by +."""
     for n in ast.walk(arg):
-        if isinstance(n, ast.Name) and n.id == name:
+        if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript)) and ast.unparse(n) == name:
             # The only safe uses are type(e) and error_kind(e), and e.errno.
             if not _safe_use(arg, n):
                 return True
@@ -138,36 +138,61 @@ def _census(tree):
     return out
 
 
+def _target_names(target):
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            yield from _target_names(item)
+    elif isinstance(target, ast.Starred):
+        yield from _target_names(target.value)
+    elif isinstance(target, (ast.Name, ast.Attribute, ast.Subscript)):
+        yield ast.unparse(target)
+
+
+def _bindings(node):
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            yield target, node.value
+    elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        yield node.target, node.value
+    elif isinstance(node, (ast.For, ast.AsyncFor)):
+        yield node.target, node.iter
+    elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+        yield node.optional_vars, node.context_expr
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "append":
+        for arg in node.args:
+            yield node.func.value, arg
+
+
 def _scope_offenders(scope):
     nodes = list(_in_scope(scope))
     built = set()
     offenders = set()
-    assignments = []
-    for node in nodes:
-        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and node.value is not None:
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            assignments.append((node, {t.id for t in targets if isinstance(t, ast.Name)}))
+    assignments = [(node, value, tuple(_target_names(target)))
+                   for node in nodes for target, value in _bindings(node)]
     calls = [n for n in nodes if isinstance(n, ast.Call) and (_is_log_call(n) or _is_print(n))]
     for handler in (n for n in nodes if isinstance(n, ast.ExceptHandler)):
-        body = {n for stmt in handler.body for n in _in_scope(stmt)}
-        for stmt, targets in assignments:
-            if stmt in body and handler.name and _holds_bare(stmt.value, handler.name):
+        body = {n for stmt in handler.body for n in ast.walk(stmt)}
+        for stmt, value, targets in assignments:
+            if stmt in body and handler.name and _holds_bare(value, handler.name):
                 built.update(targets)
-        for call in calls:
-            if call in body and (getattr(call.func, "attr", "") == "exception"
+        for call in body:
+            if not isinstance(call, ast.Call) or not (_is_log_call(call) or _is_print(call)):
+                continue
+            if (getattr(call.func, "attr", "") == "exception"
                                  or any(k.arg == "exc_info" for k in call.keywords)
                                  or (handler.name and any(_holds_bare(a, handler.name) for a in _args_of(call)))):
                 offenders.add(call)
     # A name can be set in another branch or a previous loop iteration.
     while built:
         before = len(built)
-        for stmt, targets in assignments:
-            if any(_holds_bare(stmt.value, name) for name in built):
+        for stmt, value, targets in assignments:
+            if any(_holds_bare(value, name) for name in built):
                 built.update(targets)
         if len(built) == before:
             break
-    return [call for call in calls if call in offenders or
-            any(_holds_bare(a, name) for a in _args_of(call) for name in built)]
+    offenders.update(call for call in calls if
+                     any(_holds_bare(a, name) for a in _args_of(call) for name in built))
+    return sorted(offenders, key=lambda call: (call.lineno, call.col_offset))
 
 
 def _call_names_a_name(c, built=frozenset()):
@@ -264,6 +289,23 @@ CLEAN = [
     "log.info('x %s', error_kind(e))",
     "log.info('x %s', e.errno)",
 ]
+# Check each route with exception text and with both safe descriptions.
+for body in (
+    "def g(): log.info(VALUE)",
+    "f = lambda: log.info(VALUE)",
+    "m = str(VALUE)\nlog.info(m)",
+    "a, b = str(VALUE), 1\n    log.info(a)",
+    "self.m = str(VALUE)\n    log.info(self.m)",
+    "d['k'] = str(VALUE)\n    log.info(d['k'])",
+    "if (m := str(VALUE)): log.info(m)",
+    "for m in [str(VALUE)]: log.info(m)",
+    "with open(str(VALUE)) as fh: log.info(fh)",
+    "l.append(str(VALUE))\n    log.info(l)",
+):
+    CASES.append(body.replace("VALUE", "e"))
+    CLEAN.extend(body.replace("VALUE", kind) for kind in ("type(e).__name__", "failure.error_kind(e)"))
+
+
 NAMES = ["log.info('x %s', page.url)", "msg = str(path)\nlog.info(msg)", "m = path.as_posix()\nprint(m)", "m = f'a {url}'\nlog.info('x %s', m)", "log.info('x %s', Path(value).name)", "log.info('x %s', a.b.stem)", "log.info('saved %s' % path)", "log.info('saved {}'.format(path))", "print('x %s' % p.name)", "log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
          "log.info('x %s', str(path))", "log.info('x %s', redact(href)[:80])",
          "log.info('x %s', Path(a).parent)"]
