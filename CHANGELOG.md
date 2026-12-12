@@ -11,6 +11,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **DKB Diagnose checks where document links go before pressing them (#307).**
+  It follows plain links to DKB pages whose names still match the survey and
+  counts links it skips because they cannot be checked or would leave the
+  site, open another window, download a file, or lead to an account action.
+
 - **Cloudflare no longer stops the whole run at an invoice of an unknown
   billing source (#297).** One invoice row whose billing source was neither
   the current nor the older one stopped the list before anything was read. It

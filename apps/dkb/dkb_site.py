@@ -99,18 +99,19 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import suppress
 from datetime import datetime as _dt
 from pathlib import Path
 from typing import List, Optional
 import time as _time
 from datetime import timedelta as _td, timezone as _tz
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from paperpull_core.urls import join as join_url
 
 from paperpull_core import shared_folder
 from paperpull_core import intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
-from paperpull_core.controls import escape_for_locator
+from paperpull_core.controls import escape_for_locator, read_plain_press
 
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
@@ -1066,6 +1067,26 @@ def _page_summary(page) -> dict:
     return out
 
 
+def _survey_destination_allowed(href: str) -> bool:
+    if not is_safe_url(href):
+        return False
+    parts = urlsplit(href)
+    words = unquote(" ".join((parts.path, parts.query, parts.fragment)))
+    words = re.sub(r"[_+-]|(?<=[a-z])(?=[A-Z])", " ", words)
+    return not (FORBIDDEN_CONTROL_RE.search(words) or SETTINGS_CONTROL_RE.search(words)
+                or AUTH_CONTROL_RE.search(words) or re.search(r"\beinstellung", words, re.I))
+
+
+def _survey_anchor_allowed(link) -> bool:
+    press = read_plain_press(link, _survey_destination_allowed)
+    if not press or press["inForm"] or press["enclosing"]:
+        return False
+    # The shared read sets "own" only for an anchor.
+    anchor = press["own"]
+    return bool(anchor and anchor["href"] and not anchor["download"]
+                and (anchor["target"] or "").lower() in ("", "_self"))
+
+
 def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
     """What the signed-in DKB banking looks like, without downloading anything.
 
@@ -1097,7 +1118,7 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
             pass
 
     page.on("response", on_response)
-    report = {"pages": [], "responses": seen}
+    report = {"pages": [], "responses": seen, "links_skipped": 0}
     try:
         page.wait_for_timeout(dwell_ms)
         start = _page_summary(page)
@@ -1107,13 +1128,21 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
             if followed >= max_follow or c["role"] != "link" or not c["survey"]:
                 continue
             if not is_safe_control(c["text"]):
+                report["links_skipped"] += 1
                 continue
             try:
+                # Resolve by accessible name, then read and press that same
+                # element even if the page redraws the list of links.
                 link = page.get_by_role("link", name=re.compile(
-                    "^" + escape_for_locator(c["text"].replace("#", "")) + "$", re.I)).first
-                if link.count() == 0:
-                    continue
+                    "^" + escape_for_locator(c["text"]) + "$", re.I)).element_handle(timeout=500)
+            except Exception:
+                report["links_skipped"] += 1
+                continue
+            try:
                 before = page.url
+                if not is_safe_url(before or "") or not _survey_anchor_allowed(link):
+                    report["links_skipped"] += 1
+                    continue
                 link.click(timeout=5000)
                 page.wait_for_timeout(dwell_ms)
                 if not is_safe_url(page.url or ""):
@@ -1126,9 +1155,11 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
                 if page.url != before:
                     page.go_back(wait_until="domcontentloaded", timeout=15000)
                     page.wait_for_timeout(1500)
-            except Exception as e:
-                report.setdefault("notes", []).append(
-                    "could not follow %r: %s" % (c["text"], str(e)[:120]))
+            except Exception:
+                report.setdefault("notes", []).append("Survey link press failed.")
+            finally:
+                with suppress(Exception):
+                    link.dispose()
     finally:
         try:
             page.remove_listener("response", on_response)
