@@ -15,8 +15,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   A mark kept for an unsettled browser choice named only the app and the
   account, so after the apps folder moved, a same-named account in the new
   folder could be read as unsettled. Each mark now names its folder, and
-  the marks of 0.76.0 are read as the current folder's and saved with it.
-  An install made in a new folder whose folder then could not be saved kept
+  the marks of 0.76.0 are saved with the folder the panel is on the first
+  time marks are read, so moving to another folder cannot hand them over. A
+  browser save keeps the folder it began in until it ends.
+  An install (of a country store too) made in a new folder whose folder then could not be saved kept
   the browser it was made with when tried again. It now gets the browser
   Settings holds by then, unless it was changed since.
 

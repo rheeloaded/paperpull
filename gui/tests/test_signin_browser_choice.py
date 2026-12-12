@@ -1285,3 +1285,89 @@ def test_a_retried_install_leaves_alone_a_config_that_was_changed_since(apps, mo
     assert browser_of(root / folder) == "brave"
     # Published, so a third try no longer treats it as one made and unpublished.
     assert str(cfg) not in app_module._UNPUBLISHED
+
+
+def test_a_country_store_install_retried_after_its_folder_could_not_be_saved_gets_the_browser_chosen_meanwhile(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, ["amazon"], {"amazon": "amazon.ca"}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    made = [d for d in root.iterdir() if (d / "config.json").is_file()]
+    assert len(made) == 1
+    save("edge")
+    assert browser_of(made[0]) != "edge"
+    created, existed = app_module._create_each(root, ["amazon"], {"amazon": "amazon.ca"}, "", True)
+    assert existed == ["amazon"]
+    assert browser_of(made[0]) == "edge"
+
+
+def test_marks_of_0_76_0_stay_with_the_folder_that_was_current_when_first_read(apps, tmp_path):
+    _move_to(tmp_path / "one")
+    data = app_module._read_settings()
+    data[app_module.BROWSER_UNSETTLED_KEY] = {
+        "Target Receipts\nprimary": {"by": "global", "to": None, "own": False, "follow": False}}
+    app_module._write_settings(data)
+    assert ("Target Receipts", "primary") in app_module._browser_marks()
+    # Saved with the folder at once, so no write is needed for it to stay put.
+    assert all(len(k.split("\n")) == 3 for k in app_module._read_settings()[app_module.BROWSER_UNSETTLED_KEY])
+    _move_to(tmp_path / "two")
+    assert app_module._browser_marks() == {}
+    assert app_module.api_browser("Target Receipts")["account"]["unsettled"] is False
+    _move_to(tmp_path / "one")
+    assert ("Target Receipts", "primary") in app_module._browser_marks()
+
+
+def test_a_save_writes_its_marks_under_the_folder_it_began_in(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    _move_to(tmp_path / "one")
+    one = app_module._marks_root()
+    real = app_module._browser_update
+    seen = []
+
+    def update(**k):
+        if "unsettled_add" in k and not seen:
+            seen.append(1)
+            _move_to(tmp_path / "two")        # the panel is moved mid-save
+        return real(**k)
+
+    monkeypatch.setattr(app_module, "_browser_update", update)
+    save("edge")
+    assert seen
+    _move_to(tmp_path / "one")
+    assert one == app_module._marks_root()
+    # The recovery marks went under the folder the save began in, and were
+    # cleared there, none left under the folder moved to.
+    keys = list(app_module._read_settings().get(app_module.BROWSER_UNSETTLED_KEY, {}))
+    assert all(k.endswith("\n" + one) for k in keys)
+    _move_to(tmp_path / "two")
+    assert app_module._browser_marks() == {}
+
+
+def test_an_account_save_writes_its_mark_under_the_folder_it_began_in(apps, monkeypatch, tmp_path):
+    _move_to(tmp_path / "one")
+    one = app_module._marks_root()
+    real = app_module._browser_update
+    seen = []
+
+    def update(**k):
+        if "unsettled_add" in k and not seen:
+            seen.append(1)
+            _move_to(tmp_path / "two")
+        return real(**k)
+
+    monkeypatch.setattr(app_module, "_browser_update", update)
+
+    def crash(*a, **k):
+        raise _Crash()
+
+    monkeypatch.setattr(app_module, "_write_config", crash)
+    with pytest.raises(_Crash):
+        save_account("Target Receipts", "primary", "edge")
+    assert seen
+    keys = list(app_module._read_settings()[app_module.BROWSER_UNSETTLED_KEY])
+    assert keys and all(k.endswith("\n" + one) for k in keys)

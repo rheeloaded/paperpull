@@ -3152,6 +3152,15 @@ _INSTALLING = threading.Lock()
 _UNPUBLISHED: dict = {}
 
 
+def _hand_off(made, config: Path) -> None:
+    """An install an earlier try made and never published is still the new
+    install it was, so this try's publishing pass gives it the browser
+    Settings holds by then."""
+    first = _UNPUBLISHED.get(str(config))
+    if made is not None and first is not None:
+        made.append((config, first))
+
+
 def create_install(root: Path, slug: str, owner: str = "", store: str = "", made=None) -> str:
     with _INSTALLING:
         return _create_install_now(root, slug, owner, store, made)
@@ -3181,7 +3190,9 @@ def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "",
         # A store an install here already reads is set up, whatever its
         # folder is called, and a second install of it would download every
         # order again into an empty history.
-        if store in _stores_in(root, info):
+        held = _stores_in(root, info).get(store)
+        if held:
+            _hand_off(made, root / held / "config.json")
             return "exists"
         dst = root / _folder_for_store(root, info, store)
         # A folder of this store's name that reads another store is not
@@ -3200,9 +3211,7 @@ def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "",
         # install it was, so this try gives it the browser Settings holds by
         # then, as it would have then. One the person has made or changed
         # since is left as it is, by the guards the publishing pass keeps.
-        first = _UNPUBLISHED.get(str(dst / "config.json"))
-        if made is not None and first is not None:
-            made.append((dst / "config.json", first))
+        _hand_off(made, dst / "config.json")
         return "exists"
     # Most double-click launchers call .venv\Scripts\python.exe, which the
     # packaged app never has, and setup.bat wants a system Python it cannot
@@ -3807,7 +3816,7 @@ def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: boo
                 _update_settings(lambda d: d.__setitem__("apps_root", str(root.resolve())))
             except OSError as e:
                 raise HTTPException(500, "Could not save the folder (%s). Try again." % e)
-            own, marks = _browser_own(), _browser_marks()
+            own, marks = _browser_own(), _browser_marks(root=_marks_root(root))
             for config, first in configs:
                 # Only a config still its own as made: no choice of its own, no
                 # mark, and still the browser it was given. Anything a save
@@ -7344,9 +7353,10 @@ def _browser_pairs_saved(data: dict, key: str, pairs: set) -> None:
         data.pop(key)
 
 
-def _marks_root() -> str:
-    """The apps folder the panel is on, as marks name it."""
-    root = apps_root()
+def _marks_root(root=None) -> str:
+    """An apps folder, the one the panel is on when none is given, as marks
+    name it. A save takes it once, at its start, and passes it on."""
+    root = apps_root() if root is None else Path(root)
     try:
         root = root.resolve()
     except OSError:
@@ -7359,12 +7369,12 @@ def _mark_key(name: str, account: str, root: str) -> str:
     return "%s\n%s\n%s" % (name, account, root)
 
 
-def _browser_marks_all(data: dict) -> dict:
+def _browser_marks_all(data: dict, here: Optional[str] = None) -> dict:
     """Every mark saved, as {(app, account, apps folder): mark}. A mark
     0.76.0 saved, whose key names no folder, is read as one for the folder
     the panel is on, as it was the only one then."""
     got = data.get(BROWSER_UNSETTLED_KEY)
-    here = _marks_root()
+    here = _marks_root() if here is None else here
     out = {}
     if isinstance(got, dict):
         for key, mark in got.items():
@@ -7388,18 +7398,49 @@ def _browser_marks_all(data: dict) -> dict:
     return out
 
 
-def _browser_marks(data: Optional[dict] = None) -> dict:
+# Settings files whose marks of 0.76.0 have been given their folder.
+_MARKS_MIGRATED: set = set()
+
+
+def _migrate_legacy_marks(here: str) -> None:
+    """The first time marks are read or written in this run, every mark
+    saved without a folder (0.76.0's keys, or its list of pairs) is saved
+    with `here`, the folder the panel is on at that moment, so a later move
+    to another folder can never hand them to it. If it cannot be saved they
+    are still read as `here`, and it is tried again."""
+    where = str(_settings_path())
+    if where in _MARKS_MIGRATED:
+        return
+
+    def change(data):
+        got = data.get(BROWSER_UNSETTLED_KEY)
+        old = isinstance(got, list) or (isinstance(got, dict) and any(
+            str(k).count("\n") < 2 for k in got))
+        if old:
+            data[BROWSER_UNSETTLED_KEY] = {
+                _mark_key(a, b, r): m for (a, b, r), m
+                in sorted(_browser_marks_all(data, here).items())}
+        return old
+    try:
+        _update_settings(change)
+    except OSError:
+        return
+    _MARKS_MIGRATED.add(where)
+
+
+def _browser_marks(data: Optional[dict] = None, root: Optional[str] = None) -> dict:
     """The unsettled accounts of the folder the panel is on, as
     {(app, account): {"by", "to", "own", "follow"}}. Another folder's marks
     are kept and never read as these."""
+    here = _marks_root() if root is None else root
+    _migrate_legacy_marks(here)
     data = _read_settings() if data is None else data
-    here = _marks_root()
-    return {(name, account): mark for (name, account, root), mark
-            in _browser_marks_all(data).items() if root == here}
+    return {(name, account): mark for (name, account, r), mark
+            in _browser_marks_all(data, here).items() if r == here}
 
 
-def _browser_unsettled(data: Optional[dict] = None) -> set:
-    return set(_browser_marks(data))
+def _browser_unsettled(data: Optional[dict] = None, root: Optional[str] = None) -> set:
+    return set(_browser_marks(data, root))
 
 
 def _mark(by: str, to, own: bool = False, follow: bool = False, frm=None,
@@ -7408,14 +7449,16 @@ def _mark(by: str, to, own: bool = False, follow: bool = False, frm=None,
 
 
 def _browser_update(own_add=(), own_drop=(), unsettled_add=None, unsettled_drop=(),
-                    browser=None) -> None:
+                    browser=None, root: Optional[str] = None) -> None:
     """The browser keys of the settings, changed through _update_settings:
     only these keys are written, from the file as it is now. Marks dropped
     first, then those in `unsettled_add`, a mapping of account to mark."""
+    here = _marks_root() if root is None else root
+    _migrate_legacy_marks(here)
+
     def change(data):
         own = (_browser_own(data) | set(own_add)) - set(own_drop)
-        marks = _browser_marks_all(data)
-        here = _marks_root()
+        marks = _browser_marks_all(data, here)
         for key in unsettled_drop:
             marks.pop((*key, here), None)
         marks.update({(*key, here): m for key, m in (unsettled_add or {}).items()})
@@ -7510,10 +7553,11 @@ def api_browser(app: str = "", account: str = "primary"):
     """The sign-in browser Settings chose and what can be chosen, and with
     `app` that account's own, which follows Settings unless one was chosen
     for it."""
+    marks_root = _marks_root()
     data = _read_settings()
     chosen = _browser_global(data)
     out = {"browser": chosen, "own": [], "unsettled": [], "choices": _browser_choices(chosen)}
-    unsettled = _browser_unsettled(data)
+    unsettled = _browser_unsettled(data, marks_root)
     own = _browser_own(data) - unsettled
     apps = discover_apps()
     # An account whose config names another value than Settings does is its
@@ -7569,10 +7613,13 @@ def _save_browser(value: str) -> dict:
         raise HTTPException(409, "A history file is being imported. Save this once it has "
                                  "finished.")
     with _BROWSER_SETTINGS:
+        # The folder this save is for, taken once. Every mark it reads or
+        # writes is that folder's, whatever the panel is moved to meanwhile.
+        marks_root = _marks_root()
         data = _read_settings()
         old = _browser_global(data)
         own = _browser_own(data)
-        marks = _browser_marks(data)
+        marks = _browser_marks(data, marks_root)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         accounts, unreadable, unread = [], [], []
         n = 0
@@ -7608,7 +7655,7 @@ def _save_browser(value: str) -> dict:
         own |= set(found)
         if found:
             try:
-                _browser_update(own_add=found)
+                _browser_update(own_add=found, root=marks_root)
             except OSError:
                 raise HTTPException(500, "The choice could not be saved, so nothing was changed. "
                                          "Try again.")
@@ -7653,7 +7700,7 @@ def _save_browser(value: str) -> dict:
         # written, no config is touched.
         if notes:
             try:
-                _browser_update(unsettled_add=notes)
+                _browser_update(unsettled_add=notes, root=marks_root)
             except OSError:
                 raise HTTPException(500, "The choice could not be saved, so no account was "
                                          "changed.%s Try again." % (
@@ -7685,7 +7732,7 @@ def _save_browser(value: str) -> dict:
             again = {key: marks[key] for key in notes if key in marks and key not in lost_keys
                      and key not in unread}
             try:
-                _browser_update(unsettled_drop=clear, unsettled_add=again)
+                _browser_update(unsettled_drop=clear, unsettled_add=again, root=marks_root)
             except OSError:
                 # They stay marked, which only has the next save write them.
                 pass
@@ -7720,7 +7767,8 @@ def _save_browser(value: str) -> dict:
             _browser_update(
                 browser=value, unsettled_drop=settled,
                 own_add=[key for key, m in finish.items() if not m["follow"]],
-                own_drop=[key for key, m in finish.items() if m["follow"]])
+                own_drop=[key for key, m in finish.items() if m["follow"]],
+                root=marks_root)
         except OSError:
             lost = put_back()
             raise HTTPException(500, "The choice could not be saved, and %s.%s%s Try again."
@@ -7779,6 +7827,7 @@ def _save_account_browser(body: dict) -> dict:
         raise HTTPException(409, "%s's settings file is a link, so its browser was not changed."
                             % _who(name, account))
     with _BROWSER_SETTINGS:
+        marks_root = _marks_root()
         data = _read_settings()
         follows = body.get("browser") == BROWSER_SAME
         value = _browser_global(data) if follows else _browser_body(body)
@@ -7787,14 +7836,15 @@ def _save_account_browser(body: dict) -> dict:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         here = (name, account)
         own_before = here in _browser_own(data)
-        prior = _browser_marks(data).get(here)
+        prior = _browser_marks(data, marks_root).get(here)
         # What was chosen is written down first, as the person's own explicit
         # choice, so a crash or a put back that fails is finished as that
         # choice and never undone by a save for every account. If it cannot
         # be written, the config is not touched.
         if before != value:
             try:
-                _browser_update(unsettled_add={here: _mark("account", value, own_before, follows)})
+                _browser_update(unsettled_add={here: _mark("account", value, own_before, follows)},
+                                root=marks_root)
             except OSError:
                 raise HTTPException(500, "The choice could not be saved, so the browser was not "
                                          "changed. Try again.")
@@ -7802,7 +7852,8 @@ def _save_account_browser(body: dict) -> dict:
         def forget():
             """The mark as it was before this save, once the config is as it was."""
             try:
-                _browser_update(unsettled_drop=[here], unsettled_add={here: prior} if prior else None)
+                _browser_update(unsettled_drop=[here], unsettled_add={here: prior} if prior else None,
+                                root=marks_root)
             except OSError:
                 pass
 
@@ -7816,7 +7867,7 @@ def _save_account_browser(body: dict) -> dict:
         try:
             _browser_update(own_add=[] if follows else [here],
                             own_drop=[here] if follows else [],
-                            unsettled_drop=[here])
+                            unsettled_drop=[here], root=marks_root)
         except OSError:
             put_back = written and _browser_restore(meta, account, was, stamp) is False
             if written and not put_back:
