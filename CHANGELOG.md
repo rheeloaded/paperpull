@@ -11,6 +11,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **The File names preview shows kind aliases under a custom pattern (#307, #300).**
+  It shows an example from each saved kind and says when files of two
+  kinds would have the same name under the pattern, folders included and
+  capitals ignored. A custom pattern with `{part}` now previews the part
+  marker a file really carries.
+
 - **DKB Diagnose checks where document links go before pressing them (#307).**
   It follows plain links to DKB pages when the link names still match the survey, and
   counts links it skips because they cannot be checked or would leave the
