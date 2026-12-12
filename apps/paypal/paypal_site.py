@@ -77,7 +77,7 @@ from paperpull_core import intake
 from paperpull_core import blob_capture
 from paperpull_core import capture
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
-from paperpull_core.controls import control_labels, is_next_control
+from paperpull_core.controls import control_labels, is_next_control, read_plain_press
 from paperpull_core.delivery import DOWNLOAD, DocumentRequest
 from paperpull_core.identity import Identity, date_variants, on_its_own, period_variants
 from paperpull_core.identity import month_on_its_own
@@ -1383,66 +1383,9 @@ def next_reports_page(page) -> bool:
     return False
 
 
-PRESS_JS = """(e) => {
-  const link = (a) => a ? {href: typeof a.href === 'string' ? a.href : null,
-                           ping: a.hasAttribute('ping')} : null;
-  const part = (x) => x ? {tag: x.tagName.toLowerCase(), type: x.getAttribute('type'),
-          inForm: !!(x.form || x.closest('form')), formAttr: x.hasAttribute('form')} : null;
-  return Object.assign(part(e), {
-          own: e.tagName.toLowerCase() === 'a' ? link(e) : null,
-          outer: link(e.closest('a')),
-          enclosing: part(e.closest('button')) });
-}"""
-
-
-def _link_ok(link) -> bool:
-    """A link's destination, as the browser resolved it, is on a host this
-    app allows, and it sends no ping to anywhere."""
-    if link is None:
-        return True
-    if not isinstance(link, dict) or link.get("ping"):
-        return False
-    href = link.get("href")
-    return href in (None, "") or is_safe_url(str(href))
-
-
-def _would_submit(part: dict) -> bool:
-    """Whether a control, as PRESS_JS describes it, would submit a form."""
-    kind = str(part.get("type") or "").lower()
-    tag = str(part.get("tag") or "")
-    if part.get("formAttr"):
-        return True
-    if tag == "input" and kind in ("submit", "image", "reset"):
-        return True
-    return tag == "button" and kind != "button" and bool(part.get("inForm"))
-
-
 def is_plain_press(el) -> bool:
-    """Whether pressing a control only moves about the page, the one guard
-    for every control this app presses on PayPal, the next-page control and
-    a row's Download alike. Refused is a control that would submit a form:
-    a button whose type attribute, read as written, is not exactly button
-    (a missing one, submit, reset, spaces around it or any value a browser
-    does not know all count as submit) when it is inside a form, a submit or
-    image input, and anything with a form attribute. A link, or a control
-    inside a link, is refused unless the address the browser resolved for
-    it (its href property, which reads backslashes and extra slashes as the
-    browser does) is on a host this app allows (is_safe_url), and a link
-    with a ping attribute is refused. A control this cannot read is
-    refused."""
-    try:
-        got = el.evaluate(PRESS_JS)
-    except Exception:
-        return False
-    if not isinstance(got, dict):
-        return False
-    enclosing = got.get("enclosing")
-    for part in (got, enclosing):
-        if part is None:
-            continue
-        if not isinstance(part, dict) or _would_submit(part):
-            return False
-    return _link_ok(got.get("own")) and _link_ok(got.get("outer"))
+    """Whether an ordinary press only moves about PayPal's own pages."""
+    return read_plain_press(el, is_safe_url) is not None
 
 
 def is_next_page_control(old, careful) -> bool:

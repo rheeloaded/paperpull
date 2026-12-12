@@ -17,6 +17,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   stops at once, says so and leaves the dialog for you, where it used to wait
   and press once more.
 
+- **DKB Diagnose checks where document links go before pressing them (#307).**
+  It follows plain links to DKB pages when the link names still match the survey, and
+  counts links it skips because they cannot be checked or would leave the
+  site, open another window, download a file, or lead to an account action.
+
 - **The first ten apps name only the kind of an error in their logs (#308).**
   They no longer write a traceback either. An error can carry a file path, an
   address or words from the page. A test
