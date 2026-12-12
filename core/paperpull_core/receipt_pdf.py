@@ -1020,6 +1020,13 @@ def _pdf_member(name: str, head: bytes) -> bool:
     return name.lower().endswith(".pdf") or b"%PDF-" in head
 
 
+def _begins_as_pdf(path: Path) -> bool:
+    """Whether a file holds the PDF marker in its first kilobyte, the
+    leeway the apps give any PDF answer. An empty file does not."""
+    with open(path, "rb") as f:
+        return b"%PDF-" in f.read(1024)
+
+
 def open_zip(zip_path, set_aside=None) -> OpenedZip:
     """A ZIP a provider handed over for one document, opened only when
     which file is the document cannot be in doubt.
@@ -1084,7 +1091,14 @@ def open_zip(zip_path, set_aside=None) -> OpenedZip:
                                             dir=str(zip_path.parent))
                 tmp = Path(name)
                 limit = min(found[0].file_size, _intake.DOCUMENT_BYTES)
-                if found[0].compress_type == zipfile.ZIP_DEFLATED:
+                if found[0].compress_type == zipfile.ZIP_DEFLATED and not found[0].compress_size:
+                    # Nothing packed is no stream, and has no end block.
+                    with os.fdopen(fd, "wb"):
+                        pass
+                    whole, got = False, found[0].file_size
+                    refused = ("The PDF in the downloaded archive was packed in a stream "
+                               "that does not end", "", "")
+                elif found[0].compress_type == zipfile.ZIP_DEFLATED:
                     # zipfile stops a file at the size and packed size its
                     # list says, so a list that stops at a flush point
                     # reads as whole. The packed bytes are unpacked here
@@ -1108,6 +1122,9 @@ def open_zip(zip_path, set_aside=None) -> OpenedZip:
                     if not whole or got != found[0].file_size:
                         refused = ("The PDF in the downloaded archive unpacked to %s than "
                                    "it said" % ("more" if not whole else "less"), "", "")
+                if not refused and not _begins_as_pdf(tmp):
+                    refused = ("The PDF in the downloaded archive was empty or not a PDF",
+                               "", "")
                 if not whole or got != found[0].file_size or refused:
                     _discard(tmp)
                     tmp = None

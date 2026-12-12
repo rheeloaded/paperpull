@@ -18,8 +18,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   says so in the app's own words. A packed file is now unpacked once, to count
   it, find its end and check its sum together. The core's opening of a ZIP no
   longer files a PDF that its list understates or overstates, or whose list
-  stops at a flush point of its packed stream, and keeps the archive for a
-  person instead.
+  stops at a flush point of its packed stream, or that is empty or not a PDF,
+  and keeps the archive for a person instead.
 
 - **DKB Diagnose checks where document links go before pressing them (#307).**
   It follows plain links to DKB pages when the link names still match the survey, and
