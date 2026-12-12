@@ -530,7 +530,7 @@ def goto_documents(page, session: Optional[BankingSession] = None) -> bool:
             page.goto(DOCUMENTS_URL, wait_until="domcontentloaded", timeout=30000)
         _wait_for_answers(page, session)
     except Exception as e:
-        log.warning("Documents and Statements did not open (%s)", str(e).splitlines()[0][:80])
+        log.warning("Documents and Statements did not open (%s)", type(e).__name__)
     return bool(session.answers)
 
 
