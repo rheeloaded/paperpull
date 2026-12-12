@@ -11,6 +11,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Sparkasse Pforzheim Calw reports a stopped Postfach page turn (#175, thanks @MelleD).**
+  The failure file records whether the original button is still there and what
+  the browser can see at its position. If a dialog covers the button, the run
+  says so and leaves the dialog for you.
+
 - **The first ten apps name only the kind of an error in their logs (#308).**
   They no longer write a traceback either. An error can carry a file path, an
   address or words from the page. A test

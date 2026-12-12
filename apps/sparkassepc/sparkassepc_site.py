@@ -661,6 +661,35 @@ def _after_a_press_not_made(page, target):
     return _settled(page)
 
 
+# Keep the original node across the press. A locator alone would describe
+# its replacement. The coordinates stay in the tab.
+_PAGER_BEFORE = """selector => {
+  const button = document.querySelector(selector + ":enabled");
+  const box = button?.getBoundingClientRect();
+  return {button, selector, x: box?.x + scrollX, y: box?.y + scrollY};
+}"""
+
+_PAGER_AFTER = """({button, selector, x, y}) => {
+  const current = document.querySelector(selector);
+  const attached = !!button?.isConnected;
+  const facts = {attached, another_button: !!button && !attached && !!current};
+  if (!attached) return facts;
+  const box = button.getBoundingClientRect();
+  facts.visible = getComputedStyle(button).visibility === 'visible' &&
+                  box.width > 0 && box.height > 0;
+  facts.enabled = !button.matches(':disabled') && !button.closest('[aria-disabled="true"]');
+  facts.moved = x !== box.x + scrollX || y !== box.y + scrollY;
+  const left = Math.max(0, box.left), right = Math.min(innerWidth, box.right);
+  const top = Math.max(0, box.top), bottom = Math.min(innerHeight, box.bottom);
+  if (facts.visible && left < right && top < bottom) {
+    const hit = document.elementFromPoint((left + right)/2, (top + bottom)/2);
+    const dialog = hit?.closest('dialog[open], [role="dialog"], [role="alertdialog"]');
+    facts.dialog_over_button = !!dialog && !dialog.contains(button);
+  }
+  return facts;
+}"""
+
+
 def _press_turn(page, target, path):
     """One press of the pager button for `target`, after every check of
     _turn's, read again right before it."""
@@ -672,7 +701,8 @@ def _press_turn(page, target, path):
     parts = urlsplit(action)
     if not is_safe_url(action) or parts.path != path or parts.fragment:
         raise ListStopped("The Postfach paging address changed.")
-    button = page.locator('%s[value="%d"]:enabled' % (PAGER_CSS, target))
+    selector = '%s[value="%d"]' % (PAGER_CSS, target)
+    button = page.locator(selector + ":enabled")
     if button.count() != 1:
         raise ListStopped("The Postfach page control is missing or ambiguous.")
     # The default eight second press budget covers both Playwright's wait for
@@ -680,8 +710,25 @@ def _press_turn(page, target, path):
     # the bank can need longer for either (#175). Every press goes through
     # the same cover checks, and _turn alone decides whether there is a
     # second.
-    pressing.click(page, button, css=pressing.BUTTONS, words=_words(), step=TURN_STEP,
-                   what="the Postfach's page %d button" % target, timeout=TURN_PRESS_MS)
+    before = page.evaluate_handle(_PAGER_BEFORE, selector)
+    try:
+        pressing.click(page, button, css=pressing.BUTTONS, words=_words(), step=TURN_STEP,
+                       what="the Postfach's page %d button" % target, timeout=TURN_PRESS_MS)
+    except (pressing.NotPressed, pressing.Covered, pressing.Unread) as stop:
+        try:
+            facts = before.evaluate(_PAGER_AFTER)
+        except Exception:
+            # Navigation may have destroyed the original document.
+            facts = {"pager_state_read": False}
+        stop.facts.update(facts)
+        if facts.get("dialog_over_button"):
+            reason = "a dialog is over the page button"
+            raise pressing.Covered(TURN_STEP, reason, [
+                "A dialog covers the Postfach page button.", pressing.AGAIN],
+                stop.facts, after_a_press=stop.after_a_press) from None
+        raise
+    finally:
+        before.dispose()
 
 
 def _goto_page(page, listed, target, config=None):

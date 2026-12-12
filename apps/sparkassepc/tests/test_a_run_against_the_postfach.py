@@ -1075,3 +1075,65 @@ def test_a_folder_tab_that_draws_a_sign_in_comes_after_a_signed_in_page(home, mo
     # The page has no Postfach links, so the run stops at its first folder.
     home.run_all()
     assert used and all(tab is signed_in for tab in used)
+
+
+@pytest.mark.parametrize("change", ["dialog", "dialog before press", "replace", "remove", "move", "disable", "hide"])
+def test_stopped_turn_describes_the_original_button(home, monkeypatch, change):
+    def held(n, real, page, locator, **kw):
+        locator.evaluate("""(button, change) => {
+          const dialog = document.body.appendChild(document.createElement('dialog'));
+          if (change.startsWith('dialog')) dialog.showModal();
+          if (change === 'replace') button.replaceWith(button.cloneNode());
+          if (change === 'remove') button.remove();
+          if (change === 'move') button.style.transform = 'translateX(12px)';
+          if (change === 'disable') button.disabled = true;
+          if (change === 'hide') button.style.display = 'none';
+        }""", change)
+        if change == "dialog before press":
+            return real(page, locator, **kw)
+        raise not_pressed("covered" if change == "dialog" else "unknown")
+
+    asked = turn_presses(monkeypatch, held)
+    home.bank.folders["Posteingang"] = many("P", 11)
+    with pytest.raises(SystemExit):
+        home.run_all()
+    report, said = stopped_report(home)
+    assert len(asked) == 1 and not home.bank.presses, said
+    facts = report["extra"]
+    assert facts["attached"] == (change not in ("replace", "remove"))
+    assert facts["another_button"] == (change == "replace")
+    if facts["attached"]:
+        assert facts["visible"] == (change != "hide")
+        assert facts["enabled"] == (change != "disable")
+        if change != "hide":
+            assert facts["moved"] == (change == "move")
+            assert facts["dialog_over_button"] == change.startswith("dialog")
+    if change.startswith("dialog"):
+        assert report["reason"] == "a dialog is over the page button"
+
+
+@pytest.mark.parametrize("visible_dialog", [True, False, None])
+def test_only_an_observed_dialog_changes_a_held_turn_to_a_dialog_stop(monkeypatch, visible_dialog):
+    from unittest.mock import Mock
+
+    page = Mock()
+    path = site.FOLDERS["Posteingang"]
+    page.evaluate.return_value = {"why": "", "action": BASE + path}
+    page.locator.return_value.count.return_value = 1
+    snapshot = page.evaluate_handle.return_value
+    if visible_dialog is None:
+        snapshot.evaluate.side_effect = RuntimeError("document went away")
+    else:
+        snapshot.evaluate.return_value = {"dialog_over_button": visible_dialog}
+    original = not_pressed("covered")
+    monkeypatch.setattr(site.pressing, "click", Mock(side_effect=original))
+    expected = site.pressing.Covered if visible_dialog else site.pressing.NotPressed
+    with pytest.raises(expected) as stopped:
+        site._press_turn(page, 2, path)
+    facts = stopped.value.facts
+    assert facts["why"] == "covered"
+    if visible_dialog is None:
+        assert facts["pager_state_read"] is False
+    else:
+        assert facts["dialog_over_button"] is visible_dialog
+    snapshot.dispose.assert_called_once()
