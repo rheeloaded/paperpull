@@ -11,6 +11,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **BW-Bank's ZIP check is stricter about the format (#307, from #295).** It no
+  longer keeps a ZIP with ZIP64 in it (a size of 0xFFFFFFFF, an extra field or
+  an end record of ZIP64's), a file flagged patched or strongly locked, or a
+  folder entry that unpacks to data or has bytes after its empty stream, and
+  says so in the app's own words. A packed file is now unpacked once, to count
+  it, find its end and check its sum together. The core's opening of a ZIP no
+  longer files a PDF that its list understates or overstates, or whose list
+  stops at a flush point of its packed stream, or that is empty or not a PDF,
+  or whose own header disagrees with the list (a ZIP64 file is still
+  opened as before), and keeps the archive for a person instead.
+
 - **DKB Diagnose checks where document links go before pressing them (#307).**
   It follows plain links to DKB pages when the link names still match the survey, and
   counts links it skips because they cannot be checked or would leave the
