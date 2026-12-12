@@ -25,10 +25,6 @@ def _is_log_call(node):
             and isinstance(f.value, ast.Name) and f.value.id in LOG_NAMES)
 
 
-def _names_in(node):
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-
-
 def _holds_bare(arg, name):
     """True when the argument holds the exception itself or its text, in any
     form: bare, str()/repr()/format(), an f-string, % or .format(), a join by +."""
@@ -127,26 +123,51 @@ def offenders(source_of=None):
     return found
 
 
+def _in_scope(node):
+    yield node
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            yield from _in_scope(child)
+
+
 def _census(tree):
     out = []
-    for h in ast.walk(tree):
-        if not isinstance(h, ast.ExceptHandler):
-            continue
-        # A message built from e in this handler, then logged by its name.
-        built = {t.id for s in h.body for st in ast.walk(s) if isinstance(st, ast.Assign)
-                 and h.name and _holds_bare(st.value, h.name) for t in st.targets
-                 if isinstance(t, ast.Name)}
-        for s in h.body:
-            for call in ast.walk(s):
-                if not (isinstance(call, ast.Call) and (_is_log_call(call) or _is_print(call))):
-                    continue
-                args = _args_of(call)
-                if (getattr(call.func, "attr", "") == "exception"
-                        or any(k.arg == "exc_info" for k in call.keywords)
-                        or (h.name and any(_holds_bare(a, h.name) for a in args))
-                        or any(_names_in(a) & built for a in args)):
-                    out.append(call)
+    for scope in ast.walk(tree):
+        if isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.extend(_scope_offenders(scope))
     return out
+
+
+def _scope_offenders(scope):
+    nodes = list(_in_scope(scope))
+    built = set()
+    offenders = set()
+    assignments = []
+    for node in nodes:
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            assignments.append((node, {t.id for t in targets if isinstance(t, ast.Name)}))
+    calls = [n for n in nodes if isinstance(n, ast.Call) and (_is_log_call(n) or _is_print(n))]
+    for handler in (n for n in nodes if isinstance(n, ast.ExceptHandler)):
+        body = {n for stmt in handler.body for n in _in_scope(stmt)}
+        for stmt, targets in assignments:
+            if stmt in body and handler.name and _holds_bare(stmt.value, handler.name):
+                built.update(targets)
+        for call in calls:
+            if call in body and (getattr(call.func, "attr", "") == "exception"
+                                 or any(k.arg == "exc_info" for k in call.keywords)
+                                 or (handler.name and any(_holds_bare(a, handler.name) for a in _args_of(call)))):
+                offenders.add(call)
+    # A name can be set in another branch or a previous loop iteration.
+    while built:
+        before = len(built)
+        for stmt, targets in assignments:
+            if any(_holds_bare(stmt.value, name) for name in built):
+                built.update(targets)
+        if len(built) == before:
+            break
+    return [call for call in calls if call in offenders or
+            any(_holds_bare(a, name) for a in _args_of(call) for name in built)]
 
 
 def _call_names_a_name(c, built=frozenset()):
@@ -232,8 +253,12 @@ CASES = [
     "log.info('x', exc_info=True)",
     "msg = 'x %s' % e\n    log.info(msg)",
     "msg = f'x {e}'\n    log.info('y %s', msg)",
+    "text = str(e)\n    msg = 'failed ' + text\n    log.info(msg)",
+    "text = f'{e}'\n    detail = '%s' % text\n    msg = ''\n    msg += '{}'.format(detail)\nprint(msg)",
 ]
 CLEAN = [
+    "kind = failure.error_kind(e)\n    msg = 'failed ' + kind\n    log.info(msg)",
+    "kind = type(e).__name__\n    msg = f'failed {kind}'\n    print(msg)",
     "log.info('x %s', type(e).__name__)",
     "log.info(f'x {type(e).__name__}')",
     "log.info('x %s', error_kind(e))",
