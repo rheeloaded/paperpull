@@ -434,8 +434,9 @@ def test_a_restore_that_fails_is_unsettled_and_the_retry_writes_it_as_a_follower
     assert "unsettled" in e.value.detail and "stayed as it was" in e.value.detail
     s = app_module._read_settings()
     assert s[app_module.BROWSER_KEY] == "chrome"
+    here = app_module._marks_root()
     assert sorted(s[app_module.BROWSER_UNSETTLED_KEY]) == [
-        "Chase Statements\nprimary", "Chase Statements\nspouse"]
+        "Chase Statements\nprimary\n" + here, "Chase Statements\nspouse\n" + here]
     assert {m["by"] for m in s[app_module.BROWSER_UNSETTLED_KEY].values()} == {"global"}
     got = app_module.api_browser()
     assert [o["app"] for o in got["unsettled"]] == ["Chase Statements"] * 2
@@ -1205,3 +1206,82 @@ def test_an_install_whose_browser_cannot_be_saved_says_what_is_left_of_its_folde
     with pytest.raises(HTTPException) as e:
         app_module.create_install(root, "ezpassva")
     assert "could not be taken away whole" in e.value.detail
+
+
+def _move_to(folder):
+    app_module._update_settings(lambda d: d.__setitem__("apps_root", str(folder)))
+
+
+def test_the_marks_of_one_apps_folder_are_never_read_in_another(apps, tmp_path):
+    _move_to(tmp_path / "one")
+    mark = app_module._mark("account", "edge")
+    app_module._browser_update(unsettled_add={("Target Receipts", "primary"): mark})
+    assert app_module._browser_unsettled() == {("Target Receipts", "primary")}
+    _move_to(tmp_path / "two")
+    assert app_module._browser_unsettled() == set()
+    assert app_module.api_browser("Target Receipts")["account"]["unsettled"] is False
+    # A mark made there, and one dropped there, leave the other folder's as it was.
+    app_module._browser_update(unsettled_add={("Target Receipts", "primary"): mark})
+    app_module._browser_update(unsettled_drop=[("Target Receipts", "primary")])
+    assert app_module._browser_unsettled() == set()
+    _move_to(tmp_path / "one")
+    assert app_module._browser_marks() == {("Target Receipts", "primary"): mark}
+
+
+def test_a_mark_without_a_folder_as_0_76_0_saved_it_is_read_and_saved_with_one(apps, tmp_path):
+    _move_to(tmp_path / "one")
+    data = app_module._read_settings()
+    data[app_module.BROWSER_UNSETTLED_KEY] = {
+        "Target Receipts\nprimary": {"by": "account", "to": "edge", "own": True, "follow": False}}
+    app_module._write_settings(data)
+    old = app_module._browser_marks()[("Target Receipts", "primary")]
+    assert old["by"] == "account" and old["to"] == "edge" and old["own"] is True
+    # Written again, it names the folder, and only that folder reads it.
+    app_module._browser_update(unsettled_add={("Chase Statements", "primary"): app_module._mark("global", "edge")})
+    keys = list(app_module._read_settings()[app_module.BROWSER_UNSETTLED_KEY])
+    assert all(len(k.split("\n")) == 3 for k in keys) and len(keys) == 2
+    assert set(app_module._browser_marks()) == {("Target Receipts", "primary"),
+                                                ("Chase Statements", "primary")}
+    _move_to(tmp_path / "two")
+    assert app_module._browser_marks() == {}
+
+
+def test_an_install_retried_after_its_folder_could_not_be_saved_gets_the_browser_chosen_meanwhile(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, ["ezpassva"], {}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    stale = browser_of(root / folder)
+    save("edge")                      # looks at the folder the panel is on, not the new one
+    assert browser_of(root / folder) == stale != "edge"
+    created, existed = app_module._create_each(root, ["ezpassva"], {}, "", True)
+    assert existed == ["ezpassva"]
+    assert browser_of(root / folder) == "edge"
+
+
+def test_a_retried_install_leaves_alone_a_config_that_was_changed_since(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, ["ezpassva"], {}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    cfg = root / folder / "config.json"
+    data = json.loads(cfg.read_text())
+    data["browser"] = "brave"
+    cfg.write_text(json.dumps(data))
+    save("edge")
+    app_module._create_each(root, ["ezpassva"], {}, "", True)
+    assert browser_of(root / folder) == "brave"
+    # Published, so a third try no longer treats it as one made and unpublished.
+    assert str(cfg) not in app_module._UNPUBLISHED

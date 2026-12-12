@@ -3144,6 +3144,12 @@ def _made_already(config: Path) -> bool:
 # template into one folder together, and one's clean-up never takes away
 # what the other has copied. Taken before _BROWSER_SETTINGS, never after.
 _INSTALLING = threading.Lock()
+# The configs of installs made and not yet published with their folder, each
+# with the browser it was given, so a retry after the folder could not be
+# saved still gives them the browser Settings holds by then. Only for this
+# run of the panel: a config left by an earlier one is taken for the
+# person's, and left alone.
+_UNPUBLISHED: dict = {}
 
 
 def create_install(root: Path, slug: str, owner: str = "", store: str = "", made=None) -> str:
@@ -3190,6 +3196,13 @@ def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "",
         store = ""
         dst = root / info["folder"]
     if os.path.lexists(dst):
+        # One an earlier try made and never published is still the new
+        # install it was, so this try gives it the browser Settings holds by
+        # then, as it would have then. One the person has made or changed
+        # since is left as it is, by the guards the publishing pass keeps.
+        first = _UNPUBLISHED.get(str(dst / "config.json"))
+        if made is not None and first is not None:
+            made.append((dst / "config.json", first))
         return "exists"
     # Most double-click launchers call .venv\Scripts\python.exe, which the
     # packaged app never has, and setup.bat wants a system Python it cannot
@@ -3243,7 +3256,9 @@ def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "",
             if made is not None:
                 # With the browser it was just given, so a later pass only
                 # touches one that still holds it.
-                made.append((dst / "config.json", _browser_global(_read_settings())))
+                first = _browser_global(_read_settings())
+                made.append((dst / "config.json", first))
+                _UNPUBLISHED[str(dst / "config.json")] = first
     if owner:
         _set_owner(dst / "config.json", owner)
     # The store goes in whatever else happens, since an install that read
@@ -3804,6 +3819,8 @@ def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: boo
                 if not _browser_for_new(config):
                     raise HTTPException(500, "The folder was saved, but the browser could not be "
                                              "saved in a new config. Try again.")
+            for config, first in configs:
+                _UNPUBLISHED.pop(str(config), None)
     return created, existed
 
 
@@ -7281,8 +7298,12 @@ BROWSER_OWN_KEY = "signin_browser_own"
 # one. An unknown one is judged by its config once it can be read, a follower
 # when it still holds "from" and a hand edit, so its own, when it holds
 # anything else. By "account" it was the person's own explicit choice, which no save
-# for every account overwrites. A list of pairs, as an earlier version
-# wrote it, is read as by "global".
+# for every account overwrites. The key is the app, the account and the apps
+# folder, each on its own line, so a folder moved to has none of the old
+# one's marks. A key of the app and the account alone, as 0.76.0 wrote it,
+# is read as one for the folder the panel is on, and is saved with that
+# folder the next time marks are written. A list of pairs, as an earlier
+# version wrote it, is read as by "global" in the same way.
 BROWSER_UNSETTLED_KEY = "signin_browser_unsettled"
 BROWSER_SAME = "same"
 BROWSER_NAMES = {"auto": "Automatic", "installed": "A browser on this computer",
@@ -7323,22 +7344,36 @@ def _browser_pairs_saved(data: dict, key: str, pairs: set) -> None:
         data.pop(key)
 
 
-def _mark_key(name: str, account: str) -> str:
-    return "%s\n%s" % (name, account)
+def _marks_root() -> str:
+    """The apps folder the panel is on, as marks name it."""
+    root = apps_root()
+    try:
+        root = root.resolve()
+    except OSError:
+        pass
+    return os.path.normcase(str(root))
 
 
-def _browser_marks(data: Optional[dict] = None) -> dict:
-    """The unsettled accounts, as {(app, account): {"by", "to", "own", "follow"}}."""
-    data = _read_settings() if data is None else data
+def _mark_key(name: str, account: str, root: str) -> str:
+    # The folder last, since it is the only part that can hold a line break.
+    return "%s\n%s\n%s" % (name, account, root)
+
+
+def _browser_marks_all(data: dict) -> dict:
+    """Every mark saved, as {(app, account, apps folder): mark}. A mark
+    0.76.0 saved, whose key names no folder, is read as one for the folder
+    the panel is on, as it was the only one then."""
     got = data.get(BROWSER_UNSETTLED_KEY)
+    here = _marks_root()
     out = {}
     if isinstance(got, dict):
         for key, mark in got.items():
-            name, _, account = str(key).partition("\n")
+            name, _, rest = str(key).partition("\n")
+            account, sep, root = rest.partition("\n")
             mark = mark if isinstance(mark, dict) else {}
             to = mark.get("to")
             frm = mark.get("from")
-            out[(name, account)] = {
+            out[(name, account, root if sep else here)] = {
                 "by": "account" if mark.get("by") == "account" else "global",
                 "to": to if isinstance(to, str) else None,
                 "own": mark.get("own") is True, "follow": mark.get("follow") is True,
@@ -7347,9 +7382,20 @@ def _browser_marks(data: Optional[dict] = None) -> dict:
     elif isinstance(got, list):
         for p in got:
             if isinstance(p, list) and len(p) == 2:
-                out[(str(p[0]), str(p[1]))] = {"by": "global", "to": None, "own": False,
-                                               "follow": False, "from": None, "unknown": False}
+                out[(str(p[0]), str(p[1]), here)] = {
+                    "by": "global", "to": None, "own": False, "follow": False,
+                    "from": None, "unknown": False}
     return out
+
+
+def _browser_marks(data: Optional[dict] = None) -> dict:
+    """The unsettled accounts of the folder the panel is on, as
+    {(app, account): {"by", "to", "own", "follow"}}. Another folder's marks
+    are kept and never read as these."""
+    data = _read_settings() if data is None else data
+    here = _marks_root()
+    return {(name, account): mark for (name, account, root), mark
+            in _browser_marks_all(data).items() if root == here}
 
 
 def _browser_unsettled(data: Optional[dict] = None) -> set:
@@ -7368,13 +7414,15 @@ def _browser_update(own_add=(), own_drop=(), unsettled_add=None, unsettled_drop=
     first, then those in `unsettled_add`, a mapping of account to mark."""
     def change(data):
         own = (_browser_own(data) | set(own_add)) - set(own_drop)
-        marks = _browser_marks(data)
+        marks = _browser_marks_all(data)
+        here = _marks_root()
         for key in unsettled_drop:
-            marks.pop(key, None)
-        marks.update(unsettled_add or {})
+            marks.pop((*key, here), None)
+        marks.update({(*key, here): m for key, m in (unsettled_add or {}).items()})
         _browser_pairs_saved(data, BROWSER_OWN_KEY, own)
         if marks:
-            data[BROWSER_UNSETTLED_KEY] = {_mark_key(a, b): m for (a, b), m in sorted(marks.items())}
+            data[BROWSER_UNSETTLED_KEY] = {_mark_key(a, b, r): m
+                                           for (a, b, r), m in sorted(marks.items())}
         else:
             data.pop(BROWSER_UNSETTLED_KEY, None)
         if browser is not None:
