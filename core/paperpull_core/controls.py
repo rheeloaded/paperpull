@@ -786,6 +786,65 @@ def is_next_control(label: str) -> bool:
     return bool(NEXT_LABEL_RE.match(re.sub(r"\s+", " ", (label or "").strip())))
 
 
+PRESS_JS = """(e) => {
+  const link = (a) => a ? {href: a.hasAttribute('href') && typeof a.href === 'string' ? a.href : null,
+                           target: a.getAttribute('target') ??
+                               a.ownerDocument.querySelector('base[target]')?.getAttribute('target'),
+                           download: a.hasAttribute('download'),
+                           ping: a.hasAttribute('ping')} : null;
+  const part = (x) => x ? {tag: x.tagName.toLowerCase(), type: x.getAttribute('type'),
+          inForm: !!(x.form || x.closest('form')), formAttr: x.hasAttribute('form')} : null;
+  return Object.assign(part(e), {
+          own: e.tagName.toLowerCase() === 'a' ? link(e) : null,
+          outer: link(e.closest('a')),
+          enclosing: part(e.closest('button')) });
+}"""
+
+
+def _link_ok(link, is_safe_url) -> bool:
+    """A link's destination, as the browser resolved it, is on a host this
+    caller allows, and it sends no ping to anywhere."""
+    if link is None:
+        return True
+    if not isinstance(link, dict) or link.get("ping"):
+        return False
+    href = link.get("href")
+    return href in (None, "") or is_safe_url(str(href))
+
+
+def _would_submit(part: dict) -> bool:
+    """Whether a control, as PRESS_JS describes it, would submit a form."""
+    kind = str(part.get("type") or "").lower()
+    tag = str(part.get("tag") or "")
+    if part.get("formAttr"):
+        return True
+    if tag == "input" and kind in ("submit", "image", "reset"):
+        return True
+    return tag == "button" and kind != "button" and bool(part.get("inForm"))
+
+
+def read_plain_press(el, is_safe_url) -> Optional[dict]:
+    """Read the control before a press, or return None if it cannot be read,
+    would submit a form, or has a link destination the caller refuses.
+
+    The browser resolves each href, including those on enclosing anchors.
+    A ping is refused on any link. Callers that only follow anchors can
+    require their own href and check the returned target and download fields.
+    """
+    try:
+        got = el.evaluate(PRESS_JS)
+    except Exception:
+        return None
+    if not isinstance(got, dict):
+        return None
+    for part in (got, got.get("enclosing")):
+        if part is not None and (not isinstance(part, dict) or _would_submit(part)):
+            return None
+    if not (_link_ok(got.get("own"), is_safe_url) and _link_ok(got.get("outer"), is_safe_url)):
+        return None
+    return got
+
+
 def control_labels(el) -> list:
     """Each label a control carries, separately.
 
