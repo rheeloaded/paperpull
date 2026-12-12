@@ -3846,7 +3846,13 @@ def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: boo
             except OSError as e:
                 raise HTTPException(500, "Could not save the folder (%s). Try again." % e)
             own, marks = _browser_own(root=_marks_root(root)), _browser_marks(root=_marks_root(root))
+            unread = 0
             for config, first in configs:
+                # A config that cannot be read now is not one somebody changed,
+                # so it is kept as unpublished for the next try to finish.
+                if not isinstance(_read_json(config), dict):
+                    unread += 1
+                    continue
                 # Only a config still its own as made: no choice of its own, no
                 # mark, and still the browser it was given. Anything a save
                 # changed since is left as that save left it.
@@ -3857,6 +3863,15 @@ def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: boo
                 if not _browser_for_new(config):
                     raise HTTPException(500, "The folder was saved, but the browser could not be "
                                              "saved in a new config. Try again.")
+                # What it holds now is what this config is expected to hold,
+                # so a try after a later failure knows its own write.
+                _UNPUBLISHED[_config_key(config)] = _browser_global(_read_settings())
+            if unread:
+                raise HTTPException(500, "The folder was saved, but %d new %s could not be read, "
+                                         "so %s browser was not updated. Try again."
+                                    % (unread, "config" if unread == 1 else "configs",
+                                       "its" if unread == 1 else "their"))
+            # Only now the whole folder is published.
             for config, first in configs:
                 _UNPUBLISHED.pop(_config_key(config), None)
     return created, existed
@@ -7681,6 +7696,9 @@ def _save_browser(value: str) -> dict:
         raise HTTPException(409, "A history file is being imported. Save this once it has "
                                  "finished.")
     with _BROWSER_SETTINGS:
+        # Asked again here, since the sample can have been turned on while
+        # this waited for the lock, and a save then would change the sample.
+        _not_in_sample()
         # The folder this save is for, taken once. Every mark it reads or
         # writes is that folder's, whatever the panel is moved to meanwhile.
         marks_root = _marks_root()
@@ -7883,6 +7901,7 @@ def _save_account_browser(body: dict) -> dict:
     # The lock first, before the folder is taken or an app looked for, so the
     # folder cannot change under the save.
     with _BROWSER_SETTINGS:
+        _not_in_sample()
         return _save_account_browser_now(body)
 
 

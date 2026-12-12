@@ -22,6 +22,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   folder being left, or is refused if they cannot be saved.
   So do turning the sample on or off, and the accounts with a browser of their
   own, which are kept for each apps folder.
+  A save refuses at once if the sample was turned on while it waited. A retried
+  install whose config cannot be read is kept for the next try, and one that
+  an earlier try wrote is known as its own.
   An install (of a country store too) made in a new folder whose folder then could not be saved kept
   the browser it was made with when tried again. It now gets the browser
   Settings holds by then, unless it was changed since.

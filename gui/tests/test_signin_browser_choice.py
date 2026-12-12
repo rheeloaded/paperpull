@@ -1624,3 +1624,96 @@ def test_an_unpublished_config_is_known_by_the_file_not_its_spelling(apps, tmp_p
         pytest.skip("no hard links here")
     assert app_module._config_key(cfg) == app_module._config_key(alias)
     assert app_module._config_key(cfg) != app_module._config_key(tmp_path / "other.json")
+
+
+def _a_save_refused_once_the_sample_took_the_lock_first(apps, monkeypatch, tmp_path, run):
+    import threading
+    before = (app_module._read_settings(), {n: browser_of(d) for n, d in apps.items()})
+    caught = []
+
+    def go():
+        try:
+            run()
+        except HTTPException as e:
+            caught.append(e)
+
+    app_module._BROWSER_SETTINGS.acquire()          # what a sample toggle holds
+    try:
+        t = threading.Thread(target=go)
+        t.start()
+        t.join(0.5)
+        assert t.is_alive(), "the save did not wait for the lock"
+        monkeypatch.setattr(app_module, "_SAMPLE", tmp_path)   # the toggle turns it on
+    finally:
+        app_module._BROWSER_SETTINGS.release()
+    t.join(10)
+    assert len(caught) == 1 and caught[0].status_code == 409 and "sample" in caught[0].detail
+    assert (app_module._read_settings(), {n: browser_of(d) for n, d in apps.items()}) == before
+
+
+def test_a_global_save_waiting_for_the_sample_toggle_is_refused_and_writes_nothing(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    _a_save_refused_once_the_sample_took_the_lock_first(
+        apps, monkeypatch, tmp_path, lambda: app_module._save_browser("edge"))
+
+
+def test_an_account_save_waiting_for_the_sample_toggle_is_refused_and_writes_nothing(apps, monkeypatch, tmp_path):
+    _a_save_refused_once_the_sample_took_the_lock_first(
+        apps, monkeypatch, tmp_path,
+        lambda: app_module._save_account_browser(
+            {"app": "Target Receipts", "account": "primary", "browser": "edge"}))
+
+
+def _failed_folder_save(monkeypatch, root, slugs, stores=None):
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, slugs, stores or {}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+
+
+def test_a_config_that_cannot_be_read_in_the_publishing_pass_is_kept_for_the_next_try(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    _failed_folder_save(monkeypatch, root, ["ezpassva"])
+    cfg = root / folder / "config.json"
+    good = cfg.read_text()
+    cfg.write_text("{ not json")
+    save("edge")
+    with pytest.raises(HTTPException) as e:
+        app_module._create_each(root, ["ezpassva"], {}, "", True)
+    assert "could not be read" in e.value.detail
+    assert cfg.read_text() == "{ not json"
+    cfg.write_text(good)
+    app_module._create_each(root, ["ezpassva"], {}, "", True)
+    assert browser_of(root / folder) == "edge"
+
+
+def test_a_retry_knows_what_an_earlier_pass_wrote_when_a_later_config_failed(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    slugs = ["ezpassva", "amazon"]
+    stores = {"amazon": "amazon.ca"}
+    _failed_folder_save(monkeypatch, root, slugs, stores)
+    # The first pass writes one config, "edge" now being the choice, and fails on the next.
+    app_module._update_settings(lambda d: d.__setitem__(app_module.BROWSER_KEY, "edge"))
+    real = app_module._browser_for_new
+    calls = []
+
+    def flaky(config):
+        calls.append(config)
+        return real(config) if len(calls) == 1 else False
+
+    monkeypatch.setattr(app_module, "_browser_for_new", flaky)
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, slugs, stores, "", True)
+    monkeypatch.setattr(app_module, "_browser_for_new", real)
+    assert browser_of(calls[0].parent) == "edge"
+    app_module._update_settings(lambda d: d.__setitem__(app_module.BROWSER_KEY, "opera"))
+    app_module._create_each(root, slugs, stores, "", True)
+    configs = [d for d in root.iterdir() if (d / "config.json").is_file()]
+    assert len(configs) == 2 and {browser_of(d) for d in configs} == {"opera"}
