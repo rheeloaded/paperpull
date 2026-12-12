@@ -265,7 +265,7 @@ def goto_documents(page, fresh: bool = False) -> bool:
         page.goto(SUMMARY_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
     except Exception as e:
-        log.info("goto summary failed: %s", e)
+        log.info("goto summary failed (%s)", type(e).__name__)
     return on_site(page)
 
 

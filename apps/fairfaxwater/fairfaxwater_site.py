@@ -230,7 +230,7 @@ def goto_documents(page) -> bool:
             page.goto(URLS["home"], wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(3000)
         except Exception as e:
-            log.info("home failed: %s", e)
+            log.info("home failed (%s)", type(e).__name__)
     for _ in range(2):
         if _click_nav(page, "Billing & Payment") and on_documents_page(page):
             return True

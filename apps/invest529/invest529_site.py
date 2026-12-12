@@ -223,7 +223,7 @@ def goto_documents(page) -> bool:
             # Let Banner set the CSRF-COOKIE cookie and settle.
             page.wait_for_timeout(2500)
         except Exception as e:
-            log.info("documents URL failed: %s", e)
+            log.info("documents URL failed (%s)", type(e).__name__)
     return on_documents_page(page)
 
 
