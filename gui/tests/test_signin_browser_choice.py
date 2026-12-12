@@ -489,7 +489,7 @@ def test_a_failed_save_says_the_global_choice_stayed_and_a_hand_edit_was_recorde
     assert "stayed as it was" in e.value.detail and "recorded as its own" in e.value.detail
     s = app_module._read_settings()
     assert s[app_module.BROWSER_KEY] == "chrome"
-    assert ["Chase Statements", "spouse"] in s[app_module.BROWSER_OWN_KEY]
+    assert ["Chase Statements", "spouse", app_module._marks_root()] in s[app_module.BROWSER_OWN_KEY]
 
 
 def test_turning_update_checks_off_during_a_browser_save_survives(apps, monkeypatch):
@@ -1149,6 +1149,7 @@ def test_an_install_leaves_alone_what_a_save_changed_before_its_last_pass(apps, 
     _follow(apps)
     root = tmp_path / "installs"
     root.mkdir()
+    _move_to(root)      # the panel is on the folder the install is made in
     folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
     live = dict(app_module.discover_apps())
 
@@ -1494,3 +1495,132 @@ def test_an_install_retried_through_a_link_to_its_folder_is_still_handed_off(app
     save("edge")
     app_module._create_each(link, ["ezpassva"], {}, "", True)
     assert browser_of(root / folder) == "edge"
+
+
+def test_a_choice_of_its_own_in_one_folder_does_not_block_a_country_store_retry_in_another(apps, monkeypatch, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _follow(apps)
+    _move_to(one)
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(two, ["amazon"], {"amazon": "amazon.ca"}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    made = [d for d in two.iterdir() if (d / "config.json").is_file()]
+    assert len(made) == 1
+    # The same app and account, in the folder the panel is on, has a browser of its own.
+    app_module._browser_update(own_add=[(made[0].name, "primary")])
+    save("edge")
+    app_module._create_each(two, ["amazon"], {"amazon": "amazon.ca"}, "", True)
+    assert browser_of(made[0]) == "edge"
+    assert (made[0].name, "primary") in app_module._browser_own(root=app_module._marks_root(one))
+
+
+def test_the_pairs_of_own_choices_0_76_0_saved_stay_with_the_folder_left(apps, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    here = app_module._marks_root()
+    data = app_module._read_settings()
+    data[app_module.BROWSER_OWN_KEY] = [["Target Receipts", "primary"]]
+    app_module._write_settings(data)
+    _switch(two)
+    assert app_module._browser_own() == set()
+    assert app_module._browser_own(root=here) == {("Target Receipts", "primary")}
+
+
+def test_a_switch_whose_old_own_choices_cannot_be_tagged_is_refused(apps, monkeypatch, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    data = app_module._read_settings()
+    data[app_module.BROWSER_OWN_KEY] = [["Target Receipts", "primary"]]
+    app_module._write_settings(data)
+    real = app_module._update_settings
+    calls = []
+
+    def update(change):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk")
+        return real(change)
+
+    monkeypatch.setattr(app_module, "_update_settings", update)
+    with pytest.raises(HTTPException):
+        _switch(two)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    assert app_module._read_settings()["apps_root"] == str(one.resolve())
+    assert app_module._read_settings()[app_module.BROWSER_OWN_KEY] == [["Target Receipts", "primary"]]
+
+
+def _a_sample_toggle_asked_during(apps, monkeypatch, tmp_path, run):
+    import threading
+    one = tmp_path / "one"
+    one.mkdir()
+    _move_to(one)
+    here = app_module._marks_root()
+    sample = tmp_path / "sample"
+    sample.mkdir()
+    monkeypatch.setattr(app_module, "_open_sample", lambda: sample)
+    real_discover, real_update = app_module.discover_apps, app_module._browser_update
+    gate, inside = threading.Event(), threading.Event()
+    state, seen = {"held": False}, []
+
+    def discover():
+        if not state["held"]:
+            state["held"] = True
+            inside.set()
+            assert gate.wait(10)
+        return real_discover()
+
+    def update(**k):
+        seen.append((k.get("root"), app_module._SAMPLE))
+        return real_update(**k)
+
+    monkeypatch.setattr(app_module, "discover_apps", discover)
+    monkeypatch.setattr(app_module, "_browser_update", update)
+    monkeypatch.setattr(app_module, "_SAMPLE", None)
+    saver = threading.Thread(target=run)
+    saver.start()
+    assert inside.wait(10)
+    toggler = threading.Thread(target=lambda: asyncio.run(
+        app_module.api_sample(_Req({"on": True}))))
+    toggler.start()
+    toggler.join(0.7)
+    waited = toggler.is_alive() and app_module._SAMPLE is None
+    gate.set()
+    saver.join(10)
+    toggler.join(10)
+    assert waited, "the sample toggle did not wait for the save"
+    assert app_module._SAMPLE == sample
+    return here, seen
+
+
+def test_a_sample_toggle_asked_during_a_global_save_waits_for_it(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    here, seen = _a_sample_toggle_asked_during(apps, monkeypatch, tmp_path, lambda: save("edge"))
+    assert seen and {r for r, _ in seen} == {here} and {s for _, s in seen} == {None}
+
+
+def test_a_sample_toggle_asked_during_an_account_save_waits_for_it(apps, monkeypatch, tmp_path):
+    here, seen = _a_sample_toggle_asked_during(
+        apps, monkeypatch, tmp_path, lambda: save_account("Target Receipts", "primary", "edge"))
+    assert seen and {r for r, _ in seen} == {here} and {s for _, s in seen} == {None}
+
+
+def test_an_unpublished_config_is_known_by_the_file_not_its_spelling(apps, tmp_path):
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}")
+    alias = tmp_path / "Config-Alias.json"
+    try:
+        import os
+        os.link(cfg, alias)
+    except OSError:
+        pytest.skip("no hard links here")
+    assert app_module._config_key(cfg) == app_module._config_key(alias)
+    assert app_module._config_key(cfg) != app_module._config_key(tmp_path / "other.json")

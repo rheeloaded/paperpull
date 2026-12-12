@@ -20,6 +20,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   browser save keeps the folder it began in until it ends, since changing the
   apps folder now waits for a save in progress, and tags the old marks with the
   folder being left, or is refused if they cannot be saved.
+  So do turning the sample on or off, and the accounts with a browser of their
+  own, which are kept for each apps folder.
   An install (of a country store too) made in a new folder whose folder then could not be saved kept
   the browser it was made with when tried again. It now gets the browser
   Settings holds by then, unless it was changed since.

@@ -2620,16 +2620,30 @@ async def api_sample(request: Request):
     Turning it off puts the panel back on whatever root it had, which was
     never changed, because this is a mode and not a setting.
     """
-    global _SAMPLE, _STATUS_MOD, _EXPORT_MOD
     try:
         body = await request.json()
     except Exception:
         body = {}
-    _SAMPLE = _open_sample() if (body or {}).get("on", True) else None
-    _STATUS_MOD = None      # both are looked for relative to the root
-    _EXPORT_MOD = None
-    return {"sample": _SAMPLE is not None, "root": str(apps_root()),
-            "apps": _looks_like_installs(apps_root())}
+    # Off the event loop, since a browser save holds what this waits for.
+    return await to_thread.run_sync(_set_sample, (body or {}).get("on", True))
+
+
+def _set_sample(on) -> dict:
+    """The sample archive on or off. It changes the folder the panel is on as
+    a change of apps folder does, so it is made under the lock a browser save
+    holds, after the marks that name no folder are tagged with the one being
+    left."""
+    global _SAMPLE, _STATUS_MOD, _EXPORT_MOD
+    with _BROWSER_SETTINGS:
+        try:
+            _migrate_legacy_marks(_marks_root(), strict=True)
+        except OSError as e:
+            raise HTTPException(500, "Could not change the folder (%s). Try again." % e)
+        _SAMPLE = _open_sample() if on else None
+        _STATUS_MOD = None      # both are looked for relative to the root
+        _EXPORT_MOD = None
+        return {"sample": _SAMPLE is not None, "root": str(apps_root()),
+                "apps": _looks_like_installs(apps_root())}
 
 
 def _root_problem(raw: str):
@@ -3154,9 +3168,16 @@ _UNPUBLISHED: dict = {}
 
 
 def _config_key(config) -> str:
-    """A config's place in _UNPUBLISHED, its resolved path with the case a
-    file system ignores folded, so another spelling of it, through a link or
-    in another case, is the same config."""
+    """A config's place in _UNPUBLISHED, the file's own identity (device and
+    index), so any spelling of it is the same config, a link, a hard link or
+    another case on a volume that ignores case. Its resolved path with the
+    case folded where it cannot be read."""
+    try:
+        st = os.stat(config)
+        if st.st_ino:
+            return "id:%d:%d" % (st.st_dev, st.st_ino)
+    except OSError:
+        pass
     return os.path.normcase(os.path.realpath(config))
 
 
@@ -3824,7 +3845,7 @@ def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: boo
                 _set_apps_root(root)
             except OSError as e:
                 raise HTTPException(500, "Could not save the folder (%s). Try again." % e)
-            own, marks = _browser_own(), _browser_marks(root=_marks_root(root))
+            own, marks = _browser_own(root=_marks_root(root)), _browser_marks(root=_marks_root(root))
             for config, first in configs:
                 # Only a config still its own as made: no choice of its own, no
                 # mark, and still the browser it was given. Anything a save
@@ -7344,21 +7365,34 @@ def _browser_global(data: Optional[dict] = None) -> str:
     return _browser_value(data.get(BROWSER_KEY)) or "auto"
 
 
-def _browser_pairs(data: Optional[dict], key: str) -> set:
+def _browser_own_all(data: dict, here: str) -> set:
+    """Every account with a choice of its own, as (app, account, apps
+    folder). A pair, as 0.76.0 saved it, names no folder and is read as one
+    for `here`."""
+    got = data.get(BROWSER_OWN_KEY)
+    out = set()
+    if isinstance(got, list):
+        for p in got:
+            if isinstance(p, list) and len(p) == 3:
+                out.add((str(p[0]), str(p[1]), str(p[2])))
+            elif isinstance(p, list) and len(p) == 2:
+                out.add((str(p[0]), str(p[1]), here))
+    return out
+
+
+def _browser_own(data: Optional[dict] = None, root: Optional[str] = None) -> set:
+    """The accounts of the folder the panel is on, or `root`, that have a
+    browser of their own, as {(app, account)}."""
+    here = _marks_root() if root is None else root
+    _migrate_legacy_marks(here)
     data = _read_settings() if data is None else data
-    got = data.get(key)
-    return {(str(p[0]), str(p[1])) for p in got if isinstance(p, list) and len(p) == 2} \
-        if isinstance(got, list) else set()
+    return {(a, b) for a, b, r in _browser_own_all(data, here) if r == here}
 
 
-def _browser_own(data: Optional[dict] = None) -> set:
-    return _browser_pairs(data, BROWSER_OWN_KEY)
-
-
-def _browser_pairs_saved(data: dict, key: str, pairs: set) -> None:
-    data[key] = sorted([a, b] for a, b in pairs)
-    if not data[key]:
-        data.pop(key)
+def _browser_own_saved(data: dict, own: set) -> None:
+    data[BROWSER_OWN_KEY] = sorted([a, b, r] for a, b, r in own)
+    if not data[BROWSER_OWN_KEY]:
+        data.pop(BROWSER_OWN_KEY)
 
 
 def _marks_root(root=None) -> str:
@@ -7429,7 +7463,12 @@ def _migrate_legacy_marks(here: str, strict: bool = False) -> None:
             data[BROWSER_UNSETTLED_KEY] = {
                 _mark_key(a, b, r): m for (a, b, r), m
                 in sorted(_browser_marks_all(data, here).items())}
-        return old
+        pairs = data.get(BROWSER_OWN_KEY)
+        older = isinstance(pairs, list) and any(
+            isinstance(p, list) and len(p) == 2 for p in pairs)
+        if older:
+            _browser_own_saved(data, _browser_own_all(data, here))
+        return old or older
     try:
         _update_settings(change)
     except OSError:
@@ -7479,12 +7518,13 @@ def _browser_update(own_add=(), own_drop=(), unsettled_add=None, unsettled_drop=
     _migrate_legacy_marks(here)
 
     def change(data):
-        own = (_browser_own(data) | set(own_add)) - set(own_drop)
+        own = (_browser_own_all(data, here) | {(*k, here) for k in own_add}) \
+            - {(*k, here) for k in own_drop}
         marks = _browser_marks_all(data, here)
         for key in unsettled_drop:
             marks.pop((*key, here), None)
         marks.update({(*key, here): m for key, m in (unsettled_add or {}).items()})
-        _browser_pairs_saved(data, BROWSER_OWN_KEY, own)
+        _browser_own_saved(data, own)
         if marks:
             data[BROWSER_UNSETTLED_KEY] = {_mark_key(a, b, r): m
                                            for (a, b, r), m in sorted(marks.items())}
@@ -7586,7 +7626,7 @@ def _api_browser_now(app: str, account: str):
     chosen = _browser_global(data)
     out = {"browser": chosen, "own": [], "unsettled": [], "choices": _browser_choices(chosen)}
     unsettled = _browser_unsettled(data, marks_root)
-    own = _browser_own(data) - unsettled
+    own = _browser_own(data, marks_root) - unsettled
     apps = discover_apps()
     # An account whose config names another value than Settings does is its
     # own choice, a hand-edited one included, whether or not a save has yet
@@ -7646,7 +7686,7 @@ def _save_browser(value: str) -> dict:
         marks_root = _marks_root()
         data = _read_settings()
         old = _browser_global(data)
-        own = _browser_own(data)
+        own = _browser_own(data, marks_root)
         marks = _browser_marks(data, marks_root)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         accounts, unreadable, unread = [], [], []
@@ -7870,7 +7910,7 @@ def _save_account_browser_now(body: dict) -> dict:
         was = _config_of(meta, account).get("browser", _ABSENT)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         here = (name, account)
-        own_before = here in _browser_own(data)
+        own_before = here in _browser_own(data, marks_root)
         prior = _browser_marks(data, marks_root).get(here)
         # What was chosen is written down first, as the person's own explicit
         # choice, so a crash or a put back that fails is finished as that
