@@ -190,10 +190,58 @@ def test_first_row_stop_names_its_guard_in_the_failure_file(
     assert label not in payload
 
 
+ICON_MENU = (
+    '<button class="db-button db-button--icon-only db-button--tertiary db-button--md" '
+    'type="button" id="db-menu-button-6" aria-label="{label}" aria-expanded="false" '
+    'aria-haspopup="menu" aria-controls="menu-read"><db-icon>more</db-icon></button>')
+
+
+class _Pressed(Exception):
+    pass
+
+
+def _icon_row(button):
+    html = row("read")
+    start = html.index("<button")
+    return html[:start] + button + html[html.index("</button>") + len("</button>"):]
+
+
+def _press_attempt(tmp_path, monkeypatch, button):
+    def press(page, locator, **kw):
+        raise _Pressed
+    monkeypatch.setattr(site.pressing, "click", press)
+    with sync_playwright() as playwright:
+        browser, page = _page_with(playwright, _icon_row(button))
+        try:
+            site.download_document(page, "Kontoauszug read", "2026-11-01", tmp_path / "x.pdf")
+        finally:
+            browser.close()
+
+
+def test_an_icon_only_menu_button_named_by_its_aria_label_is_pressed(tmp_path, monkeypatch):
+    with pytest.raises(_Pressed):
+        _press_attempt(tmp_path, monkeypatch, ICON_MENU.format(label="Dokumentaktion Menü"))
+    with pytest.raises(_Pressed):
+        _press_attempt(tmp_path, monkeypatch, ICON_MENU.format(label="dokumentaktion menü"))
+
+
+@pytest.mark.parametrize("button", [
+    ICON_MENU.format(label="Konto Menü"),
+    ICON_MENU.format(label="Dokumentaktion Menü extra"),
+    ICON_MENU.format(label="Dokumentaktion Menü").replace(' aria-haspopup="menu"', ""),
+    ICON_MENU.format(label="Dokumentaktion Menü").replace('"menu"', '"dialog"', 1),
+])
+def test_a_near_miss_icon_menu_button_is_refused(tmp_path, monkeypatch, button):
+    with pytest.raises(site.ListStopped, match="label"):
+        _press_attempt(tmp_path, monkeypatch, button)
+
+
 def test_the_guard_takes_only_the_menu_labels():
-    for label in ("Herunterladen", "Download", "Aktionen", "Dokumentaktionen"):
+    for label in ("Herunterladen", "Download", "Aktionen", "Dokumentaktionen",
+                  "Dokumentaktion Menü", "dokumentaktion MENÜ"):
         assert site.is_safe_control(label), label
-    for label in ("Kontoauszug", "Löschen", "Als gelesen markieren", "Überweisen", ""):
+    for label in ("Kontoauszug", "Löschen", "Als gelesen markieren", "Überweisen", "",
+                  "Konto Menü", "Menü", "Dokumentaktion", "Dokumentaktion Menüs"):
         assert not site.is_safe_control(label), label
 
 

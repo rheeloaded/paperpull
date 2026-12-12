@@ -11,6 +11,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **norisbank presses the row's icon-only document menu (#294, thanks @MelleD).**
+  The button named "Dokumentaktion Menü" by its label alone, with no visible
+  words, is taken as the document's menu when it opens a menu. Any other
+  label is still refused.
+
 - **The File names preview shows kind aliases under a custom pattern (#307, #300).**
   It shows an example from each saved kind and says when files of two
   kinds would have the same name under the pattern, folders included and

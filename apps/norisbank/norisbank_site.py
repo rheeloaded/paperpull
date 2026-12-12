@@ -106,7 +106,11 @@ FORBIDDEN_CONTROL_RE = re.compile(
 
 # What a document control may look like. A control must match this AND not
 # match the blocklist.
-SAFE_DOC_CONTROL_RE = re.compile(r"^(?:Herunterladen|Download|(?:Dokument)?aktionen)$", re.I)
+SAFE_DOC_CONTROL_RE = re.compile(
+    r"^(?:Herunterladen|Download|(?:Dokument)?aktionen|Dokumentaktion\s+Men(?:ue|ü))$", re.I)
+# The icon-only button of a row names itself by this aria-label and says it
+# opens a menu; under this label it counts only with that attribute.
+ROW_MENU_LABEL_RE = re.compile(r"^Dokumentaktion\s+Men(?:ue|ü)$", re.I)
 
 
 def is_safe_control(name: str) -> bool:
@@ -318,6 +322,9 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
     # The menu button is pressed only under a label the guard takes.
     label = (menu.get_attribute("aria-label") or menu.inner_text() or "").strip()
     if not is_safe_control(label):
+        raise ListStopped("The document's own norisbank menu has a label this app does not press.",
+                          guard="row_menu_label_refused")
+    if ROW_MENU_LABEL_RE.search(label) and menu.get_attribute("aria-haspopup") != "menu":
         raise ListStopped("The document's own norisbank menu has a label this app does not press.",
                           guard="row_menu_label_refused")
     words = words_for("norisbank")
