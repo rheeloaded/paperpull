@@ -1166,12 +1166,15 @@ def _list_zip(zip_path):
         # Every entry, folders too, is the file its own header says.
         if not _entries_agree(z, listed):
             return [], "A file in the downloaded archive did not pass its own check"
-        if any(i.is_dir() and (i.file_size or i.compress_size) for i in listed):
+        if any(i.is_dir() and _folder_holds_data(z, i) for i in listed):
             return [], "A folder in the downloaded archive held data"
         files = [i for i in listed if not i.is_dir()]
         if any(_named_two_ways(i) for i in files):
             return [], ("A file in the downloaded archive was named in a way PaperPull "
                         "does not read")
+        if any(i.flag_bits & 0x60 for i in files):
+            return [], ("The downloaded archive was packed in a way PaperPull does not "
+                        "open, patched or strongly locked")
         if any(i.flag_bits & 0x1 for i in files):
             return [], "The downloaded archive held a file locked with a password"
         if any(i.compress_type not in _ZIP_METHODS for i in files):
@@ -1193,6 +1196,25 @@ def _list_zip(zip_path):
                 return [], refused
         # The names as the archive wrote them, not as zipfile reads them.
         return [i.orig_filename for i in files], ""
+
+
+def _folder_holds_data(z, info) -> bool:
+    """Whether a folder entry unpacks to anything. One that says it holds
+    bytes does, and so does one whose packed bytes inflate to any (an
+    empty deflated one packs to two bytes and unpacks to none)."""
+    if info.file_size:
+        return True
+    if not info.compress_size:
+        return False
+    if info.compress_type != 8:
+        return True
+    start = _local_header_at(z, info)
+    if start is None:
+        return True
+    z.fp.seek(start)
+    count, whole, _ = _intake.inflate_raw_count(
+        iter([z.fp.read(info.compress_size)]), 0)
+    return count > 0 or not whole
 
 
 def _unpacks_to_what_it_said(z, info) -> str:
@@ -1286,9 +1308,10 @@ def _named_two_ways(info) -> bool:
 def _entries_agree(z, listed) -> bool:
     """Whether every entry in the list is the file its own header, found
     where the list says, describes, and no two share bytes. Same name, same
-    way of packing, same flags, the same sum and sizes, and no data
-    descriptor nor ZIP64 size (a size of 0xFFFFFFFF), which are refused
-    rather than followed to where they are said. Each entry's header,
+    way of packing, same flags, the same sum and sizes, or a data
+    descriptor after the packed bytes that says them, and no ZIP64 size
+    (0xFFFFFFFF), which is refused rather than followed to its extra
+    field. Each entry's header,
     name, extra field and packed bytes begin only where the one before ends,
     all of them before the list itself, so no file is read through another's
     header or counted twice."""
@@ -1308,16 +1331,31 @@ def _entries_agree(z, listed) -> bool:
                                           "replace")
         if raw != wrote or method != info.compress_type or flags != info.flag_bits:
             return False
-        # A data descriptor puts the sum and sizes after the packed bytes,
-        # where this check does not look, and a size of 0xFFFFFFFF is ZIP64's,
-        # said in an extra field instead. Neither is read here, so a file
-        # with either is refused, and what its header says is what it is.
+        # A size of 0xFFFFFFFF is ZIP64's, said in an extra field that is
+        # not read here, so it is refused.
+        if 0xFFFFFFFF in (packed, size):
+            return False
+        after = start + info.compress_size
         if flags & 0x8:
+            # The sum and sizes come after the packed bytes, as the header
+            # left them out (or said them as the list does). That
+            # descriptor, with its signature or without, has to say what
+            # the list says, and is part of the file's bytes.
+            if any(here not in (0, said) for here, said in
+                   ((crc, info.CRC), (packed, info.compress_size), (size, info.file_size))):
+                return False
+            fp.seek(after)
+            tail = fp.read(16)
+            if tail[:4] == b"PK\x07\x08":
+                tail, after = tail[4:16], after + 16
+            else:
+                tail, after = tail[:12], after + 12
+            if len(tail) < 12 or struct.unpack("<3L", tail) != (
+                    info.CRC, info.compress_size, info.file_size):
+                return False
+        elif crc != info.CRC or packed != info.compress_size or size != info.file_size:
             return False
-        if crc != info.CRC or packed != info.compress_size or size != info.file_size \
-                or 0xFFFFFFFF in (packed, size):
-            return False
-        spans.append((info.header_offset, start + info.compress_size))
+        spans.append((info.header_offset, after))
     spans.sort()
     end = 0
     for first, last in spans:

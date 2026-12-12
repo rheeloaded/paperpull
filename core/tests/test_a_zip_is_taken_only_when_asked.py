@@ -427,3 +427,23 @@ def test_a_pdf_that_unpacks_to_more_than_the_list_says_is_kept_not_clipped(tmp_p
     assert "more than it said" in opened.reason
     assert leftovers(tmp_path) == []
     assert not out.exists() or out.read_bytes() != PDF
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_a_pdf_that_unpacks_to_less_than_the_list_says_is_kept_not_filed(tmp_path, method):
+    """The list overstates the PDF's size and the sum is the real body's."""
+    import struct
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method) as z:
+        z.writestr("1099R.pdf", PDF)
+    raw = bytearray(buf.getvalue())
+    for head, size_at in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        struct.pack_into("<I", raw, raw.index(head) + size_at, len(PDF) + 50)
+    out.write_bytes(bytes(raw))
+    opened = receipt_pdf.open_zip(out, review(tmp_path))
+    assert opened.pdf is None and opened.kept is not None
+    assert "less than it said" in opened.reason
+    assert leftovers(tmp_path) == []
+    assert not out.exists() or zipfile.is_zipfile(out)

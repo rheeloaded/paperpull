@@ -497,12 +497,107 @@ def test_a_zip_of_many_small_files_that_unpack_far_together_is_not_kept(tmp_path
         site.check_zip(path)
 
 
-def test_a_file_with_a_data_descriptor_is_not_kept(tmp_path):
-    def describe(raw):
-        for head, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
-            raw[raw.index(head) + flags] |= 0x8
+class _Stream:
+    """A file that cannot seek, so zipfile streams and writes a data
+    descriptor after each file's packed bytes."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def write(self, piece):
+        self.data += piece
+        return len(piece)
+
+    def flush(self):
+        pass
+
+
+def _streamed(tmp_path, method=ZIP_DEFLATED, names=("a.pdf",)):
+    stream = _Stream()
+    with ZipFile(stream, "w", method) as archive:
+        for name in names:
+            archive.writestr(name, b"%PDF-1.7 " * 20)
+    path = tmp_path / "batch.zip"
+    path.write_bytes(bytes(stream.data))
+    with ZipFile(path) as archive:
+        assert all(i.flag_bits & 0x8 for i in archive.infolist())
+    return path
+
+
+@pytest.mark.parametrize("method", [ZIP_DEFLATED, 0], ids=["deflated", "stored"])
+def test_a_streamed_file_with_its_data_descriptor_is_kept(tmp_path, method):
+    assert site.check_zip(_streamed(tmp_path, method, ("a.pdf", "b.txt"))) == (1, 1)
+
+
+def test_a_streamed_file_whose_descriptor_has_no_signature_is_kept(tmp_path):
+    path = _streamed(tmp_path)
+    raw = bytearray(path.read_bytes())
+    at = raw.index(b"PK\x07\x08")
+    del raw[at:at + 4]
+    # The list begins four bytes earlier.
+    import struct
+    end = raw.rindex(b"PK\x05\x06")
+    struct.pack_into("<I", raw, end + 16, struct.unpack_from("<I", raw, end + 16)[0] - 4)
+    path.write_bytes(bytes(raw))
+    assert site.check_zip(path) == (1, 0)
+
+
+@pytest.mark.parametrize("what", ["sum", "packed", "size", "missing"])
+def test_a_streamed_file_whose_descriptor_disagrees_or_is_missing_is_not_kept(tmp_path, what):
+    import struct
+    path = _streamed(tmp_path)
+    raw = bytearray(path.read_bytes())
+    at = raw.index(b"PK\x07\x08")
+    if what == "missing":
+        raw[at:at + 16] = b"\0" * 16
+    else:
+        struct.pack_into("<I", raw, at + {"sum": 4, "packed": 8, "size": 12}[what], 7)
+    path.write_bytes(bytes(raw))
     with pytest.raises(site.PostboxError, match="its own check"):
-        site.check_zip(_patched(tmp_path, ["a.pdf"], describe))
+        site.check_zip(path)
+
+
+def test_an_empty_deflated_folder_beside_a_pdf_is_kept(tmp_path):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("folder/", b"")
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    with ZipFile(path) as archive:
+        folder = archive.getinfo("folder/")
+        assert (folder.file_size, folder.compress_size) == (0, 2)
+    assert site.check_zip(path) == (1, 0)
+
+
+def test_a_deflated_folder_that_inflates_to_data_is_not_kept(tmp_path):
+    import struct
+    import zlib
+    body = b"%PDF-1.7"
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = packer.compress(body) + packer.flush()
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("folder/", packed)
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    # The folder says it is empty, with the packed bytes of a file.
+    for head, crc_at, size_at in ((b"PK\x03\x04", 14, 22), (b"PK\x01\x02", 16, 24)):
+        at = raw.index(head)
+        struct.pack_into("<I", raw, at + crc_at, 0)
+        struct.pack_into("<I", raw, at + size_at, 0)
+        struct.pack_into("<H", raw, at + (8 if head == b"PK\x03\x04" else 10), 8)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="folder in the ZIP held data"):
+        site.check_zip(path)
+
+
+@pytest.mark.parametrize("flag", [0x20, 0x40], ids=["patched", "strong"])
+def test_a_file_flagged_patched_or_strongly_locked_is_not_kept(tmp_path, flag):
+    def flagged(raw):
+        for head, at in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            raw[raw.index(head) + at] |= flag
+    path = _patched(tmp_path, ["a.pdf"], flagged)
+    with pytest.raises(site.PostboxError, match="patched or strongly locked"):
+        site.check_zip(path)
 
 
 @pytest.mark.parametrize("which", ["packed", "size"])
