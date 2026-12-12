@@ -362,7 +362,7 @@ def _select_year(page, year: str) -> bool:
                 return True
         return any(d.startswith(year) for d in _row_dates(page))
     except Exception as e:
-        log.info("year %s click failed (%s)", year, type(e).__name__)
+        log.info("a year click failed (%s)", type(e).__name__)
         return False
 
 

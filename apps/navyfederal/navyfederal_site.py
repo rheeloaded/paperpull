@@ -453,7 +453,7 @@ def download_by_id(page, document_id: str, document_date: str, out_path) -> bool
                 return True
             log.info("deep-link blob for %s not a PDF (%d bytes)", document_id, len(data))
     except Exception as e:
-        log.info("download_by_id failed for %s (%s)", document_id, type(e).__name__)
+        log.info("download_by_id failed (%s)", type(e).__name__)
     return False
 GROUP_SEL = "[class*='product-kind-description-row']"
 
