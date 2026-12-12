@@ -12,7 +12,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ### Fixed
 
 - **The first ten apps name only the kind of an error in their logs (#308).**
-  An error can carry a file path, an address or words from the page. A test
+  They no longer write a traceback either. An error can carry a file path, an
+  address or words from the page. A test
   keeps the list of apps that still pass error text to their logs from
   growing.
 

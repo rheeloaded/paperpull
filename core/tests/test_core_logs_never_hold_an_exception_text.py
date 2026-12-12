@@ -47,7 +47,8 @@ def _safe_use(root, target):
             return True
         # The core's error_kind reached through its module, failure.error_kind(e).
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
-                and n.func.attr == "error_kind" and target in n.args:
+                and n.func.attr == "error_kind" and isinstance(n.func.value, ast.Name) \
+                and n.func.value.id == "failure" and target in n.args:
             return True
         if isinstance(n, ast.Attribute) and n.value is target and n.attr == "errno":
             return True
