@@ -375,7 +375,7 @@ def goto_documents(page) -> bool:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
         except Exception as e:
-            log.info("goto %s failed: %s", url, e)
+            log.info("goto %s failed (%s)", url, type(e).__name__)
             continue
         dismiss_overlay(page)
         if looks_signed_out(page):
@@ -461,7 +461,7 @@ def collect_download_docs(page) -> List[RawDoc]:
         if is_safe_url(page.url or "") and not looks_signed_out(page):
             _read_bill_rows(page, docs, seen)
     except Exception as e:
-        log.info("archive page: %s", e)
+        log.info("archive page (%s)", type(e).__name__)
     try:
         page.goto(BILLING_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
@@ -775,7 +775,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
             expand_all(page)
             el, label = _control_for(page, iso_date)
         except Exception as e:
-            log.info("archive page for %s: %s", iso_date, e)
+            log.info("archive page, an older bill's download (%s)", type(e).__name__)
     if el is None:
         log.info("no document control found for %s", iso_date)
         return False
