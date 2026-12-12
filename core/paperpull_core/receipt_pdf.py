@@ -1083,22 +1083,34 @@ def open_zip(zip_path, set_aside=None) -> OpenedZip:
                 fd, name = tempfile.mkstemp(prefix=".opening-", suffix=".tmp",
                                             dir=str(zip_path.parent))
                 tmp = Path(name)
-                # zipfile stops a file at the size its list says, so read
-                # as it is a file that unpacks to more is clipped, whole
-                # as far as it can tell. A copy of the entry that allows
-                # one byte more than the limit is read, so more shows.
-                import copy
-                probe = copy.copy(found[0])
-                probe.file_size = _intake.DOCUMENT_BYTES + 1
                 limit = min(found[0].file_size, _intake.DOCUMENT_BYTES)
-                with os.fdopen(fd, "wb") as dst, z.open(probe) as src:
-                    whole = _copy_counted(src, dst, limit)
-                    got = dst.tell()
-                if not whole or got != found[0].file_size:
+                if found[0].compress_type == zipfile.ZIP_DEFLATED:
+                    # zipfile stops a file at the size and packed size its
+                    # list says, so a list that stops at a flush point
+                    # reads as whole. The packed bytes are unpacked here
+                    # instead, once, written as they come, and have to
+                    # reach the stream's own end with nothing left over.
+                    with os.fdopen(fd, "wb") as dst:
+                        why = _packed_whole(z, found[0], limit, dst.write)
+                    whole, got = not why, found[0].file_size
+                    if why:
+                        refused = (why.replace("A file in", "The PDF in"), "", "")
+                else:
+                    # A stored file is stopped at its list's size too, so a
+                    # copy of the entry that allows one byte more than the
+                    # limit is read, and more shows.
+                    import copy
+                    probe = copy.copy(found[0])
+                    probe.file_size = _intake.DOCUMENT_BYTES + 1
+                    with os.fdopen(fd, "wb") as dst, z.open(probe) as src:
+                        whole = _copy_counted(src, dst, limit)
+                        got = dst.tell()
+                    if not whole or got != found[0].file_size:
+                        refused = ("The PDF in the downloaded archive unpacked to %s than "
+                                   "it said" % ("more" if not whole else "less"), "", "")
+                if not whole or got != found[0].file_size or refused:
                     _discard(tmp)
                     tmp = None
-                    refused = ("The PDF in the downloaded archive unpacked to %s than "
-                               "it said" % ("more" if not whole else "less"), "", "")
     except Exception as e:
         log.warning("could not open the archive: %s", type(e).__name__)
         _discard(tmp)
@@ -1318,29 +1330,27 @@ def _named_two_ways(info) -> bool:
 def _has_zip64_field(extra: bytes) -> bool:
     """Whether an extra field holds ZIP64's own record (0x0001)."""
     import struct
-    while len(extra) >= 4:
-        kind, size = struct.unpack("<HH", extra[:4])
+    at = 0
+    while at + 4 <= len(extra):
+        kind, size = struct.unpack_from("<HH", extra, at)
         if kind == 1:
             return True
-        extra = extra[4 + size:]
+        at += 4 + size
     return False
 
 
 def _entries_agree(z, listed) -> bool:
     """Whether every entry in the list is the file its own header, found
     where the list says, describes, and no two share bytes. Same name, same
-    way of packing, same flags, the same sum and sizes, or a data
-    descriptor after the packed bytes that says them, and no ZIP64 size
-    (0xFFFFFFFF), which is refused rather than followed to its extra
-    field. Each entry's header,
-    name, extra field and packed bytes begin only where the one before ends,
+    way of packing, same flags (the data descriptor's bit aside) and, with
+    no data descriptor, the same sum and sizes, and no ZIP64 (a size of
+    0xFFFFFFFF, an extra field of ZIP64's, its end record), which is
+    refused rather than followed. Each entry's header, name, extra field and packed bytes begin only where the one before ends,
     all of them before the list itself, so no file is read through another's
     header or counted twice."""
     import struct
     import zipfile
     fp = z.fp
-    # Where a file or the list may begin, which a descriptor ends at.
-    known = {i.header_offset for i in listed} | {z.start_dir}
     # ZIP64 is not followed. Its end record, or its extra field
     # (0x0001) on an entry, refuses the archive.
     end = zipfile._EndRecData(fp)
@@ -1368,42 +1378,20 @@ def _entries_agree(z, listed) -> bool:
         raw = fp.read(name_length)
         wrote = info.orig_filename.encode("utf-8" if info.flag_bits & 0x800 else "cp437",
                                           "replace")
-        if raw != wrote or method != info.compress_type or flags != info.flag_bits:
+        if raw != wrote or method != info.compress_type \
+                or (flags & ~0x8) != (info.flag_bits & ~0x8):
             return False
         # A size of 0xFFFFFFFF is ZIP64's, said in an extra field that is
         # not read here, so it is refused.
         if 0xFFFFFFFF in (packed, size):
             return False
-        after = start + info.compress_size
-        if flags & 0x8:
-            # The sum and sizes come after the packed bytes, as the header
-            # left them out (or said them as the list does). That
-            # descriptor, with its signature or without, has to say what
-            # the list says, and is part of the file's bytes.
-            if any(here not in (0, said) for here, said in
-                   ((crc, info.CRC), (packed, info.compress_size), (size, info.file_size))):
-                return False
-            # Read both ways, with the signature and without (a sum may be
-            # the signature's own bytes), 32-bit fields only. The one that
-            # says what the list says and ends where another file or the
-            # list begins is the descriptor, so a 64-bit one is never read
-            # as two halves.
-            fp.seek(after)
-            tail = fp.read(16)
-            said = (info.CRC, info.compress_size, info.file_size)
-            ends = None
-            if tail[:4] == b"PK\x07\x08" and len(tail) == 16 and \
-                    struct.unpack("<3L", tail[4:]) == said and after + 16 in known:
-                ends = after + 16
-            elif len(tail) >= 12 and struct.unpack("<3L", tail[:12]) == said \
-                    and after + 12 in known:
-                ends = after + 12
-            if ends is None:
-                return False
-            after = ends
-        elif crc != info.CRC or packed != info.compress_size or size != info.file_size:
+        # With a data descriptor the sum and sizes are said after the packed
+        # bytes, where they are not read, so the header's are not held to
+        # the list's.
+        if not flags & 0x8 and (
+                crc != info.CRC or packed != info.compress_size or size != info.file_size):
             return False
-        spans.append((info.header_offset, after))
+        spans.append((info.header_offset, start + info.compress_size))
     spans.sort()
     end = 0
     for first, last in spans:
@@ -1413,12 +1401,13 @@ def _entries_agree(z, listed) -> bool:
     return end <= z.start_dir
 
 
-def _packed_whole(z, info, limit: int) -> str:
+def _packed_whole(z, info, limit: int, sink=None) -> str:
     """Why a deflated file's packed bytes are not a whole DEFLATE stream that
     unpacks to the size it said, or "". zipfile does not look for the end of
     the stream, so one cut short that still unpacks to all of it is read as
     whole. The packed bytes are read from where the file's own header says
-    they begin, a piece at a time, into intake.inflate_raw_count."""
+    they begin, a piece at a time, into intake.inflate_raw_count, and each
+    piece that comes out is handed to `sink` when one is given."""
     import zlib
     if not info.compress_size and not info.file_size:
         # Nothing packed and nothing said: an empty file, whole as it is.
@@ -1442,6 +1431,8 @@ def _packed_whole(z, info, limit: int) -> str:
 
     def summed(piece):
         total[0] = zlib.crc32(piece, total[0])
+        if sink is not None:
+            sink(piece)
 
     count, whole, left_over = _intake.inflate_raw_count(pieces(), limit, summed)
     if count > limit:

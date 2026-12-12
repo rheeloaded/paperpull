@@ -447,3 +447,34 @@ def test_a_pdf_that_unpacks_to_less_than_the_list_says_is_kept_not_filed(tmp_pat
     assert "less than it said" in opened.reason
     assert leftovers(tmp_path) == []
     assert not out.exists() or zipfile.is_zipfile(out)
+
+
+def test_a_pdf_whose_list_stops_at_a_flush_point_is_kept_not_filed(tmp_path):
+    """The list gives the packed size, size and sum of a prefix that ends
+    where the packer flushed, so zipfile reads the prefix as the whole."""
+    import struct
+    import zlib
+    body = PDF + b"\n%rest of the document\n" * 40
+    prefix = body[:len(PDF) + 23]
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    first = packer.compress(prefix) + packer.flush(zlib.Z_FULL_FLUSH)
+    packed = first + packer.compress(body[len(prefix):]) + packer.flush()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("1099R.pdf", packed)
+    raw = bytearray(buf.getvalue())
+    for head, method_at, crc_at, packed_at, size_at in (
+            (b"PK\x03\x04", 8, 14, 18, 22), (b"PK\x01\x02", 10, 16, 20, 24)):
+        at = raw.index(head)
+        struct.pack_into("<H", raw, at + method_at, 8)
+        struct.pack_into("<I", raw, at + crc_at, zlib.crc32(prefix))
+        struct.pack_into("<I", raw, at + packed_at, len(first))
+        struct.pack_into("<I", raw, at + size_at, len(prefix))
+    out = tmp_path / "Form.pdf"
+    out.write_bytes(bytes(raw))
+    with zipfile.ZipFile(out) as z:
+        assert z.read("1099R.pdf") == prefix
+    opened = receipt_pdf.open_zip(out, review(tmp_path))
+    assert opened.pdf is None and opened.kept is not None
+    assert leftovers(tmp_path) == []
+    assert not out.exists() or zipfile.is_zipfile(out)
