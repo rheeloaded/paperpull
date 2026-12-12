@@ -45,6 +45,10 @@ def _safe_use(root, target):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) \
                 and n.func.id in ("type", "error_kind", "waited_on") and target in n.args:
             return True
+        # The core's error_kind reached through its module, failure.error_kind(e).
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                and n.func.attr == "error_kind" and target in n.args:
+            return True
         if isinstance(n, ast.Attribute) and n.value is target and n.attr == "errno":
             return True
     return False

@@ -11,6 +11,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **The first ten apps name only the kind of an error in their logs (#308).**
+  An error can carry a file path, an address or words from the page. A test
+  keeps the list of apps that still pass error text to their logs from
+  growing.
+
 - **Cloudflare no longer stops the whole run at an invoice of an unknown
   billing source (#297).** One invoice row whose billing source was neither
   the current nor the older one stopped the list before anything was read. It
