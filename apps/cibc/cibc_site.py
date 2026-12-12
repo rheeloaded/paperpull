@@ -272,7 +272,7 @@ def open_sign_in(page) -> bool:
     try:
         page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
     except Exception as e:
-        log.info("sign-in page failed: %s", e)
+        log.info("sign-in page failed: %s", type(e).__name__)
     try:
         return is_safe_url(page.url or "")
     except Exception:
