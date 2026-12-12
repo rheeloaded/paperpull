@@ -1024,6 +1024,7 @@ class App:
         print("  too. Read it through first.")
         sv = info.get("survey") or {}
         print(f"Pages surveyed: {len(sv.get('pages', []))}   "
+              f"Links skipped: {shape_tree(sv.get('links_skipped', 0), words)}   "
               f"JSON/PDF responses seen: {len(sv.get('responses', []))}")
         print(f"Rows collected: {shape_tree(info.get('collected', '?'), words)}")
         for s in info.get("samples", [])[:5]:
