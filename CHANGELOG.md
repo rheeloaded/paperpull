@@ -11,6 +11,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Sparkasse Pforzheim Calw reports a stopped Postfach page turn (#175, thanks @MelleD).**
+  The failure file records whether the page button is still there, visible,
+  enabled, moved or under a dialog. If a dialog covers the button, the run
+  stops at once, says so and leaves the dialog for you, where it used to wait
+  and press once more.
+
 - **DKB Diagnose checks where document links go before pressing them (#307).**
   It follows plain links to DKB pages when the link names still match the survey, and
   counts links it skips because they cannot be checked or would leave the
