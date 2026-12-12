@@ -33,9 +33,9 @@ class TestSurveyLinks(TestCase):
             self.assertEqual(role, "link")
             locator = MagicMock()
             if name.fullmatch(actual_name):
-                locator.element_handle.return_value = link
+                locator.first.element_handle.return_value = link
             else:
-                locator.element_handle.side_effect = TimeoutError
+                locator.first.element_handle.side_effect = TimeoutError
             return locator
 
         page.get_by_role.side_effect = find_link

@@ -1131,10 +1131,11 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
                 report["links_skipped"] += 1
                 continue
             try:
-                # Resolve by accessible name, then read and press that same
-                # element even if the page redraws the list of links.
+                # Resolve by accessible name, the first such link as before,
+                # then read and press that same element even if the page
+                # redraws the list of links.
                 link = page.get_by_role("link", name=re.compile(
-                    "^" + escape_for_locator(c["text"]) + "$", re.I)).element_handle(timeout=500)
+                    "^" + escape_for_locator(c["text"]) + "$", re.I)).first.element_handle(timeout=500)
             except Exception:
                 report["links_skipped"] += 1
                 continue
