@@ -2797,7 +2797,8 @@ async def api_root_set(request: Request):
     if _in_fresh_checkout_apps(root):
         raise HTTPException(400, CHECKOUT_APPS)
     try:
-        _update_settings(lambda d: d.__setitem__("apps_root", str(root.resolve())))
+        # Off the event loop, since a browser save holds what this waits for.
+        await to_thread.run_sync(_set_apps_root, root)
     except OSError as e:
         raise HTTPException(500, "Could not save the folder (%s). Try again." % e)
     global _STATUS_MOD, _EXPORT_MOD
@@ -3152,11 +3153,18 @@ _INSTALLING = threading.Lock()
 _UNPUBLISHED: dict = {}
 
 
+def _config_key(config) -> str:
+    """A config's place in _UNPUBLISHED, its resolved path with the case a
+    file system ignores folded, so another spelling of it, through a link or
+    in another case, is the same config."""
+    return os.path.normcase(os.path.realpath(config))
+
+
 def _hand_off(made, config: Path) -> None:
     """An install an earlier try made and never published is still the new
     install it was, so this try's publishing pass gives it the browser
     Settings holds by then."""
-    first = _UNPUBLISHED.get(str(config))
+    first = _UNPUBLISHED.get(_config_key(config))
     if made is not None and first is not None:
         made.append((config, first))
 
@@ -3267,7 +3275,7 @@ def _create_install_now(root: Path, slug: str, owner: str = "", store: str = "",
                 # touches one that still holds it.
                 first = _browser_global(_read_settings())
                 made.append((dst / "config.json", first))
-                _UNPUBLISHED[str(dst / "config.json")] = first
+                _UNPUBLISHED[_config_key(dst / "config.json")] = first
     if owner:
         _set_owner(dst / "config.json", owner)
     # The store goes in whatever else happens, since an install that read
@@ -3813,7 +3821,7 @@ def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: boo
         # one, and would have left them on the browser they were made with.
         with _BROWSER_SETTINGS:
             try:
-                _update_settings(lambda d: d.__setitem__("apps_root", str(root.resolve())))
+                _set_apps_root(root)
             except OSError as e:
                 raise HTTPException(500, "Could not save the folder (%s). Try again." % e)
             own, marks = _browser_own(), _browser_marks(root=_marks_root(root))
@@ -3829,7 +3837,7 @@ def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: boo
                     raise HTTPException(500, "The folder was saved, but the browser could not be "
                                              "saved in a new config. Try again.")
             for config, first in configs:
-                _UNPUBLISHED.pop(str(config), None)
+                _UNPUBLISHED.pop(_config_key(config), None)
     return created, existed
 
 
@@ -4634,7 +4642,7 @@ async def api_history_import(request: Request):
     if chosen and any(r.get("action") in ("set up", "add person", "fill in")
                       and not r.get("failed") for r in rows):
         try:
-            _update_settings(lambda d: d.__setitem__("apps_root", str(root.resolve())))
+            await to_thread.run_sync(_set_apps_root, root)
         except OSError as e:
             raise HTTPException(500, "The import is done, but the folder could not be "
                                      "remembered (%s)." % e)
@@ -7402,12 +7410,13 @@ def _browser_marks_all(data: dict, here: Optional[str] = None) -> dict:
 _MARKS_MIGRATED: set = set()
 
 
-def _migrate_legacy_marks(here: str) -> None:
+def _migrate_legacy_marks(here: str, strict: bool = False) -> None:
     """The first time marks are read or written in this run, every mark
     saved without a folder (0.76.0's keys, or its list of pairs) is saved
     with `here`, the folder the panel is on at that moment, so a later move
     to another folder can never hand them to it. If it cannot be saved they
-    are still read as `here`, and it is tried again."""
+    are still read as `here`, and it is tried again. With `strict`, OSError
+    instead, which a move to another folder takes as a refusal.""" 
     where = str(_settings_path())
     if where in _MARKS_MIGRATED:
         return
@@ -7424,8 +7433,21 @@ def _migrate_legacy_marks(here: str) -> None:
     try:
         _update_settings(change)
     except OSError:
+        if strict:
+            raise
         return
     _MARKS_MIGRATED.add(where)
+
+
+def _set_apps_root(root: Path) -> None:
+    """Remember another apps folder. Under the lock a browser save holds, so
+    a save is never half in one folder and half in the next, and after
+    0.76.0's marks, which name no folder, are tagged with the folder being
+    left, so none is ever read as the new one's. When that cannot be saved
+    the folder is not changed (OSError)."""
+    with _BROWSER_SETTINGS:
+        _migrate_legacy_marks(_marks_root(), strict=True)
+        _update_settings(lambda d: d.__setitem__("apps_root", str(root.resolve())))
 
 
 def _browser_marks(data: Optional[dict] = None, root: Optional[str] = None) -> dict:
@@ -7552,7 +7574,13 @@ def _browser_restore(meta: dict, account: str, was, stamp: str) -> bool:
 def api_browser(app: str = "", account: str = "primary"):
     """The sign-in browser Settings chose and what can be chosen, and with
     `app` that account's own, which follows Settings unless one was chosen
-    for it."""
+    for it. Under the lock a save and a change of folder hold, so what it
+    lists is of one folder."""
+    with _BROWSER_SETTINGS:
+        return _api_browser_now(app, account)
+
+
+def _api_browser_now(app: str, account: str):
     marks_root = _marks_root()
     data = _read_settings()
     chosen = _browser_global(data)
@@ -7812,6 +7840,13 @@ async def api_browser_account(request: Request):
 
 
 def _save_account_browser(body: dict) -> dict:
+    # The lock first, before the folder is taken or an app looked for, so the
+    # folder cannot change under the save.
+    with _BROWSER_SETTINGS:
+        return _save_account_browser_now(body)
+
+
+def _save_account_browser_now(body: dict) -> dict:
     name = str(body.get("app") or "")
     apps = discover_apps()
     if name not in apps:
@@ -7880,6 +7915,17 @@ def _save_account_browser(body: dict) -> dict:
     said = _browser_held(meta, account) if (written or prior) else ""
     return {"app": name, "account": account, "browser": value, "follows": follows,
             "written": bool(written), "close_first": [said] if said else []}
+
+
+@app.on_event("startup")
+def _tag_old_marks_at_start() -> None:
+    """0.76.0's marks name no folder. They are tagged with the folder the
+    panel starts on before anything reads them."""
+    try:
+        with _BROWSER_SETTINGS:
+            _migrate_legacy_marks(_marks_root())
+    except Exception:
+        pass
 
 
 # -- the terms of use ---------------------------------------------------------

@@ -1371,3 +1371,126 @@ def test_an_account_save_writes_its_mark_under_the_folder_it_began_in(apps, monk
     assert seen
     keys = list(app_module._read_settings()[app_module.BROWSER_UNSETTLED_KEY])
     assert keys and all(k.endswith("\n" + one) for k in keys)
+
+
+def _switch(folder):
+    return asyncio.run(app_module.api_root_set(_Req({"root": str(folder)})))
+
+
+def _a_switch_asked_during(apps, monkeypatch, tmp_path, run):
+    """Starts `run` with the first look at the apps held open, asks for a
+    switch of folder meanwhile, and returns what each _browser_update saw as
+    (the folder it was given, the folder the settings held)."""
+    import threading
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    here = app_module._marks_root()
+    real_discover, real_update = app_module.discover_apps, app_module._browser_update
+    gate, inside = threading.Event(), threading.Event()
+    state, seen = {"held": False}, []
+
+    def discover():
+        if not state["held"]:
+            state["held"] = True
+            inside.set()
+            assert gate.wait(10)
+        return real_discover()
+
+    def update(**k):
+        seen.append((k.get("root"), app_module._read_settings().get("apps_root")))
+        return real_update(**k)
+
+    monkeypatch.setattr(app_module, "discover_apps", discover)
+    monkeypatch.setattr(app_module, "_browser_update", update)
+    saver = threading.Thread(target=run)
+    saver.start()
+    assert inside.wait(10)
+    switcher = threading.Thread(target=lambda: _switch(two))
+    switcher.start()
+    switcher.join(0.7)
+    waited = switcher.is_alive() and app_module._read_settings()["apps_root"] == str(one.resolve())
+    gate.set()
+    saver.join(10)
+    switcher.join(10)
+    assert waited, "the switch did not wait for the save"
+    assert app_module._read_settings()["apps_root"] == str(two.resolve())
+    return here, seen
+
+
+def test_a_switch_of_folder_asked_during_a_global_save_waits_for_it(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    here, seen = _a_switch_asked_during(apps, monkeypatch, tmp_path, lambda: save("edge"))
+    assert seen and {r for r, _ in seen} == {here}
+    assert {a for _, a in seen} == {str((tmp_path / "one").resolve())}
+
+
+def test_a_switch_of_folder_asked_during_an_account_save_waits_for_it(apps, monkeypatch, tmp_path):
+    here, seen = _a_switch_asked_during(
+        apps, monkeypatch, tmp_path, lambda: save_account("Target Receipts", "primary", "edge"))
+    assert seen and {r for r, _ in seen} == {here}
+    assert {a for _, a in seen} == {str((tmp_path / "one").resolve())}
+
+
+def test_marks_of_0_76_0_stay_with_the_folder_left_when_it_is_switched_before_any_read(apps, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    here = app_module._marks_root()
+    data = app_module._read_settings()
+    data[app_module.BROWSER_UNSETTLED_KEY] = {
+        "Target Receipts\nprimary": {"by": "global", "to": None, "own": False, "follow": False}}
+    app_module._write_settings(data)
+    _switch(two)
+    assert app_module._browser_marks() == {}
+    assert ("Target Receipts", "primary") in app_module._browser_marks(root=here)
+
+
+def test_a_switch_whose_old_marks_cannot_be_tagged_is_refused(apps, monkeypatch, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    data = app_module._read_settings()
+    data[app_module.BROWSER_UNSETTLED_KEY] = {"Target Receipts\nprimary": {"by": "global"}}
+    app_module._write_settings(data)
+    real = app_module._update_settings
+    calls = []
+
+    def update(change):
+        # Only the write that tags the marks fails. The folder's own would not.
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk")
+        return real(change)
+
+    monkeypatch.setattr(app_module, "_update_settings", update)
+    with pytest.raises(HTTPException) as e:
+        _switch(two)
+    assert e.value.status_code == 500 and len(calls) == 1
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    assert app_module._read_settings()["apps_root"] == str(one.resolve())
+    assert "Target Receipts\nprimary" in app_module._read_settings()[app_module.BROWSER_UNSETTLED_KEY]
+
+
+def test_an_install_retried_through_a_link_to_its_folder_is_still_handed_off(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(root, target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, ["ezpassva"], {}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    save("edge")
+    app_module._create_each(link, ["ezpassva"], {}, "", True)
+    assert browser_of(root / folder) == "edge"
