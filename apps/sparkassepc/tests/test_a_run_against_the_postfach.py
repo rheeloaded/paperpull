@@ -1137,3 +1137,28 @@ def test_only_an_observed_dialog_changes_a_held_turn_to_a_dialog_stop(monkeypatc
     else:
         assert facts["dialog_over_button"] is visible_dialog
     snapshot.dispose.assert_called_once()
+
+
+@pytest.mark.parametrize("breaks", ["snapshot", "dispose"])
+def test_a_pager_that_cannot_be_read_leaves_the_press_and_its_stop_as_they_were(monkeypatch, breaks):
+    # A page closing under the pager's snapshot, or before it is freed, must
+    # neither skip the press nor replace the stop the press gave.
+    from unittest.mock import Mock
+
+    page = Mock()
+    path = site.FOLDERS["Posteingang"]
+    page.evaluate.return_value = {"why": "", "action": BASE + path}
+    page.locator.return_value.count.return_value = 1
+    if breaks == "snapshot":
+        page.evaluate_handle.side_effect = RuntimeError("page closed")
+    else:
+        page.evaluate_handle.return_value.evaluate.return_value = {"dialog_over_button": False}
+        page.evaluate_handle.return_value.dispose.side_effect = RuntimeError("context gone")
+    press = Mock(side_effect=not_pressed("unknown"))
+    monkeypatch.setattr(site.pressing, "click", press)
+    with pytest.raises(site.pressing.NotPressed) as stopped:
+        site._press_turn(page, 2, path)
+    press.assert_called_once()
+    assert stopped.value.facts["why"] == "unknown"
+    if breaks == "snapshot":
+        assert stopped.value.facts["pager_state_read"] is False

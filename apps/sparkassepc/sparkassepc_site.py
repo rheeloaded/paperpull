@@ -710,12 +710,19 @@ def _press_turn(page, target, path):
     # the bank can need longer for either (#175). Every press goes through
     # the same cover checks, and _turn alone decides whether there is a
     # second.
-    before = page.evaluate_handle(_PAGER_BEFORE, selector)
+    try:
+        before = page.evaluate_handle(_PAGER_BEFORE, selector)
+    except Exception:
+        # A page that cannot be read now is pressed as it was before, the
+        # stop then telling only that the pager's state was not read.
+        before = None
     try:
         pressing.click(page, button, css=pressing.BUTTONS, words=_words(), step=TURN_STEP,
                        what="the Postfach's page %d button" % target, timeout=TURN_PRESS_MS)
     except (pressing.NotPressed, pressing.Covered, pressing.Unread) as stop:
         try:
+            if before is None:
+                raise LookupError("no snapshot")
             facts = before.evaluate(_PAGER_AFTER)
         except Exception:
             # Navigation may have destroyed the original document.
@@ -728,7 +735,11 @@ def _press_turn(page, target, path):
                 stop.facts, after_a_press=stop.after_a_press) from None
         raise
     finally:
-        before.dispose()
+        try:
+            if before is not None:
+                before.dispose()
+        except Exception:
+            pass  # a closed page has nothing left to free, and the stop stands
 
 
 def _goto_page(page, listed, target, config=None):
