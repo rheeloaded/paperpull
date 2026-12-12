@@ -427,8 +427,7 @@ def collect_documents(page) -> List[dict]:
         except SessionExpired:
             raise
         except Exception as e:
-            log.info("history for type %s failed: %s", type_id,
-                     str(e).splitlines()[0][:80])
+            log.info("history for type %s failed (%s)", type_id, type(e).__name__)
             continue
         if not docs:
             continue
@@ -632,7 +631,7 @@ def _fetch(page, type_id: int, ident: int, out_path) -> bool:
     try:
         res = intake.evaluate(page, _PDF_JS, {"t": type_id, "id": ident}) or {}
     except Exception as e:
-        log.warning("fetch failed: %s", str(e).splitlines()[0][:100])
+        log.warning("fetch failed (%s)", type(e).__name__)
         return False
     status = res.get("status")
     if status in (401, 403):

@@ -1670,7 +1670,7 @@ def download_document(page, run: Run, dl_dir, out_path, *, record_id: str, iso_d
     try:
         listing = read_listing(page, run)
     except ListStopped as stop:
-        log.info("the list stopped while looking for the document dated %s: %s", iso_date, stop)
+        log.info("the list stopped while looking for the document dated %s (%s)", iso_date, type(stop).__name__)
         _note(trace, note="the list stopped")
         raise _page_stopped(stop)
     found = [e for e in listing.entries
@@ -1691,7 +1691,7 @@ def download_document(page, run: Run, dl_dir, out_path, *, record_id: str, iso_d
     try:
         return _catch_document(page, run, dl_dir, target, out_path, trace)
     except ListStopped as stop:
-        log.info("the list stopped before the document dated %s was pressed: %s", iso_date, stop)
+        log.info("the list stopped before the document dated %s was pressed (%s)", iso_date, type(stop).__name__)
         _note(trace, note="the list stopped")
         raise _page_stopped(stop)
     except SessionExpired:

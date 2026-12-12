@@ -289,7 +289,7 @@ def goto_documents(page) -> bool:
         page.wait_for_timeout(500)
         return page.locator("table tr").count() > 1
     except Exception as e:
-        log.info("goto_documents failed: %s", e)
+        log.info("goto_documents failed (%s)", type(e).__name__)
         return page.locator("table tr").count() > 1
 
 
@@ -362,7 +362,7 @@ def _select_year(page, year: str) -> bool:
                 return True
         return any(d.startswith(year) for d in _row_dates(page))
     except Exception as e:
-        log.info("year %s click failed: %s", year, e)
+        log.info("year %s click failed (%s)", year, type(e).__name__)
         return False
 
 
@@ -529,7 +529,7 @@ def resync(page) -> bool:
             return False
         return True
     except Exception as e:
-        log.info("could not get back to the statements page: %s", e)
+        log.info("could not get back to the statements page (%s)", type(e).__name__)
         return False
 
 
