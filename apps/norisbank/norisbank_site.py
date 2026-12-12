@@ -30,7 +30,7 @@ URLS = {"home": BASE + "/", "login": BASE + "/",
 class ListStopped(RuntimeError):
     """The complete Postbox list could not be read safely."""
 
-    def __init__(self, message: str, *, guard: str = "list_stop_unspecified"):
+    def __init__(self, message: str, *, guard: str = "guard_not_named"):
         super().__init__(message)
         # A diagnostic key supplied by the app at the point where it stops.
         self.guard = guard
@@ -303,7 +303,7 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
     identity = (title, date, account)
     if occurrence:
         raise ListStopped("The document is not uniquely identified.",
-                          guard="nonzero_occurrence")
+                          guard="second_occurrence_refused")
     records = list_documents(page)
     matches = [index for index, row in enumerate(records)
                if (row["title"], row["date"], row["account"]) == identity and not row["unread"]]

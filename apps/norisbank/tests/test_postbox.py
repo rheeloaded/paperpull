@@ -195,3 +195,32 @@ def test_the_guard_takes_only_the_menu_labels():
         assert site.is_safe_control(label), label
     for label in ("Kontoauszug", "Löschen", "Als gelesen markieren", "Überweisen", ""):
         assert not site.is_safe_control(label), label
+
+
+def _guards():
+    import re
+    here = Path(__file__).resolve().parent.parent
+    found = set()
+    for name in ("norisbank_site.py", "norisbank_docs.py"):
+        found |= set(re.findall(r'guard(?:: str)? ?= ?"([a-z_]+)"',
+                                (here / name).read_text(encoding="utf-8")))
+    return sorted(found)
+
+
+def test_every_guard_is_found():
+    # The default and the stops of both files, so a parametrized list that
+    # came back short would not pass every key below by finding none.
+    guards = _guards()
+    assert "guard_not_named" in guards
+    assert "multiple_postbox_tabs" in guards
+    assert len(guards) >= 19
+
+
+@pytest.mark.parametrize("guard", _guards())
+def test_every_guard_reaches_the_failure_file_as_written(guard):
+    # #294, a key the failure file's word filter does not know is written
+    # with its letters hidden, and then names no check at all.
+    from paperpull_core import failure, words
+    kept = words.shape_tree(failure._only_safe({guard: True}),
+                            words.words_for("norisbank"))
+    assert kept == {guard: True}
