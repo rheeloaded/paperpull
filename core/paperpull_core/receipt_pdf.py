@@ -1086,6 +1086,11 @@ def open_zip(zip_path, set_aside=None) -> OpenedZip:
             pdfs, others = len(found), len(files) - len(found)
             if pdfs == 1 and not others:
                 refused = _unpacks_too_far(found[0])
+                # Its own header has to say what the list says of it, or
+                # the list's sizes and sum may describe only a part of it.
+                if not refused and not _entries_agree(z, [found[0]]):
+                    refused = ("The PDF in the downloaded archive did not pass its own "
+                               "check", "", "")
             if pdfs == 1 and not others and not refused:
                 fd, name = tempfile.mkstemp(prefix=".opening-", suffix=".tmp",
                                             dir=str(zip_path.parent))

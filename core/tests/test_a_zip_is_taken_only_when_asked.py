@@ -533,3 +533,39 @@ def test_a_stored_pdf_whose_list_describes_only_a_prefix_is_kept_not_filed(tmp_p
     with zipfile.ZipFile(out) as z:
         assert z.read("1099R.pdf") == prefix
     _kept_not_filed(tmp_path, out)
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_a_pdf_whose_header_gives_more_than_the_list_is_kept_not_filed(tmp_path, method):
+    """The list gives the sizes and sum of a prefix, the file's own header
+    the whole's, with no data descriptor to explain it."""
+    import struct
+    import zlib
+    body = PDF + b"\n%the rest\n" * 3
+    prefix = body[:9]
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method) as z:
+        z.writestr("1099R.pdf", body)
+    raw = bytearray(buf.getvalue())
+    at = raw.index(b"PK\x01\x02")
+    packed = prefix if method == zipfile.ZIP_STORED else None
+    if packed is None:
+        packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+        packed = packer.compress(prefix) + packer.flush()
+    local = raw.index(b"PK\x03\x04")
+    old_packed = struct.unpack_from("<I", raw, local + 18)[0]
+    # The packed bytes of the prefix, then the rest of what was there.
+    start = local + 30 + len(b"1099R.pdf")
+    raw[start:start + len(packed)] = packed
+    struct.pack_into("<I", raw, at + 16, zlib.crc32(prefix))
+    struct.pack_into("<I", raw, at + 20, len(packed))
+    struct.pack_into("<I", raw, at + 24, len(prefix))
+    out.write_bytes(bytes(raw))
+    with zipfile.ZipFile(out) as z:
+        assert z.read("1099R.pdf") == prefix
+    assert struct.unpack_from("<I", raw, local + 22)[0] == len(body) and old_packed
+    assert not raw[local + 6] & 0x8
+    opened = _kept_not_filed(tmp_path, out)
+    assert "its own check" in opened.reason
