@@ -775,7 +775,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
             expand_all(page)
             el, label = _control_for(page, iso_date)
         except Exception as e:
-            log.info("archive page (%s)", type(e).__name__)
+            log.info("archive page, an older bill's download (%s)", type(e).__name__)
     if el is None:
         log.info("no document control found for %s", iso_date)
         return False
