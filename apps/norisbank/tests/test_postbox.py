@@ -3,7 +3,9 @@ from io import BytesIO
 import json
 from pathlib import Path
 import sys
+from unittest.mock import Mock
 
+import pytest
 from playwright.sync_api import sync_playwright
 from pypdf import PdfWriter
 
@@ -105,7 +107,6 @@ def _page_with(playwright, html):
 
 
 def test_a_postfach_showing_more_rows_is_not_read_whole():
-    import pytest
     with sync_playwright() as playwright:
         browser, page = _page_with(playwright, row("read") + "<button>Mehr anzeigen</button>")
         try:
@@ -135,7 +136,6 @@ def test_unread_and_alike_rows_are_counted_and_left():
 
 
 def test_a_menu_button_under_another_label_is_never_pressed(tmp_path):
-    import pytest
     html = row("read").replace(">Aktionen<", ">Konto schliessen<")
     with sync_playwright() as playwright:
         browser, page = _page_with(playwright, html)
@@ -148,8 +148,79 @@ def test_a_menu_button_under_another_label_is_never_pressed(tmp_path):
             browser.close()
 
 
+@pytest.mark.parametrize(("enabled", "guard"), [
+    (True, "row_menu_label_refused"),
+    (False, "row_menu_unavailable"),
+])
+def test_first_row_stop_names_its_guard_in_the_failure_file(
+        tmp_path, monkeypatch, enabled, guard):
+    label = "Example private menu label"
+    page = Mock(url=site.BASE + "/#" + site.POSTBOX)
+    page.is_closed.return_value = False
+    menu = page.locator.return_value.nth.return_value.locator.return_value
+    menu.count.return_value = 1
+    menu.is_visible.return_value = True
+    menu.is_enabled.return_value = enabled
+    menu.get_attribute.return_value = label
+    monkeypatch.setattr(site, "list_documents", lambda page: [{
+        "title": "Kontoauszug read", "date": "2026-11-01", "category": "",
+        "account": "", "unread": False,
+    }])
+    monkeypatch.setattr(norisbank_docs.App, "page", lambda app: page)
+    monkeypatch.setattr(norisbank_docs.App, "check_session", lambda app, page: None)
+    press = Mock()
+    monkeypatch.setattr(site.pressing, "click", press)
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Example", "output_dir": str(tmp_path),
+        "profile_dir": str(tmp_path / "profile"), "delay_min_seconds": 0,
+        "delay_max_seconds": 0,
+    }), encoding="utf-8")
+
+    with pytest.raises(norisbank_docs.listing.ListNotRead):
+        norisbank_docs.main(["--config", str(cfg), "--all", "--yes"])
+
+    press.assert_not_called()
+    (path,) = tmp_path.rglob("failure-all-*.json")
+    payload = path.read_text(encoding="utf-8")
+    report = json.loads(payload)
+    assert report["step"] == "read the documents list"
+    assert report["extra"] == {guard: True}
+    assert label not in payload
+
+
 def test_the_guard_takes_only_the_menu_labels():
     for label in ("Herunterladen", "Download", "Aktionen", "Dokumentaktionen"):
         assert site.is_safe_control(label), label
     for label in ("Kontoauszug", "Löschen", "Als gelesen markieren", "Überweisen", ""):
         assert not site.is_safe_control(label), label
+
+
+def _guards():
+    import re
+    here = Path(__file__).resolve().parent.parent
+    found = set()
+    for name in ("norisbank_site.py", "norisbank_docs.py"):
+        found |= set(re.findall(r'guard(?:: str)? ?= ?"([a-z_]+)"',
+                                (here / name).read_text(encoding="utf-8")))
+    return sorted(found)
+
+
+def test_every_guard_is_found():
+    # The default and the stops of both files, so a parametrized list that
+    # came back short would not pass every key below by finding none.
+    guards = _guards()
+    assert "guard_not_named" in guards
+    assert "multiple_postbox_tabs" in guards
+    assert len(guards) >= 19
+
+
+@pytest.mark.parametrize("guard", _guards())
+def test_every_guard_reaches_the_failure_file_as_written(guard):
+    # #294, a key the failure file's word filter does not know is written
+    # with its letters hidden, and then names no check at all.
+    from paperpull_core import failure, words
+    kept = words.shape_tree(failure._only_safe({guard: True}),
+                            words.words_for("norisbank"))
+    assert kept == {guard: True}
