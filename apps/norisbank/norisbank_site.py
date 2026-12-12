@@ -30,6 +30,11 @@ URLS = {"home": BASE + "/", "login": BASE + "/",
 class ListStopped(RuntimeError):
     """The complete Postbox list could not be read safely."""
 
+    def __init__(self, message: str, *, guard: str = "guard_not_named"):
+        super().__init__(message)
+        # A diagnostic key supplied by the app at the point where it stops.
+        self.guard = guard
+
 
 class SessionExpired(ListStopped):
     """The portal shows its sign-in page."""
@@ -242,7 +247,8 @@ def is_postbox(page):
 
 def list_documents(page):
     if not is_postbox(page) or page.locator(PASSWORD_FIELD).count():
-        raise ListStopped("Open Nachrichten in the signed-in norisbank window.")
+        raise ListStopped("Open Nachrichten in the signed-in norisbank window.",
+                          guard="postbox_not_signed_in")
     records = page.locator(ROWS).evaluate_all(r"""rows => rows.map(row => {
         const text = sel => row.querySelector(sel)?.textContent?.trim() || "";
         return {title: text('[data-test="name"]'), date: text('[data-test="date"]'),
@@ -251,18 +257,22 @@ def list_documents(page):
                   /\bungelesen\b/i.test(row.getAttribute('aria-label') || "")};
     })""")
     if not records:
-        raise ListStopped("No visible norisbank Postfach rows were found.")
+        raise ListStopped("No visible norisbank Postfach rows were found.",
+                          guard="no_visible_rows")
     if _shows_more(page):
         raise ListStopped("The norisbank Postfach shows a further page or a show-more control, "
-                          "which this app does not press, so its list is not read whole.")
+                          "which this app does not press, so its list is not read whole.",
+                          guard="further_page_shown")
     documents = []
     for row in records:
         if not row["title"]:
-            raise ListStopped("A norisbank document does not have a recognizable title.")
+            raise ListStopped("A norisbank document does not have a recognizable title.",
+                              guard="unrecognized_title")
         try:
             row["date"] = datetime.strptime(row["date"], "%d.%m.%Y").date().isoformat()
         except ValueError:
-            raise ListStopped("A norisbank document does not have a recognizable date.") from None
+            raise ListStopped("A norisbank document does not have a recognizable date.",
+                              guard="unrecognized_date") from None
         documents.append(row)
     return documents
 
@@ -292,20 +302,24 @@ def leaves_alone(title):
 def download_document(page, title, date, path, *, occurrence=0, account=""):
     identity = (title, date, account)
     if occurrence:
-        raise ListStopped("The document is not uniquely identified.")
+        raise ListStopped("The document is not uniquely identified.",
+                          guard="second_occurrence_refused")
     records = list_documents(page)
     matches = [index for index, row in enumerate(records)
                if (row["title"], row["date"], row["account"]) == identity and not row["unread"]]
     if len(matches) != 1 or sum((row["title"], row["date"], row["account"]) == identity for row in records) != 1:
-        raise ListStopped("The already-read norisbank row is missing or ambiguous.")
+        raise ListStopped("The already-read norisbank row is missing or ambiguous.",
+                          guard="read_row_missing_or_ambiguous")
     row = page.locator(ROWS).nth(matches[0])
     menu = row.locator('[data-test="menu"] button')
     if menu.count() != 1 or not menu.is_visible() or not menu.is_enabled():
-        raise ListStopped("The document's own norisbank menu is missing or unavailable.")
+        raise ListStopped("The document's own norisbank menu is missing or unavailable.",
+                          guard="row_menu_unavailable")
     # The menu button is pressed only under a label the guard takes.
     label = (menu.get_attribute("aria-label") or menu.inner_text() or "").strip()
     if not is_safe_control(label):
-        raise ListStopped("The document's own norisbank menu has a label this app does not press.")
+        raise ListStopped("The document's own norisbank menu has a label this app does not press.",
+                          guard="row_menu_label_refused")
     words = words_for("norisbank")
     if menu.get_attribute("aria-expanded") != "true":
         try:
@@ -313,18 +327,22 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
         except pressing.TurnedOff:
             return False
     if not is_postbox(page):
-        raise ListStopped("The norisbank Postfach changed while opening the document menu.")
+        raise ListStopped("The norisbank Postfach changed while opening the document menu.",
+                          guard="postbox_changed_opening_menu")
     menu_id = menu.get_attribute("aria-controls") or ""
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", menu_id):
-        raise ListStopped("The selected document is not linked to its actions menu.")
+        raise ListStopped("The selected document is not linked to its actions menu.",
+                          guard="row_menu_link_invalid")
     actions = page.locator(f'[role="menu"][id="{menu_id}"]:visible')
     try:
         actions.wait_for(timeout=5000)
     except Exception:
-        raise ListStopped("The document's own norisbank menu did not open.") from None
+        raise ListStopped("The document's own norisbank menu did not open.",
+                          guard="row_menu_did_not_open") from None
     item = actions.get_by_role("menuitem", name=DOWNLOAD_LABEL, exact=True)
     if item.count() != 1 or not is_safe_control(DOWNLOAD_LABEL):
-        raise ListStopped("The row's Herunterladen menu entry is missing or ambiguous.")
+        raise ListStopped("The row's Herunterladen menu entry is missing or ambiguous.",
+                          guard="download_entry_refused")
 
     downloads = []
     def on_download(download):
@@ -340,14 +358,17 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
         deadline = time.monotonic() + 20
         while not downloads and time.monotonic() < deadline:
             if not is_postbox(page):
-                raise ListStopped("norisbank left the Postfach during the download.")
+                raise ListStopped("norisbank left the Postfach during the download.",
+                                  guard="postbox_left_during_download")
             page.wait_for_timeout(200)
         if len(downloads) != 1:
-            raise ListStopped("norisbank did not deliver a single PDF.")
+            raise ListStopped("norisbank did not deliver a single PDF.",
+                              guard="download_count_not_one")
         download = downloads[0]
         if (not is_safe_url(download.url.removeprefix("blob:"))
                 or not download.suggested_filename.lower().endswith(".pdf")):
-            raise ListStopped("The download did not come from the norisbank portal as a PDF.")
+            raise ListStopped("The download did not come from the norisbank portal as a PDF.",
+                              guard="download_source_or_type_refused")
         receipt_pdf.save_download(download, path)
     finally:
         page.remove_listener("download", on_download)
