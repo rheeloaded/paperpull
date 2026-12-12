@@ -25,15 +25,11 @@ def _is_log_call(node):
             and isinstance(f.value, ast.Name) and f.value.id in LOG_NAMES)
 
 
-def _names_in(node):
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-
-
 def _holds_bare(arg, name):
     """True when the argument holds the exception itself or its text, in any
     form: bare, str()/repr()/format(), an f-string, % or .format(), a join by +."""
     for n in ast.walk(arg):
-        if isinstance(n, ast.Name) and n.id == name:
+        if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript)) and ast.unparse(n) == name:
             # The only safe uses are type(e) and error_kind(e), and e.errno.
             if not _safe_use(arg, n):
                 return True
@@ -127,26 +123,85 @@ def offenders(source_of=None):
     return found
 
 
+def _in_scope(node):
+    yield node
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            yield from _in_scope(child)
+
+
 def _census(tree):
     out = []
-    for h in ast.walk(tree):
-        if not isinstance(h, ast.ExceptHandler):
-            continue
-        # A message built from e in this handler, then logged by its name.
-        built = {t.id for s in h.body for st in ast.walk(s) if isinstance(st, ast.Assign)
-                 and h.name and _holds_bare(st.value, h.name) for t in st.targets
-                 if isinstance(t, ast.Name)}
-        for s in h.body:
-            for call in ast.walk(s):
-                if not (isinstance(call, ast.Call) and (_is_log_call(call) or _is_print(call))):
-                    continue
-                args = _args_of(call)
-                if (getattr(call.func, "attr", "") == "exception"
-                        or any(k.arg == "exc_info" for k in call.keywords)
-                        or (h.name and any(_holds_bare(a, h.name) for a in args))
-                        or any(_names_in(a) & built for a in args)):
-                    out.append(call)
+    for scope in ast.walk(tree):
+        if isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.extend(_scope_offenders(scope))
     return out
+
+
+def _target_names(target):
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            yield from _target_names(item)
+    elif isinstance(target, ast.Starred):
+        yield from _target_names(target.value)
+    elif isinstance(target, (ast.Name, ast.Attribute, ast.Subscript)):
+        yield ast.unparse(target)
+
+
+def _bindings(node):
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            yield target, node.value
+    elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        yield node.target, node.value
+    elif isinstance(node, (ast.For, ast.AsyncFor)):
+        yield node.target, node.iter
+    elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+        yield node.optional_vars, node.context_expr
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+            and node.func.attr in {"append", "extend", "insert", "add", "update", "setdefault"}:
+        for arg in [*node.args, *(kw.value for kw in node.keywords)]:
+            yield node.func.value, arg
+
+
+def _scope_offenders(scope, handler_name=None):
+    nodes = list(_in_scope(scope))
+    built = set()
+    offenders = set()
+    assignments = [(node, value, tuple(_target_names(target)))
+                   for node in nodes for target, value in _bindings(node)]
+    if handler_name:
+        for stmt, value, targets in assignments:
+            if _holds_bare(value, handler_name):
+                built.update(targets)
+    calls = [n for n in nodes if isinstance(n, ast.Call) and (_is_log_call(n) or _is_print(n))]
+    for handler in (n for n in nodes if not handler_name and isinstance(n, ast.ExceptHandler)):
+        body = {n for stmt in handler.body for n in ast.walk(stmt)}
+        if handler.name:
+            for nested in body:
+                if isinstance(nested, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    offenders.update(_scope_offenders(nested, handler.name))
+        for stmt, value, targets in assignments:
+            if stmt in body and handler.name and _holds_bare(value, handler.name):
+                built.update(targets)
+        for call in body:
+            if not isinstance(call, ast.Call) or not (_is_log_call(call) or _is_print(call)):
+                continue
+            if (getattr(call.func, "attr", "") == "exception"
+                                 or any(k.arg == "exc_info" for k in call.keywords)
+                                 or (handler.name and any(_holds_bare(a, handler.name) for a in _args_of(call)))):
+                offenders.add(call)
+    # A name can be set in another branch or a previous loop iteration.
+    while built:
+        before = len(built)
+        for stmt, value, targets in assignments:
+            if any(_holds_bare(value, name) for name in built):
+                built.update(targets)
+        if len(built) == before:
+            break
+    offenders.update(call for call in calls if
+                     any(_holds_bare(a, name) for a in _args_of(call) for name in built))
+    return sorted(offenders, key=lambda call: (call.lineno, call.col_offset))
 
 
 def _call_names_a_name(c, built=frozenset()):
@@ -232,13 +287,43 @@ CASES = [
     "log.info('x', exc_info=True)",
     "msg = 'x %s' % e\n    log.info(msg)",
     "msg = f'x {e}'\n    log.info('y %s', msg)",
+    "text = str(e)\n    msg = 'failed ' + text\n    log.info(msg)",
+    "text = f'{e}'\n    detail = '%s' % text\n    msg = ''\n    msg += '{}'.format(detail)\nprint(msg)",
 ]
 CLEAN = [
+    "def g(): m = str(e)\n    def h():\n        m = 1\n        log.info(m)",
+    "kind = failure.error_kind(e)\n    msg = 'failed ' + kind\n    log.info(msg)",
+    "kind = type(e).__name__\n    msg = f'failed {kind}'\n    print(msg)",
     "log.info('x %s', type(e).__name__)",
     "log.info(f'x {type(e).__name__}')",
     "log.info('x %s', error_kind(e))",
     "log.info('x %s', e.errno)",
 ]
+# Check each route with exception text and with both safe descriptions.
+for body in (
+    "def g():\n        m = str(VALUE)\n        msg = m\n        log.info(msg)",
+    "async def g():\n        m = str(VALUE)\n        log.info(m)",
+    "f = lambda: ((m := str(VALUE)), print(m))",
+    "l.extend([str(VALUE)])\n    log.info(l)",
+    "l.insert(0, str(VALUE))\n    log.info(l)",
+    "s.add(str(VALUE))\n    log.info(s)",
+    "d.update(k=str(VALUE))\n    log.info(d)",
+    "d.setdefault(k, str(VALUE))\n    log.info(d)",
+    "def g(): log.info(VALUE)",
+    "f = lambda: log.info(VALUE)",
+    "m = str(VALUE)\nlog.info(m)",
+    "a, b = str(VALUE), 1\n    log.info(a)",
+    "self.m = str(VALUE)\n    log.info(self.m)",
+    "d['k'] = str(VALUE)\n    log.info(d['k'])",
+    "if (m := str(VALUE)): log.info(m)",
+    "for m in [str(VALUE)]: log.info(m)",
+    "with open(str(VALUE)) as fh: log.info(fh)",
+    "l.append(str(VALUE))\n    log.info(l)",
+):
+    CASES.append(body.replace("VALUE", "e"))
+    CLEAN.extend(body.replace("VALUE", kind) for kind in ("type(e).__name__", "failure.error_kind(e)"))
+
+
 NAMES = ["log.info('x %s', page.url)", "msg = str(path)\nlog.info(msg)", "m = path.as_posix()\nprint(m)", "m = f'a {url}'\nlog.info('x %s', m)", "log.info('x %s', Path(value).name)", "log.info('x %s', a.b.stem)", "log.info('saved %s' % path)", "log.info('saved {}'.format(path))", "print('x %s' % p.name)", "log.info('x %s', p.name)", "log.info('x %s', url)", "log.info(f'x {p.stem}')",
          "log.info('x %s', str(path))", "log.info('x %s', redact(href)[:80])",
          "log.info('x %s', Path(a).parent)"]

@@ -11,6 +11,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **The logging check follows error text through repeated assignments (#307).**
+  It catches core and app code that builds a message in several steps before
+  logging or printing it. It also checks containers, loop and with targets, and
+  assignments inside nested functions and lambdas. It follows error text added
+  to lists, sets and dictionaries. Messages that give only the error kind still pass.
+
 - **DKB Diagnose checks where document links go before pressing them (#307).**
   It follows plain links to DKB pages when the link names still match the survey, and
   counts links it skips because they cannot be checked or would leave the
