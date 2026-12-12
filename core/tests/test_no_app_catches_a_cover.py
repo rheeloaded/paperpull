@@ -46,6 +46,10 @@ KNOWN = {
         "browser's own trusted click, a PDF answer came for it in time with none refused, "
         "and that answer's frame is the viewer dialog's iframe now at the point pressed. "
         "Anything else, and a cover before any press, is raised",
+    ("apps/sparkassepc/sparkassepc_site.py", "_press_turn"):
+        "presses nothing again. It adds what it can read of the pager's button to the stop "
+        "and raises it, or raises Covered, keeping after_a_press, when a dialog is seen "
+        "over the button. _turn alone decides whether there is a second press (#175)",
 }
 
 
