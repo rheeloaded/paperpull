@@ -158,20 +158,29 @@ def _bindings(node):
         yield node.target, node.iter
     elif isinstance(node, ast.withitem) and node.optional_vars is not None:
         yield node.optional_vars, node.context_expr
-    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "append":
-        for arg in node.args:
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+            and node.func.attr in {"append", "extend", "insert", "add", "update", "setdefault"}:
+        for arg in [*node.args, *(kw.value for kw in node.keywords)]:
             yield node.func.value, arg
 
 
-def _scope_offenders(scope):
+def _scope_offenders(scope, handler_name=None):
     nodes = list(_in_scope(scope))
     built = set()
     offenders = set()
     assignments = [(node, value, tuple(_target_names(target)))
                    for node in nodes for target, value in _bindings(node)]
+    if handler_name:
+        for stmt, value, targets in assignments:
+            if _holds_bare(value, handler_name):
+                built.update(targets)
     calls = [n for n in nodes if isinstance(n, ast.Call) and (_is_log_call(n) or _is_print(n))]
-    for handler in (n for n in nodes if isinstance(n, ast.ExceptHandler)):
+    for handler in (n for n in nodes if not handler_name and isinstance(n, ast.ExceptHandler)):
         body = {n for stmt in handler.body for n in ast.walk(stmt)}
+        if handler.name:
+            for nested in body:
+                if isinstance(nested, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    offenders.update(_scope_offenders(nested, handler.name))
         for stmt, value, targets in assignments:
             if stmt in body and handler.name and _holds_bare(value, handler.name):
                 built.update(targets)
@@ -282,6 +291,7 @@ CASES = [
     "text = f'{e}'\n    detail = '%s' % text\n    msg = ''\n    msg += '{}'.format(detail)\nprint(msg)",
 ]
 CLEAN = [
+    "def g(): m = str(e)\n    def h():\n        m = 1\n        log.info(m)",
     "kind = failure.error_kind(e)\n    msg = 'failed ' + kind\n    log.info(msg)",
     "kind = type(e).__name__\n    msg = f'failed {kind}'\n    print(msg)",
     "log.info('x %s', type(e).__name__)",
@@ -291,6 +301,14 @@ CLEAN = [
 ]
 # Check each route with exception text and with both safe descriptions.
 for body in (
+    "def g():\n        m = str(VALUE)\n        msg = m\n        log.info(msg)",
+    "async def g():\n        m = str(VALUE)\n        log.info(m)",
+    "f = lambda: ((m := str(VALUE)), print(m))",
+    "l.extend([str(VALUE)])\n    log.info(l)",
+    "l.insert(0, str(VALUE))\n    log.info(l)",
+    "s.add(str(VALUE))\n    log.info(s)",
+    "d.update(k=str(VALUE))\n    log.info(d)",
+    "d.setdefault(k, str(VALUE))\n    log.info(d)",
     "def g(): log.info(VALUE)",
     "f = lambda: log.info(VALUE)",
     "m = str(VALUE)\nlog.info(m)",
