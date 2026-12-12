@@ -469,7 +469,9 @@ def test_a_zip_zipfile_cannot_read_says_nothing_of_its_files(tmp_path, monkeypat
     def boom(self, *args, **kwargs):
         raise RuntimeError("File 'KONTO4711.pdf' is encrypted")
     path = tmp_path / "batch.zip"
-    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+    # Stored, which zipfile reads through ZipFile.open (a deflated file is
+    # unpacked from its packed bytes in one pass here).
+    with ZipFile(path, "w") as archive:
         archive.writestr("KONTO4711.pdf", b"%PDF-1.7")
     monkeypatch.setattr(zipfile.ZipFile, "open", boom)
     caplog.set_level("DEBUG")
@@ -493,3 +495,62 @@ def test_a_zip_of_many_small_files_that_unpack_far_together_is_not_kept(tmp_path
             archive.writestr(f"{n}.pdf", b"\0" * (4 * 1024 * 1024))
     with pytest.raises(site.PostboxError, match="times its packed size"):
         site.check_zip(path)
+
+
+def test_a_file_with_a_data_descriptor_is_not_kept(tmp_path):
+    def describe(raw):
+        for head, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            raw[raw.index(head) + flags] |= 0x8
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(_patched(tmp_path, ["a.pdf"], describe))
+
+
+@pytest.mark.parametrize("which", ["packed", "size"])
+def test_a_file_whose_own_header_says_a_zip64_size_is_not_kept(tmp_path, which):
+    import struct
+    at = {"packed": 18, "size": 22}[which]
+
+    def big(raw):
+        struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + at, 0xFFFFFFFF)
+        # The list says the same, as a ZIP64 entry's would.
+        struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + at + 2, 0xFFFFFFFF)
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(_patched(tmp_path, ["a.pdf"], big))
+
+
+def test_a_folder_entry_that_carries_data_is_not_kept(tmp_path):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("folder/", b"%PDF-1.7")
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    with pytest.raises(site.PostboxError, match="folder in the ZIP held data"):
+        site.check_zip(path)
+
+
+def test_a_deflated_file_with_a_wrong_sum_is_not_kept(tmp_path):
+    import struct
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("a.pdf", b"%PDF-1.7 " * 40)
+    raw = bytearray(path.read_bytes())
+    struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + 16, 12345)
+    struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 14, 12345)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_a_deflated_file_is_unpacked_once_to_be_counted(tmp_path, monkeypatch):
+    import zlib
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("a.pdf", b"%PDF-1.7 " * 40)
+    made = []
+    real = zlib.decompressobj
+
+    def counting(*args, **kwargs):
+        made.append(1)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(zlib, "decompressobj", counting)
+    assert site.check_zip(path) == (1, 0)
+    assert len(made) == 1

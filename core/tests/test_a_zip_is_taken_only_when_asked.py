@@ -403,3 +403,27 @@ def test_the_kept_name_is_the_documents_own(tmp_path, name):
     out = tmp_path / name
     out.write_bytes(zipped({"readme.txt": b"x"}))
     assert receipt_pdf.open_zip(out, review(tmp_path)).kept == review(tmp_path) / "Form.zip"
+
+
+def test_a_pdf_that_unpacks_to_more_than_the_list_says_is_kept_not_clipped(tmp_path):
+    """zipfile stops a file at the size the list says, so a PDF whose list
+    understates its size was clipped there and filed as whole."""
+    import struct
+    import zlib
+    body = PDF + b"\0" * 5000
+    said = len(PDF)
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("1099R.pdf", body)
+    raw = bytearray(buf.getvalue())
+    for head, crc_at, size_at in ((b"PK\x03\x04", 14, 22), (b"PK\x01\x02", 16, 24)):
+        at = raw.index(head)
+        struct.pack_into("<I", raw, at + crc_at, zlib.crc32(body[:said]))
+        struct.pack_into("<I", raw, at + size_at, said)
+    out.write_bytes(bytes(raw))
+    opened = receipt_pdf.open_zip(out, review(tmp_path))
+    assert opened.pdf is None and opened.kept is not None
+    assert "more than it said" in opened.reason
+    assert leftovers(tmp_path) == []
+    assert not out.exists() or out.read_bytes() != PDF
