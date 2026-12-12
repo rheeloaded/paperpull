@@ -434,8 +434,9 @@ def test_a_restore_that_fails_is_unsettled_and_the_retry_writes_it_as_a_follower
     assert "unsettled" in e.value.detail and "stayed as it was" in e.value.detail
     s = app_module._read_settings()
     assert s[app_module.BROWSER_KEY] == "chrome"
+    here = app_module._marks_root()
     assert sorted(s[app_module.BROWSER_UNSETTLED_KEY]) == [
-        "Chase Statements\nprimary", "Chase Statements\nspouse"]
+        "Chase Statements\nprimary\n" + here, "Chase Statements\nspouse\n" + here]
     assert {m["by"] for m in s[app_module.BROWSER_UNSETTLED_KEY].values()} == {"global"}
     got = app_module.api_browser()
     assert [o["app"] for o in got["unsettled"]] == ["Chase Statements"] * 2
@@ -488,7 +489,7 @@ def test_a_failed_save_says_the_global_choice_stayed_and_a_hand_edit_was_recorde
     assert "stayed as it was" in e.value.detail and "recorded as its own" in e.value.detail
     s = app_module._read_settings()
     assert s[app_module.BROWSER_KEY] == "chrome"
-    assert ["Chase Statements", "spouse"] in s[app_module.BROWSER_OWN_KEY]
+    assert ["Chase Statements", "spouse", app_module._marks_root()] in s[app_module.BROWSER_OWN_KEY]
 
 
 def test_turning_update_checks_off_during_a_browser_save_survives(apps, monkeypatch):
@@ -1148,6 +1149,7 @@ def test_an_install_leaves_alone_what_a_save_changed_before_its_last_pass(apps, 
     _follow(apps)
     root = tmp_path / "installs"
     root.mkdir()
+    _move_to(root)      # the panel is on the folder the install is made in
     folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
     live = dict(app_module.discover_apps())
 
@@ -1205,3 +1207,513 @@ def test_an_install_whose_browser_cannot_be_saved_says_what_is_left_of_its_folde
     with pytest.raises(HTTPException) as e:
         app_module.create_install(root, "ezpassva")
     assert "could not be taken away whole" in e.value.detail
+
+
+def _move_to(folder):
+    app_module._update_settings(lambda d: d.__setitem__("apps_root", str(folder)))
+
+
+def test_the_marks_of_one_apps_folder_are_never_read_in_another(apps, tmp_path):
+    _move_to(tmp_path / "one")
+    mark = app_module._mark("account", "edge")
+    app_module._browser_update(unsettled_add={("Target Receipts", "primary"): mark})
+    assert app_module._browser_unsettled() == {("Target Receipts", "primary")}
+    _move_to(tmp_path / "two")
+    assert app_module._browser_unsettled() == set()
+    assert app_module.api_browser("Target Receipts")["account"]["unsettled"] is False
+    # A mark made there, and one dropped there, leave the other folder's as it was.
+    app_module._browser_update(unsettled_add={("Target Receipts", "primary"): mark})
+    app_module._browser_update(unsettled_drop=[("Target Receipts", "primary")])
+    assert app_module._browser_unsettled() == set()
+    _move_to(tmp_path / "one")
+    assert app_module._browser_marks() == {("Target Receipts", "primary"): mark}
+
+
+def test_a_mark_without_a_folder_as_0_76_0_saved_it_is_read_and_saved_with_one(apps, tmp_path):
+    _move_to(tmp_path / "one")
+    data = app_module._read_settings()
+    data[app_module.BROWSER_UNSETTLED_KEY] = {
+        "Target Receipts\nprimary": {"by": "account", "to": "edge", "own": True, "follow": False}}
+    app_module._write_settings(data)
+    old = app_module._browser_marks()[("Target Receipts", "primary")]
+    assert old["by"] == "account" and old["to"] == "edge" and old["own"] is True
+    # Written again, it names the folder, and only that folder reads it.
+    app_module._browser_update(unsettled_add={("Chase Statements", "primary"): app_module._mark("global", "edge")})
+    keys = list(app_module._read_settings()[app_module.BROWSER_UNSETTLED_KEY])
+    assert all(len(k.split("\n")) == 3 for k in keys) and len(keys) == 2
+    assert set(app_module._browser_marks()) == {("Target Receipts", "primary"),
+                                                ("Chase Statements", "primary")}
+    _move_to(tmp_path / "two")
+    assert app_module._browser_marks() == {}
+
+
+def test_an_install_retried_after_its_folder_could_not_be_saved_gets_the_browser_chosen_meanwhile(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, ["ezpassva"], {}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    stale = browser_of(root / folder)
+    save("edge")                      # looks at the folder the panel is on, not the new one
+    assert browser_of(root / folder) == stale != "edge"
+    created, existed = app_module._create_each(root, ["ezpassva"], {}, "", True)
+    assert existed == ["ezpassva"]
+    assert browser_of(root / folder) == "edge"
+
+
+def test_a_retried_install_leaves_alone_a_config_that_was_changed_since(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, ["ezpassva"], {}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    cfg = root / folder / "config.json"
+    data = json.loads(cfg.read_text())
+    data["browser"] = "brave"
+    cfg.write_text(json.dumps(data))
+    save("edge")
+    app_module._create_each(root, ["ezpassva"], {}, "", True)
+    assert browser_of(root / folder) == "brave"
+    # Published, so a third try no longer treats it as one made and unpublished.
+    assert str(cfg) not in app_module._UNPUBLISHED
+
+
+def test_a_country_store_install_retried_after_its_folder_could_not_be_saved_gets_the_browser_chosen_meanwhile(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, ["amazon"], {"amazon": "amazon.ca"}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    made = [d for d in root.iterdir() if (d / "config.json").is_file()]
+    assert len(made) == 1
+    save("edge")
+    assert browser_of(made[0]) != "edge"
+    created, existed = app_module._create_each(root, ["amazon"], {"amazon": "amazon.ca"}, "", True)
+    assert existed == ["amazon"]
+    assert browser_of(made[0]) == "edge"
+
+
+def test_marks_of_0_76_0_stay_with_the_folder_that_was_current_when_first_read(apps, tmp_path):
+    _move_to(tmp_path / "one")
+    data = app_module._read_settings()
+    data[app_module.BROWSER_UNSETTLED_KEY] = {
+        "Target Receipts\nprimary": {"by": "global", "to": None, "own": False, "follow": False}}
+    app_module._write_settings(data)
+    assert ("Target Receipts", "primary") in app_module._browser_marks()
+    # Saved with the folder at once, so no write is needed for it to stay put.
+    assert all(len(k.split("\n")) == 3 for k in app_module._read_settings()[app_module.BROWSER_UNSETTLED_KEY])
+    _move_to(tmp_path / "two")
+    assert app_module._browser_marks() == {}
+    assert app_module.api_browser("Target Receipts")["account"]["unsettled"] is False
+    _move_to(tmp_path / "one")
+    assert ("Target Receipts", "primary") in app_module._browser_marks()
+
+
+def test_a_save_writes_its_marks_under_the_folder_it_began_in(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    _move_to(tmp_path / "one")
+    one = app_module._marks_root()
+    real = app_module._browser_update
+    seen = []
+
+    def update(**k):
+        if "unsettled_add" in k and not seen:
+            seen.append(1)
+            _move_to(tmp_path / "two")        # the panel is moved mid-save
+        return real(**k)
+
+    monkeypatch.setattr(app_module, "_browser_update", update)
+    save("edge")
+    assert seen
+    _move_to(tmp_path / "one")
+    assert one == app_module._marks_root()
+    # The recovery marks went under the folder the save began in, and were
+    # cleared there, none left under the folder moved to.
+    keys = list(app_module._read_settings().get(app_module.BROWSER_UNSETTLED_KEY, {}))
+    assert all(k.endswith("\n" + one) for k in keys)
+    _move_to(tmp_path / "two")
+    assert app_module._browser_marks() == {}
+
+
+def test_an_account_save_writes_its_mark_under_the_folder_it_began_in(apps, monkeypatch, tmp_path):
+    _move_to(tmp_path / "one")
+    one = app_module._marks_root()
+    real = app_module._browser_update
+    seen = []
+
+    def update(**k):
+        if "unsettled_add" in k and not seen:
+            seen.append(1)
+            _move_to(tmp_path / "two")
+        return real(**k)
+
+    monkeypatch.setattr(app_module, "_browser_update", update)
+
+    def crash(*a, **k):
+        raise _Crash()
+
+    monkeypatch.setattr(app_module, "_write_config", crash)
+    with pytest.raises(_Crash):
+        save_account("Target Receipts", "primary", "edge")
+    assert seen
+    keys = list(app_module._read_settings()[app_module.BROWSER_UNSETTLED_KEY])
+    assert keys and all(k.endswith("\n" + one) for k in keys)
+
+
+def _switch(folder):
+    return asyncio.run(app_module.api_root_set(_Req({"root": str(folder)})))
+
+
+def _a_switch_asked_during(apps, monkeypatch, tmp_path, run):
+    """Starts `run` with the first look at the apps held open, asks for a
+    switch of folder meanwhile, and returns what each _browser_update saw as
+    (the folder it was given, the folder the settings held)."""
+    import threading
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    here = app_module._marks_root()
+    real_discover, real_update = app_module.discover_apps, app_module._browser_update
+    gate, inside = threading.Event(), threading.Event()
+    state, seen = {"held": False}, []
+
+    def discover():
+        if not state["held"]:
+            state["held"] = True
+            inside.set()
+            assert gate.wait(10)
+        return real_discover()
+
+    def update(**k):
+        seen.append((k.get("root"), app_module._read_settings().get("apps_root")))
+        return real_update(**k)
+
+    monkeypatch.setattr(app_module, "discover_apps", discover)
+    monkeypatch.setattr(app_module, "_browser_update", update)
+    saver = threading.Thread(target=run)
+    saver.start()
+    assert inside.wait(10)
+    switcher = threading.Thread(target=lambda: _switch(two))
+    switcher.start()
+    switcher.join(0.7)
+    waited = switcher.is_alive() and app_module._read_settings()["apps_root"] == str(one.resolve())
+    gate.set()
+    saver.join(10)
+    switcher.join(10)
+    assert waited, "the switch did not wait for the save"
+    assert app_module._read_settings()["apps_root"] == str(two.resolve())
+    return here, seen
+
+
+def test_a_switch_of_folder_asked_during_a_global_save_waits_for_it(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    here, seen = _a_switch_asked_during(apps, monkeypatch, tmp_path, lambda: save("edge"))
+    assert seen and {r for r, _ in seen} == {here}
+    assert {a for _, a in seen} == {str((tmp_path / "one").resolve())}
+
+
+def test_a_switch_of_folder_asked_during_an_account_save_waits_for_it(apps, monkeypatch, tmp_path):
+    here, seen = _a_switch_asked_during(
+        apps, monkeypatch, tmp_path, lambda: save_account("Target Receipts", "primary", "edge"))
+    assert seen and {r for r, _ in seen} == {here}
+    assert {a for _, a in seen} == {str((tmp_path / "one").resolve())}
+
+
+def test_marks_of_0_76_0_stay_with_the_folder_left_when_it_is_switched_before_any_read(apps, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    here = app_module._marks_root()
+    data = app_module._read_settings()
+    data[app_module.BROWSER_UNSETTLED_KEY] = {
+        "Target Receipts\nprimary": {"by": "global", "to": None, "own": False, "follow": False}}
+    app_module._write_settings(data)
+    _switch(two)
+    assert app_module._browser_marks() == {}
+    assert ("Target Receipts", "primary") in app_module._browser_marks(root=here)
+
+
+def test_a_switch_whose_old_marks_cannot_be_tagged_is_refused(apps, monkeypatch, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    data = app_module._read_settings()
+    data[app_module.BROWSER_UNSETTLED_KEY] = {"Target Receipts\nprimary": {"by": "global"}}
+    app_module._write_settings(data)
+    real = app_module._update_settings
+    calls = []
+
+    def update(change):
+        # Only the write that tags the marks fails. The folder's own would not.
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk")
+        return real(change)
+
+    monkeypatch.setattr(app_module, "_update_settings", update)
+    with pytest.raises(HTTPException) as e:
+        _switch(two)
+    assert e.value.status_code == 500 and len(calls) == 1
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    assert app_module._read_settings()["apps_root"] == str(one.resolve())
+    assert "Target Receipts\nprimary" in app_module._read_settings()[app_module.BROWSER_UNSETTLED_KEY]
+
+
+def test_an_install_retried_through_a_link_to_its_folder_is_still_handed_off(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(root, target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, ["ezpassva"], {}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    save("edge")
+    app_module._create_each(link, ["ezpassva"], {}, "", True)
+    assert browser_of(root / folder) == "edge"
+
+
+def test_a_choice_of_its_own_in_one_folder_does_not_block_a_country_store_retry_in_another(apps, monkeypatch, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _follow(apps)
+    _move_to(one)
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(two, ["amazon"], {"amazon": "amazon.ca"}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    made = [d for d in two.iterdir() if (d / "config.json").is_file()]
+    assert len(made) == 1
+    # The same app and account, in the folder the panel is on, has a browser of its own.
+    app_module._browser_update(own_add=[(made[0].name, "primary")])
+    save("edge")
+    app_module._create_each(two, ["amazon"], {"amazon": "amazon.ca"}, "", True)
+    assert browser_of(made[0]) == "edge"
+    assert (made[0].name, "primary") in app_module._browser_own(root=app_module._marks_root(one))
+
+
+def test_the_pairs_of_own_choices_0_76_0_saved_stay_with_the_folder_left(apps, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    here = app_module._marks_root()
+    data = app_module._read_settings()
+    data[app_module.BROWSER_OWN_KEY] = [["Target Receipts", "primary"]]
+    app_module._write_settings(data)
+    _switch(two)
+    assert app_module._browser_own() == set()
+    assert app_module._browser_own(root=here) == {("Target Receipts", "primary")}
+
+
+def test_a_switch_whose_old_own_choices_cannot_be_tagged_is_refused(apps, monkeypatch, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _move_to(one)
+    data = app_module._read_settings()
+    data[app_module.BROWSER_OWN_KEY] = [["Target Receipts", "primary"]]
+    app_module._write_settings(data)
+    real = app_module._update_settings
+    calls = []
+
+    def update(change):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk")
+        return real(change)
+
+    monkeypatch.setattr(app_module, "_update_settings", update)
+    with pytest.raises(HTTPException):
+        _switch(two)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+    assert app_module._read_settings()["apps_root"] == str(one.resolve())
+    assert app_module._read_settings()[app_module.BROWSER_OWN_KEY] == [["Target Receipts", "primary"]]
+
+
+def _a_sample_toggle_asked_during(apps, monkeypatch, tmp_path, run):
+    import threading
+    one = tmp_path / "one"
+    one.mkdir()
+    _move_to(one)
+    here = app_module._marks_root()
+    sample = tmp_path / "sample"
+    sample.mkdir()
+    monkeypatch.setattr(app_module, "_open_sample", lambda: sample)
+    real_discover, real_update = app_module.discover_apps, app_module._browser_update
+    gate, inside = threading.Event(), threading.Event()
+    state, seen = {"held": False}, []
+
+    def discover():
+        if not state["held"]:
+            state["held"] = True
+            inside.set()
+            assert gate.wait(10)
+        return real_discover()
+
+    def update(**k):
+        seen.append((k.get("root"), app_module._SAMPLE))
+        return real_update(**k)
+
+    monkeypatch.setattr(app_module, "discover_apps", discover)
+    monkeypatch.setattr(app_module, "_browser_update", update)
+    monkeypatch.setattr(app_module, "_SAMPLE", None)
+    saver = threading.Thread(target=run)
+    saver.start()
+    assert inside.wait(10)
+    toggler = threading.Thread(target=lambda: asyncio.run(
+        app_module.api_sample(_Req({"on": True}))))
+    toggler.start()
+    toggler.join(0.7)
+    waited = toggler.is_alive() and app_module._SAMPLE is None
+    gate.set()
+    saver.join(10)
+    toggler.join(10)
+    assert waited, "the sample toggle did not wait for the save"
+    assert app_module._SAMPLE == sample
+    return here, seen
+
+
+def test_a_sample_toggle_asked_during_a_global_save_waits_for_it(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    here, seen = _a_sample_toggle_asked_during(apps, monkeypatch, tmp_path, lambda: save("edge"))
+    assert seen and {r for r, _ in seen} == {here} and {s for _, s in seen} == {None}
+
+
+def test_a_sample_toggle_asked_during_an_account_save_waits_for_it(apps, monkeypatch, tmp_path):
+    here, seen = _a_sample_toggle_asked_during(
+        apps, monkeypatch, tmp_path, lambda: save_account("Target Receipts", "primary", "edge"))
+    assert seen and {r for r, _ in seen} == {here} and {s for _, s in seen} == {None}
+
+
+def test_an_unpublished_config_is_known_by_the_file_not_its_spelling(apps, tmp_path):
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}")
+    alias = tmp_path / "Config-Alias.json"
+    try:
+        import os
+        os.link(cfg, alias)
+    except OSError:
+        pytest.skip("no hard links here")
+    assert app_module._config_key(cfg) == app_module._config_key(alias)
+    assert app_module._config_key(cfg) != app_module._config_key(tmp_path / "other.json")
+
+
+def _a_save_refused_once_the_sample_took_the_lock_first(apps, monkeypatch, tmp_path, run):
+    import threading
+    before = (app_module._read_settings(), {n: browser_of(d) for n, d in apps.items()})
+    caught = []
+
+    def go():
+        try:
+            run()
+        except HTTPException as e:
+            caught.append(e)
+
+    app_module._BROWSER_SETTINGS.acquire()          # what a sample toggle holds
+    try:
+        t = threading.Thread(target=go)
+        t.start()
+        t.join(0.5)
+        assert t.is_alive(), "the save did not wait for the lock"
+        monkeypatch.setattr(app_module, "_SAMPLE", tmp_path)   # the toggle turns it on
+    finally:
+        app_module._BROWSER_SETTINGS.release()
+    t.join(10)
+    assert len(caught) == 1 and caught[0].status_code == 409 and "sample" in caught[0].detail
+    assert (app_module._read_settings(), {n: browser_of(d) for n, d in apps.items()}) == before
+
+
+def test_a_global_save_waiting_for_the_sample_toggle_is_refused_and_writes_nothing(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    _a_save_refused_once_the_sample_took_the_lock_first(
+        apps, monkeypatch, tmp_path, lambda: app_module._save_browser("edge"))
+
+
+def test_an_account_save_waiting_for_the_sample_toggle_is_refused_and_writes_nothing(apps, monkeypatch, tmp_path):
+    _a_save_refused_once_the_sample_took_the_lock_first(
+        apps, monkeypatch, tmp_path,
+        lambda: app_module._save_account_browser(
+            {"app": "Target Receipts", "account": "primary", "browser": "edge"}))
+
+
+def _failed_folder_save(monkeypatch, root, slugs, stores=None):
+    real = app_module._update_settings
+    monkeypatch.setattr(app_module, "_update_settings",
+                        lambda change: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, slugs, stores or {}, "", True)
+    monkeypatch.setattr(app_module, "_update_settings", real)
+
+
+def test_a_config_that_cannot_be_read_in_the_publishing_pass_is_kept_for_the_next_try(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    folder = next(p["folder"] for p in app_module.list_providers() if p["slug"] == "ezpassva")
+    _failed_folder_save(monkeypatch, root, ["ezpassva"])
+    cfg = root / folder / "config.json"
+    good = cfg.read_text()
+    cfg.write_text("{ not json")
+    save("edge")
+    with pytest.raises(HTTPException) as e:
+        app_module._create_each(root, ["ezpassva"], {}, "", True)
+    assert "could not be read" in e.value.detail
+    assert cfg.read_text() == "{ not json"
+    cfg.write_text(good)
+    app_module._create_each(root, ["ezpassva"], {}, "", True)
+    assert browser_of(root / folder) == "edge"
+
+
+def test_a_retry_knows_what_an_earlier_pass_wrote_when_a_later_config_failed(apps, monkeypatch, tmp_path):
+    _follow(apps)
+    root = tmp_path / "newfolder"
+    root.mkdir()
+    slugs = ["ezpassva", "amazon"]
+    stores = {"amazon": "amazon.ca"}
+    _failed_folder_save(monkeypatch, root, slugs, stores)
+    # The first pass writes one config, "edge" now being the choice, and fails on the next.
+    app_module._update_settings(lambda d: d.__setitem__(app_module.BROWSER_KEY, "edge"))
+    real = app_module._browser_for_new
+    calls = []
+
+    def flaky(config):
+        calls.append(config)
+        return real(config) if len(calls) == 1 else False
+
+    monkeypatch.setattr(app_module, "_browser_for_new", flaky)
+    with pytest.raises(HTTPException):
+        app_module._create_each(root, slugs, stores, "", True)
+    monkeypatch.setattr(app_module, "_browser_for_new", real)
+    assert browser_of(calls[0].parent) == "edge"
+    app_module._update_settings(lambda d: d.__setitem__(app_module.BROWSER_KEY, "opera"))
+    app_module._create_each(root, slugs, stores, "", True)
+    configs = [d for d in root.iterdir() if (d / "config.json").is_file()]
+    assert len(configs) == 2 and {browser_of(d) for d in configs} == {"opera"}

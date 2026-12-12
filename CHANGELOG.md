@@ -11,6 +11,24 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **The sign-in browser's unsettled marks belong to their apps folder, and a retried install gets the browser chosen meanwhile (#307, from #302).**
+  A mark kept for an unsettled browser choice named only the app and the
+  account, so after the apps folder moved, a same-named account in the new
+  folder could be read as unsettled. Each mark now names its folder, and
+  the marks of 0.76.0 are saved with the folder the panel is on the first
+  time marks are read, so moving to another folder cannot hand them over. A
+  browser save keeps the folder it began in until it ends, since changing the
+  apps folder now waits for a save in progress, and tags the old marks with the
+  folder being left, or is refused if they cannot be saved.
+  So do turning the sample on or off, and the accounts with a browser of their
+  own, which are kept for each apps folder.
+  A save refuses at once if the sample was turned on while it waited. A retried
+  install whose config cannot be read is kept for the next try, and one that
+  an earlier try wrote is known as its own.
+  An install (of a country store too) made in a new folder whose folder then could not be saved kept
+  the browser it was made with when tried again. It now gets the browser
+  Settings holds by then, unless it was changed since.
+
 - **DKB Diagnose checks where document links go before pressing them (#307).**
   It follows plain links to DKB pages when the link names still match the survey, and
   counts links it skips because they cannot be checked or would leave the
