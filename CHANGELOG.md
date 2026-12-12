@@ -11,6 +11,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **norisbank names the check that stopped the documents list (#294, thanks @MelleD).**
+  The failure file says which check stopped the run using a yes or no field.
+
 - **DKB Diagnose checks where document links go before pressing them (#307).**
   It follows plain links to DKB pages when the link names still match the survey, and
   counts links it skips because they cannot be checked or would leave the
