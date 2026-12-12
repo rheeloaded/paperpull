@@ -99,6 +99,7 @@ KIND_ALIASES_KEY = "kind_aliases"
 # part and add another.
 PART_MARKER = re.compile(r"\((\d+) of (\d+)\)", re.IGNORECASE)
 _KIND_ALIASES: dict = {}
+KIND_NAMES_CLASH = "files of the two kinds could not be told apart"
 # Every name Windows keeps for a device, which an alias may not be, with or
 # without an ending (read_account_aliases).
 _DEVICE_NAMES = frozenset(
@@ -570,9 +571,8 @@ def read_kind_aliases(raw) -> tuple:
             continue
         folded = alias.casefold()
         if folded in taken:
-            return {}, n, ("it gives a kind the name entry %d gives another kind, and "
-                           "files of the two kinds could not be told apart"
-                           % place[taken[folded]])
+            return {}, n, ("it gives a kind the name entry %d gives another kind, and %s"
+                           % (place[taken[folded]], KIND_NAMES_CLASH))
         aliases[kind] = alias
         place[kind] = n
         taken[folded] = kind
@@ -644,7 +644,7 @@ def preview(pattern: str, record, *, provider: str, owner: str = "",
     account_aliases as read_account_aliases takes them, {} or None for
     none, so a preview never uses a map some run loaded before, and
     `kinds` the account's kind_aliases as read_kind_aliases takes them."""
-    from .storage import file_name_of, title_case
+    from .storage import _render_pdf_filename, title_case
     date = ""
     summary = ""
     if isinstance(record, dict):
@@ -655,7 +655,7 @@ def preview(pattern: str, record, *, provider: str, owner: str = "",
                        kind=document_type, provider=provider,
                        owner=(owner or "").strip(), part=part, receipts=receipts,
                        aliases=aliases or {}, kinds=kinds or {})
-    name = file_name_of(render_path(pattern, fields))
+    name = _render_pdf_filename(pattern, fields)
     return "%s/%s" % (name.folder, name) if name.folder else str(name)
 
 

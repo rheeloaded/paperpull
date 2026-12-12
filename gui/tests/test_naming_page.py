@@ -472,6 +472,69 @@ def test_the_preview_names_a_kind_by_its_alias(apps):
     assert d["names"][0]["new"] == "x1234/Kontoauszüge/2026-02-28 Chase.pdf"
 
 
+@pytest.mark.parametrize(("alias", "warns"), [
+    ("Tax Document", True),
+    ("tax document", True),
+    ("Kontoauszüge", False),
+])
+def test_the_custom_preview_checks_names_from_each_saved_kind(apps, alias, warns):
+    d = apps["chase"]
+    pattern = "{kind}/{year}"
+    written = cfg(d)
+    written.update(filename_pattern=pattern, kind_aliases={"Statement": alias})
+    (d / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    records = [
+        {"date": "2026-04-30", "category": "Statement", "pdf_filename": "April.pdf"},
+        {"date": "2026-03-31", "category": "Statement", "pdf_filename": "March.pdf"},
+        {"date": "2026-02-28", "category": "Statement", "pdf_filename": "February.pdf"},
+        {"date": "2026-01-10", "category": "Tax Document", "pdf_filename": "Tax.pdf"},
+        {"date": "2026-01-01", "category": "Tax Document", "pdf_filename": "Older Tax.pdf"},
+    ]
+    (tmp_out(d) / "progress.json").write_text(json.dumps(records), encoding="utf-8")
+
+    settings = app_module.api_naming("chase")
+    got = preview({"app": "chase", "pattern": settings["own"]})
+    assert got["names"] == [
+        {"current": r["pdf_filename"], "new": alias + "/2026.pdf"} for r in records[:3]
+    ] + [{"current": "Tax.pdf", "new": "Tax Document/2026.pdf"}]
+    if warns:
+        assert got["problem"] == (
+            "With this pattern, files of the two kinds could not be told apart in the preview.")
+    else:
+        assert got["problem"] is None
+
+    default = preview({"app": "chase", "pattern": settings["default"]})
+    assert default["problem"] is None
+    assert default["names"] == [
+        {"current": r["pdf_filename"], "new": r["pdf_filename"]} for r in records[:3]]
+
+
+def test_a_custom_kind_alias_preview_renders_the_saved_part(apps):
+    d = apps["target"]
+    _kinds(d, {"Invoice": "Rechnung"})
+    (tmp_out(d) / "progress.json").write_text(json.dumps([{
+        "purchase_date": "2026-03-09", "document_type": "Invoice", "order_number": "1234",
+        "pdf_filename": "2026-03-09 Target Coffee Invoice (1 of 2) 1234.pdf",
+    }]), encoding="utf-8")
+    got = preview({"app": "target", "pattern": "{kind}/{date}[ ({part})]"})
+    assert got["names"][0]["new"] == "Rechnung/2026-03-09 (1 of 2).pdf"
+
+
+def test_a_custom_kind_alias_preview_checks_the_names_after_the_length_limit(apps):
+    from paperpull_core.storage import NAME_MAX
+
+    d = apps["target"]
+    _kinds(d, {"Receipt": "Beleg", "Invoice": "Rechnung"})
+    (tmp_out(d) / "progress.json").write_text(json.dumps([
+        {"document_type": "Receipt", "pdf_filename": "Receipt.pdf"},
+        {"document_type": "Invoice", "pdf_filename": "Invoice.pdf"},
+    ]), encoding="utf-8")
+    prefix = "x" * NAME_MAX
+    got = preview({"app": "target", "pattern": prefix + " {kind}"})
+    assert got["problem"]
+    assert [n["new"] for n in got["names"]] == [prefix + ".pdf"] * 2
+
+
 def test_a_preview_under_a_kind_map_a_run_refuses_says_so_and_renames_nothing(apps):
     _kinds(apps["chase"], {"Statement": "Belege", "Tax Document": "belege"})
     d = preview({"app": "chase", "pattern": "{account}/{kind}/{date} {provider}"})
