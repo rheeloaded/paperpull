@@ -16,6 +16,47 @@ All notable changes to PaperPull are recorded here. Versioning follows
   words, is taken as the document's menu when it opens a menu. Any other
   label is still refused.
 
+- **Sparkasse Pforzheim Calw reports a stopped Postfach page turn (#175, thanks @MelleD).**
+  The failure file records whether the page button is still there, visible,
+  enabled, moved or under a dialog. If a dialog covers the button, the run
+  stops at once, says so and leaves the dialog for you, where it used to wait
+  and press once more.
+
+- **BW-Bank's ZIP check is stricter about the format (#307, from #295).** It no
+  longer keeps a ZIP with ZIP64 in it (a size of 0xFFFFFFFF, an extra field or
+  an end record of ZIP64's), a file flagged patched or strongly locked, or a
+  folder entry that unpacks to data or has bytes after its empty stream, and
+  says so in the app's own words. A packed file is now unpacked once, to count
+  it, find its end and check its sum together. The core's opening of a ZIP no
+  longer files a PDF that its list understates or overstates, or whose list
+  stops at a flush point of its packed stream, or that is empty or not a PDF,
+  or whose own header disagrees with the list (a ZIP64 file is still
+  opened as before), and keeps the archive for a person instead.
+
+- **The sign-in browser's unsettled marks belong to their apps folder, and a retried install gets the browser chosen meanwhile (#307, from #302).**
+  A mark kept for an unsettled browser choice named only the app and the
+  account, so after the apps folder moved, a same-named account in the new
+  folder could be read as unsettled. Each mark now names its folder, and
+  the marks of 0.76.0 are saved with the folder the panel is on the first
+  time marks are read, so moving to another folder cannot hand them over. A
+  browser save keeps the folder it began in until it ends, since changing the
+  apps folder now waits for a save in progress, and tags the old marks with the
+  folder being left, or is refused if they cannot be saved.
+  So do turning the sample on or off, and the accounts with a browser of their
+  own, which are kept for each apps folder.
+  A save refuses at once if the sample was turned on while it waited. A retried
+  install whose config cannot be read is kept for the next try, and one that
+  an earlier try wrote is known as its own.
+  An install (of a country store too) made in a new folder whose folder then could not be saved kept
+  the browser it was made with when tried again. It now gets the browser
+  Settings holds by then, unless it was changed since.
+
+- **The logging check follows error text through repeated assignments (#307).**
+  It catches core and app code that builds a message in several steps before
+  logging or printing it. It also checks containers, loop and with targets, and
+  assignments inside nested functions and lambdas. It follows error text added
+  to lists, sets and dictionaries. Messages that give only the error kind still pass.
+
 - **The File names preview shows kind aliases under a custom pattern (#307, #300).**
   It shows an example from each saved kind and says when files of two
   kinds would have the same name under the pattern, folders included and
@@ -34,7 +75,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   They no longer write a traceback either. An error can carry a file path, an
   address or words from the page. A test
   keeps the list of apps that still pass error text to their logs from
-  growing.
+  growing. Twenty more apps now name only the kind of an error in their logs
+  too.
 
 - **Cloudflare no longer stops the whole run at an invoice of an unknown
   billing source (#297).** One invoice row whose billing source was neither
