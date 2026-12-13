@@ -81,7 +81,6 @@ from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.api_census import shape_of as _shape
 from paperpull_core.dates import checked as _checked_date
-from paperpull_core.words import shape as _word_shape
 from paperpull_core.characters import whole_json
 
 log = logging.getLogger("strike_docs.site")
@@ -517,8 +516,14 @@ _CSV_CHECKS = {
 }
 
 
-def _letters(text: str) -> str:
-    return re.sub(r"[^a-z]+", " ", str(text).lower()).strip()
+def _blank_shape(cell: str) -> str:
+    """A header cell as its length in letters and its spaces, and no word of
+    it, so a month or a day name on the word list does not come out."""
+    if not re.search(r"[^\W\d_]", cell):
+        return "other"
+    shaped = re.sub(r"\s+", " ", re.sub(r"[^\w\s]|[\d_]", "", cell)).strip()
+    shaped = re.sub(r"[^\W\d_]", "a", shaped)[:40]
+    return shaped if len(shaped) >= 3 else "short"
 
 
 def csv_facts(data: bytes, why: str) -> dict:
@@ -543,9 +548,12 @@ def csv_facts(data: bytes, why: str) -> dict:
     # in the file as it is and a name of Strike's own is not on the word list.
     facts["missing"] = [i for i, c in enumerate(CSV_COLUMNS, 1) if c not in header]
     facts["unknown"] = len(unknown)
-    # Only the shape of each, with its digits and marks dropped, because a
-    # shape is kept in the file only when it is letters and spaces.
-    facts["unknown_shapes"] = [_letters(_word_shape(c))[:40] for c in unknown[:12]]
+    # A first record with a digit in it is a row, not a header, so nothing
+    # of it is shaped. A date or an amount would be one.
+    if any(re.search(r"\d", c) for c in header):
+        facts["first_row_looks_like_data"] = True
+        return facts
+    facts["unknown_shapes"] = [_blank_shape(c) for c in unknown[:12]]
     return facts
 
 

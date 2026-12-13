@@ -96,3 +96,41 @@ def test_the_facts_of_a_good_header_with_a_bad_row_hold_no_unknown_column():
 def test_facts_of_bytes_that_are_not_text_are_only_the_check():
     assert site.csv_facts(b"\xff\xfe", "it is not text") == {"check": "text"}
     assert site.csv_facts(b"", "nothing came back") == {"check": "empty"}
+
+
+def test_a_first_record_that_is_a_row_gives_no_shapes(tmp_path, monkeypatch):
+    app = run_rejected(tmp_path, monkeypatch, b"24 June 2026,Monday,Note\n")
+    text = the_file(app)
+    facts = json.loads(text)["extra"]
+    assert facts["first_row_looks_like_data"] is True
+    assert "unknown_shapes" not in facts
+    for word in ("june", "monday", "24 "):
+        assert word not in text.lower()
+
+
+def test_no_word_of_the_list_survives_in_a_shape():
+    data = b"June,Monday,Dezember,Note\n"
+    facts = site.csv_facts(data, "its header is not that of a statement")
+    assert facts["unknown_shapes"] == ["aaaa", "aaaaaa", "aaaaaaaa"]
+
+
+def test_a_cell_with_no_letters_is_a_placeholder_that_is_kept(tmp_path, monkeypatch):
+    app = run_rejected(tmp_path, monkeypatch, b"Zorvexquill,$%,Note\n")
+    facts = json.loads(the_file(app))["extra"]
+    assert facts["unknown"] == 2
+    assert facts["unknown_shapes"] == ["aaaaaaaaaaa", "other"]
+
+
+def test_the_annual_rejection_writes_the_same_facts(tmp_path, monkeypatch):
+    from paperpull_core.testkit import sample_pdf
+    app = make_app(tmp_path, monkeypatch, eu_csv())
+    del app.write_failure
+    monkeypatch.setattr(site, "list_statements",
+                        lambda page: [{"type": "Year", "year": 2025, "month": None}])
+    app.cmd_discover(quiet=True)
+    app.process(app._select())
+    report = json.loads(the_file(app))
+    assert report["step"] == "save the annual transactions csv"
+    assert report["extra"]["check"] == "header"
+    assert report["extra"]["unknown"] == len(FOREIGN) - 1
+    assert NAME.lower() not in json.dumps(report).lower()
