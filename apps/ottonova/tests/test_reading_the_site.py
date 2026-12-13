@@ -52,8 +52,15 @@ def test_only_the_three_settlement_kinds_are_taken():
         "Service settlement cancellation"]
 
 
-def test_the_day_is_the_german_one():
-    assert site.settlements([doc(1, created="2026-01-01T23:30:00+00:00")])[0]["date"] == "2026-01-02"
+@pytest.mark.parametrize("created,day", [
+    ("2026-01-01T23:30:00+00:00", "2026-01-02"),
+    ("2026-01-01T22:30:00+00:00", "2026-01-01"),
+    ("2026-07-01T22:30:00+00:00", "2026-07-02"),
+    ("2026-03-29T22:30:00+00:00", "2026-03-30"),
+    ("2026-10-25T22:30:00+00:00", "2026-10-25"),
+])
+def test_the_day_is_the_german_one(created, day):
+    assert site.settlements([doc(1, created=created)])[0]["date"] == day
 
 
 @pytest.mark.parametrize("bad", [{"created": ""}, {"id": "../x"}])
@@ -212,3 +219,39 @@ def test_the_template_starts_an_install_on_its_own_port():
 def test_amounts_are_cents():
     assert app_mod.euros(1234) == "12.34"
     assert app_mod.euros(None) == "" and app_mod.euros("12") == ""
+
+
+def test_a_run_saves_a_settlement_under_its_number(tmp_path, monkeypatch, capsys):
+    from paperpull_core.testkit import StrictDelivery
+    spy = StrictDelivery().install(monkeypatch)
+    cfg = tmp_path / "config.json"
+    config = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
+    config.update({"owner": "Dana Example", "output_dir": str(tmp_path / "out"),
+                   "delay_min_seconds": 0, "delay_max_seconds": 0})
+    cfg.write_text(json.dumps(config), encoding="utf-8")
+    app = app_mod.App(app_mod.build_parser().parse_args(["--config", str(cfg), "--all"]))
+    pdf = f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents/{ident(1)}/aggregate-pdf"
+    page = Page([Response(pdf, body=b"%PDF-mine")])
+    monkeypatch.setattr(app, "page", lambda: page)
+    monkeypatch.setattr(app_mod.pdf_reader, "page_texts",
+                        lambda *a, **k: ["Leistungsabrechnung 2026/001"])
+    monkeypatch.setattr(app_mod.receipt_pdf, "validate_pdf",
+                        lambda *a: SimpleNamespace(ok=True, size_bytes=9, page_count=1))
+    one = app_mod.Document(category="Statement", summary="Statement",
+                           kind_words="Service settlement",
+                           date="2026-01-02", document_id=ident(1), profile_id=PROFILE)
+    app.discovery.update(one.key, one.to_dict(), save=False)
+    app.process([one])
+    assert spy.calls and spy.calls[0].name == "place"
+    saved = app.progress.get(one.key)
+    assert saved["pdf_filename"] == "2026_01_02-Service settlement 2026-001.pdf"
+    assert app.discovery.get(one.key)["summary"] == "2026-001"
+    assert "Every file is already named" in _renaming(app, capsys)
+
+
+def _renaming(app, capsys):
+    capsys.readouterr()
+    app.progress.save()
+    app.discovery.save()
+    app.cmd_rename()
+    return capsys.readouterr().out

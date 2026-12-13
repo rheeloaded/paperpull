@@ -131,7 +131,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, comdirect, Consorsbank,
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
-    NetBenefits, NW Natural, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
+    NetBenefits, NW Natural, Optum Bank, ottonova, Paylocity, Poppins Payroll, Portland General Electric,
     Raisin, Renault Bank direkt,
     Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
     Verizon Mobile and Ziply Fiber) open the provider's

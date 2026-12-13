@@ -33,7 +33,7 @@ from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
                                           lists_what_it_saved,
-                                          not_signed_in, report_run_result)
+                                          after_sign_in, not_signed_in, report_run_result)
 
 import argparse
 import csv
@@ -57,6 +57,7 @@ from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, SETTLEMENT_INDEX_COLUMNS,
                      JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
+from paperpull_core.storage import refile
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
 import storage
@@ -93,13 +94,21 @@ def ask(prompt: str) -> str:
         raise SystemExit(3)
 
 
+PLAIN = "Service settlement"
+
+
+def name_tail(words: str) -> str:
+    """What a kind adds after "Service settlement" in a file name."""
+    return (words or "").replace(PLAIN, "").strip().capitalize()
+
+
 class Document:
     """One ottonova settlement."""
 
     def __init__(self, title="", category="", summary="", date="", period="",
                  href="", row_index=-1, confidence="", account="",
                  date_text="", document_id="", occurrence=0, order_number="",
-                 store_info="", profile_id="", claims=None, **kw):
+                 kind_words="", profile_id="", claims=None, **kw):
         self.title = title
         self.account = account
         self.category = category
@@ -109,7 +118,7 @@ class Document:
         self.date_text = date_text  # the row's raw date string, for re-matching
         self.document_id = document_id
         self.order_number = order_number    # the settlement's own number
-        self.store_info = store_info        # the words the file name carries
+        self.kind_words = kind_words        # settlement, correction or cancellation
         self.profile_id = profile_id
         self.claims = claims or []
         self.occurrence = occurrence    # nth document with this title, date and account
@@ -130,9 +139,15 @@ class Document:
 
     @property
     def key(self) -> str:
-        """The site's own id for the document. Settlements share their name
-        and often their day, and the number is only inside the PDF."""
-        return f"{self.category}:{self.document_id}"
+        """The site's own id for the document, with the account when a record
+        has one. Settlements share their name and often their day, and the
+        number is only inside the PDF. A record with no id is told apart by
+        its date, title and place among them."""
+        # sanitize_component turns a blank into a word, so a blank is left alone.
+        acct = _account_component(sanitize_component(self.account)) if self.account else ""
+        ident = self.document_id or (
+            f"{self.date}:{sanitize_component(self.title)[:60]}:{self.occurrence}")
+        return f"{self.category}:{acct + ':' if acct else ''}{ident}"
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -227,7 +242,9 @@ class App:
 
     def page(self):
         ctx = self.browser()
-        if self._work_page is not None and not self._work_page.is_closed():
+        # A tab the person has since taken to another site is let go.
+        if (self._work_page is not None and not self._work_page.is_closed()
+                and (not self._cdp_mode or site.is_safe_url(self._work_page.url or ""))):
             return self._work_page
         if self._cdp_mode:
             # Reuse the person's own tab on ottonova's site, the page
@@ -243,6 +260,8 @@ class App:
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
+        if not site.is_safe_url(self._work_page.url or ""):
+            site.open_sign_in(self._work_page)    # a tab of this run's own, still blank
         site.block_writes(self._work_page)
         return self._work_page
 
@@ -305,7 +324,7 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        print("Sign in to ottonova, then keep the window OPEN and run Login.")
+        print(f"Sign in to ottonova, keep the window OPEN, then {after_sign_in()}.")
 
     def cmd_login(self):
         """Whether the session is signed in, told by the documents page
@@ -353,9 +372,10 @@ class App:
         if not doc_types.wanted(storage.STATEMENT, self.config):
             self.stats["skipped_out_of_scope"] += 1
             return 0
-        words = d.get("kind_words") or "Service settlement"
+        words = d.get("kind_words") or PLAIN
         doc = Document(title=d.get("title") or "Leistungsabrechnung",
-                       category=storage.STATEMENT, summary=words, store_info=words,
+                       category=storage.STATEMENT, summary=name_tail(words) or "Statement",
+                       kind_words=words,
                        date=d.get("date", ""), confidence="high",
                        document_id=d.get("document_id", ""),
                        profile_id=d.get("profile_id", ""), claims=d.get("claims", []),
@@ -401,7 +421,7 @@ class App:
                 rows.append({
                     "Settlement Number": number,
                     "Settlement Date": rec.get("date", ""),
-                    "Settlement Kind": rec.get("summary", ""),
+                    "Settlement Kind": rec.get("kind_words", ""),
                     "Settlement File": saved.get("pdf_filename", ""),
                     "Claim ID": claim.get("claim_id", ""),
                     "Claim Status": claim.get("status", ""),
@@ -460,7 +480,7 @@ class App:
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
-                  f"{doc.category}  {doc.summary}")
+                  f"{doc.category}  {doc.kind_words or doc.summary}")
             if self._already_done(doc):
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
@@ -486,6 +506,10 @@ class App:
                 print("downloaded so far is saved. Sign in and run again.")
                 self.stats["session_expired"] = 1
                 raise SystemExit(2)
+            except site.ListStopped:
+                self.write_failure("read the list again", "the list changed or stopped")
+                listing.read_again_stopped(self, (
+                    "The ottonova list could not be read again, so this run stops here."))
             except Exception as e:
                 log.error("Document download failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
@@ -495,9 +519,10 @@ class App:
     def download_one(self, page, doc: Document, filename: str):
         """Save one settlement. Its number is printed only inside it, so it
         is saved first under a name without one, then renamed."""
+        self.check_session(page)
         folder = self.paths.folder_for(doc.category)
         out_path = unique_path(folder, filename, self.config["max_path_length"],
-                               distinguisher=doc.document_id[:8])
+                               distinguisher=(doc.document_id or "")[-6:])
         if not site.download_document(page, doc.profile_id, doc.document_id, out_path):
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
@@ -556,15 +581,16 @@ class App:
         if not number:
             log.info("No settlement number read")
         doc.order_number = number or doc.document_id[:8]
+        doc.summary = f"{name_tail(doc.kind_words)} {doc.order_number}".strip()
         name = build_pdf_filename(doc.date, doc.summary, "", record=doc)
-        final = unique_path(out_path.parent, name, self.config["max_path_length"],
-                            distinguisher=doc.document_id[:8])
-        if str(final.name) != str(name):
-            self.stats["duplicate_filenames"] += 1
         try:
-            out_path.replace(final)
+            final = refile(out_path, self.paths.folder_for(doc.category), name,
+                           self.config["max_path_length"],
+                           distinguisher=(doc.document_id or "")[-6:])
         except OSError:
             return out_path
+        if final.name != name:
+            self.stats["duplicate_filenames"] += 1
         return final
 
     # -- records -----------------------------------------------------------
@@ -579,7 +605,9 @@ class App:
         if saved_copy.holds(self, doc.key, rec):
             return
         self.progress.update(doc.key, rec)
-        self.discovery.update(doc.key, {"state": state.value})
+        # The number is learned from the saved file. Rename reads both records.
+        self.discovery.update(doc.key, {"state": state.value, "summary": doc.summary,
+                                        "order_number": doc.order_number})
 
     def _write_row(self, doc: Document, status: str, processing: str):
         notes = "; ".join(x for x in (doc.notes, status) if x)

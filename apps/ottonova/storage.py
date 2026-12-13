@@ -34,7 +34,7 @@ ALL_CATEGORIES = [STATEMENT]
 
 # 2026_04_24-Service settlement 2026-067.pdf, the style of the settlements
 # already filed by hand, with the insurer's own number.
-FILENAME_PATTERN = "{date:yyyy_mm_dd}-{store}[ {number}]"
+FILENAME_PATTERN = "{date:yyyy_mm_dd}-Service settlement[ {summary}]"
 
 
 # A report built again from the site's lists, not a ledger of what was saved,

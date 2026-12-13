@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -65,7 +65,11 @@ class SessionExpired(RuntimeError):
     """ottonova answered with a sign-in page instead of a document."""
 
 
-class ListUnread(RuntimeError):
+class ListStopped(Exception):
+    """A read of the site's list that did not end whole."""
+
+
+class ListUnread(ListStopped):
     """The documents page did not give a whole list."""
 
 
@@ -312,6 +316,19 @@ def block_writes(page) -> None:
 
 # -- the list --------------------------------------------------------------
 
+def _last_sunday(year: int, month: int) -> datetime:
+    """01:00 UTC on the month's last Sunday, when German clocks change."""
+    end = datetime(year, month, 31, 1, tzinfo=timezone.utc)
+    return end - timedelta(days=(end.weekday() + 1) % 7)
+
+
+def _in_germany(utc: datetime) -> datetime:
+    """A UTC time on a German clock. Worked out here because Windows has no
+    time zone data of its own."""
+    summer = _last_sunday(utc.year, 3) <= utc < _last_sunday(utc.year, 10)
+    return utc + timedelta(hours=2 if summer else 1)
+
+
 def _day(created: str) -> str:
     """The German calendar day of a timestamp, YYYY-MM-DD, or ''."""
     text = str(created or "")
@@ -320,11 +337,7 @@ def _day(created: str) -> str:
     except ValueError:
         return ""
     if when.tzinfo:
-        try:
-            from zoneinfo import ZoneInfo
-            when = when.astimezone(ZoneInfo("Europe/Berlin"))
-        except Exception:
-            pass                       # no zone data, the site's own day
+        when = _in_germany(when.astimezone(timezone.utc))
     return when.date().isoformat()
 
 
