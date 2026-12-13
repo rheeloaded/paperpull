@@ -11,6 +11,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Sparkasse Pforzheim Calw reports a stopped Postfach page turn (#175, thanks @MelleD).**
+  The failure file records whether the page button is still there, visible,
+  enabled, moved or under a dialog. If a dialog covers the button, the run
+  stops at once, says so and leaves the dialog for you, where it used to wait
+  and press once more.
+
 - **BW-Bank's ZIP check is stricter about the format (#307, from #295).** It no
   longer keeps a ZIP with ZIP64 in it (a size of 0xFFFFFFFF, an extra field or
   an end record of ZIP64's), a file flagged patched or strongly locked, or a
