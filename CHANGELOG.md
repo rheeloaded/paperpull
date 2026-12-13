@@ -15,9 +15,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   A step or reason with a capital or an apostrophe in it was written as
   "unnamed step", so reports from PayPal, Strike and others said nothing of
   what stopped. Every app's fixed steps and reasons are now lowercase words,
-  and a test reads them all. When Strike turns a statement CSV down, the file
-  also holds which of Strike's columns its header has and in what order, as
-  numbers, and nothing from a row or a header cell.
+  and a test writes each one through the failure file and reads it back. When
+  Strike turns a statement CSV down, the file also says which check it failed
+  and how many columns its first line has, and nothing from a row or a header
+  cell.
 
 - **norisbank presses the row's icon-only document menu (#294, thanks @MelleD).**
   The button named "Dokumentaktion Menü" by its label alone, with no visible

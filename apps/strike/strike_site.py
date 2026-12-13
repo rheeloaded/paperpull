@@ -519,45 +519,18 @@ _CSV_CHECKS = {
 def csv_facts(data: bytes, why: str) -> dict:
     """What a rejected statement CSV looked like, for a failure file, and
     nothing a person could be identified by. Which check failed, as one of
-    our words, then how many columns the header has, how many of Strike's own
-    are there, which of them are missing (by position in CSV_COLUMNS), and
-    how many are not Strike's, and the order Strike's own columns come in. Numbers only. A row, a date and an amount are never read here.
-    The European export is the one this was written for (#305)."""
+    our words, and how many cells its first record has. Nothing else of
+    the first record is told, not even which cells match a column of
+    Strike's, since a headerless export's first record is a transaction
+    and a cell of it may read like one. The header's own words are asked
+    of the tester, whose export it is (#305)."""
     facts = {"check": _CSV_CHECKS.get(why, "other")}
     try:
         first = next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), None)
     except (UnicodeDecodeError, csv.Error, AttributeError):
         return facts
-    if first is None:
-        return facts
-    header = [c.strip() for c in first]
-    facts["columns"] = len(header)
-    # A header names its columns and holds no digit, and every row holds a
-    # date. A first record with a digit in it is a row, and which of its
-    # cells match a column's name would say what the row holds, so only
-    # its width is told.
-    if any(ch.isdigit() for c in header for ch in c):
-        facts["data"] = True
-        return facts
-    unknown = [c for c in header if c not in CSV_COLUMNS]
-    facts["present"] = sum(1 for c in CSV_COLUMNS if c in header)
-    # Where in CSV_COLUMNS each missing one stands, from 1. Numbers are kept
-    # in the file as they are and a name of Strike's own may not be.
-    facts["missing"] = [i for i, c in enumerate(CSV_COLUMNS, 1) if c not in header]
-    facts["unknown"] = len(unknown)
-    # The positions in CSV_COLUMNS of the known columns, in the order the
-    # header first has them, so a swap shows wherever it is. Each once, so
-    # twelve at most, and a column the header repeats is counted apart.
-    order, repeated = [], 0
-    for c in header:
-        if c in CSV_COLUMNS:
-            at = CSV_COLUMNS.index(c) + 1
-            if at in order:
-                repeated += 1
-            else:
-                order.append(at)
-    facts["known_order"] = order
-    facts["duplicate"] = repeated
+    if first is not None:
+        facts["columns"] = len(first)
     return facts
 
 
