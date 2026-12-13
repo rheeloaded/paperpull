@@ -490,7 +490,7 @@ def csv_problem(data: bytes, year: Optional[int] = None,
         if not any(c.strip() for c in row):
             continue
         if len(row) != len(CSV_COLUMNS):
-            return "a row is not as wide as the header"
+            return "a row has the wrong number of columns"
         try:
             day = datetime.strptime(row[when].strip(), _CSV_DATE_FORMAT)
         except ValueError:
@@ -508,7 +508,7 @@ def csv_problem(data: bytes, year: Optional[int] = None,
 _CSV_CHECKS = {
     "it is not text": "text",
     "its header is not that of a statement": "header",
-    "a row is not as wide as the header": "width",
+    "a row has the wrong number of columns": "width",
     "the date in a row cannot be read": "date",
     "a row is dated in another month": "span",
     "a row is dated in another year": "span",
@@ -521,30 +521,27 @@ def csv_facts(data: bytes, why: str) -> dict:
     nothing a person could be identified by. Which check failed, as one of
     our words, then how many columns the header has, how many of Strike's own
     are there, which of them are missing (by position in CSV_COLUMNS), and
-    how many are not Strike's, and where each header cell stands among
-    Strike's. Numbers only. A row, a date and an amount are never read here.
+    how many are not Strike's, and the order Strike's own columns come in. Numbers only. A row, a date and an amount are never read here.
     The European export is the one this was written for (#305)."""
     facts = {"check": _CSV_CHECKS.get(why, "other")}
     try:
-        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
+        first = next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), None)
     except (UnicodeDecodeError, csv.Error, AttributeError):
         return facts
-    if not rows:
+    if first is None:
         return facts
-    header = [c.strip() for c in rows[0]]
+    header = [c.strip() for c in first]
     unknown = [c for c in header if c not in CSV_COLUMNS]
     facts["columns"] = len(header)
     facts["present"] = sum(1 for c in CSV_COLUMNS if c in header)
-    # Where in CSV_COLUMNS each missing one stands, from 1. A number is kept
-    # in the file as it is and a name of Strike's own is not on the word list.
+    # Where in CSV_COLUMNS each missing one stands, from 1. Numbers are kept
+    # in the file as they are and a name of Strike's own may not be.
     facts["missing"] = [i for i, c in enumerate(CSV_COLUMNS, 1) if c not in header]
     facts["unknown"] = len(unknown)
-    # For each header cell, which of CSV_COLUMNS it is, from 1, or 0 when it
-    # is none of them. Only numbers, so a swap shows and no text can.
-    facts["order"] = [CSV_COLUMNS.index(c) + 1 if c in CSV_COLUMNS else 0
-                      for c in header[:20]]
-    return facts
-    facts["unknown_shapes"] = [_blank_shape(c) for c in unknown[:12]]
+    # The positions in CSV_COLUMNS of the known columns, in the order the
+    # header has them, so a swap shows wherever it is. Twelve at most.
+    facts["known_order"] = [CSV_COLUMNS.index(c) + 1 for c in header
+                            if c in CSV_COLUMNS][:len(CSV_COLUMNS)]
     return facts
 
 

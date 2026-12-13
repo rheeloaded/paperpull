@@ -15,7 +15,10 @@ reason from a variable.
 import ast
 import csv
 import io
+import json
+import re
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -57,6 +60,16 @@ def _strings(node, scope, before, seen=()):
 FEEDERS = {"_refuse_page": (1, "why"), "_to_review": (4, "reason")}
 
 
+def _provider(path):
+    """The provider name an app hands write_failure, from its own source."""
+    for sibling in sorted(path.parent.glob("*.py")):
+        found = re.search(r"provider\s*=\s*['\"]([^'\"]+)['\"]",
+                          sibling.read_text(encoding="utf-8"))
+        if found:
+            return found.group(1)
+    return path.parent.name
+
+
 def _calls():
     for path in sorted(APPS.glob("*/*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -76,7 +89,8 @@ def _calls():
                 given.update({"reason": k.value for k in node.keywords if k.arg == kw})
                 for label, value in given.items():
                     for text in _strings(value, scopes.get(id(node)), node.lineno):
-                        yield "%s:%d" % (path.relative_to(ROOT), node.lineno), label, text
+                        yield ("%s:%d" % (path.relative_to(ROOT), node.lineno), label, text,
+                           _provider(path))
                 continue
             if name != "write_failure":
                 continue
@@ -93,17 +107,37 @@ def _calls():
                     given[kw.arg] = kw.value
             for label, value in given.items():
                 for text in _strings(value, scopes.get(id(node)), node.lineno):
-                    yield "%s:%d" % (path.relative_to(ROOT), node.lineno), label, text
+                    yield ("%s:%d" % (path.relative_to(ROOT), node.lineno), label, text,
+                       _provider(path))
 
 
-def test_every_literal_step_and_reason_is_kept():
-    seen = 0
-    lost = []
-    for where, label, text in _calls():
-        seen += 1
-        if failure._step(text) != text:
-            lost.append("%s %s %r" % (where, label, text))
+def _written(provider, label, text, folder):
+    """What a failure file says for this step or reason, as written."""
+    args = {"step": "check the page", "reason": ""}
+    args[label] = text
+    path = failure.write_failure(folder, "run", provider=provider,
+                                 say=lambda *a, **k: None, **args)
+    assert path, "no file was written"
+    return json.loads(Path(path).read_text(encoding="utf-8"))[label]
+
+
+def test_every_literal_step_and_reason_is_written_as_it_is():
+    seen, lost, done = 0, [], {}
+    with tempfile.TemporaryDirectory() as folder:
+        for where, label, text, provider in _calls():
+            seen += 1
+            key = (provider, label, text)
+            if key not in done:
+                done[key] = _written(provider, label, text, folder)
+            if done[key] != text:
+                lost.append("%s %s %r is written as %r" % (where, label, text, done[key]))
     assert seen > 1000, "the census found only %d strings" % seen
+    assert not lost, "these are not kept in a failure file:\n" + "\n".join(lost)
+
+
+def test_every_literal_step_and_reason_survives_the_step_check():
+    lost = ["%s %s %r" % (where, label, text) for where, label, text, _ in _calls()
+            if failure._step(text) != text]
     assert not lost, "these would be written as unnamed step:\n" + "\n".join(lost)
 
 
@@ -146,5 +180,7 @@ def test_every_answer_of_the_strike_csv_check_is_kept():
     answers.add(site.csv_problem(_csv([header, row("Mar 05 2024 10:00:00")]), 2025, None))
     answers.discard("")
     assert len(answers) >= 6, answers
-    for answer in answers:
-        assert failure._step(answer) == answer, answer
+    with tempfile.TemporaryDirectory() as folder:
+        for answer in answers:
+            assert failure._step(answer) == answer, answer
+            assert _written("Strike", "reason", answer, folder) == answer, answer
