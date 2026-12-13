@@ -130,3 +130,11 @@ def test_each_check_a_row_can_fail_is_named():
         data = (header + "\n" + ",".join(row) + "\n").encode()
         why = site.csv_problem(data, 2026, 10)
         assert site.csv_facts(data, why) == {"check": check, "columns": 12}, when
+
+
+def test_no_csv_coming_back_writes_the_empty_check_through_the_app(tmp_path, monkeypatch):
+    app = run_rejected(tmp_path, monkeypatch, b"")
+    report = json.loads(the_file(app))
+    assert report["step"] == "save the statement csv"
+    assert report["reason"] == "nothing came back"
+    assert report["extra"] == {"check": "empty"}

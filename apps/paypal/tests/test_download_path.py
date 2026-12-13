@@ -183,9 +183,13 @@ def test_with_refuse_wrong_documents_set_a_refused_statement_is_destroyed_by_the
     the app destroys a refused statement that had a day of its own to be
     checked by."""
     spy = Refused().install(monkeypatch)
-    app, _failures, _pressed = _app(tmp_path, monkeypatch)
+    app, failures, _pressed = _app(tmp_path, monkeypatch)
     app.config["refuse_wrong_documents"] = True
     app.process(_docs()[:1])
+    # The reason it names is the one the census writes through the failure
+    # file and reads back whole (#305).
+    assert ("save the document", "the statement does not name the days it was listed under") \
+        in [tuple(f[:2]) for f in failures]
     assert spy.calls[0].arguments["strict"] is False
     assert not list(tmp_path.glob("*.pdf")) and not list((tmp_path / "review").glob("*.pdf"))
     assert app.stats["wrong_document"] == 1 and app.stats["manual_review"] == 1
