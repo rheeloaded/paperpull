@@ -993,7 +993,7 @@ class App:
                 self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
                 self._write_row(doc, "Wrong document", "Needs Manual Review")
                 self.write_failure("save the document",
-                                   "the statement names days it was not listed under")
+                                   "the statement does not name the days it was listed under")
                 self.stats["manual_review"] += 1
                 self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
                 print("  Nothing was saved for it. The file was destroyed rather")

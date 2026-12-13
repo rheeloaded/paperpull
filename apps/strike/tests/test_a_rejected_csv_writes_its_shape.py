@@ -120,3 +120,13 @@ def test_the_annual_rejection_writes_the_same_facts(tmp_path, monkeypatch):
     assert report["step"] == "save the annual transactions csv"
     assert report["extra"] == {"check": "header", "columns": len(FOREIGN)}
     assert NAME.lower() not in json.dumps(report).lower()
+
+
+def test_each_check_a_row_can_fail_is_named():
+    header = ",".join(site.CSV_COLUMNS)
+    row = ["r1", "", "Deposit"] + ["x"] * 9
+    for when, check in (("not a date", "date"), ("Oct 15 2025 12:00:00", "span")):
+        row[1] = when
+        data = (header + "\n" + ",".join(row) + "\n").encode()
+        why = site.csv_problem(data, 2026, 10)
+        assert site.csv_facts(data, why) == {"check": check, "columns": 12}, when
