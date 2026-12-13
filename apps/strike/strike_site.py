@@ -531,8 +531,15 @@ def csv_facts(data: bytes, why: str) -> dict:
     if first is None:
         return facts
     header = [c.strip() for c in first]
-    unknown = [c for c in header if c not in CSV_COLUMNS]
     facts["columns"] = len(header)
+    # A header names its columns and holds no digit, and every row holds a
+    # date. A first record with a digit in it is a row, and which of its
+    # cells match a column's name would say what the row holds, so only
+    # its width is told.
+    if any(ch.isdigit() for c in header for ch in c):
+        facts["data"] = True
+        return facts
+    unknown = [c for c in header if c not in CSV_COLUMNS]
     facts["present"] = sum(1 for c in CSV_COLUMNS if c in header)
     # Where in CSV_COLUMNS each missing one stands, from 1. Numbers are kept
     # in the file as they are and a name of Strike's own may not be.

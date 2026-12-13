@@ -107,9 +107,10 @@ def test_no_text_of_any_first_record_comes_out_in_any_form(tmp_path, monkeypatch
         app = run_rejected(tmp_path / str(n), monkeypatch, data)
         report = json.loads(the_file(app))
         facts = report["extra"]
-        assert set(facts) == {"check", "columns", "present", "missing", "unknown", "known_order", "duplicate"}
+        assert set(facts) in ({"check", "columns", "present", "missing", "unknown",
+                               "known_order", "duplicate"}, {"check", "columns", "data"})
         assert all(isinstance(v, (int, list)) or v == "header" for v in facts.values())
-        assert all(isinstance(i, int) for i in facts["known_order"] + facts["missing"])
+        assert all(isinstance(i, int) for i in facts.get("known_order", []) + facts.get("missing", []))
         text = json.dumps(report).lower()
         for word in ("deposit", "alice", "smith", "october", "june", "monday",
                      "amount", "address", "line", "eur", "aaa", "other", "short"):
@@ -142,7 +143,7 @@ def test_the_annual_rejection_writes_the_same_facts(tmp_path, monkeypatch):
 def test_a_swap_after_twenty_unknown_columns_still_shows():
     cols = list(site.CSV_COLUMNS)
     cols[0], cols[1] = cols[1], cols[0]
-    header = ",".join(["x%d" % i for i in range(20)] + cols)
+    header = ",".join(["col" + chr(97 + i) for i in range(20)] + cols)
     facts = site.csv_facts((header + "\n").encode(), "its header is not that of a statement")
     assert facts["known_order"] == [2, 1] + list(range(3, 13))
     assert facts["unknown"] == 20 and facts["columns"] == 32
@@ -154,3 +155,12 @@ def test_a_repeated_column_cannot_hide_the_order_of_the_rest():
     facts = site.csv_facts((header + "\n").encode(), "its header is not that of a statement")
     assert facts["duplicate"] == 11
     assert facts["known_order"] == [1] + list(range(12, 1, -1))
+
+
+def test_a_row_where_a_header_should_be_says_only_how_wide_it_is():
+    """A headerless export's first row is a transaction, and one of its
+    cells may read like a column of Strike's, Note say. Which column it
+    matched would tell what the row holds, so only its width is told."""
+    row = b"2026-10-03 12:00:00,Note,1.5\n"
+    facts = site.csv_facts(row, "its header is not that of a statement")
+    assert facts == {"check": facts["check"], "columns": 3, "data": True}
