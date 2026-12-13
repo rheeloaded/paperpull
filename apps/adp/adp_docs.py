@@ -629,7 +629,7 @@ class App:
             # provider's own refusal is not a run that failed by its own
             # reckoning and so wrote no file (#46).
             self.write_failure('reach the tax statements',
-                               'ADP refused them for this session')
+                               'adp refused them for this session')
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
                          notes="ADP blocked tax statements for this session")
             self._write_row(doc, "Blocked by ADP", "Needs Manual Review")

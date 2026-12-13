@@ -856,6 +856,9 @@ NOT_A_RECORD = {
     "apps/strike/strike_site.py::csv_problem":
         "reads Strike's statement CSV as its Export as CSV hands it over, a file no app "
         "wrote, to check its header and the month of each row",
+    "apps/strike/strike_site.py::csv_facts":
+        "reads the first line of Strike's statement CSV as its Export as CSV hands it "
+        "over, a file no app wrote, to count its cells for a failure file (#305)",
     "apps/anthem/anthem_site.py::_csv_table":
         "reads Anthem's claims list as its export hands it over, a file no app wrote, "
         "so no value in it carries a quote store_value put in front",

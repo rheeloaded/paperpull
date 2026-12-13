@@ -325,7 +325,7 @@ class App:
             print("find any of them. Look at the browser window. If Costco is asking")
             print("you to prove you are a person, or asking you to sign in, answer it")
             print("there yourself. I will NOT attempt to bypass it.")
-            self.write_failure("open Orders & Purchases", "its tabs did not appear")
+            self.write_failure("open orders and purchases", "its tabs did not appear")
             if browser_launcher.ask_or_none(
                     "Press Enter once the page shows your purchases (or Ctrl+C to quit)... ") is None:
                 print("Once it shows your purchases, run this again.")

@@ -617,7 +617,9 @@ class App:
             why = "the PDF that opened is another listed invoice's"
             self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
             self._write_row(doc, "Wrong document", "Needs Manual Review")
-            self.write_failure("save the document", why, postmortem=got.report())
+            self.write_failure("save the document",
+                               "the pdf that opened is another listed invoice",
+                               postmortem=got.report())
             self.stats["manual_review"] += 1
             print("  Nothing was saved for it. The file was destroyed rather than filed")
             print("  under this invoice's name.")

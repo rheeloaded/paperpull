@@ -146,6 +146,14 @@ def migrate_legacy_keys(records: dict) -> int:
     return _migrate_account_keys(records, lambda r: Document.from_dict(r).key)
 
 
+def first_reason(reasons: list) -> str:
+    """The reason a failure file names for bills left alone, the first of
+    the site layer's. The file keeps a reason of sixty letters, and one
+    could run longer, so it is cut at a word."""
+    first = reasons[0]
+    return first if len(first) <= 60 else first[:60].rsplit(" ", 1)[0]
+
+
 class App:
     _journal = None
     _requests = None
@@ -466,7 +474,8 @@ class App:
             # A bill was left alone. The reasons are the site layer's own
             # sentences, the first named and every one listed beside it.
             reasons = list(dict.fromkeys(refused))
-            self.write_failure("open each bill", reasons[0], postmortem={"refused": reasons})
+            self.write_failure("open each bill", first_reason(reasons),
+                               postmortem={"refused": reasons})
         if not docs:
             # Finding nothing is written down too. A Pilot that found nothing
             # finished with no file to send, and the page it read is the

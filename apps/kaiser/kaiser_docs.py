@@ -451,7 +451,7 @@ class App:
         except (site.SessionExpired, site.ListStopped, BrowserError) as stop:
             if not isinstance(stop, site.SessionExpired) and (
                     page is None or not site.looks_signed_out(page)):
-                self.write_failure("read My Documents", "My Documents did not answer")
+                self.write_failure("read my documents", "my documents did not answer")
                 # A browser's own message can quote the page, so only the
                 # list's fixed words are said.
                 said = str(stop) if isinstance(stop, site.ListStopped) else site.OPEN_BILL_LIST
@@ -607,7 +607,7 @@ class App:
     def list_changed(self, stop) -> None:
         """Leave the statement pending when the list or session needs attention."""
         log.info("Kaiser Permanente bill download stopped before the selected document was saved")
-        self.write_failure("read My Documents again", "My Documents did not answer")
+        self.write_failure("read my documents again", "my documents did not answer")
         listing.read_again_stopped(self, (
             f"Kaiser Permanente bill download stopped. {stop}"))
 

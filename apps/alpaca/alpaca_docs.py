@@ -573,7 +573,7 @@ class App:
             print("\n!! Alpaca's list of documents was asked for a window that does not run from")
             print("   its start to yesterday or later, so it may be missing documents, and this")
             print("   run stops rather than call the list read. Run it again later.")
-            self.write_failure("read the documents list", "the list's window is not whole")
+            self.write_failure("read the documents list", "the list window is not whole")
             raise SystemExit(1)
         except site.ListTooShort as short:
             # Running again would stop the same way: only a start date the

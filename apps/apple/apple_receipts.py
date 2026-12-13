@@ -1145,7 +1145,7 @@ class App:
             return False
         self.stats["failed"] += 1
         self.stats["no_receipt"] += 1
-        self.write_failure("fetch the receipt", "Apple refused the receipt")
+        self.write_failure("fetch the receipt", "apple refused the receipt")
         self.journal.result("could not save the document")
         print(f"  Apple would not give this receipt, on {len(runs)} of {needed} separate runs. "
               f"It is asked again next run, and after {needed} a record is made from "

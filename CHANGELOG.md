@@ -11,6 +11,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Failure files keep the reason an app gave for stopping (#305, #284, thanks @OberstK).**
+  A step or reason with a capital or an apostrophe in it was written as
+  "unnamed step", so reports from PayPal, Strike and others said nothing of
+  what stopped. Every app's fixed steps and reasons are now lowercase words,
+  and a test writes each one through the failure file and reads it back. When
+  Strike turns a statement CSV down, the file also says which check it failed
+  and how many columns its first line has, and nothing from a row or a header
+  cell.
+
 - **PayPal reads the reports page when the statements page shows PayPal's error page (#284, thanks @OberstK).**
   A personal account that keeps its statements on the reports page can
   answer the monthly list with a refusal and show PayPal's own error page at

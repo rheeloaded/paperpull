@@ -829,7 +829,7 @@ class App:
         # A page that did not fill in says nothing about whether the purchase
         # has a receipt, so the next run asks for it again (#70).
         if not site.receipt_is_present(page):
-            self.write_failure("open the receipt", "the details page never showed Total Billed")
+            self.write_failure("open the receipt", "the details page never showed total billed")
             return not_shown.tried_again(self, purchase, "The details page did not fill in")
 
         shown = site.details_number(page)

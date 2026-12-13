@@ -77,7 +77,7 @@ UNCHECKED_NOTE = ("Its days could not be checked in its own text", "Not checked"
                   "its days could not be checked in its own text")
 TIED_NOTE = ("It names the days of a statement ending on the same day as plainly as its "
              "own", "Ties another statement",
-             "it names another statement ending the same day as plainly")
+             "it names another statement ending the same day too")
 
 
 def ask(prompt: str) -> str:
@@ -372,7 +372,7 @@ class App:
             print("Keep that browser window OPEN, then run:  paperpull paypal pilot")
         elif isinstance(self._unlisted, site.PageUnavailable):
             self._say_unavailable(self._unlisted)
-            self.write_failure("open the statements page", "PayPal showed its own error page",
+            self.write_failure("open the statements page", "paypal showed its own error page",
                                command="login")
         elif isinstance(self._unlisted, site.SessionExpired):
             print("Connected, but PayPal answered the statements list as if you were")
@@ -635,7 +635,7 @@ class App:
             docs = self._read_statements(page)
         except site.PageUnavailable as e:
             self._say_unavailable(e, stopping=True)
-            self.write_failure("open the statements page", "PayPal showed its own error page")
+            self.write_failure("open the statements page", "paypal showed its own error page")
             raise SystemExit(0)
         except site.SentElsewhere as e:
             self._say_sent_elsewhere(e, stopping=True)
@@ -811,7 +811,7 @@ class App:
                 # rather than stop at this statement again (#124). The
                 # statement stays as it was.
                 self._say_unavailable(e, stopping=True)
-                self.write_failure("open the statements page", "PayPal showed its own error page")
+                self.write_failure("open the statements page", "paypal showed its own error page")
                 listing.read_again_stopped(self)
             except (site.ReportsUnread, site.SentElsewhere) as e:
                 # The statements list, read again for this statement, did not
@@ -1004,7 +1004,8 @@ class App:
                 doc.pdf_path = doc.pdf_filename = ""
                 self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
                 self._write_row(doc, "Wrong document", "Needs Manual Review")
-                self.write_failure("save the document", why)
+                self.write_failure("save the document",
+                                   "the statement does not name the days it was listed under")
                 self.stats["manual_review"] += 1
                 self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
                 print("  Nothing was saved for it. The file was destroyed rather")
