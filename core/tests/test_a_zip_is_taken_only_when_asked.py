@@ -227,8 +227,7 @@ def test_one_pdf_and_nothing_else_takes_the_archives_place(tmp_path):
     ("1099-R.pdf", b"\r\n" + PDF),                    # a line ending before the marker
     ("1099-R.pdf", b"\xef\xbb\xbf" + PDF),            # a byte order mark
     ("1099-R.pdf", b"%!PS print stream header\n" + PDF),
-    ("1099-R.PDF", b"not starting like one at all"),  # the name says so, as before
-], ids=["no extension", "line ending first", "byte order mark", "print stream", "name only"])
+], ids=["no extension", "line ending first", "byte order mark", "print stream"])
 def test_a_pdf_is_known_by_its_name_or_its_marker(tmp_path, name, data):
     """The old extractor went by the name alone, and a first version of
     this one by the marker at the very first byte, which dropped a form
@@ -403,3 +402,191 @@ def test_the_kept_name_is_the_documents_own(tmp_path, name):
     out = tmp_path / name
     out.write_bytes(zipped({"readme.txt": b"x"}))
     assert receipt_pdf.open_zip(out, review(tmp_path)).kept == review(tmp_path) / "Form.zip"
+
+
+def test_a_pdf_that_unpacks_to_more_than_the_list_says_is_kept_not_clipped(tmp_path):
+    """zipfile stops a file at the size the list says, so a PDF whose list
+    understates its size was clipped there and filed as whole."""
+    import struct
+    import zlib
+    body = PDF + b"\0" * 5000
+    said = len(PDF)
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("1099R.pdf", body)
+    raw = bytearray(buf.getvalue())
+    for head, crc_at, size_at in ((b"PK\x03\x04", 14, 22), (b"PK\x01\x02", 16, 24)):
+        at = raw.index(head)
+        struct.pack_into("<I", raw, at + crc_at, zlib.crc32(body[:said]))
+        struct.pack_into("<I", raw, at + size_at, said)
+    out.write_bytes(bytes(raw))
+    opened = receipt_pdf.open_zip(out, review(tmp_path))
+    assert opened.pdf is None and opened.kept is not None
+    assert "more than it said" in opened.reason
+    assert leftovers(tmp_path) == []
+    assert not out.exists() or out.read_bytes() != PDF
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_a_pdf_that_unpacks_to_less_than_the_list_says_is_kept_not_filed(tmp_path, method):
+    """The list overstates the PDF's size and the sum is the real body's."""
+    import struct
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method) as z:
+        z.writestr("1099R.pdf", PDF)
+    raw = bytearray(buf.getvalue())
+    for head, size_at in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        struct.pack_into("<I", raw, raw.index(head) + size_at, len(PDF) + 50)
+    out.write_bytes(bytes(raw))
+    opened = receipt_pdf.open_zip(out, review(tmp_path))
+    assert opened.pdf is None and opened.kept is not None
+    assert "less than it said" in opened.reason
+    assert leftovers(tmp_path) == []
+    assert not out.exists() or zipfile.is_zipfile(out)
+
+
+def test_a_pdf_whose_list_stops_at_a_flush_point_is_kept_not_filed(tmp_path):
+    """The list gives the packed size, size and sum of a prefix that ends
+    where the packer flushed, so zipfile reads the prefix as the whole."""
+    import struct
+    import zlib
+    body = PDF + b"\n%rest of the document\n" * 40
+    prefix = body[:len(PDF) + 23]
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    first = packer.compress(prefix) + packer.flush(zlib.Z_FULL_FLUSH)
+    packed = first + packer.compress(body[len(prefix):]) + packer.flush()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("1099R.pdf", packed)
+    raw = bytearray(buf.getvalue())
+    for head, method_at, crc_at, packed_at, size_at in (
+            (b"PK\x03\x04", 8, 14, 18, 22), (b"PK\x01\x02", 10, 16, 20, 24)):
+        at = raw.index(head)
+        struct.pack_into("<H", raw, at + method_at, 8)
+        struct.pack_into("<I", raw, at + crc_at, zlib.crc32(prefix))
+        struct.pack_into("<I", raw, at + packed_at, len(first))
+        struct.pack_into("<I", raw, at + size_at, len(prefix))
+    out = tmp_path / "Form.pdf"
+    out.write_bytes(bytes(raw))
+    with zipfile.ZipFile(out) as z:
+        assert z.read("1099R.pdf") == prefix
+    opened = receipt_pdf.open_zip(out, review(tmp_path))
+    assert opened.pdf is None and opened.kept is not None
+    assert leftovers(tmp_path) == []
+    assert not out.exists() or zipfile.is_zipfile(out)
+
+
+def _kept_not_filed(tmp_path, out):
+    opened = receipt_pdf.open_zip(out, review(tmp_path))
+    assert opened.pdf is None and opened.kept is not None
+    assert leftovers(tmp_path) == []
+    assert not out.exists() or zipfile.is_zipfile(out)
+    return opened
+
+
+def test_an_empty_deflated_pdf_with_nothing_packed_is_kept_not_filed(tmp_path):
+    import struct
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("statement.pdf", b"")
+    raw = bytearray(buf.getvalue())
+    struct.pack_into("<H", raw, raw.index(b"PK\x03\x04") + 8, 8)
+    struct.pack_into("<H", raw, raw.index(b"PK\x01\x02") + 10, 8)
+    out.write_bytes(bytes(raw))
+    with zipfile.ZipFile(out) as z:
+        info = z.infolist()[0]
+        assert (info.compress_type, info.compress_size, info.file_size, info.CRC) == (8, 0, 0, 0)
+    assert "does not end" in _kept_not_filed(tmp_path, out).reason
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_a_file_named_pdf_that_is_not_one_is_kept_not_filed(tmp_path, method):
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method) as z:
+        z.writestr("1099-R.PDF", b"not starting like one at all")
+    out.write_bytes(buf.getvalue())
+    assert "not a PDF" in _kept_not_filed(tmp_path, out).reason
+
+
+def test_a_stored_pdf_whose_list_describes_only_a_prefix_is_kept_not_filed(tmp_path):
+    """The packed size covers the whole body, the size and sum only a prefix."""
+    import struct
+    import zlib
+    body = PDF + b"\n%rest of the document\n" * 10
+    prefix = body[:len(PDF)]
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("1099R.pdf", body)
+    raw = bytearray(buf.getvalue())
+    for head, crc_at, size_at in ((b"PK\x03\x04", 14, 22), (b"PK\x01\x02", 16, 24)):
+        at = raw.index(head)
+        struct.pack_into("<I", raw, at + crc_at, zlib.crc32(prefix))
+        struct.pack_into("<I", raw, at + size_at, len(prefix))
+    out.write_bytes(bytes(raw))
+    with zipfile.ZipFile(out) as z:
+        assert z.read("1099R.pdf") == prefix
+    _kept_not_filed(tmp_path, out)
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_a_pdf_whose_header_gives_more_than_the_list_is_kept_not_filed(tmp_path, method):
+    """The list gives the sizes and sum of a prefix, the file's own header
+    the whole's, with no data descriptor to explain it."""
+    import struct
+    import zlib
+    body = PDF + b"\n%the rest\n" * 3
+    prefix = body[:9]
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method) as z:
+        z.writestr("1099R.pdf", body)
+    raw = bytearray(buf.getvalue())
+    at = raw.index(b"PK\x01\x02")
+    packed = prefix if method == zipfile.ZIP_STORED else None
+    if packed is None:
+        packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+        packed = packer.compress(prefix) + packer.flush()
+    local = raw.index(b"PK\x03\x04")
+    old_packed = struct.unpack_from("<I", raw, local + 18)[0]
+    # The packed bytes of the prefix, then the rest of what was there.
+    start = local + 30 + len(b"1099R.pdf")
+    raw[start:start + len(packed)] = packed
+    struct.pack_into("<I", raw, at + 16, zlib.crc32(prefix))
+    struct.pack_into("<I", raw, at + 20, len(packed))
+    struct.pack_into("<I", raw, at + 24, len(prefix))
+    out.write_bytes(bytes(raw))
+    with zipfile.ZipFile(out) as z:
+        assert z.read("1099R.pdf") == prefix
+    assert struct.unpack_from("<I", raw, local + 22)[0] == len(body) and old_packed
+    assert not raw[local + 6] & 0x8
+    opened = _kept_not_filed(tmp_path, out)
+    assert "its own check" in opened.reason
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_a_small_pdf_written_with_zip64_is_filed_as_before(tmp_path, method):
+    out = tmp_path / "Form.pdf"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method) as z:
+        with z.open("1099R.pdf", "w", force_zip64=True) as member:
+            member.write(PDF)
+    raw = buf.getvalue()
+    assert b"PK\x06\x06" not in raw
+    import struct
+    local = raw.index(b"PK\x03\x04")
+    assert 0xFFFFFFFF in struct.unpack_from("<2L", raw, local + 18) or \
+        raw[local + 6] & 0x8
+    out.write_bytes(raw)
+    opened = receipt_pdf.open_zip(out, review(tmp_path))
+    assert opened.pdf == out and opened.kept is None
+    assert out.read_bytes() == PDF
+    assert leftovers(tmp_path) == []

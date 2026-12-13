@@ -204,7 +204,7 @@ def decode(text, *, validate: bool = False, limit: Optional[int] = None) -> byte
     return data
 
 
-def inflate_raw_count(chunks, limit: int):
+def inflate_raw_count(chunks, limit: int, seen=None):
     """How many bytes a raw DEFLATE stream (a file in a ZIP) unpacks to, as
     (count, reached_end, left_over), the stream given a piece at a time.
     Never more than limit + 1 bytes are unpacked and none are kept, so the
@@ -212,8 +212,9 @@ def inflate_raw_count(chunks, limit: int):
     whether the stream's own last block came, which a stream cut short
     never has even when it unpacks to all that was expected. `left_over` is
     how many of the bytes given came after that last block, which is none
-    in a stream that fills what it is packed in. zlib.error for data that
-    is not DEFLATE."""
+    in a stream that fills what it is packed in. `seen`, when given, is
+    called with each piece that comes out, so a sum can be made in the same
+    pass. zlib.error for data that is not DEFLATE."""
     import zlib
     d = zlib.decompressobj(-15)
     count = left_over = 0
@@ -225,6 +226,8 @@ def inflate_raw_count(chunks, limit: int):
         while not d.eof:
             out = d.decompress(pending, min(1 << 20, limit + 1 - count))
             count += len(out)
+            if seen is not None and count <= limit:
+                seen(out)
             if count > limit:
                 return count, False, left_over
             pending = d.unconsumed_tail

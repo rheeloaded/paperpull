@@ -223,7 +223,7 @@ def goto_documents(page) -> bool:
         page.goto(PAY_HISTORY_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(4000)
     except Exception as e:
-        log.info("could not open Pay History: %s", str(e).splitlines()[0][:90])
+        log.info("could not open Pay History (%s)", type(e).__name__)
     return not looks_signed_out(page)
 
 
