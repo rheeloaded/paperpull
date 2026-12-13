@@ -1236,14 +1236,14 @@ def download_document(page, title: str, date: str, out_path: Path, occurrence: i
     if plan and (_plan_in_use.get("plan") or {}).get("digest") != plan.get("digest"):
         reason = open_plan(page, plan)
         if reason != OPENED:
-            log.warning("%s %s: the plan %s did not open (%s)", title, date, plan.get("label"), reason)
+            log.warning("the plan for this statement did not open (%s)", reason)
             return False
     date_range = item_hint
     if not date_range:
         kind = client_hint or "quarterly"
         match = next((p for p in periods(kind) if p["date"] == date and p["title"] == title), None)
         if not match:
-            log.warning("no period for %s %s", title, date)
+            log.warning("no period matches this statement")
             return False
         date_range = match["range"]
     try:
@@ -1254,7 +1254,7 @@ def download_document(page, title: str, date: str, out_path: Path, occurrence: i
     except intake.TooLarge:
         return False
     if not res.get("isStatement"):
-        log.warning("%s %s: the site made no statement (%s)", title, date, res.get("title"))
+        log.warning("the site made no statement for this period")
         return False
     html = res.get("html") or ""
     # The print button is window.print(). Hide it and the site chrome the

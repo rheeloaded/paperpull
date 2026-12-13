@@ -966,7 +966,7 @@ class App:
             try:
                 out_path.unlink()
             except OSError:
-                log.warning("could not remove the second copy of a combined statement for %s", doc.key)
+                log.warning("could not remove the second copy of a combined statement")
             self._cover(doc, self.progress.get(covering) or {})
             self.stats["skipped_completed"] += 1
             print("  The same statement as one already saved for another plan, not kept twice.")
@@ -989,10 +989,10 @@ class App:
         except OSError:
             # The file keeps the name its own summary gave it, so the record
             # keeps that summary too, and Rename finds nothing to change.
-            log.warning("could not rename the combined statement for %s", doc.key)
+            log.warning("could not rename the combined statement")
             doc.summary = own_summary
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
-        log.info("%s %s names %d plans", doc.title, doc.date, len(named))
+        log.info("a combined statement names %d plans", len(named))
         return out_path
 
     def _names_its_plan(self, text: str, doc: Document, plans) -> tuple:
@@ -1125,7 +1125,7 @@ class App:
                 except OSError:
                     # Open elsewhere, say. It names its plan and waits to be
                     # filed by the next run.
-                    log.warning("could not file the held statement for %s", key)
+                    log.warning("could not file the held statement")
                     waiting += 1
                     continue
                 doc.held = False

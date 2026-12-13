@@ -658,7 +658,7 @@ class App:
             log.info("statement facts could not be read (%s)", type(e).__name__)
             return out_path
         if not facts.ok:
-            log.info("unrecognized statement layout: %s", out_path.name)
+            log.info("unrecognized statement layout")
             doc.notes = (doc.notes + "; " if doc.notes else "") + \
                 "could not read the account table; name is from Ally's metadata"
             return out_path
@@ -691,7 +691,7 @@ class App:
             log.info("could not rename the statement (%s)", type(e).__name__)
             return out_path
         if target != out_path:
-            log.info("named from contents: %s", target.name)
+            log.info("named from the statement's contents")
         return target
 
     def download_one(self, page, doc: Document, filename: str):

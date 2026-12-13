@@ -944,7 +944,7 @@ def download_document(page, account_id: str, charitable: bool,
         # The page has the icon turned off, so nothing was pressed and no
         # download was waited for. The statement is left for review and the
         # next run, and the run goes on.
-        log.info("the download icon for %s is turned off, so nothing was pressed", date)
+        log.info("the download icon is turned off, so nothing was pressed")
         return False
     except Exception as e:
         log.info("the statement download did not begin (%s)", type(e).__name__)
@@ -952,7 +952,7 @@ def download_document(page, account_id: str, charitable: bool,
     if dl is not None and failed:
         # A download that failed is not taken from anywhere, and whatever
         # else reached the folder meanwhile is not this statement.
-        log.info("the download for %s failed (%s)", date, failed[:70])
+        log.info("the statement download failed")
     elif dl is not None:
         # The event's own copy where setting the folder had no effect, and
         # otherwise the browser's file under the event's name, taken only
