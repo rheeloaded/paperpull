@@ -470,6 +470,56 @@ def test_a_page_that_points_its_own_name_at_the_server_is_refused(base, on_serve
     assert ask(base + "/api/apps", session=session, headers={"Host": "nas.local:" + port})[0] == 200
 
 
+def test_a_refused_name_is_answered_only_once_its_form_has_arrived(base, on_server):
+    """Answered with its body still on the way, a POST had the connection
+    closed under it, and Windows then tore the connection down with the
+    refusal unread, which failed the test above now and then on Windows.
+    The refusal now waits for the body, so here, with the body held back,
+    nothing comes until it is sent, and then the whole refusal does."""
+    port = int(base.rsplit(":", 1)[1])
+    body = b"password=" + b"x" * 1000
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
+        conn.sendall(b"POST /login HTTP/1.1\r\nHost: rebind.example:%d\r\n"
+                     b"Content-Type: application/x-www-form-urlencoded\r\n"
+                     b"Content-Length: %d\r\nConnection: close\r\n\r\n" % (port, len(body)))
+        conn.settimeout(0.5)
+        with pytest.raises(socket.timeout):
+            conn.recv(1)
+        conn.settimeout(10)
+        conn.sendall(body)
+        answer = b""
+        while chunk := conn.recv(65536):
+            answer += chunk
+    assert answer.startswith(b"HTTP/1.1 400 ") and b"rebind.example" in answer
+
+
+@pytest.mark.parametrize("sent, declared", [(100, 1000), (70_000, 500_000)])
+def test_a_refusal_does_not_wait_on_a_body_that_stops_or_runs_long(base, on_server,
+                                                                    monkeypatch, sent, declared):
+    """A body that stops coming is waited for only so long, and one longer
+    than a form only until a form's worth has come, and either way the
+    refusal is then sent. A body that ran long is left unread when the
+    connection closes, so the connection may be torn down before the
+    refusal is read, and only that it came promptly is asked of it."""
+    monkeypatch.setattr(app_module, "_REFUSED_BODY_WAIT", 0.5)
+    port = int(base.rsplit(":", 1)[1])
+    answer = b""
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
+        conn.sendall(b"POST /login HTTP/1.1\r\nHost: rebind.example:%d\r\n"
+                     b"Content-Type: application/x-www-form-urlencoded\r\n"
+                     b"Content-Length: %d\r\nConnection: close\r\n\r\n" % (port, declared)
+                     + b"x" * sent)
+        started = time.monotonic()
+        try:
+            while chunk := conn.recv(65536):
+                answer += chunk
+        except (ConnectionResetError, ConnectionAbortedError):
+            assert sent > app_module._REFUSED_BODY_READ, "only a long body is left unread"
+    assert time.monotonic() - started < 5
+    if sent < app_module._REFUSED_BODY_READ or answer:
+        assert answer.startswith(b"HTTP/1.1 400 ") and b"rebind.example" in answer
+
+
 def test_a_name_listed_in_paperpull_hosts_is_answered(base, on_server, monkeypatch):
     session = signed_in(base)
     by_proxy = {"Host": "paperpull.example.com:" + base.rsplit(":", 1)[1]}
