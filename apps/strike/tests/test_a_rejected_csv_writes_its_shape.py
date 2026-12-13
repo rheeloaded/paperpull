@@ -55,10 +55,8 @@ def test_a_rejected_european_csv_writes_the_shape_of_its_header(tmp_path, monkey
     assert facts["missing"] == [i for i, c in enumerate(site.CSV_COLUMNS, 1)
                                 if c not in FOREIGN]
     assert facts["unknown"] == len(FOREIGN) - facts["present"]
-    assert len(facts["unknown_shapes"]) == facts["unknown"]
-    assert all(isinstance(s, str) and s for s in facts["unknown_shapes"])
-    assert set(facts) == {"check", "columns", "present", "missing", "unknown",
-                          "unknown_shapes"}
+    assert facts["order"] == [0, 0, 0, 0, 0, 0, site.CSV_COLUMNS.index("Note") + 1]
+    assert set(facts) == {"check", "columns", "present", "missing", "unknown", "order"}
 
 
 def test_no_raw_header_cell_row_or_amount_comes_out(tmp_path, monkeypatch):
@@ -90,7 +88,7 @@ def test_the_facts_of_a_good_header_with_a_bad_row_hold_no_unknown_column():
     why = site.csv_problem(data, 2026, 10)
     facts = site.csv_facts(data, why)
     assert facts == {"check": "width", "columns": 12, "present": 12, "missing": [],
-                     "unknown": 0, "unknown_shapes": []}
+                     "unknown": 0, "order": list(range(1, 13))}
 
 
 def test_facts_of_bytes_that_are_not_text_are_only_the_check():
@@ -98,27 +96,33 @@ def test_facts_of_bytes_that_are_not_text_are_only_the_check():
     assert site.csv_facts(b"", "nothing came back") == {"check": "empty"}
 
 
-def test_a_first_record_that_is_a_row_gives_no_shapes(tmp_path, monkeypatch):
-    app = run_rejected(tmp_path, monkeypatch, b"24 June 2026,Monday,Note\n")
-    text = the_file(app)
-    facts = json.loads(text)["extra"]
-    assert facts["first_row_looks_like_data"] is True
-    assert "unknown_shapes" not in facts
-    for word in ("june", "monday", "24 "):
-        assert word not in text.lower()
+SOL = [b"Deposit,Alice Smith,October\n",
+       b"24 June 2026,Monday,Note\n",
+       b"Date,Amount (EUR),Fee (EUR),Address Line 2\n"]
 
 
-def test_no_word_of_the_list_survives_in_a_shape():
-    data = b"June,Monday,Dezember,Note\n"
-    facts = site.csv_facts(data, "its header is not that of a statement")
-    assert facts["unknown_shapes"] == ["aaaa", "aaaaaa", "aaaaaaaa"]
+def test_no_text_of_any_first_record_comes_out_in_any_form(tmp_path, monkeypatch):
+    for n, data in enumerate(SOL):
+        (tmp_path / str(n)).mkdir()
+        app = run_rejected(tmp_path / str(n), monkeypatch, data)
+        report = json.loads(the_file(app))
+        facts = report["extra"]
+        assert set(facts) == {"check", "columns", "present", "missing", "unknown", "order"}
+        assert all(isinstance(v, (int, list)) or v == "header" for v in facts.values())
+        assert all(isinstance(i, int) for i in facts["order"] + facts["missing"])
+        assert facts["order"] == [0] * facts["columns"] or "Note" in data.decode()
+        text = json.dumps(report).lower()
+        for word in ("deposit", "alice", "smith", "october", "june", "monday",
+                     "amount", "address", "line", "eur", "aaa", "other", "short"):
+            assert word not in text, (n, word)
 
 
-def test_a_cell_with_no_letters_is_a_placeholder_that_is_kept(tmp_path, monkeypatch):
-    app = run_rejected(tmp_path, monkeypatch, b"Zorvexquill,$%,Note\n")
-    facts = json.loads(the_file(app))["extra"]
-    assert facts["unknown"] == 2
-    assert facts["unknown_shapes"] == ["aaaaaaaaaaa", "other"]
+def test_a_swapped_canonical_header_shows_the_swap():
+    cols = list(site.CSV_COLUMNS)
+    cols[0], cols[1] = cols[1], cols[0]
+    facts = site.csv_facts((",".join(cols) + "\n").encode(), "its header is not that of a statement")
+    assert facts["order"] == [2, 1] + list(range(3, 13))
+    assert facts["present"] == 12 and facts["missing"] == [] and facts["unknown"] == 0
 
 
 def test_the_annual_rejection_writes_the_same_facts(tmp_path, monkeypatch):

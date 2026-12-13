@@ -16,9 +16,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   "unnamed step", so reports from PayPal, Strike and others said nothing of
   what stopped. Every app's fixed steps and reasons are now lowercase words,
   and a test reads them all. When Strike turns a statement CSV down, the file
-  also holds the header's shape and nothing from a row: how many columns it
-  has, how many of Strike's are there, which are missing, and how many are
-  not Strike's, each of those as its shape only.
+  also holds which of Strike's columns its header has and in what order, as
+  numbers, and nothing from a row or a header cell.
 
 - **norisbank presses the row's icon-only document menu (#294, thanks @MelleD).**
   The button named "Dokumentaktion Menü" by its label alone, with no visible

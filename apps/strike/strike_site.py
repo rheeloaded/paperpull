@@ -516,22 +516,13 @@ _CSV_CHECKS = {
 }
 
 
-def _blank_shape(cell: str) -> str:
-    """A header cell as its length in letters and its spaces, and no word of
-    it, so a month or a day name on the word list does not come out."""
-    if not re.search(r"[^\W\d_]", cell):
-        return "other"
-    shaped = re.sub(r"\s+", " ", re.sub(r"[^\w\s]|[\d_]", "", cell)).strip()
-    shaped = re.sub(r"[^\W\d_]", "a", shaped)[:40]
-    return shaped if len(shaped) >= 3 else "short"
-
-
 def csv_facts(data: bytes, why: str) -> dict:
     """What a rejected statement CSV looked like, for a failure file, and
     nothing a person could be identified by. Which check failed, as one of
     our words, then how many columns the header has, how many of Strike's own
     are there, which of them are missing (by position in CSV_COLUMNS), and
-    how many are not Strike's, each of those as its shape only. A row, a date and an amount are never read here.
+    how many are not Strike's, and where each header cell stands among
+    Strike's. Numbers only. A row, a date and an amount are never read here.
     The European export is the one this was written for (#305)."""
     facts = {"check": _CSV_CHECKS.get(why, "other")}
     try:
@@ -548,11 +539,11 @@ def csv_facts(data: bytes, why: str) -> dict:
     # in the file as it is and a name of Strike's own is not on the word list.
     facts["missing"] = [i for i, c in enumerate(CSV_COLUMNS, 1) if c not in header]
     facts["unknown"] = len(unknown)
-    # A first record with a digit in it is a row, not a header, so nothing
-    # of it is shaped. A date or an amount would be one.
-    if any(re.search(r"\d", c) for c in header):
-        facts["first_row_looks_like_data"] = True
-        return facts
+    # For each header cell, which of CSV_COLUMNS it is, from 1, or 0 when it
+    # is none of them. Only numbers, so a swap shows and no text can.
+    facts["order"] = [CSV_COLUMNS.index(c) + 1 if c in CSV_COLUMNS else 0
+                      for c in header[:20]]
+    return facts
     facts["unknown_shapes"] = [_blank_shape(c) for c in unknown[:12]]
     return facts
 
