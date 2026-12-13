@@ -469,7 +469,9 @@ def test_a_zip_zipfile_cannot_read_says_nothing_of_its_files(tmp_path, monkeypat
     def boom(self, *args, **kwargs):
         raise RuntimeError("File 'KONTO4711.pdf' is encrypted")
     path = tmp_path / "batch.zip"
-    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+    # Stored, which zipfile reads through ZipFile.open (a deflated file is
+    # unpacked from its packed bytes in one pass here).
+    with ZipFile(path, "w") as archive:
         archive.writestr("KONTO4711.pdf", b"%PDF-1.7")
     monkeypatch.setattr(zipfile.ZipFile, "open", boom)
     caplog.set_level("DEBUG")
@@ -493,3 +495,240 @@ def test_a_zip_of_many_small_files_that_unpack_far_together_is_not_kept(tmp_path
             archive.writestr(f"{n}.pdf", b"\0" * (4 * 1024 * 1024))
     with pytest.raises(site.PostboxError, match="times its packed size"):
         site.check_zip(path)
+
+
+class _Stream:
+    """A file that cannot seek, so zipfile streams and writes a data
+    descriptor after each file's packed bytes."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def write(self, piece):
+        self.data += piece
+        return len(piece)
+
+    def flush(self):
+        pass
+
+
+def _streamed(tmp_path, method=ZIP_DEFLATED, names=("a.pdf",)):
+    stream = _Stream()
+    with ZipFile(stream, "w", method) as archive:
+        for name in names:
+            archive.writestr(name, b"%PDF-1.7 " * 20)
+    path = tmp_path / "batch.zip"
+    path.write_bytes(bytes(stream.data))
+    with ZipFile(path) as archive:
+        assert all(i.flag_bits & 0x8 for i in archive.infolist())
+    return path
+
+
+@pytest.mark.parametrize("method", [ZIP_DEFLATED, 0], ids=["deflated", "stored"])
+def test_a_streamed_file_with_its_data_descriptor_is_kept(tmp_path, method):
+    assert site.check_zip(_streamed(tmp_path, method, ("a.pdf", "b.txt"))) == (1, 1)
+
+
+def test_an_entry_with_a_zip64_extra_field_is_not_kept(tmp_path):
+    import struct
+    path = tmp_path / "batch.zip"
+    info = ZipInfo("a.pdf")
+    info.extra = struct.pack("<HH", 1, 0)
+    with ZipFile(path, "w") as archive:
+        archive.writestr(info, b"%PDF-1.7")
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+@pytest.mark.parametrize("where", ["local", "list"])
+def test_a_zip64_extra_field_in_only_one_header_is_not_kept(tmp_path, where):
+    import struct
+    path = tmp_path / "batch.zip"
+    info = ZipInfo("a.pdf")
+    info.extra = struct.pack("<HH", 1, 0)
+    with ZipFile(path, "w") as archive:
+        archive.writestr(info, b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    # The other header's field is made another kind.
+    head = b"PK\x01\x02" if where == "local" else b"PK\x03\x04"
+    at = raw.index(head) + (46 if head == b"PK\x01\x02" else 30) + len("a.pdf")
+    assert raw[at:at + 2] == b"\x01\x00"
+    raw[at:at + 2] = b"\x99\x99"
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_an_archive_with_a_zip64_end_record_is_not_kept(tmp_path):
+    import struct
+    path = _patched(tmp_path, ["a.pdf"], lambda raw: None)
+    assert site.check_zip(path) == (1, 0)
+    raw = bytearray(path.read_bytes())
+    end = raw.rindex(b"PK\x05\x06")
+    size, offset = struct.unpack_from("<LL", raw, end + 12)
+    record = struct.pack("<4sQHHLLQQQQ", b"PK\x06\x06", 44, 45, 45, 0, 0, 1, 1, size, offset)
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, end, 1)
+    raw[end:end] = record + locator
+    path.write_bytes(bytes(raw))
+    with ZipFile(path) as archive:
+        assert archive.namelist() == ["a.pdf"]
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def _folder_packed(tmp_path, packed):
+    """A folder entry that says it is empty and deflated, with `packed`
+    in the place of its packed bytes."""
+    import struct
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("folder/", packed)
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    for head, kind, crc_at, size_at in ((b"PK\x03\x04", 8, 14, 22), (b"PK\x01\x02", 10, 16, 24)):
+        at = raw.index(head)
+        struct.pack_into("<H", raw, at + kind, 8)
+        struct.pack_into("<I", raw, at + crc_at, 0)
+        struct.pack_into("<I", raw, at + size_at, 0)
+    path.write_bytes(bytes(raw))
+    return path
+
+
+def test_a_deflated_folder_with_bytes_after_its_empty_stream_is_not_kept(tmp_path):
+    with pytest.raises(site.PostboxError, match="folder in the ZIP held data"):
+        site.check_zip(_folder_packed(tmp_path, b"\x03\x00junk"))
+    assert site.check_zip(_folder_packed(tmp_path, b"\x03\x00")) == (1, 0)
+
+
+def test_a_folders_packed_bytes_are_read_a_piece_at_a_time(tmp_path, monkeypatch):
+    import zlib
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = packer.compress(b"x") + packer.flush() + b"j" * 100000
+    path = _folder_packed(tmp_path, packed)
+    sizes = []
+    real = intake.inflate_raw_count
+
+    def spy(chunks, limit, seen=None):
+        def record():
+            for chunk in chunks:
+                sizes.append(len(chunk))
+                yield chunk
+        return real(record(), limit, seen)
+    monkeypatch.setattr(intake, "inflate_raw_count", spy)
+    with pytest.raises(site.PostboxError, match="folder in the ZIP held data"):
+        site.check_zip(path)
+    # Stopped at the first byte that came out, not read to the end.
+    assert sizes and max(sizes) <= 4096 and sum(sizes) <= 4096
+
+
+def test_an_empty_deflated_folder_beside_a_pdf_is_kept(tmp_path):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("folder/", b"")
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    with ZipFile(path) as archive:
+        folder = archive.getinfo("folder/")
+        assert (folder.file_size, folder.compress_size) == (0, 2)
+    assert site.check_zip(path) == (1, 0)
+
+
+def test_a_deflated_folder_that_inflates_to_data_is_not_kept(tmp_path):
+    import struct
+    import zlib
+    body = b"%PDF-1.7"
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = packer.compress(body) + packer.flush()
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("folder/", packed)
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    raw = bytearray(path.read_bytes())
+    # The folder says it is empty, with the packed bytes of a file.
+    for head, crc_at, size_at in ((b"PK\x03\x04", 14, 22), (b"PK\x01\x02", 16, 24)):
+        at = raw.index(head)
+        struct.pack_into("<I", raw, at + crc_at, 0)
+        struct.pack_into("<I", raw, at + size_at, 0)
+        struct.pack_into("<H", raw, at + (8 if head == b"PK\x03\x04" else 10), 8)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="folder in the ZIP held data"):
+        site.check_zip(path)
+
+
+@pytest.mark.parametrize("flag", [0x20, 0x40], ids=["patched", "strong"])
+def test_a_file_flagged_patched_or_strongly_locked_is_not_kept(tmp_path, flag):
+    def flagged(raw):
+        for head, at in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            raw[raw.index(head) + at] |= flag
+    path = _patched(tmp_path, ["a.pdf"], flagged)
+    with pytest.raises(site.PostboxError, match="patched or strongly locked"):
+        site.check_zip(path)
+
+
+@pytest.mark.parametrize("which", ["packed", "size"])
+def test_a_file_whose_own_header_says_a_zip64_size_is_not_kept(tmp_path, which):
+    import struct
+    at = {"packed": 18, "size": 22}[which]
+
+    def big(raw):
+        struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + at, 0xFFFFFFFF)
+        # The list says the same, as a ZIP64 entry's would.
+        struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + at + 2, 0xFFFFFFFF)
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(_patched(tmp_path, ["a.pdf"], big))
+
+
+def test_a_folder_entry_that_carries_data_is_not_kept(tmp_path):
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("folder/", b"%PDF-1.7")
+        archive.writestr("a.pdf", b"%PDF-1.7")
+    with pytest.raises(site.PostboxError, match="folder in the ZIP held data"):
+        site.check_zip(path)
+
+
+def test_a_deflated_file_with_a_wrong_sum_is_not_kept(tmp_path):
+    import struct
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("a.pdf", b"%PDF-1.7 " * 40)
+    raw = bytearray(path.read_bytes())
+    struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + 16, 12345)
+    struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 14, 12345)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(site.PostboxError, match="its own check"):
+        site.check_zip(path)
+
+
+def test_a_deflated_file_is_unpacked_once_to_be_counted(tmp_path, monkeypatch):
+    import zlib
+    path = tmp_path / "batch.zip"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("a.pdf", b"%PDF-1.7 " * 40)
+    made = []
+    real = zlib.decompressobj
+
+    def counting(*args, **kwargs):
+        made.append(1)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(zlib, "decompressobj", counting)
+    assert site.check_zip(path) == (1, 0)
+    assert len(made) == 1
+
+
+def test_a_long_run_of_empty_extra_fields_is_scanned_without_copying_the_rest():
+    import struct
+
+    class Counting(bytes):
+        cuts = 0
+
+        def __getitem__(self, key):
+            if isinstance(key, slice):
+                Counting.cuts += 1
+            return bytes.__getitem__(self, key)
+    empty = struct.pack("<HH", 0x9999, 0)
+    extra = Counting(empty * 16000)
+    assert not receipt_pdf._has_zip64_field(extra)
+    assert receipt_pdf._has_zip64_field(Counting(empty * 16000 + struct.pack("<HH", 1, 0)))
+    # Cutting the rest off at every field copies it again and again, a
+    # quadratic amount of work; a scan by offset cuts nothing.
+    assert Counting.cuts == 0
