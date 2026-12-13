@@ -263,7 +263,7 @@ def goto_documents(page) -> bool:
             pass
         return page.locator(PANEL_HEADER).count() > 0
     except Exception as e:
-        log.info("goto_documents (billing) failed: %s", e)
+        log.info("opening billing failed (%s)", type(e).__name__)
         return page.locator(PANEL_HEADER).count() > 0
 
 
@@ -456,7 +456,7 @@ def download_by_url(page, url: str, out_path) -> bool:
                 shared_folder.write_bytes(out_path, data)
                 return True
     except Exception as e:
-        log.info("download_by_url blob fallback failed for %s: %s", url, e)
+        log.info("the blob download fallback failed (%s)", type(e).__name__)
     return False
 
 
@@ -549,7 +549,7 @@ def download_statement(page, iso_date: str, out_path) -> bool:
             header.click()
             page.wait_for_timeout(1200)
     except Exception as e:
-        log.info("could not expand panel for %s: %s", iso_date, e)
+        log.info("could not expand the bill panel (%s)", type(e).__name__)
         return False
 
     # the download button MUST come from this bill's now-expanded panel
@@ -559,7 +559,7 @@ def download_statement(page, iso_date: str, out_path) -> bool:
     try:
         btn.first.wait_for(state="visible", timeout=6000)
     except Exception:
-        log.info("download button not visible in panel for %s", iso_date)
+        log.info("download button not visible in the bill panel")
         return False
 
     # safety: the label must be a document action, never a forbidden one
@@ -568,7 +568,7 @@ def download_statement(page, iso_date: str, out_path) -> bool:
     except Exception:
         label = ""
     if label and not is_safe_control(label):
-        log.info("refusing unsafe control %r for %s", label, iso_date)
+        log.info("refusing an unsafe control on the bill panel")
         return False
 
     from paperpull_core.receipt_pdf import save_download
@@ -578,7 +578,7 @@ def download_statement(page, iso_date: str, out_path) -> bool:
         save_download(dl.value, out_path)
         return True
     except Exception as e:
-        log.info("download click failed for %s: %s", iso_date, e)
+        log.info("the bill download click failed (%s)", type(e).__name__)
         return False
 
 

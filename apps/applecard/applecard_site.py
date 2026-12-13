@@ -871,7 +871,7 @@ def _press_step(page, step, trace: Optional[list] = None, kind: str = "",
     try:
         el.click(timeout=5000)
     except Exception as e:
-        log.info("pressing %r failed: %s", redact(label)[:60], e)
+        log.info("pressing a section menu entry failed (%s)", type(e).__name__)
         return None
     _pause(page, STEP_SETTLE_MS)
     if trace is not None:
@@ -958,7 +958,7 @@ def goto_section(page, kind: str, trace: Optional[list] = None) -> bool:
                 try:
                     page.goto(URLS["home"], wait_until="domcontentloaded", timeout=60000)
                 except Exception as e:
-                    log.info("goto the front page failed: %s", e)
+                    log.info("opening the front page for the section walk failed (%s)", type(e).__name__)
                     return False
                 # A page loaded fresh holds nothing from before.
                 _let_go(old)
@@ -1983,7 +1983,7 @@ def _front_page_again(page) -> bool:
     try:
         page.goto(URLS["home"], wait_until="domcontentloaded", timeout=60000)
     except Exception as e:
-        log.info("goto the front page failed: %s", e)
+        log.info("returning to the front page during the survey failed (%s)", type(e).__name__)
         return False
     return _app_drawn(page, APP_DRAW_SECONDS)
 
