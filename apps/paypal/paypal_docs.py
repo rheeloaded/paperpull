@@ -77,7 +77,7 @@ UNCHECKED_NOTE = ("Its days could not be checked in its own text", "Not checked"
                   "its days could not be checked in its own text")
 TIED_NOTE = ("It names the days of a statement ending on the same day as plainly as its "
              "own", "Ties another statement",
-             "it names another statement ending the same day as plainly")
+             "it names another statement ending the same day too")
 
 
 def ask(prompt: str) -> str:
