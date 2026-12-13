@@ -674,6 +674,12 @@ def test_recorded_pdf_still_works_without_a_payment_answer(payment_press):
     (ONE, UNFAMILIAR_PDF + "#page=2", None, PAYMENT_API, True),
     (ONE, UNFAMILIAR_PDF.replace("/f/", "/f/deeper/"), None, PAYMENT_API, True),
     (ONE, UNFAMILIAR_PDF.replace(".pdf", "%20.pdf"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace(HOST, HOST + "."), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace(".s3.us-east-1.", ".s3.us-west-2."), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace("/f/", "/f\\"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace("/f/", "/f/\n"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF, UNFAMILIAR_PDF, PAYMENT_API.replace("/pdf", "/summary"), False),
+    (int(ONE.replace("-", "")), UNFAMILIAR_PDF, UNFAMILIAR_PDF, PAYMENT_API, False),
 ])
 def test_payment_answer_and_s3_pdf_address_must_both_match(
         payment_press, invoice, url, answer_url, api, matched):

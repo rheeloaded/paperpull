@@ -288,6 +288,10 @@ def _s3_pdf_path(url, *, recorded: bool = False) -> str:
         port = parts.port
     except ValueError:
         return ""
+    # urlsplit drops tabs and line breaks before it parses, so the path it
+    # checks would not be the address that is then fetched.
+    if re.search(r"[\s\\]", url):
+        return ""
     if (parts.scheme != "https" or parts.username or parts.password
             or port not in (None, 443) or parts.fragment or "@" in parts.netloc):
         return ""
