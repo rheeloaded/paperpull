@@ -372,7 +372,7 @@ def goto_documents(page) -> bool:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
         except Exception as e:
-            log.info("goto %s failed: %s", url, e)
+            log.info("goto %s failed (%s)", url, type(e).__name__)
             continue
         dismiss_overlay(page)
         if looks_signed_out(page):

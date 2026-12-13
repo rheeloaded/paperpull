@@ -237,7 +237,7 @@ def goto_documents(page) -> bool:
         try:
             page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
         except Exception as e:
-            log.info("documents URL failed: %s", e)
+            log.info("documents URL failed (%s)", type(e).__name__)
     return on_documents_page(page)
 
 

@@ -2102,17 +2102,24 @@ def build_pdf_filename(purchase_date: str, summary: str,
         # kind_aliases renames it there too (#300), and Rename rebuilds it
         # from the kind the index row keeps, so the two agree.
         fields["kind"] = naming.kind_alias_of(document_type or "")
-    try:
-        parts = naming.render_path(chosen, fields)
-    except naming.PatternError:
-        parts = [naming.render(naming.DEFAULT_RECEIPTS if receipts
-                               else naming.DEFAULT_STATEMENTS, fields)]
     # The account a record is filed under, ahead of the pattern's folders
     # (account_folder_name). A download, Rename and the Move all name a
     # file here, so they agree on its folder. No record without it changes.
     lead = _account_folder_of(record)
+    try:
+        return _render_pdf_filename(chosen, fields, lead=lead)
+    except naming.PatternError:
+        fallback = naming.DEFAULT_RECEIPTS if receipts else naming.DEFAULT_STATEMENTS
+        parts = [naming.render(fallback, fields)]
+        return file_name_of([lead] + parts if lead else parts)
+
+
+def _render_pdf_filename(pattern: str, fields: dict, *, lead: str = "") -> FileName:
+    """Render and clean the pattern's folders and name for a run or preview."""
+    from . import naming
+    parts = naming.render_path(pattern, fields)
     if lead:
-        parts = [lead] + list(parts)
+        parts = [lead] + parts
     return file_name_of(parts)
 
 
