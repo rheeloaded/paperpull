@@ -865,3 +865,134 @@ def test_data_with_no_list_of_years_is_unread_never_an_empty_list(reports, body)
     with pytest.raises(site.ListUnread):
         site.collect_download_docs(_Page(_answer(body=body)))
     assert reports.asked == 0
+
+
+# -- an absent list beside PayPal's own error page ----------------------------
+#
+# A tester's personal account answered its monthly list with a 403 in HTML
+# and showed PayPal's error page at the statements address, and 0.76.0
+# stopped on that page without trying the reports page where the account
+# keeps its statements (#284). The reports page now decides, and only the
+# statements it holds outweigh the error page.
+
+ERROR_AT = "/myaccount/statements/monthly"
+
+
+@pytest.fixture()
+def error_page(monkeypatch):
+    monkeypatch.setattr(site, "error_page", lambda page: ERROR_AT)
+
+
+@pytest.mark.parametrize("answer", [_html(403), _answer(404)])
+def test_an_absent_list_on_the_error_page_reads_the_statements_on_the_reports_page(
+        reports, error_page, answer):
+    docs = site.collect_download_docs(_Page(answer))
+    assert isinstance(docs, site.Listing) and docs.on_request
+    assert [d.title for d in docs] == ["Monthly Statement - August 2031"]
+    assert reports.asked == 1
+
+
+@pytest.mark.parametrize("read", [
+    site.listing_of(_view()),                     # nothing there
+    site.listing_of(_view(PENDING, CSV)),         # rows, none a statement ready to take
+    site.ReportsUnread("/reports/accountStatements"),
+    site.SentElsewhere("/smarthelp/home"),
+    site.SessionExpired("the PayPal business statements page did not open"),
+    site.PlaywrightError("closed"),
+])
+def test_an_absent_list_on_the_error_page_with_no_statements_found_still_stops_on_the_page(
+        reports, error_page, read):
+    reports.read = read
+    with pytest.raises(site.PageUnavailable) as got:
+        site.collect_download_docs(_Page(_html(403)))
+    assert got.value.where == ERROR_AT and reports.asked == 1
+
+
+@pytest.mark.parametrize("answer", [
+    _answer(503),                                 # refused, not absent
+    _answer(200, {"sys": {}}),                    # another page
+    _answer(body={"data": {"statements": [{"year": "2031", "details": "x"}]}}),  # unread
+])
+def test_a_list_refused_otherwise_on_the_error_page_stops_without_the_reports_page(
+        reports, error_page, answer):
+    with pytest.raises(site.PageUnavailable):
+        site.collect_download_docs(_Page(answer))
+    assert reports.asked == 0
+
+
+@pytest.mark.parametrize("answer", [_html(401), _html(403, "https://www.paypal.com/signin?x=1")])
+def test_a_sign_out_on_the_error_page_is_still_a_sign_out(reports, error_page, answer):
+    with pytest.raises(site.SessionExpired) as got:
+        site.collect_download_docs(_Page(answer))
+    assert not isinstance(got.value, site.PageUnavailable) and reports.asked == 0
+
+
+def test_an_absent_list_with_no_error_page_reads_the_reports_page_as_before(reports, monkeypatch):
+    monkeypatch.setattr(site, "error_page", lambda page: "")
+    reports.read = site.listing_of(_view())
+    docs = site.collect_download_docs(_Page(_html(403)))
+    assert docs.on_request and list(docs) == [] and reports.asked == 1
+
+
+def test_a_monthly_list_that_comes_beside_the_words_is_read_and_the_reports_page_never_opened(
+        reports, error_page):
+    docs = site.collect_download_docs(_Page(_answer(body=MONTHLY)))
+    assert [d.title for d in docs] == ["Monthly Statement - February 2031"]
+    assert reports.asked == 0
+
+
+def _run_on(tmp_path, monkeypatch, *flags):
+    cfg = json.loads((APP_DIR / "config.example.json").read_text(encoding="utf-8"))
+    cfg.update({"owner": "Tester", "output_dir": str(tmp_path / "out"),
+                "delay_min_seconds": 0, "delay_max_seconds": 0})
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    page = _Page(_html(403))
+    monkeypatch.setattr(paypal_docs.App, "page", lambda self: page)
+    monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
+    app = paypal_docs.App(paypal_docs.build_parser().parse_args(
+        list(flags) + ["--config", str(path)]))
+    app.stats["mode"] = flags[0].lstrip("-")
+    return app
+
+
+def test_discover_on_the_error_page_records_what_the_reports_page_holds(
+        reports, error_page, tmp_path, monkeypatch, capsys):
+    app = _run_on(tmp_path, monkeypatch, "--discover")
+    app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "did not load" not in said and "makes these statements on request" in said
+    [rec] = app.discovery.data.values()
+    assert site.business_ref(rec["href"]) is not None
+    assert not list((tmp_path / "out").rglob("failure*"))
+
+
+def test_discover_on_the_error_page_with_an_empty_reports_page_stops_with_a_file(
+        reports, error_page, tmp_path, monkeypatch, capsys):
+    reports.read = site.listing_of(_view())
+    app = _run_on(tmp_path, monkeypatch, "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "PayPal's statements page did not load" in said and "not a failure" not in said
+    assert app.discovery.data == {}
+    assert len(list((tmp_path / "out").rglob("failure-discover-*.json"))) == 1
+
+
+def test_login_on_the_error_page_is_a_success_when_the_reports_page_holds_statements(
+        reports, error_page, tmp_path, monkeypatch, capsys):
+    app = _run_on(tmp_path, monkeypatch, "--login")
+    app.cmd_login()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Success" in said and "did not load" not in said
+    assert reports.asked == 1
+
+
+def test_login_on_the_error_page_with_an_empty_reports_page_still_says_it_did_not_load(
+        reports, error_page, tmp_path, monkeypatch, capsys):
+    reports.read = site.listing_of(_view())
+    app = _run_on(tmp_path, monkeypatch, "--login")
+    app.cmd_login()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Success" not in said and "PayPal's statements page did not load" in said
+    assert len(list((tmp_path / "out").rglob("failure-login-*.json"))) == 1

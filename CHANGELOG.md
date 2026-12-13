@@ -20,6 +20,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   and how many columns its first line has, and nothing from a row or a header
   cell.
 
+- **PayPal reads the reports page when the statements page shows PayPal's error page (#284, thanks @OberstK).**
+  A personal account that keeps its statements on the reports page can
+  answer the monthly list with a refusal and show PayPal's own error page at
+  the statements address. The run used to stop there without looking at the
+  reports page. It now reads that page first, and takes the statements ready
+  there. If the reports page does not open or holds no statement, the run
+  still stops on the error page as before, and Login says the same. Any other
+  refusal of the list on that page still stops at once.
+
 - **Republic Services reads PDFs confirmed by its payment service (#286, thanks @crazyhorse90210).**
   The service can confirm an invoice whose S3 PDF file name leaves out the
   invoice number. If the run still stops at an unfamiliar PDF address, the

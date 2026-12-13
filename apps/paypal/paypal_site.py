@@ -32,7 +32,9 @@ NOT COVERED
 
   PayPal's own page for a page it cannot load for now, seen in German on a
   personal account (#284), raises PageUnavailable, and the run stops once,
-  says to open the statements by hand and writes a failure file.
+  says to open the statements by hand and writes a failure file. When the
+  list answered that it is absent, the reports page is read first, and
+  only statements found there carry the run past that page.
 
   Landing on any other PayPal page that is not a sign-in page or a
   security check raises SentElsewhere, and the run stops once and names the
@@ -359,7 +361,10 @@ class ListAbsent(ListRefused):
     accounts keep no monthly list and have their statements made on request
     on the reports page instead (#284). A ListRefused still, so PayPal's own
     error page in the tab, the one other reason for a refusal, is checked
-    first and wins (unavailable_from)."""
+    first (unavailable_from). One such account answered its list with a 403
+    and showed that error page at the statements address, so with the page
+    in the tab the reports page is still read, and only the statements it
+    holds outweigh the page (reports_behind_error_page)."""
 
 
 def unavailable_from(page, err) -> str:
@@ -664,11 +669,38 @@ def collect_download_docs(page, page_forward: bool = True) -> List[RawDoc]:
     except (SessionExpired, PlaywrightError) as e:
         where = unavailable_from(page, e)
         if where:
-            raise PageUnavailable(where) from None
+            return reports_behind_error_page(page, where, e, page_forward)
         if not isinstance(e, ListAbsent):
             raise
         return _from_reports_page(page, e, page_forward)
     return found or _from_reports_page(page, None, page_forward)
+
+
+def reports_behind_error_page(page, where: str, err: Exception, page_forward: bool = True):
+    """The reports page's statements, for a list that is absent while the tab
+    shows PayPal's own error page at `where`, and PageUnavailable otherwise.
+
+    A personal account that keeps its statements on the reports page
+    answered its monthly list with a 403 and showed that error page at the
+    statements address, and 0.76.0 stopped there without trying the
+    reports page (#284). So an absent list (ListAbsent) has the reports
+    page read as it is for an absent list on any other page, and nothing
+    more is trusted of it. Only statements it holds are taken. A reports
+    page that does not open, or whose list is not read, or that holds no
+    statement, says nothing against the error page, and the run stops on
+    PageUnavailable as it did, never as nothing found. A list refused for
+    any other reason, a 5xx or another page or a list this app could not
+    read, is the error page's doing and stops at once, as does a fetch
+    that failed outright."""
+    if not isinstance(err, ListAbsent):
+        raise PageUnavailable(where) from None
+    try:
+        got = _from_reports_page(page, err, page_forward)
+    except (SessionExpired, ReportsUnread, SentElsewhere, PlaywrightError):
+        raise PageUnavailable(where) from None
+    if not got:
+        raise PageUnavailable(where) from None
+    return got
 
 
 def _from_reports_page(page, absent: Optional[Exception] = None, page_forward: bool = True):
