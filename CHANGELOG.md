@@ -11,6 +11,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Republic Services reads PDFs confirmed by its payment service (#286, thanks @crazyhorse90210).**
+  The service can confirm an invoice whose S3 PDF file name leaves out the
+  invoice number. If the run still stops at an unfamiliar PDF address, the
+  failure file describes its shape and whether the service confirmed it.
+
 - **The File names preview shows kind aliases under a custom pattern (#307, #300).**
   It shows an example from each saved kind and says when files of two
   kinds would have the same name under the pattern, folders included and
