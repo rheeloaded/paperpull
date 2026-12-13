@@ -24,6 +24,7 @@ moved or copied, and the old way of running them keeps working alongside.
 from __future__ import annotations
 
 import ast
+import asyncio
 import base64
 import csv
 import io
@@ -667,11 +668,41 @@ class OwnAddressOnly:
             await send({"type": "websocket.close", "code": 1008})
             return
         said = _not_its_address(hosts[0] if len(hosts) == 1 else "", scope).encode("utf-8")
+        await _read_what_was_sent(receive)
         await send({"type": "http.response.start", "status": 400,
                     "headers": [(b"content-type", b"text/plain; charset=utf-8"),
                                 (b"content-length", str(len(said)).encode()),
                                 (b"cache-control", b"no-store")]})
         await send({"type": "http.response.body", "body": said})
+
+
+_REFUSED_BODY_READ = 64 * 1024
+_REFUSED_BODY_WAIT = 5.0
+
+
+async def _read_what_was_sent(receive) -> None:
+    """Take in the body of a request about to be refused, a form a page
+    posted for one, before the refusal is sent. Answered with its body
+    still on the way, the connection is closed under it, and Windows
+    meets the body arriving at a closed connection by tearing the
+    connection down, the refusal it had not yet read with it, so the page
+    was left with a broken connection where it was owed the reason.
+    Nothing in the body is kept or looked at. Only so much is taken in and
+    only for so long, so that a body larger than a form, or one that stops
+    coming, is left to the connection's closing rather than holding the
+    refusal back."""
+    taken = 0
+    try:
+        async with asyncio.timeout(_REFUSED_BODY_WAIT):
+            while taken < _REFUSED_BODY_READ:
+                message = await receive()
+                if message["type"] != "http.request":
+                    return
+                taken += len(message.get("body", b""))
+                if not message.get("more_body"):
+                    return
+    except TimeoutError:
+        return
 
 
 def _not_its_address(host: str, scope) -> str:

@@ -12,6 +12,7 @@ Every number, date, amount and address here is invented.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -579,3 +580,144 @@ def test_each_address_heard_is_named_by_its_kind_never_by_itself():
     for name in set(kinds.values()) | {"tab_addresses", "inner_frames"}:
         for part in name.split("_"):
             assert words.shape(part) == part, name
+
+
+UNFAMILIAR_PDF = (
+    f"https://{HOST}/pdfs/2026/March/f/Example_Invoices_0320.pdf?signature=abc"
+)
+PAYMENT_API = "https://www.republicservices.com/aa/payment/api/v1/accounts/12/invoices/34/pdf"
+
+
+@pytest.fixture
+def payment_press(monkeypatch):
+    """Hear synthetic responses through the listeners used by a real press."""
+    pdf = text_pdf(["Invoice " + ONE])
+    client = Client((200, pdf))
+    listeners = {}
+
+    class Events:
+        def on(self, event, listener):
+            listeners[self, event] = listener
+
+        def remove_listener(self, event, listener):
+            assert listeners.pop((self, event)) is listener
+
+    class BillingTab(Tab, Events):
+        def get_by_role(self, role, *, name, exact):
+            assert (role, name, exact) == ("button", ONE, True)
+            return SimpleNamespace(count=lambda: 1, is_visible=lambda: True,
+                                   inner_text=lambda timeout: ONE)
+
+    class Popup(Events):
+        closed = False
+
+        def opener(self):
+            return page
+
+        def is_closed(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+
+    page = BillingTab([GOOD])
+    page.context = Events()
+    page.context.request = client
+    monkeypatch.setattr(site, "_KEPT", {})
+
+    def press(url, answer=None, *, api=PAYMENT_API):
+        popup = Popup()
+        popup.url = url
+
+        def click(*args, **kwargs):
+            if answer is not None:
+                response = SimpleNamespace(
+                    url=api, status=200,
+                    request=SimpleNamespace(method="GET", is_navigation_request=lambda: False),
+                    frame=SimpleNamespace(page=page, parent_frame=None), headers={},
+                    body=lambda: json.dumps({"data": answer}).encode(),
+                )
+                listeners[page.context, "response"](response)
+            listeners[page.context, "page"](popup)
+
+        monkeypatch.setattr(site.pressing, "click", click)
+        try:
+            return site.take_invoice(page, ONE, "2026-03-15", staged=True)
+        finally:
+            assert popup.closed
+
+    return press, client, pdf
+
+
+def test_payment_service_can_name_a_pdf_without_the_invoice_in_its_name(payment_press):
+    press, client, pdf = payment_press
+    url = UNFAMILIAR_PDF
+    assert not site.invoice_of_pdf_url(url)
+    assert press(url, {"invoiceNumber": ONE.replace("-", ""), "url": url}) == pdf
+    assert [(u, kw["max_redirects"]) for u, kw in client.asked] == [(url, 0)]
+
+
+def test_recorded_pdf_still_works_without_a_payment_answer(payment_press):
+    press, _, pdf = payment_press
+    assert press(pdf_url()) == pdf
+
+
+@pytest.mark.parametrize("invoice,url,answer_url,api,matched", [
+    (TWO, UNFAMILIAR_PDF, UNFAMILIAR_PDF, PAYMENT_API, False),
+    (ONE, UNFAMILIAR_PDF, UNFAMILIAR_PDF + "x", PAYMENT_API, False),
+    (ONE, UNFAMILIAR_PDF, UNFAMILIAR_PDF, PAYMENT_API.replace(
+        "www.republicservices.com", "example.test"), False),
+    (ONE, UNFAMILIAR_PDF.replace(HOST, "example.test"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace("https:", "http:"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace(HOST, "user:pass@" + HOST), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace(HOST, HOST + ":443"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF + "#page=2", None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace("/f/", "/f/deeper/"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace(".pdf", "%20.pdf"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace(HOST, HOST + "."), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace(".s3.us-east-1.", ".s3.us-west-2."), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace("/f/", "/f\\"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF.replace("/f/", "/f/\n"), None, PAYMENT_API, True),
+    (ONE, UNFAMILIAR_PDF, UNFAMILIAR_PDF, PAYMENT_API.replace("/pdf", "/summary"), False),
+    (int(ONE.replace("-", "")), UNFAMILIAR_PDF, UNFAMILIAR_PDF, PAYMENT_API, False),
+])
+def test_payment_answer_and_s3_pdf_address_must_both_match(
+        payment_press, invoice, url, answer_url, api, matched):
+    press, client, _ = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": invoice, "url": answer_url or url}, api=api)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.facts["payment_response_matches"] is matched
+    assert client.asked == []
+
+
+def test_payment_answer_cannot_override_another_recorded_invoice(payment_press):
+    press, client, _ = payment_press
+    url = pdf_url(TWO)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": ONE, "url": url})
+    assert stopped.value.reason == "the tab names another invoice"
+    assert client.asked == []
+
+
+def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment_press, tmp_path):
+    press, client, _ = payment_press
+    url = UNFAMILIAR_PDF
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url)
+    stop = stopped.value
+    assert stop.reason == "the tab is not at a known pdf address"
+    out = app_mod.failure.write_failure(tmp_path, "run", stop.step, stop.reason, extra=stop.facts)
+    contents = Path(out).read_text(encoding="utf-8")
+    assert json.loads(contents)["extra"] == stop.facts == {
+        "address_kind": {"other_web": True},
+        "pdf_host_matches": True,
+        "pdf_path_start_matches": True,
+        "path_segments": 5,
+        "file_name_ends_pdf": True,
+        "file_name_has_invoice_number": False,
+        "payment_response_matches": False,
+    }
+    for private in (url, HOST, BUCKET, "Example_Invoices_0320.pdf", ONE, ONE.replace("-", "")):
+        assert private not in contents
+    assert client.asked == []
