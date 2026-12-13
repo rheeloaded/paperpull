@@ -37,6 +37,11 @@ ALL_CATEGORIES = [STATEMENT]
 FILENAME_PATTERN = "{date:yyyy_mm_dd}-{store}[ {number}]"
 
 
+# A report built again from the site's lists, not a ledger of what was saved,
+# so it is not one of the csv_files the core keeps.
+SETTLEMENT_INDEX_NAME = "ottonova Settlement Index.csv"
+
+
 SPEC = AppSpec(
     provider="ottonova",
     countries=("DE",),
@@ -50,8 +55,6 @@ SPEC = AppSpec(
     default_route="statements",
     csv_files=[
         CsvSpec("document_index_csv", "ottonova Document Index.csv", DOCUMENT_INDEX_COLUMNS),
-        CsvSpec("settlement_index_csv", "ottonova Settlement Index.csv",
-                SETTLEMENT_INDEX_COLUMNS),
     ],
     config_defaults={
         "pilot_count": 5,

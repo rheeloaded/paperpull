@@ -164,7 +164,7 @@ class App:
         self.discovery.load()
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
-        self.settlement_csv = CsvFile(self.paths.settlement_index_csv,
+        self.settlement_csv = CsvFile(self.paths.root / storage.SETTLEMENT_INDEX_NAME,
                                       SETTLEMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
 
@@ -284,7 +284,7 @@ class App:
             if browser_launcher.ask_or_none(
                     "Press Enter once the page looks normal (or Ctrl+C to quit)... ") is None:
                 print("Then press Resume here to carry on from where this stopped.")
-                raise SystemExit(2)
+                raise SystemExit(0)
         if site.looks_signed_out(page):
             self.progress.save(backup=True)
             print("\n!! ottonova appears to have signed you out.")
@@ -292,7 +292,7 @@ class App:
             if browser_launcher.ask_or_none(
                     "Press Enter after you are signed in... ") is None:
                 print("Then press Resume here to carry on from where this stopped.")
-                raise SystemExit(2)
+                raise SystemExit(0)
 
     def cmd_open_browser(self):
         """Open a sign-in window on THIS config's own port and profile."""

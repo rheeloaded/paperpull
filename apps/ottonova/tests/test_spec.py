@@ -19,7 +19,7 @@ def test_the_name_carries_the_date_and_the_insurers_number():
 def test_csv_filenames_are_unchanged(tmp_path):
     paths = storage.Paths(tmp_path)
     assert paths.document_index_csv.name == "ottonova Document Index.csv"
-    assert paths.settlement_index_csv.name == "ottonova Settlement Index.csv"
+    assert storage.SETTLEMENT_INDEX_NAME == "ottonova Settlement Index.csv"
 
 
 def test_precreated_folders_are_unchanged(tmp_path):
