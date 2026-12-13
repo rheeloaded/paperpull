@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 from urllib.parse import urlsplit
 
+from paperpull_core import intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
@@ -410,7 +411,8 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
             raise SessionExpired("signed out")
         raise ListUnread("the documents page did not answer with both lists")
     profile, documents = seen["documents"]
-    documents, claims = documents.json(), seen["claims"][1].json()
+    documents = intake.json_of(documents)
+    claims = intake.json_of(seen["claims"][1])
     if not isinstance(documents, list) or not isinstance(claims, list) or not documents:
         raise ListUnread("the documents page answered with something other than a list")
     return {"profile_id": profile, "documents": documents, "claims": claims}
@@ -457,7 +459,7 @@ def download_document(page, profile_id: str, document_id: str, out_path,
     try:
         with page.expect_response(is_the_pdf, timeout=timeout_ms) as answer:
             page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        body = answer.value.body()
+        body = intake.body(answer.value)
     except Exception as e:
         if looks_signed_out(page):
             raise SessionExpired("signed out")

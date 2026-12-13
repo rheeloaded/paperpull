@@ -27,6 +27,7 @@ from paperpull_core import failure
 from paperpull_core import listing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
+from paperpull_core import sheets
 from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
@@ -35,6 +36,8 @@ from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING
                                           not_signed_in, report_run_result)
 
 import argparse
+import csv
+import io
 import logging
 import random
 import re
@@ -164,8 +167,6 @@ class App:
         self.discovery.load()
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
-        self.settlement_csv = CsvFile(self.paths.root / storage.SETTLEMENT_INDEX_NAME,
-                                      SETTLEMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
 
         self._pw = None
@@ -326,8 +327,8 @@ class App:
             print("   --open-browser), sign in yourself, and run again.")
             self.stats["session_expired"] = 1
             raise SystemExit(2)
-        except site.ListUnread as e:
-            print(f"!! The list could not be read: {e}. Nothing was taken from it.")
+        except site.ListUnread:
+            print("!! The list could not be read. Nothing was taken from it.")
             self.write_failure("read the list", "the documents page gave no whole list")
             self.stats["failed"] += 1
             raise SystemExit(1)
@@ -413,8 +414,14 @@ class App:
                     "Settlement Document ID": rec.get("document_id", ""),
                 })
         rows.sort(key=lambda r: (r["Settlement Date"], r["Settlement Number"]), reverse=True)
-        if rows:
-            self.settlement_csv.rewrite(rows)
+        if not rows:
+            return
+        out = io.StringIO()
+        sheet = csv.DictWriter(out, SETTLEMENT_INDEX_COLUMNS, lineterminator="\n")
+        sheet.writeheader()
+        for row in rows:
+            sheet.writerow({k: sheets.store_value(v) for k, v in row.items()})
+        atomic_write_text(self.paths.root / storage.SETTLEMENT_INDEX_NAME, out.getvalue())
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]

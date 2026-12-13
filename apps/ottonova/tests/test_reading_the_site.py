@@ -70,11 +70,10 @@ def test_a_claim_names_the_invoice_behind_a_settlement():
 
 class Response:
     def __init__(self, url, payload=None, body=b"", status=200, method="GET"):
-        self.url, self.status, self._payload, self._body = url, status, payload, body
+        self.url, self.status = url, status
+        self._body = body if payload is None else json.dumps(payload).encode()
+        self.headers = {}
         self.request = SimpleNamespace(method=method)
-
-    def json(self):
-        return self._payload
 
     def body(self):
         return self._body
