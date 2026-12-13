@@ -11,6 +11,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **norisbank presses the row's icon-only document menu (#294, thanks @MelleD).**
+  The button named "Dokumentaktion Menü" by its label alone, with no visible
+  words, is taken as the document's menu when it opens a menu. Any other
+  label is still refused.
+
 - **Sparkasse Pforzheim Calw reports a stopped Postfach page turn (#175, thanks @MelleD).**
   The failure file records whether the page button is still there, visible,
   enabled, moved or under a dialog. If a dialog covers the button, the run
