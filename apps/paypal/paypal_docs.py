@@ -414,6 +414,18 @@ class App:
             try:
                 site.list_statements(page)
                 return True
+            except site.ListAbsent as e:
+                # An absent list is what an account that keeps its
+                # statements on the reports page answers, and one such
+                # account showed this page too, so its reports page decides
+                # as it does in Discover. Only statements it holds are a
+                # success, read without paging forward.
+                try:
+                    site.reports_behind_error_page(page, where, e, page_forward=False)
+                    return True
+                except site.PageUnavailable as stop:
+                    self._unlisted = stop
+                    return False
             except (site.ListRefused, site.PlaywrightError):
                 self._unlisted = site.PageUnavailable(where)
                 return False
