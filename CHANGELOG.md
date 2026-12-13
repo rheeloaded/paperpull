@@ -11,6 +11,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Republic Services reads PDFs confirmed by its payment service (#286, thanks @crazyhorse90210).**
+  The service can confirm an invoice whose S3 PDF file name leaves out the
+  invoice number. If the run still stops at an unfamiliar PDF address, the
+  failure file describes its shape and whether the service confirmed it.
+
 - **A form sent to a name the panel does not answer to gets its reason on Windows.**
   The panel answered such a request as soon as its headers arrived and
   closed the connection with the form still on the way, and Windows then

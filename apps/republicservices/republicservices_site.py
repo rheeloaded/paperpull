@@ -2,8 +2,8 @@
 
 When the site changes, repair this file only.
 
-STATUS, built from crazyhorse90210's recording of 2026-12-08 (#286), not
-yet run against an account. What the recording showed is marked RECORDED,
+STATUS, built from crazyhorse90210's recording of 2026-12-08 (#286) and
+updated from live runs. What the recording showed is marked RECORDED,
 and what this app does where it showed nothing is marked NOT SHOWN.
 
 RECORDED
@@ -28,6 +28,12 @@ RECORDED
     tab at chrome-extension:// and at the PDF's address once more. Those
     frames are not where the tab went, so only the tab's own address is
     weighed, and the frames are counted for a failure file.
+  * SEEN ON A LIVE RUN (0.76.0). A full run heard the payment service's
+    GET for the invoice PDF, answered with data.invoiceNumber and data.url.
+    A Pilot heard no request. The PDF shown in Chrome had a title without
+    the invoice number, and the tab's address failed the recorded shape.
+    An answer heard for the press can now identify another safe S3 PDF
+    address by naming both the pressed invoice and the exact tab address.
   * The 13 digits are as many as the invoice number's own. That they ARE
     the invoice number without its dash is INFERRED, not shown, since the
     recording masks digits. This app reads them so (PDF_PATH_RE), and an
@@ -70,8 +76,8 @@ service to start, change or stop.
   downloads are pointed at this app's own folder, and a download the press
   begins is canceled and its file deleted. The PDF is read from the tab the
   press opened, or its exact address asked once more with no redirect
-  followed, and only at an S3 address of the recorded shape
-  (is_invoice_pdf_url). Pages are read only on republicservices.com and its
+  followed, and only at a recorded or payment-service-confirmed S3 PDF
+  address. Pages are read only on republicservices.com and its
   subdomains (is_safe_url).
 """
 from __future__ import annotations
@@ -256,21 +262,35 @@ _MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", 
 S3_HOST_RE = re.compile(
     r"(?P<bucket>[a-z][a-z0-9]*(?:-[a-z0-9]+)*-[0-9]{12}-(?P<region>us-[a-z]+-[0-9]))"
     r"\.s3\.(?P=region)\.amazonaws\.com")
+PDF_PATH_PREFIX = r"/pdfs/(?P<year>[0-9]{4})/(?P<month>%s)/" % "|".join(_MONTH_NAMES)
 PDF_PATH_RE = re.compile(
-    r"/pdfs/(?P<year>[0-9]{4})/(?P<month>%s)/[A-Za-z0-9_.-]{1,128}/"
-    r"(?P<name>[0-9]{12}_(?P<number>[0-9]{13})_[0-9]{8}\.pdf)" % "|".join(_MONTH_NAMES))
+    PDF_PATH_PREFIX + r"[A-Za-z0-9_.-]{1,128}/"
+    r"(?P<name>[0-9]{12}_(?P<number>[0-9]{13})_[0-9]{8}\.pdf)")
+VOUCHED_PDF_PATH_RE = re.compile(
+    r"/(?:(?!\.{1,2}/)[A-Za-z0-9_.-]+/){0,4}[A-Za-z0-9_.-]+\.pdf")
+PAYMENT_PDF_PATH_RE = re.compile(r"/aa/payment/api/v1/accounts/[0-9]+/invoices/[0-9]+/pdf")
 
 
-def invoice_of_pdf_url(url) -> str:
-    """The 13 digits an S3 address of the recorded shape names as its
-    invoice, or "" for any other address. https only, no user, password or
-    port, no fragment, exactly the recorded host and path shape."""
+def _url_parts(url):
     if not isinstance(url, str) or not url:
+        return None
+    try:
+        return urlsplit(url)
+    except ValueError:
+        return None
+
+
+def _s3_pdf_path(url, *, recorded: bool = False) -> str:
+    parts = _url_parts(url)
+    if parts is None:
         return ""
     try:
-        parts = urlsplit(url)
         port = parts.port
     except ValueError:
+        return ""
+    # urlsplit drops tabs and line breaks before it parses, so the path it
+    # checks would not be the address that is then fetched.
+    if re.search(r"[\s\\]", url):
         return ""
     if (parts.scheme != "https" or parts.username or parts.password
             or port not in (None, 443) or parts.fragment or "@" in parts.netloc):
@@ -278,8 +298,23 @@ def invoice_of_pdf_url(url) -> str:
     host = (parts.hostname or "").lower()
     if not S3_HOST_RE.fullmatch(host) or host_of(url) != host:
         return ""
-    m = PDF_PATH_RE.fullmatch(parts.path or "")
+    if not recorded and (":" in parts.netloc or "#" in url):
+        return ""
+    return parts.path
+
+
+def invoice_of_pdf_url(url) -> str:
+    """The invoice digits from an S3 PDF address of the recorded shape."""
+    m = PDF_PATH_RE.fullmatch(_s3_pdf_path(url, recorded=True))
     return m.group("number") if m else ""
+
+
+def _vouched_pdf_url(url) -> bool:
+    return bool(VOUCHED_PDF_PATH_RE.fullmatch(_s3_pdf_path(url)))
+
+
+def _digits(number: str) -> str:
+    return re.sub(r"[^0-9]", "", number)
 
 
 def is_invoice_pdf_url(url, number: str = "") -> bool:
@@ -288,7 +323,7 @@ def is_invoice_pdf_url(url, number: str = "") -> bool:
     got = invoice_of_pdf_url(url)
     if not got:
         return False
-    return not number or got == re.sub(r"[^0-9]", "", number)
+    return not number or got == _digits(number)
 
 
 # The phrases of a prompt, never a bare product or menu name, which an
@@ -793,9 +828,51 @@ def _drop_browser_copies(dl_dir, before: dict, data: bytes = b"", began: bool = 
         return dropped
 
 
+def _payment_pdf_response(response) -> bool:
+    url = response.url
+    if response.request.method != "GET" or not is_safe_url(url):
+        return False
+    parts = urlsplit(url)
+    return "@" not in parts.netloc and bool(PAYMENT_PDF_PATH_RE.fullmatch(parts.path))
+
+
+def _payment_vouches(answers: list, url: str, digits: str) -> bool:
+    for response in answers:
+        if _status(response) != 200:
+            continue
+        try:
+            answer = intake.json_of(response)
+        except Exception:
+            continue
+        data = answer.get("data") if isinstance(answer, dict) else None
+        if not isinstance(data, dict):
+            continue
+        invoice = data.get("invoiceNumber")
+        if isinstance(invoice, str) and _digits(invoice) == digits and data.get("url") == url:
+            return True
+    return False
+
+
+def _pdf_address_facts(url: str, digits: str, vouched: bool) -> dict:
+    parts = _url_parts(url)
+    path = parts.path if parts else ""
+    name = path.rsplit("/", 1)[-1]
+    return {
+        "address_kind": {address_kind(url): True},
+        "pdf_host_matches": bool(parts and S3_HOST_RE.fullmatch(parts.hostname or "")),
+        "pdf_path_start_matches": bool(re.match(PDF_PATH_PREFIX, path)),
+        "path_segments": sum(bool(segment) for segment in path.split("/")),
+        "file_name_ends_pdf": name.endswith(".pdf"),
+        "file_name_has_invoice_number": digits in _digits(name),
+        "payment_response_matches": vouched,
+    }
+
+
 def _exactly(want: str):
+    # The caller has already matched this exact address to the invoice.
     def guard(url) -> bool:
-        return isinstance(url, str) and url == want and bool(invoice_of_pdf_url(url))
+        return isinstance(url, str) and url == want and (
+            bool(invoice_of_pdf_url(url)) or _vouched_pdf_url(url))
     return guard
 
 
@@ -857,9 +934,10 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     on the page or such a tab, which is observation only (counted, canceled
     and its file deleted, nothing of it read). Taken only when exactly one
     tab opened, at most one download began, every address heard is the
-    same, and it is an S3 address of the recorded shape naming this
-    invoice's number. The tab is closed before anything is kept. Anything
-    else stops the run.
+    same, and it is a recorded S3 address naming this invoice's number or a
+    safe S3 PDF address named for this invoice by the payment service's
+    answer to the press. The tab is closed before anything is kept.
+    Anything else stops the run.
 
     Whatever the press wrote in the app's own download folder `dl_dir`, the
     browser's copy of the download, is deleted before this returns or stops,
@@ -887,6 +965,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     before = _entries(dl_dir)
     addresses: list = []
     heard: list = []
+    payment_answers: list = []
     downloads: list = []
     # Navigations of frames inside the tab, the PDF viewer's own among them
     # (#286). They are not where the tab went, so they are counted for the
@@ -913,12 +992,24 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     def ours(origin) -> bool:
         return origin is None or any(origin is p for p in popups) or _opener(origin) is page
 
-    def on_nav(response):
+    def on_response(response):
         if not armed[0]:
             return
         try:
-            if not response.request.is_navigation_request():
-                return
+            navigation = response.request.is_navigation_request()
+        except Exception:
+            navigation = True
+        if not navigation:
+            try:
+                if _payment_pdf_response(response):
+                    frame = response.frame
+                    origin = frame.page
+                    if not _inner(frame) and (origin is page or ours(origin)):
+                        payment_answers.append(response)
+            except Exception:
+                pass
+            return
+        try:
             frame = response.frame
             origin = frame.page
         except Exception:
@@ -954,7 +1045,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
 
     page.on("download", on_download)
     page.context.on("page", on_page)
-    page.context.on("response", on_nav)
+    page.context.on("response", on_response)
     page.context.on("request", on_request)
     try:
         armed[0] = True
@@ -1005,12 +1096,17 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         url = went.pop()
         if is_safe_url(url) and any(m in url.lower() for m in LOGIN_URL_MARKERS):
             raise SessionExpired("the invoice's tab landed on the sign-in page")
-        if not invoice_of_pdf_url(url):
-            raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
-                        "nothing was taken.", "the tab is not at a known pdf address")
-        if not is_invoice_pdf_url(url, number):
+        digits = _digits(number)
+        recorded_invoice = invoice_of_pdf_url(url)
+        if recorded_invoice and recorded_invoice != digits:
             raise _stop("The invoice's tab is another invoice's PDF address, so nothing was "
                         "taken.", "the tab names another invoice")
+        if not recorded_invoice:
+            vouched = _payment_vouches(payment_answers, url, digits)
+            if not (vouched and _vouched_pdf_url(url)):
+                raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
+                            "nothing was taken.", "the tab is not at a known pdf address",
+                            _pdf_address_facts(url, digits, vouched))
         try:
             if not is_safe_url(page.url or ""):
                 raise _stop("The invoices' tab left Republic Services after the press, so "
@@ -1030,7 +1126,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     finally:
         armed[0] = False
         for source, name, fn in ((page, "download", on_download), (page.context, "page", on_page),
-                                 (page.context, "response", on_nav),
+                                 (page.context, "response", on_response),
                                  (page.context, "request", on_request)):
             try:
                 source.remove_listener(name, fn)
