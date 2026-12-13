@@ -275,7 +275,7 @@ def goto_documents(page) -> bool:
         page.wait_for_timeout(1000)
         return _detailed_buttons(page).count() > 0
     except Exception as e:
-        log.info("goto_documents failed: %s", e)
+        log.info("goto_documents failed (%s)", type(e).__name__)
         return _detailed_buttons(page).count() > 0
 
 
