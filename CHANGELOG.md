@@ -9,6 +9,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **ottonova, a German private health insurer.** Downloads every settlement
+  (Leistungsabrechnung), correction and cancellation, named with its date and
+  number, and writes an index naming the invoice each one answers. Read from
+  what the web app is answered as it opens its own pages; nothing is clicked,
+  and the page's own writes under the profile are cut off.
+
 ### Fixed
 
 - **norisbank presses the row's icon-only document menu (#294, thanks @MelleD).**

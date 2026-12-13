@@ -81,6 +81,7 @@
     "optum": {"gets": "HSA statements, 5498-SA and 1099-SA", "group": "insurance"},
     "norisbank": {"gets": "Account statements and other Postfach PDFs you have already opened", "group": "banks", "tested": false, "note": "Open Nachrichten in the signed-in window. Unread documents wait until you open them"},
     "nwnatural": {"gets": "Monthly gas bills, the whole history the portal keeps", "group": "bills", "note": "Reads the tab you signed in with, so leave it open"},
+    "ottonova": {"gets": "Settlements (Leistungsabrechnungen) from ottonova private health insurance", "group": "insurance"},
     "paylocity": {"gets": "Pay statements", "group": "pay"},
     "paypal": {"gets": "Monthly statements, about three years online", "group": "banks", "note": "Business accounts not tested yet"},
     "pge": {"gets": "Monthly bills", "group": "bills"},
