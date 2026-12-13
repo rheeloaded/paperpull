@@ -303,7 +303,7 @@ def goto_documents(page) -> bool:
             if has_document_list(page):
                 return True
         except Exception as e:
-            log.info("documents URL %s failed: %s", url, e)
+            log.info("documents URL %s failed (%s)", url, type(e).__name__)
     # in-page nav link
     try:
         link = page.get_by_role("link", name=re.compile(
@@ -453,7 +453,7 @@ def download_by_id(page, document_id: str, document_date: str, out_path) -> bool
                 return True
             log.info("deep-link blob for %s not a PDF (%d bytes)", document_id, len(data))
     except Exception as e:
-        log.info("download_by_id failed for %s: %s", document_id, e)
+        log.info("download_by_id failed (%s)", type(e).__name__)
     return False
 GROUP_SEL = "[class*='product-kind-description-row']"
 
@@ -484,7 +484,7 @@ def ensure_statements(page) -> bool:
             pass
         dismiss_timeout(page)
     except Exception as e:
-        log.info("ensure_statements failed: %s", e)
+        log.info("ensure_statements failed (%s)", type(e).__name__)
     return page.locator(GROUP_SEL).count() > 0
 
 

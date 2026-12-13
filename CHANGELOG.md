@@ -29,6 +29,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
   the browser it was made with when tried again. It now gets the browser
   Settings holds by then, unless it was changed since.
 
+- **The logging check follows error text through repeated assignments (#307).**
+  It catches core and app code that builds a message in several steps before
+  logging or printing it. It also checks containers, loop and with targets, and
+  assignments inside nested functions and lambdas. It follows error text added
+  to lists, sets and dictionaries. Messages that give only the error kind still pass.
+
+- **The File names preview shows kind aliases under a custom pattern (#307, #300).**
+  It shows an example from each saved kind and says when files of two
+  kinds would have the same name under the pattern, folders included and
+  capitals ignored. A custom pattern with `{part}` now previews the part
+  marker a file really carries.
+
+- **norisbank names the check that stopped the documents list (#294, thanks @MelleD).**
+  The failure file says which check stopped the run using a yes or no field.
+
 - **DKB Diagnose checks where document links go before pressing them (#307).**
   It follows plain links to DKB pages when the link names still match the survey, and
   counts links it skips because they cannot be checked or would leave the
@@ -38,7 +53,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   They no longer write a traceback either. An error can carry a file path, an
   address or words from the page. A test
   keeps the list of apps that still pass error text to their logs from
-  growing.
+  growing. Twenty more apps now name only the kind of an error in their logs
+  too.
 
 - **Cloudflare no longer stops the whole run at an invoice of an unknown
   billing source (#297).** One invoice row whose billing source was neither
