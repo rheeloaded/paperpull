@@ -71,6 +71,13 @@ def settlement_number(text: str) -> str:
     m = NUMBER_RE.search(text or "")
     return f"{m.group(1)}-{m.group(2)}" if m else ""
 
+def euros(cents) -> str:
+    """The site gives amounts in cents. Anything else is left empty."""
+    if isinstance(cents, bool) or not isinstance(cents, (int, float)):
+        return ""
+    return f"{cents / 100:.2f}"
+
+
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 
 
@@ -240,6 +247,13 @@ class App:
 
     def close(self):
         try:
+            # Drop the write block first, or a request still in flight when
+            # Playwright stops is reported as an error.
+            if self._work_page is not None:
+                self._work_page.unroute_all(behavior="ignoreErrors")
+        except Exception:
+            pass
+        try:
             if self._cdp_mode:
                 pass  # never close the user's own signed-in tab
             elif self._context:
@@ -390,9 +404,9 @@ class App:
                     "Settlement File": saved.get("pdf_filename", ""),
                     "Claim ID": claim.get("claim_id", ""),
                     "Claim Status": claim.get("status", ""),
-                    "Invoice Amount": claim.get("invoice_amount", ""),
-                    "Refund Amount": claim.get("refund_amount", ""),
-                    "Payout Amount": claim.get("disbursement_amount", ""),
+                    "Invoice Amount EUR": euros(claim.get("invoice_amount")),
+                    "Refund Amount EUR": euros(claim.get("refund_amount")),
+                    "Payout Amount EUR": euros(claim.get("disbursement_amount")),
                     "Invoice Title": claim.get("invoice_title", ""),
                     "Invoice Uploaded": claim.get("invoice_uploaded", ""),
                     "Invoice Document ID": claim.get("invoice_document_id", ""),

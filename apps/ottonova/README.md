@@ -15,13 +15,17 @@ the settlement and ottonova's own number, read off its first page. A
 correction or cancellation says so in the name.
 
 `ottonova Settlement Index.csv` has one row for each settlement and claim: the
-claim, its status, the invoice, refund and payout amounts as the site gives
-them, and the invoice you uploaded. A settlement that no claim names gets one
+claim, its status, the invoice, refund and payout amounts in euros, and the
+invoice you uploaded. A settlement that no claim names gets one
 row with those columns empty. It stays beside the PDFs, on your computer.
 
 The first run takes the whole history the site lists. Later runs take only
 what `progress.json` does not have, newest first. A file deleted after import
 is not downloaded again.
+
+ottonova can print one number on two different settlements. Both are saved,
+the second with part of its id after the number. A cancellation has no number,
+so its name ends in part of its id.
 
 ## Sign-in, and how long it lasts
 

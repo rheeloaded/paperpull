@@ -23,7 +23,7 @@ DOCUMENT_INDEX_COLUMNS = [
 
 SETTLEMENT_INDEX_COLUMNS = [
     "Settlement Number", "Settlement Date", "Settlement Kind", "Settlement File",
-    "Claim ID", "Claim Status", "Invoice Amount", "Refund Amount", "Payout Amount",
+    "Claim ID", "Claim Status", "Invoice Amount EUR", "Refund Amount EUR", "Payout Amount EUR",
     "Invoice Title", "Invoice Uploaded", "Invoice Document ID",
     "Settlement Document ID",
 ]

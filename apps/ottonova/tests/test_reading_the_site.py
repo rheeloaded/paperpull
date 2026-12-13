@@ -208,3 +208,8 @@ def test_the_template_starts_an_install_on_its_own_port():
     template = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
     assert template["cdp_url"] == "http://127.0.0.1:9343"
     assert template["document_types"] == storage.ALL_CATEGORIES
+
+
+def test_amounts_are_cents():
+    assert app_mod.euros(1234) == "12.34"
+    assert app_mod.euros(None) == "" and app_mod.euros("12") == ""
