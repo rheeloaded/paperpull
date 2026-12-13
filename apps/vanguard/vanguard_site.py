@@ -262,7 +262,7 @@ def goto_documents(page) -> bool:
             if on_documents_page(page):
                 return True
         except Exception as e:
-            log.info("documents URL %s failed: %s", url, e)
+            log.info("opening the documents page failed (%s)", type(e).__name__)
     return False
 
 
@@ -449,7 +449,7 @@ def select_year(page, year: str) -> bool:
         page.wait_for_timeout(2500)
         return True
     except Exception as e:
-        log.info("year %s not selectable: %s", year, e)
+        log.info("could not select the statement year (%s)", type(e).__name__)
         return False
 
 
@@ -498,7 +498,7 @@ def collect_statements_json(page, years: Optional[List[str]] = None,
         try:
             page.reload(wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
-            log.info("reload during capture failed (continuing): %s", e)
+            log.info("reload during capture failed (%s), continuing", type(e).__name__)
         page.wait_for_timeout(5000)
         if unnamed_on_load[0]:
             shown = _shown_year(page)
@@ -947,8 +947,7 @@ def download_document(page, account_id: str, charitable: bool,
         log.info("the download icon for %s is turned off, so nothing was pressed", date)
         return False
     except Exception as e:
-        log.info("no download began for %s (%s)", date,
-                 str(e).splitlines()[0][:70])
+        log.info("the statement download did not begin (%s)", type(e).__name__)
     how = ""
     if dl is not None and failed:
         # A download that failed is not taken from anywhere, and whatever

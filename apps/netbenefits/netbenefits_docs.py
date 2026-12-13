@@ -787,7 +787,7 @@ class App:
                                          downloading=True)
                 listing.read_again_stopped(self)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -1134,7 +1134,7 @@ class App:
                 if final is not None:
                     self._saved(doc, final)
             except Exception as e:
-                log.exception("Failed on %s", key)
+                log.error("Filing the held statement failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
         if waiting:

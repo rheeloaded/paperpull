@@ -551,7 +551,7 @@ def _load_billing(page) -> bool:
     try:
         page.goto(BILLING_URL, wait_until="domcontentloaded", timeout=60000)
     except Exception as e:
-        log.info("goto %s failed: %s", BILLING_URL, e)
+        log.info("opening billing failed (%s)", type(e).__name__)
         return False
     _settle_billing(page)
     dismiss_overlay(page)
@@ -2048,7 +2048,7 @@ def _press_details(page, bill, report: Optional[dict] = None) -> Optional[str]:
         try:
             el.click(timeout=_DETAILS_CLICK_MS)
         except Exception as e:
-            log.info("the Bill details press failed with %s", e)
+            log.info("the Bill details press failed (%s)", type(e).__name__)
             return _refuse(report, PRESS_FAILED)
         if report is not None:
             report["pressed"] = True
@@ -2479,7 +2479,7 @@ def _leave_the_press(page, view: Optional[str] = None) -> None:
     try:
         page.goto(BILLING_URL, wait_until="domcontentloaded", timeout=60000)
     except Exception as e:
-        log.info("loading billing again after a press failed: %s", e)
+        log.info("reopening billing after a press failed (%s)", type(e).__name__)
         try:
             page.goto("about:blank")
         except Exception:

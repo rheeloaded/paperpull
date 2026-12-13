@@ -255,7 +255,7 @@ def goto_documents(page) -> bool:
         try:
             page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
         except Exception as e:
-            log.info("documents URL failed: %s", e)
+            log.info("opening the documents page failed (%s)", type(e).__name__)
     return on_documents_page(page)
 
 
@@ -406,7 +406,7 @@ def _keep_awake(page) -> None:
             page.wait_for_timeout(750)
         page.wait_for_timeout(1000)
     except Exception as e:
-        log.info("keep-awake reload failed: %s", e)
+        log.info("keep-awake reload failed (%s)", type(e).__name__)
     _last_navigation["at"] = now
 
 
@@ -1249,8 +1249,7 @@ def download_document(page, title: str, date: str, out_path: Path, occurrence: i
     try:
         res = make_statement(page, date_range, want_html=True)
     except PlanDidNotOpen as e:
-        log.warning("%s %s: the plan %s did not open again (%s)", title, date,
-                    (plan or {}).get("label"), e.reason)
+        log.warning("the plan did not open again for the download (%s)", type(e).__name__)
         return False
     except intake.TooLarge:
         return False

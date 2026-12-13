@@ -325,7 +325,7 @@ def goto_documents(page) -> bool:
             if _wait_for_statements(page):
                 return True
         except Exception as e:
-            log.info("statements address failed: %s", str(e).splitlines()[0][:80])
+            log.info("opening the statements page failed (%s)", type(e).__name__)
     return False
 
 
@@ -575,7 +575,7 @@ def choose_monthly(page) -> bool:
             sel.select_option(label="Monthly", timeout=8000)
             page.wait_for_timeout(1500)
     except Exception as e:
-        log.info("could not choose Monthly: %s", str(e).splitlines()[0][:80])
+        log.info("could not choose Monthly (%s)", type(e).__name__)
         return False
     for _ in range(10):
         if month_select(page) is not None:
@@ -786,7 +786,7 @@ def download_document(page, account_id: str, doc_type: str, title: str,
         sel.select_option(label=label, timeout=8000)
         page.wait_for_timeout(800)
     except Exception as e:
-        log.info("month %s not selectable: %s", label, str(e).splitlines()[0][:80])
+        log.info("could not select the statement month (%s)", type(e).__name__)
         close_dialog(page)
         return False
 
@@ -829,7 +829,7 @@ def download_document(page, account_id: str, doc_type: str, title: str,
     except pressing.Stop:
         raise
     except Exception as e:
-        log.info("no download began for %s (%s)", code, str(e).splitlines()[0][:70])
+        log.info("the statement download did not begin (%s)", type(e).__name__)
 
     how = ""
     if dl is not None and failed:
