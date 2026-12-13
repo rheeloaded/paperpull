@@ -16,7 +16,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   closed the connection with the form still on the way, and Windows then
   tore the connection down with the answer unread, so the page saw a broken
   connection in place of the name it should have used. The panel now takes
-  in the form, up to 64 KiB, before it answers. This was also the occasional
+  in the form before it answers, up to 64 KiB and for at most five seconds. This was also the occasional
   Windows failure of `test_a_page_that_points_its_own_name_at_the_server_is_refused`.
 
 - **norisbank presses the row's icon-only document menu (#294, thanks @MelleD).**

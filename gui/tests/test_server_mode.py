@@ -493,6 +493,32 @@ def test_a_refused_name_is_answered_only_once_its_form_has_arrived(base, on_serv
     assert answer.startswith(b"HTTP/1.1 400 ") and b"rebind.example" in answer
 
 
+@pytest.mark.parametrize("sent, declared", [(100, 1000), (70_000, 500_000)])
+def test_a_refusal_does_not_wait_on_a_body_that_stops_or_runs_long(base, on_server,
+                                                                    monkeypatch, sent, declared):
+    """A body that stops coming is waited for only so long, and one longer
+    than a form only until a form's worth has come, and either way the
+    refusal is then sent."""
+    monkeypatch.setattr(app_module, "_REFUSED_BODY_WAIT", 0.5)
+    port = int(base.rsplit(":", 1)[1])
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
+        conn.sendall(b"POST /login HTTP/1.1\r\nHost: rebind.example:%d\r\n"
+                     b"Content-Type: application/x-www-form-urlencoded\r\n"
+                     b"Content-Length: %d\r\nConnection: close\r\n\r\n" % (port, declared)
+                     + b"x" * sent)
+        started = time.monotonic()
+        answer = b""
+        while b"\r\n\r\n" not in answer:
+            answer += conn.recv(65536) or b"\r\n\r\n"
+        head, _, said = answer.partition(b"\r\n\r\n")
+        length = int(next(line.split(b":", 1)[1] for line in head.split(b"\r\n")
+                          if line.lower().startswith(b"content-length:")))
+        while len(said) < length:
+            said += conn.recv(65536) or b"\0" * length
+    assert head.startswith(b"HTTP/1.1 400 ") and b"rebind.example" in said
+    assert time.monotonic() - started < 5
+
+
 def test_a_name_listed_in_paperpull_hosts_is_answered(base, on_server, monkeypatch):
     session = signed_in(base)
     by_proxy = {"Host": "paperpull.example.com:" + base.rsplit(":", 1)[1]}

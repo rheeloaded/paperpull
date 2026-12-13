@@ -24,6 +24,7 @@ moved or copied, and the old way of running them keeps working alongside.
 from __future__ import annotations
 
 import ast
+import asyncio
 import base64
 import csv
 import io
@@ -676,6 +677,7 @@ class OwnAddressOnly:
 
 
 _REFUSED_BODY_READ = 64 * 1024
+_REFUSED_BODY_WAIT = 5.0
 
 
 async def _read_what_was_sent(receive) -> None:
@@ -684,17 +686,23 @@ async def _read_what_was_sent(receive) -> None:
     still on the way, the connection is closed under it, and Windows
     meets the body arriving at a closed connection by tearing the
     connection down, the refusal it had not yet read with it, so the page
-    was left with a broken connection where it was owed the reason. Only
-    so much is read, since nothing in it is wanted, and a larger body is
-    left to the connection's closing."""
+    was left with a broken connection where it was owed the reason.
+    Nothing in the body is kept or looked at. Only so much is taken in and
+    only for so long, so that a body larger than a form, or one that stops
+    coming, is left to the connection's closing rather than holding the
+    refusal back."""
     taken = 0
-    while taken <= _REFUSED_BODY_READ:
-        message = await receive()
-        if message["type"] != "http.request":
-            return
-        taken += len(message.get("body", b""))
-        if not message.get("more_body"):
-            return
+    try:
+        async with asyncio.timeout(_REFUSED_BODY_WAIT):
+            while taken < _REFUSED_BODY_READ:
+                message = await receive()
+                if message["type"] != "http.request":
+                    return
+                taken += len(message.get("body", b""))
+                if not message.get("more_body"):
+                    return
+    except TimeoutError:
+        return
 
 
 def _not_its_address(host: str, scope) -> str:
