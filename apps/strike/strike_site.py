@@ -539,9 +539,18 @@ def csv_facts(data: bytes, why: str) -> dict:
     facts["missing"] = [i for i, c in enumerate(CSV_COLUMNS, 1) if c not in header]
     facts["unknown"] = len(unknown)
     # The positions in CSV_COLUMNS of the known columns, in the order the
-    # header has them, so a swap shows wherever it is. Twelve at most.
-    facts["known_order"] = [CSV_COLUMNS.index(c) + 1 for c in header
-                            if c in CSV_COLUMNS][:len(CSV_COLUMNS)]
+    # header first has them, so a swap shows wherever it is. Each once, so
+    # twelve at most, and a column the header repeats is counted apart.
+    order, repeated = [], 0
+    for c in header:
+        if c in CSV_COLUMNS:
+            at = CSV_COLUMNS.index(c) + 1
+            if at in order:
+                repeated += 1
+            else:
+                order.append(at)
+    facts["known_order"] = order
+    facts["duplicate"] = repeated
     return facts
 
 

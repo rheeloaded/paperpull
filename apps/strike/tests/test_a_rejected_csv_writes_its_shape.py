@@ -56,7 +56,7 @@ def test_a_rejected_european_csv_writes_the_shape_of_its_header(tmp_path, monkey
                                 if c not in FOREIGN]
     assert facts["unknown"] == len(FOREIGN) - facts["present"]
     assert facts["known_order"] == [site.CSV_COLUMNS.index("Note") + 1]
-    assert set(facts) == {"check", "columns", "present", "missing", "unknown", "known_order"}
+    assert set(facts) == {"check", "columns", "present", "missing", "unknown", "known_order", "duplicate"}
 
 
 def test_no_raw_header_cell_row_or_amount_comes_out(tmp_path, monkeypatch):
@@ -88,7 +88,7 @@ def test_the_facts_of_a_good_header_with_a_bad_row_hold_no_unknown_column():
     why = site.csv_problem(data, 2026, 10)
     facts = site.csv_facts(data, why)
     assert facts == {"check": "width", "columns": 12, "present": 12, "missing": [],
-                     "unknown": 0, "known_order": list(range(1, 13))}
+                     "unknown": 0, "known_order": list(range(1, 13)), "duplicate": 0}
 
 
 def test_facts_of_bytes_that_are_not_text_are_only_the_check():
@@ -107,7 +107,7 @@ def test_no_text_of_any_first_record_comes_out_in_any_form(tmp_path, monkeypatch
         app = run_rejected(tmp_path / str(n), monkeypatch, data)
         report = json.loads(the_file(app))
         facts = report["extra"]
-        assert set(facts) == {"check", "columns", "present", "missing", "unknown", "known_order"}
+        assert set(facts) == {"check", "columns", "present", "missing", "unknown", "known_order", "duplicate"}
         assert all(isinstance(v, (int, list)) or v == "header" for v in facts.values())
         assert all(isinstance(i, int) for i in facts["known_order"] + facts["missing"])
         text = json.dumps(report).lower()
@@ -146,3 +146,11 @@ def test_a_swap_after_twenty_unknown_columns_still_shows():
     facts = site.csv_facts((header + "\n").encode(), "its header is not that of a statement")
     assert facts["known_order"] == [2, 1] + list(range(3, 13))
     assert facts["unknown"] == 20 and facts["columns"] == 32
+
+
+def test_a_repeated_column_cannot_hide_the_order_of_the_rest():
+    first = site.CSV_COLUMNS[0]
+    header = ",".join([first] * 12 + list(site.CSV_COLUMNS[1:][::-1]))
+    facts = site.csv_facts((header + "\n").encode(), "its header is not that of a statement")
+    assert facts["duplicate"] == 11
+    assert facts["known_order"] == [1] + list(range(12, 1, -1))
