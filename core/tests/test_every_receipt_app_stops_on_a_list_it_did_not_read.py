@@ -47,7 +47,7 @@ NOT_THE_LIST = {
         "the page's window holds, which asking again does not change",
     ("uber", "an order carried no date"):
         "Uber Eats answered for the order with no date of any kind on it",
-    ("uber", "a trip's details came without the trip"):
+    ("uber", "details of a trip came without the trip"):
         "Uber answered for one trip without the trip, which may be that trip's own answer "
         "every time, where no answer at all, a 429 or a server error stops the run",
     ("apple", "neither the family nor the account named anyone"):

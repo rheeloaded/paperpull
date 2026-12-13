@@ -879,7 +879,8 @@ class App:
                     why = "the statement that came back is another month's"
                     self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
                     self._write_row(doc, "Wrong document", "Needs Manual Review")
-                    self.write_failure("check the saved statement", why)
+                    self.write_failure("check the saved statement",
+                                       "the statement that came back is another month")
                     self.stats["manual_review"] += 1
                     self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
                     print("  Nothing was saved for it, because %s." % why)

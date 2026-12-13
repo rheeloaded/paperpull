@@ -826,10 +826,13 @@ class App:
         like any copy put aside there."""
         if verdict.outcome == identity.REFUSED:
             why = "the statement that downloaded names another month"
+            stopped = "the statement names another month"
             status = "Wrong month"
             kept = None
         else:
             why = "the month of the statement that downloaded could not be checked"
+            # The file's reason is held to sixty letters and spaces.
+            stopped = "the month could not be checked"
             status = "Month not checked"
             kept = unique_path(self.paths.manual_review, out_path.name,
                                self.config["max_path_length"])
@@ -849,7 +852,8 @@ class App:
         doc.pdf_path, doc.pdf_filename = (str(kept), kept.name) if kept else ("", "")
         self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
         self._write_row(doc, status, "Needs Manual Review")
-        self.write_failure("check the saved statement", why, extra={"check": verdict.report()})
+        self.write_failure("check the saved statement", stopped,
+                           extra={"check": verdict.report()})
         self.stats["manual_review"] += 1
         if kept is None:
             print(f"  !! {verdict.say()}. Nothing was saved for it. The file was")

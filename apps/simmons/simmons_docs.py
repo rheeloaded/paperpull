@@ -801,7 +801,8 @@ class App:
         doc.pdf_path, doc.pdf_filename = (str(kept), kept.name) if kept else ("", "")
         self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
         self._write_row(doc, "Not checked", "Needs Manual Review")
-        self.write_failure("check the saved document", why,
+        self.write_failure("check the saved document",
+                           "the pdf text does not name the document",
                            extra={"check": check})
         self.stats["manual_review"] += 1
         print("  !! The PDF's text does not name this document, so it was moved to Manual")

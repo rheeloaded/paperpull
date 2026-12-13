@@ -11,6 +11,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Failure files keep the reason an app gave for stopping (#305, #284, thanks @OberstK).**
+  A step or reason with a capital or an apostrophe in it was written as
+  "unnamed step", so reports from PayPal, Strike and others said nothing of
+  what stopped. Every app's fixed steps and reasons are now lowercase words,
+  and a test reads them all. When Strike turns a statement CSV down, the file
+  also holds the header's shape and nothing from a row: how many columns it
+  has, how many of Strike's are there, which are missing, and how many are
+  not Strike's, each of those as its shape only.
+
 - **norisbank presses the row's icon-only document menu (#294, thanks @MelleD).**
   The button named "Dokumentaktion Menü" by its label alone, with no visible
   words, is taken as the document's menu when it opens a menu. Any other

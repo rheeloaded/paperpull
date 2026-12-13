@@ -466,7 +466,10 @@ class App:
             # A bill was left alone. The reasons are the site layer's own
             # sentences, the first named and every one listed beside it.
             reasons = list(dict.fromkeys(refused))
-            self.write_failure("open each bill", reasons[0], postmortem={"refused": reasons})
+            # The file keeps a reason of sixty letters, and one of the
+            # site layer's runs longer, so it is cut at a word.
+            first = reasons[0] if len(reasons[0]) <= 60 else reasons[0][:60].rsplit(" ", 1)[0]
+            self.write_failure("open each bill", first, postmortem={"refused": reasons})
         if not docs:
             # Finding nothing is written down too. A Pilot that found nothing
             # finished with no file to send, and the page it read is the

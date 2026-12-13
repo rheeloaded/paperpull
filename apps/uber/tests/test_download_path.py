@@ -387,7 +387,7 @@ def test_a_trip_whose_details_do_not_answer_is_not_recorded_from_its_subtitle(
                                         {"kind": site.FAILED, "status": 0, "trip": {}})
     assert app._discover_rides() == 0
     assert trips == [TRIP_A] and app.discovery.data == {}
-    assert failures and failures[0][1] == "a trip's details were not answered"
+    assert failures and failures[0][1] == "details of a trip were not answered"
     assert "did not answer with their details" in capsys.readouterr().out
 
 

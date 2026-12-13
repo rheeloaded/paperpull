@@ -551,10 +551,10 @@ class App:
             self._cut_short_sides.add(RIDES)
             print(f"  {unanswered} trip(s) did not answer with their details. They are read again next run,")
             print("  and this run stops at its end rather than finish.")
-            self.write_failure("read a trip", "a trip's details were not answered")
+            self.write_failure("read a trip", "details of a trip were not answered")
         if unread:
             print(f"  {unread} trip(s) were answered without their details. They are read again next run.")
-            self.write_failure("read a trip", "a trip's details came without the trip")
+            self.write_failure("read a trip", "details of a trip came without the trip")
         if unplaced:
             print(f"  {unplaced} trip(s) could not be placed on a day. They are read again next run.")
             self.write_failure("read a trip", "a trip could not be placed on a day")

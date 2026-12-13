@@ -81,6 +81,7 @@ from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.api_census import shape_of as _shape
 from paperpull_core.dates import checked as _checked_date
+from paperpull_core.words import shape as _word_shape
 from paperpull_core.characters import whole_json
 
 log = logging.getLogger("strike_docs.site")
@@ -484,7 +485,7 @@ def csv_problem(data: bytes, year: Optional[int] = None,
         return "it is not text"
     rows = list(csv.reader(io.StringIO(text)))
     if not rows or [c.strip() for c in rows[0]] != CSV_COLUMNS:
-        return "its header is not a Strike statement's"
+        return "its header is not that of a statement"
     when = CSV_COLUMNS.index("Date & Time (UTC)")
     for row in rows[1:]:
         if not any(c.strip() for c in row):
@@ -494,7 +495,7 @@ def csv_problem(data: bytes, year: Optional[int] = None,
         try:
             day = datetime.strptime(row[when].strip(), _CSV_DATE_FORMAT)
         except ValueError:
-            return "a row's date cannot be read"
+            return "the date in a row cannot be read"
         if year is None:
             continue
         first, after = statement_span(year, month)
@@ -502,6 +503,50 @@ def csv_problem(data: bytes, year: Optional[int] = None,
             return ("a row is dated in another month" if month is not None
                     else "a row is dated in another year")
     return ""
+
+
+# What csv_problem's answers are called in a failure file, as one word each.
+_CSV_CHECKS = {
+    "it is not text": "text",
+    "its header is not that of a statement": "header",
+    "a row is not as wide as the header": "width",
+    "the date in a row cannot be read": "date",
+    "a row is dated in another month": "span",
+    "a row is dated in another year": "span",
+    "nothing came back": "empty",
+}
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z]+", " ", str(text).lower()).strip()
+
+
+def csv_facts(data: bytes, why: str) -> dict:
+    """What a rejected statement CSV looked like, for a failure file, and
+    nothing a person could be identified by. Which check failed, as one of
+    our words, then how many columns the header has, how many of Strike's own
+    are there, which of them are missing (by position in CSV_COLUMNS), and
+    how many are not Strike's, each of those as its shape only. A row, a date and an amount are never read here.
+    The European export is the one this was written for (#305)."""
+    facts = {"check": _CSV_CHECKS.get(why, "other")}
+    try:
+        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
+    except (UnicodeDecodeError, csv.Error, AttributeError):
+        return facts
+    if not rows:
+        return facts
+    header = [c.strip() for c in rows[0]]
+    unknown = [c for c in header if c not in CSV_COLUMNS]
+    facts["columns"] = len(header)
+    facts["present"] = sum(1 for c in CSV_COLUMNS if c in header)
+    # Where in CSV_COLUMNS each missing one stands, from 1. A number is kept
+    # in the file as it is and a name of Strike's own is not on the word list.
+    facts["missing"] = [i for i, c in enumerate(CSV_COLUMNS, 1) if c not in header]
+    facts["unknown"] = len(unknown)
+    # Only the shape of each, with its digits and marks dropped, because a
+    # shape is kept in the file only when it is letters and spaces.
+    facts["unknown_shapes"] = [_letters(_word_shape(c))[:40] for c in unknown[:12]]
+    return facts
 
 
 # How far past each edge of its month (or year) a row's UTC time may fall.
