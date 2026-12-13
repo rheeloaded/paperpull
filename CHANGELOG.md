@@ -11,6 +11,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **PayPal reads the reports page when the statements page shows PayPal's error page (#284, thanks @OberstK).**
+  A personal account that keeps its statements on the reports page can
+  answer the monthly list with a refusal and show PayPal's own error page at
+  the statements address. The run used to stop there without looking at the
+  reports page. It now reads that page first, and takes the statements ready
+  there. If the reports page does not open or holds no statement, the run
+  still stops on the error page as before, and Login says the same. Any other
+  refusal of the list on that page still stops at once.
+
 - **norisbank presses the row's icon-only document menu (#294, thanks @MelleD).**
   The button named "Dokumentaktion Menü" by its label alone, with no visible
   words, is taken as the document's menu when it opens a menu. Any other
