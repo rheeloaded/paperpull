@@ -772,7 +772,7 @@ def signed_in(page, run: Optional[Run] = None) -> bool:
     try:
         return session_alive(page, run or Run())
     except (SessionExpired, ListStopped) as e:
-        log.info("the session probe says not signed in: %s", e)
+        log.info("the session probe says not signed in (%s)", type(e).__name__)
         return False
 
 
@@ -1691,7 +1691,7 @@ def download_statement(page, run: Run, dl_dir, out_path, *, account_id: str, pro
     try:
         target = _reach_card(page, run, account_id, product, document_id, iso_date, trace)
     except ListStopped as stop:
-        log.info("the list stopped while looking for the statement dated %s: %s", iso_date, stop)
+        log.info("the list stopped while looking for the statement (%s)", type(stop).__name__)
         if trace is not None:
             trace.append({"note": "the list stopped"})
         raise _page_stopped(stop)
@@ -1700,7 +1700,7 @@ def download_statement(page, run: Run, dl_dir, out_path, *, account_id: str, pro
     try:
         return _catch_statement(page, run, dl_dir, target, iso_date, out_path, trace)
     except ListStopped as stop:
-        log.info("the statement dated %s was not saved: %s", iso_date, stop)
+        log.info("the statement was not saved (%s)", type(stop).__name__)
         if trace is not None:
             trace.append({"note": "the card's control was not pressed"})
         raise _page_stopped(stop)

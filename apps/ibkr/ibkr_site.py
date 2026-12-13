@@ -325,7 +325,7 @@ def goto_documents(page) -> bool:
             if _wait_for_statements(page):
                 return True
         except Exception as e:
-            log.info("statements address failed: %s", str(e).splitlines()[0][:80])
+            log.info("opening the statements page failed (%s)", type(e).__name__)
     return False
 
 
@@ -575,7 +575,7 @@ def choose_monthly(page) -> bool:
             sel.select_option(label="Monthly", timeout=8000)
             page.wait_for_timeout(1500)
     except Exception as e:
-        log.info("could not choose Monthly: %s", str(e).splitlines()[0][:80])
+        log.info("could not choose Monthly (%s)", type(e).__name__)
         return False
     for _ in range(10):
         if month_select(page) is not None:
@@ -771,13 +771,13 @@ def download_document(page, account_id: str, doc_type: str, title: str,
     ym = parse_month_code(document_id_hint) or parse_month_code(
         (date or "").replace("-", "")[:6])
     if not ym:
-        log.info("no month to ask for in %r / %r", document_id_hint, date)
+        log.info("no month to ask for")
         return False
     code = month_code(*ym)
     label = f"{_MONTH_NAMES[ym[1] - 1]}, {ym[0]}"
 
     if not open_activity_dialog(page):
-        log.info("the statement dialog would not open for %s", code)
+        log.info("the statement dialog would not open")
         return False
     sel = month_select(page)
     if sel is None:
@@ -786,13 +786,13 @@ def download_document(page, account_id: str, doc_type: str, title: str,
         sel.select_option(label=label, timeout=8000)
         page.wait_for_timeout(800)
     except Exception as e:
-        log.info("month %s not selectable: %s", label, str(e).splitlines()[0][:80])
+        log.info("could not select the statement month (%s)", type(e).__name__)
         close_dialog(page)
         return False
 
     button = page.get_by_role("button", name=DOWNLOAD_PDF_RE)
     if button.count() == 0 or not button.first.is_visible():
-        log.info("no Download PDF button for %s", code)
+        log.info("no Download PDF button")
         close_dialog(page)
         return False
     icon = button.first
@@ -829,25 +829,23 @@ def download_document(page, account_id: str, doc_type: str, title: str,
     except pressing.Stop:
         raise
     except Exception as e:
-        log.info("no download began for %s (%s)", code, str(e).splitlines()[0][:70])
+        log.info("the statement download did not begin (%s)", type(e).__name__)
 
     how = ""
     if dl is not None and failed:
-        log.info("the download for %s failed (%s)", code, failed[:70])
+        log.info("the statement download failed")
     elif dl is not None and not named_month_matches(dl.suggested_filename or "", code):
         # Another month's file under this month's press. Not taken.
-        log.warning("the file named %r is not the statement for %s, not taken",
-                    redact_label(dl.suggested_filename or "")[:60], code)
+        log.warning("the file is not the statement for the month asked, not taken")
     elif dl is not None and not named_account_matches(dl.suggested_filename or "", account_id):
         # Another account's statement, as when the page shows an account
         # other than the one this month was listed for. Not taken.
-        log.warning("the file named %r is not this account's statement for %s, not taken",
-                    redact_label(dl.suggested_filename or "")[:60], code)
+        log.warning("the file is not this account's statement, not taken")
     elif dl is not None:
         for _ in range(20):
             took = _take_download(dl, staging, before, out_path)
             if took == "event":
-                how = "the download event (%s)" % redact_label(dl.suggested_filename or "")[:60]
+                how = "the download event"
             elif took:
                 how = "the browser's own file"
             if how or not staging:
@@ -861,7 +859,7 @@ def download_document(page, account_id: str, doc_type: str, title: str,
     if how and out_path.exists() and out_path.read_bytes()[:5] == b"%PDF-":
         log.info("captured via %s", how)
         return True
-    log.info("nothing was saved for %s", code)
+    log.info("nothing was saved for the statement")
     try:
         if out_path.exists():
             out_path.unlink()

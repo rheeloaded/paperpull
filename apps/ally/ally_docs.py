@@ -484,7 +484,7 @@ class App:
             try:
                 tax = site.ally_collect_tax_via_api(page)
             except Exception as e:
-                log.info("tax discovery failed: %s", e)
+                log.info("tax discovery failed (%s)", type(e).__name__)
                 tax = []
             if tax:
                 log.info("Ally: %d tax form(s) read from the API", len(tax))
@@ -624,7 +624,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -655,10 +655,10 @@ class App:
         try:
             facts = site.read_statement_facts(out_path)
         except Exception as e:                       # never lose a good PDF to this
-            log.info("statement facts failed for %s: %s", out_path.name, e)
+            log.info("statement facts could not be read (%s)", type(e).__name__)
             return out_path
         if not facts.ok:
-            log.info("unrecognized statement layout: %s", out_path.name)
+            log.info("unrecognized statement layout")
             doc.notes = (doc.notes + "; " if doc.notes else "") + \
                 "could not read the account table; name is from Ally's metadata"
             return out_path
@@ -688,10 +688,10 @@ class App:
                             self.config["max_path_length"],
                             distinguisher=(doc.document_id or "")[-6:])
         except OSError as e:
-            log.info("could not rename %s: %s", out_path.name, e)
+            log.info("could not rename the statement (%s)", type(e).__name__)
             return out_path
         if target != out_path:
-            log.info("named from contents: %s", target.name)
+            log.info("named from the statement's contents")
         return target
 
     def download_one(self, page, doc: Document, filename: str):

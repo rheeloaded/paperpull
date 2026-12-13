@@ -255,7 +255,7 @@ def goto_documents(page) -> bool:
         try:
             page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
         except Exception as e:
-            log.info("documents URL failed: %s", e)
+            log.info("opening the documents page failed (%s)", type(e).__name__)
     return on_documents_page(page)
 
 
@@ -406,7 +406,7 @@ def _keep_awake(page) -> None:
             page.wait_for_timeout(750)
         page.wait_for_timeout(1000)
     except Exception as e:
-        log.info("keep-awake reload failed: %s", e)
+        log.info("keep-awake reload failed (%s)", type(e).__name__)
     _last_navigation["at"] = now
 
 
@@ -1236,26 +1236,25 @@ def download_document(page, title: str, date: str, out_path: Path, occurrence: i
     if plan and (_plan_in_use.get("plan") or {}).get("digest") != plan.get("digest"):
         reason = open_plan(page, plan)
         if reason != OPENED:
-            log.warning("%s %s: the plan %s did not open (%s)", title, date, plan.get("label"), reason)
+            log.warning("the plan for this statement did not open (%s)", reason)
             return False
     date_range = item_hint
     if not date_range:
         kind = client_hint or "quarterly"
         match = next((p for p in periods(kind) if p["date"] == date and p["title"] == title), None)
         if not match:
-            log.warning("no period for %s %s", title, date)
+            log.warning("no period matches this statement")
             return False
         date_range = match["range"]
     try:
         res = make_statement(page, date_range, want_html=True)
     except PlanDidNotOpen as e:
-        log.warning("%s %s: the plan %s did not open again (%s)", title, date,
-                    (plan or {}).get("label"), e.reason)
+        log.warning("the plan did not open again for the download (%s)", type(e).__name__)
         return False
     except intake.TooLarge:
         return False
     if not res.get("isStatement"):
-        log.warning("%s %s: the site made no statement (%s)", title, date, res.get("title"))
+        log.warning("the site made no statement for this period")
         return False
     html = res.get("html") or ""
     # The print button is window.print(). Hide it and the site chrome the
