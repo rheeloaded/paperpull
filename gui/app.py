@@ -1798,6 +1798,45 @@ def _noted(entry) -> set:
     return {str(k) for k in left} if isinstance(left, list) else set()
 
 
+_LISTING = None
+
+
+def _listing():
+    """paperpull_core.listing, from the core the panel ships beside, or None."""
+    global _LISTING
+    if _LISTING is None:
+        core = HERE.parent / "core"
+        if (core / "paperpull_core" / "listing.py").is_file() and str(core) not in sys.path:
+            sys.path.insert(0, str(core))
+        try:
+            from paperpull_core import listing as mod
+            _LISTING = mod
+        except Exception:
+            _LISTING = False
+    return _LISTING or None
+
+
+def _older_unread(root: Path) -> bool:
+    """Whether the account's last-listing.json says its list was not read
+    whole, for the page's notice about older years and nothing else. It never
+    changes a run. A scoped listing that stopped says what the note said
+    before it, as core's listing reads it, and anything that cannot be read
+    is False."""
+    try:
+        mod = _listing()
+        note = _read_json(root / "last-listing.json")
+        if mod is None or not isinstance(note, dict):
+            return False
+        if note.get("scoped") is True and note.get("complete") is False \
+                and note.get("before", "") in (True, False, None):
+            return note.get("before") is False
+        stand_in = type("Listed", (), {})()
+        stand_in.paths = type("Paths", (), {"last_listing": root / "last-listing.json"})()
+        return mod.last(stand_in) == mod.STOPPED
+    except Exception:
+        return False
+
+
 def _settled(state: str, gaps, log: list) -> bool:
     """Whether a gap row is one a run cannot fill (#149). It is when the
     newest whole, clean Run All noted every gap the row shows now as left
@@ -2217,6 +2256,9 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
         # A gap a whole, clean run could not fill, left out of "may have
         # something new" on the home page (#149).
         "settled": _settled(quiet["state"], open_gaps, log),
+        # The listing note says the list was not read whole. For the notice
+        # about older years only, never for what a run does.
+        "older_unread": _older_unread(root),
         "documents": (row or {}).get("documents") or 0,
         "newest": _jsonable((row or {}).get("newest")),
         # When the app last read the provider's whole list, from the note
@@ -2362,7 +2404,7 @@ def account_rows() -> list:
                     "gets": cards.get(slug, {}).get("documents", ""),
                     "group": cards.get(slug, {}).get("group", ""),
                     "shell": cards.get(slug, {}).get("shell") is True, "kind": kind,
-                    "state": "nostatus", "settled": False, "documents": 0, "newest": None,
+                    "state": "nostatus", "settled": False, "older_unread": False, "documents": 0, "newest": None,
                     "checked": None, "ran": None,
                     "age_days": None, "cadence_days": None, "cadence": "-", "gaps": [], "accepted_gaps": [],
                     "to_check": [],

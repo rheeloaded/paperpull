@@ -335,3 +335,46 @@ def test_a_sign_in_on_the_list_asks_for_no_dates(tab, apps):
     q = asked(tab)
     assert "action=login" in q and "year=" not in q, q
     release(apps[0])
+
+
+def test_the_summary_of_an_interrupted_account_says_continue_and_sends_no_dates(tab, apps):
+    """The button carries on the old list, so it is not called Get new."""
+    row_is(tab, state="stopped", last_outcome="interrupted", last_run={})
+    button = "#h-body .summary [data-do=run]"
+    tab.wait_for_selector(button)
+    assert tab.inner_text(button) == "Continue" and tab.get_attribute(button, "data-action") == "resume"
+    q = press(tab, button)
+    assert "action=resume" in q and "year=" not in q and "start=" not in q, q
+    release(apps[0])
+
+
+def test_the_summary_of_a_due_account_still_says_get_new(tab, apps):
+    row_is(tab, state="due", last_outcome="", age_days=40)
+    assert tab.inner_text("#h-body .summary [data-do=run]").strip() == "Get new"
+
+
+def test_the_notice_stays_while_the_listing_note_says_not_whole(tab, apps):
+    """A later successful run over 2026 leaves no stop outcome, but the list is still not whole."""
+    row_is(tab, state="current", checked_quiet="2026-12-14T09:00:00", last_outcome="", gaps=[], older_unread=True)
+    assert tab.inner_text("#h-body .acct [data-older]") == NOTICE
+    row_is(tab, state="current", checked_quiet="2026-12-14T09:00:00", last_outcome="", gaps=[], older_unread=False)
+    assert tab.locator("#h-body .acct [data-older]").count() == 0
+
+
+def test_a_settled_gap_does_not_count_toward_the_notice(tab, apps):
+    row_is(tab, state="gap", gaps=GAP_ROW, settled=True, older_unread=False, last_outcome="")
+    assert tab.locator("#h-body .acct [data-older]").count() == 0
+    row_is(tab, state="gap", gaps=GAP_ROW, settled=False, older_unread=False, last_outcome="")
+    assert tab.inner_text("#h-body .acct [data-older]") == NOTICE
+
+
+def test_the_notice_follows_dates_chosen_in_another_tab(tab, apps):
+    row_is(tab, state="stopped", last_outcome="unlisted", last_run={})
+    assert tab.inner_text("#h-body .acct [data-older]") == NOTICE
+    other = tab.context.new_page()
+    other.goto(tab.url.split("#")[0])
+    other.evaluate("localStorage.setItem('scope', JSON.stringify({by: 'all'}))")
+    tab.wait_for_function("document.querySelectorAll('#h-body .acct [data-older]').length === 0", timeout=10000)
+    other.evaluate("localStorage.setItem('scope', JSON.stringify({by: 'year', year: '2026'}))")
+    tab.wait_for_selector("#h-body .acct [data-older]", timeout=10000)
+    other.close()

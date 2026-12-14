@@ -314,6 +314,13 @@ function route() {
   }
 }
 window.addEventListener('hashchange', route);
+// Another tab chose other dates, so the notices about older years here follow
+// them. Only the page is redrawn, and no run is touched.
+window.addEventListener('storage', e => {
+  if (e.key !== 'scope' && e.key !== null) return;
+  if (VIEW === 'home') renderAll();
+  else if (VIEW === 'account') { const r = rowFor(ROUTE.app, ROUTE.account); if (r && $('olderhint')) $('olderhint').hidden = !olderYearsUnread(r); }
+});
 function renderAll() {
   if (VIEW === 'home') renderHome();
   else if (VIEW === 'account') renderAccount();
@@ -419,10 +426,14 @@ function rowHTML(r) {
 // Whether the years before the dates the person chose are known to be
 // unfinished: after a run that did not finish or did not read the list (the
 // row's stored outcome, which Mark as done does not change, so not only the
-// state it shows), or with a gap. Only the notice uses it.
+// state it shows), when the listing note says the list was not read whole
+// (older_unread, which a later scoped run does not clear), or with a gap the
+// panel has not marked as one no run can fill (settled). Only the notice
+// uses it.
 function olderYearsUnfinished(r) {
-  return ['closed', 'interrupted', 'failed', 'stopped', 'unlisted'].includes(r.last_outcome) ||
-    r.state === 'stopped' || r.state === 'gap' || (r.gaps || []).length > 0;
+  return r.older_unread === true ||
+    ['closed', 'interrupted', 'failed', 'stopped', 'unlisted'].includes(r.last_outcome) ||
+    r.state === 'stopped' || (!r.settled && (r.state === 'gap' || (r.gaps || []).length > 0));
 }
 // The line shown where older years are known to be unfinished and the person
 // has chosen dates. This Get new reads only the chosen years. The line only
@@ -466,7 +477,10 @@ function renderHome() {
         targets.length + ', one by one</button>' :
         // A round runs each account with no dates (startQueue). This one
         // follows its row and asks for the dates the person chose.
-        actButton(targets[0], {label: 'Get new', run: continues(targets[0]) ? 'resume' : 'all', primary: true},
+        // Continue carries on the old list with its own dates, so it is
+        // not called Get new.
+        actButton(targets[0], {label: continues(targets[0]) ? 'Continue' : 'Get new',
+          run: continues(targets[0]) ? 'resume' : 'all', primary: true},
           true)) +
       '</section>';
   } else if (n && !groups.needs.length && !groups.ok.length) {

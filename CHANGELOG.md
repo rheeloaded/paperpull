@@ -19,7 +19,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   they stand when you press it, after a stop or with a gap too. Continue, a
   gap's own Look for them, a Get new for all and a retry after signing in
   are as they were. Where older years are known to be unfinished and you
-  have chosen dates, the account says that Get new for all years reads them.
+  have chosen dates, the account says that Get new for all years reads them,
+  and keeps saying it after a later run over those dates, until a run reads
+  the whole list. A summary that carries on a stopped run is now called
+  Continue.
 
 ## [0.77.0] - 2026-12-14
 
