@@ -386,9 +386,6 @@ NOT_A_LIST = {
         "read again raises ListUnread",
     ("fidelitydirect", "MailboxUnavailable"):
         "a throttled or unavailable document request, which Resume can retry without listing again",
-    ("comdirect", "NotBuilt"):
-        "a first shell, which lists and downloads nothing until it is built, so no list "
-        "read again changes it",
     ("scalable", "NotThere"):
         "a tab that left the mailbox, which the person opens again",
     ("cibc", "NotBuilt"):

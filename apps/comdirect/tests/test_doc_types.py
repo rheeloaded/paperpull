@@ -86,6 +86,9 @@ def test_bank_and_broker_titles_classify(title, category, summary):
     "Steuerdaten aktualisieren", "Postbox freischalten", "Kopie anfordern", "Lock card",
     "Close account",
     "PDF herunterladen | Überweisung",
+    # Closing, German (#259), which the row menu's blocklist must refuse.
+    "Konto schließen", "Konto schliessen", "Depot schließen", "Kreditkarte schließen",
+    "Girokonto jetzt schließen", "Vertrag schließen",
 ])
 def test_trading_moving_money_and_changing_the_account_are_never_safe(name):
     assert not site.is_safe_control(name), name
@@ -131,15 +134,22 @@ def test_a_verb_stem_inside_another_word_is_not_a_refusal():
     assert not site.is_safe_control("Kauf")
 
 
-def test_only_comdirect_de_and_its_subdomains_are_allowed():
-    assert site.is_safe_url("https://www.comdirect.de/")
+def test_only_kunde_comdirect_de_itself_is_allowed():
+    """The sign-in page, the PostBox and the tester's PDF are all on this
+    one host, so nothing else is taken, comdirect's other hosts and every
+    look-alike included (#259)."""
+    assert site.is_safe_url("https://kunde.comdirect.de/")
     assert site.is_safe_url("https://kunde.comdirect.de/lp/wt/login")
-    assert not site.is_safe_url("http://www.comdirect.de/")             # not https
-    assert not site.is_safe_url("https://www.comdirect.de.example/")
-    assert not site.is_safe_url("https://notcomdirect.de/")
-    assert not site.is_safe_url("https://comdirect.de@evil.test/")
-    assert not site.is_safe_url("https://www.comdirect.de:8443/")
-    assert not site.is_safe_url("https://www.comdirect.com/")
+    assert site.is_safe_url("https://KUNDE.comdirect.de/itx/a")
+    assert not site.is_safe_url("http://kunde.comdirect.de/")           # not https
+    assert not site.is_safe_url("https://www.comdirect.de/")
+    assert not site.is_safe_url("https://comdirect.de/")
+    assert not site.is_safe_url("https://a.kunde.comdirect.de/")
+    assert not site.is_safe_url("https://kunde.comdirect.de.example/")
+    assert not site.is_safe_url("https://notkunde.comdirect.de/")
+    assert not site.is_safe_url("https://kunde.comdirect.de@evil.test/")
+    assert not site.is_safe_url("https://kunde.comdirect.de:8443/")
+    assert not site.is_safe_url("https://kunde.comdirect.com/")
 
 
 def test_the_sign_in_address_is_the_one_the_request_names():

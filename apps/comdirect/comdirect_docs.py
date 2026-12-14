@@ -1,28 +1,26 @@
-"""comdirect document downloader, a first shell for a tester (#259).
+"""Download PDFs from the signed-in comdirect PostBox (#259).
 
 Usage:
     python comdirect_docs.py --open-browser  open a sign-in window of its own
-    python comdirect_docs.py --login         check the connection to that browser
-    python comdirect_docs.py --record        record your own path to a document
+    python comdirect_docs.py --login         check that the PostBox is open
+    python comdirect_docs.py --discover      list the PostBox without downloading
+    python comdirect_docs.py --pilot         list, then download a few to check
     python comdirect_docs.py --diagnose      survey the open page (no downloads)
+    python comdirect_docs.py --record        record your own path to a document
 
-NOT BUILT YET. This first build opens comdirect's site for you to sign
-in, and lets Record and Diagnose watch the page you leave open. Discover,
-Pilot and Run All say it is not built yet and stop, Resume says nothing has
-been listed yet, and nothing is listed or downloaded. A recording of one
-trip to a document is what the real app is built from
-(docs/testing-a-provider.md).
+Built from one tester's recording and not yet run against the live site.
+The person signs in and opens the PostBox, and the app reads that tab. Each
+document is asked for at the address its own row holds, nothing pressed.
 
-READ-ONLY. This build presses nothing on the bank's pages. It never pays,
-transfers money, buys or sells, or changes any account setting. Everything
-stays on this machine. Nothing is sent to any external service.
-
-See the STATUS block in comdirect_site.py for what is known.
+READ-ONLY. It never pays, transfers money, buys or sells, marks a document
+read or unread, moves, hides or deletes one, or changes any setting.
+Everything stays on this machine. See the STATUS block in comdirect_site.py
+for what is known and what is not.
 """
 from __future__ import annotations
 
 from paperpull_core import failure
-from paperpull_core import listing
+from paperpull_core import listing, pressing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import tabs
@@ -37,7 +35,6 @@ import logging
 import random
 import re
 import sys
-import textwrap
 import time
 from datetime import datetime
 from pathlib import Path
@@ -47,7 +44,7 @@ from paperpull_core import doc_types, receipt_pdf, scope
 from paperpull_core import browser as browser_launcher
 import comdirect_site as site
 from paperpull_core.models import State
-from paperpull_core.keys import account_component as _account_component
+from paperpull_core.keys import account_component as _account_component, stable_occurrences
 from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
@@ -57,6 +54,26 @@ from storage import ensure_owner, PROJECT_DIR, set_filename_owner
 log = logging.getLogger("comdirect_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
+# The kind a summary of document_rules.json files under, where it is not the
+# core's Statement or Tax Document (storage.py's folders).
+KINDS = {
+    "Kreditkartenabrechnung": "Credit Card Statement",
+    "Depotauszug": "Securities Document",
+    "Wertpapierabrechnung Kauf": "Securities Document",
+    "Wertpapierabrechnung Verkauf": "Securities Document",
+    "Wertpapierabrechnung": "Securities Document",
+    "Ertragsabrechnung": "Securities Document",
+    "Kapitalmassnahme": "Securities Document",
+    "Sparplanabrechnung": "Securities Document",
+    "Kosteninformation": "Securities Document",
+    "Vertragsinformation": "Contract Information",
+    "Preis- und Leistungsverzeichnis": "Contract Information",
+    "Vollmacht": "Contract Information",
+    "Informationsbogen Einlagensicherung": "Contract Information",
+    "Mitteilung": "Message",
+}
+# The note on a document left for a download by hand (comdirect_site.leaves_alone).
+BY_HAND = "Left for a download by hand"
 
 
 def ask(prompt: str) -> str:
@@ -87,6 +104,9 @@ class Document:
         # the document is never re-downloaded even if you delete the PDF (e.g.
         # after importing it into paperless-ngx).
         self.downloaded_ok = kw.get("downloaded_ok", False)
+        # Left for a download by hand, since its title reads like an account
+        # action. Said on every run and never pressed, and no failure.
+        self.by_hand = kw.get("by_hand", False)
         self.href = href
         self.row_index = row_index
         self.confidence = confidence
@@ -100,15 +120,11 @@ class Document:
 
     @property
     def key(self) -> str:
-        """Category, date, title and account. A comdirect sign-in can
-        hold a current account, a depot and a card, whose documents can
-        share a day, so the account is what tells one from another.
-        Which id, if any, a document carries, and how two of one account
-        and one day are told apart, wait on the recording, so neither is
-        keyed on yet. Nothing is listed in this first build, so no key
-        has been written."""
+        """Distinguish documents across products and repeated same-day rows,
+        and by the document's id, so a document comdirect replaced under the
+        same title and date is a new one, never one already downloaded."""
         acct = _account_component(sanitize_component(self.account or ""))
-        return f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
+        return f"{self.date}:{self.title}:{acct}:{self.occurrence}:{self.document_id}"
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -155,7 +171,7 @@ class App:
             "discovered": 0, "statements": 0, "tax_documents": 0,
             "other": 0, "skipped_completed": 0, "skipped_out_of_scope": 0,
             "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
-            "validation_failures": 0, "dates": [], "new_files": [],
+            "validation_failures": 0, "dates": [], "new_files": [], "by_hand": 0,
         }
 
     # -- infrastructure ----------------------------------------------------
@@ -203,20 +219,17 @@ class App:
 
     def page(self):
         ctx = self.browser()
-        if self._work_page is not None and not self._work_page.is_closed():
-            return self._work_page
         if self._cdp_mode:
-            # Reuse the person's own tab on comdirect's site, the page
-            # they left open for this. With none open, a tab of this run's
-            # own is opened, never a tab of another site (tabs.new_tab).
-            # Matched on the parsed host, never a substring, since
-            # "provider.com" in an address also matches
-            # "provider.com.phish.example".
-            live = [p for p in ctx.pages if not p.is_closed()]
-            mine = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = tabs.pick(ctx, mine,
-                                        site.looks_signed_out, self.config.get("cdp_url"))
-        else:
+            mine = [p for p in ctx.pages if not p.is_closed() and site.is_safe_url(p.url or "")]
+            postboxes = [p for p in mine if site.is_postbox(p)]
+            if len(postboxes) > 1:
+                raise site.ListStopped("Leave only one comdirect PostBox tab open.",
+                                       guard="multiple_postbox_tabs")
+            if not postboxes and self._work_page in mine:
+                return self._work_page
+            self._work_page = tabs.pick(ctx, postboxes or mine, site.looks_signed_out,
+                                        self.config.get("cdp_url"))
+        elif self._work_page is None or self._work_page.is_closed():
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
         return self._work_page
@@ -239,6 +252,9 @@ class App:
     # -- session safety ----------------------------------------------------
 
     def check_session(self, page) -> None:
+        if not site.is_safe_url(page.url or ""):
+            raise site.ListStopped("Open the PostBox in the signed-in comdirect window.",
+                                   guard="outside_comdirect_portal")
         # Both of these used to wait at a prompt. Under the panel there is
         # nobody to answer, and waiting there took the run down with an
         # end-of-file rather than saying what had happened, so when there
@@ -263,14 +279,11 @@ class App:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
 
-    def not_built(self, e: Exception) -> None:
-        """Say that this first build reads nothing, and stop the run as one
-        that stopped, never as a clean run that found nothing. Nothing was
-        asked of the bank's pages (comdirect_site.NotBuilt)."""
-        print()
-        for line in textwrap.wrap(str(e) or site.NOT_BUILT, width=72):
-            print(line)
-        raise SystemExit(0)
+    def _stop_listing(self, error: site.ListStopped) -> None:
+        # The guard, the app's own word for the check that stopped it.
+        self.write_failure("read the documents list", "the list stopped partway",
+                           extra={error.guard: True})
+        listing.read_again_stopped(self, str(error))
 
     # -- commands ----------------------------------------------------------
 
@@ -285,7 +298,7 @@ class App:
         profile = self.config["profile_dir"]
         url = site.URLS.get("login") or site.URLS["home"]
         name = browser_launcher.open_signin_browser(profile, port, url,
-            # A bank's or a broker's sign-in is the likeliest place to
+            # A bank's sign-in is the likeliest place to
             # turn a bare Chromium away, so the person's own Edge or Chrome
             # is tried first, in a profile of its own.
             prefer_real=True,
@@ -294,15 +307,11 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        # This first build downloads nothing, so the step after signing in
-        # is a recording of one trip to a document.
-        print("Sign in, keep the window OPEN, then")
-        print(f"{after_sign_in(record=True)}, and click your way to one document.")
+        print("Sign in, open the PostBox (Postfach, at the top right), keep the window")
+        print(f"open, then {after_sign_in()}.")
 
     def cmd_login(self):
-        """What the browser shows, and never a claim of a session. This first
-        build knows no shape of a signed-in comdirect page, so it can
-        name a sign-in page or a check, and otherwise says it cannot tell."""
+        """Check the browser that was opened for manual sign-in."""
         print("Checking the connection to your comdirect browser...\n")
         page = self.page()
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
@@ -313,17 +322,15 @@ class App:
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
         elif not site.is_safe_url(page.url or ""):
-            print("Connected, but no tab is on comdirect.de. Open it in that")
+            print("Connected, but no tab is on kunde.comdirect.de. Open it in that")
             print("window and sign in yourself, then run Login again.")
         elif site.looks_signed_out(page):
             print("Connected, and the tab shows a sign-in page. Sign in there")
             print("yourself, answer any code it sends, and keep the window OPEN.")
+        elif site.is_postbox(page):
+            print("Connected to the comdirect PostBox.")
         else:
-            print("Connected to the browser, on comdirect.de. This first build")
-            print("does not read your accounts yet, so it cannot tell whether you are")
-            print("signed in. If the window shows your accounts, open the page with")
-            print(f"your documents, then {after_sign_in(record=True)}, and click")
-            print("your way to one.")
+            print("Open the PostBox in the comdirect browser and keep that tab open.")
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:
@@ -342,44 +349,42 @@ class App:
         return True
 
     def _record_document(self, d: dict) -> int:
-        """Record one listed document {title, date, account}. Returns 1 if new.
-        Nothing reaches here until collect_documents is built."""
+        """Record one listed document and return 1 if it is new."""
         title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Statement"
         if doc_types.should_skip(title, self.rules):
             self.stats["skipped_out_of_scope"] += 1
             return 0
         category, summary, confidence = doc_types.classify_document(title, self.rules)
+        category = KINDS.get(summary, category)
         if not doc_types.wanted(category, self.config):
             self.stats["skipped_out_of_scope"] += 1
             return 0
         doc = Document(title=title, category=category, summary=summary,
                        date=(d.get("date") or "").strip(), confidence=confidence,
                        account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
-                       href=d.get("href", ""))
-        if self.discovery.get(doc.key) is not None:
-            return 0
-        rec = doc.to_dict()
-        rec["state"] = State.DISCOVERED.value
-        self.discovery.update(doc.key, rec, save=False)
-        return 1
+                       document_id=d.get("document_id") or "",
+                       occurrence=d["occurrence"])
+        is_new = self.discovery.get(doc.key) is None
+        self.discovery.update(doc.key, doc.to_dict(), save=False)
+        return int(is_new)
 
     def cmd_discover(self, quiet: bool = False) -> int:
-        # A listing that stops on the way, however it stops, is noted as one
-        # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
-        # The browser is attached as every Discover attaches it, so a run
-        # with none open says to sign in first. No tab is opened, read or
-        # pressed. This first build cannot read the list, so it says so and
-        # stops here (comdirect_site.NotBuilt), and the list is never noted whole.
-        self.browser()
         try:
-            raw = site.collect_documents(None, keep=scope.period_filter(self.args, self.config),
+            page = self.page()
+            raw = site.collect_documents(page,
+                                         keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
-        except site.NotBuilt as e:
-            self.not_built(e)
+        except site.ListStopped as error:
+            self._stop_listing(error)
+        left = site.left_aside()
+        if left["unread"] and not quiet:
+            print(f"  {left['unread']} document(s) shown as unread wait until you open them "
+                  "at comdirect. Opening one here may mark it read.")
         n_new = 0
-        for d in raw:
-            n_new += self._record_document(d)
+        numbers = stable_occurrences(raw, self.discovery.data, fields=("title", "date", "account"))
+        for document, occurrence in zip(raw, numbers):
+            n_new += self._record_document(dict(document, occurrence=occurrence))
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
@@ -393,6 +398,30 @@ class App:
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
+
+    def _leave_by_hand(self, doc: Document) -> None:
+        """A document whose title reads like an account action, left for the
+        person (comdirect_site.leaves_alone). Nothing is pressed, the run
+        goes on, and it is held, not failed, so later runs say it and pass
+        it."""
+        doc.by_hand = True
+        self._record(doc, State.NO_RECEIPT_AVAILABLE, notes=BY_HAND)
+        self._write_row(doc, BY_HAND, State.NO_RECEIPT_AVAILABLE.value)
+        self.stats["by_hand"] += 1
+        print("  Left alone. Its title reads like an account action, so its row was not "
+              "pressed. Download it by hand from the PostBox.")
+
+    def _held_by_hand(self, doc: Document) -> bool:
+        """Whether an earlier run left this document for a download by hand,
+        which is said here every time. --redownload asks for it again."""
+        if getattr(self.args, "redownload", False):
+            return False
+        if not (self.progress.get(doc.key) or {}).get("by_hand"):
+            return False
+        self.stats["by_hand"] += 1
+        print("  Left for a download by hand, as its title reads like an account "
+              "action. Nothing is pressed.")
+        return True
 
     def _already_done(self, doc: Document) -> bool:
         """Skip documents already handled. A document that was successfully
@@ -422,20 +451,20 @@ class App:
     # -- processing --------------------------------------------------------
 
     def _on_its_site(self):
-        """The tab the next document is taken in, on comdirect's own
-        site and never a tab of another site. How the site keeps a session is
-        not known yet, so no page is opened by its address, and with no tab
-        of the person's on the site the run stops and says so
-        (tabs.on_its_site)."""
-        return tabs.on_its_site(self, site.is_safe_url, "comdirect", None)
+        return tabs.on_its_site(self, site.is_safe_url, "comdirect")
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
                   f"{doc.category}  {doc.summary}")
+            if self._held_by_hand(doc):
+                continue
             if self._already_done(doc):
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
+                continue
+            if site.leaves_alone(doc.title):
+                self._leave_by_hand(doc)
                 continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
@@ -454,26 +483,17 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
-            except site.NotBuilt as e:
-                # Every document would say the same, so the run stops here.
-                self.not_built(e)
-            except site.SessionExpired:
-                # Already explained by download_one. Stop rather than grind
-                # through the rest producing empty "manual review" entries.
-                print("Stopped. Everything downloaded so far is saved.")
-                # Left with the stop in flight, which is what the core
-                # reports as a run that stopped. A return here finished
-                # the run clean, with documents still to download.
-                raise SystemExit(0)
+            except site.ListStopped as error:
+                self._stop_listing(error)
             except Exception as e:
-                log.error("Document download failed (%s)", type(e).__name__)
-                self._record(doc, State.FAILED, notes=str(e))
+                kind = failure.error_kind(e)
+                log.warning("Document failed (%s)", kind)
+                self._record(doc, State.FAILED, notes=kind)
                 self.stats["failed"] += 1
             self._delay()
 
     def download_one(self, page, doc: Document, filename: str):
-        """Download one document PDF straight to its final path. This first
-        build has no way to, and site.download_document says so."""
+        """Download and verify the PDF selected by the document identity."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
@@ -481,16 +501,11 @@ class App:
                                distinguisher=(doc.document_id or "")[-6:])
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
-        try:
-            saved = site.download_document(page, doc.title, doc.date, out_path,
-                                           occurrence=doc.occurrence,
-                                           account=doc.account)
-        except site.SessionExpired:
-            print("\n  !! comdirect answered with a sign-in page instead of a document.")
-            print("     Your session has expired. Sign in again in the open")
-            print("     browser, then run Resume.")
-            self.stats["session_expired"] = 1
-            raise
+        # Nothing is written unless the whole PDF came and passed
+        # (delivery.place), and never over a file already there.
+        saved = site.download_document(page, doc.title, doc.date, out_path,
+                                       occurrence=doc.occurrence, account=doc.account,
+                                       document_id=doc.document_id)
         if not saved:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
@@ -621,8 +636,6 @@ class App:
 
     def cmd_run(self, mode_name: str):
         self.stats["mode"] = mode_name
-        # Not built, so there is nothing to ask YES for. Discover says so
-        # and stops before anything is asked of the browser.
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -630,9 +643,12 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume reads no list of its own. This first build never lists, so
-        # with nothing listed it says so and stops as a run that stopped,
-        # and Pilot then says it is not built yet (paperpull_core.listing).
+        held = [d for d in self._select() if (self.progress.get(d.key) or {}).get("by_hand")
+                and not getattr(self.args, "redownload", False)]
+        for d in held:
+            print(f"{d.date}  {d.summary}  left for a download by hand, as its title "
+                  "reads like an account action.")
+        self.stats["by_hand"] += len(held)
         docs = [d for d in self._select() if not self._already_done(d)]
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
 
@@ -746,9 +762,19 @@ class App:
     def cmd_diagnose(self):
         self.stats["mode"] = "diagnose"
         words = words_for('comdirect', site)
-        page = self.page()
         info = {"timestamp": now_iso()}
+        stopped = None
         try:
+            page = self.page()
+        except site.ListStopped as error:
+            # Two PostBox tabs open. The file and the survey are still
+            # written, naming the guard, and nothing is read.
+            page = None
+            stopped = pressing.Stop("find the postbox tab", error.guard, [str(error)],
+                                    facts={error.guard: True})
+        try:
+            if stopped is not None:
+                raise stopped
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
             # The account holder's name is never written, even where its
@@ -759,6 +785,16 @@ class App:
             # The page the person left open, read and nothing else. Nothing
             # is followed or pressed (comdirect_site.survey).
             info["survey"] = site.survey(page)
+            try:
+                # Numbers and yes or no only, how many rows show a title,
+                # one date, an id in a link, one menu, a document address
+                # and an unread-looking mark, and whether a further page
+                # shows, so a second round
+                # sees where a run would stop without a word of the page
+                # (#259).
+                info["postbox"] = site.postbox_facts(page)
+            except Exception as e:
+                info["postbox_error"] = type(e).__name__
             try:
                 # The kinds and years a run asks for, from the same config and
                 # command line, so a report lists what a run lists
@@ -772,13 +808,22 @@ class App:
                 # nothing (test_diagnose_counts_what_it_collected).
                 info["collected"] = 0
                 info["collect_error"] = type(e).__name__
+                if isinstance(e, site.ListStopped):
+                    # The guard that would stop a run here, its own word.
+                    info["collect_guard"] = {e.guard: True}
             # No screenshot. Its pages show balances, and a PNG of one
             # would sit in Diagnostics where it is easy to attach to a bug
             # report by accident.
+        except pressing.Stop as stop:
+            stopped = stop
+            info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
         except Exception as e:
             info["error"] = type(e).__name__
+        self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
+        if stopped is not None:
+            pressing.say(stopped)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
@@ -787,13 +832,10 @@ class App:
         sv = info.get("survey") or {}
         pages = sv.get("pages", [])
         print(f"Pages surveyed: {len(pages)}   "
-              f"on comdirect.de: {sum(1 for p in pages if p.get('on_site'))}")
+              f"on kunde.comdirect.de: {sum(1 for p in pages if p.get('on_site'))}")
         print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
         # Fixed words, as the census of what Diagnose prints reads any
         # answer of a core function as a page's.
-        print("This first build lists nothing yet. A recording of one trip to a")
-        print("document is what it needs, Record steps in the panel (More, then")
-        print("Get help), or the record command in a terminal.")
 
     def cmd_record(self):
         """Record the path a person takes to a document, so this app can be
@@ -830,6 +872,7 @@ class App:
             f"Failed:                    {s['failed']}",
             f"Duplicate filenames (#'d): {s['duplicate_filenames']}",
             f"PDF validation failures:   {s['validation_failures']}",
+            f"Left for download by hand: {s['by_hand']}",
             f"Earliest date processed:   {dates[0] if dates else '-'}",
             f"Latest date processed:     {dates[-1] if dates else '-'}",
             "",
@@ -854,17 +897,17 @@ class App:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Local supervised comdirect document downloader "
-                    "(read-only, not built yet)")
+                    "(read-only)")
     for name, help_text in [
             ("login", "check the connection to your browser"),
-            ("discover", "not built yet, says so and stops"),
-            ("pilot", "not built yet, says so and stops"),
-            ("all", "not built yet, says so and stops"),
-            ("resume", "nothing is listed yet, says so and stops"),
+            ("discover", "list the PostBox documents without downloading"),
+            ("pilot", "list, then download a few documents to check"),
+            ("all", "list, then download every document in scope"),
+            ("resume", "carry on with the documents a stopped run left"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
             ("diagnose", "survey the open page (no downloads, nothing pressed)"),
-            ("record", "record your own path to a document, so this app can be built (downloads nothing)"),
+            ("record", "record your own path to a document, so this app can be repaired (downloads nothing)"),
             ]:
         ap.add_argument(f"--{name}", action="store_true", help=help_text)
     ap.add_argument("--apply", action="store_true",
@@ -922,6 +965,9 @@ def main(argv=None):
         else:
             build_parser().print_help()
             return 0
+    except pressing.Stop as stop:
+        pressing.stop_run(app, stop)
+        return 2
     except KeyboardInterrupt:
         print("\nStopped by user. Progress saved.")
         return 130

@@ -1,0 +1,655 @@
+"""The comdirect PostBox, listed and each document asked for by its own
+address (#259).
+
+A made-up PostBox in the shape the tester's recording shows. One table, a
+row per document with a title link that opens a new tab, a date, and in
+the last cell a menu button whose closed panel holds two links: a
+"Download" link to a place on the page itself, and the document's own
+address, /id/ and its id, with one query parameter. Nothing is pressed.
+Every title, date and id here is invented.
+
+The list is served in Playwright's own Chromium with every name resolved to
+nowhere. A document is asked for of a server of the test's own on
+127.0.0.1, so nothing reaches the bank, and anything that would ask
+context.request in a test without one fails the test.
+"""
+from io import BytesIO
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import sys
+import threading
+from urllib.parse import parse_qsl, urlsplit
+from unittest.mock import Mock
+
+import pytest
+from pypdf import PdfWriter
+
+APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import comdirect_docs
+import comdirect_site as site
+
+sync_api = pytest.importorskip("playwright.sync_api")
+
+LIST_URL = site.BASE + "/itx/postboxliste"
+IDS = {"one": "ab12" * 8, "two": "cd34" * 8, "three": "ef56" * 8, "four": "a1b2" * 8}
+# The recording's shape, three words, /id/ and the id, and one parameter.
+PATH = "/itx/postfachakt/dokumentansicht/id/"
+QUERY = "?forceDownload=true"
+
+SCRIPT = """<script>
+window.clicks = 0;
+document.addEventListener('click', () => window.clicks++, true);
+</script>"""
+
+
+def _pdf() -> bytes:
+    document = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(document)
+    return document.getvalue().ljust(4000, b" ")
+
+
+PDF = _pdf()
+
+
+def row(key, *, title=None, date="30.06.2026", unread=False, style="", status="",
+        address=None, title_href=None, extra="", title_html=None):
+    title = title or "Finanzreport " + key
+    address = PATH + IDS[key] + QUERY if address is None else address
+    title_href = PATH + IDS[key] if title_href is None else title_href
+    return f"""
+    <tr class="row{' row--unread' if unread else ''}">
+      <td class="mobile" style="display:none"><input type="checkbox" id="m-{key}">31.12.2025</td>
+      <td><div><a href="{title_href}" target="_blank" rel="noopener"
+        aria-label="Dokument: {title}" style="{style}">{title_html or title}</a></div></td>
+      <td>{date}{status}</td>
+      <td><span aria-label="Aktionen"><div><div>
+        <button type="button" role="combobox" aria-expanded="false" aria-label="Auswahl öffnen"
+          id="b-{key}">v</button>
+        <div aria-label="Optionen" aria-labelledby="b-{key}">
+          <input aria-hidden="true" type="checkbox" id="c-{key}" style="display:none">
+          <div id="p-{key}" tabindex="-1" style="display:none">
+            <button type="button" aria-label="Schliessen">x</button>
+            <div><div>
+              <span>Dokument</span>
+              <a href="#r-{key}" id="dl-{key}" name="dl" aria-label="Download">Download</a>
+              <a href="{address}" id="h-{key}" aria-label="Direkt Download">Direkt Download</a>
+              {extra}
+            </div></div>
+          </div>
+        </div>
+      </div></div></span></td>
+    </tr>"""
+
+
+def page_html(*rows, after="", foot=""):
+    return ('<!doctype html><meta charset="utf-8"><title>PostBox</title>' + SCRIPT +
+            '<main><form id="search"><input name="q"></form>'
+            '<form id="list" action="/itx/postboxliste" method="post">'
+            '<div aria-live="polite"></div><div id="wrap"><div><table class="postbox" id="tbl">'
+            '<thead><tr><th></th><th>Betreff</th><th>Datum</th><th></th></tr></thead>'
+            '<tbody>' + "".join(rows) + '</tbody>' + foot + '</table></div></div>' + after +
+            '</form></main>')
+
+
+class Served:
+    """The made-up list. Every address the browser asks is answered here."""
+
+    def __init__(self, html):
+        self.html = html
+
+    def __call__(self, route):
+        return route.fulfill(content_type="text/html; charset=utf-8", body=self.html)
+
+
+@pytest.fixture(scope="module")
+def playwright():
+    with sync_api.sync_playwright() as started:
+        yield started
+
+
+@pytest.fixture(scope="module")
+def browser(playwright):
+    b = playwright.chromium.launch(args=[
+        "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"])
+    yield b
+    b.close()
+
+
+@pytest.fixture
+def asked(monkeypatch):
+    """Every document asked for. In a test with no server of its own, an
+    ask is refused before it leaves, so the bank is never asked."""
+    calls = []
+
+    def refused(self, url, **kw):
+        calls.append(url)
+        raise AssertionError("no document is asked for in this test")
+    monkeypatch.setattr(sync_api.APIRequestContext, "get", refused)
+    return calls
+
+
+@pytest.fixture
+def open_page(browser, asked):
+    contexts = []
+
+    def make(served):
+        context = browser.new_context()
+        page = context.new_page()
+        context.route("**/*", served)
+        page.goto(LIST_URL)
+        contexts.append(context)
+        return page
+    yield make
+    for context in contexts:
+        context.close()
+
+
+def _config(tmp_path, **more):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps(dict({
+        "owner": "Example", "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"), "min_pdf_bytes": 100,
+        "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5,
+    }, **more)), encoding="utf-8")
+    return cfg
+
+
+def _stops(page, guard, call=None):
+    with pytest.raises(site.ListStopped) as stop:
+        (call or site.list_documents)(page)
+    assert stop.value.guard == guard, stop.value.guard
+
+
+def _download(page, tmp_path, title="Finanzreport one", date="2026-06-30", document_id=None):
+    return site.download_document(page, title, date, tmp_path / "x.pdf",
+                                  document_id=IDS["one"] if document_id is None
+                                  else document_id)
+
+
+# -- the list --------------------------------------------------------------------
+
+def test_the_list_reads_each_rows_title_date_and_address_pressing_nothing(open_page):
+    page = open_page(Served(page_html(row("one"), row("two", date="01.11.2026"))))
+    got = site.list_documents(page)
+    assert [(d["title"], d["date"], d["id"], d["address"], d["unread"]) for d in got] == [
+        ("Finanzreport one", "2026-06-30", IDS["one"], site.BASE + PATH + IDS["one"] + QUERY,
+         False),
+        ("Finanzreport two", "2026-11-01", IDS["two"], site.BASE + PATH + IDS["two"] + QUERY,
+         False)]
+    assert site.is_postbox(page)
+    assert page.evaluate("window.clicks") == 0
+
+
+def test_the_address_is_chosen_by_its_shape_never_by_its_words(open_page):
+    # The words are swapped, so the place on the page is "Direkt Download"
+    # and the address is "Download". The address is still the one taken.
+    html = (row("one").replace('aria-label="Download">Download', 'aria-label="X">Direkt Download')
+            .replace('aria-label="Direkt Download">Direkt Download', 'aria-label="Download">Download'))
+    page = open_page(Served(page_html(html)))
+    assert [d["address"] for d in site.list_documents(page)] == [
+        site.BASE + PATH + IDS["one"] + QUERY]
+
+
+@pytest.mark.parametrize("extra", [
+    '<a href="%s%s%s">Download</a>' % (PATH, IDS["one"], QUERY),
+    '<a href="https://example.org/id/%s">Download</a>' % IDS["one"],
+])
+def test_a_row_with_two_document_addresses_stops_the_list(open_page, extra):
+    page = open_page(Served(page_html(row("one", extra=extra))))
+    _stops(page, "document_address_not_one")
+
+
+def test_a_row_with_no_document_address_stops_the_list(open_page):
+    page = open_page(Served(page_html(row("one", address="#elsewhere"))))
+    _stops(page, "document_address_not_one")
+
+
+@pytest.mark.parametrize("address", [
+    "http://kunde.comdirect.de" + PATH + IDS["one"] + QUERY,
+    "https://www.comdirect.de" + PATH + IDS["one"] + QUERY,
+    "https://kunde.comdirect.de.example.org" + PATH + IDS["one"] + QUERY,
+    "https://kunde.comdirect.de:8443" + PATH + IDS["one"] + QUERY,
+    "https://u@kunde.comdirect.de" + PATH + IDS["one"] + QUERY,
+    PATH + IDS["one"],
+    PATH + IDS["one"] + QUERY + "&other=1",
+    PATH + IDS["one"] + "?forceDownload=yes1",
+    PATH + IDS["one"] + "?inlineView=true",
+    PATH + IDS["one"] + QUERY + "#part",
+    PATH + IDS["one"][:-1] + QUERY,
+    "/itx/postfachakt/dokumentansicht/x/id/" + IDS["one"] + QUERY,
+    "/itx/postfach/dokumentansicht/id/" + IDS["one"] + QUERY,
+    PATH + IDS["one"] + "/" + QUERY,
+])
+def test_an_address_of_any_other_shape_stops_the_list_and_nothing_is_asked(
+        open_page, asked, tmp_path, address):
+    page = open_page(Served(page_html(row("one", address=address))))
+    _stops(page, "document_address_refused")
+    _stops(page, "document_address_refused", lambda p: _download(p, tmp_path))
+    assert asked == []
+
+
+def test_the_address_check():
+    good = site.BASE + PATH + IDS["one"] + QUERY
+    assert site.document_address(good) == IDS["one"]
+    for bad in (good.replace("https", "http"), good.replace("kunde.", "kunde1."),
+                good.replace(".de/", ".de:443/"), good + "&forceDownload=true",
+                good.replace("?", "?a=b&"), "https://[broken" + PATH):
+        with pytest.raises(site.ListStopped):
+            site.document_address(bad)
+
+
+def test_a_title_link_naming_another_id_stops_the_list(open_page):
+    page = open_page(Served(page_html(row("one", title_href=PATH + IDS["two"]))))
+    _stops(page, "title_id_not_its_own")
+
+
+def test_a_title_link_without_an_id_leaves_the_address_as_the_source(open_page):
+    page = open_page(Served(page_html(row("one", title_href="/itx/dokument?nr=1"))))
+    assert [d["id"] for d in site.list_documents(page)] == [IDS["one"]]
+
+
+def test_two_rows_with_one_id_stop_the_list(open_page):
+    page = open_page(Served(page_html(
+        row("one"), row("two", address=PATH + IDS["one"] + QUERY, title_href="/x"))))
+    _stops(page, "document_id_shared")
+
+
+def test_a_title_link_that_cannot_be_read_stops_the_list(open_page):
+    page = open_page(Served(page_html(row("one", title_href="https://[broken"))))
+    _stops(page, "row_link_unreadable")
+
+
+# -- unread ----------------------------------------------------------------------------
+
+def test_unread_looking_rows_are_counted_and_left(open_page):
+    page = open_page(Served(page_html(row("one", unread=True),
+                                      row("two", style="font-weight: 700"), row("three"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport three"]
+    assert site.left_aside() == {"unread": 2}
+
+
+@pytest.mark.parametrize("status", [" <span>Ungelesen</span>", " <b>Neu</b>", " unread",
+                                    " <span>new</span>", ' <span aria-label="Ungelesen">●</span>',
+                                    ' <img alt="Neu" src="data:,">'])
+def test_a_status_written_or_labelled_beside_the_title_makes_a_row_unread(open_page, status):
+    page = open_page(Served(page_html(row("one", status=status), row("two"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport two"]
+
+
+def test_an_unread_label_on_the_title_is_left_too(open_page):
+    html = row("one").replace('aria-label="Dokument: ', 'aria-label="Ungelesen: ')
+    page = open_page(Served(page_html(html, row("two"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport two"]
+
+
+def test_a_title_whose_weight_cannot_be_read_stops_the_list(monkeypatch):
+    page = Mock(url=LIST_URL)
+    page.locator.return_value.count.return_value = 0
+    monkeypatch.setattr(site, "_read_rows", lambda page: {"tables": 1, "strays": 0, "hidden": 0,
+        "rows": [{"index": 0, "shown": True, "links": 1, "title": "Finanzreport",
+                  "titleHref": PATH + IDS["one"], "dates": ["30.06.2026"], "menus": 1,
+                  "marked": False, "weight": None, "addresses": [], "noReferrer": False}]})
+    monkeypatch.setattr(site, "_shows_more", lambda page, shown: False)
+    _stops(page, "unread_state_unknown")
+
+
+# -- a list read whole -------------------------------------------------------------------
+
+@pytest.mark.parametrize("after", [
+    '<nav aria-label="Seitennavigation"><a href="?p=2">2</a></nav>',
+    '<div class="pagination"><a href="?p=2">Weiter</a></div>',
+    '<button type="button">Weitere Dokumente laden</button>',
+    '<a href="?p=2">Nächste</a>', '<a href="?p=2">»</a>',
+    '<a rel="next" href="?p=2" hidden>2</a>',
+    '<p>1 - 2 von 23</p>', '<p>1–2 / 45</p>', '<p>2 / 45</p>', '<p>Seite 1 von 3</p>',
+    '<p>1 of 23 items</p>', '<p>1 - 2 von 1.234 Dokumenten</p>', '<p>1 - 2 von 2 00</p>',
+    '<p>1 - 1 von 2</p>', '<p>1 - 2 / 3</p>',
+])
+def test_a_postbox_that_may_hold_more_than_its_rows_stops_the_list(open_page, after):
+    page = open_page(Served(page_html(row("one"), row("two"), after=after)))
+    _stops(page, "further_page_shown")
+
+
+@pytest.mark.parametrize("foot", [
+    '<tfoot><tr><td colspan="4">Seite 1</td></tr></tfoot>',
+    '<tfoot><tr><td colspan="4">45 Dokumente</td></tr></tfoot>',
+    '<caption>2 Dokumente, 45 insgesamt</caption>',
+    '<tfoot><tr><td colspan="4"><button type="button">Weitere Dokumente laden</button>'
+    '</td></tr></tfoot>',
+])
+def test_any_number_in_the_tables_foot_or_caption_but_a_whole_count_stops_the_list(
+        open_page, foot):
+    page = open_page(Served(page_html(row("one"), row("two"), foot=foot)))
+    _stops(page, "further_page_shown")
+
+
+@pytest.mark.parametrize("count", ["1 - 2 von 2", "1 – 2 / 2", "1 bis 2 von 2 Dokumenten.",
+                                   "1 - 2 of 2"])
+def test_a_count_of_exactly_the_rows_shown_lets_the_list_be_read(open_page, count):
+    for html in (page_html(row("one"), row("two"), after="<p>%s</p>" % count),
+                 page_html(row("one"), row("two"),
+                           foot='<tfoot><tr><td colspan="4">%s</td></tr></tfoot>' % count)):
+        page = open_page(Served(html))
+        assert len(site.list_documents(page)) == 2
+
+
+def test_a_rows_own_title_with_von_and_a_number_is_no_count(open_page):
+    page = open_page(Served(page_html(row("one", title="Steuerbescheinigung von 2025"))))
+    assert [d["title"] for d in site.collect_documents(page)] == [
+        "Steuerbescheinigung von 2025"]
+
+
+def test_rows_of_another_shape_or_table_or_hidden_stop_the_list(open_page):
+    stray = '<tr><td></td><td>Finanzreport ohne Menü</td><td>30.06.2026</td><td></td></tr>'
+    _stops(open_page(Served(page_html(row("one"), stray))), "row_shape_unrecognized")
+    second = '<table><tbody>' + row("two") + '</tbody></table>'
+    _stops(open_page(Served(page_html(row("one"), after=second))), "rows_in_more_than_one_table")
+    hidden = row("two").replace("<tr ", '<tr style="display: none" ', 1)
+    _stops(open_page(Served(page_html(row("one"), hidden))), "hidden_row_present")
+
+
+@pytest.mark.parametrize("date", ["", "30.06.26", "30.06.2026 bis 01.07.2026", "31.02.2026"])
+def test_a_row_without_one_date_stops_the_list(open_page, date):
+    page = open_page(Served(page_html(row("one"), row("two", date=date))))
+    _stops(page, "unrecognized_date")
+
+
+def test_a_page_with_no_rows_or_off_the_site_stops(open_page):
+    page = open_page(Served(page_html()))
+    _stops(page, "no_visible_rows")
+    page.goto("https://www.comdirect.de/itx/postboxliste")
+    _stops(page, "postbox_not_signed_in")
+    assert not site.is_postbox(page)
+
+
+# -- the document, asked for by its address ----------------------------------------------
+
+class _Site(BaseHTTPRequestHandler):
+    def do_GET(self):
+        server = self.server
+        parts = urlsplit(self.path)
+        server.asked.append((parts.path, self.headers.get("Referer")))
+        status, headers, body = server.answers.get(parts.path, (None, None, None))
+        if status is None:
+            if "/id/" in parts.path:
+                status, headers, body = 200, {"Content-Type": "application/pdf"}, PDF
+            else:
+                status, headers, body = (200, {"Content-Type": "text/html; charset=utf-8"},
+                                         server.html.encode("utf-8"))
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        if "Content-Length" not in headers:
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def local_browser(playwright):
+    """Every name resolved to nowhere but the two servers' own addresses."""
+    b = playwright.chromium.launch(args=[
+        "--disable-background-networking",
+        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE 127.0.0.2"])
+    yield b
+    b.close()
+
+
+@pytest.fixture
+def servers(local_browser, monkeypatch):
+    """The PostBox at 127.0.0.1 and another host at 127.0.0.2, each a server
+    of the test's own. The address check is the app's own, with the
+    server's address in place of kunde.comdirect.de."""
+    made = []
+    for host in ("127.0.0.1", "127.0.0.2"):
+        httpd = ThreadingHTTPServer((host, 0), _Site)
+        httpd.asked, httpd.answers, httpd.html = [], {}, ""
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        made.append(httpd)
+    own, other = made
+    port = own.server_address[1]
+    real = site.document_address
+
+    def here(url):
+        return (urlsplit(url or "").scheme == "http" and urlsplit(url).hostname == "127.0.0.1"
+                and urlsplit(url).port == port)
+    monkeypatch.setattr(site, "is_safe_url", here)
+
+    def local(href):
+        parts = urlsplit(href)
+        if not here(href):
+            raise site.ListStopped("x", guard="document_address_refused")
+        return real(site.BASE + parts.path + ("?" + parts.query if parts.query else "")
+                    + ("#" + parts.fragment if parts.fragment else ""))
+    monkeypatch.setattr(site, "document_address", local)
+    context = local_browser.new_context()
+    page = context.new_page()
+
+    def start(html):
+        own.html = html
+        page.goto("http://127.0.0.1:%d/itx/postboxliste" % port)
+        return page
+    yield start, own, other
+    context.close()
+    for httpd in made:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def _asked_ids(server):
+    return [re.search(r"/id/(\w+)", path).group(1) for path, _ in server.asked if "/id/" in path]
+
+
+def test_a_document_is_asked_for_once_at_its_address_and_saved(servers, tmp_path):
+    start, own, other = servers
+    page = start(page_html(row("one"), row("two")))
+    assert _download(page, tmp_path) is True
+    assert (tmp_path / "x.pdf").read_bytes() == PDF
+    assert _asked_ids(own) == [IDS["one"]]
+    # The Referer a click would send, the PostBox's own address.
+    assert [ref for path, ref in own.asked if "/id/" in path] == [page.url]
+    assert page.evaluate("window.clicks") == 0
+
+
+def test_no_referer_is_sent_where_the_page_asks_for_none(servers, tmp_path):
+    start, own, other = servers
+    page = start(page_html(row("one")).replace(
+        "<title>", '<meta name="referrer" content="no-referrer"><title>', 1))
+    assert _download(page, tmp_path) is True
+    assert [ref for path, ref in own.asked if "/id/" in path] == [None]
+
+
+@pytest.mark.parametrize("status, headers, body, guard", [
+    (302, {"Location": "OTHER"}, b"", "download_redirected"),
+    (301, {"Location": "/itx/anmelden"}, b"", "download_redirected"),
+    (403, {"Content-Type": "text/html"}, b"<p>Nein</p>", "download_refused"),
+    (401, {}, b"", "download_refused"),
+    (500, {"Content-Type": "application/pdf"}, PDF, "download_status_not_ok"),
+    (200, {"Content-Type": "text/html; charset=utf-8"}, b"<form><input type=password>",
+     "download_was_a_page"),
+    (200, {"Content-Type": "application/octet-stream"}, PDF, "download_not_a_pdf"),
+    (200, {"Content-Type": "application/pdf"}, b"<html>" + PDF, "download_not_a_pdf"),
+])
+def test_an_answer_that_is_not_the_pdf_stops_the_run_and_nothing_is_saved(
+        servers, tmp_path, status, headers, body, guard):
+    start, own, other = servers
+    there = "http://127.0.0.2:%d%s%s" % (other.server_address[1], PATH, IDS["one"])
+    headers = {k: (there if v == "OTHER" else v) for k, v in headers.items()}
+    own.answers[PATH + IDS["one"]] = (status, headers, body)
+    page = start(page_html(row("one")))
+    _stops(page, guard, lambda p: _download(p, tmp_path))
+    assert _asked_ids(own) == [IDS["one"]] and other.asked == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_answer_larger_than_a_document_is_refused_by_its_length(servers, tmp_path,
+                                                                    monkeypatch):
+    start, own, other = servers
+    monkeypatch.setattr(site.intake, "DOCUMENT_BYTES", len(PDF) - 1)
+    page = start(page_html(row("one")))
+    _stops(page, "download_too_large", lambda p: _download(p, tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_file_already_there_is_never_written_over_and_nothing_is_asked(servers, tmp_path):
+    start, own, other = servers
+    (tmp_path / "x.pdf").write_bytes(b"sentinel")
+    page = start(page_html(row("one")))
+    _stops(page, "file_already_there", lambda p: _download(p, tmp_path))
+    assert (tmp_path / "x.pdf").read_bytes() == b"sentinel"
+    assert _asked_ids(own) == []
+
+
+def test_a_document_recorded_without_its_id_or_changed_is_never_asked(servers, tmp_path):
+    start, own, other = servers
+    page = start(page_html(row("one")))
+    _stops(page, "document_id_not_recorded", lambda p: _download(p, tmp_path, document_id=""))
+    _stops(page, "document_changed", lambda p: _download(p, tmp_path, title="Kontoauszug"))
+    assert _download(page, tmp_path, document_id=IDS["two"]) is False
+    assert _asked_ids(own) == []
+
+
+def test_a_run_saves_each_read_row_once_and_a_replaced_one_again(servers, tmp_path,
+                                                                 monkeypatch):
+    start, own, other = servers
+    page = start(page_html(row("one"), row("two", unread=True),
+                           row("three", title="Jahressteuerbescheinigung 2025",
+                               date="15.02.2026")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    arguments = ["--config", str(_config(tmp_path)), "--all", "--yes"]
+    assert comdirect_docs.main(arguments) == 0
+    assert comdirect_docs.main(arguments) == 0
+    assert sorted(_asked_ids(own)) == sorted([IDS["one"], IDS["three"]])
+    saved = sorted(p.relative_to(tmp_path / "out").as_posix()
+                   for p in (tmp_path / "out").rglob("*.pdf"))
+    assert saved == ["Kontoauszuege/2026-06-30 comdirect Finanzreport.pdf",
+                     "Steuerbescheinigungen/2026-02-15 comdirect Jahressteuerbescheinigung.pdf"]
+    # comdirect replaces the statement, the same title and date, another id.
+    page = start(page_html(row("four", title="Finanzreport one")))
+    assert comdirect_docs.main(arguments) == 0
+    assert _asked_ids(own)[-1] == IDS["four"]
+    assert len(list((tmp_path / "out").rglob("*Finanzreport*.pdf"))) == 2
+    assert page.evaluate("window.clicks") == 0
+
+
+# -- what a run and Diagnose write ----------------------------------------------------------
+
+def test_a_stop_names_its_guard_and_nothing_of_the_page(open_page, tmp_path, monkeypatch):
+    page = open_page(Served(page_html(row("one", title="Zorvex Finanzreport",
+                                          title_href=PATH + IDS["two"]))))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--all", "--yes"])
+    (path,) = (tmp_path / "out").rglob("failure-all-*.json")
+    payload = path.read_text(encoding="utf-8")
+    report = json.loads(payload)
+    assert report["step"] == "read the documents list"
+    assert report["extra"] == {"title_id_not_its_own": True}
+    for word in ("Zorvex", IDS["one"], IDS["two"], "30.06.2026"):
+        assert word not in payload, word
+
+
+def test_a_refused_document_names_its_guard_in_the_failure_file(servers, tmp_path,
+                                                                monkeypatch):
+    start, own, other = servers
+    own.answers[PATH + IDS["one"]] = (403, {}, b"")
+    page = start(page_html(row("one")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--all", "--yes"])
+    (path,) = (tmp_path / "out").rglob("failure-all-*.json")
+    assert json.loads(path.read_text(encoding="utf-8"))["extra"] == {"download_refused": True}
+
+
+def test_diagnose_writes_the_postbox_as_counts_only(open_page, tmp_path, monkeypatch):
+    page = open_page(Served(page_html(
+        row("one"), row("two", unread=True), row("three", title_href="/x"),
+        row("four", extra='<a href="%s%s%s">x</a>' % (PATH, IDS["four"], QUERY)))))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: {"pages": [], "mapped": True})
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"]) == 0
+    written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(
+        encoding="utf-8")
+    info = json.loads(written)
+    assert info["postbox"] == {
+        "rows": 4, "tables": 1, "other_rows": 0, "with_title": 4, "with_one_date": 4,
+        "with_id_in_title": 3, "with_one_menu": 4, "with_document_address": 3,
+        "address_id_matches_title_id": 2, "with_two_or_more_addresses": 1, "unread": 1,
+        "further_page_shown": False}
+    assert info["collect_guard"] == {"document_address_not_one": True}
+    for word in ("Finanzreport", IDS["one"], "30.06.2026", "forceDownload"):
+        assert word not in written, word
+    assert page.evaluate("window.clicks") == 0
+
+
+def test_diagnose_with_two_postbox_tabs_still_writes_its_file_and_survey(
+        open_page, tmp_path, monkeypatch):
+    def two_tabs(self):
+        raise site.ListStopped("Leave only one comdirect PostBox tab open.",
+                               guard="multiple_postbox_tabs")
+    monkeypatch.setattr(comdirect_docs.App, "page", two_tabs)
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"]) == 0
+    diagnostics = tmp_path / "out" / "Diagnostics"
+    info = json.loads((diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
+    assert info["stopped"]["facts"] == {"multiple_postbox_tabs": True}
+    (survey,) = diagnostics.glob("survey-diagnose-*.json")
+    assert "multiple_postbox_tabs" in survey.read_text(encoding="utf-8")
+
+
+def test_a_list_that_cannot_be_read_again_stops_the_run(open_page, tmp_path, monkeypatch):
+    """A list read again for a document that the browser cannot answer
+    stops the run, and the document is never marked failed."""
+    page = open_page(Served(page_html(row("one"))))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    own = site._read_rows
+    calls = []
+
+    def read(p):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("Target page, context or browser has been closed")
+        return own(p)
+    monkeypatch.setattr(site, "_read_rows", read)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--all", "--yes"])
+    (path,) = (tmp_path / "out").rglob("failure-all-*.json")
+    assert json.loads(path.read_text(encoding="utf-8"))["extra"] == {"rows_unreadable": True}
+    progress = tmp_path / "out" / "progress.json"
+    records = json.loads(progress.read_text(encoding="utf-8")) if progress.exists() else {}
+    assert not [r for r in records.values() if r.get("state") == "Failed"]
+
+
+def _guards():
+    found = set()
+    for name in ("comdirect_site.py", "comdirect_docs.py"):
+        text = (APP / name).read_text(encoding="utf-8")
+        found |= set(re.findall(r'guard(?:: str)? ?= ?"([a-z_]+)"', text))
+        found |= set(re.findall(r'_stop\([^)]*?"([a-z_]+)"\)', text, re.S))
+    return sorted(found)
+
+
+def test_every_guard_is_found():
+    guards = _guards()
+    assert {"guard_not_named", "multiple_postbox_tabs", "document_address_refused",
+            "download_refused", "file_already_there"} <= set(guards)
+
+
+@pytest.mark.parametrize("guard", _guards() + [
+    "with_id_in_title", "with_document_address", "address_id_matches_title_id",
+    "with_two_or_more_addresses"])
+def test_every_guard_reaches_the_failure_file_as_written(guard):
+    # A key the failure file's word filter does not know is written with its
+    # letters hidden, and then names no check at all (#294).
+    from paperpull_core import failure, words
+    kept = words.shape_tree(failure._only_safe({guard: True}), words.words_for("comdirect"))
+    assert kept == {guard: True}

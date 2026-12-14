@@ -1,100 +1,99 @@
-"""comdirect's site, as far as this first shell knows it.
+"""comdirect's PostBox, read in the signed-in tab the person left open.
 
 When the site changes, repair this file only.
 
-STATUS, NOT BUILT (#259). This is the shell a tester signs in with and
-Records in. It opens comdirect's sign-in page in a browser profile of its
-own, the person signs in there themselves, and Record and Diagnose watch the
-tab they leave open. Which page lists documents, how a current account, a
-depot and a card are told apart, and how a document's PDF arrives are not
-known, and nothing here guesses at them. Discover and every download raise
-NotBuilt, which says to Record one trip to a document, since a recording is
-what the real app is written from (docs/testing-a-provider.md).
-
-What this shell does know is how to tell a sign-in page, by its address or a
-password field. The sign-in address the request names is /lp/wt/login on
-kunde.comdirect.de. It knows no shape of a signed-in page, so it never says
-a session is signed in. That waits for the recording.
+STATUS (#259). Built from one recording of a tester's own trip to a
+document, and not yet run against the live site. What the recording shows,
+and what this file holds to:
+  - The PostBox is reached from the top of a signed-in page, on
+    kunde.comdirect.de. The person opens it. This app opens no page by its
+    address and presses nothing to get there.
+  - The list is one table. Each document is one row, a link with the
+    document's title that opens it in a new tab, and in the row's last cell
+    a menu button whose panel is already in the page, closed. The panel
+    holds two links. One goes to a place on the PostBox page itself. The
+    other is the document's own address on kunde.comdirect.de, a path of
+    three words and then /id/ and a 32 character id, with one query
+    parameter, and asking for it brought the PDF.
+  - So nothing is pressed. Each row's document address is read from that
+    link's href, chosen by its shape and never by its words, checked
+    exactly (document_address), and asked for once with the signed-in
+    session's cookies, following no redirect.
+What the recording does not show, and how each is handled:
+  - Which cell holds the date. A row is taken only when its shown cells
+    beside the title hold exactly one date written dd.mm.yyyy, and
+    otherwise the list stops.
+  - How an unread document looks. A row whose label, class or shown words
+    say unread or new, or whose title is drawn bold, is left for the person
+    and counted, never asked for. A row that looks read is not proven read.
+  - Whether there is a further page or the list shows a period only. A
+    page that shows a pager, a control for more rows, or any count that is
+    not exactly the rows shown, stops the list. A filter that shows less
+    without any of those is not something this app can see.
+  - Whether the title link carries the document's id. When it does, it
+    must be the id of the row's document address. Either way no two rows
+    may share an id.
 
 SAFETY. A bank and a broker, with transfers, standing orders, direct debits,
 buying and selling, savings plans, cards and credit.
-  Strictly READ-ONLY, and in this shell nothing is pressed at all. No
-  function here clicks, types, selects, submits a form or confirms a
-  dialog. The one navigation is opening the sign-in page, in a tab this run
-  opened itself, when no tab of the person's is on comdirect's site. The
-  guard below is what Record marks each control a person pressed against,
-  and what the real build will hold every press to. Every host but
-  comdirect.de and its subdomains is refused.
+  Strictly READ-ONLY. Nothing on comdirect's pages is pressed, typed into,
+  selected or submitted. The one navigation is opening the sign-in page, in
+  a tab this run opened itself, when no tab of the person's is on
+  comdirect's site. The one request is a GET for a document address that
+  passed document_address, on kunde.comdirect.de exactly, with no redirect
+  followed. comdirect's own scripts are trusted not to act against the
+  person (SECURITY.md).
 """
 from __future__ import annotations
 
 import logging
+import os
 import re
+from datetime import datetime
 from typing import List, Optional
+from urllib.parse import parse_qsl, urlsplit
 
+from paperpull_core import delivery, intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.run_reporting import after_sign_in
+from paperpull_core.recorder import PASSWORD_FIELD
+from paperpull_core.words import words_for
 from paperpull_core.urls import is_safe_url as _host_allows
 
 log = logging.getLogger("comdirect_docs.site")
 
-# Every host this app will read from. Anything else is refused. The
-# sign-in page is on kunde.comdirect.de, a subdomain, so it is in.
-ALLOWED_HOSTS = ("comdirect.de",)
+# Every host this app will read from, exactly. The sign-in page, the
+# PostBox and the PDF the tester's recording saved are all on this one.
+ALLOWED_HOSTS = ("kunde.comdirect.de",)
 
-BASE = "https://www.comdirect.de"
+BASE = "https://kunde.comdirect.de"
 URLS = {
     "home": BASE + "/",
     # login.bat opens this, the sign-in address the request names (#259).
-    "login": "https://kunde.comdirect.de/lp/wt/login",
+    "login": BASE + "/lp/wt/login",
 }
 
-# Diagnose writes this down, so a survey file says it came from a shell.
-NOT_MAPPED = ("comdirect is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose.")
+
+class ListStopped(RuntimeError):
+    """The complete PostBox list could not be read safely."""
+
+    def __init__(self, message: str, *, guard: str = "guard_not_named"):
+        super().__init__(message)
+        # A diagnostic key supplied by the app at the point where it stops.
+        self.guard = guard
 
 
-def not_built_words() -> str:
-    """What Discover, Pilot, Run All and every download say instead of
-    guessing, in the words of where the run is. Plain words, no address,
-    nothing from a page."""
-    return (
-        "comdirect is not built yet, so this run lists and downloads "
-        "nothing. This first build opens the site for you to sign in, and "
-        f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
-        "and click your way to one document the way you always do, then stop "
-        "the recording. The recording.json it writes in this provider's "
-        "Diagnostics folder is what the real app is built from. Read it "
-        "through, then attach it to issue #259 on GitHub. Every run but the "
-        "sign-in, Record and the support report stops until it is built.")
-
-
-# The words as a terminal reads them, for anything that wants them without
-# asking where the run is.
-NOT_BUILT = not_built_words()
-
-
-class NotBuilt(RuntimeError):
-    """Asked for a list or a document this first build cannot read."""
-
-    def __init__(self, what: str = ""):
-        super().__init__(not_built_words())
-        self.what = what
-
-
-class SessionExpired(RuntimeError):
-    """comdirect answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+class SessionExpired(ListStopped):
+    """comdirect shows its sign-in page."""
 
 
 def is_safe_url(url: str) -> bool:
-    """True only for an https URL on one of this provider's own hosts.
+    """True only for an https URL on kunde.comdirect.de itself.
 
     The check itself lives in the core, so all of them answer the same way.
     This app keeps the hosts, which is the part that really is its own."""
-    return _host_allows(url, ALLOWED_HOSTS)
+    return _host_allows(url, ALLOWED_HOSTS, subdomains=False)
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +138,9 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"anforder|bestell|unterschreib|unterzeichn|\bsignier|hochlad|aktualisier|"
     r"hinterleg|freischalt|\bbeauftrag|\bper\s+post\b|\bpapier|duplikat|\bkopie|"
     r"zweitschrift|\b\w*(konto|depot)\s+(er)?(oe|ö)ffnen|"
+    # Closing an account, a depot, a card or a contract, German. A dialog's
+    # own Schließen is not refused.
+    r"\b\w*(konto|depot|karte|vertrag)\w*\s+(\w+\s+)?schlie(ss|ß)|"
     # Opening anything but a document, requesting, signing, uploading,
     # paper and copies, credit and cards, English.
     r"\bopen\b[\w\s-]{0,30}?\b(accounts?|depots?|portfolios?|cards?|overdraft|"
@@ -214,10 +216,11 @@ def looks_signed_out(page) -> bool:
         # A page that cannot say where it is is treated as signed out, the
         # safe answer.
         return True
-    if not url or any(m in url for m in LOGIN_URL_MARKERS):
+    # A page off kunde.comdirect.de is never a signed-in PostBox.
+    if not is_safe_url(url) or any(m in url for m in LOGIN_URL_MARKERS):
         return True
     try:
-        if page.locator("input[type='password']").count() > 0:
+        if page.locator(PASSWORD_FIELD).count() > 0:
             return True
     except Exception:
         return True
@@ -262,18 +265,459 @@ def open_sign_in(page) -> bool:
         return False
 
 
-# -- what this first build cannot do yet ---------------------------------------
+# ---------------------------------------------------------------------------
+# The PostBox list, as the tester's recording shows it (#259).
+# ---------------------------------------------------------------------------
+# A document's row. The recording shows a table row with a title link that
+# opens the document in a new tab (href, target and aria-label) and, in its
+# last cell, a button with the role of a combobox and aria-expanded. A row
+# holding a row of its own is a table around the list, never a document.
+ROWS = ('tr:not(:has(tr)):has(a[href][target][aria-label])'
+        ':has([role="combobox"][aria-expanded])')
+TITLE_LINK = "a[href][target][aria-label]"
+ROW_MENU = '[role="combobox"][aria-expanded]'
 
-def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """Every document the accounts list. Not built, so this refuses rather
-    than read a page it does not know."""
-    raise NotBuilt("the list of documents")
+FALLBACK = {"document rows": ROWS}
+
+# An id in a title link's path, /id/ and the id.
+ROW_ID_RE = re.compile(r"/id/([A-Za-z0-9_-]{8,})(?=[/?#]|$)")
+# A document address as the recording shows it, three words of letters,
+# /id/ and 32 letters and digits, with one query parameter, five letters
+# and Download, whose value is four letters.
+DOCUMENT_PATH_RE = re.compile(r"/[A-Za-z]{3}/[A-Za-z]{11}/[A-Za-z]{15}/id/([A-Za-z0-9]{32})")
+DOCUMENT_QUERY_KEY_RE = re.compile(r"[A-Za-z]{5}Download")
+DOCUMENT_QUERY_VALUE_RE = re.compile(r"[A-Za-z]{4}")
+
+# A control that would show more rows or a further page. This app presses
+# none of them, so a PostBox that shows one is not read whole and the list
+# stops, as norisbank's and Santander's do. After mehr, weitere or ältere
+# only a word for documents may follow, so "Mehr erfahren" or "Weitere
+# Informationen" on a banner is not one. Weiter, Nächste and Next alone
+# are, as is a link that says rel="next", since a list's own pager may say
+# no more (review of #259).
+MORE_WORDS = (r"(?:dokumente|nachrichten|eintr(?:ä|ae)ge|seiten|mitteilungen|"
+              r"documents|messages|entries|items)")
+MORE_LABEL = re.compile(
+    r"^\s*(?:(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+" + MORE_WORDS + r")?"
+    r"(?:\s+(?:anzeigen|laden))?|"
+    r"alle(?:\s+" + MORE_WORDS + r")?\s+(?:anzeigen|laden)|"
+    r"(?:load|show)\s+(?:more|older|all)(?:\s+" + MORE_WORDS + r")?|"
+    r"n(?:ä|ae)chste(?:\s+seite)?|next(?:\s+page)?|weiter|vorw(?:ä|ae)rts|[»›>]+)"
+    r"(?:\s*\(\s*\d+\s*\))?\s*$", re.I)
+PAGER = ('[class*="pagination" i], [class*="pager" i], nav[aria-label*="seite" i], '
+         'nav[aria-label*="page" i]')
+# A link that says it leads to the next page, whatever its words.
+REL_NEXT = '[rel~="next" i]'
+# "1 - 9 von 23", a count of the list that says more rows than are shown,
+# its numbers written whole or in groups of three, "1.234" or "1 234".
+_COUNT = r"\d{1,3}(?:[.\u00a0\u2009\u202f ]\d{3})+|\d+"
+OF_TOTAL = re.compile(r"(?<![\d.,])(?:%s)\s*(?:[-\u2010\u2011\u2012\u2013\u2014\u2015\u2212]|bis)\s*"
+                      r"(%s)\s*(?:(?:von|of)\s+|/\s*)(%s)(?!\d)"
+                      % (_COUNT, _COUNT, _COUNT), re.I)
+# Two numbers with a slash between, "10 / 45", which is a count only inside
+# one read whole.
+_SLASHED = re.compile(r"\d\s*/\s*\d")
+# The words of the list's own table around its rows, its caption and foot.
+_TABLE_WORDS_JS = r"""(sel) => {
+  const row = document.querySelector(sel);
+  const table = row && row.closest('table');
+  if (!table) return '';
+  return Array.from(table.querySelectorAll('caption, tfoot'))
+    .map(el => el.innerText || '').join(' ');
+}"""
+# What may follow a total read whole: the end of the words, or a word that
+# is no number. "1,234", "1.23" or "9 00" are numbers this app does not read.
+_COUNT_ENDS = re.compile(r"\s*(?:$|[.,](?!\d)|[^\d\s.,\u00a0\u2009\u202f])")
+# Any number after von or of outside the rows. Each must be the total of a
+# count read whole, or the list stops.
+_OF_A_NUMBER = re.compile(r"\b(?:von|of)\s+\d", re.I)
+# The shown words of the page outside every document row, the count of the
+# list among them and no row's own title.
+_WORDS_OUTSIDE_ROWS_JS = r"""(sel) => {
+  const out = [];
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const p = n.parentElement;
+    if (!p || p.closest(sel) || p.closest('script, style, template, noscript')) continue;
+    if (p.checkVisibility && !p.checkVisibility({visibilityProperty: true})) continue;
+    out.push(n.data);
+  }
+  return out.join(' ');
+}"""
+
+DATE = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4})$")
+
+# Every row the selector finds, in its order, with what this app reads of
+# it. Nothing is changed on the page. A cell or a panel that is not shown is
+# not read.
+_ROWS_JS = r"""(sel) => {
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    && getComputedStyle(el).visibility !== 'hidden';
+  const all = Array.from(document.querySelectorAll(sel));
+  const tables = [];
+  const rows = all.map((row, index) => {
+    // ROWS takes no row that holds a row, so every element in it is its own.
+    const own = q => Array.from(row.querySelectorAll(q));
+    const links = own(%(title)s);
+    const link = links.length === 1 ? links[0] : null;
+    const titleCell = link ? link.closest('td,th') : null;
+    const text = Array.from(row.cells).filter(c => c !== titleCell && shown(c))
+      .map(c => c.innerText || '').join('\n');
+    const dates = Array.from(new Set(text.match(/\b\d{2}\.\d{2}\.\d{4}\b/g) || []));
+    const menus = own(%(menu)s);
+    // Every label, title and image text in the row, a status icon's
+    // "Ungelesen" in a cell of its own among them. A control's own words
+    // say what it does, "Als ungelesen markieren", not what the row is, so
+    // only the title link's are read of those.
+    const control = 'button, a, [role="button"], [role="link"], [role="combobox"], ' +
+      '[role="menuitem"], [role="option"], input, select';
+    const words = [row].concat(own('[aria-label], [title], [alt]')
+        .filter(el => el === link || !el.closest(control)))
+      .map(el => ['aria-label', 'title', 'alt'].map(a => el.getAttribute(a) || '').join(' '))
+      .join(' ');
+    const classes = [row].concat(own('[class]')).map(el => el.getAttribute('class') || '').join(' ');
+    const titleHref = link ? (link.getAttribute('href') || '') : '';
+    // Every link of the row but its title whose address has /id/ in its
+    // path, whatever its words and shown or not, as the panel is closed.
+    // A link to a place on this page is none.
+    const found = own('a[href]').filter(a => a !== link && /\/id\//.test(new URL(a.href).pathname));
+    const addresses = found.map(a => a.href);
+    // Whether the link or the page asks that no Referer be sent.
+    const noReferrer = found.some(a => a.relList.contains('noreferrer') || a.hasAttribute('referrerpolicy'))
+      || !!document.querySelector('meta[name="referrer" i]');
+    const isShown = shown(row);
+    if (isShown && !tables.includes(row.closest('table'))) tables.push(row.closest('table'));
+    return {index, shown: isShown, links: links.length,
+            title: link ? (link.innerText || '').replace(/\s+/g, ' ').trim() : '',
+            dates, menus: menus.length,
+            // A word for unread in a label, or written in a cell beside
+            // the title, a status cell's "Ungelesen" among them.
+            marked: /\b(ungelesen|unread|neu|new)\b/i.test(words + ' ' + text) ||
+              /(^|[\s_-])(unread|ungelesen|unseen|new|neu)([\s_-]|$)/i.test(classes),
+            titleHref, addresses, noReferrer,
+            // The heaviest the title is drawn, its words in a strong or a
+            // span of their own included.
+            weight: link ? Math.max(...[link].concat(Array.from(link.querySelectorAll('*')))
+              .map(el => parseInt(getComputedStyle(el).fontWeight, 10))) : NaN};
+  });
+  // Every table a shown date is written in, rows of another shape
+  // included, so a second list of documents is never left unread.
+  const dated = new Set();
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    const at = node.parentElement;
+    if (at && /\b\d{2}\.\d{2}\.\d{4}\b/.test(node.nodeValue) && at.closest('table') && shown(at))
+      dated.add(at.closest('table'));
+  }
+  for (const table of tables) dated.delete(table);
+  const listed = new Set(all);
+  let strays = 0;
+  for (const table of tables)
+    for (const body of Array.from(table.tBodies))
+      for (const r of Array.from(body.rows))
+        if (!listed.has(r) && shown(r)) strays++;
+  return {rows, tables: tables.length + dated.size, strays};
+}""" % {"title": repr(TITLE_LINK), "menu": repr(ROW_MENU)}
+
+# How many listed rows the last read left aside, by why. Counts only.
+_left = {"unread": 0}
 
 
-def download_document(page, *args, **kwargs) -> bool:
-    """Save one document. Not built, so this refuses rather than press or
-    fetch anything."""
-    raise NotBuilt("a document's PDF")
+def left_aside() -> dict:
+    return dict(_left)
+
+
+# A title drawn this heavy or heavier, semibold and up, is taken for unread,
+# whatever the other rows look like, so one unread row or a list of them
+# all is never taken for read.
+BOLD = 600
+
+
+def _looks_unread(row) -> bool:
+    weight = row["weight"]
+    return bool(row["marked"] or not isinstance(weight, int) or weight >= BOLD)
+
+
+def _row_ids(hrefs) -> set:
+    try:
+        paths = [urlsplit(href).path for href in hrefs]
+    except ValueError:
+        raise ListStopped("A comdirect row's title link cannot be read.",
+                          guard="row_link_unreadable") from None
+    return {m.group(1) for path in paths for m in ROW_ID_RE.finditer(path)}
+
+
+def _read_rows(page) -> dict:
+    seen = page.evaluate(_ROWS_JS, ROWS)
+    seen["hidden"] = sum(1 for row in seen["rows"] if not row["shown"])
+    seen["rows"] = [row for row in seen["rows"] if row["shown"]]
+    return seen
+
+
+def _shows_more(page, shown: int) -> bool:
+    """True when the page shows a pager, a control for more rows outside a
+    document row, in the table's foot or a row of its own as much as around
+    the table, or a count of the list that is more than the rows shown. A
+    document row's own panel says nothing of a further page."""
+    more = [control for role in ("button", "link")
+            for control in page.get_by_role(role, name=MORE_LABEL).all()
+            if not control.evaluate("(el, sel) => !!el.closest(sel)", ROWS)]
+    if any(control.is_visible() for control in more + page.locator(PAGER).all()):
+        return True
+    # A link that says a next page follows, shown or not, a <link> in the
+    # page's head among them.
+    if any(not control.evaluate("(el, sel) => !!el.closest(sel)", ROWS)
+           for control in page.locator(REL_NEXT).all()):
+        return True
+    try:
+        text = page.evaluate(_WORDS_OUTSIDE_ROWS_JS, ROWS)
+    except Exception:
+        # A page whose words cannot be read cannot say it is whole.
+        return True
+    try:
+        table = page.evaluate(_TABLE_WORDS_JS, ROWS)
+    except Exception:
+        return True
+    return not _counts_whole(text, shown, _OF_A_NUMBER, _SLASHED) \
+        or not _counts_whole(table, shown, re.compile(r"\d"))
+
+
+def _counts_whole(text: str, shown: int, *loose) -> bool:
+    """Whether every count in `text` says the list is the rows shown, and
+    no number `loose` finds stands outside such a count. A count read
+    whole, "1 - 9 von 9" or "1 - 9 / 9", names the last row shown and a
+    total, and both must be the rows shown. Anything else fails closed."""
+    totals = list(OF_TOTAL.finditer(text))
+    if any(not any(t.start() <= m.start() < t.end() for t in totals)
+           for pattern in loose for m in pattern.finditer(text)):
+        return False
+    for m in totals:
+        if not _COUNT_ENDS.match(text, m.end()):
+            return False
+        last, total = (int(re.sub(r"\D", "", group)) for group in m.groups())
+        if last != shown or total != shown:
+            return False
+    return True
+
+
+def is_postbox(page) -> bool:
+    """A signed-in tab on kunde.comdirect.de that shows document rows."""
+    try:
+        return (is_safe_url(page.url or "") and not looks_signed_out(page)
+                and page.locator(ROWS + ":visible").count() > 0)
+    except Exception:
+        return False
+
+
+def list_documents(page) -> List[dict]:
+    """Every row of the PostBox, or a stop that names its guard. The list
+    is read whole or not at all."""
+    if not is_safe_url(page.url or "") or looks_signed_out(page):
+        raise ListStopped("Open the PostBox in the signed-in comdirect window.",
+                          guard="postbox_not_signed_in")
+    try:
+        seen = _read_rows(page)
+    except Exception:
+        seen = None
+    if seen is None:
+        raise ListStopped("The comdirect PostBox could not be read.",
+                          guard="rows_unreadable")
+    rows = seen["rows"]
+    if not rows:
+        raise ListStopped("No comdirect PostBox rows were found on the open page.",
+                          guard="no_visible_rows")
+    if seen["hidden"]:
+        # A document row the page does not show may be one the list holds
+        # and the person cannot see, so the list is not read without it.
+        raise ListStopped("The comdirect PostBox holds a document row it does not show.",
+                          guard="hidden_row_present")
+    if seen["tables"] != 1:
+        raise ListStopped("The comdirect PostBox rows are in more than one table.",
+                          guard="rows_in_more_than_one_table")
+    if seen["strays"]:
+        raise ListStopped("The comdirect PostBox shows a row this app does not recognize, "
+                          "so its list is not read whole.", guard="row_shape_unrecognized")
+    try:
+        more = _shows_more(page, len(rows))
+    except Exception:
+        raise ListStopped("The comdirect PostBox could not be read.",
+                          guard="rows_unreadable") from None
+    if more:
+        raise ListStopped("The comdirect PostBox shows a further page, a show-more control "
+                          "or more documents than rows, which this app does not press, so "
+                          "its list is not read whole.", guard="further_page_shown")
+    documents = []
+    for row in rows:
+        if row["links"] != 1 or not row["title"]:
+            raise ListStopped("A comdirect document does not have a recognizable title.",
+                              guard="unrecognized_title")
+        if not isinstance(row["weight"], int):
+            raise ListStopped("A comdirect document's title does not say whether it is read.",
+                              guard="unread_state_unknown")
+        found = DATE.match(row["dates"][0]) if len(row["dates"]) == 1 else None
+        try:
+            date = datetime(int(found.group(3)), int(found.group(2)),
+                            int(found.group(1))).date().isoformat()
+        except (AttributeError, ValueError):
+            raise ListStopped("A comdirect document does not have one recognizable date.",
+                              guard="unrecognized_date") from None
+        if len(row["addresses"]) != 1:
+            raise ListStopped("A comdirect row does not have exactly one document address.",
+                              guard="document_address_not_one")
+        own_id = document_address(row["addresses"][0])
+        if _row_ids([row["titleHref"]]) - {own_id}:
+            raise ListStopped("A comdirect row's title link names another id than its "
+                              "document address.", guard="title_id_not_its_own")
+        documents.append({"title": row["title"], "date": date, "category": "", "account": "",
+                          "id": own_id, "address": row["addresses"][0],
+                          "no_referrer": row["noReferrer"],
+                          "unread": _looks_unread(row)})
+    if len({row["id"] for row in documents}) != len(documents):
+        raise ListStopped("Two comdirect rows have the same document id.",
+                          guard="document_id_shared")
+    return documents
+
+
+def collect_documents(page, keep=None, config=None) -> List[dict]:
+    rows = list_documents(page)
+    _left.update(unread=sum(1 for row in rows if row["unread"]))
+    # The row's id, so a document is known by it, and two of one day and
+    # kind are told apart by their file names (unique_path's distinguisher).
+    return [{"title": row["title"], "date": row["date"], "category": row["category"],
+             "account": row["account"], "document_id": row["id"]}
+            for row in rows if not row["unread"] and (keep is None or keep(row["date"]))]
+
+
+def unread_rows(page) -> dict:
+    rows = list_documents(page)
+    return {"rows": len(rows), "unread": sum(row["unread"] for row in rows)}
+
+
+def postbox_facts(page) -> dict:
+    """Counts and yes or no about the open page's rows, for Diagnose, so a
+    second round can see where a run would stop without a word of the
+    page. Nothing is pressed."""
+    seen = _read_rows(page)
+    rows = seen["rows"]
+    return {
+        "rows": len(rows), "tables": seen["tables"], "other_rows": seen["strays"],
+        "with_title": sum(1 for row in rows if row["links"] == 1 and row["title"]),
+        "with_one_date": sum(1 for row in rows if len(row["dates"]) == 1
+                             and DATE.match(row["dates"][0])),
+        "with_id_in_title": sum(1 for row in rows if _row_ids([row["titleHref"]])),
+        "with_one_menu": sum(1 for row in rows if row["menus"] == 1),
+        "with_document_address": sum(1 for row in rows if len(row["addresses"]) == 1
+                                     and _address_id(row["addresses"][0])),
+        "address_id_matches_title_id": sum(
+            1 for row in rows if len(row["addresses"]) == 1
+            and _row_ids([row["titleHref"]]) == {_address_id(row["addresses"][0])}),
+        "with_two_or_more_addresses": sum(1 for row in rows if len(row["addresses"]) > 1),
+        "unread": sum(1 for row in rows if _looks_unread(row)),
+        "further_page_shown": bool(rows) and _shows_more(page, len(rows)),
+    }
+
+
+def _address_id(href: str) -> str:
+    try:
+        return document_address(href)
+    except ListStopped:
+        return ""
+
+
+def leaves_alone(title):
+    # Nothing is pressed for any row, so no title is left for the person.
+    return False
+
+
+def document_address(href: str) -> str:
+    """The id of a row's document address, or a stop that names what was
+    wrong with it. https, kunde.comdirect.de exactly with no user or port,
+    the recording's path ending in /id/ and the id, and its one query
+    parameter, and nothing else."""
+    try:
+        parts = urlsplit(href)
+        port = parts.port
+        pairs = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        pairs, parts, port = None, None, None
+    found = DOCUMENT_PATH_RE.fullmatch(parts.path) if parts else None
+    if (parts is None or parts.scheme != "https" or parts.hostname != ALLOWED_HOSTS[0]
+            or parts.netloc != ALLOWED_HOSTS[0] or port is not None or parts.fragment
+            or not found or len(pairs) != 1
+            or not DOCUMENT_QUERY_KEY_RE.fullmatch(pairs[0][0])
+            or not DOCUMENT_QUERY_VALUE_RE.fullmatch(pairs[0][1])):
+        raise ListStopped("A comdirect row's document address is not one this app takes.",
+                          guard="document_address_refused")
+    return found.group(1)
+
+
+def _stop(message: str, guard: str):
+    return ListStopped(message, guard=guard)
+
+
+def download_document(page, title, date, path, *, occurrence=0, account="",
+                      document_id="") -> bool:
+    """The PDF of the row whose document id is `document_id`, asked for at
+    its own document address and saved at `path`. Nothing is pressed. The
+    list is read again whole first, so the address is the one the row holds
+    now and passed document_address. False when no row has that id now."""
+    if not document_id:
+        raise _stop("No document id was recorded for this comdirect document.",
+                    "document_id_not_recorded")
+    found = [row for row in list_documents(page) if row["id"] == document_id]
+    if not found:
+        log.info("no row of the PostBox has this document's id now")
+        return False
+    row = found[0]
+    if (row["title"], row["date"]) != (title, date):
+        raise _stop("A comdirect row's title or date changed since it was listed.",
+                    "document_changed")
+    if row["unread"]:
+        raise _stop("A comdirect document now looks unread.", "document_unread")
+    # A file is never written over. The caller names a path no file has.
+    if os.path.exists(path):
+        raise _stop("A file is already where the document would be saved.",
+                    "file_already_there")
+    # The Referer a click on the link would send, the PostBox's own address
+    # without its fragment, unless the link or the page asks for none.
+    headers = {} if row["no_referrer"] else {"Referer": (page.url or "").split("#", 1)[0]}
+    response = None
+    try:
+        response = page.context.request.get(row["address"], max_redirects=0,
+                                            timeout=60000, headers=headers)
+        status = response.status
+        kind = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if 300 <= status < 400:
+            raise _stop("comdirect answered the document with a redirect, which is not "
+                        "followed.", "download_redirected")
+        if status in (401, 403):
+            raise _stop("comdirect refused the document. Sign in again and open the "
+                        "PostBox.", "download_refused")
+        if status != 200:
+            raise _stop("comdirect did not answer the document.", "download_status_not_ok")
+        if kind in ("text/html", "application/xhtml+xml"):
+            raise _stop("comdirect answered the document with a page, perhaps its "
+                        "sign-in page.", "download_was_a_page")
+        if kind not in ("application/pdf", "application/x-pdf"):
+            raise _stop("comdirect's answer was not a PDF.", "download_not_a_pdf")
+        try:
+            data = intake.body(response)
+        except intake.TooLarge:
+            raise _stop("The document was larger than PaperPull takes in.",
+                        "download_too_large") from None
+        if not data.startswith(b"%PDF"):
+            raise _stop("comdirect's answer was not a PDF.", "download_not_a_pdf")
+    except ListStopped:
+        raise
+    except Exception:
+        raise _stop("The document could not be asked for.", "download_failed") from None
+    finally:
+        if response is not None:
+            try:
+                response.dispose()
+            except Exception:
+                pass
+    return delivery.place(data, path).ok
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +733,7 @@ def _page_summary(page) -> dict:
         # The path only. A query string or a fragment can carry a session
         # or an account's id.
         out["url"] = (redact(re.split(r"[?#]", url, maxsplit=1)[0]) if out["on_site"]
-                      else "(not on comdirect.de)")
+                      else "(not on kunde.comdirect.de)")
     except Exception:
         out["on_site"] = False
     if not out["on_site"]:
@@ -327,7 +771,7 @@ def _page_summary(page) -> dict:
             pass
     out["controls"] = controls
     try:
-        out["password_fields"] = page.locator("input[type='password']").count()
+        out["password_fields"] = page.locator(PASSWORD_FIELD).count()
     except Exception:
         pass
     return out
@@ -336,7 +780,7 @@ def _page_summary(page) -> dict:
 def survey(page, dwell_ms: int = 2000) -> dict:
     """What the page the person left open looks like, without following,
     pressing or downloading anything."""
-    report = {"pages": [], "responses": [], "mapped": False}
+    report = {"pages": [], "responses": [], "mapped": True}
     try:
         page.wait_for_timeout(dwell_ms)
     except Exception:
