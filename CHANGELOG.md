@@ -9,6 +9,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Get new on the accounts list keeps the dates you chose (#330, thanks
+  @jpfieber).** With One year and 2026 chosen, the Get new button on the
+  accounts list still read every year back to 2015, because only the button
+  on the account's own page read the dates. The list's Get new, and the
+  summary's for one account, now always ask for the dates you last chose, as
+  they stand when you press it, after a stop or with a gap too. Continue, a
+  gap's own Look for them, a Get new for all and a retry after signing in
+  are as they were. Where older years are known to be unfinished and you
+  have chosen dates, the account says that Get new for all years reads them.
+
 ## [0.77.0] - 2026-12-14
 
 comdirect reads its PostBox, built from a tester's recording, asking for
