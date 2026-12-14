@@ -1861,3 +1861,13 @@ def test_a_failed_download_again_in_a_pilot_moves_on_though_a_saved_copy_holds(
     own.answers[PATH + IDS["one"]] = (404, {"Content-Type": "text/html"}, b"<p>weg</p>")
     comdirect_docs.main(["--config", cfg, "--pilot", "--redownload"])
     assert _asked_ids(own) == [IDS["one"], IDS["one"], IDS["two"]]
+
+
+def test_a_menu_button_whose_label_says_unread_leaves_a_row_read(open_page):
+    """The row's menu button says what it offers, not what the row is, so
+    its label is never read for unread (review of the mutation run)."""
+    html = row("one").replace('aria-label="Auswahl öffnen"',
+                              'aria-label="Optionen, als ungelesen markieren"')
+    page = open_page(Served(page_html(html, row("two"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport one",
+                                                                  "Finanzreport two"]
