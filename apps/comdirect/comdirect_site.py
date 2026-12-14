@@ -326,13 +326,33 @@ _COUNTED = re.compile(r"(?<![\d.,])(%s)\s*(?:[^\W\d_]+\s+)?(?:dokument\w*|docume
                       r"mitteilung\w*|eintr(?:ä|ae)g\w*|entry|entries|items?|treffer|results?)\b"
                       % _COUNT, re.I)
 # The words of the list's own table around its rows, its caption and foot.
-_TABLE_WORDS_JS = r"""(sel) => {
+# The PostBox around its table, the page's main part, or else its form, or
+# else the table itself.
+_REGION = "t => t.closest('main') || t.closest('form') || t"
+# The shown words of that part outside every document row, its headings,
+# the table's caption and foot among them.
+_REGION_WORDS_JS = r"""(sel) => {
   const row = document.querySelector(sel);
   const table = row && row.closest('table');
   if (!table) return '';
-  return Array.from(table.querySelectorAll('caption, tfoot'))
-    .map(el => el.innerText || '').join(' ');
+  const region = (""" + _REGION + r""")(table);
+  const out = [];
+  const walk = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const p = n.parentElement;
+    if (!p || p.closest(sel) || p.closest('script, style, template, noscript')) continue;
+    if (p.checkVisibility && !p.checkVisibility({visibilityProperty: true})) continue;
+    out.push(n.data);
+  }
+  return out.join(' ');
 }"""
+# A number of documents written after its word, "Dokumente (45)" or
+# "Dokumente: 45".
+_COUNTED_AFTER = re.compile(r"(?:dokument\w*|documents?|nachricht\w*|messages?|mitteilung\w*|"
+                            r"eintr(?:ä|ae)g\w*|entry|entries|items?|treffer|results?)"
+                            r"\s*[:(]?\s*(%s)(?![\d.,]\d)" % _COUNT, re.I)
+# A pager that says the list is its one page.
+_ONE_PAGE = re.compile(r"\b(?:seite|page)\s+1\s+(?:von|of)\s+1(?!\d)", re.I)
 # What may follow a total read whole: the end of the words, or a word that
 # is no number. "1,234", "1.23" or "9 00" are numbers this app does not read.
 _COUNT_ENDS = re.compile(r"\s*(?:$|[.,](?!\d)|[^\d\s.,\u00a0\u2009\u202f])")
@@ -358,7 +378,7 @@ DATE = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4})$")
 # Every row the selector finds, in its order, with what this app reads of
 # it. Nothing is changed on the page. A cell or a panel that is not shown is
 # not read.
-_ROWS_JS = r"""(sel) => {
+_ROWS_JS = (r"""(sel) => {
   const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
     && getComputedStyle(el).visibility !== 'hidden';
   const all = Array.from(document.querySelectorAll(sel));
@@ -399,7 +419,15 @@ _ROWS_JS = r"""(sel) => {
     const found = own('a[href]').filter(a => a !== link && /\/id\//.test(new URL(a.href).pathname));
     const addresses = found.map(a => a.href);
     // One the page has turned off, or set aside, is never asked for.
-    const turnedOff = found.some(a => a.closest('[aria-disabled="true"], [disabled], [hidden], [inert]'));
+    // So is one whose row menu, the button that opens its panel, is.
+    const off = '[aria-disabled="true"], [disabled], [hidden], [inert]';
+    const turnedOff = found.some(a => a.closest(off)) || menus.some(b => b.closest(off));
+    // A word for unread written in the title link, a badge in it, that its
+    // own label and title do not hold, so a title "Neu: ..." is no mark.
+    const said = link ? ((link.getAttribute('aria-label') || '') + ' ' +
+                         (link.getAttribute('title') || '')) : '';
+    const inTitle = link ? ((link.innerText || '').match(/\b(ungelesen|unread|neu|new)\b/gi) || [])
+      .some(w => !new RegExp('\\b' + w + '\\b', 'i').test(said)) : false;
     const isShown = shown(row);
     if (isShown && !tables.includes(row.closest('table'))) tables.push(row.closest('table'));
     return {index, shown: isShown, links: links.length,
@@ -407,7 +435,7 @@ _ROWS_JS = r"""(sel) => {
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
             // the title, a status cell's "Ungelesen" among them.
-            marked: /\b(ungelesen|unread|neu|new)\b/i.test(words + ' ' + text + ' ' + beside.join(' ')) ||
+            marked: /\b(ungelesen|unread|neu|new)\b/i.test(words + ' ' + text + ' ' + beside.join(' ')) || inTitle ||
               /(^|[\s_-])(unread|ungelesen|unseen|new|neu)([\s_-]|$)/i.test(classes),
             titleHref, addresses, turnedOff,
             // The heaviest the title is drawn, its words in a strong or a
@@ -431,8 +459,14 @@ _ROWS_JS = r"""(sel) => {
     for (const body of Array.from(table.tBodies))
       for (const r of Array.from(body.rows))
         if (!listed.has(r) && shown(r)) strays++;
-  return {rows, tables: tables.length + dated.size, strays};
-}""" % {"title": repr(TITLE_LINK), "menu": repr(ROW_MENU)}
+  // A list still loading, said by aria-busy or a loading mark in or
+  // around it.
+  const region = tables.length ? (""" + _REGION + r""")(tables[0]) : null;
+  const busy = !!region && (!!region.closest('[aria-busy="true"]') || Array.from(
+    region.querySelectorAll('[aria-busy="true"], [role="progressbar"], [class*="spinner" i], ' +
+                            '[class*="loading" i]')).some(shown));
+  return {rows, tables: tables.length + dated.size, strays, busy};
+}""") % {"title": repr(TITLE_LINK), "menu": repr(ROW_MENU)}
 
 # How many listed rows the last read left aside, by why. Counts only.
 _left = {"unread": 0}
@@ -469,6 +503,30 @@ def _read_rows(page) -> dict:
     return seen
 
 
+# The pause between two reads of a list that is settling.
+SETTLE_MS = 500
+
+
+def _settled_rows(page) -> dict:
+    """The rows once three reads half a second apart agree and nothing says
+    the list is still loading, as ING's Postbox waits, or a stop after
+    about ten seconds."""
+    last, steady = None, 0
+    for _ in range(20):
+        try:
+            seen = _read_rows(page)
+        except Exception:
+            raise ListStopped("The comdirect PostBox could not be read.",
+                              guard="rows_unreadable") from None
+        now = (len(seen["rows"]), seen["hidden"], seen["strays"], bool(seen.get("busy")))
+        steady = steady + 1 if now == last else 0
+        if steady >= 2 and not now[3]:
+            return seen
+        last = now
+        page.wait_for_timeout(SETTLE_MS)
+    raise ListStopped("The comdirect PostBox is still loading.", guard="list_still_loading")
+
+
 def _shows_more(page, shown: int) -> bool:
     """True when the page shows a pager, a control for more rows outside a
     document row, in the table's foot or a row of its own as much as around
@@ -490,11 +548,13 @@ def _shows_more(page, shown: int) -> bool:
         # A page whose words cannot be read cannot say it is whole.
         return True
     try:
-        table = page.evaluate(_TABLE_WORDS_JS, ROWS)
+        region = page.evaluate(_REGION_WORDS_JS, ROWS)
     except Exception:
         return True
+    # Around the list, every number must be a count of exactly the rows
+    # shown, or say the list is its one page. Anything else fails closed.
     return not _counts_whole(text, shown, _OF_A_NUMBER, _SLASHED) \
-        or not _counts_whole(table, shown, re.compile(r"\d"))
+        or not _counts_whole(region, shown, re.compile(r"\d"))
 
 
 def _counts_whole(text: str, shown: int, *loose) -> bool:
@@ -505,11 +565,11 @@ def _counts_whole(text: str, shown: int, *loose) -> bool:
     totals = list(OF_TOTAL.finditer(text))
     # A number of documents beside no count read whole, "45 Dokumente",
     # must be the rows shown.
-    counted = [m for m in _COUNTED.finditer(text)
+    counted = [m for pattern in (_COUNTED, _COUNTED_AFTER) for m in pattern.finditer(text)
                if not any(t.start() <= m.start() < t.end() for t in totals)]
     if any(int(re.sub(r"\D", "", m.group(1))) != shown for m in counted):
         return False
-    whole = totals + counted
+    whole = totals + counted + list(_ONE_PAGE.finditer(text))
     if any(not any(t.start() <= m.start() < t.end() for t in whole)
            for pattern in loose for m in pattern.finditer(text)):
         return False
@@ -537,13 +597,7 @@ def list_documents(page) -> List[dict]:
     if not is_safe_url(page.url or "") or looks_signed_out(page):
         raise ListStopped("Open the PostBox in the signed-in comdirect window.",
                           guard="postbox_not_signed_in")
-    try:
-        seen = _read_rows(page)
-    except Exception:
-        seen = None
-    if seen is None:
-        raise ListStopped("The comdirect PostBox could not be read.",
-                          guard="rows_unreadable")
+    seen = _settled_rows(page)
     rows = seen["rows"]
     if not rows:
         raise ListStopped("No comdirect PostBox rows were found on the open page.",
@@ -684,6 +738,11 @@ def document_address(href: str) -> str:
     return found.group(1)
 
 
+# What download_document gives for a row that looks unread when its turn
+# comes, left for the person.
+LEFT_UNREAD = "left unread"
+
+
 def _stop(message: str, guard: str):
     return ListStopped(message, guard=guard)
 
@@ -706,7 +765,8 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
         raise _stop("A comdirect row's title or date changed since it was listed.",
                     "document_changed")
     if row["unread"]:
-        raise _stop("A comdirect document now looks unread.", "document_unread")
+        # Left for the person, as the list leaves it, with nothing recorded.
+        return LEFT_UNREAD
     # A file is never written over. The caller names a path no file has.
     if os.path.exists(path):
         raise _stop("A file is already where the document would be saved.",
@@ -724,7 +784,9 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
             raise _stop("comdirect refused the document. Sign in again and open the "
                         "PostBox.", "download_refused")
         if status != 200:
-            raise _stop("comdirect did not answer the document.", "download_status_not_ok")
+            # This document only, which the next run asks for again.
+            log.info("the document was answered with status %s", status)
+            return False
         if kind in ("text/html", "application/xhtml+xml"):
             raise _stop("comdirect answered the document with a page, perhaps its "
                         "sign-in page.", "download_was_a_page")
@@ -739,8 +801,9 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
             raise _stop("comdirect's answer was not a PDF.", "download_not_a_pdf")
     except ListStopped:
         raise
-    except Exception:
-        raise _stop("The document could not be asked for.", "download_failed") from None
+    except Exception as e:
+        log.info("the document could not be asked for (%s)", type(e).__name__)
+        return False
     finally:
         if response is not None:
             try:

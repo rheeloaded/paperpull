@@ -42,8 +42,8 @@ How the app holds to that:
 - **The document's address.** Among each row's links but its title, the
   one whose path has `/id/` in it, chosen by its address and never by its
   words. A row with none, or with two, or one the page has turned off
-  (inside anything `aria-disabled`, `disabled`, `hidden` or `inert`),
-  stops the list. The address must be `https`, on `kunde.comdirect.de`
+  (inside anything `aria-disabled`, `disabled`, `hidden` or `inert`, or
+  whose row menu button is), stops the list. The address must be `https`, on `kunde.comdirect.de`
   exactly with no user or port, the recording's path shape ending in
   `/id/` and the id, and the one query parameter of the recording's shape,
   named alike in every row, and nothing else. Any other stops the list,
@@ -54,9 +54,11 @@ How the app holds to that:
   Otherwise the address is the source. No two rows may share an id. The
   list is read again before each document, and a row whose title or date
   changed since it was listed stops the run.
-- **The answer.** A redirect, a refusal (401 or 403), any other status
-  than 200, a page (comdirect's sign-in page, say) or anything that is not
-  a PDF stops the run, and the failure file names which. An answer that
+- **The answer.** A redirect, a refusal (401 or 403), a page
+  (comdirect's sign-in page, say) or anything that is not a PDF stops the
+  run, and the failure file names which. Any other status, a 503 say, or
+  no answer at all, fails that document alone, and the next run or Resume
+  asks for it again. An answer that
   says it is larger than 100 MB is refused before it is read into
   PaperPull. The file is never written over one already there.
 - **Which cell holds the date.** A row is taken only when its shown cells
@@ -69,18 +71,25 @@ How the app holds to that:
 - **How an unread document looks.** Downloading one may mark it read. A
   row whose label, title or image text outside its buttons and links, or
   whose shown words beside the title link (a status cell's "Ungelesen", a
-  "Neu" badge next to the title), or whose class says unread or new, or whose title is drawn bold
+  "Neu" badge next to the title), or a word for unread in the title link
+  that its own label does not hold (a badge inside it), or whose class
+  says unread or new, or whose title is drawn bold
   (semibold or heavier), waits until you open it at comdirect, and is
-  counted. A row that looks read is not proven read, so a first Pilot is
+  counted. A row that looks unread when its turn comes is left the same
+  way, with nothing recorded against it. A row that looks read is not
+  proven read, so a first Pilot is
   best on a PostBox whose documents you have all opened.
 - **A further page, or a list of one period only.** A PostBox showing a
   pager, a control for more rows or a Weiter, Nächste or Next link, a link
   marked as leading to the next page, or a second table with dates in it,
   stops the list. So does any count that is not exactly the rows shown,
-  "1 - 10 von 45", "1–10 / 45" or "45 Dokumente" anywhere on the page,
-  any number after von or of, or two numbers with a slash, that is not
-  such a count, and any number in the table's foot or caption that is not
-  one. A date filter that shows fewer
+  "1 - 10 von 45", "1–10 / 45", "45 Dokumente" or "Dokumente (45)"
+  anywhere on the page, any number after von or of, or two numbers with a
+  slash, that is not such a count, and any number at all in the PostBox's
+  part of the page, around the table, that is neither such a count nor
+  "Seite 1 von 1". The list is read once three reads half a second apart
+  agree, and one marked as still loading (`aria-busy`, a progress bar or
+  a loading mark) stops after about ten seconds. A date filter that shows fewer
   documents without any of these cannot be seen, so check that the PostBox
   shows everything you want before a run.
 - **The document's kind.** Read from its title by `document_rules.json`.

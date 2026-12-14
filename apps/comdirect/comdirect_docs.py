@@ -352,17 +352,25 @@ class App:
             return False
         return True
 
-    def _record_document(self, d: dict) -> int:
-        """Record one listed document and return 1 if it is new."""
+    def _kind(self, d: dict):
+        """A listed document's title, kind, summary and confidence, or None
+        when the config does not want it, as Discover and Diagnose read it."""
         title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Statement"
         if doc_types.should_skip(title, self.rules):
-            self.stats["skipped_out_of_scope"] += 1
-            return 0
+            return None
         category, summary, confidence = doc_types.classify_document(title, self.rules)
         category = KINDS.get(summary, category)
         if not doc_types.wanted(category, self.config):
+            return None
+        return title, category, summary, confidence
+
+    def _record_document(self, d: dict) -> int:
+        """Record one listed document and return 1 if it is new."""
+        kind = self._kind(d)
+        if kind is None:
             self.stats["skipped_out_of_scope"] += 1
             return 0
+        title, category, summary, confidence = kind
         doc = Document(title=title, category=category, summary=summary,
                        date=(d.get("date") or "").strip(), confidence=confidence,
                        account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
@@ -401,7 +409,8 @@ class App:
         docs = [d for d in docs if self._in_scope(d)]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
-        return docs[:limit] if limit else docs
+        # A limit of none or less is no limit.
+        return docs[:limit] if limit and limit > 0 else docs
 
     def _leave_by_hand(self, doc: Document) -> None:
         """A document whose title reads like an account action, left for the
@@ -510,6 +519,12 @@ class App:
         saved = site.download_document(page, doc.title, doc.date, out_path,
                                        occurrence=doc.occurrence, account=doc.account,
                                        document_id=doc.document_id)
+        if saved == site.LEFT_UNREAD:
+            # Unread now, so left for the person as the list leaves it, with
+            # nothing recorded against it.
+            self.stats["left_unread"] = self.stats.get("left_unread", 0) + 1
+            print("  Shown as unread now, so it waits until you open it at comdirect.")
+            return
         if not saved:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
@@ -599,7 +614,7 @@ class App:
         self.cmd_discover()
         # --max-docs takes fewer, so a first try can be one document.
         limit = self.config.get("pilot_count", 5)
-        if self.args.max_docs:
+        if self.args.max_docs and self.args.max_docs > 0:
             limit = min(limit, self.args.max_docs)
         docs = self._select(limit=limit)
         if not docs:
@@ -809,9 +824,10 @@ class App:
                 # The kinds and years a run asks for, from the same config and
                 # command line, so a report lists what a run lists
                 # (test_every_diagnose_lists_as_its_discover_does).
-                info["collected"] = len(site.collect_documents(
+                # Of the kinds the config wants, as Discover records them.
+                info["collected"] = len([d for d in site.collect_documents(
                     page, keep=scope.period_filter(self.args, self.config),
-                    config=self.config))
+                    config=self.config) if self._kind(d) is not None])
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
                 # report made on a sign-in page reads as one that collected

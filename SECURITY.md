@@ -150,7 +150,8 @@ The `.gitignore` already blocks all of the following. Do not override it.
     user or port, the recorded path ending in `/id/` and the row's own id,
     and one query parameter of the recorded shape, named alike in every
     row. The recording keeps that name only as its shape, so the exact name
-    is unverified. A link the page turned off stops the list. It follows no
+    is unverified. A link the page turned off, or whose row menu button it
+    turned off, stops the list. It follows no
     redirect, and keeps the answer only when it is a whole PDF, checked
     for a file already there before it is asked for. Playwright's driver
     holds the whole answer before PaperPull sees it, whatever its declared

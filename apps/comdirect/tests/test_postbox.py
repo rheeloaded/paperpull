@@ -108,6 +108,12 @@ class Served:
         return route.fulfill(content_type="text/html; charset=utf-8", body=self.html)
 
 
+@pytest.fixture(autouse=True)
+def quick_settle(monkeypatch):
+    # A made-up list is drawn at once, so its reads need no long pause.
+    monkeypatch.setattr(site, "SETTLE_MS", 20)
+
+
 @pytest.fixture(scope="module")
 def playwright():
     with sync_api.sync_playwright() as started:
@@ -467,7 +473,6 @@ def test_a_document_is_asked_for_once_at_its_address_and_saved(servers, tmp_path
     (301, {"Location": "/itx/anmelden"}, b"", "download_redirected"),
     (403, {"Content-Type": "text/html"}, b"<p>Nein</p>", "download_refused"),
     (401, {}, b"", "download_refused"),
-    (500, {"Content-Type": "application/pdf"}, PDF, "download_status_not_ok"),
     (200, {"Content-Type": "text/html; charset=utf-8"}, b"<form><input type=password>",
      "download_was_a_page"),
     (200, {"Content-Type": "application/octet-stream"}, PDF, "download_not_a_pdf"),
@@ -609,7 +614,7 @@ def test_a_list_that_cannot_be_read_again_stops_the_run(open_page, tmp_path, mon
 
     def read(p):
         calls.append(1)
-        if len(calls) > 1:
+        if len(calls) > 3:
             raise RuntimeError("Target page, context or browser has been closed")
         return own(p)
     monkeypatch.setattr(site, "_read_rows", read)
@@ -768,3 +773,133 @@ def test_diagnose_with_two_real_postbox_tabs_writes_its_guard(two_postbox_tabs, 
     diagnostics = tmp_path / "out" / "Diagnostics"
     info = json.loads((diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
     assert info["stopped"]["facts"] == {"multiple_postbox_tabs": True}
+
+
+# -- the review of 43cc4ebe ---------------------------------------------------------------
+
+@pytest.mark.parametrize("off", ["disabled", 'aria-disabled="true"', "hidden", "inert"])
+def test_a_row_menu_the_page_turned_off_stops_the_list(open_page, asked, off):
+    html = row("one").replace('role="combobox"', 'role="combobox" ' + off, 1)
+    page = open_page(Served(page_html(html)))
+    _stops(page, "document_address_turned_off")
+    assert asked == []
+
+
+def test_an_unread_word_in_the_title_link_makes_a_row_unread(open_page):
+    page = open_page(Served(page_html(
+        row("one", title_html='Finanzreport one <span class="tag">Neu</span>'),
+        row("two", title="Neue Kontoinformation"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Neue Kontoinformation"]
+
+
+@pytest.mark.parametrize("after", ["<h2>Dokumente (45)</h2>", "<h2>Dokumente: 45</h2>",
+                                   "<p>(45)</p>", "<p>Postfach 45</p>"])
+def test_any_number_around_the_list_but_its_own_count_stops_it(open_page, after):
+    page = open_page(Served(page_html(row("one"), row("two"), after=after)))
+    _stops(page, "further_page_shown")
+
+
+@pytest.mark.parametrize("after", ["<h2>Dokumente (2)</h2>", "<p>Seite 1 von 1</p>"])
+def test_a_count_after_its_word_or_a_one_page_pager_lets_the_list_be_read(open_page, after):
+    page = open_page(Served(page_html(row("one"), row("two"), after=after)))
+    assert len(site.list_documents(page)) == 2
+
+
+@pytest.mark.parametrize("after", ['<div aria-busy="true"></div>',
+                                   '<div class="loading-spinner">…</div>'])
+def test_a_list_still_loading_stops(open_page, after):
+    page = open_page(Served(page_html(row("one"), after=after)))
+    _stops(page, "list_still_loading")
+
+
+def test_a_row_drawn_late_is_waited_for(open_page, monkeypatch):
+    monkeypatch.setattr(site, "SETTLE_MS", 500)
+    late = json.dumps(row("two"))
+    html = page_html(row("one"), after="<script>setTimeout(() => document.querySelector("
+                     "'tbody').insertAdjacentHTML('beforeend', %s), 700)</script>" % late)
+    page = open_page(Served(html))
+    assert len(site.list_documents(page)) == 2
+
+
+KIND_TITLES = {
+    "Kreditkartenabrechnung": "Kreditkartenabrechnung", "Depotauszug": "Depotauszug",
+    "Wertpapierabrechnung Kauf": "Wertpapierabrechnung Kauf",
+    "Wertpapierabrechnung Verkauf": "Wertpapierabrechnung Verkauf",
+    "Wertpapierabrechnung": "Wertpapierabrechnung", "Ertragsabrechnung": "Ertragsabrechnung",
+    "Kapitalmassnahme": "Kapitalmaßnahme", "Sparplanabrechnung": "Sparplanabrechnung",
+    "Kosteninformation": "Kosteninformation", "Vertragsinformation": "Sonderbedingungen",
+    "Preis- und Leistungsverzeichnis": "Preis- und Leistungsverzeichnis",
+    "Vollmacht": "Vollmacht",
+    "Informationsbogen Einlagensicherung": "Informationsbogen Einlagensicherung",
+    "Mitteilung": "Mitteilung",
+}
+
+
+def test_every_kind_has_a_title_here():
+    assert sorted(KIND_TITLES) == sorted(comdirect_docs.KINDS)
+
+
+@pytest.mark.parametrize("summary", sorted(comdirect_docs.KINDS))
+def test_each_kind_is_discovered_with_only_its_own_category_wanted(open_page, tmp_path,
+                                                                   monkeypatch, summary):
+    kind = comdirect_docs.KINDS[summary]
+    page = open_page(Served(page_html(row("one", title=KIND_TITLES[summary]))))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = _config(tmp_path, document_types=[kind])
+    assert comdirect_docs.main(["--config", str(cfg), "--discover"]) == 0
+    records = json.loads(next((tmp_path / "out").rglob("discovery*.json"))
+                         .read_text(encoding="utf-8"))
+    found = [r for r in records.values() if isinstance(r, dict) and r.get("title")]
+    assert [(r["summary"], r["category"]) for r in found] == [(summary, kind)]
+
+
+def test_a_row_unread_when_its_turn_comes_is_left_with_nothing_recorded(servers, tmp_path,
+                                                                        monkeypatch):
+    start, own, other = servers
+    pages = {"now": start(page_html(row("one")))}
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: pages["now"])
+    cfg = str(_config(tmp_path))
+    assert comdirect_docs.main(["--config", cfg, "--discover"]) == 0
+    pages["now"] = start(page_html(row("one", unread=True)))
+    assert comdirect_docs.main(["--config", cfg, "--resume", "--yes"]) == 0
+    assert _asked_ids(own) == []
+    progress = tmp_path / "out" / "progress.json"
+    assert not progress.exists() or json.loads(progress.read_text(encoding="utf-8")) == {}
+
+
+def test_a_document_the_bank_cannot_give_now_fails_alone_and_resume_takes_it(
+        servers, tmp_path, monkeypatch):
+    start, own, other = servers
+    own.answers[PATH + IDS["one"]] = (503, {"Content-Type": "text/plain"}, b"busy")
+    page = start(page_html(row("one"), row("two")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = str(_config(tmp_path))
+    assert comdirect_docs.main(["--config", cfg, "--all", "--yes"]) == 1
+    assert sorted(_asked_ids(own)) == sorted([IDS["one"], IDS["two"]])
+    del own.answers[PATH + IDS["one"]]
+    assert comdirect_docs.main(["--config", cfg, "--resume", "--yes"]) == 0
+    assert _asked_ids(own)[-1] == IDS["one"]
+    assert len(list((tmp_path / "out").rglob("*.pdf"))) == 2
+
+
+@pytest.mark.parametrize("max_docs", ["0", "-1"])
+def test_a_pilot_takes_no_more_than_its_count_whatever_max_docs_says(servers, tmp_path,
+                                                                      monkeypatch, max_docs):
+    start, own, other = servers
+    page = start(page_html(row("one"), row("two", date="01.07.2026"),
+                           row("three", date="02.07.2026")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = str(_config(tmp_path, pilot_count=1))
+    assert comdirect_docs.main(["--config", cfg, "--pilot", "--max-docs", max_docs]) == 0
+    assert len(_asked_ids(own)) == 1
+
+
+def test_diagnose_counts_only_the_kinds_discover_would_list(open_page, tmp_path, monkeypatch):
+    page = open_page(Served(page_html(row("one"))))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: {"pages": [], "mapped": True})
+    cfg = _config(tmp_path, document_types=[comdirect_docs.doc_types.TAX])
+    assert comdirect_docs.main(["--config", str(cfg), "--diagnose"]) == 0
+    info = json.loads((tmp_path / "out" / "Diagnostics" / "diagnose-documents.json")
+                      .read_text(encoding="utf-8"))
+    assert info["collected"] == 0 and info["postbox"]["rows"] == 1
