@@ -325,7 +325,7 @@ def collect_cards(page, purchase_type: str = "") -> List[RawCard]:
     try:
         raw = page.evaluate(_COLLECT_ROWS_JS, FALLBACK["row"]) or []
     except Exception as e:
-        log.warning("Row collection failed: %s", e)
+        log.warning("Row collection failed: %s", type(e).__name__)
         raw = []
     return [RawCard(text=r.get("text") or "", links=r.get("links") or []) for r in raw]
 
@@ -430,7 +430,7 @@ def fetch_receipt_bytes(page, url: str) -> Optional[bytes]:
     try:
         out = _fetch_with_status(page, url)
     except Exception as e:
-        log.info("fetch of %s failed: %s", url[:80], e)
+        log.info("receipt fetch failed (%s)", type(e).__name__)
         return None
     if not out.get("b64"):
         return None
@@ -530,7 +530,7 @@ def isolate_receipt(page) -> bool:
     try:
         ok = bool(page.evaluate(_ISOLATE_JS))
     except Exception as e:
-        log.warning("Receipt isolation failed: %s", e)
+        log.warning("Receipt isolation failed: %s", type(e).__name__)
         return False
     if ok:
         page.wait_for_timeout(300)

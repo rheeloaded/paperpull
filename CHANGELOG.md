@@ -128,7 +128,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   address or words from the page. A test
   keeps the list of apps that still pass error text to their logs from
   growing. Twenty-four more apps now name only the kind of an error in their logs
-  too.
+  too. Eleven more (FedEx, Gap, GitHub, Golden 1, Hanseatic, Home Depot, ING,
+  IRS, Kaiser, Kroger, Lowe's) name only the kind of an error in their logs too.
 
 - **Cloudflare no longer stops the whole run at an invoice of an unknown
   billing source (#297).** One invoice row whose billing source was neither

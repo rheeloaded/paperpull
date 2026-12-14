@@ -199,10 +199,10 @@ class PricingCsvFile(CsvFile):
     def _say_unknown(self) -> None:
         if not self._said_unknown:
             self._said_unknown = True
-            print("  ! %s has columns this version of the Kroger app never wrote, or a line it "
-                  "cannot read, so it is left as it is and new rows are kept beside it, in %s. "
-                  "Put back the file from a copy in Backups, or move it away, and they go in "
-                  "on the next run." % (self.path.name, self.waiting_path.name), flush=True)
+            print("  ! The purchases CSV has columns this version of the Kroger app never wrote, "
+                  "or a line it cannot read, so it is left as it is and new rows are kept "
+                  "beside it in the waiting file. Put back the file from a copy in Backups, "
+                  "or move it away, and they go in on the next run.", flush=True)
 
     def _try_upgrade(self) -> None:
         """The upgrade, tried once in a run. A failed try is not made again

@@ -432,7 +432,7 @@ class App:
             try:
                 listed = site.answers_its_list(page)
             except (site.SessionExpired, site.ListStopped) as e:
-                log.info("the Postbox list did not answer: %s", e)
+                log.info("the Postbox list did not answer: %s", type(e).__name__)
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run --login.")
         elif site.looks_signed_out(page):
@@ -561,13 +561,13 @@ class App:
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
         except site.SessionExpired as e:
-            log.info("the list answered as signed out: %s", e)
+            log.info("the list answered as signed out: %s", type(e).__name__)
             self.session_ended()
         except site.ListStopped as stop:
             # Nothing of this listing is recorded, and the listing stays
             # noted as one that stopped, so neither this run nor a Resume
             # calls it whole.
-            print(f"\n!! The ING list could not be read whole, since {stop}.")
+            print("\n!! The ING list could not be read whole.")
             print("   Nothing from this listing is recorded, and this run stops rather than")
             print("   call the list read. Look at the browser window, then run it again.")
             self.write_failure("read the documents list", "the list stopped partway",
@@ -765,7 +765,7 @@ class App:
                 # run stops here, with nothing recorded against this one.
                 self.list_changed(stop)
             except Exception as e:
-                log.exception("Failed on %s", self._shown_key(doc))
+                log.error("Document download failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -914,7 +914,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print("  Saved.")
 
     # -- records -----------------------------------------------------------
 

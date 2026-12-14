@@ -377,7 +377,7 @@ class App:
         except site.ListStopped as e:
             listing.read_again_stopped(self, str(e))
         except site.SessionExpired as e:
-            print(f"\n!! {e}")
+            print(f"\n!! Hanseatic Bank answered as signed out ({type(e).__name__}).")
             self.stats["session_expired"] = 1
             raise SystemExit(2) from e
         # Rows that nothing tells apart are taken by none, and the rest of
@@ -480,7 +480,7 @@ class App:
             except site.ListStopped as e:
                 listing.read_again_stopped(self, str(e))
             except site.SessionExpired as e:
-                print(f"\n!! {e}")
+                print(f"\n!! Hanseatic Bank answered as signed out ({type(e).__name__}).")
                 self.stats["session_expired"] = 1
                 raise SystemExit(2) from e
             except pressing.Stop:
@@ -497,7 +497,7 @@ class App:
         Resume lists nothing, so it is counted here."""
         if not getattr(self, "_listed", False):
             self.stats["alike"] = self.stats.get("alike", 0) + 1
-        print(f"  !! The Postbox entry dated {doc.date} {e}, so it is not "
+        print(f"  !! The Postbox entry dated {doc.date} ({type(e).__name__}), so it is not "
               "opened. Save it by hand from the Postbox.")
 
     def download_one(self, page, doc: Document, filename: str):
@@ -584,7 +584,7 @@ class App:
             self.write_failure('check the saved pdf', 'the pdf does not print its row date')
             self.stats["manual_review"] += 1
             print("  !! The PDF does not print the date its Postbox entry shows, so it may "
-                  f"not be that document. It is moved to Manual Review as {quarantine.name}.")
+                  "not be that document. It is moved to Manual Review.")
             return
 
         doc.pdf_size, doc.pdf_pages = result.size_bytes, result.page_count
@@ -607,7 +607,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print("  Saved.")
 
     # -- downloads that came unasked ----------------------------------------
 
@@ -663,9 +663,9 @@ class App:
         self._record(doc, State.FAILED, notes=SAME_FILE)
         self._write_row(doc, "Set aside", "Needs Manual Review")
         self.stats["manual_review"] += 1
-        print(f"  !! This download is byte for byte the file of another document, so it "
-              f"may be a late copy of that one. It is moved to Manual Review as "
-              f"{aside.name}, and the next run takes this document again.")
+        print("  !! This download is byte for byte the file of another document, so it "
+              "may be a late copy of that one. It is moved to Manual Review, and the "
+              "next run takes this document again.")
 
     def _catcher(self, page):
         """This run's catcher for the tab, made once. A run listens for one
@@ -707,7 +707,7 @@ class App:
                      notes="Set aside, a second download came after it was saved")
         self._write_row(doc, "Set aside", "Needs Manual Review")
         self.stats["manual_review"] += 1
-        print(f"\n  !! A download came after {aside.name} was saved that no open was "
+        print("\n  !! A download came after a file was saved that no open was "
               "waiting for, so that file may hold another document. It is moved to "
               "Manual Review, and the next run takes the document again.")
 
@@ -1001,7 +1001,7 @@ class App:
         try:
             site.await_approval(page)
         except site.SessionExpired as e:
-            print(f"\n!! {e}")
+            print(f"\n!! Hanseatic Bank answered as signed out ({type(e).__name__}).")
             raise SystemExit(NOTHING_RECORDED) from e
         if record_session(page, site, self.paths.diagnostics,
                           provider='Hanseatic Bank',

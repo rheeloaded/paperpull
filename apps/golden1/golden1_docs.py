@@ -542,7 +542,7 @@ class App:
             return changed
         except OSError as e:
             log.info("the index could not take the carried titles yet, "
-                     "the next Discover tries again: %s", e)
+                     "the next Discover tries again: %s", type(e).__name__)
             return 0
 
     def _retire_unlisted(self, docs) -> int:
@@ -764,7 +764,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -902,7 +902,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print("  Saved.")
 
     # -- records -----------------------------------------------------------
 

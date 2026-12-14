@@ -489,6 +489,18 @@ class App:
                                         "title": title, "summary": summary}, save=False)
         return 0
 
+    def _discover_list_stopped(self, stop: site.ListStopped) -> None:
+        """Keep documents read before the list stopped; then end the run."""
+        partial = list(stop.docs)
+        for r in partial:
+            self._record_rawdoc(r, site.BILLING_URL)
+        self.discovery.save()
+        print("\n!! The IRS document lists stopped partway.")
+        print(f"   The {len(partial)} document(s) listed before it stopped are kept,")
+        print("   and this run stops rather than call the list read. Run it again.")
+        self.write_failure("read the documents list", "the list stopped partway")
+        raise SystemExit(1)
+
     def cmd_discover(self, quiet: bool = False) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
@@ -501,24 +513,17 @@ class App:
         # rather than a prompt to sign in again.
         self.check_session(page)
         try:
-            docs = site.collect_download_docs(page, notices=self._reads_notices())
+            collected = site.collect_download_docs(page, notices=self._reads_notices())
         except site.SessionExpired:
             self.session_ended()
         except site.ListStopped as stop:
             # What was listed is kept, and the listing stays noted as one
             # that stopped, so neither this run nor a Resume calls it whole.
-            for r in stop.docs:
-                self._record_rawdoc(r, site.BILLING_URL)
-            self.discovery.save()
-            print(f"\n!! The IRS document lists stopped partway, since {stop}.")
-            print(f"   The {len(stop.docs)} document(s) listed before it stopped are kept,")
-            print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the documents list", "the list stopped partway")
-            raise SystemExit(1)
-        for r in docs:
+            self._discover_list_stopped(stop)
+        for r in collected:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
         self.discovery.save()
-        log.info("IRS lists: %d documents, %d new", len(docs), n_new)
+        log.info("IRS lists: %d documents, %d new", len(collected), n_new)
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
@@ -741,7 +746,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print("  Saved.")
 
     # -- records -----------------------------------------------------------
 

@@ -454,7 +454,10 @@ class App:
                 self.write_failure("read my documents", "my documents did not answer")
                 # A browser's own message can quote the page, so only the
                 # list's fixed words are said.
-                said = str(stop) if isinstance(stop, site.ListStopped) else site.OPEN_BILL_LIST
+                if isinstance(stop, site.ListStopped):
+                    said = "the document list stopped partway"
+                else:
+                    said = site.OPEN_BILL_LIST
                 print(f"Kaiser Permanente document discovery stopped. {said}")
                 raise SystemExit(0)
             docs = None
@@ -720,7 +723,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print("  Saved.")
 
     # -- records -----------------------------------------------------------
 
