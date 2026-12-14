@@ -139,6 +139,20 @@ class Document:
         return cls(**d)
 
 
+class CountedRequests(Requests):
+    """comdirect's calls as counts only, how many were its own and how
+    many another site's. No address, key or value of an answer is kept, so
+    a name in a background answer, a joint holder's say, can never reach a
+    file a tester sends (review of 2907d960)."""
+
+    def _record(self, response) -> None:
+        try:
+            safe = bool(self._is_safe(response.url or ""))
+        except Exception:
+            safe = False
+        self.counts["provider" if safe else "elsewhere"] += 1
+
+
 class App:
     _journal = None
     _requests = None
@@ -315,19 +329,15 @@ class App:
         print("Sign in, open the PostBox (Postfach, at the top right), keep the window")
         print(f"open, then {after_sign_in()}.")
 
-    def _the_tab(self):
-        """The tab Login and Record read, or a plain stop with exit code 2
-        when two PostBox tabs are open, before anything is read."""
-        try:
-            return self.page()
-        except site.ListStopped as error:
-            print(f"!! {error}")
-            raise SystemExit(2)
-
     def cmd_login(self):
         """Check the browser that was opened for manual sign-in."""
         print("Checking the connection to your comdirect browser...\n")
-        page = self._the_tab()
+        try:
+            page = self.page()
+        except site.ListStopped as error:
+            # Two PostBox tabs, said before anything is read.
+            print(f"!! {error}")
+            raise SystemExit(2)
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
             # No tab of the person's was on the site, so the one this run
             # opened is sent to the sign-in page.
@@ -645,7 +655,10 @@ class App:
             limit = 5
         if self.args.max_docs and self.args.max_docs > 0:
             limit = min(limit, self.args.max_docs)
-        docs = self._select(limit=limit)
+        # Documents already saved are passed before the count is taken, so
+        # one comdirect replaced under an older one's title and date is
+        # reached.
+        docs = [d for d in self._select() if not self._already_done(d)][:limit]
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
@@ -655,7 +668,10 @@ class App:
         # place, so a Pilot is never held on a document comdirect replaced.
         while not self.args.dry_run:
             taken = {d.key for d in docs}
-            more = [d for d in self._select(limit=limit) if d.key not in taken]
+            gone = sum(1 for d in docs if (self.progress.get(d.key) or {}).get("state")
+                       == State.NO_LONGER_LISTED.value)
+            more = [d for d in self._select() if not self._already_done(d)
+                    and d.key not in taken][:limit - (len(docs) - gone)]
             if not more:
                 break
             self.process(more)
@@ -751,8 +767,8 @@ class App:
         Made on first use like the journal, and started at once, because
         it only sees what arrives after it starts listening."""
         if self._requests is None:
-            self._requests = Requests(getattr(self, "_work_page", None),
-                                      getattr(site, "is_safe_url", None))
+            self._requests = CountedRequests(getattr(self, "_work_page", None),
+                                             getattr(site, "is_safe_url", None))
             self._requests.start()
         return self._requests
 
@@ -909,7 +925,13 @@ class App:
         keystroke. The whole thing is in the core."""
         self.stats["mode"] = "record"
         from paperpull_core.recorder import record_session
-        if record_session(self._the_tab(), site, self.paths.diagnostics,
+        try:
+            page = self.page()
+        except site.ListStopped as error:
+            # Two PostBox tabs, said before anything is read.
+            print(f"!! {error}")
+            raise SystemExit(2)
+        if record_session(page, site, self.paths.diagnostics,
                           provider='comdirect',
                           owner=self.config.get("owner", "")) is None:
             raise SystemExit(NOTHING_RECORDED)

@@ -26,15 +26,22 @@ What the recording does not show, and how each is handled:
   - How an unread document looks. A row whose label, class or shown words
     say unread or new, or whose title is drawn bold, is left for the person
     and counted, never asked for. A row that looks read is not proven read.
-  - Whether there is a further page or the list shows a period only. A
-    page that shows a pager, a control for more rows, or any count that is
+  - Whether there is a further page or the list shows a period only.
+    Beside the above, a page that shows a pager, a control for more rows, or any count that is
     not exactly the rows shown, stops the list, as does a way back to an
     earlier page beside no count read whole, and a search or filter field
     with anything in it. A filter that shows less without any of those is
     not something this app can see.
-  - Whether the menu button names its panel by aria-controls. The address
-    is taken only from that panel, so a row whose button names none stops
-    the list, and Diagnose counts the rows that do.
+  - The panel is a dialog beside the menu button, named for an id. The
+    address is taken only from the dialog in the row whose aria-labelledby
+    names the button's id, so a row with no such dialog stops the list, and
+    Diagnose counts the rows that have one.
+  - The query parameter's name, kept only as its shape. Only
+    forceDownload is taken, a guess of that shape, and the link's own
+    words must say it is a download, as a press would be held to.
+  - Whether the PostBox says it is all there. The list is taken only when
+    the page shows a count read whole of exactly its rows, or a pager
+    that says it is the one page, and Diagnose says whether either shows.
   - Whether the title link carries the document's id. When it does, it
     must be the id of the row's document address. Either way no two rows
     may share an id.
@@ -293,7 +300,11 @@ ROW_ID_RE = re.compile(r"/id/([A-Za-z0-9_-]{8,})(?=[/?#]|$)")
 # /id/ and 32 letters and digits, with one query parameter, five letters
 # and Download, whose value is four letters.
 DOCUMENT_PATH_RE = re.compile(r"/[A-Za-z]{3}/[A-Za-z]{11}/[A-Za-z]{15}/id/([A-Za-z0-9]{32})")
-DOCUMENT_QUERY_KEY_RE = re.compile(r"[A-Za-z]{5}Download")
+# The recording keeps the parameter's name only as its shape, five letters
+# and Download. This is the one name taken, a guess of that shape, so a
+# document address named otherwise, orderDownload say, stops the row. It
+# is not verified against the live site (README).
+DOCUMENT_QUERY_KEY = "forceDownload"
 DOCUMENT_QUERY_VALUE_RE = re.compile(r"[A-Za-z]{4}")
 
 # A control that would show more rows or a further page. This app presses
@@ -306,7 +317,8 @@ DOCUMENT_QUERY_VALUE_RE = re.compile(r"[A-Za-z]{4}")
 MORE_WORDS = (r"(?:dokumente|nachrichten|eintr(?:ä|ae)ge|seiten|mitteilungen|"
               r"documents|messages|entries|items)")
 MORE_LABEL = re.compile(
-    r"^\s*(?:(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+" + MORE_WORDS + r")?"
+    r"^\s*(?:(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+\S+){0,3}\s+(?:anzeigen|laden)|"
+    r"(?:mehr|weitere|(?:ä|ae)ltere)(?:\s+" + MORE_WORDS + r")?"
     r"(?:\s+(?:anzeigen|laden))?|"
     r"alle(?:\s+" + MORE_WORDS + r")?\s+(?:anzeigen|laden)|"
     r"(?:load|show)\s+(?:more|older|all)(?:\s+" + MORE_WORDS + r")?|"
@@ -416,6 +428,9 @@ _ROWS_JS = (r"""(sel) => {
     // "Ungelesen" in a cell of its own among them. A control's own words
     // say what it does, "Als ungelesen markieren", not what the row is, so
     // only the title link's are read of those.
+    // A word for unread, its German forms by their stem, "ungelesene" and
+    // "Ungelesene Nachricht" among them, or neu or new as a word.
+    const UNREAD_WORDS = /[a-zäöüß]*(?:ungelesen|unread|unseen)[a-zäöüß]*|\b(?:neu|new)\b/gi;
     const control = 'button, a, [role="button"], [role="link"], [role="combobox"], ' +
       '[role="menuitem"], [role="option"], input, select';
     const words = [row].concat(own('[aria-label], [title], [alt]')
@@ -423,11 +438,15 @@ _ROWS_JS = (r"""(sel) => {
       .map(el => ['aria-label', 'title', 'alt'].map(a => el.getAttribute(a) || '').join(' '))
       .join(' ');
     const titleHref = link ? (link.getAttribute('href') || '') : '';
-    // The panel the row's one menu button controls, named by its
-    // aria-controls and inside the row. A row with two menus has none.
-    const named = menus.length === 1 ? (menus[0].getAttribute('aria-controls') || '') : '';
-    const controlled = named ? document.getElementById(named) : null;
-    const panel = controlled && row.contains(controlled) && !(link && controlled.contains(link)) ? controlled : null;
+    // The panel the row's one menu button opens, as the recording shows
+    // it, a dialog in the row whose aria-labelledby names the button's
+    // id. A row with two menus, or a button with no id, has none, and so
+    // does a row with two such dialogs.
+    const menuId = menus.length === 1 ? (menus[0].id || '') : '';
+    const dialogs = menuId ? own('[role="dialog"][aria-labelledby]').filter(d =>
+      d.getAttribute('aria-labelledby').split(/\s+/).includes(menuId)
+      && !(link && d.contains(link))) : [];
+    const panel = dialogs.length === 1 ? dialogs[0] : null;
     // Every link in that panel whose address has /id/ in its path,
     // whatever its words and shown or not, as the panel is closed. A link
     // to a place on this page is none. Nothing else in the row is looked
@@ -435,6 +454,11 @@ _ROWS_JS = (r"""(sel) => {
     const found = panel ? Array.from(panel.querySelectorAll('a[href]'))
       .filter(a => a !== link && /\/id\//.test(new URL(a.href).pathname)) : [];
     const addresses = found.map(a => a.href);
+    // What the chosen link says it does, its words, label and title, each
+    // held to the same rule a press would be (is_safe_control).
+    const labels = found.length === 1 ? [found[0].textContent || '',
+      found[0].getAttribute('aria-label') || '', found[0].getAttribute('title') || '']
+      .map(t => t.replace(/\s+/g, ' ').trim()) : [];
     // One the page has turned off, or set aside, is never asked for.
     // So is one whose row menu, the button that opens its panel, is.
     const off = '[aria-disabled="true"], [disabled], [hidden], [inert]';
@@ -443,8 +467,8 @@ _ROWS_JS = (r"""(sel) => {
     // own label and title do not hold, so a title "Neu: ..." is no mark.
     const said = link ? ((link.getAttribute('aria-label') || '') + ' ' +
                          (link.getAttribute('title') || '')) : '';
-    const inTitle = link ? ((link.innerText || '').match(/\b(ungelesen|unread|neu|new)\b/gi) || [])
-      .some(w => !new RegExp('\\b' + w + '\\b', 'i').test(said)) : false;
+    const inTitle = link ? ((link.innerText || '').match(UNREAD_WORDS) || [])
+      .some(w => !said.toLowerCase().includes(w.toLowerCase())) : false;
     // An image's alt, a label or a title of anything inside the title
     // link, an icon "Ungelesen" among them. The link's own label and
     // title are the document's title, and are not these.
@@ -465,9 +489,9 @@ _ROWS_JS = (r"""(sel) => {
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
             // the title, a status cell's "Ungelesen" among them.
-            marked: /\b(ungelesen|unread|neu|new)\b/i.test(words + ' ' + text + ' ' + beside.join(' ') + ' ' + inside) || inTitle ||
-              /(^|[\s_-])(unread|ungelesen|unseen|new|neu)([\s_-]|$)/i.test(classes),
-            titleHref, addresses, turnedOff, panel: !!panel,
+            marked: /ungelesen|unread|unseen|\b(neu|new)\b/i.test(words + ' ' + text + ' ' + beside.join(' ') + ' ' + inside) || inTitle ||
+              /ungelesen|unread|unseen|(^|[\s_-])(new|neu)([\s_-]|$)/i.test(classes),
+            titleHref, addresses, turnedOff, panel: !!panel, labels,
             // The heaviest the title is drawn, its words in a strong or a
             // span of their own included.
             weight: link ? Math.max(...[link].concat(Array.from(link.querySelectorAll('*')))
@@ -498,11 +522,39 @@ _ROWS_JS = (r"""(sel) => {
   // A search or filter field around the list that holds anything, typed
   // or set by the page, so the rows may be only what it matched. A row's
   // own fields, tick boxes and buttons are none.
-  const notTyped = /^(hidden|checkbox|radio|button|submit|reset|image|file|password|range|color)$/i;
-  const filtered = !!region && Array.from(region.querySelectorAll('input, textarea')).some(
-    el => !el.closest(sel) && (el.tagName === 'TEXTAREA' || !notTyped.test(el.type || ''))
-      && (el.value || '').trim() !== '');
-  return {rows, tables: tables.length + dated.size, strays, busy, filtered};
+  // A dialog shown around the list, outside its rows, a sign-in or a code
+  // asked again among them. Nothing in it is read.
+  const dialog = !!region && Array.from(region.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => !d.closest(sel) && shown(d));
+  // A search or filter around the list that is set, so the rows may be
+  // only what it matched: a search field, a date field or a text field
+  // named for a search that holds anything, a list box on another than
+  // its first choice, or a tick box that is ticked. No other field is
+  // read, a password, a code or a name never, and nothing in a dialog.
+  const credential = /one-time-code|password|username|cc-|email|tel/i;
+  const searchLike = /such|search|filter|query|^q$/i;
+  const fields = region ? Array.from(region.querySelectorAll('input, select, textarea')).filter(el =>
+    !el.closest(sel) && !el.closest('[role="dialog"], [role="alertdialog"], dialog')
+    && !credential.test(el.getAttribute('autocomplete') || '')) : [];
+  const filtered = fields.some(el => {
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    // A choice the page drew as chosen is still a filter, so only the
+    // first choice is taken for none.
+    if (el.tagName === 'SELECT') return el.selectedIndex > 0;
+    if (type === 'checkbox') return el.checked;
+    const named = [el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label')]
+      .some(n => searchLike.test(n || ''));
+    const typed = type === 'search' || el.getAttribute('role') === 'searchbox'
+      || ['date', 'month', 'week'].includes(type)
+      || (['text', ''].includes(type) || el.tagName === 'TEXTAREA') && named;
+    return typed && (el.value || '').trim() !== '';
+  });
+  // A table that says it has more rows than it holds, as a list drawn a
+  // part at a time does.
+  const rowcount = tables.length ? tables[0].getAttribute('aria-rowcount') : null;
+  const moreRows = rowcount !== null && !(parseInt(rowcount, 10) >= 0
+    && parseInt(rowcount, 10) <= tables[0].rows.length);
+  return {rows, tables: tables.length + dated.size, strays, busy, filtered, dialog, moreRows};
 }""") % {"title": repr(TITLE_LINK), "menu": repr(ROW_MENU)}
 
 # How many listed rows the last read left aside, by why. Counts only.
@@ -626,6 +678,18 @@ def _shows_more(page, shown: int) -> bool:
         or not _counts_whole(region, shown, re.compile(r"\d"))
 
 
+def _whole_signals(page, shown: int) -> dict:
+    """Which of the signs that the list is all there the page shows, each
+    yes or no: a count read whole, "1 - 9 von 9", whose last row and total
+    are the rows shown, or a pager that says it is the one page, "Seite 1
+    von 1". The list is taken only with one of them (review of 2907d960)."""
+    text = page.evaluate(_WORDS_OUTSIDE_ROWS_JS, ROWS)
+    full = any(_COUNT_ENDS.match(text, m.end())
+               and all(int(re.sub(r"\D", "", group)) == shown for group in m.groups())
+               for m in OF_TOTAL.finditer(text))
+    return {"full_count_shown": bool(full), "one_page_shown": bool(_ONE_PAGE.search(text))}
+
+
 def _counts_whole(text: str, shown: int, *loose) -> bool:
     """Whether every count in `text` says the list is the rows shown, and
     no number `loose` finds stands outside such a count. A count read
@@ -684,6 +748,13 @@ def list_documents(page) -> List[dict]:
     if seen["strays"]:
         raise ListStopped("The comdirect PostBox shows a row this app does not recognize, "
                           "so its list is not read whole.", guard="row_shape_unrecognized")
+    if seen.get("dialog"):
+        # Nothing in it is read. A sign-in or a code asked again shows as one.
+        raise ListStopped("comdirect shows a dialog over the PostBox. Answer or close it "
+                          "yourself, then run again.", guard="dialog_shown")
+    if seen.get("moreRows"):
+        raise ListStopped("The comdirect PostBox table says it has more rows than it shows.",
+                          guard="table_says_more_rows")
     if seen.get("filtered"):
         raise ListStopped("The comdirect PostBox has a search or filter filled in, so its "
                           "rows may be only what it matched. Clear it and run again.",
@@ -697,6 +768,17 @@ def list_documents(page) -> List[dict]:
         raise ListStopped("The comdirect PostBox shows a further page, a show-more control "
                           "or more documents than rows, which this app does not press, so "
                           "its list is not read whole.", guard="further_page_shown")
+    try:
+        signals = _whole_signals(page, len(rows))
+    except Exception:
+        raise ListStopped("The comdirect PostBox could not be read.",
+                          guard="rows_unreadable") from None
+    if not any(signals.values()):
+        # Nothing on the page says the rows are all there is, so the list is
+        # not taken, and nothing is recorded.
+        raise ListStopped("The comdirect PostBox shows no count of its documents or one-page "
+                          "pager, so it cannot be told to be the whole list.",
+                          guard="list_not_shown_whole")
     documents = []
     for row in rows:
         if row["links"] != 1 or not row["title"]:
@@ -721,6 +803,9 @@ def list_documents(page) -> List[dict]:
         if row["turnedOff"]:
             raise ListStopped("A comdirect row's document address is turned off on the page.",
                               guard="document_address_turned_off")
+        if not _says_download(row["labels"]):
+            raise ListStopped("A comdirect row's document link does not say it is a download.",
+                              guard="document_link_not_safe")
         own_id = document_address(row["addresses"][0])
         if _row_ids([row["titleHref"]]) - {own_id}:
             raise ListStopped("A comdirect row's title link names another id than its "
@@ -728,15 +813,18 @@ def list_documents(page) -> List[dict]:
         documents.append({"title": row["title"], "date": date, "category": "", "account": "",
                           "id": own_id, "address": row["addresses"][0],
                           "unread": _looks_unread(row)})
-    # The one query parameter is named alike in every row, as the
-    # recording shows it for one.
-    if len({parse_qsl(urlsplit(row["address"]).query)[0][0] for row in documents}) > 1:
-        raise ListStopped("comdirect's document addresses are not all of one kind.",
-                          guard="document_address_not_the_same_kind")
     if len({row["id"] for row in documents}) != len(documents):
         raise ListStopped("Two comdirect rows have the same document id.",
                           guard="document_id_shared")
     return documents
+
+
+def _says_download(labels) -> bool:
+    """Whether the link's words, label and title each say what a document's
+    own control says, and none says anything forbidden, as a press would be
+    held to. One of them at least must say it."""
+    said = [label for label in labels or [] if label]
+    return bool(said) and all(is_safe_control(label) for label in said)
 
 
 def collect_documents(page, keep=None, config=None) -> List[dict]:
@@ -772,6 +860,9 @@ def postbox_facts(page) -> dict:
         "with_id_in_title": sum(1 for row in rows if _row_ids([row["titleHref"]])),
         "with_one_menu": sum(1 for row in rows if row["menus"] == 1),
         "with_menu_panel": sum(1 for row in rows if row["panel"]),
+        "with_safe_link_words": sum(1 for row in rows if _says_download(row["labels"])),
+        "with_expected_query_key": sum(1 for row in rows if len(row["addresses"]) == 1
+                                       and _query_keys(row["addresses"][0]) == [DOCUMENT_QUERY_KEY]),
         "with_document_address": sum(1 for row in rows if len(row["addresses"]) == 1
                                      and _address_id(row["addresses"][0])),
         "address_id_matches_title_id": sum(
@@ -781,7 +872,18 @@ def postbox_facts(page) -> dict:
         "unread": sum(1 for row in rows if _looks_unread(row)),
         "further_page_shown": bool(rows) and _shows_more(page, len(rows)),
         "search_filled": bool(seen.get("filtered")),
+        "dialog_shown": bool(seen.get("dialog")),
+        "table_says_more_rows": bool(seen.get("moreRows")),
+        **(_whole_signals(page, len(rows)) if rows else
+           {"full_count_shown": False, "one_page_shown": False}),
     }
+
+
+def _query_keys(href: str) -> list:
+    try:
+        return [key for key, _ in parse_qsl(urlsplit(href).query, keep_blank_values=True)]
+    except ValueError:
+        return []
 
 
 def _address_id(href: str) -> str:
@@ -811,7 +913,7 @@ def document_address(href: str) -> str:
     if (parts is None or parts.scheme != "https" or parts.hostname != DOCUMENT_HOST
             or parts.netloc != DOCUMENT_HOST or port is not None or parts.fragment
             or not found or len(pairs) != 1
-            or not DOCUMENT_QUERY_KEY_RE.fullmatch(pairs[0][0])
+            or pairs[0][0] != DOCUMENT_QUERY_KEY
             or not DOCUMENT_QUERY_VALUE_RE.fullmatch(pairs[0][1])):
         raise ListStopped("A comdirect row's document address is not one this app takes.",
                           guard="document_address_refused")
@@ -846,12 +948,14 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
         log.info("no row of the PostBox has this document's id now")
         return NOT_LISTED
     row = found[0]
+    if row["unread"]:
+        # Left for the person, as the list leaves it, with nothing recorded,
+        # before its title is compared, as a badge that marks it may be in
+        # the title's own words.
+        return LEFT_UNREAD
     if (row["title"], row["date"]) != (title, date):
         raise _stop("A comdirect row's title or date changed since it was listed.",
                     "document_changed")
-    if row["unread"]:
-        # Left for the person, as the list leaves it, with nothing recorded.
-        return LEFT_UNREAD
     # A file is never written over. The caller names a path no file has.
     if os.path.exists(path):
         raise _stop("A file is already where the document would be saved.",

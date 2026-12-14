@@ -71,8 +71,8 @@ def row(key, *, title=None, date="30.06.2026", unread=False, style="", status=""
       <td>{date}{status}</td>
       <td><span aria-label="Aktionen"><div><div>
         <button type="button" role="combobox" aria-expanded="false" aria-label="Auswahl öffnen"
-          id="b-{key}" aria-controls="p-{key}">v</button>
-        <div aria-label="Optionen" aria-labelledby="b-{key}">
+          id="b-{key}">v</button>
+        <div role="dialog" aria-label="Optionen" aria-labelledby="b-{key}">
           <input aria-hidden="true" type="checkbox" id="c-{key}" style="display:none">
           <div id="p-{key}" tabindex="-1" style="display:none">
             <button type="button" aria-label="Schliessen">x</button>
@@ -88,14 +88,18 @@ def row(key, *, title=None, date="30.06.2026", unread=False, style="", status=""
     </tr>"""
 
 
-def page_html(*rows, after="", foot=""):
+# What says the list is whole, as a pager would, unless a test says otherwise.
+ONE_PAGE = '<div class="list-info">Seite 1 von 1</div>'
+
+
+def page_html(*rows, after="", foot="", whole=ONE_PAGE):
     return ('<!doctype html><meta charset="utf-8"><title>PostBox</title>' + SCRIPT +
             '<main><form id="search"><input name="q"></form>'
             '<form id="list" action="/itx/postboxliste" method="post">'
             '<div aria-live="polite"></div><div id="wrap"><div><table class="postbox" id="tbl">'
             '<thead><tr><th></th><th>Betreff</th><th>Datum</th><th></th></tr></thead>'
             '<tbody>' + "".join(rows) + '</tbody>' + foot + '</table></div></div>' + after +
-            '</form></main>')
+            whole + '</form></main>')
 
 
 class Served:
@@ -305,6 +309,7 @@ def test_a_title_whose_weight_cannot_be_read_stops_the_list(monkeypatch):
                   "titleHref": PATH + IDS["one"], "dates": ["30.06.2026"], "menus": 1,
                   "marked": False, "weight": None, "addresses": [], "noReferrer": False}]})
     monkeypatch.setattr(site, "_shows_more", lambda page, shown: False)
+    monkeypatch.setattr(site, "_whole_signals", lambda page, shown: {"one_page_shown": True})
     _stops(page, "unread_state_unknown")
 
 
@@ -584,9 +589,11 @@ def test_diagnose_writes_the_postbox_as_counts_only(open_page, tmp_path, monkeyp
     assert info["postbox"] == {
         "rows": 4, "tables": 1, "other_rows": 0, "with_title": 4, "with_one_date": 4,
         "with_id_in_title": 3, "with_one_menu": 4, "with_menu_panel": 4,
+        "with_safe_link_words": 3, "with_expected_query_key": 3,
         "with_document_address": 3, "address_id_matches_title_id": 2,
         "with_two_or_more_addresses": 1, "unread": 1, "further_page_shown": False,
-        "search_filled": False}
+        "search_filled": False, "dialog_shown": False, "table_says_more_rows": False,
+        "full_count_shown": False, "one_page_shown": True}
     assert info["collect_guard"] == {"document_address_not_one": True}
     for word in ("Finanzreport", IDS["one"], "30.06.2026", "forceDownload"):
         assert word not in written, word
@@ -647,7 +654,9 @@ def test_every_guard_is_found():
 
 @pytest.mark.parametrize("guard", _guards() + [
     "with_id_in_title", "with_document_address", "address_id_matches_title_id",
-    "with_two_or_more_addresses", "with_menu_panel", "search_filled"])
+    "with_two_or_more_addresses", "with_menu_panel", "search_filled", "with_safe_link_words",
+    "with_expected_query_key", "dialog_shown", "table_says_more_rows", "full_count_shown",
+    "one_page_shown"])
 def test_every_guard_reaches_the_failure_file_as_written(guard):
     # A key the failure file's word filter does not know is written with its
     # letters hidden, and then names no check at all (#294).
@@ -678,10 +687,11 @@ def test_an_address_the_page_turned_off_stops_the_list(open_page, around, asked)
     assert asked == []
 
 
-def test_addresses_of_two_kinds_stop_the_list(open_page):
-    page = open_page(Served(page_html(
-        row("one"), row("two", address=PATH + IDS["two"] + "?orderDownload=true"))))
-    _stops(page, "document_address_not_the_same_kind")
+@pytest.mark.parametrize("query", ["?orderDownload=true", "?printDownload=true"])
+def test_a_query_key_other_than_the_one_taken_stops_a_single_row(open_page, asked, query):
+    page = open_page(Served(page_html(row("one", address=PATH + IDS["one"] + query))))
+    _stops(page, "document_address_refused")
+    assert asked == []
 
 
 @pytest.mark.parametrize("elsewhere", [False, True])
@@ -929,24 +939,47 @@ def test_diagnose_counts_only_the_kinds_discover_would_list(open_page, tmp_path,
 
 # -- the review of 8f4ae0ba ---------------------------------------------------------------
 
-def test_diagnose_writes_no_name_from_the_page_in_any_file(open_page, tmp_path, monkeypatch):
+class ServedWithAnswers(Served):
+    """The list, and a background answer of comdirect's own, JSON keyed and
+    valued by a joint holder's name."""
+
+    def __call__(self, route):
+        if "/api/" in route.request.url:
+            return route.fulfill(content_type="application/json",
+                                 body=json.dumps({"April May": {"name": "April May", "n": 1}}))
+        return super().__call__(route)
+
+
+def test_diagnose_writes_no_name_from_the_page_in_any_file(browser, tmp_path, monkeypatch):
     """A joint holder's name, not the configured owner's, in the page's
-    title, a heading and a row's title. "April" and "May" are words on the
-    fixed list, so only writing no text of the page keeps them out."""
+    title, a heading, a row's title and the keys and values of a background
+    answer the page keeps asking for. "April" and "May" are words on the
+    fixed list, so only writing no text of the page keeps them out. The tab
+    is found and listened to by the app's own page(), as in a run."""
     html = page_html(row("one", title="April May Finanzreport"),
-                     after="<h1>April May</h1><h2>Postfach von April May</h2>")
-    page = open_page(Served(html.replace("<title>PostBox</title>", "<title>April May</title>")))
-    assert "April May" in page.title()
-    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
-    survey = site.survey
-    monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: survey(p, dwell_ms=0))
-    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"]) == 0
+                     after="<h1>April May</h1><h2>Postfach von April May</h2>"
+                           "<script>setInterval(() => fetch('/api/postfach'), 50)</script>")
+    context = browser.new_context()
+    context.route("**/*", ServedWithAnswers(
+        html.replace("<title>PostBox</title>", "<title>April May</title>")))
+    context.new_page().goto(LIST_URL)
+
+    def attached(self):
+        self._cdp_mode = True
+        return context
+    monkeypatch.setattr(comdirect_docs.App, "browser", attached)
+    try:
+        assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"]) == 0
+    finally:
+        context.close()
     written = [p for p in (tmp_path / "out").rglob("*") if p.is_file()]
-    assert any(p.name == "diagnose-documents.json" for p in written)
-    assert any(p.name.startswith("survey-diagnose-") for p in written)
+    (survey,) = [p for p in written if p.name.startswith("survey-diagnose-")]
     for path in written:
         data = path.read_bytes()
         assert b"April" not in data and b"May" not in data, path.name
+    # The listener heard the background answers, and kept only their count.
+    calls = json.loads(survey.read_text(encoding="utf-8"))["requests"]
+    assert calls["counts"]["provider"] > 0 and calls["seen"] == []
     info = json.loads((tmp_path / "out" / "Diagnostics" / "diagnose-documents.json")
                       .read_text(encoding="utf-8"))
     (summary,) = info["survey"]["pages"]
@@ -965,14 +998,21 @@ def test_an_attachment_in_another_cell_is_never_the_document(open_page, asked):
 
 
 @pytest.mark.parametrize("change", [
-    lambda html: html.replace(' aria-controls="p-one"', ''),
-    lambda html: html.replace('aria-controls="p-one"', 'aria-controls="p-nowhere"'),
-    lambda html: html.replace('aria-controls="p-one"', 'aria-controls="elsewhere"'),
+    # The button has no id, so no dialog can be its panel.
+    lambda html: html.replace('id="b-one">v</button>', '>v</button>'),
+    # The dialog names another button.
+    lambda html: html.replace('aria-labelledby="b-one"', 'aria-labelledby="b-other"'),
+    # The panel is no dialog.
+    lambda html: html.replace('<div role="dialog" aria-label="Optionen"', '<div aria-label="Optionen"'),
+    # Two dialogs say they are its panel.
+    lambda html: html.replace('<div role="dialog" aria-label="Optionen" aria-labelledby="b-one">',
+                              '<div role="dialog" aria-labelledby="b-one"></div>'
+                              '<div role="dialog" aria-label="Optionen" aria-labelledby="b-one">'),
 ])
-def test_a_menu_button_that_names_no_panel_of_its_row_stops_the_list(open_page, asked, change):
+def test_a_menu_button_with_no_one_panel_of_its_row_stops_the_list(open_page, asked, change):
     html = change(row("one"))
-    page = open_page(Served(page_html(html, after='<div id="elsewhere"><a href="%s%s%s">x</a></div>'
-                                      % (PATH, IDS["one"], QUERY))))
+    assert html != row("one")
+    page = open_page(Served(page_html(html)))
     _stops(page, "menu_panel_not_found")
     assert asked == []
 
@@ -1036,10 +1076,10 @@ def test_a_search_typed_after_the_page_loaded_stops_the_list(open_page):
                                   '<button type="button">‹</button>',
                                   '<a rel="prev" href="?p=1" hidden>1</a>'])
 def test_a_way_back_to_an_earlier_page_stops_the_list_unless_it_is_the_one_page(open_page, back):
-    _stops(open_page(Served(page_html(row("one"), row("two"), after=back))),
+    _stops(open_page(Served(page_html(row("one"), row("two"), after=back, whole=""))),
            "further_page_shown")
     for count in ("<p>Seite 1 von 1</p>", "<p>1 - 2 von 2</p>"):
-        page = open_page(Served(page_html(row("one"), row("two"), after=back + count)))
+        page = open_page(Served(page_html(row("one"), row("two"), after=back, whole=count)))
         assert len(site.list_documents(page)) == 2
 
 
@@ -1155,3 +1195,163 @@ def test_a_run_saves_through_delivery_as_it_is_signed(servers, tmp_path, monkeyp
     assert [call.name for call in strict.calls] == ["place"]
     assert strict.calls[0].arguments["data"] == PDF
     assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
+
+
+# -- the review of 2907d960 ---------------------------------------------------------------
+
+@pytest.mark.parametrize("after", ["", "<p>2 Dokumente</p>", "<h2>Dokumente (2)</h2>",
+                                   "<p>Seite 1</p>"])
+def test_a_list_that_shows_nothing_saying_it_is_whole_stops(open_page, after):
+    page = open_page(Served(page_html(row("one"), row("two"), after=after, whole="")))
+    _stops(page, "list_not_shown_whole" if "Seite" not in after else "further_page_shown")
+
+
+@pytest.mark.parametrize("whole", ["<p>1 - 2 von 2</p>", "<p>Dokumente 1–2 von 2</p>",
+                                   "<p>Seite 1 von 1</p>"])
+def test_a_whole_count_or_a_one_page_pager_lets_the_list_be_read(open_page, whole):
+    page = open_page(Served(page_html(row("one"), row("two"), whole=whole)))
+    assert len(site.list_documents(page)) == 2
+
+
+def test_a_discover_of_a_list_not_shown_whole_records_nothing(open_page, tmp_path,
+                                                               monkeypatch):
+    page = open_page(Served(page_html(row("one"), whole="")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--discover"])
+    (path,) = (tmp_path / "out").rglob("failure-*.json")
+    assert json.loads(path.read_text(encoding="utf-8"))["extra"] == {"list_not_shown_whole": True}
+    found = list((tmp_path / "out").rglob("discovery*.json"))
+    assert not found or not [r for r in json.loads(found[0].read_text(encoding="utf-8")).values()
+                             if isinstance(r, dict) and r.get("title")]
+
+
+@pytest.mark.parametrize("after, guard", [
+    ('<button type="button">Weitere Kontoauszüge anzeigen</button>', "further_page_shown"),
+    ('<a href="?all=1">Ältere Dokumente aus 2024 laden</a>', "further_page_shown"),
+])
+def test_a_control_for_more_stops_the_list_even_beside_a_one_page_pager(open_page, after, guard):
+    _stops(open_page(Served(page_html(row("one"), row("two"), after=after))), guard)
+
+
+def test_a_table_that_counts_more_rows_than_it_holds_stops_the_list(open_page):
+    html = page_html(row("one")).replace('<table class="postbox"', '<table aria-rowcount="40" '
+                                         'class="postbox"')
+    _stops(open_page(Served(html)), "table_says_more_rows")
+    html = page_html(row("one")).replace('<table class="postbox"', '<table aria-rowcount="2" '
+                                         'class="postbox"')
+    assert len(site.list_documents(open_page(Served(html)))) == 1
+
+
+@pytest.mark.parametrize("query", [QUERY, "?orderDownload=true"])
+def test_a_document_link_that_says_it_orders_a_copy_stops_and_nothing_is_asked(
+        open_page, asked, query):
+    html = row("one", address=PATH + IDS["one"] + query).replace(
+        'aria-label="Direkt Download">Direkt Download',
+        'aria-label="Kostenpflichtige Kopie bestellen">Kostenpflichtige Kopie bestellen')
+    page = open_page(Served(page_html(html)))
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard in ("document_link_not_safe", "document_address_refused")
+    if query == QUERY:
+        assert stop.value.guard == "document_link_not_safe"
+    assert asked == []
+
+
+@pytest.mark.parametrize("title", ["", "Kopie per Post bestellen"])
+def test_a_document_link_whose_title_is_forbidden_stops_the_list(open_page, title):
+    html = row("one").replace('aria-label="Direkt Download">',
+                              'aria-label="Direkt Download" title="%s">' % title)
+    page = open_page(Served(page_html(html)))
+    if title:
+        _stops(page, "document_link_not_safe")
+    else:
+        assert len(site.list_documents(page)) == 1
+
+
+# Every read of a field's value is counted in the page, so a test can say a
+# field was never read.
+TRAP = """<script>
+window.reads = 0;
+for (const el of document.querySelectorAll('[data-trap]')) {
+  const real = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  Object.defineProperty(el, 'value', {get() { window.reads++; return real.get.call(this); },
+                                      set(v) { real.set.call(this, v); }});
+}
+</script>"""
+
+
+@pytest.mark.parametrize("field", [
+    '<input data-trap autocomplete="one-time-code" name="q" value="123456">',
+    '<input data-trap type="password" name="pin" value="secret">',
+    '<input data-trap autocomplete="username" name="search" value="someone">',
+    '<input data-trap type="text" name="code" value="123456">',
+])
+def test_a_field_that_may_hold_a_code_or_a_name_is_never_read(open_page, field):
+    page = open_page(Served(page_html(row("one"), after=field + TRAP)))
+    if 'type="password"' in field:
+        # A password field is a sign-in page, read no further.
+        _stops(page, "postbox_not_signed_in")
+        _stops(page, "postbox_not_signed_in", site.postbox_facts)
+    else:
+        assert len(site.list_documents(page)) == 1
+        site.postbox_facts(page)
+    assert page.evaluate("window.reads") == 0
+
+
+def test_a_dialog_shown_over_the_list_stops_it_and_its_field_is_never_read(open_page):
+    dialog = ('<div role="dialog" aria-label="Sicherheitsabfrage"><input data-trap '
+              'autocomplete="one-time-code" name="q" value="123456"></div>')
+    page = open_page(Served(page_html(row("one"), after=dialog + TRAP)))
+    _stops(page, "dialog_shown")
+    assert page.evaluate("window.reads") == 0
+    # A dialog not shown, as every row's own panel is, is no stop.
+    hidden = dialog.replace('<div role="dialog"', '<div role="dialog" style="display:none"')
+    assert len(site.list_documents(open_page(Served(page_html(row("one"), after=hidden))))) == 1
+
+
+@pytest.mark.parametrize("field, filtered", [
+    ('<select name="art"><option>Alle</option><option selected>Kontoauszüge</option></select>',
+     True),
+    ('<select name="art"><option>Alle</option><option>Kontoauszüge</option></select>', False),
+    ('<select name="art"><option>Kontoauszüge</option><option selected>Alle</option></select>',
+     True),
+    ('<label><input type="checkbox" name="ungelesen" checked> Nur ungelesene</label>', True),
+    ('<label><input type="checkbox" name="ungelesen"> Nur ungelesene</label>', False),
+])
+def test_a_filter_chosen_or_ticked_stops_the_list(open_page, field, filtered):
+    page = open_page(Served(page_html(row("one"), after=field)))
+    if filtered:
+        _stops(page, "list_filtered")
+    else:
+        assert len(site.list_documents(page)) == 1
+
+
+@pytest.mark.parametrize("status", [" <span>Ungelesene Nachricht</span>", " ungelesenen",
+                                    " <span>Unread message</span>",
+                                    ' <span aria-label="Nachricht ungelesene"></span>'])
+def test_an_unread_word_in_any_german_or_english_form_makes_a_row_unread(open_page, status):
+    page = open_page(Served(page_html(row("one", status=status), row("two"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport two"]
+
+
+def test_a_pilot_passes_documents_already_saved_before_counting(servers, tmp_path,
+                                                                monkeypatch):
+    start, own, other = servers
+    pages = {"now": start(page_html(row("one")))}
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: pages["now"])
+    cfg = str(_config(tmp_path, pilot_count=1))
+    assert comdirect_docs.main(["--config", cfg, "--pilot"]) == 0
+    assert _asked_ids(own) == [IDS["one"]]
+    # comdirect replaces it, the same title and date under another id, and
+    # the saved one is still listed beside it.
+    pages["now"] = start(page_html(row("one"), row("four", title="Finanzreport one")))
+    assert comdirect_docs.main(["--config", cfg, "--pilot"]) == 0
+    assert _asked_ids(own) == [IDS["one"], IDS["four"]]
+
+
+def test_a_row_turned_unread_with_a_badge_in_its_title_is_left_not_stopped(servers, tmp_path):
+    start, own, other = servers
+    page = start(page_html(row("one", title_html='Finanzreport one <span>Neu</span>')))
+    assert _download(page, tmp_path) == site.LEFT_UNREAD
+    assert _asked_ids(own) == []

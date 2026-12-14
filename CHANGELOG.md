@@ -14,16 +14,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **comdirect, the PostBox (#259, thanks @OberstK).** The first shell is now an
   app that lists the PostBox and downloads its PDFs, built from @OberstK's
   recording. You sign in and open the PostBox. Nothing is pressed. Each row's
-  document address is read from the closed panel its own menu button names,
-  checked exactly (https,
+  document address is read from the closed panel its own menu button labels,
+  only when the link's words say download, checked exactly (https,
   kunde.comdirect.de, the recorded path ending in the row's own id, the one
   recorded parameter), and asked for once with the window's cookies,
   following no redirect. The answer is kept only as a whole PDF, never over a
   file already there. A document is known by its id, so one comdirect
   replaces under the same title and date is downloaded again. A row that
   looks unread, by its words, labels or a bold title, waits until you open
-  it, and a PostBox that may hold more than it shows, or has a search filled
-  in, stops the list with a failure file that names the check. Diagnose
+  it. The list is taken only when the page shows a whole count or "Seite 1
+  von 1", and a PostBox that may hold more than it shows, or has a search or
+  filter set, stops the list with a failure file that names the check. Diagnose
   writes counts and yes or no only, no words of the page. Untested, so a
   first run with Diagnose on the open PostBox, then a Pilot, is welcome.
 

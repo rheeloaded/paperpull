@@ -39,26 +39,32 @@ id, with one query parameter whose name ends in Download.
 
 How the app holds to that:
 
-- **The document's address.** Only inside the panel that the row's one
-  menu button names (its `aria-controls`), the link whose path has `/id/`
-  in it, chosen by its address and never by its words. A link anywhere
-  else in the row, an attachment in another cell say, is never taken. A
-  row whose menu button names no panel of the row stops the list. A
-  panel with no such link, or with two, or one the page has turned off
-  (inside anything `aria-disabled`, `disabled`, `hidden` or `inert`, or
-  whose row menu button is), stops the list. The address must be `https`, on `kunde.comdirect.de`
+- **The document's address.** Only inside the row's menu panel, as the
+  recording shows it: the dialog in the row whose `aria-labelledby` names
+  the menu button's id. In it, the link whose path has `/id/` in it,
+  chosen by its address and never by its words. A link anywhere else in
+  the row, an attachment in another cell say, is never taken. A row with
+  no such panel stops the list. A panel with no such link, or with two,
+  or one the page has turned off (inside anything `aria-disabled`,
+  `disabled`, `hidden` or `inert`, or whose row menu button is), stops
+  the list. So does a link whose words, label or title do not say it is a
+  download, or say anything a press would be refused for, ordering a
+  paid copy say. The address must be `https`, on `kunde.comdirect.de`
   exactly with no user or port, the recording's path shape ending in
-  `/id/` and the id, and the one query parameter of the recording's shape,
-  named alike in every row, and nothing else. Any other stops the list,
-  and nothing is asked for. The recording keeps that parameter's name
-  only as its shape, five letters and Download, so its exact name is not
-  known.
+  `/id/` and the id, and the one query parameter `forceDownload` with a
+  value of four letters, and nothing else. Any other stops the list, and
+  nothing is asked for. The recording keeps that parameter's name only
+  as its shape, five letters and Download, so `forceDownload` is a guess
+  of that shape, not verified. If comdirect names it otherwise, every row
+  stops, and Diagnose says so.
 - **The id.** When the title link carries an id it must be the address's.
   Otherwise the address is the source. No two rows may share an id. The
   list is read again before each document, and a row whose title or date
   changed since it was listed stops the run. A document no row holds any
   more, one comdirect took away or replaced, is marked no longer listed,
   not failed, and passed, and a Pilot takes the next one in its place.
+  A Pilot passes documents already saved before it counts, so a new one
+  is reached.
 - **The answer.** A redirect, a refusal (401 or 403), a page
   (comdirect's sign-in page, say) or anything that is not a PDF stops the
   run, and the failure file names which. So does a 429, comdirect asking
@@ -77,37 +83,47 @@ How the app holds to that:
 - **How an unread document looks.** Downloading one may mark it read. A
   row whose label, title or image text outside its buttons and links, or
   whose shown words beside the title link (a status cell's "Ungelesen", a
-  "Neu" badge next to the title), or a word for unread in the title link
+  "Neu" badge next to the title, "Ungelesene Nachricht" or any other
+  form of ungelesen or unread), or a word for unread in the title link
   that its own label does not hold (a badge inside it), or in the alt,
   label or title of anything inside the title link (an icon), or whose
   class, on anything the row shows outside its menu button and the
   panel it opens, says unread or new, or whose title is drawn bold
   (semibold or heavier), waits until you open it at comdirect, and is
   counted. A row that looks unread when its turn comes is left the same
-  way, with nothing recorded against it. A row that looks read is not
+  way, with nothing recorded against it, even when the mark changed its
+  title. A row that looks read is not
   proven read, so a first Pilot is
   best on a PostBox whose documents you have all opened.
-- **A further page, or a list of one period only.** A PostBox showing a
-  pager, a control for more rows or a Weiter, Nächste or Next link, a link
-  marked as leading to the next page, or a second table with dates in it,
-  stops the list. So does any count that is not exactly the rows shown,
-  "1 - 10 von 45", "1–10 / 45", "45 Dokumente" or "Dokumente (45)"
-  anywhere on the page, any number after von or of, or two numbers with a
-  slash, that is not such a count, and any number at all in the PostBox's
-  part of the page, around the table, that is neither such a count nor
-  "Seite 1 von 1". A way back to an earlier page (Vorherige, Zurück,
-  Previous, prev, « or ‹, or a link marked as leading to the previous
-  page) stops the list too, unless "Seite 1 von 1" or a count read whole
-  also shows. So does a search or filter field around the list with
-  anything in it. The list is read once the page's own requests are done
-  and reads half a second apart have found the same rows, in the same
-  order, for two and a half seconds. One marked as still loading
-  (`aria-busy`, a progress bar or a loading mark) stops after about
-  twelve seconds, and so does a tab that closes or cannot be read, which
-  never fails a document. A filter chosen in a list box, or a date
-  range that shows fewer documents without any of these, cannot be
-  seen, so check that the PostBox shows everything you want before a
-  run.
+- **A list shown whole.** The list is taken only when the page shows
+  that it is all there: a count read whole of exactly the rows shown,
+  "1 - 10 von 10" or "Dokumente 1–10 von 10", or a pager that says it is
+  the one page, "Seite 1 von 1". Without one the list stops, as
+  `list_not_shown_whole`, and nothing is recorded. The recording does not
+  show whether comdirect's PostBox shows either, so a first run may stop
+  here, and Diagnose says which it saw. Beside that, a PostBox showing a
+  pager, a control for more rows (Weitere ... anzeigen, Ältere ... laden,
+  Weiter, Nächste or Next), a link marked as leading to the next page, a
+  table that says it has more rows than it holds (`aria-rowcount`), or a
+  second table with dates in it, stops the list. So does any count that
+  is not exactly the rows shown, any number after von or of, or two
+  numbers with a slash, that is not such a count, and any number at all
+  around the table that is neither such a count nor "Seite 1 von 1". A
+  way back to an earlier page (Vorherige, Zurück, Previous, prev, « or
+  ‹, or a link marked as leading to the previous page) stops it unless
+  "Seite 1 von 1" or a count read whole also shows.
+- **A search or filter.** A search field, a date field, or a text field
+  named for a search with anything in it, a list box on another than its
+  first choice, or a ticked tick box, around the list, stops it. No other
+  field is read: never a password, a code, a name or a field in a
+  dialog. A dialog shown over the PostBox, a sign-in or a code asked
+  again say, stops the run without anything in it being read.
+- **A list still loading.** The list is read once the page's own
+  requests are done and reads half a second apart have found the same
+  rows, in the same order, for two and a half seconds. One marked as
+  still loading (`aria-busy`, a progress bar or a loading mark) stops
+  after about twelve seconds, and so does a tab that closes or cannot be
+  read, which never fails a document.
 - **The document's kind.** Read from its title by `document_rules.json`.
   A title it does not know, or of a kind this app keeps no folder for (an
   insurance policy, say), is filed under Sonstige Dokumente, which every
@@ -136,7 +152,8 @@ download marks a document read at comdirect is not known.
    `Diagnostics/diagnose-documents.json` and a `survey-diagnose-*.json`
    beside it. Both hold counts, yes or no and PaperPull's own fixed words
    only, no text from your account: no address, title, heading or other
-   words of the page, not even shaped, so no name on the page reaches
+   words of the page, and nothing of comdirect's background answers but
+   how many there were, not even shaped, so no name on the page reaches
    them.
 5. Then run **Try the newest few first**. Open each PDF it saved and check
    it is the document whose row it came from, and whether that row now
@@ -152,8 +169,10 @@ What the first run will tell us:
 - how many rows have a document address of the recorded shape, how many
   have two or more, and how many whose title link carries the same id
   (Diagnose);
-- how many rows have a menu button that names its panel, which the
-  recording does not show and the app needs (Diagnose);
+- whether the PostBox shows a count read whole or "Seite 1 von 1", yes
+  or no each, without which no run takes the list (Diagnose);
+- how many rows have their menu panel, a link whose words say download,
+  and the query parameter `forceDownload` exactly (Diagnose);
 - how many rows look unread, and whether a search field is filled in
   (Diagnose);
 - whether comdirect answers the address with the PDF, and if not, whether
