@@ -345,7 +345,7 @@ class App:
         except site.ListStopped:
             # Two PostBox tabs, said before anything is read, in this app's
             # own words and never the exception's.
-            print("!! Leave only one comdirect PostBox tab open, then run this again.")
+            print("!! Leave only one comdirect PostBox tab open. Then run this again.")
             raise SystemExit(2)
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
             # No tab of the person's was on the site, so the one this run
@@ -978,7 +978,7 @@ class App:
         except site.ListStopped:
             # Two PostBox tabs, said before anything is read, in this app's
             # own words and never the exception's.
-            print("!! Leave only one comdirect PostBox tab open, then run this again.")
+            print("!! Leave only one comdirect PostBox tab open. Then run this again.")
             raise SystemExit(2)
         if record_session(page, site, self.paths.diagnostics,
                           provider='comdirect',
