@@ -534,8 +534,12 @@ _ROWS_JS = (r"""(sel) => {
     // held to the same rule a press would be (is_safe_control).
     // The words of what its aria-labelledby and aria-describedby name are
     // its own too, a fee said beside it among them.
+    // Each as its text and the alt, label and title of it and all inside
+    // it, so a fee icon's alt is read (review of 00f6071d).
     const named = a => (found[0].getAttribute(a) || '').split(/\s+/).filter(Boolean)
-      .map(id => { const el = document.getElementById(id); return el ? el.textContent || '' : ''; });
+      .map(id => { const el = document.getElementById(id); return el ? [el.textContent || '']
+        .concat([el].concat(Array.from(el.querySelectorAll('*'))).flatMap(e =>
+          ['alt', 'aria-label', 'title'].map(n => e.getAttribute(n) || ''))).join(' ') : ''; });
     const labels = found.length === 1 ? [found[0].textContent || '',
       found[0].getAttribute('aria-label') || '', found[0].getAttribute('title') || '']
       .concat(named('aria-labelledby'), named('aria-describedby'))
@@ -628,7 +632,8 @@ _ROWS_JS = (r"""(sel) => {
   // A button, tab or link around the list that says it is pressed, chosen
   // or current is a filter unless it says all (review of 2833a881).
   const chosenControl = region ? Array.from(region.querySelectorAll(
-    '[aria-pressed="true"], [aria-selected="true"], [aria-current="true"]')).some(el =>
+    '[aria-pressed="true"], [aria-selected="true"], ' +
+    '[aria-current]:not([aria-current="false"]):not([aria-current=""])')).some(el =>
       !el.closest(sel) && !el.closest('[role="dialog"], [role="alertdialog"], dialog')
       && !allChoice(el.getAttribute('aria-label') || el.textContent || '')) : false;
   const filtered = chosenControl || fields.some(el => {
@@ -821,13 +826,35 @@ def _shows_more(page, shown: int) -> bool:
     back = [control for role in ("button", "link")
             for control in page.get_by_role(role, name=PREV_LABEL).all()
             if control.is_visible()] + page.locator(REL_PREV).all()
-    if any(not control.evaluate("(el, sel) => !!el.closest(sel)", ROWS) for control in back) \
-            and not (OF_TOTAL.search(text) or _ONE_PAGE.search(text)):
-        return True
+    # A way back excused only by a count read whole, "1 - 9 von 9", in the
+    # table's caption or foot or in the pager that holds it, never by a
+    # widget beside the list (review of 00f6071d).
+    for control in back:
+        if control.evaluate("(el, sel) => !!el.closest(sel)", ROWS):
+            continue
+        try:
+            near = control.evaluate(_BACK_WORDS_JS, [ROWS, PAGER])
+        except Exception:
+            return True
+        if not any(_COUNT_ENDS.match(near, m.end()) and _range(m) == (1, shown, shown)
+                   for m in OF_TOTAL.finditer(near)):
+            return True
     # Around the list, every number must be a count of exactly the rows
     # shown, or say the list is its one page. Anything else fails closed.
     return not _counts_whole(text, shown, _OF_A_NUMBER, _SLASHED) \
         or not _counts_whole(region, shown, re.compile(r"\d"))
+
+
+# The words of a way back's own pager, if it is in one, and of the list's
+# table's caption and foot.
+_BACK_WORDS_JS = r"""(el, [sel, pager]) => {
+  const own = el.closest(pager);
+  const row = document.querySelector(sel);
+  const table = row && row.closest('table');
+  const parts = [own].concat(table ? Array.from(table.querySelectorAll(
+    ':scope > caption, :scope > tfoot')) : []).filter(Boolean);
+  return parts.map(p => p.innerText || '').join(' ');
+}"""
 
 
 def _whole_signals(page, shown: int) -> dict:
@@ -978,7 +1005,7 @@ def list_documents(page) -> List[dict]:
 
 
 # An amount of money, a price said beside a download (review of 04075345).
-MONEY = re.compile(r"€|\bEUR\b|\beuros?\b|\d[.,]\d{2}(?![\d.,])|\d\s*[.,]\s*-", re.I)
+MONEY = re.compile(r"€|\bEUR\b|\beuros?\b|\d[.,]\d{2}(?![\d.,])|\d\s*[.,]\s*[-\u2010-\u2015\u2212]", re.I)
 
 
 def _says_download(labels) -> bool:

@@ -68,7 +68,8 @@ How the app holds to that:
   not failed, and passed, and a Pilot takes the next one in its place.
   A Pilot passes documents already saved before it counts, so a new one
   is reached, and one that fails is passed the same way. A Pilot with no
-  count set takes one.
+  count set takes one. A Pilot asks for no more documents than
+  `--max-docs`, or twice its count without it.
 - **The answer.** A redirect, a refusal (401 or 403), a page
   (comdirect's sign-in page, say) or anything that is not a PDF stops the
   run, and the failure file names which. So does a 429, comdirect asking
@@ -101,7 +102,9 @@ How the app holds to that:
   nor failed. Runs and Pilots pass it until a discovery lists it again,
   once it shows as read. Nothing hidden counts. A row that looks read is not
   proven read, so a first Pilot is
-  best on a PostBox whose documents you have all opened.
+  best on a PostBox whose documents you have all opened. Unread rows are
+  told only by their shown labels, words and title weight, so an unusual
+  styling can be misread, which is why a Pilot takes one document.
 - **A list shown whole.** The list is taken only when the page shows
   that it is all there: a count read whole of exactly the rows shown,
   "1 - 10 von 10" or "Dokumente 1–10 von 10", starting at 1, or a pager
@@ -119,8 +122,9 @@ How the app holds to that:
   numbers with a slash, that is not such a count, and any number at all
   around the table that is neither such a count nor "Seite 1 von 1". A
   way back to an earlier page (Vorherige, Zurück, Previous, prev, « or
-  ‹, or a link marked as leading to the previous page) stops it unless
-  "Seite 1 von 1" or a count read whole also shows.
+  ‹, or a link marked as leading to the previous page) stops it unless a
+  count read whole, "1 - 10 von 10", shows in its own pager or the
+  table's caption or foot.
 - **A search or filter.** A search field, a date field, or a text field
   named for a search with anything in it, a list box whose choice is
   not exactly Alle, Alle Dokumente, All or All documents, a chosen radio

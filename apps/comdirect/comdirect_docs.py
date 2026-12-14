@@ -159,6 +159,7 @@ LEFT_UNREAD = "left_unread"
 
 class App:
     _journal = None
+    outcomes = None
     _requests = None
 
     def __init__(self, args):
@@ -626,7 +627,12 @@ class App:
     # -- records -----------------------------------------------------------
 
     def _record(self, doc: Document, state: State, notes: str = ""):
+        if self.outcomes is None:
+            self.outcomes = {}
         doc.state = state.value
+        # This run's own outcome, which a Pilot moves on by even where a
+        # saved copy keeps the stored record (review of 00f6071d).
+        self.outcomes[doc.key] = state.value
         if notes:
             doc.notes = (doc.notes + "; " if doc.notes else "") + notes
         rec = doc.to_dict()
@@ -683,13 +689,19 @@ class App:
         self.process(docs, dry_run=self.args.dry_run)
         # One found no longer listed is passed, and the next takes its
         # place, so a Pilot is never held on a document comdirect replaced.
+        # One that failed in this run is passed the same way, but a Pilot
+        # asks for no more documents than --max-docs, or twice its count
+        # without it (review of 00f6071d).
+        cap = self.args.max_docs if self.args.max_docs and self.args.max_docs > 0 else 2 * limit
         while not self.args.dry_run:
             taken = {d.key for d in docs}
-            # One that failed is passed the same way, so a Pilot moves on.
-            gone = sum(1 for d in docs if (self.progress.get(d.key) or {}).get("state")
-                       in (State.NO_LONGER_LISTED.value, State.FAILED.value))
+            now = [(self.outcomes or {}).get(d.key) or (self.progress.get(d.key) or {}).get("state")
+                   for d in docs]
+            unlisted = now.count(State.NO_LONGER_LISTED.value)
+            failed = now.count(State.FAILED.value)
+            room = min(limit - (len(docs) - unlisted - failed), cap - (len(docs) - unlisted))
             more = [d for d in self._select(limit=0) if not self._already_done(d)
-                    and d.key not in taken][:limit - (len(docs) - gone)]
+                    and d.key not in taken][:max(0, room)]
             if not more:
                 break
             self.process(more)

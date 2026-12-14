@@ -114,8 +114,9 @@ The `.gitignore` already blocks all of the following. Do not override it.
     comdirect presses nothing, and asks `is_safe_control()` of each document
     link's own words before it asks for its address, and refuses a link
     whose words, or those its `aria-labelledby` or `aria-describedby` name,
-    say a fee or a price. A refresh the page started before the run took
-    its tab cannot be heard, so a list it was about to replace may be read. It reads each PostBox
+    say a fee or a price. A known residual: an ordinary slow refresh the
+    page started before the run took its tab cannot be heard, so the old
+    rows it was about to replace may be read and recorded as the list. It reads each PostBox
     row's document address from the closed panel dialog that the row's own
     menu button labels, never pressing it and never taking a link from
     elsewhere in the row, and asks for it with the window's cookies only

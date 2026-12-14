@@ -1116,8 +1116,15 @@ def test_a_search_typed_after_the_page_loaded_stops_the_list(open_page):
 def test_a_way_back_to_an_earlier_page_stops_the_list_unless_it_is_the_one_page(open_page, back):
     _stops(open_page(Served(page_html(row("one"), row("two"), after=back, whole=""))),
            "further_page_shown")
+    # Only a count read whole in the table's caption or foot excuses it,
+    # never one beside it (review of 00f6071d).
     for count in ("<p>Seite 1 von 1</p>", "<p>1 - 2 von 2</p>"):
-        page = open_page(Served(page_html(row("one"), row("two"), after=back, whole=count)))
+        _stops(open_page(Served(page_html(row("one"), row("two"), after=back, whole=count))),
+               "further_page_shown")
+    for foot in ('<tfoot><tr><td colspan="4">1 - 2 von 2</td></tr></tfoot>',
+                 '<caption>Dokumente 1–2 von 2</caption>'):
+        page = open_page(Served(page_html(row("one"), row("two"), after=back, whole="",
+                                          foot=foot)))
         assert len(site.list_documents(page)) == 2
 
 
@@ -1777,3 +1784,78 @@ def test_a_document_address_the_browser_cannot_read_is_refused_for_its_row(open_
     html = row("one", address="https://[bad/itx/postfachakt/dokumentansicht/id/" + IDS["one"])
     _stops(open_page(Served(page_html(html))), "document_address_refused")
     assert asked == []
+
+
+# -- the review of 00f6071d ---------------------------------------------------------------
+
+def test_a_way_back_beside_another_widgets_one_page_pager_stops_a_form_less_list(open_page):
+    html = page_html(row("one"), whole="").replace('<form id="list" action="/itx/postboxliste" '
+                                                    'method="post">', '<div id="list">')
+    html = html.replace("</form></main>", "</div></main>")
+    html = html.replace('</table></div></div>', '</table></div></div><a href="?p=1">Zurück</a>'
+                        '<section class="news"><p>Seite 1 von 1</p></section>')
+    assert "<form id=\"list\"" not in html
+    _stops(open_page(Served(html)), "further_page_shown")
+
+
+@pytest.mark.parametrize("current", ["page", "true", "step", "location"])
+def test_a_link_marked_current_in_any_way_around_the_list_is_a_filter(open_page, current):
+    control = '<a href="#k" aria-current="%s">Kontoauszüge</a>' % current
+    _stops(open_page(Served(page_html(row("one"), after=control))), "list_filtered")
+
+
+def test_a_link_marked_not_current_is_no_filter(open_page):
+    control = '<a href="#k" aria-current="false">Kontoauszüge</a>'
+    assert len(site.list_documents(open_page(Served(page_html(row("one"), after=control))))) == 1
+
+
+@pytest.mark.parametrize("html", [
+    _link_says("Download (5,–)"),
+    _link_says("Download (5,—)"),
+    _link_says("Download", 'aria-describedby="fee-one"',
+               '<span id="fee-one"><img alt="Gebühr: 5 Euro" src="data:,"></span>'),
+    _link_says("Download", 'aria-describedby="fee-one"',
+               '<span id="fee-one"><i aria-label="Kostenpflichtig"></i></span>'),
+])
+def test_a_price_with_any_dash_or_in_a_described_icon_stops_the_list(open_page, asked, html):
+    _stops(open_page(Served(page_html(html))), "document_link_not_safe")
+    assert asked == []
+
+
+def test_a_pilot_with_max_docs_asks_for_no_more_even_when_each_fails(servers, tmp_path,
+                                                                     monkeypatch):
+    start, own, other = servers
+    for key in ("one", "two", "three"):
+        own.answers[PATH + IDS[key]] = (503, {"Content-Type": "text/html"}, b"<p>spaeter</p>")
+    page = start(page_html(row("one", date="03.07.2026"), row("two", date="02.07.2026"),
+                           row("three", date="01.07.2026")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = str(_config(tmp_path))
+    comdirect_docs.main(["--config", cfg, "--pilot", "--max-docs", "1"])
+    assert _asked_ids(own) == [IDS["one"]]
+
+
+def test_a_pilot_with_no_max_docs_asks_for_at_most_twice_its_count(servers, tmp_path,
+                                                                   monkeypatch):
+    start, own, other = servers
+    for key in ("one", "two", "three"):
+        own.answers[PATH + IDS[key]] = (503, {"Content-Type": "text/html"}, b"<p>spaeter</p>")
+    page = start(page_html(row("one", date="03.07.2026"), row("two", date="02.07.2026"),
+                           row("three", date="01.07.2026")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = str(_config(tmp_path, pilot_count=1))
+    comdirect_docs.main(["--config", cfg, "--pilot"])
+    assert _asked_ids(own) == [IDS["one"], IDS["two"]]
+
+
+def test_a_failed_download_again_in_a_pilot_moves_on_though_a_saved_copy_holds(
+        servers, tmp_path, monkeypatch):
+    start, own, other = servers
+    page = start(page_html(row("one", date="02.07.2026"), row("two", date="01.07.2026")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = str(_config(tmp_path, pilot_count=1))
+    assert comdirect_docs.main(["--config", cfg, "--pilot"]) == 0
+    assert _asked_ids(own) == [IDS["one"]]
+    own.answers[PATH + IDS["one"]] = (404, {"Content-Type": "text/html"}, b"<p>weg</p>")
+    comdirect_docs.main(["--config", cfg, "--pilot", "--redownload"])
+    assert _asked_ids(own) == [IDS["one"], IDS["one"], IDS["two"]]
