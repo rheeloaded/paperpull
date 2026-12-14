@@ -134,15 +134,17 @@ def test_a_verb_stem_inside_another_word_is_not_a_refusal():
     assert not site.is_safe_control("Kauf")
 
 
-def test_only_kunde_comdirect_de_itself_is_allowed():
-    """The sign-in page, the PostBox and the tester's PDF are all on this
-    one host, so nothing else is taken, comdirect's other hosts and every
-    look-alike included (#259)."""
+def test_only_kunde_and_www_comdirect_de_themselves_are_allowed():
+    """The sign-in page, the PostBox and the tester's PDF are all on
+    kunde.comdirect.de, and a sign-in may land on www.comdirect.de. Nothing
+    else is taken, comdirect's other hosts and every look-alike included
+    (#259)."""
     assert site.is_safe_url("https://kunde.comdirect.de/")
     assert site.is_safe_url("https://kunde.comdirect.de/lp/wt/login")
     assert site.is_safe_url("https://KUNDE.comdirect.de/itx/a")
     assert not site.is_safe_url("http://kunde.comdirect.de/")           # not https
-    assert not site.is_safe_url("https://www.comdirect.de/")
+    assert site.is_safe_url("https://www.comdirect.de/")
+    assert not site.is_safe_url("https://banking.comdirect.de/")
     assert not site.is_safe_url("https://comdirect.de/")
     assert not site.is_safe_url("https://a.kunde.comdirect.de/")
     assert not site.is_safe_url("https://kunde.comdirect.de.example/")

@@ -196,11 +196,11 @@ def test_login_opens_the_sign_in_page_only_in_a_tab_it_opened(tmp_path, capsys, 
 
 
 def test_login_never_moves_a_tab_of_the_persons(tmp_path, capsys, monkeypatch):
-    for url in ("https://www.elsewhere.test/", "https://www.comdirect.de/"):
+    for url in ("https://www.elsewhere.test/", "https://comdirect.de/"):
         page = Page(url, rows=2)
         _login(tmp_path, monkeypatch, page, own=False)
         assert not page.asked.did("goto")
-        assert "no tab is on kunde.comdirect.de" in " ".join(capsys.readouterr().out.split())
+        assert "no tab is on comdirect's site" in " ".join(capsys.readouterr().out.split())
 
 
 @pytest.mark.parametrize("text", ["Bitte TAN eingeben",
@@ -247,7 +247,7 @@ def test_the_sign_in_address_is_signed_out_and_the_bank_is_not():
     assert not site.looks_signed_out(Page("https://kunde.comdirect.de/"))
     assert not site.looks_signed_out(Page("https://kunde.comdirect.de/itx/a"))
     # Another of comdirect's hosts is off the site, so it is never signed in.
-    assert site.looks_signed_out(Page("https://www.comdirect.de/"))
+    assert site.looks_signed_out(Page("https://comdirect.de/"))
 
 
 def test_record_will_not_start_on_the_sign_in_address_before_its_form_is_drawn():

@@ -122,7 +122,11 @@ class Document:
     def key(self) -> str:
         """Distinguish documents across products and repeated same-day rows,
         and by the document's id, so a document comdirect replaced under the
-        same title and date is a new one, never one already downloaded."""
+        same title and date is a new one, never one already downloaded.
+        A document with an id is known by it alone, so one the list shows in
+        another order or under a corrected title keeps its one record."""
+        if self.document_id:
+            return "id:" + self.document_id
         acct = _account_component(sanitize_component(self.account or ""))
         return f"{self.date}:{self.title}:{acct}:{self.occurrence}:{self.document_id}"
 
@@ -322,7 +326,7 @@ class App:
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
         elif not site.is_safe_url(page.url or ""):
-            print("Connected, but no tab is on kunde.comdirect.de. Open it in that")
+            print("Connected, but no tab is on comdirect's site. Open it in that")
             print("window and sign in yourself, then run Login again.")
         elif site.looks_signed_out(page):
             print("Connected, and the tab shows a sign-in page. Sign in there")
@@ -636,6 +640,12 @@ class App:
 
     def cmd_run(self, mode_name: str):
         self.stats["mode"] = mode_name
+        if mode_name == "all" and not self.args.yes:
+            print("This downloads ALL comdirect PostBox documents in scope.")
+            print("Type YES to continue:")
+            if (browser_launcher.ask_or_none("> ") or "").strip().upper() != "YES":
+                print("Aborted. (Run the pilot first if you haven't: --pilot)")
+                return
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -967,6 +977,10 @@ def main(argv=None):
             return 0
     except pressing.Stop as stop:
         pressing.stop_run(app, stop)
+        return 2
+    except site.ListStopped as error:
+        # Two PostBox tabs, met by Login or Record before anything is read.
+        print(f"!! {error}")
         return 2
     except KeyboardInterrupt:
         print("\nStopped by user. Progress saved.")

@@ -20,8 +20,7 @@ live site. A first run with Diagnose, then a Pilot of one, is welcome. See
    link. The menu's panel is already in the page, closed, and holds the
    document's own address. For each read document in scope the app reads
    that address from the row and asks `kunde.comdirect.de` for it once,
-   with the signed-in window's cookies and the Referer a click would send,
-   following no redirect. The answer is kept only when it is a whole PDF.
+   with the signed-in window's cookies, following no redirect. The answer is kept only when it is a whole PDF.
    It is then checked as a PDF, and a file that is not one goes to Manual
    Review.
 4. A document saved once is never downloaded again, even if you delete the
@@ -42,11 +41,15 @@ How the app holds to that:
 
 - **The document's address.** Among each row's links but its title, the
   one whose path has `/id/` in it, chosen by its address and never by its
-  words. A row with none, or with two, stops the list. The address must be
-  `https`, on `kunde.comdirect.de` exactly with no user or port, the
-  recording's path shape ending in `/id/` and the id, and the one query
-  parameter of the recording's shape, and nothing else. Any other stops
-  the list, and nothing is asked for.
+  words. A row with none, or with two, or one the page has turned off
+  (inside anything `aria-disabled`, `disabled`, `hidden` or `inert`),
+  stops the list. The address must be `https`, on `kunde.comdirect.de`
+  exactly with no user or port, the recording's path shape ending in
+  `/id/` and the id, and the one query parameter of the recording's shape,
+  named alike in every row, and nothing else. Any other stops the list,
+  and nothing is asked for. The recording keeps that parameter's name
+  only as its shape, five letters and Download, so its exact name is not
+  known.
 - **The id.** When the title link carries an id it must be the address's.
   Otherwise the address is the source. No two rows may share an id. The
   list is read again before each document, and a row whose title or date
@@ -54,8 +57,8 @@ How the app holds to that:
 - **The answer.** A redirect, a refusal (401 or 403), any other status
   than 200, a page (comdirect's sign-in page, say) or anything that is not
   a PDF stops the run, and the failure file names which. An answer that
-  says it is larger than 100 MB is refused before it is read. The file is
-  never written over one already there.
+  says it is larger than 100 MB is refused before it is read into
+  PaperPull. The file is never written over one already there.
 - **Which cell holds the date.** A row is taken only when its shown cells
   beside the title hold exactly one date written `dd.mm.yyyy`. Otherwise
   the list stops. The date is assumed to be the date the document arrived
@@ -65,8 +68,8 @@ How the app holds to that:
   not show stops the list, since it may be a document you cannot see.
 - **How an unread document looks.** Downloading one may mark it read. A
   row whose label, title or image text outside its buttons and links, or
-  whose shown words beside the title (a status cell's "Ungelesen" or
-  "Neu"), or whose class says unread or new, or whose title is drawn bold
+  whose shown words beside the title link (a status cell's "Ungelesen", a
+  "Neu" badge next to the title), or whose class says unread or new, or whose title is drawn bold
   (semibold or heavier), waits until you open it at comdirect, and is
   counted. A row that looks read is not proven read, so a first Pilot is
   best on a PostBox whose documents you have all opened.
@@ -74,9 +77,10 @@ How the app holds to that:
   pager, a control for more rows or a Weiter, Nächste or Next link, a link
   marked as leading to the next page, or a second table with dates in it,
   stops the list. So does any count that is not exactly the rows shown,
-  "1 - 10 von 45" or "1–10 / 45", any number after von or of, or two
-  numbers with a slash, that is not such a count, and any number in the
-  table's foot or caption that is not one. A date filter that shows fewer
+  "1 - 10 von 45", "1–10 / 45" or "45 Dokumente" anywhere on the page,
+  any number after von or of, or two numbers with a slash, that is not
+  such a count, and any number in the table's foot or caption that is not
+  one. A date filter that shows fewer
   documents without any of these cannot be seen, so check that the PostBox
   shows everything you want before a run.
 - **The document's kind.** Read from its title by `document_rules.json`.
@@ -84,17 +88,21 @@ How the app holds to that:
 
 **Not covered.** comdirect's own pages and scripts are trusted not to act
 against you. The app does not guard against the PostBox page itself
-changing a row's address to another document of yours on comdirect. When
-an answer gives no length, Playwright holds the whole of it before the
-100 MB limit is checked. Whether a download marks a document read at
-comdirect is not known, for the press and for this request alike.
+pointing a row at another document of yours on comdirect. Playwright
+holds the whole of an answer before the 100 MB limit is checked, which
+keeps a larger one out of PaperPull, not out of Playwright's memory. A
+file another program writes at the same name while the document is
+asked for can be replaced, as with every app's saving. Whether a
+download marks a document read at comdirect is not known.
 
 ## Help test it, no programming needed
 
 1. Install PaperPull from the [latest release](https://github.com/rheeloaded/paperpull/releases/latest).
 2. On Accounts, click **Add a provider**, tick **comdirect** and open its
-   row. Click **Open sign-in window**, sign in yourself and answer any code
-   comdirect sends.
+   row. Click **Open sign-in window**. PaperPull then says Get new starts
+   by itself once you have signed in, which would download **every**
+   document in scope. For a first test, press **Stop waiting** before you
+   sign in. Then sign in yourself and answer any code comdirect sends.
 3. Open the **PostBox** in that window and leave it there.
 4. In PaperPull, open **More**, then **Get help**, and run **Diagnose**. It
    presses nothing and asks for nothing. It writes

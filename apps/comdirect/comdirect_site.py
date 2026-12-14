@@ -63,9 +63,12 @@ from paperpull_core.urls import is_safe_url as _host_allows
 
 log = logging.getLogger("comdirect_docs.site")
 
-# Every host this app will read from, exactly. The sign-in page, the
-# PostBox and the PDF the tester's recording saved are all on this one.
-ALLOWED_HOSTS = ("kunde.comdirect.de",)
+# Every host a page of this app may be on, exactly: the PostBox's, where
+# the recording's sign-in, PostBox and PDF all were, and comdirect's start
+# page, where a sign-in may land.
+ALLOWED_HOSTS = ("kunde.comdirect.de", "www.comdirect.de")
+# The one host a document is ever asked of, the PostBox's.
+DOCUMENT_HOST = "kunde.comdirect.de"
 
 BASE = "https://kunde.comdirect.de"
 URLS = {
@@ -89,7 +92,7 @@ class SessionExpired(ListStopped):
 
 
 def is_safe_url(url: str) -> bool:
-    """True only for an https URL on kunde.comdirect.de itself.
+    """True only for an https URL on kunde.comdirect.de or www.comdirect.de.
 
     The check itself lives in the core, so all of them answer the same way.
     This app keeps the hosts, which is the part that really is its own."""
@@ -216,7 +219,7 @@ def looks_signed_out(page) -> bool:
         # A page that cannot say where it is is treated as signed out, the
         # safe answer.
         return True
-    # A page off kunde.comdirect.de is never a signed-in PostBox.
+    # A page off comdirect's own hosts is never a signed-in PostBox.
     if not is_safe_url(url) or any(m in url for m in LOGIN_URL_MARKERS):
         return True
     try:
@@ -317,6 +320,11 @@ OF_TOTAL = re.compile(r"(?<![\d.,])(?:%s)\s*(?:[-\u2010\u2011\u2012\u2013\u2014\
 # Two numbers with a slash between, "10 / 45", which is a count only inside
 # one read whole.
 _SLASHED = re.compile(r"\d\s*/\s*\d")
+# A number of documents, "45 Dokumente", which must be the rows shown or be
+# the total of a count read whole.
+_COUNTED = re.compile(r"(?<![\d.,])(%s)\s*(?:[^\W\d_]+\s+)?(?:dokument\w*|documents?|nachricht\w*|messages?|"
+                      r"mitteilung\w*|eintr(?:ä|ae)g\w*|entry|entries|items?|treffer|results?)\b"
+                      % _COUNT, re.I)
 # The words of the list's own table around its rows, its caption and foot.
 _TABLE_WORDS_JS = r"""(sel) => {
   const row = document.querySelector(sel);
@@ -363,6 +371,14 @@ _ROWS_JS = r"""(sel) => {
     const titleCell = link ? link.closest('td,th') : null;
     const text = Array.from(row.cells).filter(c => c !== titleCell && shown(c))
       .map(c => c.innerText || '').join('\n');
+    // The shown words of the title's own cell outside the title link, a
+    // "Neu" badge beside the title among them.
+    const beside = [];
+    if (titleCell) {
+      const walk = document.createTreeWalker(titleCell, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode())
+        if (!link.contains(n) && n.parentElement && shown(n.parentElement)) beside.push(n.data);
+    }
     const dates = Array.from(new Set(text.match(/\b\d{2}\.\d{2}\.\d{4}\b/g) || []));
     const menus = own(%(menu)s);
     // Every label, title and image text in the row, a status icon's
@@ -382,9 +398,8 @@ _ROWS_JS = r"""(sel) => {
     // A link to a place on this page is none.
     const found = own('a[href]').filter(a => a !== link && /\/id\//.test(new URL(a.href).pathname));
     const addresses = found.map(a => a.href);
-    // Whether the link or the page asks that no Referer be sent.
-    const noReferrer = found.some(a => a.relList.contains('noreferrer') || a.hasAttribute('referrerpolicy'))
-      || !!document.querySelector('meta[name="referrer" i]');
+    // One the page has turned off, or set aside, is never asked for.
+    const turnedOff = found.some(a => a.closest('[aria-disabled="true"], [disabled], [hidden], [inert]'));
     const isShown = shown(row);
     if (isShown && !tables.includes(row.closest('table'))) tables.push(row.closest('table'));
     return {index, shown: isShown, links: links.length,
@@ -392,9 +407,9 @@ _ROWS_JS = r"""(sel) => {
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
             // the title, a status cell's "Ungelesen" among them.
-            marked: /\b(ungelesen|unread|neu|new)\b/i.test(words + ' ' + text) ||
+            marked: /\b(ungelesen|unread|neu|new)\b/i.test(words + ' ' + text + ' ' + beside.join(' ')) ||
               /(^|[\s_-])(unread|ungelesen|unseen|new|neu)([\s_-]|$)/i.test(classes),
-            titleHref, addresses, noReferrer,
+            titleHref, addresses, turnedOff,
             // The heaviest the title is drawn, its words in a strong or a
             // span of their own included.
             weight: link ? Math.max(...[link].concat(Array.from(link.querySelectorAll('*')))
@@ -488,7 +503,14 @@ def _counts_whole(text: str, shown: int, *loose) -> bool:
     whole, "1 - 9 von 9" or "1 - 9 / 9", names the last row shown and a
     total, and both must be the rows shown. Anything else fails closed."""
     totals = list(OF_TOTAL.finditer(text))
-    if any(not any(t.start() <= m.start() < t.end() for t in totals)
+    # A number of documents beside no count read whole, "45 Dokumente",
+    # must be the rows shown.
+    counted = [m for m in _COUNTED.finditer(text)
+               if not any(t.start() <= m.start() < t.end() for t in totals)]
+    if any(int(re.sub(r"\D", "", m.group(1))) != shown for m in counted):
+        return False
+    whole = totals + counted
+    if any(not any(t.start() <= m.start() < t.end() for t in whole)
            for pattern in loose for m in pattern.finditer(text)):
         return False
     for m in totals:
@@ -564,14 +586,21 @@ def list_documents(page) -> List[dict]:
         if len(row["addresses"]) != 1:
             raise ListStopped("A comdirect row does not have exactly one document address.",
                               guard="document_address_not_one")
+        if row["turnedOff"]:
+            raise ListStopped("A comdirect row's document address is turned off on the page.",
+                              guard="document_address_turned_off")
         own_id = document_address(row["addresses"][0])
         if _row_ids([row["titleHref"]]) - {own_id}:
             raise ListStopped("A comdirect row's title link names another id than its "
                               "document address.", guard="title_id_not_its_own")
         documents.append({"title": row["title"], "date": date, "category": "", "account": "",
                           "id": own_id, "address": row["addresses"][0],
-                          "no_referrer": row["noReferrer"],
                           "unread": _looks_unread(row)})
+    # The one query parameter is named alike in every row, as the
+    # recording shows it for one.
+    if len({parse_qsl(urlsplit(row["address"]).query)[0][0] for row in documents}) > 1:
+        raise ListStopped("comdirect's document addresses are not all of one kind.",
+                          guard="document_address_not_the_same_kind")
     if len({row["id"] for row in documents}) != len(documents):
         raise ListStopped("Two comdirect rows have the same document id.",
                           guard="document_id_shared")
@@ -596,7 +625,11 @@ def unread_rows(page) -> dict:
 def postbox_facts(page) -> dict:
     """Counts and yes or no about the open page's rows, for Diagnose, so a
     second round can see where a run would stop without a word of the
-    page. Nothing is pressed."""
+    page. Nothing is pressed, and nothing is read of a page that is not
+    comdirect's, or that moved on to its sign-in."""
+    if not is_safe_url(page.url or "") or looks_signed_out(page):
+        raise ListStopped("Open the PostBox in the signed-in comdirect window.",
+                          guard="postbox_not_signed_in")
     seen = _read_rows(page)
     rows = seen["rows"]
     return {
@@ -641,8 +674,8 @@ def document_address(href: str) -> str:
     except ValueError:
         pairs, parts, port = None, None, None
     found = DOCUMENT_PATH_RE.fullmatch(parts.path) if parts else None
-    if (parts is None or parts.scheme != "https" or parts.hostname != ALLOWED_HOSTS[0]
-            or parts.netloc != ALLOWED_HOSTS[0] or port is not None or parts.fragment
+    if (parts is None or parts.scheme != "https" or parts.hostname != DOCUMENT_HOST
+            or parts.netloc != DOCUMENT_HOST or port is not None or parts.fragment
             or not found or len(pairs) != 1
             or not DOCUMENT_QUERY_KEY_RE.fullmatch(pairs[0][0])
             or not DOCUMENT_QUERY_VALUE_RE.fullmatch(pairs[0][1])):
@@ -678,13 +711,10 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
     if os.path.exists(path):
         raise _stop("A file is already where the document would be saved.",
                     "file_already_there")
-    # The Referer a click on the link would send, the PostBox's own address
-    # without its fragment, unless the link or the page asks for none.
-    headers = {} if row["no_referrer"] else {"Referer": (page.url or "").split("#", 1)[0]}
     response = None
     try:
         response = page.context.request.get(row["address"], max_redirects=0,
-                                            timeout=60000, headers=headers)
+                                            timeout=60000)
         status = response.status
         kind = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
         if 300 <= status < 400:

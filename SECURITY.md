@@ -148,13 +148,21 @@ The `.gitignore` already blocks all of the following. Do not override it.
     closed menu, never pressing it, and asks for it with the window's
     cookies only when it is `https` on `kunde.comdirect.de` exactly, with no
     user or port, the recorded path ending in `/id/` and the row's own id,
-    and the one recorded query parameter. It follows no redirect, and keeps
-    the answer only when it is a whole PDF, never over a file already
-    there. An answer whose declared length is over the 100 MB document
-    limit is refused before it is read. One with no declared length is held
-    whole by Playwright's driver before the limit is checked. comdirect's
-    own pages are trusted: nothing guards against the PostBox page itself
-    pointing a row at another of the person's documents on its own host.
+    and one query parameter of the recorded shape, named alike in every
+    row. The recording keeps that name only as its shape, so the exact name
+    is unverified. A link the page turned off stops the list. It follows no
+    redirect, and keeps the answer only when it is a whole PDF, checked
+    for a file already there before it is asked for. Playwright's driver
+    holds the whole answer before PaperPull sees it, whatever its declared
+    length. An answer declared over the 100 MB document limit is never
+    copied into PaperPull, and one with no declared length is checked
+    after the copy. A file another program writes at the same name in the
+    meantime can be replaced, as with every app that saves through
+    `delivery.place`. comdirect's own pages are trusted: nothing guards
+    against the PostBox page itself pointing a row at another of the
+    person's documents on its own host. Its sign-in may land on
+    `www.comdirect.de` as well, the only other host it takes, and a page
+    the sign-in redirect leaves for anywhere else is not used.
   - **Every app has a host allowlist.** A stored or page-supplied URL that
     resolves to any other host is refused before the browser goes there.
     So is an address Python and a browser could read differently, one with

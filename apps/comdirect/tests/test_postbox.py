@@ -310,7 +310,8 @@ def test_a_title_whose_weight_cannot_be_read_stops_the_list(monkeypatch):
     '<a rel="next" href="?p=2" hidden>2</a>',
     '<p>1 - 2 von 23</p>', '<p>1–2 / 45</p>', '<p>2 / 45</p>', '<p>Seite 1 von 3</p>',
     '<p>1 of 23 items</p>', '<p>1 - 2 von 1.234 Dokumenten</p>', '<p>1 - 2 von 2 00</p>',
-    '<p>1 - 1 von 2</p>', '<p>1 - 2 / 3</p>',
+    '<p>1 - 1 von 2</p>', '<p>1 - 2 / 3</p>', '<h2>45 Dokumente</h2>',
+    '<h3>Postfach (3 Dokumente)</h3>', '<p>Sie haben 5 neue Nachrichten</p>',
 ])
 def test_a_postbox_that_may_hold_more_than_its_rows_stops_the_list(open_page, after):
     page = open_page(Served(page_html(row("one"), row("two"), after=after)))
@@ -331,7 +332,7 @@ def test_any_number_in_the_tables_foot_or_caption_but_a_whole_count_stops_the_li
 
 
 @pytest.mark.parametrize("count", ["1 - 2 von 2", "1 – 2 / 2", "1 bis 2 von 2 Dokumenten.",
-                                   "1 - 2 of 2"])
+                                   "1 - 2 of 2", "2 Dokumente"])
 def test_a_count_of_exactly_the_rows_shown_lets_the_list_be_read(open_page, count):
     for html in (page_html(row("one"), row("two"), after="<p>%s</p>" % count),
                  page_html(row("one"), row("two"),
@@ -364,7 +365,7 @@ def test_a_row_without_one_date_stops_the_list(open_page, date):
 def test_a_page_with_no_rows_or_off_the_site_stops(open_page):
     page = open_page(Served(page_html()))
     _stops(page, "no_visible_rows")
-    page.goto("https://www.comdirect.de/itx/postboxliste")
+    page.goto("https://www.example.org/itx/postboxliste")
     _stops(page, "postbox_not_signed_in")
     assert not site.is_postbox(page)
 
@@ -456,17 +457,9 @@ def test_a_document_is_asked_for_once_at_its_address_and_saved(servers, tmp_path
     assert _download(page, tmp_path) is True
     assert (tmp_path / "x.pdf").read_bytes() == PDF
     assert _asked_ids(own) == [IDS["one"]]
-    # The Referer a click would send, the PostBox's own address.
-    assert [ref for path, ref in own.asked if "/id/" in path] == [page.url]
-    assert page.evaluate("window.clicks") == 0
-
-
-def test_no_referer_is_sent_where_the_page_asks_for_none(servers, tmp_path):
-    start, own, other = servers
-    page = start(page_html(row("one")).replace(
-        "<title>", '<meta name="referrer" content="no-referrer"><title>', 1))
-    assert _download(page, tmp_path) is True
+    # No Referer of the app's own making.
     assert [ref for path, ref in own.asked if "/id/" in path] == [None]
+    assert page.evaluate("window.clicks") == 0
 
 
 @pytest.mark.parametrize("status, headers, body, guard", [
@@ -653,3 +646,125 @@ def test_every_guard_reaches_the_failure_file_as_written(guard):
     from paperpull_core import failure, words
     kept = words.shape_tree(failure._only_safe({guard: True}), words.words_for("comdirect"))
     assert kept == {guard: True}
+
+
+# -- the review of 8a11ceea ------------------------------------------------------------
+
+def test_a_badge_beside_the_title_in_its_own_cell_makes_a_row_unread(open_page):
+    html = row("one").replace('</a></div></td>', '</a> <span class="badge">Neu</span></div></td>', 1)
+    assert "badge" in html
+    page = open_page(Served(page_html(html, row("two"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport two"]
+
+
+@pytest.mark.parametrize("around", ['<div aria-disabled="true">', '<div hidden>',
+                                    '<div inert>', '<fieldset disabled>'])
+def test_an_address_the_page_turned_off_stops_the_list(open_page, around, asked):
+    link = '<a href="%s%s%s" id="h-one"' % (PATH, IDS["one"], QUERY)
+    close = "</fieldset>" if "fieldset" in around else "</div>"
+    html = row("one").replace(link, around + link, 1).replace(
+        'Direkt Download</a>', 'Direkt Download</a>' + close, 1)
+    assert around in html
+    page = open_page(Served(page_html(html)))
+    _stops(page, "document_address_turned_off")
+    assert asked == []
+
+
+def test_addresses_of_two_kinds_stop_the_list(open_page):
+    page = open_page(Served(page_html(
+        row("one"), row("two", address=PATH + IDS["two"] + "?orderDownload=true"))))
+    _stops(page, "document_address_not_the_same_kind")
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+def test_the_sign_in_page_counts_only_where_it_ends_on_the_site(servers, monkeypatch,
+                                                               elsewhere):
+    # The browser follows the sign-in's own redirect, as for a person, and
+    # where it ended is what is checked, so a tab that left is never taken.
+    start, own, other = servers
+    port = own.server_address[1]
+    there = ("http://127.0.0.2:%d/start" % other.server_address[1] if elsewhere
+             else "http://127.0.0.1:%d/start" % port)
+    own.answers["/lp/wt/login"] = (302, {"Location": there}, b"")
+    monkeypatch.setitem(site.URLS, "login", "http://127.0.0.1:%d/lp/wt/login" % port)
+    page = start(page_html(row("one")))
+    assert site.open_sign_in(page) is (not elsewhere)
+
+
+def test_diagnose_reads_no_postbox_once_the_tab_left_the_site(open_page, tmp_path,
+                                                              monkeypatch):
+    page = open_page(Served(page_html(row("one"))))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+
+    def moved(p, dwell_ms=0):
+        p.goto("https://www.example.org/elsewhere")
+        return {"pages": [{"on_site": False}], "mapped": True}
+    monkeypatch.setattr(site, "survey", moved)
+    monkeypatch.setattr(site, "_read_rows", lambda p: pytest.fail("read off the site"))
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"]) == 0
+    info = json.loads((tmp_path / "out" / "Diagnostics" / "diagnose-documents.json")
+                      .read_text(encoding="utf-8"))
+    assert "postbox" not in info and info["postbox_error"] == "ListStopped"
+    assert info["collected"] == 0
+
+
+def test_documents_in_another_order_or_retitled_keep_their_one_record(servers, tmp_path,
+                                                                      monkeypatch):
+    start, own, other = servers
+    pages = {}
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: pages["now"])
+    cfg = str(_config(tmp_path))
+    pages["now"] = start(page_html(row("one", title="Kontoauszug"),
+                                   row("two", title="Kontoauszug"), row("three")))
+    assert comdirect_docs.main(["--config", cfg, "--discover"]) == 0
+    assert comdirect_docs.main(["--config", cfg, "--pilot", "--max-docs", "2"]) == 0
+    assert len(_asked_ids(own)) == 2
+    # Shown in the other order, and the third with a corrected title.
+    pages["now"] = start(page_html(row("three", title="Finanzreport korrigiert"),
+                                   row("two", title="Kontoauszug"),
+                                   row("one", title="Kontoauszug")))
+    assert comdirect_docs.main(["--config", cfg, "--all", "--yes"]) == 0
+    assert sorted(_asked_ids(own)) == sorted(IDS[k] for k in ("one", "two", "three"))
+    records = json.loads(next((tmp_path / "out").rglob("discovery*.json"))
+                         .read_text(encoding="utf-8"))
+    titles = sorted(r["title"] for r in records.values() if isinstance(r, dict))
+    assert titles == ["Finanzreport korrigiert", "Kontoauszug", "Kontoauszug"]
+
+
+def test_a_full_run_without_yes_asks_and_takes_nothing_unanswered(servers, tmp_path,
+                                                                 monkeypatch):
+    start, own, other = servers
+    page = start(page_html(row("one")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    monkeypatch.setattr(comdirect_docs.browser_launcher, "ask_or_none", lambda prompt: None)
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--all"]) == 0
+    assert _asked_ids(own) == []
+
+
+@pytest.fixture
+def two_postbox_tabs(browser, monkeypatch):
+    context = browser.new_context()
+    context.route("**/*", Served(page_html(row("one"))))
+    for _ in range(2):
+        context.new_page().goto(LIST_URL)
+
+    def attached(self):
+        self._cdp_mode = True
+        return context
+    monkeypatch.setattr(comdirect_docs.App, "browser", attached)
+    yield
+    context.close()
+
+
+@pytest.mark.parametrize("command", ["--login", "--record"])
+def test_login_and_record_with_two_postbox_tabs_say_so_and_stop(two_postbox_tabs, tmp_path,
+                                                                capsys, command):
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), command]) == 2
+    assert "Leave only one comdirect PostBox tab open." in capsys.readouterr().out
+
+
+def test_diagnose_with_two_real_postbox_tabs_writes_its_guard(two_postbox_tabs, tmp_path):
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"]) == 0
+    diagnostics = tmp_path / "out" / "Diagnostics"
+    info = json.loads((diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
+    assert info["stopped"]["facts"] == {"multiple_postbox_tabs": True}
