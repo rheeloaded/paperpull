@@ -360,7 +360,7 @@ class App:
             raise SystemExit(0)
         except site.ListStopped as stop:
             self.write_failure("read the invoice list", "the invoice list did not answer")
-            print(f"AliExpress invoice discovery stopped. {stop}")
+            print("AliExpress invoice discovery stopped (%s)." % type(stop).__name__)
             raise SystemExit(0)
         for r in docs:
             n_new += self._record_rawdoc(r, site.ORDERS_URL)

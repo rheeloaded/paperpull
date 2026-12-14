@@ -128,7 +128,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   address or words from the page. A test
   keeps the list of apps that still pass error text to their logs from
   growing. Twenty-four more apps now name only the kind of an error in their logs
-  too.
+  too. Twelve more (Armed Forces Mutual through Best Buy in the provider list)
+  name only the kind of an error in their logs as well.
 
 - **Cloudflare no longer stops the whole run at an invoice of an unknown
   billing source (#297).** One invoice row whose billing source was neither

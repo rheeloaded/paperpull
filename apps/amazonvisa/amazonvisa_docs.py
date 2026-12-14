@@ -465,7 +465,7 @@ class App:
             # Nothing of this listing is recorded, and the listing stays
             # noted as one that stopped, so neither this run nor a Resume
             # calls it whole.
-            print(f"\n!! The Amazon Visa list could not be read whole, since {stop}.")
+            print("\n!! The Amazon Visa list could not be read whole.")
             print("   Nothing from this listing is recorded, and this run stops rather than")
             print("   call the list read. Look at the browser window, then run it again.")
             self.write_failure("read the documents list", "the list stopped partway")

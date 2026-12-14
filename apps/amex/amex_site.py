@@ -45,7 +45,7 @@ from paperpull_core.dates import last_day as _last_day
 from paperpull_core.dates import human_date as _human_date
 from paperpull_core.dates import checked as _checked_date
 from paperpull_core.controls import click_next_page as _click_next_page
-from paperpull_core.failure import error_kind as _error_kind
+from paperpull_core.failure import error_kind
 from paperpull_core.words import words_for as _words_for
 
 log = logging.getLogger("amex_docs.site")
@@ -573,7 +573,7 @@ def goto_documents(page) -> bool:
         expand_sections(page)
         return "/activity/statements" in (page.url or "") or page.locator(_DOWNLOAD_BUTTONS).count() > 0
     except Exception as e:
-        log.info("goto_documents (click-nav) failed: %s", e)
+        log.info("goto_documents (click-nav) failed (%s)", type(e).__name__)
         return "/activity/statements" in (page.url or "") or page.locator(_DOWNLOAD_BUTTONS).count() > 0
 
 
@@ -799,7 +799,7 @@ def list_cards(page) -> List[dict]:
             # the switcher as it was pressed may have taken the press.
             if stop.after_a_press and not isinstance(stop, pressing.NotPressed):
                 raise
-            log.info("the card switcher was not pressed, so no card was listed (%s)", stop.reason)
+            log.info("the card switcher was not pressed, so no card was listed (%s)", type(stop).__name__)
             return None
     if _wait_to_show(page, _SWITCHER_OPTION_SEL) is None:
         log.info("the card switcher offered no card")
@@ -1571,10 +1571,10 @@ def close_file_type_dialog(page, quiet: bool = False) -> None:
     except pressing.Stop as stop:
         if not quiet or stop.after_a_press:
             raise
-        log.info("the file type dialog was left open (%s)", stop.reason)
+        log.info("the file type dialog was left open (%s)", type(stop).__name__)
         return
     except Exception as e:
-        log.info("the file type dialog could not be closed (%s)", _error_kind(e))
+        log.info("the file type dialog could not be closed (%s)", error_kind(e))
     if _dialog_open(page) and not quiet:
         raise pressing.Stop("close the file type dialog", "the dialog did not close", [
             "The file type dialog was open and would not close, so nothing was "
@@ -1665,7 +1665,7 @@ def download_document(page, category: str, date: str, out_path) -> bool:
                            timeout=DOWNLOAD_WAIT_MS)
         download = dl.value
     except Exception as e:
-        log.info("no download came for %s %s (%s)", category, date, _error_kind(e))
+        log.info("no download came for %s %s (%s)", category, date, error_kind(e))
         raise pressing.no_answer("download from the dialog", "no download came",
                                  "The Download of the file type dialog for %s was pressed "
                                  "once and no download came." % thing)
@@ -1673,7 +1673,7 @@ def download_document(page, category: str, date: str, out_path) -> bool:
         save_download(download, out_path)
     except Exception as e:
         log.info("the download for %s %s could not be saved (%s)", category, date,
-                 _error_kind(e))
+                 error_kind(e))
         return False
     return True
 
@@ -1726,7 +1726,7 @@ def download_by_url(page, url: str, out_path) -> bool:
                 shared_folder.write_bytes(out_path, data)
                 return True
     except Exception as e:
-        log.info("download_by_url blob fallback failed for %s: %s", url, e)
+        log.info("download_by_url blob fallback failed (%s)", type(e).__name__)
     return False
 
 
@@ -1794,7 +1794,7 @@ def download_named(page, title: str, out_path) -> bool:
         save_download(dl.value, out_path)
         return True
     except Exception as e:
-        log.info("download click did not fire an event for %r: %s", title, e)
+        log.info("download click did not fire an event for %r (%s)", title, type(e).__name__)
     if href_hit:
         return download_by_url(page, href_hit, out_path)
     return False

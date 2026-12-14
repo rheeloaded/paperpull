@@ -584,7 +584,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Failed on %s (%s)", doc.key, type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -620,7 +620,7 @@ class App:
                                        title=doc.title, trace=trace)
         except site.TaxAccessBlocked as e:
             self._tax_blocked = True
-            print("\n  ADP says: " + str(e)[:400])
+            print("\n  ADP blocked tax statement access (%s)." % type(e).__name__)
             print("  Sign out of ADP in the browser window, sign in again, and run this")
             print("  app once more. The pay statements already downloaded are untouched.")
             # And write it down. A tester signed out, signed back in, ran

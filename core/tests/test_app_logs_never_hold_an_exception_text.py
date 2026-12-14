@@ -13,17 +13,6 @@ APPS = Path(__file__).resolve().parents[2] / "apps"
 
 # This list may only shrink. Drop an app as soon as the census is clear.
 APPS_STILL_LOGGING_EXCEPTIONS = {
-    "aafmaa",
-    "adp",
-    "aliexpress",
-    "alpaca",
-    "amazon",
-    "amazonvisa",
-    "amex",
-    "anthem",
-    "att",
-    "bbva",
-    "bestbuy",
     "bilt",
     "bwbank",
     "capitalone",

@@ -697,7 +697,7 @@ class App:
                 # against this one.
                 self.list_changed()
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Failed on %s (%s)", doc.key, type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -1051,7 +1051,7 @@ class App:
                 log.info("a document of the %s was refused while its list still reads", kind)
                 pdf, refused_alone = None, True
             except Exception as e:
-                log.warning("could not fetch %s: %s", label, e)
+                log.warning("could not fetch %s (%s)", label, type(e).__name__)
                 self.stats["failed"] += 1
                 continue
             if not pdf:
@@ -1087,7 +1087,7 @@ class App:
                     shared_folder.write_bytes(path, data)
                     companions.append(path)
             except Exception as e:
-                log.warning("could not write %s: %s", label, e)
+                log.warning("could not write %s (%s)", label, type(e).__name__)
                 self.stats["failed"] += 1
                 # Each name unique_path gave was free, so what is there now
                 # is this attempt's own, and no record names it. It goes, so
