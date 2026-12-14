@@ -342,9 +342,10 @@ class App:
         print("Checking the connection to your comdirect browser...\n")
         try:
             page = self.page()
-        except site.ListStopped as error:
-            # Two PostBox tabs, said before anything is read.
-            print(f"!! {error}")
+        except site.ListStopped:
+            # Two PostBox tabs, said before anything is read, in this app's
+            # own words and never the exception's.
+            print("!! Leave only one comdirect PostBox tab open, then run this again.")
             raise SystemExit(2)
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
             # No tab of the person's was on the site, so the one this run
@@ -548,6 +549,13 @@ class App:
                 self.stats["failed"] += 1
             self._delay()
 
+    def _mark_left_unread(self, doc: Document) -> None:
+        """Marks in progress a document found unread at its turn, neither
+        done nor failed. A function of its own, so the one that moves the
+        file this run wrote reads no record."""
+        self.progress.update(doc.key, dict({} if self.progress.get(doc.key) else doc.to_dict(),
+                                           **{LEFT_UNREAD: True}))
+
     def download_one(self, page, doc: Document, filename: str):
         """Download and verify the PDF selected by the document identity."""
         self.check_session(page)
@@ -573,8 +581,7 @@ class App:
             # Unread now, so left for the person as the list leaves it. It
             # is neither done nor failed, and is passed until a discovery
             # finds it listed (review of 04075345).
-            self.progress.update(doc.key, dict({} if self.progress.get(doc.key) else doc.to_dict(),
-                                               **{LEFT_UNREAD: True}))
+            self._mark_left_unread(doc)
             self.stats["left_unread"] = self.stats.get("left_unread", 0) + 1
             print("  Shown as unread now, so it waits until you open it at comdirect.")
             return
@@ -918,9 +925,13 @@ class App:
                 # command line, so a report lists what a run lists
                 # (test_every_diagnose_lists_as_its_discover_does).
                 # Of the kinds the config wants, as Discover records them.
-                info["collected"] = len([d for d in site.collect_documents(
+                listed = site.collect_documents(
                     page, keep=scope.period_filter(self.args, self.config),
-                    config=self.config) if self._kind(d) is not None])
+                    config=self.config)
+                # Named first, so the census of what the core reads can run
+                # the reader on a sign-in page.
+                listed = [d for d in listed if self._kind(d) is not None]
+                info["collected"] = len(listed)
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
                 # report made on a sign-in page reads as one that collected
@@ -964,9 +975,10 @@ class App:
         from paperpull_core.recorder import record_session
         try:
             page = self.page()
-        except site.ListStopped as error:
-            # Two PostBox tabs, said before anything is read.
-            print(f"!! {error}")
+        except site.ListStopped:
+            # Two PostBox tabs, said before anything is read, in this app's
+            # own words and never the exception's.
+            print("!! Leave only one comdirect PostBox tab open, then run this again.")
             raise SystemExit(2)
         if record_session(page, site, self.paths.diagnostics,
                           provider='comdirect',
