@@ -679,7 +679,7 @@ class App:
                 # send each one to review.
                 self.list_changed(stop)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("A document failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -689,7 +689,7 @@ class App:
         document was sought. Nothing is recorded against the document, and
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
-        log.info("the list could not be read again: %s", stop)
+        log.info("the list could not be read again (%s)", type(stop).__name__)
         self.write_failure("read the documents list again", "the list changed or stopped")
         listing.read_again_stopped(self, (
             "The Optum Bank documents list could not be read again, so "

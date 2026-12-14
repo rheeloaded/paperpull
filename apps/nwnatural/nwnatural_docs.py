@@ -656,7 +656,7 @@ class App:
             except site.ListStopped as stop:
                 self.list_stopped(stop)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("A document failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -676,7 +676,7 @@ class App:
         after the list answered. The bills before this one failed alone,
         this one has nothing recorded against it, and the list was read
         whole, so the run ends as one that stopped (tabs.stop)."""
-        log.info("bills refused in a row: %s", refused)
+        log.info("bills refused in a row (%s)", type(refused).__name__)
         tabs.stop(self, [
             "The NW Natural payment portal refused bills one after another, right after",
             f"the bill history answered ({refused}), so this run stops here rather than",
@@ -698,7 +698,7 @@ class App:
         against the bill, and the run leaves as one whose list did not end
         whole, which only a run that lists carries on from
         (listing.read_again_stopped)."""
-        log.info("the bill history could not be read again: %s", stop)
+        log.info("the bill history could not be read again (%s)", type(stop).__name__)
         self.write_failure("read the documents list again", "the list changed or stopped")
         listing.read_again_stopped(self, (
             f"The NW Natural bill history stopped while bills were being fetched, since {stop}, "

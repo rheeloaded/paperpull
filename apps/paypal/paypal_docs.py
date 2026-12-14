@@ -831,7 +831,7 @@ class App:
                     self._say_sent_elsewhere(e)
                 listing.read_again_stopped(self)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("A document failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -1038,7 +1038,7 @@ class App:
         try:
             out_path.unlink()
         except OSError as e:
-            log.info("could not remove the refused statement: %s", e)
+            log.info("could not remove the refused statement (%s)", type(e).__name__)
             return False
         return True
 
@@ -1079,13 +1079,13 @@ class App:
             out_path.replace(review)
             kept, left = review, False
         except OSError as e:
-            log.info("could not move the statement to Manual Review: %s", e)
+            log.info("could not move the statement to Manual Review (%s)", type(e).__name__)
             kept = self._copied(out_path, review)
             try:
                 out_path.unlink()
                 left = False
             except OSError as gone:
-                log.info("could not remove it from the archive either: %s", gone)
+                log.info("could not remove it from the archive either (%s)", type(gone).__name__)
                 left = True
         if left:
             doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
@@ -1119,7 +1119,7 @@ class App:
             shared_folder.write_bytes(review, shared_folder.read_plain(source))
             return review
         except OSError as e:
-            log.info("could not copy the statement to Manual Review: %s", e)
+            log.info("could not copy the statement to Manual Review (%s)", type(e).__name__)
             try:
                 review.unlink(missing_ok=True)
             except OSError:

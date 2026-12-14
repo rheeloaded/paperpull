@@ -329,7 +329,7 @@ def open_tab(page, pattern) -> bool:
                 page.wait_for_timeout(TAB_PAUSE_MS)
                 return True
     except Exception as e:
-        log.info("could not open the tab: %s", e)
+        log.info("could not open the tab (%s)", type(e).__name__)
     return False
 
 
@@ -623,7 +623,7 @@ def collect_cards(page, purchase_type: str = "", facts: Optional[dict] = None) -
     try:
         raw = page.evaluate(_COLLECT_ROWS_JS, FALLBACK["row"]) or []
     except Exception as e:
-        log.warning("Row collection failed: %s", e)
+        log.warning("Row collection failed (%s)", type(e).__name__)
         raw = []
     shown = [r for r in raw if r.get("shown")]
     if facts is not None:
@@ -932,7 +932,7 @@ def more_controls(page) -> Optional[int]:
     try:
         controls = page.evaluate(_MORE_CONTROLS_JS, FALLBACK["row"])
     except Exception as e:
-        log.info("could not read the list's controls: %s", e)
+        log.info("could not read the list's controls (%s)", type(e).__name__)
         return None
     if not isinstance(controls, list):
         return None
@@ -975,7 +975,7 @@ def scroll_to_end(page, purchase_type: str) -> dict:
     try:
         page.evaluate(_SCROLL_TO_END_JS)
     except Exception as e:
-        log.info("could not scroll the list: %s", e)
+        log.info("could not scroll the list (%s)", type(e).__name__)
         return {"rows": before, "changed": True, "settled": False}
     steady = max(ROWS_STEADY_MS, SCROLL_STEADY_MS)
     return settle_rows(page, purchase_type, seen=(before, since), steady_ms=steady,
@@ -1124,7 +1124,7 @@ def row_controls(page, purchase, facts: Optional[dict] = None):
         els = [v.as_element() for v in props["els"].get_properties().values()]
         return cands, els
     except Exception as e:
-        log.info("row controls: %s", e)
+        log.info("row controls (%s)", type(e).__name__)
         return None
 
 
@@ -1229,7 +1229,7 @@ def fetch_receipt_bytes(page, url: str) -> Optional[bytes]:
     try:
         out = _fetch_with_status(page, url)
     except Exception as e:
-        log.info("fetch of %s failed: %s", url[:80], e)
+        log.info("fetch of a receipt failed (%s)", type(e).__name__)
         return None
     if not out.get("b64"):
         return None
@@ -1683,7 +1683,7 @@ def isolate_receipt(page) -> bool:
     try:
         ok = bool(page.evaluate(_ISOLATE_JS))
     except Exception as e:
-        log.warning("Receipt isolation failed: %s", e)
+        log.warning("Receipt isolation failed (%s)", type(e).__name__)
         return False
     if ok:
         page.wait_for_timeout(300)

@@ -688,7 +688,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     try:
         listed = documents_of(_entries(page), pid)
     except ListStopped as stop:
-        log.info("the list stopped while looking for %r: %s", t, stop)
+        log.info("the list stopped while looking for a document (%s)", type(stop).__name__)
         raise
     if not listed and not says_no_statements(page):
         raise ListStopped("a product's statements page lists no document")

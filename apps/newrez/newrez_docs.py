@@ -733,7 +733,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("A document failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -875,7 +875,7 @@ class App:
         try:
             out_path.replace(quarantine)
         except OSError as e:
-            log.info("could not move %s to manual review: %s", out_path.name, e)
+            log.info("could not move a statement to manual review (%s)", type(e).__name__)
             try:
                 out_path.unlink()
             except OSError:
@@ -921,7 +921,7 @@ class App:
             target = refile(out_path, self.paths.folder_for(doc.category), name,
                             self.config["max_path_length"])
         except OSError as e:
-            log.info("kept the month's name for %s: %s", doc.key, e)
+            log.info("kept the month's name (%s)", type(e).__name__)
             return out_path
         doc.statement_date = printed
         return target

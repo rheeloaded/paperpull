@@ -558,7 +558,7 @@ def goto_servicing(page) -> bool:
                 page.wait_for_timeout(2000)
                 return True
     except Exception as e:
-        log.info("could not reach the servicing app: %s", e)
+        log.info("could not reach the servicing app (%s)", type(e).__name__)
     return False
 
 
@@ -578,7 +578,7 @@ def goto_documents(page) -> bool:
                 BILLING_URL = url
                 return True
         except Exception as e:
-            log.info("goto statements failed: %s", e)
+            log.info("goto statements failed (%s)", type(e).__name__)
     if is_safe_url(page.url or "") and not looks_signed_out(page) and _looks_like_billing(page):
         return True
     for url in [BILLING_URL] + [u for u in BILLING_CANDIDATES if u != BILLING_URL]:
@@ -586,7 +586,7 @@ def goto_documents(page) -> bool:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
         except Exception as e:
-            log.info("goto %s failed: %s", url, e)
+            log.info("goto a billing page failed (%s)", type(e).__name__)
             continue
         dismiss_overlay(page)
         if looks_signed_out(page):
@@ -702,7 +702,7 @@ def collect_download_docs(page, walk: Optional[dict] = None) -> Listed:
                 page.wait_for_timeout(5000)
                 dismiss_overlay(page)
             except Exception as e:
-                log.info("goto %s failed: %s", path, e)
+                log.info("goto a statements page failed (%s)", type(e).__name__)
                 passed_over.add("statements page")
                 continue
         try:
@@ -1175,7 +1175,7 @@ def _choose_year(page, year: str, picker: Optional[_Picker] = None):
         picker.handle.select_option(label=year, timeout=YEAR_CHOICE_TIMEOUT_MS)
         now = picker.handle.evaluate(_SELECT_FACTS_JS)
     except Exception as e:
-        log.info("could not choose a year in the year picker: %s", str(e).split("\n")[0][:160])
+        log.info("could not choose a year in the year picker (%s)", type(e).__name__)
         return "could not be chosen", picker
     if not isinstance(now, dict) or str(now.get("chosen") or "").strip() != year:
         return "could not be chosen", picker
@@ -2105,7 +2105,7 @@ def _catch_pdf(page, el, label: str, out_path: Path, trace: Optional[list] = Non
                 out_path.unlink()
             shared_folder.move(os.path.join(dl_dir, new[0]), out_path)
         except OSError as e:
-            log.info("could not move the downloaded PDF: %s", e)
+            log.info("could not move the downloaded PDF (%s)", type(e).__name__)
             return ""
         return "download folder"
 
@@ -2536,7 +2536,7 @@ def _bill_row_shapes(page, limit: int = 6) -> list:
                          "read_as": iso or "no date the app can read",
                          "from": period})
     except Exception as e:
-        log.info("bill row shapes: %s", e)
+        log.info("bill row shapes (%s)", type(e).__name__)
     return rows
 
 

@@ -647,8 +647,8 @@ def collect_statement_rows(page) -> List[dict]:
         try:
             closed = [w for w in (fr.evaluate(_CLOSED_WORDS_JS) or []) if isinstance(w, str)]
         except Exception as e:
-            log.info("could not read the year headings of a frame: %s",
-                     str(e).splitlines()[0][:80])
+            log.info("could not read the year headings of a frame (%s)",
+                     type(e).__name__)
             closed = []
         want = {m.group(0) for m in (_YEAR_RE.search(w) for w in closed) if m}
         try:
@@ -658,13 +658,13 @@ def collect_statement_rows(page) -> List[dict]:
                 raise _left_closed(len(closed), "opening the years failed",
                                    "Opening the years of the statements list failed "
                                    "partway.", after_a_press=True)
-            log.info("year expansion stopped: %s", str(e).splitlines()[0][:80])
+            log.info("year expansion stopped (%s)", type(e).__name__)
         listed: set = set()
         try:
             found_statements += harvest_statement_links(fr.evaluate(_COLLECT_JS) or [], listed)
         except Exception as e:
-            log.info("could not read links from a frame: %s",
-                     str(e).splitlines()[0][:80])
+            log.info("could not read links from a frame (%s)",
+                     type(e).__name__)
         missing = want - listed
         if missing:
             raise _left_closed(len(missing), "a year opened and listed nothing",
@@ -724,7 +724,7 @@ def open_online_banking(page) -> bool:
     try:
         page.goto(URLS["home"], wait_until="domcontentloaded", timeout=60000)
     except Exception as e:
-        log.info("could not open online banking: %s", str(e).splitlines()[0][:90])
+        log.info("could not open online banking (%s)", type(e).__name__)
     return not looks_signed_out(page)
 
 
@@ -785,7 +785,7 @@ def download_statement(page, href: str, out_path) -> bool:
             "M&T redirected the document request, which means the "
             "signed-in session is no longer valid") from None
     except Exception as e:
-        log.warning("fetch failed: %s", str(e).splitlines()[0][:100])
+        log.warning("fetch failed (%s)", type(e).__name__)
         return False
     if resp.status in redirects.REDIRECTS:
         log.error("M&T sent the document request somewhere this app does not follow")

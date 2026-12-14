@@ -9,6 +9,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Meijer, M&T, Newrez and PG&E name only the kind of an error in their logs (#308).**
+  A log names the exception's type, never its text, a path or an address.
+  Nelnet, NW Natural, Optum and PayPal do the same where a log carried the
+  text. Marcus, Marin Water, Mercury, and the lines a person reads when a
+  list stops, stay, because those lines say why it stopped.
+
 ## [0.77.0] - 2026-12-14
 
 comdirect reads its PostBox, built from a tester's recording, asking for
