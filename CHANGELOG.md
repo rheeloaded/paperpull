@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-14
+
+comdirect reads its PostBox, built from a tester's recording, asking for
+each document at its own address and pressing nothing. PayPal reads the
+reports page when the statements page shows PayPal's error page, and
+failure files keep the reason an app gave for stopping. norisbank,
+Republic Services, Sparkasse Pforzheim Calw, Cloudflare and BW-Bank get
+fixes, most of them from failure files and pull requests testers sent in
+after 0.76.0.
+
 ### Added
 
 - **comdirect, the PostBox (#259, thanks @OberstK).** The first shell is now an
