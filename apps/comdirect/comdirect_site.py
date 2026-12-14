@@ -356,10 +356,6 @@ _COUNTED = re.compile(r"(?<![\d.,])(%s)\s*(?:[^\W\d_]+\s+)?(?:dokument\w*|docume
 # The PostBox around its table, the page's main part, or else its form, or
 # else the table itself.
 _REGION = "t => t.closest('main') || t.closest('form') || t"
-# The list's own part, where a sign that it is whole must be: the nearest
-# form that holds the table, or else the table's own container, never a
-# widget beside it in the page's main part (review of 04075345).
-_LIST_PART = "t => t.closest('form') || t.parentElement || t"
 # What no word is read of, a dialog among them, whose text may be a code
 # asked for.
 _UNREAD_PARTS = ("script, style, template, noscript, [role=\"dialog\"], "
@@ -384,8 +380,34 @@ _PART_WORDS_JS = r"""(sel) => {
   return out.join(' ');
 }"""
 _REGION_WORDS_JS = _PART_WORDS_JS % {"skip": _UNREAD_PARTS, "part": _REGION}
-# The shown words of the list's own part, where a sign it is whole is read.
-_LIST_WORDS_JS = _PART_WORDS_JS % {"skip": _UNREAD_PARTS, "part": _LIST_PART}
+# The shown words of the list's own part, where a sign it is whole is read:
+# the table's caption and foot, and what follows the table's own container,
+# the child of its form that holds it (or its parent), as the recording
+# shows three divs after it. Nothing before the table, in the same form or
+# not, is read (review of 2833a881).
+_LIST_WORDS_JS = r"""(sel) => {
+  const row = document.querySelector(sel);
+  const table = row && row.closest('table');
+  if (!table) return '';
+  const form = table.closest('form');
+  let box = table.parentElement || table;
+  if (form) { box = table; while (box.parentElement && box.parentElement !== form) box = box.parentElement; }
+  const roots = Array.from(table.querySelectorAll(':scope > caption, :scope > tfoot'));
+  for (let next = box.nextElementSibling; next; next = next.nextElementSibling) roots.push(next);
+  const out = [];
+  for (const root of roots) {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: n =>
+      n.parentElement && n.parentElement.closest(%(skip)r) ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT});
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const p = n.parentElement;
+      if (!p || p.closest(sel)) continue;
+      if (p.checkVisibility && !p.checkVisibility({visibilityProperty: true})) continue;
+      out.push(n.data);
+    }
+  }
+  return out.join(' ');
+}""" % {"skip": _UNREAD_PARTS}
 # A number of documents written after its word, "Dokumente (45)" or
 # "Dokumente: 45".
 _COUNTED_AFTER = re.compile(r"(?:dokument\w*|documents?|nachricht\w*|messages?|mitteilung\w*|"
@@ -416,10 +438,17 @@ _WORDS_OUTSIDE_ROWS_JS = r"""(sel) => {
 }""" % {"skip": _UNREAD_PARTS}
 # Whether a dialog is shown anywhere on the page outside the rows, whose own
 # menu panels are dialogs. Nothing of it is read but that it is shown.
-_DIALOG_JS = r"""(sel) => Array.from(document.body.querySelectorAll(
-    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => !d.closest(sel)
-    && !!(d.offsetWidth || d.offsetHeight || d.getClientRects().length)
-    && getComputedStyle(d).visibility !== 'hidden')"""
+# Only a row's own menu panel, a role="dialog" whose aria-labelledby names
+# that row's menu button, is none (review of 2833a881).
+_DIALOG_JS = (r"""(sel) => Array.from(document.body.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => {
+  const row = d.closest(sel);
+  const ids = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+  const own = !!row && d.getAttribute('role') === 'dialog' && d.tagName !== 'DIALOG'
+    && Array.from(row.querySelectorAll(%r)).some(b => b.id && ids.includes(b.id));
+  return !own && !!(d.offsetWidth || d.offsetHeight || d.getClientRects().length)
+    && getComputedStyle(d).visibility !== 'hidden';
+})""" % ROW_MENU)
 
 
 def dialog_shown(page) -> bool:
@@ -494,8 +523,12 @@ _ROWS_JS = (r"""(sel) => {
     // whatever its words and shown or not, as the panel is closed. A link
     // to a place on this page is none. Nothing else in the row is looked
     // at, so an attachment in another cell is never taken for it.
+    // An address the browser cannot read is taken, so it is refused for
+    // its row (document_address) and never passes for none.
+    const idPath = a => { try { return /\/id\//.test(new URL(a.href).pathname); }
+                          catch (e) { return true; } };
     const found = panel ? Array.from(panel.querySelectorAll('a[href]'))
-      .filter(a => a !== link && /\/id\//.test(new URL(a.href).pathname)) : [];
+      .filter(a => a !== link && idPath(a)) : [];
     const addresses = found.map(a => a.href);
     // What the chosen link says it does, its words, label and title, each
     // held to the same rule a press would be (is_safe_control).
@@ -530,6 +563,16 @@ _ROWS_JS = (r"""(sel) => {
       && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
       && !el.closest('[role="menu"], [role="listbox"], [role="dialog"]')))
       .map(el => el.getAttribute('class') || '').join(' ');
+    // Words the page's style writes before or after what the row shows,
+    // a status drawn from a data attribute among them (review of 2833a881).
+    const drawn = [row].concat(own('*').filter(el => shown(el)
+        && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
+        && !el.closest('[role="menu"], [role="listbox"], [role="dialog"]')))
+      .flatMap(el => ['::before', '::after'].map(at => {
+        const c = getComputedStyle(el, at).content || '';
+        return c === 'none' || c === 'normal' ? '' : c.replace(/attr\(\s*([\w-]+)\s*\)/g,
+          (m, name) => el.getAttribute(name) || '');
+      })).join(' ');
     const isShown = shown(row);
     if (isShown && !tables.includes(row.closest('table'))) tables.push(row.closest('table'));
     return {index, shown: isShown, links: links.length,
@@ -537,12 +580,12 @@ _ROWS_JS = (r"""(sel) => {
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
             // the title, a status cell's "Ungelesen" among them.
-            marked: /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside.join(' ') + ' ' + inside) || inTitle ||
+            marked: /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside.join(' ') + ' ' + inside + ' ' + drawn) || inTitle ||
               /ungelesen|unread|unseen|(^|[\s_-])(new|neu)([\s_-]|$)/i.test(classes),
             titleHref, addresses, turnedOff, panel: !!panel, labels,
             // The heaviest the title is drawn, its words in a strong or a
             // span of their own included.
-            weight: link ? Math.max(...[link].concat(Array.from(link.querySelectorAll('*')))
+            weight: link ? Math.max(...[link].concat(Array.from(link.querySelectorAll('*')).filter(shown))
               .map(el => parseInt(getComputedStyle(el).fontWeight, 10))) : NaN};
   });
   // Every table a shown date is written in, rows of another shape
@@ -580,12 +623,18 @@ _ROWS_JS = (r"""(sel) => {
   const fields = region ? Array.from(region.querySelectorAll('input, select, textarea')).filter(el =>
     !el.closest(sel) && !el.closest('[role="dialog"], [role="alertdialog"], dialog')
     && !credential.test(el.getAttribute('autocomplete') || '')) : [];
-  const filtered = fields.some(el => {
+  const allChoice = t => /^(alle|alle dokumente|all|all documents)$/i.test(
+    (t || '').replace(/\s+/g, ' ').trim());
+  // A button, tab or link around the list that says it is pressed, chosen
+  // or current is a filter unless it says all (review of 2833a881).
+  const chosenControl = region ? Array.from(region.querySelectorAll(
+    '[aria-pressed="true"], [aria-selected="true"], [aria-current="true"]')).some(el =>
+      !el.closest(sel) && !el.closest('[role="dialog"], [role="alertdialog"], dialog')
+      && !allChoice(el.getAttribute('aria-label') || el.textContent || '')) : false;
+  const filtered = chosenControl || fields.some(el => {
     const type = (el.getAttribute('type') || 'text').toLowerCase();
     // A list box is taken for no filter only when its chosen option says
     // all, Alle, Alle Dokumente or All. Any other choice is a filter.
-    const allChoice = t => /^(alle|alle dokumente|all|all documents)$/i.test(
-      (t || '').replace(/\s+/g, ' ').trim());
     if (el.tagName === 'SELECT')
       return !allChoice(el.selectedIndex >= 0 ? el.options[el.selectedIndex].text : '');
     if (type === 'checkbox') return el.checked;
@@ -929,7 +978,7 @@ def list_documents(page) -> List[dict]:
 
 
 # An amount of money, a price said beside a download (review of 04075345).
-MONEY = re.compile(r"€|\bEUR\b|\d[.,]\d{2}(?![\d.,])", re.I)
+MONEY = re.compile(r"€|\bEUR\b|\beuros?\b|\d[.,]\d{2}(?![\d.,])|\d\s*[.,]\s*-", re.I)
 
 
 def _says_download(labels) -> bool:
@@ -940,8 +989,9 @@ def _says_download(labels) -> bool:
     and no amount of money, nor may any of its own."""
     labels = list(labels or [])
     own, beside = [label for label in labels[:3] if label], [label for label in labels[3:] if label]
-    return (bool(own) and all(is_safe_control(label) for label in own)
-            and not any(FORBIDDEN_CONTROL_RE.search(label) for label in beside)
+    # Each is held to the whole rule, the words named by aria-labelledby
+    # and aria-describedby too (review of 2833a881).
+    return (bool(own) and all(is_safe_control(label) for label in own + beside)
             and not any(MONEY.search(label) for label in own + beside))
 
 

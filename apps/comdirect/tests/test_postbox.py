@@ -1046,7 +1046,12 @@ def test_a_menu_button_with_no_one_panel_of_its_row_stops_the_list(open_page, as
     html = change(row("one"))
     assert html != row("one")
     page = open_page(Served(page_html(html)))
-    _stops(page, "menu_panel_not_found")
+    # A dialog in the row that is not its menu's panel, laid out though
+    # empty, is a dialog shown, which stops the list before the panel is
+    # looked for (review of 2833a881).
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard in ("menu_panel_not_found", "dialog_shown")
     assert asked == []
 
 
@@ -1166,6 +1171,17 @@ def test_a_pilot_count_of_none_is_unset_and_max_docs_still_holds(servers, tmp_pa
     monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
     cfg = str(_config(tmp_path, pilot_count=0))
     assert comdirect_docs.main(["--config", cfg, "--pilot", "--max-docs", "1"]) == 0
+    assert _asked_ids(own) == [IDS["three"]]
+
+
+@pytest.mark.parametrize("count", [0, None])
+def test_a_pilot_with_no_count_takes_one(servers, tmp_path, monkeypatch, count):
+    start, own, other = servers
+    page = start(page_html(row("one"), row("two", date="01.07.2026"),
+                           row("three", date="02.07.2026")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = _config(tmp_path, pilot_count=count)
+    assert comdirect_docs.main(["--config", str(cfg), "--pilot"]) == 0
     assert _asked_ids(own) == [IDS["three"]]
 
 
@@ -1503,6 +1519,13 @@ def _link_says(words, more="", extra=""):
     _link_says("Ersatz Download"),
     _link_says("Entgeltpflichtiger Download"),
     _link_says("Zweitschrift Download"),
+    _link_says("Download für 5 Euro"),
+    _link_says("Herunterladen (5,-)"),
+    _link_says("Download 5.-"),
+    _link_says("Download", 'aria-labelledby="say-one"',
+               '<p id="say-one">Enroll in electronic delivery</p>'),
+    _link_says("Download", 'aria-labelledby="say-one"', '<p id="say-one">Save settings</p>'),
+    _link_says("Download", 'aria-describedby="say-one"', '<p id="say-one">Save settings</p>'),
 ])
 def test_a_price_or_a_fee_said_on_or_beside_a_document_link_stops_the_list(open_page, asked, html):
     _stops(open_page(Served(page_html(html))), "document_link_not_safe")
@@ -1672,3 +1695,85 @@ def test_a_run_on_a_signed_in_page_other_than_the_postbox_stops_and_records_noth
     found = list(out.rglob("discovery*.json"))
     assert not found or not [r for r in json.loads(found[0].read_text()).values()
                              if isinstance(r, dict) and r.get("title")]
+
+
+# -- the review of 2833a881 ---------------------------------------------------------------
+
+@pytest.mark.parametrize("control, filtered", [
+    ('<button type="button" aria-pressed="true">Nur Kontoauszüge</button>', True),
+    ('<div role="tablist"><a role="tab" aria-selected="true" href="#k">Kontoauszüge</a></div>',
+     True),
+    ('<a href="#s" aria-current="true">Steuer</a>', True),
+    ('<button type="button" aria-pressed="true">Alle</button>', False),
+    ('<button type="button" aria-pressed="false">Nur Kontoauszüge</button>', False),
+])
+def test_a_pressed_chosen_or_current_control_around_the_list_is_a_filter(open_page, control,
+                                                                         filtered):
+    page = open_page(Served(page_html(row("one"), after=control)))
+    if filtered:
+        _stops(page, "list_filtered")
+    else:
+        assert len(site.list_documents(page)) == 1
+
+
+def test_a_one_page_pager_in_the_same_form_before_the_table_says_nothing(open_page):
+    html = page_html(row("one"), whole="").replace(
+        '<div aria-live="polite"></div>',
+        '<div aria-live="polite"></div><div class="news"><p>Seite 1 von 1</p></div>')
+    _stops(open_page(Served(html)), "list_not_shown_whole")
+    assert site.postbox_facts(open_page(Served(html)))["one_page_shown"] is False
+
+
+def test_a_one_page_pager_in_the_tables_foot_says_the_list_is_whole(open_page):
+    html = page_html(row("one"), whole="",
+                     foot='<tfoot><tr><td colspan="4">Seite 1 von 1</td></tr></tfoot>')
+    assert len(site.list_documents(open_page(Served(html)))) == 1
+
+
+@pytest.mark.parametrize("dialog", [
+    '<div role="alertdialog" aria-label="Freigabe"><p>Bitte freigeben</p></div>',
+    '<div role="dialog" aria-label="Freigabe"><p>Bitte freigeben</p></div>',
+    '<div role="dialog" aria-labelledby="b-two"><p>Bitte freigeben</p></div>',
+])
+def test_a_dialog_shown_in_a_cell_that_is_not_the_rows_menu_panel_stops(open_page, dialog):
+    page = open_page(Served(page_html(row("one", status=dialog), row("two"))))
+    _stops(page, "dialog_shown")
+
+
+def test_the_rows_own_menu_panel_shown_open_is_no_stop(open_page):
+    html = row("one").replace('id="p-one" tabindex="-1" style="display:none"',
+                              'id="p-one" tabindex="-1"')
+    assert len(site.list_documents(open_page(Served(page_html(html))))) == 1
+
+
+def test_a_status_drawn_by_the_pages_style_makes_a_row_unread(open_page):
+    style = ('<style>[data-status="ungelesen"]::before { content: attr(data-status); }'
+             '.flag::after { content: "Neu"; }</style>')
+    page = open_page(Served(page_html(
+        row("one", status=' <span data-status="ungelesen"></span>'),
+        row("two", status=' <span class="flag"></span>'), row("three"), after=style)))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport three"]
+
+
+def test_a_hidden_bold_part_of_a_title_leaves_a_row_read(open_page):
+    html = row("one", title_html='Finanzreport one<strong style="display:none">x</strong>')
+    page = open_page(Served(page_html(html)))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport one"]
+
+
+def test_a_pilot_passes_a_document_that_keeps_failing_and_moves_on(servers, tmp_path,
+                                                                   monkeypatch):
+    start, own, other = servers
+    own.answers[PATH + IDS["one"]] = (404, {"Content-Type": "text/html"}, b"<p>weg</p>")
+    page = start(page_html(row("one", date="02.07.2026"), row("two", date="01.07.2026")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = str(_config(tmp_path, pilot_count=1))
+    # One document failed, which the run's code says.
+    assert comdirect_docs.main(["--config", cfg, "--pilot"]) == 1
+    assert _asked_ids(own) == [IDS["one"], IDS["two"]]
+
+
+def test_a_document_address_the_browser_cannot_read_is_refused_for_its_row(open_page, asked):
+    html = row("one", address="https://[bad/itx/postfachakt/dokumentansicht/id/" + IDS["one"])
+    _stops(open_page(Served(page_html(html))), "document_address_refused")
+    assert asked == []

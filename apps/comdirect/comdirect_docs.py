@@ -666,9 +666,10 @@ class App:
         self.cmd_discover()
         # --max-docs takes fewer, so a first try can be one document. A
         # count of none or less is unset, so a Pilot never takes them all.
-        limit = self.config.get("pilot_count", 5)
+        limit = self.config.get("pilot_count")
         if not isinstance(limit, int) or limit <= 0:
-            limit = 5
+            # Unset, a Pilot takes one (review of 2833a881).
+            limit = 1
         if self.args.max_docs and self.args.max_docs > 0:
             limit = min(limit, self.args.max_docs)
         # Documents already saved are passed before the count is taken, so
@@ -684,8 +685,9 @@ class App:
         # place, so a Pilot is never held on a document comdirect replaced.
         while not self.args.dry_run:
             taken = {d.key for d in docs}
+            # One that failed is passed the same way, so a Pilot moves on.
             gone = sum(1 for d in docs if (self.progress.get(d.key) or {}).get("state")
-                       == State.NO_LONGER_LISTED.value)
+                       in (State.NO_LONGER_LISTED.value, State.FAILED.value))
             more = [d for d in self._select(limit=0) if not self._already_done(d)
                     and d.key not in taken][:limit - (len(docs) - gone)]
             if not more:

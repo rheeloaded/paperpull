@@ -647,7 +647,9 @@ def presses_in_a_run(app) -> list:
     return sorted(out)
 
 
-@pytest.mark.parametrize("app", sorted(CLICK_NOTHING | {"amazon"}))
+# comdirect asks is_safe_control() of a link's words before it asks for its
+# address, so it is off CLICK_NOTHING, and still presses nothing in a run.
+@pytest.mark.parametrize("app", sorted(CLICK_NOTHING | {"amazon", "comdirect"}))
 def test_an_app_said_to_click_nothing_presses_nothing_in_its_run(app):
     """The third list is what lets an app go without a guard in its run,
     so an app on it that starts to press something has to leave it."""

@@ -67,7 +67,8 @@ How the app holds to that:
   more, one comdirect took away or replaced, is marked no longer listed,
   not failed, and passed, and a Pilot takes the next one in its place.
   A Pilot passes documents already saved before it counts, so a new one
-  is reached.
+  is reached, and one that fails is passed the same way. A Pilot with no
+  count set takes one.
 - **The answer.** A redirect, a refusal (401 or 403), a page
   (comdirect's sign-in page, say) or anything that is not a PDF stops the
   run, and the failure file names which. So does a 429, comdirect asking
@@ -159,7 +160,9 @@ download marks a document read at comdirect is not known.
    by itself once you have signed in, which would download **every**
    document in scope. For a first test, press **Stop waiting** before you
    sign in. Then sign in yourself and answer any code comdirect sends.
-3. Open the **PostBox** in that window and leave it there. If a run starts
+3. Open the **PostBox** in that window and leave it there. Clear any period
+   or document type filter there first, and leave one document unread, so
+   Diagnose's count of unread rows can be checked. If a run starts
    before you have opened the PostBox, it stops harmlessly and records
    nothing; open the PostBox and press **Get new**.
 4. In PaperPull, open **More**, then **Get help**, and run **Diagnose**. It
