@@ -49,7 +49,8 @@ How the app holds to that:
   `disabled`, `hidden` or `inert`, or whose row menu button is), stops
   the list. So does a link whose words, label or title do not say it is a
   download, or say anything a press would be refused for, ordering a
-  paid copy say. The address must be `https`, on `kunde.comdirect.de`
+  paid copy say, or a fee in any words (kostenpflichtig, Gebühr, fee,
+  charge). The address must be `https`, on `kunde.comdirect.de`
   exactly with no user or port, the recording's path shape ending in
   `/id/` and the id, and the one query parameter `forceDownload` with a
   value of four letters, and nothing else. Any other stops the list, and
@@ -84,7 +85,7 @@ How the app holds to that:
   row whose label, title or image text outside its buttons and links, or
   whose shown words beside the title link (a status cell's "Ungelesen", a
   "Neu" badge next to the title, "Ungelesene Nachricht" or any other
-  form of ungelesen or unread), or a word for unread in the title link
+  form of ungelesen or unread, "nicht gelesen" or "not read"), or a word for unread in the title link
   that its own label does not hold (a badge inside it), or in the alt,
   label or title of anything inside the title link (an icon), or whose
   class, on anything the row shows outside its menu button and the
@@ -98,11 +99,12 @@ How the app holds to that:
 - **A list shown whole.** The list is taken only when the page shows
   that it is all there: a count read whole of exactly the rows shown,
   "1 - 10 von 10" or "Dokumente 1–10 von 10", or a pager that says it is
-  the one page, "Seite 1 von 1". Without one the list stops, as
+  the one page, "Seite 1 von 1", in the PostBox's own part of the page,
+  never another widget's. Without one the list stops, as
   `list_not_shown_whole`, and nothing is recorded. The recording does not
   show whether comdirect's PostBox shows either, so a first run may stop
   here, and Diagnose says which it saw. Beside that, a PostBox showing a
-  pager, a control for more rows (Weitere ... anzeigen, Ältere ... laden,
+  pager (other than one that holds only "Seite 1 von 1" and no control), a control for more rows (Weitere ... anzeigen, Ältere ... laden,
   Weiter, Nächste or Next), a link marked as leading to the next page, a
   table that says it has more rows than it holds (`aria-rowcount`), or a
   second table with dates in it, stops the list. So does any count that
@@ -113,13 +115,15 @@ How the app holds to that:
   ‹, or a link marked as leading to the previous page) stops it unless
   "Seite 1 von 1" or a count read whole also shows.
 - **A search or filter.** A search field, a date field, or a text field
-  named for a search with anything in it, a list box on another than its
-  first choice, or a ticked tick box, around the list, stops it. No other
+  named for a search with anything in it, a list box whose choice does
+  not say all (Alle, Alle Dokumente, All), or a ticked tick box, around
+  the list, stops it. No other
   field is read: never a password, a code, a name or a field in a
-  dialog. A dialog shown over the PostBox, a sign-in or a code asked
+  dialog. A dialog shown anywhere on the page, a sign-in or a code asked
   again say, stops the run without anything in it being read.
 - **A list still loading.** The list is read once the page's own
-  requests are done and reads half a second apart have found the same
+  requests are done, and a page whose requests never settle within five
+  seconds stops it. Then reads half a second apart have found the same
   rows, in the same order, for two and a half seconds. One marked as
   still loading (`aria-busy`, a progress bar or a loading mark) stops
   after about twelve seconds, and so does a tab that closes or cannot be

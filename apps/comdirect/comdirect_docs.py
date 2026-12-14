@@ -658,7 +658,7 @@ class App:
         # Documents already saved are passed before the count is taken, so
         # one comdirect replaced under an older one's title and date is
         # reached.
-        docs = [d for d in self._select() if not self._already_done(d)][:limit]
+        docs = [d for d in self._select(limit=0) if not self._already_done(d)][:limit]
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
@@ -670,7 +670,7 @@ class App:
             taken = {d.key for d in docs}
             gone = sum(1 for d in docs if (self.progress.get(d.key) or {}).get("state")
                        == State.NO_LONGER_LISTED.value)
-            more = [d for d in self._select() if not self._already_done(d)
+            more = [d for d in self._select(limit=0) if not self._already_done(d)
                     and d.key not in taken][:limit - (len(docs) - gone)]
             if not more:
                 break

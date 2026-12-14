@@ -153,6 +153,10 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"anforder|bestell|unterschreib|unterzeichn|\bsignier|hochlad|aktualisier|"
     r"hinterleg|freischalt|\bbeauftrag|\bper\s+post\b|\bpapier|duplikat|\bkopie|"
     r"zweitschrift|\b\w*(konto|depot)\s+(er)?(oe|ö)ffnen|"
+    # A fee, said in any form, kostenpflichtig, Gebühr, gebührenpflichtig,
+    # a fee or a charge, so a download that costs is never asked for
+    # (review of db3c6d9e).
+    r"kostenpflichtig|geb(ue|ü)hr|\bfees?\b|\bcharg(e|es|ed|ing)\b|"
     # Closing an account, a depot, a card or a contract, German. A dialog's
     # own Schließen is not refused.
     r"\b\w*(konto|depot|karte|vertrag)\w*\s+(\w+\s+)?schlie(ss|ß)|"
@@ -430,7 +434,7 @@ _ROWS_JS = (r"""(sel) => {
     // only the title link's are read of those.
     // A word for unread, its German forms by their stem, "ungelesene" and
     // "Ungelesene Nachricht" among them, or neu or new as a word.
-    const UNREAD_WORDS = /[a-zäöüß]*(?:ungelesen|unread|unseen)[a-zäöüß]*|\b(?:neu|new)\b/gi;
+    const UNREAD_WORDS = /[a-zäöüß]*(?:ungelesen|unread|unseen)[a-zäöüß]*|\b(?:neu|new)\b|(?:noch\s+)?nicht\s+gelesen|\bnot\s+(?:yet\s+)?read\b/gi;
     const control = 'button, a, [role="button"], [role="link"], [role="combobox"], ' +
       '[role="menuitem"], [role="option"], input, select';
     const words = [row].concat(own('[aria-label], [title], [alt]')
@@ -489,7 +493,7 @@ _ROWS_JS = (r"""(sel) => {
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
             // the title, a status cell's "Ungelesen" among them.
-            marked: /ungelesen|unread|unseen|\b(neu|new)\b/i.test(words + ' ' + text + ' ' + beside.join(' ') + ' ' + inside) || inTitle ||
+            marked: /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside.join(' ') + ' ' + inside) || inTitle ||
               /ungelesen|unread|unseen|(^|[\s_-])(new|neu)([\s_-]|$)/i.test(classes),
             titleHref, addresses, turnedOff, panel: !!panel, labels,
             // The heaviest the title is drawn, its words in a strong or a
@@ -522,9 +526,10 @@ _ROWS_JS = (r"""(sel) => {
   // A search or filter field around the list that holds anything, typed
   // or set by the page, so the rows may be only what it matched. A row's
   // own fields, tick boxes and buttons are none.
-  // A dialog shown around the list, outside its rows, a sign-in or a code
-  // asked again among them. Nothing in it is read.
-  const dialog = !!region && Array.from(region.querySelectorAll(
+  // A dialog shown anywhere on the page outside the rows, whose own menu
+  // panels are dialogs, a sign-in or a code asked again among them. Nothing
+  // in it is read.
+  const dialog = Array.from(document.body.querySelectorAll(
     '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => !d.closest(sel) && shown(d));
   // A search or filter around the list that is set, so the rows may be
   // only what it matched: a search field, a date field or a text field
@@ -538,9 +543,12 @@ _ROWS_JS = (r"""(sel) => {
     && !credential.test(el.getAttribute('autocomplete') || '')) : [];
   const filtered = fields.some(el => {
     const type = (el.getAttribute('type') || 'text').toLowerCase();
-    // A choice the page drew as chosen is still a filter, so only the
-    // first choice is taken for none.
-    if (el.tagName === 'SELECT') return el.selectedIndex > 0;
+    // A list box is taken for no filter only when its chosen option says
+    // all, Alle, Alle Dokumente or All. Any other choice is a filter.
+    if (el.tagName === 'SELECT') {
+      const chosen = el.selectedIndex >= 0 ? el.options[el.selectedIndex].text : '';
+      return !/^\s*(alle|all)\b/i.test(chosen || '');
+    }
     if (type === 'checkbox') return el.checked;
     const named = [el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label')]
       .some(n => searchLike.test(n || ''));
@@ -611,13 +619,16 @@ def _settled_rows(page) -> dict:
     """The rows once the page's requests are done, as far as the browser
     says, and reads SETTLE_MS apart have found the same rows in the same
     order for STEADY_MS with nothing saying the list is still loading, or a
-    stop. Any read or wait that fails, a closed tab among them, stops the
-    list and never fails a document."""
+    stop. A page whose requests never settle, and any read or wait that
+    fails, a closed tab among them, stops the list and never fails a
+    document."""
     try:
         page.wait_for_load_state("networkidle", timeout=IDLE_MS)
     except Exception:
-        # A page that keeps a request open is never idle. The reads decide.
-        pass
+        # A request still out may yet bring rows, so the list is not read
+        # (review of db3c6d9e).
+        raise ListStopped("The comdirect PostBox is still asking for its rows.",
+                          guard="network_not_idle") from None
     last, steady = None, 0
     for _ in range(max(3, (SETTLE_LIMIT_MS + STEADY_MS) // SETTLE_MS)):
         try:
@@ -647,8 +658,15 @@ def _shows_more(page, shown: int) -> bool:
     more = [control for role in ("button", "link")
             for control in page.get_by_role(role, name=MORE_LABEL).all()
             if not control.evaluate("(el, sel) => !!el.closest(sel)", ROWS)]
-    if any(control.is_visible() for control in more + page.locator(PAGER).all()):
+    if any(control.is_visible() for control in more):
         return True
+    # A pager stops the list, unless all it holds is a one-page pager's
+    # words, "Seite 1 von 1", and no control.
+    for pager in page.locator(PAGER).all():
+        if pager.is_visible() and not _ONE_PAGE.fullmatch(" ".join(pager.evaluate(
+                "el => el.querySelector('a, button, input, select, [role=\"button\"], "
+                "[role=\"link\"], [tabindex]') ? '' : (el.innerText || '')").split())):
+            return True
     # A link that says a next page follows, shown or not, a <link> in the
     # page's head among them.
     if any(not control.evaluate("(el, sel) => !!el.closest(sel)", ROWS)
@@ -682,8 +700,10 @@ def _whole_signals(page, shown: int) -> dict:
     """Which of the signs that the list is all there the page shows, each
     yes or no: a count read whole, "1 - 9 von 9", whose last row and total
     are the rows shown, or a pager that says it is the one page, "Seite 1
-    von 1". The list is taken only with one of them (review of 2907d960)."""
-    text = page.evaluate(_WORDS_OUTSIDE_ROWS_JS, ROWS)
+    von 1". The list is taken only with one of them (review of 2907d960),
+    and only one in the PostBox's own part of the page, around its table, so
+    another widget's pager says nothing of it (review of db3c6d9e)."""
+    text = page.evaluate(_REGION_WORDS_JS, ROWS)
     full = any(_COUNT_ENDS.match(text, m.end())
                and all(int(re.sub(r"\D", "", group)) == shown for group in m.groups())
                for m in OF_TOTAL.finditer(text))

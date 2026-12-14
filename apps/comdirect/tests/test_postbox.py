@@ -118,6 +118,7 @@ def quick_settle(monkeypatch):
     monkeypatch.setattr(site, "SETTLE_MS", 20)
     monkeypatch.setattr(site, "STEADY_MS", 40)
     monkeypatch.setattr(site, "SETTLE_LIMIT_MS", 400)
+    monkeypatch.setattr(site, "IDLE_MS", 1500)
 
 
 @pytest.fixture(scope="module")
@@ -1315,7 +1316,7 @@ def test_a_dialog_shown_over_the_list_stops_it_and_its_field_is_never_read(open_
      True),
     ('<select name="art"><option>Alle</option><option>Kontoauszüge</option></select>', False),
     ('<select name="art"><option>Kontoauszüge</option><option selected>Alle</option></select>',
-     True),
+     False),
     ('<label><input type="checkbox" name="ungelesen" checked> Nur ungelesene</label>', True),
     ('<label><input type="checkbox" name="ungelesen"> Nur ungelesene</label>', False),
 ])
@@ -1355,3 +1356,97 @@ def test_a_row_turned_unread_with_a_badge_in_its_title_is_left_not_stopped(serve
     page = start(page_html(row("one", title_html='Finanzreport one <span>Neu</span>')))
     assert _download(page, tmp_path) == site.LEFT_UNREAD
     assert _asked_ids(own) == []
+
+
+# -- the review of db3c6d9e ---------------------------------------------------------------
+
+@pytest.mark.parametrize("words", ["Kostenpflichtig herunterladen", "Download (Gebühr 5 EUR)",
+                                   "Gebührenpflichtiger Download", "Download, fee applies",
+                                   "Download (charge applies)"])
+def test_a_document_link_that_says_it_costs_stops_the_list(open_page, asked, words):
+    html = row("one").replace('aria-label="Direkt Download">Direkt Download',
+                              'aria-label="%s">%s' % (words, words))
+    _stops(open_page(Served(page_html(html))), "document_link_not_safe")
+    assert asked == []
+
+
+@pytest.mark.parametrize("status", [" Nicht gelesen", " <span>noch nicht gelesen</span>",
+                                    " not read", ' <span title="Not yet read">●</span>'])
+def test_not_read_in_any_words_makes_a_row_unread(open_page, status):
+    page = open_page(Served(page_html(row("one", status=status), row("two"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport two"]
+
+
+def test_a_one_page_pager_of_another_widget_says_nothing_of_the_postbox(open_page):
+    html = page_html(row("one"), whole="").replace(
+        "</main>", '</main><aside><h3>Nachrichten</h3><p>Seite 1 von 1</p></aside>')
+    _stops(open_page(Served(html)), "list_not_shown_whole")
+
+
+@pytest.mark.parametrize("field, filtered", [
+    ('<select name="art"><option selected>Kontoauszüge</option><option>Alle</option></select>',
+     True),
+    ('<select name="art"><option>Kontoauszüge</option><option>Alle</option></select>', True),
+    ('<select name="art"><option>Alle Dokumente</option><option>Kontoauszüge</option></select>',
+     False),
+    ('<select name="art"><option>Steuer</option><option selected>All</option></select>', False),
+])
+def test_a_list_box_is_no_filter_only_when_it_says_all(open_page, field, filtered):
+    page = open_page(Served(page_html(row("one"), after=field)))
+    if filtered:
+        _stops(page, "list_filtered")
+    else:
+        assert len(site.list_documents(page)) == 1
+
+
+def test_a_page_whose_requests_never_settle_stops_the_list(browser, asked):
+    context = browser.new_context()
+    try:
+        html = page_html(row("one"), after="<script>setInterval(() => fetch('/api/x'), 100)"
+                                           "</script>")
+        context.route("**/*", ServedWithAnswers(html))
+        page = context.new_page()
+        page.goto(LIST_URL, wait_until="domcontentloaded")
+        _stops(page, "network_not_idle")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("dialog", [
+    '<div role="alertdialog" aria-label="Freigabe"><p>Bitte in der App freigeben</p></div>',
+    '<div role="dialog"><input data-trap autocomplete="one-time-code" value="123456"></div>',
+    '<dialog open><p>Sitzung</p></dialog>',
+])
+def test_a_dialog_shown_anywhere_on_the_page_stops_the_list_unread(open_page, dialog):
+    html = page_html(row("one")).replace("</main>", "</main>" + dialog + TRAP)
+    page = open_page(Served(html))
+    _stops(page, "dialog_shown")
+    assert page.evaluate("window.reads") == 0
+
+
+def test_a_pilot_of_one_passes_a_saved_newest_document_to_the_next(servers, tmp_path,
+                                                                   monkeypatch):
+    start, own, other = servers
+    pages = {"now": start(page_html(row("one", date="02.07.2026")))}
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: pages["now"])
+    cfg = str(_config(tmp_path))
+    assert comdirect_docs.main(["--config", cfg, "--pilot", "--max-docs", "1"]) == 0
+    assert _asked_ids(own) == [IDS["one"]]
+    pages["now"] = start(page_html(row("one", date="02.07.2026"), row("two", date="01.07.2026")))
+    assert comdirect_docs.main(["--config", cfg, "--pilot", "--max-docs", "1"]) == 0
+    assert _asked_ids(own) == [IDS["one"], IDS["two"]]
+
+
+@pytest.mark.parametrize("pager, whole", [
+    ('<nav class="pagination">Seite 1 von 1</nav>', True),
+    ('<div class="pager"> Seite 1 von 1 </div>', True),
+    ('<nav class="pagination">Seite 1 von 1 <a href="?p=2">2</a></nav>', False),
+    ('<nav class="pagination"><button type="button">Seite 1 von 1</button></nav>', False),
+])
+def test_a_pager_that_only_says_it_is_the_one_page_lets_the_list_be_read(open_page, pager,
+                                                                          whole):
+    page = open_page(Served(page_html(row("one"), whole=pager)))
+    if whole:
+        assert len(site.list_documents(page)) == 1
+    else:
+        _stops(page, "further_page_shown")
