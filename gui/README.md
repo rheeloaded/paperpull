@@ -119,8 +119,9 @@ dates, and the row's own Look for them looks in the gap's dates alone. The
 Get new on an account's row in the list, and the summary's for one account,
 ask for the dates chosen on the account's page, as they stand when it is
 pressed, even after a stop or with a gap. Where some years may not have been
-read in full and dates are chosen, the account says so, and that Get new for
-all years reads them. That line only says it and never changes what a run does.
+read in full and dates are chosen, the account says so, and that choosing All
+dates on the account's page reads them. That line only says it and never
+changes what a run does.
 A Possible gap is left out of that count once two such whole runs, ended on
 different days, have each noted it, the newer of them the newest whole run. A
 whole run is a Run All with no dates set that ends clean, with its list noted

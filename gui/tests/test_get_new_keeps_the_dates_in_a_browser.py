@@ -277,7 +277,7 @@ def test_the_accounts_button_sends_a_chosen_range(tab, apps):
 
 
 GAP_ROW = [{"after": "2025-03-01", "before": "2025-06-01", "missing": 1, "series": []}]
-NOTICE = "Some years may not have been read in full. Get new for all years reads them."
+NOTICE = "Some years may not have been read in full. Choose All dates on the account's page to read them."
 
 
 def test_a_due_account_with_gaps_asks_for_the_chosen_dates_and_says_what_is_left(tab, apps):
@@ -455,3 +455,24 @@ def test_another_tabs_choice_takes_over_from_this_pages_own(tab, apps):
     q = press(tab, "#h-body .acct [data-do=run][data-action=all]")
     assert "year=2023" in q, q
     release(apps[0])
+
+
+def test_a_notice_changes_in_place_when_another_tab_changes_the_dates(tab, apps):
+    """The focused button stays focused and an open More menu stays open."""
+    row_is(tab, state="stopped", last_outcome="unlisted", last_run={})
+    assert tab.inner_text("#h-body .acct [data-older]") == NOTICE
+    button = "#h-body .acct [data-do=run][data-action=all]"
+    tab.focus(button)
+    tab.evaluate("document.querySelector('#h-body .acct').dataset.mark = 'same node'")
+    other = tab.context.new_page()
+    other.goto(tab.url.split("#")[0])
+    other.evaluate("localStorage.setItem('scope', JSON.stringify({by: 'all'}))")
+    tab.wait_for_function("document.querySelectorAll('#h-body .acct [data-older]').length === 0", timeout=10000)
+    assert tab.evaluate("document.activeElement === document.querySelector('#h-body .acct [data-do=run][data-action=all]')")
+    assert tab.evaluate("document.querySelector('#h-body .acct').dataset.mark") == "same node"
+    tab.click("#h-body .acct [data-do=menu]")
+    tab.wait_for_selector("[role=menu]")
+    other.evaluate("localStorage.setItem('scope', JSON.stringify({by: 'year', year: '2026'}))")
+    tab.wait_for_selector("#h-body .acct [data-older]", timeout=10000)
+    assert tab.is_visible("[role=menu]"), "the open menu was closed by the redraw"
+    other.close()

@@ -320,7 +320,7 @@ window.addEventListener('hashchange', route);
 window.addEventListener('storage', e => {
   if (e.key !== 'scope' && e.key !== null) return;
   SCOPE_KEPT = null;
-  if (VIEW === 'home') renderAll();
+  if (VIEW === 'home') refreshOlderNotices();
 });
 function renderAll() {
   if (VIEW === 'home') renderHome();
@@ -401,7 +401,7 @@ function rowHTML(r) {
   // such row shares is left to the summary above them.
   let say = homeGroup(r) === 'new' ? '' : '<div class="say">' + esc(p.say) + '</div>';
   const port = r.shared_port ? '<div class="hint warn" style="margin-top:4px">' + esc(r.shared_port.short) + '</div>' : '';
-  const older = olderYearsUnread(r) ? '<div class="hint" data-older="1" style="margin-top:4px">' + esc(OLDER_YEARS_SAID) + '</div>' : '';
+  const older = olderYearsUnread(r) ? olderNoticeHTML() : '';
   // One filled button on the page, the summary's, so a row's own is gray.
   // The plain Get new of a row always asks for the dates the person chose.
   let act = actButton(r, p.act && Object.assign({}, p.act, {primary: false}), true);
@@ -439,10 +439,24 @@ function olderYearsUnfinished(r) {
 // The line shown where older years are known to be unfinished and the person
 // has chosen dates. This Get new reads only the chosen years. The line only
 // says so, and never changes what a run does.
-const OLDER_YEARS_SAID = 'Some years may not have been read in full. Get new for all years reads them.';
+const OLDER_YEARS_SAID = 'Some years may not have been read in full. Choose All dates on the account\'s page to read them.';
 function olderYearsUnread(r) {
   const s = scopeFromSaved();
   return Boolean(s.year || s.start || s.end) && olderYearsUnfinished(r);
+}
+function olderNoticeHTML() {
+  return '<div class="hint" data-older="1" style="margin-top:4px">' + esc(OLDER_YEARS_SAID) + '</div>';
+}
+// The notices of the rows on screen, added or taken away where they stand,
+// so a redraw does not take the keyboard focus or close an open menu.
+function refreshOlderNotices() {
+  document.querySelectorAll('#h-body .acct[data-key]').forEach(el => {
+    const r = rowByKey(el.dataset.key), what = el.querySelector('.what');
+    if (!r || !what) return;
+    const has = what.querySelector('[data-older]'), want = olderYearsUnread(r);
+    if (want && !has) what.insertAdjacentHTML('beforeend', olderNoticeHTML());
+    else if (!want && has) has.remove();
+  });
 }
 function actButton(r, act, saved) {
   if (!act) return '';
