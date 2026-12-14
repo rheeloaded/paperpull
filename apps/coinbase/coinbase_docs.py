@@ -484,6 +484,52 @@ class App:
         self.discovery.update(doc.key, {"source_url": persistable(source_url)}, save=False)
         return 0
 
+    def _discovery_card_unread(self, unread: site.CardListUnread):
+        """Say the card list did not read, and return what the rest did list."""
+        batch = unread.docs
+        statements = taxes = 0
+        for r in batch:
+            if getattr(r, "kind", "") == "tax":
+                taxes += 1
+            else:
+                statements += 1
+        print("\n!! The Coinbase One Card statements could not be read.")
+        print("   None of them is listed on this run, and they are left for the next one.")
+        print(f"   The {statements} account statement(s) and {taxes} tax document(s) listed are")
+        print("   kept and taken as usual, and the run then stops as one that did not finish.")
+        self.write_failure("read the card statements list", "the card list could not be read")
+        return batch
+
+    def _discovery_list_stopped(self, stop: site.ListStopped) -> None:
+        """Keep what was listed, say the run stopped, and exit."""
+        statements = taxes = 0
+        for r in stop.docs:
+            self._record_rawdoc(r, site.BILLING_URL)
+            if getattr(r, "kind", "") == "tax":
+                taxes += 1
+            else:
+                statements += 1
+        self.discovery.save()
+        print("\n!! The list of statements and tax documents stopped partway.")
+        print(f"   The {statements} statement(s) and {taxes} tax document(s) listed before")
+        print("   it stopped are kept,")
+        print("   and this run stops rather than call the list read. Run it again.")
+        self.write_failure("read the list", "the list stopped partway")
+        raise SystemExit(1)
+
+    def _read_discover_batch(self, page):
+        """Read the statements area lists, or stop the run the way each case needs."""
+        try:
+            return site.collect_download_docs(page), False
+        except site.SessionExpired:
+            self.session_ended()
+        except site.NotEnglish as other:
+            self.not_english(other)
+        except site.CardListUnread as unread:
+            return self._discovery_card_unread(unread), True
+        except site.ListStopped as stop:
+            self._discovery_list_stopped(stop)
+
     def cmd_discover(self, quiet: bool = False, then_take: bool = False) -> int:
         # `then_take` is True from Pilot and Run All, which take what was
         # listed before a listing that could not read the card statements
@@ -500,46 +546,13 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         self.check_session(page)
-        card_unread = False
-        try:
-            docs = site.collect_download_docs(page)
-        except site.SessionExpired:
-            self.session_ended()
-        except site.NotEnglish as other:
-            # Nothing was pressed, read or recorded, and the listing stays
-            # noted as one that stopped, so a Resume does not call it whole.
-            self.not_english(other)
-        except site.CardListUnread as unread:
-            # The card statements could not be read whole. The monthly
-            # statements and tax documents listed are kept and taken on this
-            # run as any others, no card statement is listed, and the listing
-            # is not noted as whole, so a Resume does not call the run
-            # finished. The run ends as one that stopped once it has taken
-            # them (_end_if_card_unread).
-            docs, card_unread = unread.docs, True
-            print(f"\n!! The Coinbase One Card statements could not be read, since {unread}.")
-            print("   None of them is listed on this run, and they are left for the next one.")
-            statements, taxes = _counts(unread.docs)
-            print(f"   The {statements} account statement(s) and {taxes} tax document(s) listed are")
-            print("   kept and taken as usual, and the run then stops as one that did not finish.")
-            self.write_failure("read the card statements list", "the card list could not be read")
-        except site.ListStopped as stop:
-            # What was listed is kept, and the listing stays noted as one
-            # that stopped, so neither this run nor a Resume calls it whole.
-            for r in stop.docs:
-                self._record_rawdoc(r, site.BILLING_URL)
-            self.discovery.save()
-            print(f"\n!! The list of statements and tax documents stopped partway, since {stop}.")
-            statements, taxes = _counts(stop.docs)
-            print(f"   The {statements} statement(s) and {taxes} tax document(s) listed before")
-            print("   it stopped are kept,")
-            print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the list", "the list stopped partway")
-            raise SystemExit(1)
-        for r in docs:
+        batch, card_unread = self._read_discover_batch(page)
+        n_listed = 0
+        for r in batch:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
+            n_listed += 1
         self.discovery.save()
-        log.info("statements area: %d documents, %d new", len(docs), n_new)
+        log.info("statements area: %d documents, %d new", n_listed, n_new)
 
         # A list whose card statements could not be read is not the whole
         # list, and the listing then stays noted as one that stopped.
@@ -551,12 +564,12 @@ class App:
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:
-            docs = [Document.from_dict(v) for v in self.discovery.data.values()]
+            known = [Document.from_dict(v) for v in self.discovery.data.values()]
             print("\nDiscovery %s. Documents known: %d"
                   % ("stopped short of the card statements" if card_unread else "complete",
-                     len(docs)))
+                     len(known)))
             by_cat = {}
-            for d in docs:
+            for d in known:
                 by_cat.setdefault(d.category, []).append(d)
             for cat, group in sorted(by_cat.items()):
                 years = {}
@@ -565,7 +578,7 @@ class App:
                     years[y] = years.get(y, 0) + 1
                 spread = ", ".join(f"{y}: {c}" for y, c in sorted(years.items(), reverse=True))
                 print(f"  {cat}: {len(group)}  ({spread})")
-            dates = sorted(d.date for d in docs if d.date)
+            dates = sorted(d.date for d in known if d.date)
             if dates:
                 print(f"  Date range: {dates[0]} .. {dates[-1]}")
             if self.stats["skipped_out_of_scope"]:
@@ -591,7 +604,7 @@ class App:
         anything is pressed or fetched on that page, and nothing from it is
         saved. The failure file says so in its own words, with yes or no
         facts only and never the language the page named."""
-        log.info("the page is not in English: %s", stop)
+        log.info("the page is not in English (%s)", type(stop).__name__)
         print("\n!! Coinbase is showing its pages in a language other than English, so this")
         print("   run stops here. PaperPull reads Coinbase in English only.")
         if self._asked_english:
@@ -620,7 +633,7 @@ class App:
         document was sought. Nothing is recorded against the document, and
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
-        log.info("the list could not be read again: %s", stop)
+        log.info("the list could not be read again (%s)", type(stop).__name__)
         self.write_failure("read the documents list again", "the list changed or stopped")
         listing.read_again_stopped(self, (
             "The Coinbase documents list could not be read again, so "
@@ -715,8 +728,8 @@ class App:
                 # to review.
                 self.list_changed(stop)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
-                self._record(doc, State.FAILED, notes=str(e))
+                log.error("Failed on a document (%s)", type(e).__name__)
+                self._record(doc, State.FAILED, notes="failed (%s)" % type(e).__name__)
                 self.stats["failed"] += 1
             self._delay()
 
@@ -843,7 +856,7 @@ class App:
                 out_path.replace(kept)
         except OSError as e:
             # Never left in the archive under this month's name.
-            log.info("could not move the statement out of the archive: %s", e)
+            log.info("could not move the statement out of the archive (%s)", type(e).__name__)
             try:
                 out_path.unlink()
             except OSError:

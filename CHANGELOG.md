@@ -130,6 +130,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   growing. Twenty-four more apps now name only the kind of an error in their logs
   too.
 
+- **Eleven more apps name only the kind of an error in their logs (#308).**
+  BW-Bank, Cetera, Chase Business, Cloudflare, Coinbase, Consorsbank, Costco,
+  1822direkt, DKB, eBay and E*TRADE now log the exception type or error kind,
+  not its text, a path or an address.
+
 - **Cloudflare no longer stops the whole run at an invoice of an unknown
   billing source (#297).** One invoice row whose billing source was neither
   the current nor the older one stopped the list before anything was read. It

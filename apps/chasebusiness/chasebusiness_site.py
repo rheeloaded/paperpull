@@ -1618,7 +1618,7 @@ def goto_documents(page) -> bool:
         _open(page)
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("the document center did not open: %s", e)
+        log.info("the document center did not open (%s)", type(e).__name__)
         return False
 
 
@@ -2093,7 +2093,8 @@ def download_statement(page, run: Run, dl_dir, out_path, *, account_digest: str,
         n, tail = _reach_row(page, run, account_digest, document_id, iso_date, doc_type,
                              int(page_count), trace)
     except ListStopped as stop:
-        log.info("the list stopped while looking for the statement dated %s: %s", iso_date, stop)
+        log.info("the list stopped while looking for the statement dated %s (%s)",
+                 iso_date, type(stop).__name__)
         raise
     if n < 0:
         return False
@@ -2102,7 +2103,7 @@ def download_statement(page, run: Run, dl_dir, out_path, *, account_digest: str,
         if not _catch_statement(page, run, dl_dir, n, iso_date, out_path, trace):
             return False
     except ListStopped as stop:
-        log.info("the statement dated %s was not saved: %s", iso_date, stop)
+        log.info("the statement dated %s was not saved (%s)", iso_date, type(stop).__name__)
         if run.presses != presses:
             raise _stop("Something on the statement's row was pressed and then %s, so nothing "
                         "more was pressed." % stop, "a control was refused after a press")

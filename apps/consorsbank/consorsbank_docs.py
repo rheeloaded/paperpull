@@ -462,7 +462,7 @@ class App:
             # Nothing of this listing is recorded, and the listing stays
             # noted as one that stopped, so neither this run nor a Resume
             # calls it whole.
-            print(f"\n!! The Consorsbank list could not be read whole, since {stop}.")
+            print("\n!! The Consorsbank list could not be read whole.")
             print("   The run stops here on purpose, since a list that does not add up")
             print("   could save the wrong document or miss one. Nothing was saved and")
             print("   nothing was changed at the bank. Please attach the failure file below")

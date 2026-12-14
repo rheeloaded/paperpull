@@ -566,7 +566,7 @@ def collect_cards(page, purchase_type: str = "") -> List[RawCard]:
     try:
         raw = page.evaluate(_COLLECT_CARDS_JS) or []
     except Exception as e:
-        log.warning("Card collection failed: %s", e)
+        log.warning("Card collection failed (%s)", type(e).__name__)
         raw = []
     cards: List[RawCard] = []
     for r in raw:
@@ -1016,7 +1016,7 @@ def show_order_card(page, purchase: Purchase) -> bool:
         goto_orders(page, year)
         ok = bool(page.evaluate(_ISOLATE_CARD_JS, purchase.order_number))
     except Exception as e:
-        log.warning("Could not show the history card for %s: %s", purchase.order_number, e)
+        log.warning("Could not show a history card (%s)", type(e).__name__)
         return False
     if ok:
         page.wait_for_timeout(300)
@@ -1031,7 +1031,7 @@ def isolate_receipt(page) -> bool:
     try:
         ok = bool(page.evaluate(_ISOLATE_RECEIPT_JS))
     except Exception as e:
-        log.warning("Receipt isolation failed: %s", e)
+        log.warning("Receipt isolation failed (%s)", type(e).__name__)
         return False
     if ok:
         page.wait_for_timeout(300)

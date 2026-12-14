@@ -466,6 +466,19 @@ class App:
                                         "href": persistable(getattr(r, "href", "") or "")}, save=False)
         return 0
 
+    def _discovery_list_stopped(self, stop: site.ListStopped) -> None:
+        """Keep what was listed, say the run stopped, and exit."""
+        kept = 0
+        for r in stop.docs:
+            self._record_rawdoc(r, site.BILLING_URL)
+            kept += 1
+        self.discovery.save()
+        print("\n!! The Cetera document list stopped partway.")
+        print(f"   The {kept} document(s) listed before it stopped are kept,")
+        print("   and this run stops rather than call the list read. Run it again.")
+        self.write_failure("read the documents list", "the list stopped partway")
+        raise SystemExit(1)
+
     def cmd_discover(self, quiet: bool = False) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
@@ -481,26 +494,19 @@ class App:
         # layer, so a sign-out anywhere on the way reaches the boundary
         # below and stops the run, rather than a prompt to sign in again.
         self.check_session(page)
+        n_listed = 0
         try:
-            docs = site.collect_download_docs(page)
+            batch = site.collect_download_docs(page)
         except site.SessionExpired:
             self.session_ended()
         except site.ListStopped as stop:
-            # What was listed is kept, and the listing stays noted as one
-            # that stopped, so neither this run nor a Resume calls it whole.
-            for r in stop.docs:
-                self._record_rawdoc(r, site.BILLING_URL)
-            self.discovery.save()
-            print(f"\n!! The Cetera document list stopped partway, since {stop}.")
-            print(f"   The {len(stop.docs)} document(s) listed before it stopped are kept,")
-            print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the documents list", "the list stopped partway")
-            raise SystemExit(1)
-        for r in docs:
+            self._discovery_list_stopped(stop)
+        for r in batch:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
+            n_listed += 1
         self.discovery.save()
-        log.info("documents: %d listed, %d new", len(docs), n_new)
-        twice = site.colliding_dates(docs)
+        log.info("documents: %d listed, %d new", n_listed, n_new)
+        twice = site.colliding_dates(batch)
         if twice:
             print(f"\n!! Two statements of one account carry the date {', '.join(twice)}, so neither can be")
             print("   told apart from the other. Neither statement of that date is fetched, so it is")
@@ -617,8 +623,8 @@ class App:
                 # stops here rather than fail each one in turn.
                 self.list_changed(stop)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
-                self._record(doc, State.FAILED, notes=str(e))
+                log.error("Failed on a document (%s)", type(e).__name__)
+                self._record(doc, State.FAILED, notes="failed (%s)" % type(e).__name__)
                 self.stats["failed"] += 1
             self._delay()
 
@@ -637,7 +643,7 @@ class App:
         document was sought. Nothing is recorded against the document, and
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
-        log.info("the list could not be read again: %s", stop)
+        log.info("the list could not be read again (%s)", type(stop).__name__)
         self.write_failure("read the documents list again", "the list changed or stopped")
         listing.read_again_stopped(self, (
             "The Cetera document list could not be read again, so this "

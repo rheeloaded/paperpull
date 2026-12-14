@@ -602,7 +602,7 @@ def _turn(page, target, config=None, shown=None):
         if shown is None or why not in _PRESSED_AGAIN_FOR:
             raise
         log.info("the press on the Postfach's page %d button did not begin (%s), "
-                 "trying it once more", target, why)
+                 "trying it once more", target, type(stop).__name__)
         now = _after_a_press_not_made(page, target)
         if now["number"] == target:
             # The first press landed late. Its page is read once it has

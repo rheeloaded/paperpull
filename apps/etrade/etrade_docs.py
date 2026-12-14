@@ -975,7 +975,7 @@ class App:
         try:
             write_shaped(self.paths.diagnostics / "discovery-trace.json", {"discovery": site.DISCOVERY_TRACE[:60]}, words_for('ETRADE', site))
         except Exception as e:
-            log.info("could not write the discovery trace: %s", e)
+            log.info("could not write the discovery trace (%s)", type(e).__name__)
         # How many accounts the lists name, which decides whether a file
         # name says the account. An account whose key the page's account
         # list gave no label is one too, never named, so a sign-in of two

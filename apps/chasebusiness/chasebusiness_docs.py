@@ -482,6 +482,19 @@ class App:
                                         "page_count": doc.page_count}, save=False)
         return 0
 
+    def _discovery_list_stopped(self, stop: site.ListStopped) -> None:
+        """Keep what was listed, say the run stopped, and exit."""
+        kept = 0
+        for r in stop.docs:
+            self._record_rawdoc(r, site.BILLING_URL)
+            kept += 1
+        self.discovery.save()
+        print("\n!! The list of Chase business statements stopped partway.")
+        print(f"   The {kept} statement(s) listed before it stopped are kept,")
+        print("   and this run stops rather than call the list read. Run it again.")
+        self.write_failure("read the documents list", "the list stopped partway")
+        raise SystemExit(1)
+
     def cmd_discover(self, quiet: bool = False) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
@@ -492,25 +505,18 @@ class App:
         # layer, so a sign-out anywhere on the way reaches the boundary
         # below and stops the run, rather than a prompt to sign in again.
         self.check_session(page)
+        n_listed = 0
         try:
-            docs = site.collect_download_docs(page, self.run)
+            batch = site.collect_download_docs(page, self.run)
         except site.SessionExpired:
             self.session_ended()
         except site.ListStopped as stop:
-            # What was listed is kept, and the listing stays noted as one
-            # that stopped, so neither this run nor a Resume calls it whole.
-            for r in stop.docs:
-                self._record_rawdoc(r, site.BILLING_URL)
-            self.discovery.save()
-            print(f"\n!! The list of Chase business statements stopped partway, since {stop}.")
-            print(f"   The {len(stop.docs)} statement(s) listed before it stopped are kept,")
-            print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the documents list", "the list stopped partway")
-            raise SystemExit(1)
-        for r in docs:
+            self._discovery_list_stopped(stop)
+        for r in batch:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
+            n_listed += 1
         self.discovery.save()
-        log.info("document center: %d statements, %d new", len(docs), n_new)
+        log.info("document center: %d statements, %d new", n_listed, n_new)
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
@@ -663,7 +669,7 @@ class App:
         document was sought. Nothing is recorded against the document, and
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
-        log.info("the list could not be read again: %s", stop)
+        log.info("the list could not be read again (%s)", type(stop).__name__)
         self.write_failure("read the documents list again", "the list changed or stopped")
         listing.read_again_stopped(self, (
             "The Chase business statements list could not be read again, "

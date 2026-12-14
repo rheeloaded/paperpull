@@ -359,7 +359,7 @@ class App:
         except site.ListStopped as stop:
             self.write_failure("read the invoice list", "the invoice list did not answer",
                                stop=stop)
-            print(f"Cloudflare invoice discovery stopped. {stop}")
+            print("Cloudflare invoice discovery stopped.")
             raise SystemExit(0)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
