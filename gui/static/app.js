@@ -319,6 +319,7 @@ window.addEventListener('hashchange', route);
 // shown there, and its notice follows those. No run is touched.
 window.addEventListener('storage', e => {
   if (e.key !== 'scope' && e.key !== null) return;
+  SCOPE_KEPT = null;
   if (VIEW === 'home') renderAll();
 });
 function renderAll() {
@@ -550,12 +551,13 @@ function clearFind() {
 }
 
 // -- one account ------------------------------------------------------------------
-// What onScope last chose, for a browser that refuses to keep it (store). The
-// kept value is preferred when there is one, since another tab may have chosen.
+// What onScope last chose in this page, which wins over what storage holds,
+// since a browser may refuse the write and leave an older choice there. Another
+// tab's choice clears it (the storage listener), so that one wins once it comes.
 let SCOPE_KEPT = null;
 function scopeSaved() {
   let s = {};
-  try { s = JSON.parse(store.get('scope') || 'null') || SCOPE_KEPT || {}; } catch (e) { s = SCOPE_KEPT || {}; }
+  try { s = SCOPE_KEPT || JSON.parse(store.get('scope') || 'null') || {}; } catch (e) { s = SCOPE_KEPT || {}; }
   const by = s.by || (s.year ? 'year' : (s.start || s.end) ? 'range' : 'all');
   return {by, year: s.year || '', start: s.start || '', end: s.end || ''};
 }

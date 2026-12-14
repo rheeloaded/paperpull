@@ -416,3 +416,42 @@ def test_a_browser_that_refuses_to_keep_the_dates_still_sends_them_and_keeps_the
     q = press(tab, "#h-body .acct [data-do=run][data-action=all]")
     assert "year=2025" in q, q
     release(apps[0])
+
+
+def test_a_refused_write_leaves_an_older_stored_choice_behind_the_one_just_made(tab, apps):
+    """Storage holds 2024, the write of 2025 is refused, and the list must send 2025."""
+    row_is(tab, state="stopped", last_outcome="unlisted", last_run={})
+    tab.evaluate("localStorage.setItem('scope', JSON.stringify({by: 'year', year: '2024'}))")
+    tab.evaluate("""() => { Storage.prototype.setItem = function () { throw new Error('refused'); }; }""")
+    tab.evaluate("location.hash = '#/a/Shop%20Docs/primary'")
+    tab.wait_for_selector("#view-account [data-do=run][data-action=all]")
+    tab.evaluate("""() => { const y = document.querySelector('input[name=dates][value=year]');
+        y.checked = true; y.dispatchEvent(new Event('change', {bubbles: true}));
+        document.getElementById('year').value = '2025';
+        document.getElementById('year').dispatchEvent(new Event('change', {bubbles: true})); }""")
+    assert tab.evaluate("JSON.parse(localStorage.getItem('scope')).year") == "2024"
+    tab.evaluate("location.hash = '#/'")
+    tab.wait_for_selector("#h-body .acct")
+    q = press(tab, "#h-body .acct [data-do=run][data-action=all]")
+    assert "year=2025" in q, q
+    release(apps[0])
+
+
+def test_another_tabs_choice_takes_over_from_this_pages_own(tab, apps):
+    row_is(tab, state="stopped", last_outcome="unlisted", last_run={})
+    tab.evaluate("location.hash = '#/a/Shop%20Docs/primary'")
+    tab.wait_for_selector("#view-account [data-do=run][data-action=all]")
+    tab.evaluate("""() => { const y = document.querySelector('input[name=dates][value=year]');
+        y.checked = true; y.dispatchEvent(new Event('change', {bubbles: true}));
+        document.getElementById('year').value = '2025';
+        document.getElementById('year').dispatchEvent(new Event('change', {bubbles: true})); }""")
+    other = tab.context.new_page()
+    other.goto(tab.url.split("#")[0])
+    other.evaluate("localStorage.setItem('scope', JSON.stringify({by: 'year', year: '2023'}))")
+    tab.wait_for_function("SCOPE_KEPT === null", timeout=10000)
+    other.close()
+    tab.evaluate("location.hash = '#/'")
+    tab.wait_for_selector("#h-body .acct")
+    q = press(tab, "#h-body .acct [data-do=run][data-action=all]")
+    assert "year=2023" in q, q
+    release(apps[0])
