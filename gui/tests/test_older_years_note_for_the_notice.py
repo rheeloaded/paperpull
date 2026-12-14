@@ -39,6 +39,25 @@ def test_the_note_says_whether_older_years_are_unread(tmp_path, content, unread)
     assert app_module._older_unread(note(tmp_path, content)) is unread
 
 
+def test_the_note_is_opened_once_by_the_guarded_reader_and_never_again(tmp_path, monkeypatch):
+    """A second plain read of the same file could block on a pipe."""
+    note(tmp_path, {"complete": False, "at": "2026-12-01T00:00:00"})
+    opened = []
+    real = app_module._read_json
+    monkeypatch.setattr(app_module, "_read_json", lambda p: opened.append(p) or real(p))
+    plain = Path.read_text
+
+    def refuse(self, *args, **kwargs):
+        if self.name == "last-listing.json":
+            raise AssertionError("opened a second time")
+        return plain(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", refuse)
+    monkeypatch.setattr(app_module.server_mode, "read_text", lambda p, *a, **k: json.dumps(
+        {"complete": False, "at": "2026-12-01T00:00:00"}))
+    assert app_module._older_unread(tmp_path) is True
+    assert opened == [tmp_path / "last-listing.json"]
+
+
 def test_a_note_that_cannot_be_read_is_false_not_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "_read_json", lambda p: (_ for _ in ()).throw(OSError("no")))
     assert app_module._older_unread(tmp_path) is False

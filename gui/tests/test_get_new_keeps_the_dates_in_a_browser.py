@@ -74,6 +74,9 @@ def apps(tmp_path, monkeypatch):
     """An apps root of its own holding two apps nothing has run yet."""
     for name in ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
         monkeypatch.setenv(name, str(tmp_path / "settings"))
+    # On a Mac the settings are under the home folder, which no variable above
+    # moves, so the file itself is named (conftest holds the home folder too).
+    monkeypatch.setattr(app_module, "_settings_path", lambda: tmp_path / "settings" / "settings.json")
     app_module._write_settings({"terms_accepted": app_module.TERMS_VERSION})
     monkeypatch.setenv("APPS_ROOT", str(tmp_path / "apps"))
     monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
@@ -274,7 +277,7 @@ def test_the_accounts_button_sends_a_chosen_range(tab, apps):
 
 
 GAP_ROW = [{"after": "2025-03-01", "before": "2025-06-01", "missing": 1, "series": []}]
-NOTICE = "Older years were not all read. Get new for all years reads them."
+NOTICE = "Some years were not all read. Get new for all years reads them."
 
 
 def test_a_due_account_with_gaps_asks_for_the_chosen_dates_and_says_what_is_left(tab, apps):
@@ -378,3 +381,18 @@ def test_the_notice_follows_dates_chosen_in_another_tab(tab, apps):
     other.evaluate("localStorage.setItem('scope', JSON.stringify({by: 'year', year: '2026'}))")
     tab.wait_for_selector("#h-body .acct [data-older]", timeout=10000)
     other.close()
+
+
+def test_the_account_pages_notice_follows_the_choice_shown_not_another_tabs(tab, apps):
+    """Get new documents there sends what is shown, so the notice follows that."""
+    row_is(tab, state="stopped", last_outcome="unlisted", last_run={})
+    tab.evaluate("location.hash = '#/a/Shop%20Docs/primary'")
+    tab.wait_for_selector("#view-account [data-do=run][data-action=all]")
+    assert tab.is_visible("#olderhint")
+    other = tab.context.new_page()
+    other.goto(tab.url.split("#")[0])
+    other.evaluate("localStorage.setItem('scope', JSON.stringify({by: 'all'}))")
+    other.close()
+    tab.wait_for_timeout(500)
+    assert tab.is_visible("#olderhint"), "the page still shows One year, so it still says so"
+    release(apps[0])

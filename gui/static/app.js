@@ -314,12 +314,12 @@ function route() {
   }
 }
 window.addEventListener('hashchange', route);
-// Another tab chose other dates, so the notices about older years here follow
-// them. Only the page is redrawn, and no run is touched.
+// Another tab chose other dates, so the notices on the accounts list follow
+// them. The account page is left alone, since its Get new sends the dates
+// shown there, and its notice follows those. No run is touched.
 window.addEventListener('storage', e => {
   if (e.key !== 'scope' && e.key !== null) return;
   if (VIEW === 'home') renderAll();
-  else if (VIEW === 'account') { const r = rowFor(ROUTE.app, ROUTE.account); if (r && $('olderhint')) $('olderhint').hidden = !olderYearsUnread(r); }
 });
 function renderAll() {
   if (VIEW === 'home') renderHome();
@@ -438,7 +438,7 @@ function olderYearsUnfinished(r) {
 // The line shown where older years are known to be unfinished and the person
 // has chosen dates. This Get new reads only the chosen years. The line only
 // says so, and never changes what a run does.
-const OLDER_YEARS_SAID = 'Older years were not all read. Get new for all years reads them.';
+const OLDER_YEARS_SAID = 'Some years were not all read. Get new for all years reads them.';
 function olderYearsUnread(r) {
   const s = scopeFromSaved();
   return Boolean(s.year || s.start || s.end) && olderYearsUnfinished(r);

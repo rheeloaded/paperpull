@@ -1798,41 +1798,22 @@ def _noted(entry) -> set:
     return {str(k) for k in left} if isinstance(left, list) else set()
 
 
-_LISTING = None
-
-
-def _listing():
-    """paperpull_core.listing, from the core the panel ships beside, or None."""
-    global _LISTING
-    if _LISTING is None:
-        core = HERE.parent / "core"
-        if (core / "paperpull_core" / "listing.py").is_file() and str(core) not in sys.path:
-            sys.path.insert(0, str(core))
-        try:
-            from paperpull_core import listing as mod
-            _LISTING = mod
-        except Exception:
-            _LISTING = False
-    return _LISTING or None
-
-
 def _older_unread(root: Path) -> bool:
     """Whether the account's last-listing.json says its list was not read
     whole, for the page's notice about older years and nothing else. It never
-    changes a run. A scoped listing that stopped says what the note said
-    before it, as core's listing reads it, and anything that cannot be read
-    is False."""
+    changes a run. The file is opened once, by the guarded reader, and read
+    as core's listing reads a note (listing.last, _before): a note that says
+    complete is False is a list not read whole, and a scoped listing that
+    stopped says what the note said before it. A note that cannot be read, or
+    that says nothing, is False."""
     try:
-        mod = _listing()
         note = _read_json(root / "last-listing.json")
-        if mod is None or not isinstance(note, dict):
+        if not isinstance(note, dict):
             return False
         if note.get("scoped") is True and note.get("complete") is False \
                 and note.get("before", "") in (True, False, None):
             return note.get("before") is False
-        stand_in = type("Listed", (), {})()
-        stand_in.paths = type("Paths", (), {"last_listing": root / "last-listing.json"})()
-        return mod.last(stand_in) == mod.STOPPED
+        return note.get("complete") is False
     except Exception:
         return False
 
