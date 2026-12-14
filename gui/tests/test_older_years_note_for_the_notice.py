@@ -91,7 +91,10 @@ def test_a_linked_old_mark_is_not_a_mark(tmp_path):
     outside.write_text("", encoding="utf-8")
     root = tmp_path / "account"
     root.mkdir()
-    (root / ".discovery-unfinished").symlink_to(outside)
+    try:
+        (root / ".discovery-unfinished").symlink_to(outside)
+    except OSError:
+        pytest.skip("no links here")
     assert app_module._older_unread(root) is False
     (root / ".discovery-unfinished").unlink()
     (root / ".discovery-unfinished").write_text("", encoding="utf-8")
