@@ -330,17 +330,13 @@ def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
     report = site.survey(page, dwell_ms=0)
     assert not [a for a in page.asked if a[0] in PRESSES or a[0] in ("goto", "on")], page.asked
     summary = report["pages"][0]
-    assert summary["on_site"] is True
-    assert "account" not in summary["url"] and "12345" not in summary["url"]
-    # The fragment too, which the redactor leaves and a page may route by.
-    assert summary["url"] == "https://kunde.comdirect.de/a/b"
-    assert {c["safe"] for c in summary["controls"]} == {True, False}
+    # Counts and yes or no only, no address, title or words of the page.
+    assert summary == {"on_site": True, "headings": 1, "links": 2, "buttons": 2, "tabs": 2,
+                       "menuitems": 2, "password_fields": 0}
     assert report["mapped"] is True
 
 
 def test_the_survey_reads_nothing_off_a_page_of_another_site():
     page = Page("https://www.elsewhere.test/private", title="Someone's page")
     summary = site.survey(page, dwell_ms=0)["pages"][0]
-    assert summary["on_site"] is False
-    assert summary["title"] == "" and "controls" not in summary
-    assert "elsewhere" not in summary["url"]
+    assert summary == {"on_site": False}

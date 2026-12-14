@@ -28,8 +28,13 @@ What the recording does not show, and how each is handled:
     and counted, never asked for. A row that looks read is not proven read.
   - Whether there is a further page or the list shows a period only. A
     page that shows a pager, a control for more rows, or any count that is
-    not exactly the rows shown, stops the list. A filter that shows less
-    without any of those is not something this app can see.
+    not exactly the rows shown, stops the list, as does a way back to an
+    earlier page beside no count read whole, and a search or filter field
+    with anything in it. A filter that shows less without any of those is
+    not something this app can see.
+  - Whether the menu button names its panel by aria-controls. The address
+    is taken only from that panel, so a row whose button names none stops
+    the list, and Diagnose counts the rows that do.
   - Whether the title link carries the document's id. When it does, it
     must be the id of the row's document address. Either way no two rows
     may share an id.
@@ -307,6 +312,12 @@ MORE_LABEL = re.compile(
     r"(?:load|show)\s+(?:more|older|all)(?:\s+" + MORE_WORDS + r")?|"
     r"n(?:ä|ae)chste(?:\s+seite)?|next(?:\s+page)?|weiter|vorw(?:ä|ae)rts|[»›>]+)"
     r"(?:\s*\(\s*\d+\s*\))?\s*$", re.I)
+# A control back to an earlier page. The list may be a later page of
+# several, so one stops the list unless a count read whole, or "Seite 1
+# von 1", also shows (review of 8f4ae0ba).
+PREV_LABEL = re.compile(
+    r"^\s*(?:vorherige(?:\s+seite)?|zur(?:ü|ue)ck|previous(?:\s+page)?|prev|[«‹<]+)\s*$", re.I)
+REL_PREV = '[rel~="prev" i], [rel~="previous" i]'
 PAGER = ('[class*="pagination" i], [class*="pager" i], nav[aria-label*="seite" i], '
          'nav[aria-label*="page" i]')
 # A link that says it leads to the next page, whatever its words.
@@ -411,12 +422,18 @@ _ROWS_JS = (r"""(sel) => {
         .filter(el => el === link || !el.closest(control)))
       .map(el => ['aria-label', 'title', 'alt'].map(a => el.getAttribute(a) || '').join(' '))
       .join(' ');
-    const classes = [row].concat(own('[class]')).map(el => el.getAttribute('class') || '').join(' ');
     const titleHref = link ? (link.getAttribute('href') || '') : '';
-    // Every link of the row but its title whose address has /id/ in its
-    // path, whatever its words and shown or not, as the panel is closed.
-    // A link to a place on this page is none.
-    const found = own('a[href]').filter(a => a !== link && /\/id\//.test(new URL(a.href).pathname));
+    // The panel the row's one menu button controls, named by its
+    // aria-controls and inside the row. A row with two menus has none.
+    const named = menus.length === 1 ? (menus[0].getAttribute('aria-controls') || '') : '';
+    const controlled = named ? document.getElementById(named) : null;
+    const panel = controlled && row.contains(controlled) && !(link && controlled.contains(link)) ? controlled : null;
+    // Every link in that panel whose address has /id/ in its path,
+    // whatever its words and shown or not, as the panel is closed. A link
+    // to a place on this page is none. Nothing else in the row is looked
+    // at, so an attachment in another cell is never taken for it.
+    const found = panel ? Array.from(panel.querySelectorAll('a[href]'))
+      .filter(a => a !== link && /\/id\//.test(new URL(a.href).pathname)) : [];
     const addresses = found.map(a => a.href);
     // One the page has turned off, or set aside, is never asked for.
     // So is one whose row menu, the button that opens its panel, is.
@@ -428,6 +445,19 @@ _ROWS_JS = (r"""(sel) => {
                          (link.getAttribute('title') || '')) : '';
     const inTitle = link ? ((link.innerText || '').match(/\b(ungelesen|unread|neu|new)\b/gi) || [])
       .some(w => !new RegExp('\\b' + w + '\\b', 'i').test(said)) : false;
+    // An image's alt, a label or a title of anything inside the title
+    // link, an icon "Ungelesen" among them. The link's own label and
+    // title are the document's title, and are not these.
+    const inside = link ? Array.from(link.querySelectorAll('[alt], [aria-label], [title]'))
+      .map(el => ['alt', 'aria-label', 'title'].map(a => el.getAttribute(a) || '').join(' '))
+      .join(' ') : '';
+    // The classes of what the row shows, and never of its menu button, the
+    // panel it opens or the panel's actions, so a "mark-unread" action
+    // there is no mark.
+    const classes = [row].concat(own('[class]').filter(el => shown(el)
+      && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
+      && !el.closest('[role="menu"], [role="listbox"], [role="dialog"]')))
+      .map(el => el.getAttribute('class') || '').join(' ');
     const isShown = shown(row);
     if (isShown && !tables.includes(row.closest('table'))) tables.push(row.closest('table'));
     return {index, shown: isShown, links: links.length,
@@ -435,9 +465,9 @@ _ROWS_JS = (r"""(sel) => {
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
             // the title, a status cell's "Ungelesen" among them.
-            marked: /\b(ungelesen|unread|neu|new)\b/i.test(words + ' ' + text + ' ' + beside.join(' ')) || inTitle ||
+            marked: /\b(ungelesen|unread|neu|new)\b/i.test(words + ' ' + text + ' ' + beside.join(' ') + ' ' + inside) || inTitle ||
               /(^|[\s_-])(unread|ungelesen|unseen|new|neu)([\s_-]|$)/i.test(classes),
-            titleHref, addresses, turnedOff,
+            titleHref, addresses, turnedOff, panel: !!panel,
             // The heaviest the title is drawn, its words in a strong or a
             // span of their own included.
             weight: link ? Math.max(...[link].concat(Array.from(link.querySelectorAll('*')))
@@ -465,7 +495,14 @@ _ROWS_JS = (r"""(sel) => {
   const busy = !!region && (!!region.closest('[aria-busy="true"]') || Array.from(
     region.querySelectorAll('[aria-busy="true"], [role="progressbar"], [class*="spinner" i], ' +
                             '[class*="loading" i]')).some(shown));
-  return {rows, tables: tables.length + dated.size, strays, busy};
+  // A search or filter field around the list that holds anything, typed
+  // or set by the page, so the rows may be only what it matched. A row's
+  // own fields, tick boxes and buttons are none.
+  const notTyped = /^(hidden|checkbox|radio|button|submit|reset|image|file|password|range|color)$/i;
+  const filtered = !!region && Array.from(region.querySelectorAll('input, textarea')).some(
+    el => !el.closest(sel) && (el.tagName === 'TEXTAREA' || !notTyped.test(el.type || ''))
+      && (el.value || '').trim() !== '');
+  return {rows, tables: tables.length + dated.size, strays, busy, filtered};
 }""") % {"title": repr(TITLE_LINK), "menu": repr(ROW_MENU)}
 
 # How many listed rows the last read left aside, by why. Counts only.
@@ -505,25 +542,48 @@ def _read_rows(page) -> dict:
 
 # The pause between two reads of a list that is settling.
 SETTLE_MS = 500
+# How long the same rows, in the same order, must be read before the list
+# is taken, two and a half seconds.
+STEADY_MS = 2500
+# The longest a list may take to settle before the run stops.
+SETTLE_LIMIT_MS = 12000
+# How long the page's own requests are waited for first.
+IDLE_MS = 5000
+
+
+def _row_key(row) -> tuple:
+    return (row["title"], row["titleHref"], tuple(row["addresses"]), tuple(row["dates"]))
 
 
 def _settled_rows(page) -> dict:
-    """The rows once three reads half a second apart agree and nothing says
-    the list is still loading, as ING's Postbox waits, or a stop after
-    about ten seconds."""
+    """The rows once the page's requests are done, as far as the browser
+    says, and reads SETTLE_MS apart have found the same rows in the same
+    order for STEADY_MS with nothing saying the list is still loading, or a
+    stop. Any read or wait that fails, a closed tab among them, stops the
+    list and never fails a document."""
+    try:
+        page.wait_for_load_state("networkidle", timeout=IDLE_MS)
+    except Exception:
+        # A page that keeps a request open is never idle. The reads decide.
+        pass
     last, steady = None, 0
-    for _ in range(20):
+    for _ in range(max(3, (SETTLE_LIMIT_MS + STEADY_MS) // SETTLE_MS)):
         try:
             seen = _read_rows(page)
         except Exception:
             raise ListStopped("The comdirect PostBox could not be read.",
                               guard="rows_unreadable") from None
-        now = (len(seen["rows"]), seen["hidden"], seen["strays"], bool(seen.get("busy")))
+        now = (tuple(_row_key(row) for row in seen["rows"]), seen["hidden"], seen["strays"],
+               bool(seen.get("filtered")), bool(seen.get("busy")))
         steady = steady + 1 if now == last else 0
-        if steady >= 2 and not now[3]:
+        if steady >= 2 and steady * SETTLE_MS >= STEADY_MS and not now[-1]:
             return seen
         last = now
-        page.wait_for_timeout(SETTLE_MS)
+        try:
+            page.wait_for_timeout(SETTLE_MS)
+        except Exception:
+            raise ListStopped("The comdirect PostBox could not be read.",
+                              guard="rows_unreadable") from None
     raise ListStopped("The comdirect PostBox is still loading.", guard="list_still_loading")
 
 
@@ -551,6 +611,15 @@ def _shows_more(page, shown: int) -> bool:
         region = page.evaluate(_REGION_WORDS_JS, ROWS)
     except Exception:
         return True
+    # A way back to an earlier page, shown, or marked rel="prev" whether
+    # shown or not, says this may be a later page, unless a count read
+    # whole or "Seite 1 von 1" says the list is its one page.
+    back = [control for role in ("button", "link")
+            for control in page.get_by_role(role, name=PREV_LABEL).all()
+            if control.is_visible()] + page.locator(REL_PREV).all()
+    if any(not control.evaluate("(el, sel) => !!el.closest(sel)", ROWS) for control in back) \
+            and not (OF_TOTAL.search(text) or _ONE_PAGE.search(text)):
+        return True
     # Around the list, every number must be a count of exactly the rows
     # shown, or say the list is its one page. Anything else fails closed.
     return not _counts_whole(text, shown, _OF_A_NUMBER, _SLASHED) \
@@ -565,8 +634,10 @@ def _counts_whole(text: str, shown: int, *loose) -> bool:
     totals = list(OF_TOTAL.finditer(text))
     # A number of documents beside no count read whole, "45 Dokumente",
     # must be the rows shown.
+    # Its number is what is looked for in a count read whole, so the "1" of
+    # "Dokumente 1 - 10 von 10" is that count's and no total of its own.
     counted = [m for pattern in (_COUNTED, _COUNTED_AFTER) for m in pattern.finditer(text)
-               if not any(t.start() <= m.start() < t.end() for t in totals)]
+               if not any(t.start() <= m.start(1) < t.end() for t in totals)]
     if any(int(re.sub(r"\D", "", m.group(1))) != shown for m in counted):
         return False
     whole = totals + counted + list(_ONE_PAGE.finditer(text))
@@ -613,6 +684,10 @@ def list_documents(page) -> List[dict]:
     if seen["strays"]:
         raise ListStopped("The comdirect PostBox shows a row this app does not recognize, "
                           "so its list is not read whole.", guard="row_shape_unrecognized")
+    if seen.get("filtered"):
+        raise ListStopped("The comdirect PostBox has a search or filter filled in, so its "
+                          "rows may be only what it matched. Clear it and run again.",
+                          guard="list_filtered")
     try:
         more = _shows_more(page, len(rows))
     except Exception:
@@ -637,6 +712,9 @@ def list_documents(page) -> List[dict]:
         except (AttributeError, ValueError):
             raise ListStopped("A comdirect document does not have one recognizable date.",
                               guard="unrecognized_date") from None
+        if not row["panel"]:
+            raise ListStopped("A comdirect row's menu button names no panel of the row.",
+                              guard="menu_panel_not_found")
         if len(row["addresses"]) != 1:
             raise ListStopped("A comdirect row does not have exactly one document address.",
                               guard="document_address_not_one")
@@ -693,6 +771,7 @@ def postbox_facts(page) -> dict:
                              and DATE.match(row["dates"][0])),
         "with_id_in_title": sum(1 for row in rows if _row_ids([row["titleHref"]])),
         "with_one_menu": sum(1 for row in rows if row["menus"] == 1),
+        "with_menu_panel": sum(1 for row in rows if row["panel"]),
         "with_document_address": sum(1 for row in rows if len(row["addresses"]) == 1
                                      and _address_id(row["addresses"][0])),
         "address_id_matches_title_id": sum(
@@ -701,6 +780,7 @@ def postbox_facts(page) -> dict:
         "with_two_or_more_addresses": sum(1 for row in rows if len(row["addresses"]) > 1),
         "unread": sum(1 for row in rows if _looks_unread(row)),
         "further_page_shown": bool(rows) and _shows_more(page, len(rows)),
+        "search_filled": bool(seen.get("filtered")),
     }
 
 
@@ -741,6 +821,9 @@ def document_address(href: str) -> str:
 # What download_document gives for a row that looks unread when its turn
 # comes, left for the person.
 LEFT_UNREAD = "left unread"
+# What it gives when no row of the list has the document's id now, a
+# document comdirect took away or replaced. Not a failure.
+NOT_LISTED = "not listed"
 
 
 def _stop(message: str, guard: str):
@@ -752,14 +835,16 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
     """The PDF of the row whose document id is `document_id`, asked for at
     its own document address and saved at `path`. Nothing is pressed. The
     list is read again whole first, so the address is the one the row holds
-    now and passed document_address. False when no row has that id now."""
+    now and passed document_address. NOT_LISTED when no row has that id
+    now, LEFT_UNREAD when the row looks unread now, and False when this
+    document alone could not be had."""
     if not document_id:
         raise _stop("No document id was recorded for this comdirect document.",
                     "document_id_not_recorded")
     found = [row for row in list_documents(page) if row["id"] == document_id]
     if not found:
         log.info("no row of the PostBox has this document's id now")
-        return False
+        return NOT_LISTED
     row = found[0]
     if (row["title"], row["date"]) != (title, date):
         raise _stop("A comdirect row's title or date changed since it was listed.",
@@ -783,6 +868,10 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
         if status in (401, 403):
             raise _stop("comdirect refused the document. Sign in again and open the "
                         "PostBox.", "download_refused")
+        if status == 429:
+            # comdirect asks for a pause, so no further document is asked.
+            raise _stop("comdirect asked PaperPull to slow down. Run again later.",
+                        "download_rate_limit")
         if status != 200:
             # This document only, which the next run asks for again.
             log.info("the document was answered with status %s", status)
@@ -815,54 +904,31 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
 
 # ---------------------------------------------------------------------------
 # Diagnose survey. Read-only and on the page the person left open. Nothing
-# is followed, pressed or downloaded, no screenshot is taken, and every word
-# goes through the redactor and then the word list that writes the file.
+# is followed, pressed or downloaded, no screenshot is taken, and nothing
+# of the page is written but counts and yes or no.
 # ---------------------------------------------------------------------------
 def _page_summary(page) -> dict:
-    out = {"url": "", "title": ""}
+    """The open page as counts and yes or no only. No address, title,
+    heading or control's words are read into it, shaped or not, so a name
+    on the page, the account holder's or another's, cannot reach a file a
+    tester sends (review of 8f4ae0ba)."""
+    out = {}
     try:
-        url = page.url or ""
-        out["on_site"] = is_safe_url(url)
-        # The path only. A query string or a fragment can carry a session
-        # or an account's id.
-        out["url"] = (redact(re.split(r"[?#]", url, maxsplit=1)[0]) if out["on_site"]
-                      else "(not on kunde.comdirect.de)")
+        out["on_site"] = is_safe_url(page.url or "")
     except Exception:
         out["on_site"] = False
     if not out["on_site"]:
         # Nothing is read off a page of another site.
         return out
     try:
-        out["title"] = redact(page.title() or "")
+        out["headings"] = page.locator("h1, h2, h3").count()
     except Exception:
         pass
-    try:
-        heads = page.locator("h1, h2, h3").all_inner_texts()
-        out["headings"] = [redact(h.strip())[:80] for h in heads if h.strip()][:30]
-    except Exception:
-        out["headings"] = []
-    controls = []
     for role in ("link", "button", "tab", "menuitem"):
         try:
-            loc = page.get_by_role(role)
-            for i in range(min(loc.count(), 80)):
-                el = loc.nth(i)
-                try:
-                    text = (el.inner_text(timeout=300) or "").strip()
-                except Exception:
-                    text = ""
-                if not text:
-                    try:
-                        text = (el.get_attribute("aria-label") or "").strip()
-                    except Exception:
-                        text = ""
-                if not text:
-                    continue
-                controls.append({"role": role, "text": redact(text)[:60],
-                                 "safe": is_safe_control(text)})
+            out[role + "s"] = page.get_by_role(role).count()
         except Exception:
             pass
-    out["controls"] = controls
     try:
         out["password_fields"] = page.locator(PASSWORD_FIELD).count()
     except Exception:

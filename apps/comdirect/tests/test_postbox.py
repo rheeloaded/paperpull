@@ -71,7 +71,7 @@ def row(key, *, title=None, date="30.06.2026", unread=False, style="", status=""
       <td>{date}{status}</td>
       <td><span aria-label="Aktionen"><div><div>
         <button type="button" role="combobox" aria-expanded="false" aria-label="Auswahl öffnen"
-          id="b-{key}">v</button>
+          id="b-{key}" aria-controls="p-{key}">v</button>
         <div aria-label="Optionen" aria-labelledby="b-{key}">
           <input aria-hidden="true" type="checkbox" id="c-{key}" style="display:none">
           <div id="p-{key}" tabindex="-1" style="display:none">
@@ -112,6 +112,8 @@ class Served:
 def quick_settle(monkeypatch):
     # A made-up list is drawn at once, so its reads need no long pause.
     monkeypatch.setattr(site, "SETTLE_MS", 20)
+    monkeypatch.setattr(site, "STEADY_MS", 40)
+    monkeypatch.setattr(site, "SETTLE_LIMIT_MS", 400)
 
 
 @pytest.fixture(scope="module")
@@ -513,7 +515,7 @@ def test_a_document_recorded_without_its_id_or_changed_is_never_asked(servers, t
     page = start(page_html(row("one")))
     _stops(page, "document_id_not_recorded", lambda p: _download(p, tmp_path, document_id=""))
     _stops(page, "document_changed", lambda p: _download(p, tmp_path, title="Kontoauszug"))
-    assert _download(page, tmp_path, document_id=IDS["two"]) is False
+    assert _download(page, tmp_path, document_id=IDS["two"]) == site.NOT_LISTED
     assert _asked_ids(own) == []
 
 
@@ -581,9 +583,10 @@ def test_diagnose_writes_the_postbox_as_counts_only(open_page, tmp_path, monkeyp
     info = json.loads(written)
     assert info["postbox"] == {
         "rows": 4, "tables": 1, "other_rows": 0, "with_title": 4, "with_one_date": 4,
-        "with_id_in_title": 3, "with_one_menu": 4, "with_document_address": 3,
-        "address_id_matches_title_id": 2, "with_two_or_more_addresses": 1, "unread": 1,
-        "further_page_shown": False}
+        "with_id_in_title": 3, "with_one_menu": 4, "with_menu_panel": 4,
+        "with_document_address": 3, "address_id_matches_title_id": 2,
+        "with_two_or_more_addresses": 1, "unread": 1, "further_page_shown": False,
+        "search_filled": False}
     assert info["collect_guard"] == {"document_address_not_one": True}
     for word in ("Finanzreport", IDS["one"], "30.06.2026", "forceDownload"):
         assert word not in written, word
@@ -644,7 +647,7 @@ def test_every_guard_is_found():
 
 @pytest.mark.parametrize("guard", _guards() + [
     "with_id_in_title", "with_document_address", "address_id_matches_title_id",
-    "with_two_or_more_addresses"])
+    "with_two_or_more_addresses", "with_menu_panel", "search_filled"])
 def test_every_guard_reaches_the_failure_file_as_written(guard):
     # A key the failure file's word filter does not know is written with its
     # letters hidden, and then names no check at all (#294).
@@ -736,13 +739,25 @@ def test_documents_in_another_order_or_retitled_keep_their_one_record(servers, t
     assert titles == ["Finanzreport korrigiert", "Kontoauszug", "Kontoauszug"]
 
 
-def test_a_full_run_without_yes_asks_and_takes_nothing_unanswered(servers, tmp_path,
-                                                                 monkeypatch):
+@pytest.mark.parametrize("answer", ["no", None])
+def test_a_full_run_without_yes_asks_and_takes_nothing_unless_told_yes(servers, tmp_path,
+                                                                       monkeypatch, answer):
     start, own, other = servers
     page = start(page_html(row("one")))
     monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
-    monkeypatch.setattr(comdirect_docs.browser_launcher, "ask_or_none", lambda prompt: None)
-    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--all"]) == 0
+
+    def asked(prompt):
+        if answer is None:
+            raise EOFError
+        return answer
+    monkeypatch.setattr("builtins.input", asked)
+    if answer is None:
+        # No console to answer it, which stops the run.
+        with pytest.raises(SystemExit) as left:
+            comdirect_docs.main(["--config", str(_config(tmp_path)), "--all"])
+        assert left.value.code == 3
+    else:
+        assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--all"]) == 0
     assert _asked_ids(own) == []
 
 
@@ -764,7 +779,9 @@ def two_postbox_tabs(browser, monkeypatch):
 @pytest.mark.parametrize("command", ["--login", "--record"])
 def test_login_and_record_with_two_postbox_tabs_say_so_and_stop(two_postbox_tabs, tmp_path,
                                                                 capsys, command):
-    assert comdirect_docs.main(["--config", str(_config(tmp_path)), command]) == 2
+    with pytest.raises(SystemExit) as stopped:
+        comdirect_docs.main(["--config", str(_config(tmp_path)), command])
+    assert stopped.value.code == 2
     assert "Leave only one comdirect PostBox tab open." in capsys.readouterr().out
 
 
@@ -812,13 +829,18 @@ def test_a_list_still_loading_stops(open_page, after):
     _stops(page, "list_still_loading")
 
 
-def test_a_row_drawn_late_is_waited_for(open_page, monkeypatch):
-    monkeypatch.setattr(site, "SETTLE_MS", 500)
-    late = json.dumps(row("two"))
+def _as_run(monkeypatch):
+    for name, value in (("SETTLE_MS", 500), ("STEADY_MS", 2500), ("SETTLE_LIMIT_MS", 12000)):
+        monkeypatch.setattr(site, name, value)
+
+
+def test_rows_drawn_two_seconds_late_are_waited_for(open_page, monkeypatch):
+    _as_run(monkeypatch)
+    late = json.dumps(row("two") + row("three"))
     html = page_html(row("one"), after="<script>setTimeout(() => document.querySelector("
-                     "'tbody').insertAdjacentHTML('beforeend', %s), 700)</script>" % late)
+                     "'tbody').insertAdjacentHTML('beforeend', %s), 2000)</script>" % late)
     page = open_page(Served(html))
-    assert len(site.list_documents(page)) == 2
+    assert [d["id"] for d in site.list_documents(page)] == [IDS[k] for k in ("one", "two", "three")]
 
 
 KIND_TITLES = {
@@ -903,3 +925,233 @@ def test_diagnose_counts_only_the_kinds_discover_would_list(open_page, tmp_path,
     info = json.loads((tmp_path / "out" / "Diagnostics" / "diagnose-documents.json")
                       .read_text(encoding="utf-8"))
     assert info["collected"] == 0 and info["postbox"]["rows"] == 1
+
+
+# -- the review of 8f4ae0ba ---------------------------------------------------------------
+
+def test_diagnose_writes_no_name_from_the_page_in_any_file(open_page, tmp_path, monkeypatch):
+    """A joint holder's name, not the configured owner's, in the page's
+    title, a heading and a row's title. "April" and "May" are words on the
+    fixed list, so only writing no text of the page keeps them out."""
+    html = page_html(row("one", title="April May Finanzreport"),
+                     after="<h1>April May</h1><h2>Postfach von April May</h2>")
+    page = open_page(Served(html.replace("<title>PostBox</title>", "<title>April May</title>")))
+    assert "April May" in page.title()
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    survey = site.survey
+    monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: survey(p, dwell_ms=0))
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"]) == 0
+    written = [p for p in (tmp_path / "out").rglob("*") if p.is_file()]
+    assert any(p.name == "diagnose-documents.json" for p in written)
+    assert any(p.name.startswith("survey-diagnose-") for p in written)
+    for path in written:
+        data = path.read_bytes()
+        assert b"April" not in data and b"May" not in data, path.name
+    info = json.loads((tmp_path / "out" / "Diagnostics" / "diagnose-documents.json")
+                      .read_text(encoding="utf-8"))
+    (summary,) = info["survey"]["pages"]
+    assert summary["on_site"] is True and summary["headings"] == 2
+    assert {type(v) for v in summary.values()} <= {bool, int}
+
+
+def test_an_attachment_in_another_cell_is_never_the_document(open_page, asked):
+    attachment = ' <a href="%s%s%s">Anhang</a>' % (PATH, IDS["two"], QUERY)
+    page = open_page(Served(page_html(row("one", status=attachment))))
+    assert [d["address"] for d in site.list_documents(page)] == [
+        site.BASE + PATH + IDS["one"] + QUERY]
+    page = open_page(Served(page_html(row("one", address="#nothing", status=attachment))))
+    _stops(page, "document_address_not_one")
+    assert asked == []
+
+
+@pytest.mark.parametrize("change", [
+    lambda html: html.replace(' aria-controls="p-one"', ''),
+    lambda html: html.replace('aria-controls="p-one"', 'aria-controls="p-nowhere"'),
+    lambda html: html.replace('aria-controls="p-one"', 'aria-controls="elsewhere"'),
+])
+def test_a_menu_button_that_names_no_panel_of_its_row_stops_the_list(open_page, asked, change):
+    html = change(row("one"))
+    page = open_page(Served(page_html(html, after='<div id="elsewhere"><a href="%s%s%s">x</a></div>'
+                                      % (PATH, IDS["one"], QUERY))))
+    _stops(page, "menu_panel_not_found")
+    assert asked == []
+
+
+@pytest.mark.parametrize("inside", ['<img alt="Ungelesen" src="data:,">',
+                                    '<span aria-label="neu"></span>',
+                                    '<i title="Unread"></i>'])
+def test_an_unread_mark_inside_the_title_link_makes_a_row_unread(open_page, inside):
+    page = open_page(Served(page_html(row("one", title_html="Finanzreport one " + inside),
+                                      row("two"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport two"]
+
+
+@pytest.mark.parametrize("panel_style", ["display:none", "display:block"])
+def test_a_mark_unread_action_in_the_menu_panel_leaves_a_row_read(open_page, panel_style):
+    action = '<button type="button" class="mark-unread">●</button>'
+    html = row("one", extra=action).replace(
+        'id="p-one" tabindex="-1" style="display:none"',
+        'id="p-one" tabindex="-1" style="%s"' % panel_style)
+    page = open_page(Served(page_html(html)))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport one"]
+
+
+def test_a_hidden_unread_class_leaves_a_row_read_and_a_shown_one_does_not(open_page):
+    hidden = '<span class="unread" style="display:none"></span>'
+    page = open_page(Served(page_html(row("one", status=hidden))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport one"]
+    page = open_page(Served(page_html(row("one", status='<span class="unread">●</span>'))))
+    assert site.collect_documents(page) == []
+
+
+def test_a_list_that_changes_its_rows_but_not_their_number_is_read_once_settled(
+        open_page, monkeypatch):
+    _as_run(monkeypatch)
+    later = json.dumps(row("two"))
+    html = page_html(row("one"), after="<script>setTimeout(() => document.querySelector("
+                     "'tbody').innerHTML = %s, 1500)</script>" % later)
+    page = open_page(Served(html))
+    assert [d["id"] for d in site.list_documents(page)] == [IDS["two"]]
+
+
+@pytest.mark.parametrize("field", ['<input name="q" value="Steuer">',
+                                   '<input type="search" name="q" value="2025">',
+                                   '<input type="date" name="from" value="2026-01-01">',
+                                   '<textarea name="q">Depot</textarea>'])
+def test_a_search_or_filter_filled_in_stops_the_list(open_page, field):
+    page = open_page(Served(page_html(row("one"), row("two")).replace('<input name="q">', field)))
+    _stops(page, "list_filtered")
+
+
+def test_a_search_typed_after_the_page_loaded_stops_the_list(open_page):
+    page = open_page(Served(page_html(row("one"))))
+    assert len(site.list_documents(page)) == 1
+    page.evaluate("document.querySelector('input[name=q]').value = 'Steuer'")
+    _stops(page, "list_filtered")
+
+
+@pytest.mark.parametrize("back", ['<a href="?p=1">Vorherige Seite</a>', '<a href="?p=1">Zurück</a>',
+                                  '<button type="button">Previous</button>',
+                                  '<a href="?p=1">prev</a>', '<a href="?p=1">«</a>',
+                                  '<button type="button">‹</button>',
+                                  '<a rel="prev" href="?p=1" hidden>1</a>'])
+def test_a_way_back_to_an_earlier_page_stops_the_list_unless_it_is_the_one_page(open_page, back):
+    _stops(open_page(Served(page_html(row("one"), row("two"), after=back))),
+           "further_page_shown")
+    for count in ("<p>Seite 1 von 1</p>", "<p>1 - 2 von 2</p>"):
+        page = open_page(Served(page_html(row("one"), row("two"), after=back + count)))
+        assert len(site.list_documents(page)) == 2
+
+
+def test_a_tab_closed_between_two_reads_of_the_list_stops_the_run(open_page, tmp_path,
+                                                                   monkeypatch):
+    page = open_page(Served(page_html(row("one"))))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    process = comdirect_docs.App.process
+    waits = page.wait_for_timeout
+
+    def closed(ms):
+        raise RuntimeError("Target page, context or browser has been closed")
+
+    def downloading(self, docs, dry_run=False):
+        # The list was read whole, and the tab closes as its documents are
+        # asked for.
+        page.wait_for_timeout = closed
+        try:
+            return process(self, docs, dry_run)
+        finally:
+            page.wait_for_timeout = waits
+    monkeypatch.setattr(comdirect_docs.App, "process", downloading)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--all", "--yes"])
+    (path,) = (tmp_path / "out").rglob("failure-all-*.json")
+    assert json.loads(path.read_text(encoding="utf-8"))["extra"] == {"rows_unreadable": True}
+    progress = tmp_path / "out" / "progress.json"
+    records = json.loads(progress.read_text(encoding="utf-8")) if progress.exists() else {}
+    assert not [r for r in records.values() if r.get("state") == "Failed"]
+
+
+def _discovered(tmp_path):
+    records = json.loads(next((tmp_path / "out").rglob("discovery*.json"))
+                         .read_text(encoding="utf-8"))
+    return [r for r in records.values() if isinstance(r, dict) and r.get("title")]
+
+
+def test_a_title_of_a_kind_this_app_keeps_no_folder_for_is_an_other_document(
+        open_page, tmp_path, monkeypatch):
+    page = open_page(Served(page_html(row("one", title="Police für mein Auto"))))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--discover"]) == 0
+    assert [r["category"] for r in _discovered(tmp_path)] == [comdirect_docs.OTHER]
+
+
+def test_a_pilot_count_of_none_is_unset_and_max_docs_still_holds(servers, tmp_path,
+                                                                   monkeypatch):
+    start, own, other = servers
+    page = start(page_html(row("one"), row("two", date="01.07.2026"),
+                           row("three", date="02.07.2026")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = str(_config(tmp_path, pilot_count=0))
+    assert comdirect_docs.main(["--config", cfg, "--pilot", "--max-docs", "1"]) == 0
+    assert _asked_ids(own) == [IDS["three"]]
+
+
+def test_a_document_no_longer_listed_is_passed_and_a_pilot_moves_on(servers, tmp_path,
+                                                                      monkeypatch):
+    start, own, other = servers
+    pages = {"now": start(page_html(row("one")))}
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: pages["now"])
+    cfg = str(_config(tmp_path, pilot_count=1))
+    assert comdirect_docs.main(["--config", cfg, "--discover"]) == 0
+    # comdirect replaces it, the same title and date under another id.
+    pages["now"] = start(page_html(row("four", title="Finanzreport one")))
+    assert comdirect_docs.main(["--config", cfg, "--pilot"]) == 0
+    assert _asked_ids(own) == [IDS["four"]]
+    states = {r["document_id"]: r["state"] for r in _discovered(tmp_path)}
+    assert states == {IDS["one"]: "No Longer Listed", IDS["four"]: "Completed"}
+    assert not list((tmp_path / "out").rglob("failure-*.json"))
+    # The next Pilot is not held on it either.
+    assert comdirect_docs.main(["--config", cfg, "--pilot"]) == 0
+    assert _asked_ids(own) == [IDS["four"]]
+
+
+def test_a_rate_limit_stops_the_run_and_fails_no_document(servers, tmp_path, monkeypatch):
+    start, own, other = servers
+    for key in ("one", "two"):
+        own.answers[PATH + IDS[key]] = (429, {"Retry-After": "600"}, b"")
+    page = start(page_html(row("one"), row("two")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--all", "--yes"])
+    assert len(_asked_ids(own)) == 1
+    (path,) = (tmp_path / "out").rglob("failure-all-*.json")
+    assert json.loads(path.read_text(encoding="utf-8"))["extra"] == {"download_rate_limit": True}
+    progress = tmp_path / "out" / "progress.json"
+    records = json.loads(progress.read_text(encoding="utf-8")) if progress.exists() else {}
+    assert not [r for r in records.values() if r.get("state") == "Failed"]
+
+
+TEN = {"r%d" % i: ("%02d" % i) * 16 for i in range(10)}
+
+
+def test_a_count_of_ten_rows_after_its_word_lets_ten_rows_be_read(open_page):
+    IDS.update(TEN)
+    try:
+        rows = [row(key) for key in TEN]
+        page = open_page(Served(page_html(*rows, after="<p>Dokumente 1–10 von 10</p>")))
+        assert len(site.list_documents(page)) == 10
+    finally:
+        for key in TEN:
+            del IDS[key]
+
+
+def test_a_run_saves_through_delivery_as_it_is_signed(servers, tmp_path, monkeypatch):
+    from paperpull_core import testkit
+    strict = testkit.StrictDelivery().install(monkeypatch)
+    start, own, other = servers
+    page = start(page_html(row("one")))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--all", "--yes"]) == 0
+    assert [call.name for call in strict.calls] == ["place"]
+    assert strict.calls[0].arguments["data"] == PDF
+    assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1

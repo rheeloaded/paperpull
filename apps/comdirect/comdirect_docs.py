@@ -51,6 +51,7 @@ from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      now_iso, sanitize_component, unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
+from storage import ALL_CATEGORIES, OTHER
 log = logging.getLogger("comdirect_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
@@ -314,10 +315,19 @@ class App:
         print("Sign in, open the PostBox (Postfach, at the top right), keep the window")
         print(f"open, then {after_sign_in()}.")
 
+    def _the_tab(self):
+        """The tab Login and Record read, or a plain stop with exit code 2
+        when two PostBox tabs are open, before anything is read."""
+        try:
+            return self.page()
+        except site.ListStopped as error:
+            print(f"!! {error}")
+            raise SystemExit(2)
+
     def cmd_login(self):
         """Check the browser that was opened for manual sign-in."""
         print("Checking the connection to your comdirect browser...\n")
-        page = self.page()
+        page = self._the_tab()
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
             # No tab of the person's was on the site, so the one this run
             # opened is sent to the sign-in page.
@@ -360,6 +370,11 @@ class App:
             return None
         category, summary, confidence = doc_types.classify_document(title, self.rules)
         category = KINDS.get(summary, category)
+        # A kind this app keeps no folder for, "Insurance Document" say, is
+        # filed as Other Document, which is wanted by default, so a title
+        # is never left out for its kind alone (review of 8f4ae0ba).
+        if category not in ALL_CATEGORIES:
+            category = OTHER
         if not doc_types.wanted(category, self.config):
             return None
         return title, category, summary, confidence
@@ -390,6 +405,8 @@ class App:
         except site.ListStopped as error:
             self._stop_listing(error)
         left = site.left_aside()
+        if left["unread"]:
+            log.info("rows shown as unread are left out of the list until they are opened")
         if left["unread"] and not quiet:
             print(f"  {left['unread']} document(s) shown as unread wait until you open them "
                   "at comdirect. Opening one here may mark it read.")
@@ -406,7 +423,9 @@ class App:
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
-        docs = [d for d in docs if self._in_scope(d)]
+        # A document no longer on the list is passed, until a discovery
+        # finds it there again.
+        docs = [d for d in docs if self._in_scope(d) and d.state != State.NO_LONGER_LISTED.value]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         # A limit of none or less is no limit.
@@ -519,6 +538,13 @@ class App:
         saved = site.download_document(page, doc.title, doc.date, out_path,
                                        occurrence=doc.occurrence, account=doc.account,
                                        document_id=doc.document_id)
+        if saved == site.NOT_LISTED:
+            # comdirect took it away or replaced it. Not a failure, and
+            # passed until a discovery finds it listed again.
+            self._record(doc, State.NO_LONGER_LISTED, notes="No longer on the PostBox list")
+            self.stats["no_longer_listed"] = self.stats.get("no_longer_listed", 0) + 1
+            print("  No longer on the PostBox list, so it is passed.")
+            return
         if saved == site.LEFT_UNREAD:
             # Unread now, so left for the person as the list leaves it, with
             # nothing recorded against it.
@@ -612,8 +638,11 @@ class App:
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
         self.cmd_discover()
-        # --max-docs takes fewer, so a first try can be one document.
+        # --max-docs takes fewer, so a first try can be one document. A
+        # count of none or less is unset, so a Pilot never takes them all.
         limit = self.config.get("pilot_count", 5)
+        if not isinstance(limit, int) or limit <= 0:
+            limit = 5
         if self.args.max_docs and self.args.max_docs > 0:
             limit = min(limit, self.args.max_docs)
         docs = self._select(limit=limit)
@@ -622,6 +651,15 @@ class App:
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        # One found no longer listed is passed, and the next takes its
+        # place, so a Pilot is never held on a document comdirect replaced.
+        while not self.args.dry_run:
+            taken = {d.key for d in docs}
+            more = [d for d in self._select(limit=limit) if d.key not in taken]
+            if not more:
+                break
+            self.process(more)
+            docs += more
         self._pilot_report(docs)
 
     def _pilot_report(self, docs: List[Document]):
@@ -658,7 +696,9 @@ class App:
         if mode_name == "all" and not self.args.yes:
             print("This downloads ALL comdirect PostBox documents in scope.")
             print("Type YES to continue:")
-            if (browser_launcher.ask_or_none("> ") or "").strip().upper() != "YES":
+            # As every app asks it, and with no console to answer it, ask()
+            # stops the run before anything is asked of comdirect.
+            if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
         self.cmd_discover()
@@ -807,8 +847,8 @@ class App:
             site.set_private_words([self.config.get("owner", "")])
             info["challenge"] = site.detect_security_challenge(page)
             info["mapped"] = not getattr(site, "NOT_MAPPED", "")
-            # The page the person left open, read and nothing else. Nothing
-            # is followed or pressed (comdirect_site.survey).
+            # The page the person left open, as counts and yes or no only.
+            # Nothing is followed or pressed (comdirect_site.survey).
             info["survey"] = site.survey(page)
             try:
                 # Numbers and yes or no only, how many rows show a title,
@@ -869,7 +909,7 @@ class App:
         keystroke. The whole thing is in the core."""
         self.stats["mode"] = "record"
         from paperpull_core.recorder import record_session
-        if record_session(self.page(), site, self.paths.diagnostics,
+        if record_session(self._the_tab(), site, self.paths.diagnostics,
                           provider='comdirect',
                           owner=self.config.get("owner", "")) is None:
             raise SystemExit(NOTHING_RECORDED)
@@ -993,10 +1033,6 @@ def main(argv=None):
             return 0
     except pressing.Stop as stop:
         pressing.stop_run(app, stop)
-        return 2
-    except site.ListStopped as error:
-        # Two PostBox tabs, met by Login or Record before anything is read.
-        print(f"!! {error}")
         return 2
     except KeyboardInterrupt:
         print("\nStopped by user. Progress saved.")

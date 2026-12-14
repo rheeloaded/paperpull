@@ -144,15 +144,16 @@ The `.gitignore` already blocks all of the following. Do not override it.
     NetBenefits and TSP, run by hand to help repair a provider, may follow up to six
     links whose whole text is a section name it knows, such as Statements or
     Documents, each through `is_safe_control()`.
-    comdirect reads each PostBox row's document address from the row's own
-    closed menu, never pressing it, and asks for it with the window's
+    comdirect reads each PostBox row's document address from the closed
+    panel that the row's own menu button names by `aria-controls`, never
+    pressing it and never taking a link from elsewhere in the row, and asks for it with the window's
     cookies only when it is `https` on `kunde.comdirect.de` exactly, with no
     user or port, the recorded path ending in `/id/` and the row's own id,
     and one query parameter of the recorded shape, named alike in every
     row. The recording keeps that name only as its shape, so the exact name
     is unverified. A link the page turned off, or whose row menu button it
     turned off, stops the list. It follows no
-    redirect, and keeps the answer only when it is a whole PDF, checked
+    redirect, stops the run on a 429, and keeps the answer only when it is a whole PDF, checked
     for a file already there before it is asked for. Playwright's driver
     holds the whole answer before PaperPull sees it, whatever its declared
     length. An answer declared over the 100 MB document limit is never

@@ -39,9 +39,12 @@ id, with one query parameter whose name ends in Download.
 
 How the app holds to that:
 
-- **The document's address.** Among each row's links but its title, the
-  one whose path has `/id/` in it, chosen by its address and never by its
-  words. A row with none, or with two, or one the page has turned off
+- **The document's address.** Only inside the panel that the row's one
+  menu button names (its `aria-controls`), the link whose path has `/id/`
+  in it, chosen by its address and never by its words. A link anywhere
+  else in the row, an attachment in another cell say, is never taken. A
+  row whose menu button names no panel of the row stops the list. A
+  panel with no such link, or with two, or one the page has turned off
   (inside anything `aria-disabled`, `disabled`, `hidden` or `inert`, or
   whose row menu button is), stops the list. The address must be `https`, on `kunde.comdirect.de`
   exactly with no user or port, the recording's path shape ending in
@@ -53,10 +56,13 @@ How the app holds to that:
 - **The id.** When the title link carries an id it must be the address's.
   Otherwise the address is the source. No two rows may share an id. The
   list is read again before each document, and a row whose title or date
-  changed since it was listed stops the run.
+  changed since it was listed stops the run. A document no row holds any
+  more, one comdirect took away or replaced, is marked no longer listed,
+  not failed, and passed, and a Pilot takes the next one in its place.
 - **The answer.** A redirect, a refusal (401 or 403), a page
   (comdirect's sign-in page, say) or anything that is not a PDF stops the
-  run, and the failure file names which. Any other status, a 503 say, or
+  run, and the failure file names which. So does a 429, comdirect asking
+  for a pause, and no further document is asked for. Any other status, a 503 say, or
   no answer at all, fails that document alone, and the next run or Resume
   asks for it again. An answer that
   says it is larger than 100 MB is refused before it is read into
@@ -72,8 +78,10 @@ How the app holds to that:
   row whose label, title or image text outside its buttons and links, or
   whose shown words beside the title link (a status cell's "Ungelesen", a
   "Neu" badge next to the title), or a word for unread in the title link
-  that its own label does not hold (a badge inside it), or whose class
-  says unread or new, or whose title is drawn bold
+  that its own label does not hold (a badge inside it), or in the alt,
+  label or title of anything inside the title link (an icon), or whose
+  class, on anything the row shows outside its menu button and the
+  panel it opens, says unread or new, or whose title is drawn bold
   (semibold or heavier), waits until you open it at comdirect, and is
   counted. A row that looks unread when its turn comes is left the same
   way, with nothing recorded against it. A row that looks read is not
@@ -87,13 +95,23 @@ How the app holds to that:
   anywhere on the page, any number after von or of, or two numbers with a
   slash, that is not such a count, and any number at all in the PostBox's
   part of the page, around the table, that is neither such a count nor
-  "Seite 1 von 1". The list is read once three reads half a second apart
-  agree, and one marked as still loading (`aria-busy`, a progress bar or
-  a loading mark) stops after about ten seconds. A date filter that shows fewer
-  documents without any of these cannot be seen, so check that the PostBox
-  shows everything you want before a run.
+  "Seite 1 von 1". A way back to an earlier page (Vorherige, Zurück,
+  Previous, prev, « or ‹, or a link marked as leading to the previous
+  page) stops the list too, unless "Seite 1 von 1" or a count read whole
+  also shows. So does a search or filter field around the list with
+  anything in it. The list is read once the page's own requests are done
+  and reads half a second apart have found the same rows, in the same
+  order, for two and a half seconds. One marked as still loading
+  (`aria-busy`, a progress bar or a loading mark) stops after about
+  twelve seconds, and so does a tab that closes or cannot be read, which
+  never fails a document. A filter chosen in a list box, or a date
+  range that shows fewer documents without any of these, cannot be
+  seen, so check that the PostBox shows everything you want before a
+  run.
 - **The document's kind.** Read from its title by `document_rules.json`.
-  A title it does not know is filed under Sonstige Dokumente.
+  A title it does not know, or of a kind this app keeps no folder for (an
+  insurance policy, say), is filed under Sonstige Dokumente, which every
+  run takes unless you turn Other Document off.
 
 **Not covered.** comdirect's own pages and scripts are trusted not to act
 against you. The app does not guard against the PostBox page itself
@@ -116,7 +134,10 @@ download marks a document read at comdirect is not known.
 4. In PaperPull, open **More**, then **Get help**, and run **Diagnose**. It
    presses nothing and asks for nothing. It writes
    `Diagnostics/diagnose-documents.json` and a `survey-diagnose-*.json`
-   beside it, counts and yes or no only.
+   beside it. Both hold counts, yes or no and PaperPull's own fixed words
+   only, no text from your account: no address, title, heading or other
+   words of the page, not even shaped, so no name on the page reaches
+   them.
 5. Then run **Try the newest few first**. Open each PDF it saved and check
    it is the document whose row it came from, and whether that row now
    shows as read at comdirect.
@@ -131,7 +152,10 @@ What the first run will tell us:
 - how many rows have a document address of the recorded shape, how many
   have two or more, and how many whose title link carries the same id
   (Diagnose);
-- how many rows look unread (Diagnose);
+- how many rows have a menu button that names its panel, which the
+  recording does not show and the app needs (Diagnose);
+- how many rows look unread, and whether a search field is filled in
+  (Diagnose);
 - whether comdirect answers the address with the PDF, and if not, whether
   with a redirect, a refusal, its sign-in page or something else (the
   failure file names which);

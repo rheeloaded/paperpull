@@ -1740,7 +1740,8 @@ _NOTHING_TO_TAKE = ("Completed", "No Longer Listed")
 # account its menu holds with no usable id, and that run stops at its end, so
 # it would settle nothing anyway. Chase leaves out a statement its page saves
 # only through a menu, which it never presses. ING leaves a document its
-# Postbox marks unread alone when include_unread is false. The others pass
+# Postbox marks unread alone when include_unread is false, and comdirect every
+# PostBox row that looks unread, since asking for it may mark it read. The others pass
 # over a row they cannot date or open.
 # gui/tests/test_accounts.py finds these by a log line written out as one
 # string. An app can also pass over a document and say so some other way, or
@@ -1748,8 +1749,8 @@ _NOTHING_TO_TAKE = ("Completed", "No Longer Listed")
 # and PayPal with a report still being made, which is why _settled waits for
 # a second run on another day.
 _LISTS_LEAVE_OUT = frozenset({"aafmaa", "affirm", "ally", "amex", "amfam", "applecard",
-                              "att", "chase", "discoverbank", "dkb", "golden1", "ibkr",
-                              "ing", "sba", "statefarm", "tsp", "wellsfargo"})
+                              "att", "chase", "comdirect", "discoverbank", "dkb", "golden1",
+                              "ibkr", "ing", "sba", "statefarm", "tsp", "wellsfargo"})
 
 
 def _gap_keys(gaps) -> list:
