@@ -83,3 +83,16 @@ def test_the_state_of_an_account_carries_the_field(tmp_path, monkeypatch):
     note(tmp_path, {"complete": True, "at": "2026-12-01T00:00:00"})
     row = app_module._account_row(None, {}, "Shop Docs", meta, "Shop", "statements", "shop_docs", "primary")
     assert row["older_unread"] is False
+
+
+def test_a_linked_old_mark_is_not_a_mark(tmp_path):
+    """A link to a file outside the account must not tell whether that file exists."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("", encoding="utf-8")
+    root = tmp_path / "account"
+    root.mkdir()
+    (root / ".discovery-unfinished").symlink_to(outside)
+    assert app_module._older_unread(root) is False
+    (root / ".discovery-unfinished").unlink()
+    (root / ".discovery-unfinished").write_text("", encoding="utf-8")
+    assert app_module._older_unread(root) is True

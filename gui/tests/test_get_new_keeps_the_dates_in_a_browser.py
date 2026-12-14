@@ -476,3 +476,53 @@ def test_a_notice_changes_in_place_when_another_tab_changes_the_dates(tab, apps)
     tab.wait_for_selector("#h-body .acct [data-older]", timeout=10000)
     assert tab.is_visible("[role=menu]"), "the open menu was closed by the redraw"
     other.close()
+
+
+def pick_year(tab, year):
+    tab.evaluate("""y => { const r = document.querySelector('input[name=dates][value=year]');
+        r.checked = true; r.dispatchEvent(new Event('change', {bubbles: true}));
+        document.getElementById('year').value = y;
+        document.getElementById('year').dispatchEvent(new Event('change', {bubbles: true})); }""", year)
+
+
+def test_a_choice_storage_took_is_not_kept_over_another_tabs_before_its_event(tab, apps):
+    """This page chose All dates, another tab then stored 2026, and no event has come yet."""
+    row_is(tab, state="due", last_outcome="", age_days=40)
+    tab.evaluate("location.hash = '#/a/Shop%20Docs/primary'")
+    tab.wait_for_selector("#view-account [data-do=run][data-action=all]")
+    tab.evaluate("""() => { const r = document.querySelector('input[name=dates][value=all]');
+        r.checked = true; r.dispatchEvent(new Event('change', {bubbles: true})); }""")
+    assert tab.evaluate("SCOPE_KEPT") is None
+    tab.evaluate("localStorage.setItem('scope', JSON.stringify({by: 'year', year: '2026'}))")
+    tab.evaluate("location.hash = '#/'")
+    tab.wait_for_selector("#h-body .acct")
+    q = press(tab, "#h-body .acct [data-do=run][data-action=all]")
+    assert "year=2026" in q, q
+    release(apps[0])
+
+
+def test_another_tab_clearing_storage_takes_the_kept_choice_and_the_notice_away(tab, apps):
+    row_is(tab, state="stopped", last_outcome="unlisted", last_run={})
+    tab.evaluate("""() => { Storage.prototype.setItem = function () { throw new Error('refused'); }; }""")
+    tab.evaluate("location.hash = '#/a/Shop%20Docs/primary'")
+    tab.wait_for_selector("#view-account [data-do=run][data-action=all]")
+    pick_year(tab, "2025")
+    tab.evaluate("location.hash = '#/'")
+    tab.wait_for_selector("#h-body .acct [data-older]")
+    assert tab.evaluate("SCOPE_KEPT.year") == "2025"
+    other = tab.context.new_page()
+    other.goto(tab.url.split("#")[0])
+    other.evaluate("localStorage.clear()")
+    tab.wait_for_function("SCOPE_KEPT === null", timeout=10000)
+    tab.wait_for_function("document.querySelectorAll('#h-body .acct [data-older]').length === 0", timeout=10000)
+    other.close()
+    q = press(tab, "#h-body .acct [data-do=run][data-action=all]")
+    assert "year=" not in q, q
+    release(apps[0])
+
+
+def test_a_first_shell_has_no_notice(tab, apps):
+    row_is(tab, state="stopped", last_outcome="unlisted", last_run={}, shell=True)
+    assert tab.locator("#h-body .acct [data-older]").count() == 0
+    row_is(tab, state="stopped", last_outcome="unlisted", last_run={}, shell=False)
+    assert tab.locator("#h-body .acct [data-older]").count() == 1

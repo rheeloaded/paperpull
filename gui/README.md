@@ -117,8 +117,8 @@ not finish, so you can sign in again and try it once more, or skip it.
 For a row that says Possible gap, Get new for all runs the whole list with no
 dates, and the row's own Look for them looks in the gap's dates alone. The
 Get new on an account's row in the list, and the summary's for one account,
-ask for the dates chosen on the account's page, as they stand when it is
-pressed, even after a stop or with a gap. Where some years may not have been
+ask for the dates last chosen on any account's page, one choice shared by
+all, as they stand when it is pressed, even after a stop or with a gap. Where some years may not have been
 read in full and dates are chosen, the account says so, and that choosing All
 dates on the account's page reads them. That line only says it and never
 changes what a run does.

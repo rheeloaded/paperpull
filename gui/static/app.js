@@ -442,7 +442,8 @@ function olderYearsUnfinished(r) {
 const OLDER_YEARS_SAID = 'Some years may not have been read in full. Choose All dates on the account\'s page to read them.';
 function olderYearsUnread(r) {
   const s = scopeFromSaved();
-  return Boolean(s.year || s.start || s.end) && olderYearsUnfinished(r);
+  // A first shell has no date picker, so there is nothing to choose there.
+  return !r.shell && Boolean(s.year || s.start || s.end) && olderYearsUnfinished(r);
 }
 function olderNoticeHTML() {
   return '<div class="hint" data-older="1" style="margin-top:4px">' + esc(OLDER_YEARS_SAID) + '</div>';
@@ -565,9 +566,10 @@ function clearFind() {
 }
 
 // -- one account ------------------------------------------------------------------
-// What onScope last chose in this page, which wins over what storage holds,
-// since a browser may refuse the write and leave an older choice there. Another
-// tab's choice clears it (the storage listener), so that one wins once it comes.
+// What onScope last chose in this page when the browser refused to store it,
+// which then wins over the older choice storage holds. It is empty whenever
+// storage took the choice, and another tab's choice clears it (the storage
+// listener), so that one wins once it comes.
 let SCOPE_KEPT = null;
 function scopeSaved() {
   let s = {};
@@ -601,8 +603,11 @@ function onScope() {
   else if (by === 'range') text = (s.start || 'the beginning') + ' to ' + (s.end || 'today') + '. On sites with a year picker, that is faster than every year.';
   else text = 'Every year. Slower on sites with a year picker, but only a run over every year lets Accounts find gaps in the whole history.';
   $('scopehint').textContent = text;
-  SCOPE_KEPT = {by, year: $('year').value, start: $('start').value, end: $('end').value};
-  store.set('scope', JSON.stringify(SCOPE_KEPT));
+  const chosen = {by, year: $('year').value, start: $('start').value, end: $('end').value}, written = JSON.stringify(chosen);
+  store.set('scope', written);
+  // Kept in memory only when the write was refused, which reading it back
+  // shows. Otherwise storage holds it, and another tab's later choice wins.
+  SCOPE_KEPT = store.get('scope') === written ? null : chosen;
   const row = rowFor(ROUTE.app, ROUTE.account);
   if ($('olderhint')) $('olderhint').hidden = !(row && olderYearsUnread(row));
 }

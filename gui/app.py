@@ -1798,6 +1798,15 @@ def _noted(entry) -> set:
     return {str(k) for k in left} if isinstance(left, list) else set()
 
 
+def _is_plain_file(path: Path) -> bool:
+    """Whether a path is a regular entry itself, never a link, so a link
+    never tells whether something it points at exists."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def _older_unread(root: Path) -> bool:
     """Whether the account's last-listing.json says its list was not read
     whole, for the page's notice about older years and nothing else. It never
@@ -1817,7 +1826,7 @@ def _older_unread(root: Path) -> bool:
                 return note["complete"] is False
         # A note that says nothing, or none: the mark an older version left
         # while a list was being read is a list that stopped, as core reads it.
-        return (root / ".discovery-unfinished").exists()
+        return _is_plain_file(root / ".discovery-unfinished")
     except Exception:
         return False
 
