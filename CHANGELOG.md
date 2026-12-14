@@ -15,7 +15,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   app that lists the PostBox and downloads its PDFs, built from @OberstK's
   recording. You sign in and open the PostBox. Nothing is pressed. Each row's
   document address is read from the closed panel its own menu button labels,
-  only when the link's words say download, checked exactly (https,
+  only when the link's words say download and name no fee or price, checked exactly (https,
   kunde.comdirect.de, the recorded path ending in the row's own id, the one
   recorded parameter), and asked for once with the window's cookies,
   following no redirect. The answer is kept only as a whole PDF, never over a

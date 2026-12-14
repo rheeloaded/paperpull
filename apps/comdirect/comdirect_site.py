@@ -156,7 +156,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     # A fee, said in any form, kostenpflichtig, Gebühr, gebührenpflichtig,
     # a fee or a charge, so a download that costs is never asked for
     # (review of db3c6d9e).
-    r"kostenpflichtig|geb(ue|ü)hr|\bfees?\b|\bcharg(e|es|ed|ing)\b|"
+    r"kostenpflichtig|geb(ue|ü)hr|\bfees?\b|\bcharg(e|es|ed|ing)\b|entgelt|nachdruck|ersatz|"
     # Closing an account, a depot, a card or a contract, German. A dialog's
     # own Schließen is not refused.
     r"\b\w*(konto|depot|karte|vertrag)\w*\s+(\w+\s+)?schlie(ss|ß)|"
@@ -341,7 +341,7 @@ REL_NEXT = '[rel~="next" i]'
 # "1 - 9 von 23", a count of the list that says more rows than are shown,
 # its numbers written whole or in groups of three, "1.234" or "1 234".
 _COUNT = r"\d{1,3}(?:[.\u00a0\u2009\u202f ]\d{3})+|\d+"
-OF_TOTAL = re.compile(r"(?<![\d.,])(?:%s)\s*(?:[-\u2010\u2011\u2012\u2013\u2014\u2015\u2212]|bis)\s*"
+OF_TOTAL = re.compile(r"(?<![\d.,])(%s)\s*(?:[-\u2010\u2011\u2012\u2013\u2014\u2015\u2212]|bis)\s*"
                       r"(%s)\s*(?:(?:von|of)\s+|/\s*)(%s)(?!\d)"
                       % (_COUNT, _COUNT, _COUNT), re.I)
 # Two numbers with a slash between, "10 / 45", which is a count only inside
@@ -356,23 +356,36 @@ _COUNTED = re.compile(r"(?<![\d.,])(%s)\s*(?:[^\W\d_]+\s+)?(?:dokument\w*|docume
 # The PostBox around its table, the page's main part, or else its form, or
 # else the table itself.
 _REGION = "t => t.closest('main') || t.closest('form') || t"
+# The list's own part, where a sign that it is whole must be: the nearest
+# form that holds the table, or else the table's own container, never a
+# widget beside it in the page's main part (review of 04075345).
+_LIST_PART = "t => t.closest('form') || t.parentElement || t"
+# What no word is read of, a dialog among them, whose text may be a code
+# asked for.
+_UNREAD_PARTS = ("script, style, template, noscript, [role=\"dialog\"], "
+                 "[role=\"alertdialog\"], dialog")
 # The shown words of that part outside every document row, its headings,
 # the table's caption and foot among them.
-_REGION_WORDS_JS = r"""(sel) => {
+_PART_WORDS_JS = r"""(sel) => {
   const row = document.querySelector(sel);
   const table = row && row.closest('table');
   if (!table) return '';
-  const region = (""" + _REGION + r""")(table);
+  const region = (%(part)s)(table);
   const out = [];
-  const walk = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
+  const walk = document.createTreeWalker(region, NodeFilter.SHOW_TEXT, {acceptNode: n =>
+    n.parentElement && n.parentElement.closest(%(skip)r) ? NodeFilter.FILTER_REJECT
+      : NodeFilter.FILTER_ACCEPT});
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     const p = n.parentElement;
-    if (!p || p.closest(sel) || p.closest('script, style, template, noscript')) continue;
+    if (!p || p.closest(sel)) continue;
     if (p.checkVisibility && !p.checkVisibility({visibilityProperty: true})) continue;
     out.push(n.data);
   }
   return out.join(' ');
 }"""
+_REGION_WORDS_JS = _PART_WORDS_JS % {"skip": _UNREAD_PARTS, "part": _REGION}
+# The shown words of the list's own part, where a sign it is whole is read.
+_LIST_WORDS_JS = _PART_WORDS_JS % {"skip": _UNREAD_PARTS, "part": _LIST_PART}
 # A number of documents written after its word, "Dokumente (45)" or
 # "Dokumente: 45".
 _COUNTED_AFTER = re.compile(r"(?:dokument\w*|documents?|nachricht\w*|messages?|mitteilung\w*|"
@@ -390,15 +403,32 @@ _OF_A_NUMBER = re.compile(r"\b(?:von|of)\s+\d", re.I)
 # list among them and no row's own title.
 _WORDS_OUTSIDE_ROWS_JS = r"""(sel) => {
   const out = [];
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {acceptNode: n =>
+    n.parentElement && n.parentElement.closest(%(skip)r) ? NodeFilter.FILTER_REJECT
+      : NodeFilter.FILTER_ACCEPT});
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     const p = n.parentElement;
-    if (!p || p.closest(sel) || p.closest('script, style, template, noscript')) continue;
+    if (!p || p.closest(sel)) continue;
     if (p.checkVisibility && !p.checkVisibility({visibilityProperty: true})) continue;
     out.push(n.data);
   }
   return out.join(' ');
-}"""
+}""" % {"skip": _UNREAD_PARTS}
+# Whether a dialog is shown anywhere on the page outside the rows, whose own
+# menu panels are dialogs. Nothing of it is read but that it is shown.
+_DIALOG_JS = r"""(sel) => Array.from(document.body.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => !d.closest(sel)
+    && !!(d.offsetWidth || d.offsetHeight || d.getClientRects().length)
+    && getComputedStyle(d).visibility !== 'hidden')"""
+
+
+def dialog_shown(page) -> bool:
+    """Whether a page of comdirect's shows a dialog outside the rows, and
+    nothing more of it. A page that cannot say is taken to show one."""
+    try:
+        return is_safe_url(page.url or "") and bool(page.evaluate(_DIALOG_JS, ROWS))
+    except Exception:
+        return True
 
 DATE = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4})$")
 
@@ -408,6 +438,10 @@ DATE = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4})$")
 _ROWS_JS = (r"""(sel) => {
   const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
     && getComputedStyle(el).visibility !== 'hidden';
+  // A dialog shown anywhere, and nothing more is read of the page.
+  if ((""" + _DIALOG_JS + r""")(sel))
+    return {rows: [], tables: 0, strays: 0, busy: false, filtered: false, dialog: true,
+            moreRows: false};
   const all = Array.from(document.querySelectorAll(sel));
   const tables = [];
   const rows = all.map((row, index) => {
@@ -437,10 +471,6 @@ _ROWS_JS = (r"""(sel) => {
     const UNREAD_WORDS = /[a-zäöüß]*(?:ungelesen|unread|unseen)[a-zäöüß]*|\b(?:neu|new)\b|(?:noch\s+)?nicht\s+gelesen|\bnot\s+(?:yet\s+)?read\b/gi;
     const control = 'button, a, [role="button"], [role="link"], [role="combobox"], ' +
       '[role="menuitem"], [role="option"], input, select';
-    const words = [row].concat(own('[aria-label], [title], [alt]')
-        .filter(el => el === link || !el.closest(control)))
-      .map(el => ['aria-label', 'title', 'alt'].map(a => el.getAttribute(a) || '').join(' '))
-      .join(' ');
     const titleHref = link ? (link.getAttribute('href') || '') : '';
     // The panel the row's one menu button opens, as the recording shows
     // it, a dialog in the row whose aria-labelledby names the button's
@@ -451,6 +481,15 @@ _ROWS_JS = (r"""(sel) => {
       d.getAttribute('aria-labelledby').split(/\s+/).includes(menuId)
       && !(link && d.contains(link))) : [];
     const panel = dialogs.length === 1 ? dialogs[0] : null;
+    // Every label, title and image text the row shows, a status button's
+    // or an icon's among them, read and never pressed. Nothing hidden is
+    // read, nor the menu button, its panel or any other dialog, so an
+    // action that marks a document unread is no mark.
+    const words = [row].concat(own('[aria-label], [title], [alt]').filter(el => shown(el)
+        && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
+        && !el.closest('[role="dialog"], [role="alertdialog"], dialog')))
+      .map(el => ['aria-label', 'title', 'alt'].map(a => el.getAttribute(a) || '').join(' '))
+      .join(' ');
     // Every link in that panel whose address has /id/ in its path,
     // whatever its words and shown or not, as the panel is closed. A link
     // to a place on this page is none. Nothing else in the row is looked
@@ -460,8 +499,13 @@ _ROWS_JS = (r"""(sel) => {
     const addresses = found.map(a => a.href);
     // What the chosen link says it does, its words, label and title, each
     // held to the same rule a press would be (is_safe_control).
+    // The words of what its aria-labelledby and aria-describedby name are
+    // its own too, a fee said beside it among them.
+    const named = a => (found[0].getAttribute(a) || '').split(/\s+/).filter(Boolean)
+      .map(id => { const el = document.getElementById(id); return el ? el.textContent || '' : ''; });
     const labels = found.length === 1 ? [found[0].textContent || '',
       found[0].getAttribute('aria-label') || '', found[0].getAttribute('title') || '']
+      .concat(named('aria-labelledby'), named('aria-describedby'))
       .map(t => t.replace(/\s+/g, ' ').trim()) : [];
     // One the page has turned off, or set aside, is never asked for.
     // So is one whose row menu, the button that opens its panel, is.
@@ -477,7 +521,7 @@ _ROWS_JS = (r"""(sel) => {
     // link, an icon "Ungelesen" among them. The link's own label and
     // title are the document's title, and are not these.
     const inside = link ? Array.from(link.querySelectorAll('[alt], [aria-label], [title]'))
-      .map(el => ['alt', 'aria-label', 'title'].map(a => el.getAttribute(a) || '').join(' '))
+      .filter(shown).map(el => ['alt', 'aria-label', 'title'].map(a => el.getAttribute(a) || '').join(' '))
       .join(' ') : '';
     // The classes of what the row shows, and never of its menu button, the
     // panel it opens or the panel's actions, so a "mark-unread" action
@@ -504,7 +548,9 @@ _ROWS_JS = (r"""(sel) => {
   // Every table a shown date is written in, rows of another shape
   // included, so a second list of documents is never left unread.
   const dated = new Set();
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {acceptNode: n =>
+    n.parentElement && n.parentElement.closest('[role="dialog"], [role="alertdialog"], dialog')
+      ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT});
   for (let node = walk.nextNode(); node; node = walk.nextNode()) {
     const at = node.parentElement;
     if (at && /\b\d{2}\.\d{2}\.\d{4}\b/.test(node.nodeValue) && at.closest('table') && shown(at))
@@ -523,14 +569,7 @@ _ROWS_JS = (r"""(sel) => {
   const busy = !!region && (!!region.closest('[aria-busy="true"]') || Array.from(
     region.querySelectorAll('[aria-busy="true"], [role="progressbar"], [class*="spinner" i], ' +
                             '[class*="loading" i]')).some(shown));
-  // A search or filter field around the list that holds anything, typed
-  // or set by the page, so the rows may be only what it matched. A row's
-  // own fields, tick boxes and buttons are none.
-  // A dialog shown anywhere on the page outside the rows, whose own menu
-  // panels are dialogs, a sign-in or a code asked again among them. Nothing
-  // in it is read.
-  const dialog = Array.from(document.body.querySelectorAll(
-    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => !d.closest(sel) && shown(d));
+  const dialog = false;
   // A search or filter around the list that is set, so the rows may be
   // only what it matched: a search field, a date field or a text field
   // named for a search that holds anything, a list box on another than
@@ -545,11 +584,15 @@ _ROWS_JS = (r"""(sel) => {
     const type = (el.getAttribute('type') || 'text').toLowerCase();
     // A list box is taken for no filter only when its chosen option says
     // all, Alle, Alle Dokumente or All. Any other choice is a filter.
-    if (el.tagName === 'SELECT') {
-      const chosen = el.selectedIndex >= 0 ? el.options[el.selectedIndex].text : '';
-      return !/^\s*(alle|all)\b/i.test(chosen || '');
-    }
+    const allChoice = t => /^(alle|alle dokumente|all|all documents)$/i.test(
+      (t || '').replace(/\s+/g, ' ').trim());
+    if (el.tagName === 'SELECT')
+      return !allChoice(el.selectedIndex >= 0 ? el.options[el.selectedIndex].text : '');
     if (type === 'checkbox') return el.checked;
+    // A chosen radio button is a filter unless its label says all.
+    if (type === 'radio') return el.checked && !allChoice(
+      (el.labels && el.labels.length ? el.labels[0].textContent : '')
+      || el.getAttribute('aria-label') || '');
     const named = [el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label')]
       .some(n => searchLike.test(n || ''));
     const typed = type === 'search' || el.getAttribute('role') === 'searchbox'
@@ -611,6 +654,39 @@ SETTLE_LIMIT_MS = 12000
 IDLE_MS = 5000
 
 
+# The page's own requests still out, by tab, heard from the moment the run
+# took the tab (watch_requests).
+_INFLIGHT = {}
+
+
+def watch_requests(page) -> set:
+    """The requests on comdirect's own hosts that page has asked and not had
+    answered, kept from now on. Called when the run takes the tab, and again
+    by each read of the list, which adds nothing to a tab already heard."""
+    key = id(page)
+    if key in _INFLIGHT and _INFLIGHT[key][0] is page:
+        return _INFLIGHT[key][1]
+    out = set()
+
+    def asked(request):
+        try:
+            if is_safe_url(request.url or ""):
+                out.add(request)
+        except Exception:
+            pass
+
+    def answered(request):
+        out.discard(request)
+    try:
+        page.on("request", asked)
+        page.on("requestfinished", answered)
+        page.on("requestfailed", answered)
+    except Exception:
+        pass
+    _INFLIGHT[key] = (page, out)
+    return out
+
+
 def _row_key(row) -> tuple:
     return (row["title"], row["titleHref"], tuple(row["addresses"]), tuple(row["dates"]))
 
@@ -629,6 +705,7 @@ def _settled_rows(page) -> dict:
         # (review of db3c6d9e).
         raise ListStopped("The comdirect PostBox is still asking for its rows.",
                           guard="network_not_idle") from None
+    inflight = watch_requests(page)
     last, steady = None, 0
     for _ in range(max(3, (SETTLE_LIMIT_MS + STEADY_MS) // SETTLE_MS)):
         try:
@@ -636,9 +713,14 @@ def _settled_rows(page) -> dict:
         except Exception:
             raise ListStopped("The comdirect PostBox could not be read.",
                               guard="rows_unreadable") from None
+        if seen.get("dialog"):
+            # Nothing more is read of a page showing a dialog.
+            return seen
+        # A request of the page's own still out resets the count, so the
+        # rows are taken only when none was out for the whole while.
         now = (tuple(_row_key(row) for row in seen["rows"]), seen["hidden"], seen["strays"],
-               bool(seen.get("filtered")), bool(seen.get("busy")))
-        steady = steady + 1 if now == last else 0
+               bool(seen.get("filtered")), bool(inflight), bool(seen.get("busy")))
+        steady = steady + 1 if now == last and not inflight else 0
         if steady >= 2 and steady * SETTLE_MS >= STEADY_MS and not now[-1]:
             return seen
         last = now
@@ -647,6 +729,9 @@ def _settled_rows(page) -> dict:
         except Exception:
             raise ListStopped("The comdirect PostBox could not be read.",
                               guard="rows_unreadable") from None
+    if inflight:
+        raise ListStopped("The comdirect PostBox is still asking for its rows.",
+                          guard="network_not_idle")
     raise ListStopped("The comdirect PostBox is still loading.", guard="list_still_loading")
 
 
@@ -703,11 +788,15 @@ def _whole_signals(page, shown: int) -> dict:
     von 1". The list is taken only with one of them (review of 2907d960),
     and only one in the PostBox's own part of the page, around its table, so
     another widget's pager says nothing of it (review of db3c6d9e)."""
-    text = page.evaluate(_REGION_WORDS_JS, ROWS)
-    full = any(_COUNT_ENDS.match(text, m.end())
-               and all(int(re.sub(r"\D", "", group)) == shown for group in m.groups())
+    text = page.evaluate(_LIST_WORDS_JS, ROWS)
+    full = any(_COUNT_ENDS.match(text, m.end()) and _range(m) == (1, shown, shown)
                for m in OF_TOTAL.finditer(text))
     return {"full_count_shown": bool(full), "one_page_shown": bool(_ONE_PAGE.search(text))}
+
+
+def _range(m) -> tuple:
+    """A count read whole as its first row, last row and total."""
+    return tuple(int(re.sub(r"\D", "", group)) for group in m.groups())
 
 
 def _counts_whole(text: str, shown: int, *loose) -> bool:
@@ -731,8 +820,8 @@ def _counts_whole(text: str, shown: int, *loose) -> bool:
     for m in totals:
         if not _COUNT_ENDS.match(text, m.end()):
             return False
-        last, total = (int(re.sub(r"\D", "", group)) for group in m.groups())
-        if last != shown or total != shown:
+        # "1 - 9 von 9" only. "8 - 10 von 10" is a later part of the list.
+        if _range(m) != (1, shown, shown):
             return False
     return True
 
@@ -753,6 +842,10 @@ def list_documents(page) -> List[dict]:
         raise ListStopped("Open the PostBox in the signed-in comdirect window.",
                           guard="postbox_not_signed_in")
     seen = _settled_rows(page)
+    if seen.get("dialog"):
+        # Nothing in it is read. A sign-in or a code asked again shows as one.
+        raise ListStopped("comdirect shows a dialog over the PostBox. Answer or close it "
+                          "yourself, then run again.", guard="dialog_shown")
     rows = seen["rows"]
     if not rows:
         raise ListStopped("No comdirect PostBox rows were found on the open page.",
@@ -768,10 +861,6 @@ def list_documents(page) -> List[dict]:
     if seen["strays"]:
         raise ListStopped("The comdirect PostBox shows a row this app does not recognize, "
                           "so its list is not read whole.", guard="row_shape_unrecognized")
-    if seen.get("dialog"):
-        # Nothing in it is read. A sign-in or a code asked again shows as one.
-        raise ListStopped("comdirect shows a dialog over the PostBox. Answer or close it "
-                          "yourself, then run again.", guard="dialog_shown")
     if seen.get("moreRows"):
         raise ListStopped("The comdirect PostBox table says it has more rows than it shows.",
                           guard="table_says_more_rows")
@@ -839,12 +928,21 @@ def list_documents(page) -> List[dict]:
     return documents
 
 
+# An amount of money, a price said beside a download (review of 04075345).
+MONEY = re.compile(r"€|\bEUR\b|\d[.,]\d{2}(?![\d.,])", re.I)
+
+
 def _says_download(labels) -> bool:
     """Whether the link's words, label and title each say what a document's
     own control says, and none says anything forbidden, as a press would be
-    held to. One of them at least must say it."""
-    said = [label for label in labels or [] if label]
-    return bool(said) and all(is_safe_control(label) for label in said)
+    held to. One of them at least must say it. The words of what its
+    aria-labelledby and aria-describedby name must say nothing forbidden
+    and no amount of money, nor may any of its own."""
+    labels = list(labels or [])
+    own, beside = [label for label in labels[:3] if label], [label for label in labels[3:] if label]
+    return (bool(own) and all(is_safe_control(label) for label in own)
+            and not any(FORBIDDEN_CONTROL_RE.search(label) for label in beside)
+            and not any(MONEY.search(label) for label in own + beside))
 
 
 def collect_documents(page, keep=None, config=None) -> List[dict]:
@@ -871,6 +969,9 @@ def postbox_facts(page) -> dict:
         raise ListStopped("Open the PostBox in the signed-in comdirect window.",
                           guard="postbox_not_signed_in")
     seen = _read_rows(page)
+    if seen.get("dialog"):
+        # Nothing more is read of a page showing a dialog.
+        return {"dialog_shown": True}
     rows = seen["rows"]
     return {
         "rows": len(rows), "tables": seen["tables"], "other_rows": seen["strays"],

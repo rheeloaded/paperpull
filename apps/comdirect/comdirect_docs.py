@@ -153,6 +153,10 @@ class CountedRequests(Requests):
         self.counts["provider" if safe else "elsewhere"] += 1
 
 
+# The mark in progress of a document found unread when it was to be saved.
+LEFT_UNREAD = "left_unread"
+
+
 class App:
     _journal = None
     _requests = None
@@ -251,6 +255,9 @@ class App:
         elif self._work_page is None or self._work_page.is_closed():
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
+        # The tab's own requests are heard from now, so a list is read only
+        # once none is out (comdirect_site.watch_requests).
+        site.watch_requests(self._work_page)
         return self._work_page
 
     def close(self):
@@ -403,6 +410,9 @@ class App:
                        occurrence=d["occurrence"])
         is_new = self.discovery.get(doc.key) is None
         self.discovery.update(doc.key, doc.to_dict(), save=False)
+        # Listed now, so shown as read, and no longer waits to be opened.
+        if (self.progress.get(doc.key) or {}).get(LEFT_UNREAD):
+            self.progress.update(doc.key, {LEFT_UNREAD: False})
         return int(is_new)
 
     def cmd_discover(self, quiet: bool = False) -> int:
@@ -436,6 +446,9 @@ class App:
         # A document no longer on the list is passed, until a discovery
         # finds it there again.
         docs = [d for d in docs if self._in_scope(d) and d.state != State.NO_LONGER_LISTED.value]
+        # So is one found unread when it was to be saved, until a discovery
+        # finds it listed, which is once it is shown as read.
+        docs = [d for d in docs if not (self.progress.get(d.key) or {}).get(LEFT_UNREAD)]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         # A limit of none or less is no limit.
@@ -556,8 +569,11 @@ class App:
             print("  No longer on the PostBox list, so it is passed.")
             return
         if saved == site.LEFT_UNREAD:
-            # Unread now, so left for the person as the list leaves it, with
-            # nothing recorded against it.
+            # Unread now, so left for the person as the list leaves it. It
+            # is neither done nor failed, and is passed until a discovery
+            # finds it listed (review of 04075345).
+            self.progress.update(doc.key, dict({} if self.progress.get(doc.key) else doc.to_dict(),
+                                               **{LEFT_UNREAD: True}))
             self.stats["left_unread"] = self.stats.get("left_unread", 0) + 1
             print("  Shown as unread now, so it waits until you open it at comdirect.")
             return
@@ -856,6 +872,13 @@ class App:
         try:
             if stopped is not None:
                 raise stopped
+            if site.dialog_shown(page):
+                # A sign-in or a code asked again shows as one, and nothing
+                # more is read of the page, its words least of all (review
+                # of 04075345).
+                raise pressing.Stop("read the postbox", "dialog_shown",
+                                    ["comdirect shows a dialog. Answer or close it yourself."],
+                                    facts={"dialog_shown": True})
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
             # The account holder's name is never written, even where its

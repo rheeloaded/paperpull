@@ -31,6 +31,8 @@ sys.path.insert(0, str(APP))
 
 import storage  # noqa: F401  binds this provider's AppSpec
 import comdirect_docs
+from paperpull_core import run_reporting
+from paperpull_core.models import State
 import comdirect_site as site
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -479,6 +481,7 @@ def test_a_document_is_asked_for_once_at_its_address_and_saved(servers, tmp_path
 @pytest.mark.parametrize("status, headers, body, guard", [
     (302, {"Location": "OTHER"}, b"", "download_redirected"),
     (301, {"Location": "/itx/anmelden"}, b"", "download_redirected"),
+    (307, {"Location": PATH + IDS["two"] + QUERY}, b"", "download_redirected"),
     (403, {"Content-Type": "text/html"}, b"<p>Nein</p>", "download_refused"),
     (401, {}, b"", "download_refused"),
     (200, {"Content-Type": "text/html; charset=utf-8"}, b"<form><input type=password>",
@@ -886,8 +889,8 @@ def test_each_kind_is_discovered_with_only_its_own_category_wanted(open_page, tm
     assert [(r["summary"], r["category"]) for r in found] == [(summary, kind)]
 
 
-def test_a_row_unread_when_its_turn_comes_is_left_with_nothing_recorded(servers, tmp_path,
-                                                                        monkeypatch):
+def test_a_row_unread_when_its_turn_comes_is_marked_left_neither_done_nor_failed(servers, tmp_path,
+                                                                                 monkeypatch):
     start, own, other = servers
     pages = {"now": start(page_html(row("one")))}
     monkeypatch.setattr(comdirect_docs.App, "page", lambda self: pages["now"])
@@ -896,8 +899,37 @@ def test_a_row_unread_when_its_turn_comes_is_left_with_nothing_recorded(servers,
     pages["now"] = start(page_html(row("one", unread=True)))
     assert comdirect_docs.main(["--config", cfg, "--resume", "--yes"]) == 0
     assert _asked_ids(own) == []
-    progress = tmp_path / "out" / "progress.json"
-    assert not progress.exists() or json.loads(progress.read_text(encoding="utf-8")) == {}
+    records = json.loads((tmp_path / "out" / "progress.json").read_text(encoding="utf-8"))
+    [record] = [r for r in records.values() if isinstance(r, dict) and "left_unread" in r]
+    assert record["left_unread"] is True
+    assert record["state"] not in (State.FAILED.value, State.COMPLETED.value, State.PDF_SAVED.value)
+    assert not record.get("downloaded_ok")
+
+
+def test_a_pilot_passes_a_document_left_unread_until_a_discovery_lists_it_read(
+        servers, tmp_path, monkeypatch):
+    """The newest document, discovered and unsaved, turns unread. A Pilot of
+    one leaves it, marked, and the next Pilot takes the older one in its
+    place. Once it is shown as read and listed again, it is taken (review
+    of 04075345)."""
+    start, own, other = servers
+    newer = row("one", date="30.06.2026")
+    older = row("two", date="31.05.2026")
+    pages = {"now": start(page_html(newer, older))}
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: pages["now"])
+    cfg = str(_config(tmp_path, pilot_count=1))
+    assert comdirect_docs.main(["--config", cfg, "--discover"]) == 0
+    # Shown as unread now, so its turn finds it so, and nothing is asked.
+    pages["now"] = start(page_html(row("one", date="30.06.2026", unread=True), older))
+    assert comdirect_docs.main(["--config", cfg, "--pilot"]) == 0
+    assert _asked_ids(own) == []
+    # The next Pilot passes it and takes the older one.
+    assert comdirect_docs.main(["--config", cfg, "--pilot"]) == 0
+    assert _asked_ids(own) == [IDS["two"]]
+    # Read now, so a discovery lists it, and it is taken.
+    pages["now"] = start(page_html(newer, older))
+    assert comdirect_docs.main(["--config", cfg, "--pilot"]) == 0
+    assert _asked_ids(own) == [IDS["two"], IDS["one"]]
 
 
 def test_a_document_the_bank_cannot_give_now_fails_alone_and_resume_takes_it(
@@ -1450,3 +1482,193 @@ def test_a_pager_that_only_says_it_is_the_one_page_lets_the_list_be_read(open_pa
         assert len(site.list_documents(page)) == 1
     else:
         _stops(page, "further_page_shown")
+
+
+# -- the review of 04075345 ---------------------------------------------------------------
+
+def _link_says(words, more="", extra=""):
+    return row("one", extra=extra).replace('aria-label="Direkt Download">Direkt Download',
+                              'aria-label="Direkt Download" %s>%s' % (more, words))
+
+
+@pytest.mark.parametrize("html", [
+    _link_says("Download für 5,00 €"),
+    _link_says("Download 2.50"),
+    _link_says("Download (EUR)"),
+    _link_says("Direkt Download", 'aria-describedby="fee-one"', '<p id="fee-one">5,00 €</p>'),
+    _link_says("Direkt Download", 'aria-describedby="fee-one"', '<p id="fee-one">Entgelt</p>'),
+    _link_says("Direkt Download", 'aria-labelledby="fee-one"',
+               '<p id="fee-one">Download kostenpflichtig</p>'),
+    _link_says("Nachdruck herunterladen"),
+    _link_says("Ersatz Download"),
+    _link_says("Entgeltpflichtiger Download"),
+    _link_says("Zweitschrift Download"),
+])
+def test_a_price_or_a_fee_said_on_or_beside_a_document_link_stops_the_list(open_page, asked, html):
+    _stops(open_page(Served(page_html(html))), "document_link_not_safe")
+    assert asked == []
+
+
+def test_a_document_link_described_by_plain_words_is_taken(open_page):
+    html = _link_says("Direkt Download", 'aria-describedby="what-one"', '<p id="what-one">PDF</p>')
+    assert len(site.list_documents(open_page(Served(page_html(html))))) == 1
+
+
+def test_a_shown_status_button_that_says_unread_makes_a_row_unread(open_page):
+    """Read, and never pressed (review of 04075345)."""
+    status = ' <button type="button" aria-label="Ungelesen"><img alt=""></button>'
+    page = open_page(Served(page_html(row("one", status=status), row("two"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport two"]
+    assert page.evaluate("window.clicks") == 0
+
+
+def test_a_hidden_unread_label_leaves_a_row_read(open_page):
+    status = ' <span aria-label="Ungelesen" style="display:none"></span>'
+    page = open_page(Served(page_html(row("one", status=status), row("two"))))
+    assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport one",
+                                                                  "Finanzreport two"]
+
+
+def test_a_one_page_pager_of_a_widget_in_the_same_main_says_nothing_of_the_postbox(open_page):
+    html = page_html(row("one"), whole="").replace(
+        "</main>", '<section><h3>Nachrichten</h3><p>Seite 1 von 1</p></section></main>')
+    _stops(open_page(Served(html)), "list_not_shown_whole")
+    page = open_page(Served(html))
+    facts = site.postbox_facts(page)
+    assert facts["one_page_shown"] is False and facts["full_count_shown"] is False
+
+
+@pytest.mark.parametrize("count, whole", [("8–10 von 10", False), ("1–10 von 10", True)])
+def test_a_range_says_the_list_is_whole_only_from_its_first_row(open_page, monkeypatch, count,
+                                                               whole):
+    keys = ["k%d" % n for n in range(10)]
+    for n, key in enumerate(keys):
+        monkeypatch.setitem(IDS, key, "%02d" % n + "ab" * 15)
+    html = page_html(*[row(key) for key in keys], whole='<p>Dokumente %s</p>' % count)
+    page = open_page(Served(html))
+    if whole:
+        assert len(site.list_documents(page)) == 10
+    else:
+        _stops(page, "further_page_shown")
+        assert site.postbox_facts(open_page(Served(html)))["full_count_shown"] is False
+
+
+@pytest.mark.parametrize("field, filtered", [
+    ('<select name="art"><option selected>Alle ungelesenen Dokumente</option>'
+     '<option>Alle</option></select>', True),
+    ('<select name="art"><option selected>Alle Dokumente</option></select>', False),
+    ('<label><input type="radio" name="art" checked> Nur Kontoauszüge</label>'
+     '<label><input type="radio" name="art"> Alle</label>', True),
+    ('<label><input type="radio" name="art"> Nur Kontoauszüge</label>'
+     '<label><input type="radio" name="art" checked> Alle</label>', False),
+])
+def test_a_filter_is_none_only_on_an_exact_all_choice(open_page, field, filtered):
+    page = open_page(Served(page_html(row("one"), after=field)))
+    if filtered:
+        _stops(page, "list_filtered")
+    else:
+        assert len(site.list_documents(page)) == 1
+
+
+def test_a_refresh_still_out_after_the_page_first_settled_stops_the_list(browser, asked):
+    """The page was idle once, and then asks again, and its answer never
+    comes while the old rows still show (review of 04075345)."""
+    context = browser.new_context()
+    try:
+        html = page_html(row("one"), after="<script>window.refresh = () => "
+                                           "fetch('/api/postfach/neu')</script>")
+        served = Served(html)
+
+        def held(route):
+            if "/api/" in route.request.url:
+                return  # never answered
+            return served(route)
+        context.route("**/*", held)
+        page = context.new_page()
+        page.goto(LIST_URL)
+        page.wait_for_load_state("networkidle")
+        site.watch_requests(page)
+        page.evaluate("setTimeout(window.refresh, 0)")
+        _stops(page, "network_not_idle")
+    finally:
+        context.close()
+
+
+DIALOG_TRAP = """<script>
+window.reads = 0;
+for (const el of document.querySelectorAll('[data-dialog-trap]')) {
+  const walk = [el].concat(Array.from(el.querySelectorAll('*')));
+  for (const node of walk) {
+    for (const name of ['textContent', 'innerText', 'outerHTML', 'innerHTML']) {
+      const proto = name === 'innerText' ? HTMLElement.prototype
+        : name === 'textContent' ? Node.prototype : Element.prototype;
+      const real = Object.getOwnPropertyDescriptor(proto, name);
+      Object.defineProperty(node, name, {get() { window.reads++; return real.get.call(this); }});
+    }
+    for (const text of Array.from(node.childNodes).filter(n => n.nodeType === 3))
+      for (const name of ['data', 'nodeValue', 'textContent', 'wholeText']) {
+        const proto = name === 'textContent' ? Node.prototype
+          : name === 'nodeValue' ? Node.prototype
+          : name === 'wholeText' ? Text.prototype : CharacterData.prototype;
+        const real = Object.getOwnPropertyDescriptor(proto, name);
+        Object.defineProperty(text, name, {get() { window.reads++; return real.get.call(this); }});
+      }
+  }
+}
+</script>"""
+
+
+@pytest.mark.parametrize("call", ["list", "facts"])
+def test_a_dialogs_words_are_never_read(open_page, call):
+    dialog = ('<div role="dialog" data-dialog-trap aria-label="Freigabe"><p>Zahl 47 am '
+              '01.07.2026</p><p>Seite 1 von 1</p></div>')
+    page = open_page(Served(page_html(row("one")).replace("</main>", "</main>" + dialog
+                                                           + DIALOG_TRAP)))
+    if call == "list":
+        _stops(page, "dialog_shown")
+    else:
+        assert site.postbox_facts(page) == {"dialog_shown": True}
+    assert page.evaluate("window.reads") == 0
+
+
+def test_diagnose_reads_nothing_of_a_page_showing_a_dialog(browser, tmp_path, monkeypatch, asked):
+    dialog = '<div role="dialog" data-dialog-trap><p>Zahl 47</p></div>'
+    context = browser.new_context()
+    try:
+        context.route("**/*", Served(page_html(row("one")).replace(
+            "</main>", "</main>" + dialog + DIALOG_TRAP)))
+        page = context.new_page()
+        page.goto(LIST_URL)
+        monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+        monkeypatch.setattr(site, "detect_security_challenge",
+                            lambda p: pytest.fail("the page's words were read"))
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"])
+        assert page.evaluate("window.reads") == 0
+        report = json.loads(next((tmp_path / "out").rglob("diagnose-documents.json"))
+                            .read_text(encoding="utf-8"))
+        assert report["stopped"]["facts"] == {"dialog_shown": True}
+        assert "postbox" not in report and "survey" not in report
+    finally:
+        context.close()
+
+
+def test_a_run_on_a_signed_in_page_other_than_the_postbox_stops_and_records_nothing(
+        servers, tmp_path, monkeypatch):
+    """The sign-in watcher may start a run before the PostBox is open. It
+    stops with no_visible_rows, and nothing is asked or recorded."""
+    start, own, other = servers
+    page = start('<!doctype html><title>Finanzübersicht</title><main><h1>Übersicht</h1>'
+                 '<table><tr><td>Girokonto</td><td>01.07.2026</td></tr></table></main>')
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    cfg = str(_config(tmp_path))
+    with pytest.raises(run_reporting.ListNotRead):
+        comdirect_docs.main(["--config", cfg, "--discover"])
+    assert _asked_ids(own) == []
+    out = tmp_path / "out"
+    failures = [json.loads(f.read_text(encoding="utf-8")) for f in out.rglob("*failure*.json")]
+    assert any("no_visible_rows" in json.dumps(f) for f in failures)
+    for name in ("progress.json",):
+        assert not (out / name).exists() or json.loads((out / name).read_text()) == {}
+    found = list(out.rglob("discovery*.json"))
+    assert not found or not [r for r in json.loads(found[0].read_text()).values()
+                             if isinstance(r, dict) and r.get("title")]

@@ -112,7 +112,9 @@ The `.gitignore` already blocks all of the following. Do not override it.
     held to its class and its folder's own address, never to the subject
     it shows, which is the document's own words.
     comdirect presses nothing, and asks `is_safe_control()` of each document
-    link's own words before it asks for its address. It reads each PostBox
+    link's own words before it asks for its address, and refuses a link
+    whose words, or those its `aria-labelledby` or `aria-describedby` name,
+    say a fee or a price. It reads each PostBox
     row's document address from the closed panel dialog that the row's own
     menu button labels, never pressing it and never taking a link from
     elsewhere in the row, and asks for it with the window's cookies only

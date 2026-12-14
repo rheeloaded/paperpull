@@ -49,8 +49,10 @@ How the app holds to that:
   `disabled`, `hidden` or `inert`, or whose row menu button is), stops
   the list. So does a link whose words, label or title do not say it is a
   download, or say anything a press would be refused for, ordering a
-  paid copy say, or a fee in any words (kostenpflichtig, Gebühr, fee,
-  charge). The address must be `https`, on `kunde.comdirect.de`
+  paid copy say, or a fee in any words (kostenpflichtig, Gebühr, Entgelt,
+  Nachdruck, Ersatz, Zweitschrift, fee, charge), or an amount of money (€,
+  EUR, or a number with two decimals). The words its `aria-labelledby` and
+  `aria-describedby` name are held to the same. The address must be `https`, on `kunde.comdirect.de`
   exactly with no user or port, the recording's path shape ending in
   `/id/` and the id, and the one query parameter `forceDownload` with a
   value of four letters, and nothing else. Any other stops the list, and
@@ -82,7 +84,9 @@ How the app holds to that:
 - **Rows the page does not show.** A document row the page holds but does
   not show stops the list, since it may be a document you cannot see.
 - **How an unread document looks.** Downloading one may mark it read. A
-  row whose label, title or image text outside its buttons and links, or
+  row whose shown label, title or image text, a status button's or an
+  icon's among them (read, never pressed) but never its menu button's or
+  its panel's, or
   whose shown words beside the title link (a status cell's "Ungelesen", a
   "Neu" badge next to the title, "Ungelesene Nachricht" or any other
   form of ungelesen or unread, "nicht gelesen" or "not read"), or a word for unread in the title link
@@ -92,15 +96,17 @@ How the app holds to that:
   panel it opens, says unread or new, or whose title is drawn bold
   (semibold or heavier), waits until you open it at comdirect, and is
   counted. A row that looks unread when its turn comes is left the same
-  way, with nothing recorded against it, even when the mark changed its
-  title. A row that looks read is not
+  way, even when the mark changed its title, and marked so, neither done
+  nor failed. Runs and Pilots pass it until a discovery lists it again,
+  once it shows as read. Nothing hidden counts. A row that looks read is not
   proven read, so a first Pilot is
   best on a PostBox whose documents you have all opened.
 - **A list shown whole.** The list is taken only when the page shows
   that it is all there: a count read whole of exactly the rows shown,
-  "1 - 10 von 10" or "Dokumente 1–10 von 10", or a pager that says it is
-  the one page, "Seite 1 von 1", in the PostBox's own part of the page,
-  never another widget's. Without one the list stops, as
+  "1 - 10 von 10" or "Dokumente 1–10 von 10", starting at 1, or a pager
+  that says it is the one page, "Seite 1 von 1", in the form that holds
+  the PostBox's table, never another widget's, even one beside it in the
+  page's main part. Without one the list stops, as
   `list_not_shown_whole`, and nothing is recorded. The recording does not
   show whether comdirect's PostBox shows either, so a first run may stop
   here, and Diagnose says which it saw. Beside that, a PostBox showing a
@@ -115,16 +121,19 @@ How the app holds to that:
   ‹, or a link marked as leading to the previous page) stops it unless
   "Seite 1 von 1" or a count read whole also shows.
 - **A search or filter.** A search field, a date field, or a text field
-  named for a search with anything in it, a list box whose choice does
-  not say all (Alle, Alle Dokumente, All), or a ticked tick box, around
-  the list, stops it. No other
+  named for a search with anything in it, a list box whose choice is
+  not exactly Alle, Alle Dokumente, All or All documents, a chosen radio
+  button not labeled so, or a ticked tick box, around the list, stops it. No other
   field is read: never a password, a code, a name or a field in a
   dialog. A dialog shown anywhere on the page, a sign-in or a code asked
-  again say, stops the run without anything in it being read.
+  again say, stops the run, and Diagnose, before anything more of the
+  page is read.
 - **A list still loading.** The list is read once the page's own
   requests are done, and a page whose requests never settle within five
   seconds stops it. Then reads half a second apart have found the same
-  rows, in the same order, for two and a half seconds. One marked as
+  rows, in the same order, for two and a half seconds, with none of the
+  page's own requests out the whole time. One still out at the end, a
+  refresh started after the page first settled say, stops it. One marked as
   still loading (`aria-busy`, a progress bar or a loading mark) stops
   after about twelve seconds, and so does a tab that closes or cannot be
   read, which never fails a document.
@@ -150,7 +159,9 @@ download marks a document read at comdirect is not known.
    by itself once you have signed in, which would download **every**
    document in scope. For a first test, press **Stop waiting** before you
    sign in. Then sign in yourself and answer any code comdirect sends.
-3. Open the **PostBox** in that window and leave it there.
+3. Open the **PostBox** in that window and leave it there. If a run starts
+   before you have opened the PostBox, it stops harmlessly and records
+   nothing; open the PostBox and press **Get new**.
 4. In PaperPull, open **More**, then **Get help**, and run **Diagnose**. It
    presses nothing and asks for nothing. It writes
    `Diagnostics/diagnose-documents.json` and a `survey-diagnose-*.json`
