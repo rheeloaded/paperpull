@@ -556,7 +556,99 @@ def test_a_reopened_list_paged_to_its_end_is_loaded_again_at_its_first_page(
     app = _app_for_download(tmp_path, monkeypatch)
     gate = _Reopened(monkeypatch, [([READY], True)], pages_forward=True)
     got = app._whole_reports(_Footer(), _view(READY, more=True))
-    assert gate.opened == 2 and len(got.pages) == 1 and got.verified
+    assert gate.opened == 3 and len(got.pages) == 1 and got.verified
+
+
+def test_an_unchanged_multipage_list_still_downloads(tmp_path, monkeypatch):
+    from paperpull_core import delivery, identity
+    from paperpull_core.testkit import StrictDelivery
+
+    class Checked(StrictDelivery):
+        def _fake(self, name):
+            fake = super()._fake(name)
+
+            def checked(*args, **kwargs):
+                got = fake(*args, **kwargs)
+                return delivery.Delivery(
+                    got.outcome, got.mechanism,
+                    identity.Verdict(identity.VERIFIED, ("date",), ("date",)))
+            checked.__name__ = name
+            return checked
+
+    Checked().install(monkeypatch)
+    app = _app_for_download(tmp_path, monkeypatch)
+    gate = _Reopened(monkeypatch, [([READY], True)], pages_forward=True)
+    monkeypatch.setattr(paypal_docs.App, "_business_view",
+                        lambda self, page: _view(READY, more=True))
+    monkeypatch.setattr(paypal_docs.App, "_on_its_site", lambda self: _Footer())
+    monkeypatch.setattr(site, "taken_from_the_page", lambda *a: None)
+    pressed = []
+
+    def request(page, ref, view, rivals=()):
+        pressed.append(ref)
+        return (delivery.DocumentRequest(trigger=lambda: None, expect=ref.identity(),
+                                         rivals=tuple(rivals), close_new_tabs=True), "")
+
+    monkeypatch.setattr(site, "statement_request", request)
+    ref = site.Period(start="2031-08-01", end="2031-08-31")
+    doc = paypal_docs.Document(category="Statement", date="2031-08-31", title="Monthly Statement - August 2031",
+                               summary="Monthly Statement", href=ref.href(), confidence=1.0, row_index=0)
+    app.discovery.data[doc.key] = doc.to_dict()
+    app._dl_dir = None
+    app.process([doc])
+    assert gate.opened == 3 and pressed == [ref]
+    assert app.stats["failed"] == 0 and len(app.stats["new_files"]) == 1
+
+
+class _ReloadSecondPageFails:
+    """Probe reads two pages; the reload for the check cannot read page two."""
+
+    def __init__(self, monkeypatch):
+        self.opened = 0
+        self.more_on_open = 0
+        monkeypatch.setattr(site, "open_reports", self.open)
+        monkeypatch.setattr(site, "more_reports", self.more)
+
+    def open(self, page, wait_ms=None):
+        self.opened += 1
+        self.more_on_open = 0
+        return _view(READY, more=True)
+
+    def more(self, page, view):
+        self.more_on_open += 1
+        if self.opened == 2:
+            view.take([(500, None)])
+            return False
+        view.take([(200, [{"reports": [PENDING], "hasMore": False}])])
+        return True
+
+
+def test_a_reload_whose_second_page_cannot_be_read_stops_before_any_download(
+        tmp_path, monkeypatch):
+    app = _app_for_download(tmp_path, monkeypatch)
+    gate = _ReloadSecondPageFails(monkeypatch)
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_Footer(), _view(READY, more=True))
+    assert gate.opened == 2
+
+
+def test_the_run_stops_when_a_reload_loses_its_second_page_before_a_page_one_download(
+        tmp_path, monkeypatch, capsys):
+    """Page one matched on the reload but page two did not, so nothing is saved."""
+    app = _app_for_download(tmp_path, monkeypatch)
+    _ReloadSecondPageFails(monkeypatch)
+    monkeypatch.setattr(paypal_docs.App, "_business_view",
+                        lambda self, page: _view(READY, more=True))
+    monkeypatch.setattr(paypal_docs.App, "_on_its_site", lambda self: _Footer())
+    ref = site.Period(start="2031-08-01", end="2031-08-31")
+    doc = paypal_docs.Document(category="Statement", date="2031-08-31", title="Monthly Statement - August 2031",
+                               summary="Monthly Statement", href=ref.href(), confidence=1.0, row_index=0)
+    app.discovery.data[doc.key] = doc.to_dict()
+    with pytest.raises(SystemExit):
+        app.process([doc])
+    said = " ".join(capsys.readouterr().out.split())
+    assert "could not page" in said
+    assert not list((tmp_path / "out").rglob("*.pdf"))
 
 
 def test_a_reload_that_says_more_follows_is_checked_though_an_earlier_load_was_whole(

@@ -928,6 +928,16 @@ class App:
             raise site.why_unlisted(page, again)
         if again.unread or again.pages[:1] != probe.pages[:1]:
             raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
+        if len(probe.pages) > 1:
+            if not (site.read_through(page, again)
+                    and not site.listing_of(again).unread
+                    and again.pages == probe.pages):
+                raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
+            again = site.open_reports(page)
+            if not again.listed:
+                raise site.why_unlisted(page, again)
+            if again.unread or again.pages[:1] != probe.pages[:1]:
+                raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
         again.verified = True
         self._reports = again
         return again
