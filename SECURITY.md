@@ -110,7 +110,36 @@ The `.gitignore` already blocks all of the following. Do not override it.
     which `is_safe_control()` passes only as a bare page number, and a
     document's own direct download link, found by its row's identity and
     held to its class and its folder's own address, never to the subject
-    it shows, which is the document's own words. Besides those,
+    it shows, which is the document's own words.
+    comdirect presses nothing, and asks `is_safe_control()` of each document
+    link's own words before it asks for its address, and refuses a link
+    whose words, or those its `aria-labelledby` or `aria-describedby` name,
+    say a fee or a price. A known residual: an ordinary slow refresh the
+    page started before the run took its tab cannot be heard, so the old
+    rows it was about to replace may be read and recorded as the list. It reads each PostBox
+    row's document address from the closed panel dialog that the row's own
+    menu button labels, never pressing it and never taking a link from
+    elsewhere in the row, and asks for it with the window's cookies only
+    when it is `https` on `kunde.comdirect.de` exactly, with no user or
+    port, the recorded path ending in `/id/` and the row's own id, and the
+    one query parameter `forceDownload`. The recording keeps that name only
+    as its shape, so the exact name is unverified. Its list is taken only
+    when the page shows a whole count or a one-page pager, and no field that
+    may hold a password, a code or a name is read. A link the page turned
+    off, or whose row menu button it turned off, stops the list. It follows
+    no redirect, stops the run on a 429, and keeps the answer only when it
+    is a whole PDF, checked for a file already there before it is asked for.
+    Playwright's driver holds the whole answer before PaperPull sees it,
+    whatever its declared length. An answer declared over the 100 MB
+    document limit is never copied into PaperPull, and one with no declared
+    length is checked after the copy. A file another program writes at the
+    same name in the meantime can be replaced, as with every app that saves
+    through `delivery.place`. comdirect's own pages are trusted: nothing
+    guards against the PostBox page itself pointing a row at another of the
+    person's documents on its own host. Its sign-in may land on
+    `www.comdirect.de` as well, the only other host it takes, and a page the
+    sign-in redirect leaves for anywhere else is not used.
+    Besides those,
     an app may press a control it finds by a selector or by words written
     in the app, such as a session dialog's "Continue session", an
     accordion, a year menu or a list's "Next", which a document allowlist
@@ -128,7 +157,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     the blocklist inline, since a document allowlist would refuse the paging
     they need.
   - **Apps that click nothing at all during a run** (1822direkt, Affirm, Amazon, Amazon Visa,
-    American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, comdirect, Consorsbank,
+    American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
