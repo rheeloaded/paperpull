@@ -1064,9 +1064,11 @@ def test_an_unread_mark_inside_the_title_link_makes_a_row_unread(open_page, insi
     assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport two"]
 
 
+@pytest.mark.parametrize("action", ['<button type="button" class="mark-unread">●</button>',
+                                    '<button type="button" aria-label="Als ungelesen markieren">'
+                                    '●</button>'])
 @pytest.mark.parametrize("panel_style", ["display:none", "display:block"])
-def test_a_mark_unread_action_in_the_menu_panel_leaves_a_row_read(open_page, panel_style):
-    action = '<button type="button" class="mark-unread">●</button>'
+def test_a_mark_unread_action_in_the_menu_panel_leaves_a_row_read(open_page, panel_style, action):
     html = row("one", extra=action).replace(
         'id="p-one" tabindex="-1" style="display:none"',
         'id="p-one" tabindex="-1" style="%s"' % panel_style)
