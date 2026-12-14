@@ -1804,16 +1804,20 @@ def _older_unread(root: Path) -> bool:
     changes a run. The file is opened once, by the guarded reader, and read
     as core's listing reads a note (listing.last, _before): a note that says
     complete is False is a list not read whole, and a scoped listing that
-    stopped says what the note said before it. A note that cannot be read, or
-    that says nothing, is False."""
+    stopped says what the note said before it. With no note at all, the old
+    mark a receipt app left is a list that stopped. A note that cannot be
+    read, or that says nothing, is False."""
     try:
         note = _read_json(root / "last-listing.json")
-        if not isinstance(note, dict):
-            return False
-        if note.get("scoped") is True and note.get("complete") is False \
-                and note.get("before", "") in (True, False, None):
-            return note.get("before") is False
-        return note.get("complete") is False
+        if isinstance(note, dict):
+            if note.get("scoped") is True and note.get("complete") is False \
+                    and note.get("before", "") in (True, False, None):
+                return note.get("before") is False
+            if isinstance(note.get("complete"), bool):
+                return note["complete"] is False
+        # A note that says nothing, or none: the mark an older version left
+        # while a list was being read is a list that stopped, as core reads it.
+        return (root / ".discovery-unfinished").exists()
     except Exception:
         return False
 

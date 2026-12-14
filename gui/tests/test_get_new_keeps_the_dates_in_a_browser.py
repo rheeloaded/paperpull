@@ -277,7 +277,7 @@ def test_the_accounts_button_sends_a_chosen_range(tab, apps):
 
 
 GAP_ROW = [{"after": "2025-03-01", "before": "2025-06-01", "missing": 1, "series": []}]
-NOTICE = "Some years were not all read. Get new for all years reads them."
+NOTICE = "Some years may not have been read in full. Get new for all years reads them."
 
 
 def test_a_due_account_with_gaps_asks_for_the_chosen_dates_and_says_what_is_left(tab, apps):
@@ -395,4 +395,24 @@ def test_the_account_pages_notice_follows_the_choice_shown_not_another_tabs(tab,
     other.close()
     tab.wait_for_timeout(500)
     assert tab.is_visible("#olderhint"), "the page still shows One year, so it still says so"
+    release(apps[0])
+
+
+def test_a_browser_that_refuses_to_keep_the_dates_still_sends_them_and_keeps_the_notice(tab, apps):
+    """Storage writes throw. The account page ran over One year, and the list must too."""
+    row_is(tab, state="stopped", last_outcome="unlisted", last_run={})
+    tab.evaluate("localStorage.removeItem('scope')")
+    tab.evaluate("""() => { Storage.prototype.setItem = function () { throw new Error('refused'); }; }""")
+    tab.evaluate("location.hash = '#/a/Shop%20Docs/primary'")
+    tab.wait_for_selector("#view-account [data-do=run][data-action=all]")
+    tab.evaluate("""() => { const y = document.querySelector('input[name=dates][value=year]');
+        y.checked = true; y.dispatchEvent(new Event('change', {bubbles: true}));
+        document.getElementById('year').value = '2025';
+        document.getElementById('year').dispatchEvent(new Event('change', {bubbles: true})); }""")
+    assert tab.evaluate("localStorage.getItem('scope')") is None
+    tab.evaluate("location.hash = '#/'")
+    tab.wait_for_selector("#h-body .acct")
+    assert tab.inner_text("#h-body .acct [data-older]").startswith("Some years may not")
+    q = press(tab, "#h-body .acct [data-do=run][data-action=all]")
+    assert "year=2025" in q, q
     release(apps[0])

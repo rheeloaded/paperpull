@@ -58,6 +58,16 @@ def test_the_note_is_opened_once_by_the_guarded_reader_and_never_again(tmp_path,
     assert opened == [tmp_path / "last-listing.json"]
 
 
+@pytest.mark.parametrize("content, unread", [
+    (None, True), ("not json {", True), ({}, True),
+    ({"complete": True, "at": "x"}, False), ({"complete": False, "at": "x"}, True)],
+    ids=["no note", "malformed note", "a note that says nothing", "whole beats the mark", "not whole"])
+def test_the_old_mark_is_a_list_that_stopped_when_no_note_says_otherwise(tmp_path, content, unread):
+    note(tmp_path, content)
+    (tmp_path / ".discovery-unfinished").write_text("", encoding="utf-8")
+    assert app_module._older_unread(tmp_path) is unread
+
+
 def test_a_note_that_cannot_be_read_is_false_not_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "_read_json", lambda p: (_ for _ in ()).throw(OSError("no")))
     assert app_module._older_unread(tmp_path) is False

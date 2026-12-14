@@ -438,7 +438,7 @@ function olderYearsUnfinished(r) {
 // The line shown where older years are known to be unfinished and the person
 // has chosen dates. This Get new reads only the chosen years. The line only
 // says so, and never changes what a run does.
-const OLDER_YEARS_SAID = 'Some years were not all read. Get new for all years reads them.';
+const OLDER_YEARS_SAID = 'Some years may not have been read in full. Get new for all years reads them.';
 function olderYearsUnread(r) {
   const s = scopeFromSaved();
   return Boolean(s.year || s.start || s.end) && olderYearsUnfinished(r);
@@ -550,9 +550,12 @@ function clearFind() {
 }
 
 // -- one account ------------------------------------------------------------------
+// What onScope last chose, for a browser that refuses to keep it (store). The
+// kept value is preferred when there is one, since another tab may have chosen.
+let SCOPE_KEPT = null;
 function scopeSaved() {
   let s = {};
-  try { s = JSON.parse(store.get('scope') || '{}') || {}; } catch (e) { s = {}; }
+  try { s = JSON.parse(store.get('scope') || 'null') || SCOPE_KEPT || {}; } catch (e) { s = SCOPE_KEPT || {}; }
   const by = s.by || (s.year ? 'year' : (s.start || s.end) ? 'range' : 'all');
   return {by, year: s.year || '', start: s.start || '', end: s.end || ''};
 }
@@ -582,7 +585,8 @@ function onScope() {
   else if (by === 'range') text = (s.start || 'the beginning') + ' to ' + (s.end || 'today') + '. On sites with a year picker, that is faster than every year.';
   else text = 'Every year. Slower on sites with a year picker, but only a run over every year lets Accounts find gaps in the whole history.';
   $('scopehint').textContent = text;
-  store.set('scope', JSON.stringify({by, year: $('year').value, start: $('start').value, end: $('end').value}));
+  SCOPE_KEPT = {by, year: $('year').value, start: $('start').value, end: $('end').value};
+  store.set('scope', JSON.stringify(SCOPE_KEPT));
   const row = rowFor(ROUTE.app, ROUTE.account);
   if ($('olderhint')) $('olderhint').hidden = !(row && olderYearsUnread(row));
 }

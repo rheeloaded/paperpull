@@ -114,9 +114,13 @@ does not either. The panel never says an account is signed in, since nothing sho
 of a run can know that. When several accounts may have something new,
 **Get new for all** runs them one after another, and pauses at one that does
 not finish, so you can sign in again and try it once more, or skip it.
-For a row that says Possible gap, Get new in that summary and Get new for all
-run the whole list with no dates, and the row's own Look for them looks in the
-gap's dates alone.
+For a row that says Possible gap, Get new for all runs the whole list with no
+dates, and the row's own Look for them looks in the gap's dates alone. The
+Get new on an account's row in the list, and the summary's for one account,
+ask for the dates chosen on the account's page, as they stand when it is
+pressed, even after a stop or with a gap. Where some years may not have been
+read in full and dates are chosen, the account says so, and that Get new for
+all years reads them. That line only says it and never changes what a run does.
 A Possible gap is left out of that count once two such whole runs, ended on
 different days, have each noted it, the newer of them the newest whole run. A
 whole run is a Run All with no dates set that ends clean, with its list noted
