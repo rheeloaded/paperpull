@@ -104,7 +104,7 @@ paperpull wellsfargo pilot            REM once the site layer is confirmed
   document is left for the next run, and the run stops.
   When a time-period picker is present, a statement's year is chosen after its
   account and must still match before fetching or pressing, or the run stops.
-- **Read-only.** `FORBIDDEN_CONTROL_RE` blocks anything that transfers, pays, sends money by Zelle, wires, deposits, applies, opens or closes an account, locks a card, changes a limit or an address, or edits the account. A document control must also look like a document action before it can be clicked. Bare years are allowed only as options in the verified statement time-period picker.
+- **Read-only.** `FORBIDDEN_CONTROL_RE` blocks anything that transfers, pays, sends money by Zelle, wires, deposits, applies, opens or closes an account, locks a card, changes a limit or an address, or edits the account. Document and time-period controls must also pass `SAFE_DOC_CONTROL_RE`. Bare years are allowed only as options in the verified statement time-period picker.
 
 ## Scope
 

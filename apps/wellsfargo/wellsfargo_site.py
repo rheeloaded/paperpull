@@ -147,10 +147,14 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"confirm|submit|agree|accept|authorize|\bchat\b|contact\s+us|"
     r"beneficiar|nickname|order\s+checks|stop\s+payment)", re.I)
 
+_PERIOD_YEAR_CONTROL_RE = re.compile(
+    r"(?:For\s+time\s+period\s+)?(?:19|20)[0-9]{2}(?:\s*Selected)?", re.I)
+
 SAFE_DOC_CONTROL_RE = re.compile(
     r"(download|view|open|print|\bpdf\b|statement|document|\bletter\b|notice|"
     r"1099|1098|5498|tax\s+(form|document)|history|"
-    r"see\s+(more|all|older)|show\s+(more|all|older)|load\s+more)", re.I)
+    r"see\s+(more|all|older)|show\s+(more|all|older)|load\s+more)|"
+    r"\A(?:" + _PERIOD_YEAR_CONTROL_RE.pattern + r")\Z", re.I)
 
 # A control that fetches one document. GUESS at the wording, wide on
 # purpose. "View", "Download", "View PDF", "Statement", "1099-INT".
@@ -326,11 +330,16 @@ def _refused(name: str) -> bool:
                 or AUTH_CONTROL_RE.search(name))
 
 
-def is_safe_control(name: str) -> bool:
-    name = (name or "").strip()
+def _passes_control_guards(name: str) -> bool:
     if not name or _refused(name):
         return False
     return bool(SAFE_DOC_CONTROL_RE.search(name))
+
+
+def is_safe_control(name: str) -> bool:
+    name = (name or "").strip()
+    # Year-only actions require a verified period-picker context.
+    return _passes_control_guards(name) and not _PERIOD_YEAR_CONTROL_RE.fullmatch(name)
 
 
 # ---------------------------------------------------------------------------
@@ -1308,7 +1317,7 @@ def _period_error(reason: str) -> pressing.Stop:
 
 def _period_name(text: str) -> str:
     name = " ".join(text.split())
-    match = _PERIOD_NAME_RE.fullmatch(name) if not _refused(name) else None
+    match = _PERIOD_NAME_RE.fullmatch(name) if _passes_control_guards(name) else None
     if not match:
         raise _period_error("the time period option is not a statement period")
     return "Recent statements" if match[1].lower() == "recent statements" else match[1]
@@ -1318,10 +1327,12 @@ def _period_shown(box) -> str:
     labels = [box.get_attribute("aria-label", timeout=_READ_MS) or "",
               box.inner_text(timeout=_READ_MS) or "",
               box.get_attribute("title", timeout=_READ_MS) or ""]
-    match = _PERIOD_PICKER_RE.fullmatch(" ".join((labels[0] or labels[1]).split()))
+    name = " ".join((labels[0] or labels[1]).split())
+    match = _PERIOD_PICKER_RE.fullmatch(name)
     if box.get_attribute("role") != "combobox" or \
             box.get_attribute("aria-expanded") != "false" or \
-            any(_refused(label) for label in labels) or not match:
+            any(_refused(label) for label in labels) or \
+            not _passes_control_guards(name) or not match:
         raise _period_error("the statement time period picker could not be verified")
     return _period_name(match[1])
 

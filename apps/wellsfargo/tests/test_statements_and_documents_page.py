@@ -23,6 +23,7 @@ responses to check account selection, document matching and downloads
 without contacting the bank. All account and document data is invented.
 """
 import json
+import re
 import sys
 from html import escape
 from pathlib import Path
@@ -62,14 +63,14 @@ REWARDS_NOTICE = (
 
 def statement_dom(*, account=MAIN, period=RECENT, options=MAIN_PERIODS,
                   dates=(), opened=False, picker=True, spinner=False, notice="",
-                  picker_words="For time period", expanded=True):
+                  picker_words="For time period", expanded=True, picker_title="", option_title=""):
     """The statements page's shared markup, with invented account/document data."""
     entries = "".join(
-        f'<li role="option" tabindex="-1">{escape(p)}'
+        f'<li role="option" tabindex="-1" title="{escape(option_title)}">{escape(p)}'
         f'{" Selected" if p == period else ""}</li>' for p in options)
     control = (
         f'<div role="combobox" id="dropdown-time.period" tabindex="0" '
-        f'aria-expanded="{str(opened).lower()}"><span>{escape(picker_words)} '
+        f'aria-expanded="{str(opened).lower()}" title="{escape(picker_title)}"><span>{escape(picker_words)} '
         f'{escape(period)}</span><ul role="listbox" {"" if opened else "hidden"}>'
         f'{entries}</ul></div>') if picker and period is not None else ""
     documents = "".join(
@@ -627,6 +628,41 @@ def test_a_forbidden_picker_label_is_refused_before_any_press(selection):
     with pytest.raises(pressing.Stop):
         site._choose_period(s.page, "2030")
     s.click.assert_not_called()
+
+
+@pytest.mark.parametrize("required_guard", ["FORBIDDEN_CONTROL_RE", "SAFE_DOC_CONTROL_RE"])
+@pytest.mark.parametrize("control", ["picker", "option"])
+def test_each_required_guard_can_block_a_period_control_before_it_is_pressed(
+        selection, monkeypatch, required_guard, control):
+    s = selection
+    if required_guard == "FORBIDDEN_CONTROL_RE":
+        pattern = r"For time period" if control == "picker" else r"2030"
+    else:
+        pattern = r"(?!)" if control == "picker" else r"statement"
+    monkeypatch.setattr(site, required_guard, re.compile(pattern, re.I))
+    with pytest.raises(pressing.Stop):
+        site._period_options(s.page, s.page.locator(site._PERIOD_PICKER))
+    assert s.click.call_count == (0 if control == "picker" else 1)
+    s.expect_response.assert_not_called()
+
+
+@pytest.mark.parametrize("control", ["picker", "option"])
+@pytest.mark.parametrize("forbidden", ["Make a payment", "Change preferences"])
+def test_a_forbidden_alternate_label_still_blocks_a_period_control(selection, control, forbidden):
+    s = selection
+    if control == "picker":
+        s.page.set_content(statement_dom(picker_title=forbidden))
+    else:
+        s.states[0] = statement_dom(opened=True, option_title=forbidden)
+    with pytest.raises(pressing.Stop):
+        site._choose_period(s.page, "2030")
+    assert s.click.call_count == (0 if control == "picker" else 1)
+    s.expect_response.assert_not_called()
+
+
+@pytest.mark.parametrize("label", ["2030", "2030Selected", "For time period 2030"])
+def test_year_labels_are_not_general_document_actions(label):
+    assert not site.is_safe_control(label)
 
 
 def test_a_year_missing_from_the_picker_is_not_guessed(selection):
