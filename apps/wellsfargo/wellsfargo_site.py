@@ -29,6 +29,9 @@ one most likely to matter: Wells Fargo lists statements one account at a
 time behind an account picker. A tester's recording on a checking account
 of four showed that picker and the section it sits in (#27), and the app
 now drives both, see "Statements & Documents" below.
+The credit card page's "For time period" picker defaults to Recent
+statements. Discovery reads every year it offers for each account, and a
+download selects its statement's year before looking for its control.
 
 SAFETY (this is a bank account that can move money):
   This module is strictly READ-ONLY. It opens Statements & Documents,
@@ -43,7 +46,9 @@ SAFETY (this is a bank account that can move money):
   shows and only while it says it is closed. They are the page's Menu
   button, a button whose whole name is Menu, and the top bar's Accounts
   button, a button whose whole name is Accounts, whose menu holds the link
-  (#27). Of that menu nothing but the link is ever pressed.
+  (#27). Of that menu nothing but the link is ever pressed. The statement
+  time-period picker is pressed only by its measured identity and whole
+  label, and its options must be Recent statements or a four-digit year.
 """
 from __future__ import annotations
 
@@ -1288,6 +1293,158 @@ def choose_account(page, label: str) -> bool:
     return True
 
 
+_PERIOD_PICKER = '[id="dropdown-time.period"]'
+_PERIOD_NAME_RE = re.compile(r"(Recent statements|(?:19|20)[0-9]{2})(?:\s*Selected)?", re.I)
+_PERIOD_PICKER_RE = re.compile(
+    r"For\s+time\s+period\s+(Recent statements|(?:19|20)[0-9]{2})", re.I)
+
+
+def _period_error(reason: str) -> pressing.Stop:
+    return pressing.Stop("read the statement periods", reason, [
+        "The Wells Fargo statement time-period list could not be read whole.",
+        "Look at Statements & Documents in the browser, then check what's there again "
+        "before continuing."], list_unread=True)
+
+
+def _period_name(text: str) -> str:
+    name = " ".join(text.split())
+    match = _PERIOD_NAME_RE.fullmatch(name) if not _refused(name) else None
+    if not match:
+        raise _period_error("the time period option is not a statement period")
+    return "Recent statements" if match[1].lower() == "recent statements" else match[1]
+
+
+def _period_shown(box) -> str:
+    labels = [box.get_attribute("aria-label", timeout=_READ_MS) or "",
+              box.inner_text(timeout=_READ_MS) or "",
+              box.get_attribute("title", timeout=_READ_MS) or ""]
+    match = _PERIOD_PICKER_RE.fullmatch(" ".join((labels[0] or labels[1]).split()))
+    if box.get_attribute("role") != "combobox" or \
+            box.get_attribute("aria-expanded") != "false" or \
+            any(_refused(label) for label in labels) or not match:
+        raise _period_error("the statement time period picker could not be verified")
+    return _period_name(match[1])
+
+
+def _period_option(entry) -> str:
+    labels = [entry.get_attribute("aria-label", timeout=_READ_MS) or "",
+              entry.inner_text(timeout=_READ_MS) or "",
+              entry.get_attribute("title", timeout=_READ_MS) or ""]
+    if any(_refused(label) for label in labels):
+        raise _period_error("the statement time period option names a forbidden action")
+    return _period_name(labels[0] or labels[1])
+
+
+def _rewards_only(page) -> bool:
+    """A measured, completed result with no statements, not a missing
+    filter while a list loads or an error that must stop discovery."""
+    section = page.get_by_role("region", name=STATEMENTS_SECTION_RE)
+    if section.count() != 1:
+        return False
+    message = section.locator('[class*="CustomerMessage__message___"]')
+    documents = section.locator(
+        '[class*="StatementsAndDisclosures__statementsAndDisclosuresContainer"]')
+    return message.count() == 1 and message.is_visible() and \
+        documents.count() == 1 and documents.evaluate("el => el.childElementCount === 0") and \
+        bool(re.fullmatch(
+            r"Go to the Wells Fargo Rewards(?:\u00ae)? website to review your rewards program summary\.",
+            " ".join(message.inner_text(timeout=_READ_MS).split()), re.I))
+
+
+def _period_picker(page):
+    """The measured statement filter, or None on older pages without it.
+    Wells Fargo removes it while loading an account or a period."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    try:
+        box = page.locator(_PERIOD_PICKER)
+        if not box.count() and not page.locator('input[name="select.account.text"]').count():
+            return None
+        for _ in range(max(1, _SHOW_MS // 250)):
+            count = box.count()
+            if count > 1:
+                raise _period_error("more than one statement time period picker was found")
+            loading = page.locator('[class*="WorkingOverlay__spinner"]:visible').count()
+            if count == 0 and not loading and _rewards_only(page):
+                log.info("The selected entry offers only a rewards summary, not statement periods")
+                return None
+            if count == 1 and box.is_visible() and not loading:
+                _period_shown(box)
+                return box
+            page.wait_for_timeout(250)
+    except PlaywrightError as exc:
+        raise _period_error("the statement time period picker could not be read") from exc
+    raise _period_error("the statement time period picker did not finish loading")
+
+
+def _period_options(page, box):
+    """Open only the verified filter and read every option, without
+    granting bare years permission to act as document controls."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    try:
+        _period_shown(box)
+        pressing.click(page, box, css=_PERIOD_PICKER, what="the statement time period picker",
+                       words=_words(), step="read the statement periods")
+        options = _options(page, box)
+        options.first.wait_for(state="visible", timeout=_SHOW_MS)
+        names = [_period_option(options.nth(i)) for i in range(options.count())]
+        if not names or len(set(names)) != len(names):
+            raise _period_error("the statement time period options are empty or repeated")
+        return options, names
+    except PlaywrightError as exc:
+        raise _period_error("the statement time period options could not be read") from exc
+
+
+def _choose_period(page, wanted: str, account_box=None, labels=(), account: str = "") -> None:
+    from playwright.sync_api import Error as PlaywrightError
+
+    wanted = _period_name(wanted)
+    try:
+        showed = _unproven(page, account_box, labels, account)
+        if showed:
+            raise _picker_moved(showed)
+        box = _period_picker(page)
+        if box is None:
+            raise _period_error("the statement time period picker disappeared")
+        if _period_shown(box) == wanted:
+            return
+        options, names = _period_options(page, box)
+        showed = _unproven(page, account_box, labels, account)
+        if showed:
+            raise _picker_moved(showed)
+        if wanted not in names:
+            _close_picker(page, box)
+            raise _period_error("the requested statement period is no longer available")
+        entry = options.nth(names.index(wanted))
+        if _period_option(entry) != wanted:
+            raise _period_error("the statement time period option changed")
+
+        def is_list(request) -> bool:
+            path = urlsplit(request.url).path
+            return is_safe_url(request.url) and request.method == "POST" and \
+                "/edocs/documents/statement/list/" in path and \
+                (wanted == "Recent statements" or path.endswith("/period/" + wanted))
+
+        with (page.expect_request_finished(is_list, timeout=_SHOW_MS) as finished,
+              page.expect_response(lambda response: is_list(response.request),
+                                   timeout=_SHOW_MS) as answer):
+            pressing.click(page, entry, css="[role=option]", what="a statement time period",
+                           words=_words(), step="choose the statement period")
+        response = answer.value
+        if finished.value is not response.request or not 200 <= response.status < 300:
+            raise _period_error("the statement period list had no successful answer")
+        _let_go_of_focus(page)
+        showed = _unproven(page, account_box, labels, account)
+        if showed:
+            raise _picker_moved(showed)
+        box = _period_picker(page)
+        if box is None or _period_shown(box) != wanted:
+            raise _period_error("the statement time period picker did not show the chosen period")
+    except PlaywrightError as exc:
+        raise _period_error("the statement period list had no answer") from exc
+
+
 def scroll_full_page(page, rounds: int = 8, delay_ms: int = 600) -> None:
     try:
         for _ in range(rounds):
@@ -1791,7 +1948,9 @@ def collect_download_docs(page, only=()) -> List[RawDoc]:
     With an account picker of more than one account, each account is
     chosen in turn and its documents carry its label (#27). With one, or
     none, they carry no account, as they always did, so the records of a
-    sign-in of one account keep their keys.
+    sign-in of one account keep their keys. Each account's Recent
+    statements and every offered year are read, without counting an
+    overlapping document twice.
 
     `only` holds the last fours only_accounts names (#221), empty for
     every account. Then the picker is read first, before anything is
@@ -1807,7 +1966,10 @@ def collect_download_docs(page, only=()) -> List[RawDoc]:
     docs.accounts = {"only_accounts": False, "picker_entries": len(labels),
                      "chosen": len(labels)}
     if len(labels) <= 1:
-        _add_documents(docs, _survey(page), "")
+        if _period_picker(page) is None:
+            _add_documents(docs, _survey(page), "")
+        else:
+            _read_account(page, docs, _box, labels, "")
     else:
         _no_twins(labels)
         for label in labels:
@@ -1836,22 +1998,51 @@ def _choose(page, label: str) -> None:
 
 
 def _read_account(page, docs: _Found, box, labels, label: str) -> None:
-    """The list of the account `label`, just chosen, added to `docs`. The
-    picker has to show that account before the list is expanded, before it
-    is read and after, or nothing of that look is kept (#221)."""
-    showed = _unproven(page, box, labels, label)
+    """Every period of the account just chosen, checked before and after
+    each look. Overlapping periods keep the same document identities."""
+    expected = label or (labels[0] if labels else "")
+    showed = _unproven(page, box, labels, expected)
     if showed:
         raise _picker_moved(showed)
-    expand_all(page)
-    scroll_full_page(page)
-    showed = _unproven(page, box, labels, label)
-    if showed:
-        raise _picker_moved(showed)
-    look = _survey(page)
-    showed = _unproven(page, box, labels, label)
-    if showed:
-        raise _picker_moved(showed)
-    _add_documents(docs, look, label)
+    period_box = _period_picker(page)
+    original = _period_shown(period_box) if period_box is not None else ""
+    periods = [""]
+    if period_box is not None:
+        try:
+            _options, periods = _period_options(page, period_box)
+        finally:
+            _close_picker(page, period_box)
+    for period in periods:
+        showed = _unproven(page, box, labels, expected)
+        if showed:
+            raise _picker_moved(showed)
+        if period:
+            _choose_period(page, period, box, labels, expected)
+        showed = _unproven(page, box, labels, expected)
+        if showed:
+            raise _picker_moved(showed)
+        expand_all(page)
+        scroll_full_page(page)
+        showed = _unproven(page, box, labels, expected)
+        if showed:
+            raise _picker_moved(showed)
+        look = _survey(page)
+        showed = _unproven(page, box, labels, expected)
+        if showed:
+            raise _picker_moved(showed)
+        if period and period != "Recent statements" and any(
+                seen.kind == "statement" and not seen.iso.startswith(period + "-") for seen in look):
+            raise _period_error("the statement dates do not match the chosen period")
+        if period:
+            current = _period_picker(page)
+            if current is None or _period_shown(current) != period:
+                raise _period_error("the statement period changed while its list was read")
+        _add_documents(docs, look, label)
+    if original:
+        _choose_period(page, original, box, labels, expected)
+        showed = _unproven(page, box, labels, expected)
+        if showed:
+            raise _picker_moved(showed)
 
 
 def _collect_chosen(page, only: list) -> List[RawDoc]:
@@ -1911,14 +2102,20 @@ def _add_documents(docs: _Found, survey: _Survey, account: str) -> None:
         by_document.setdefault((seen.iso, seen.kind), []).append(seen)
     docs.unread += survey.unread
     docs.unsure += survey.unsure
+    existing = {(d.account, d.date_text, d.kind): d for d in docs}
     for (iso, kind), controls in by_document.items():
         first = controls[0]
         disp = _human_date(iso)
         kind_title = KIND_TITLES[kind]
+        rows = len(_rows_of(controls + _held_as(survey, iso, kind)))
+        previous = existing.get((account, iso, kind))
+        if previous is not None:
+            previous.rows = max(previous.rows, rows)
+            continue
         docs.append(RawDoc(title=f"{kind_title} - {disp}", account=account, date_text=iso,
                            href=first.href if PDF_HREF_RE.search(first.href or "") else "",
                            text=f"Wells Fargo {kind_title} {disp}", row_index=first.index,
-                           kind=kind, rows=len(_rows_of(controls + _held_as(survey, iso, kind)))))
+                           kind=kind, rows=rows))
 
 
 # Why the download pressed nothing, in the only words that may say so.
@@ -1933,6 +2130,7 @@ _REFUSALS = (
     "the document's account is not in the picker",
     "the picker moved to another account",
     "the document account is not in the settings",
+    "the statement time period changed",
 )
 
 
@@ -2253,7 +2451,9 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     account once its list is expanded, and again just before its link is
     fetched and before its control is pressed, or nothing is taken and the
     run stops, since a picker that moved by itself makes every next press
-    suspect (#221)."""
+    suspect (#221). A statement's year is chosen in the time-period picker
+    when present, and that year must still show at every account check
+    before the PDF is taken."""
     if only and account_tail(account) not in only:
         _refuse(trace, "the document account is not in the settings", iso_date)
         return False
@@ -2266,8 +2466,13 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     if not shown:
         return False
     _shows_still(page, box, labels, account, iso_date, trace)
+    period = ""
+    if kind_of_title(title) == "statement" and _period_picker(page) is not None:
+        period = iso_date[:4]
+        _choose_period(page, period, box, labels, account)
+    _shows_still(page, box, labels, account, iso_date, trace, period)
     expand_all(page)
-    _shows_still(page, box, labels, account, iso_date, trace)
+    _shows_still(page, box, labels, account, iso_date, trace, period)
 
     el, label = _control_for(page, iso_date, kind_of_title(title), trace, rows)
     if el is None:
@@ -2287,7 +2492,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
         # first. A PDF answer is the document. Anything else means the link
         # is a page or a handoff, and the click below follows it.
         if is_safe_url(target):
-            _shows_still(page, box, labels, account, iso_date, trace)
+            _shows_still(page, box, labels, account, iso_date, trace, period)
             body = _fetch_pdf(page, target, zip_ok=True)
             if body:
                 shared_folder.write_bytes(out_path, body)
@@ -2295,17 +2500,23 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
             if trace is not None:
                 trace.append({"note": "the control's own link did not answer with a PDF",
                               "url": redact(target)[:160]})
-    _shows_still(page, box, labels, account, iso_date, trace)
+    _shows_still(page, box, labels, account, iso_date, trace, period)
     return _catch_pdf(page, el, label, out_path, trace, dl_dir)
 
 
-def _shows_still(page, box, labels, account: str, iso: str, trace: Optional[list]) -> None:
+def _shows_still(page, box, labels, account: str, iso: str, trace: Optional[list],
+                 period: str = "") -> None:
     """Stop, with nothing taken, unless the picker shows the document's
     account, strictly. A page of one account has no picker to read."""
     showed = _unproven(page, box, labels, account) if account else ""
     if showed:
         _refuse(trace, "the picker moved to another account", iso)
         raise _picker_moved(showed, "take the document")
+    if period:
+        period_box = _period_picker(page)
+        if period_box is None or _period_shown(period_box) != period:
+            _refuse(trace, "the statement time period changed", iso)
+            raise _period_error("the statement period changed before the document was taken")
 
 
 # ---------------------------------------------------------------------------
