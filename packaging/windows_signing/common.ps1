@@ -17,7 +17,16 @@ Set-StrictMode -Version 2.0
 
 $Root = Join-Path $env:LOCALAPPDATA 'PaperPull-Signing'
 $JobsDir = Join-Path $Root 'jobs'
+# signtool from the agent's own copy of the SDK when it has one, or else the
+# newest a Windows SDK installed, under Windows Kits\10\bin\<version>\x64.
 $SignTool = Join-Path $Root 'sdk\bin\10.0.28000.0\x64\signtool.exe'
+if (-not (Test-Path -LiteralPath $SignTool) -and ${env:ProgramFiles(x86)}) {
+  $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+  $newest = @(Get-ChildItem -LiteralPath $kits -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+\z' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'x64\signtool.exe')) } |
+    Sort-Object { [version]$_.Name } -Descending)
+  if ($newest.Count) { $SignTool = Join-Path $newest[0].FullName 'x64\signtool.exe' }
+}
 $Pin = Get-Content -LiteralPath (Join-Path $AgentDir 'signer.json') -Raw | ConvertFrom-Json
 $FixedFiles = @(Get-Content -LiteralPath (Join-Path $AgentDir 'files.txt') | Where-Object { $_ })
 

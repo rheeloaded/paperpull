@@ -181,6 +181,17 @@ elif [ ! -f "$SIGNED/record.json" ]; then
   exit 1
 fi
 if [ "$WINDOWS" = 1 ]; then
+  # Taken once into a folder of this run's own, checked there and published
+  # from there, so a signing folder put back meanwhile is never what goes up.
+  TAKEN="$(mktemp -d)"
+  trap 'rm -rf "$TAKEN"' EXIT
+  chmod 700 "$TAKEN"
+  cp -R "$SIGNED" "$TAKEN/final"
+  # A record made before sign kept its stage's manifest beside it.
+  if [ ! -f "$TAKEN/final/stage-manifest.json" ] && [ -f "$SIGNED/../unsigned/manifest.json" ]; then
+    cp "$SIGNED/../unsigned/manifest.json" "$TAKEN/final/stage-manifest.json"
+  fi
+  SIGNED="$TAKEN/final"
   "$PY" "$SIGN_PY" check-record "$VERSION" "$SHA" "$(pypath "$SIGNED")" \
     || { echo "the Windows signing record in .release/windows-signing/$VERSION/final is not $TAG's, so nothing was published" >&2; exit 1; }
 fi

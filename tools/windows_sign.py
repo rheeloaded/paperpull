@@ -62,6 +62,8 @@ WORKFLOW = "build-windows.yml"
 WORKFLOW_PATH = ".github/workflows/build-windows.yml"
 AGENT_SOURCE = HERE / "packaging" / "windows_signing"
 AGENT_FILES = ("common.ps1", "handoff.cmd", "handoff.ps1", "sign.ps1", "install.ps1", "files.txt", "signer.json")
+# A ref named like a release tag. A branch such as validate-signing is not.
+TAG_LIKE = re.compile(r"v\d+\.\d+\.\d+")
 SSH_HOST = os.environ.get("PAPERPULL_SIGNING_HOST", "dell-signing")
 AGENT_DIR = r"%LOCALAPPDATA%\PaperPull-Signing\agent"
 # The PC's SSH shell is cmd. Quoted, as the first word, so a profile folder
@@ -326,6 +328,20 @@ def _evidence(what: str, entry, pin: dict) -> None:
 
 def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsal: bool = False,
                  agent: Path = None) -> dict:
+    """_check_record, with a file of the record that is missing or cannot
+    be read said by its name alone, never its path. Raises Stop."""
+    try:
+        return _check_record(final, version, commit, ref, rehearsal, agent)
+    except Stop:
+        raise
+    except OSError as e:
+        raise Stop("%s is missing or cannot be read" % (Path(e.filename).name if e.filename else "a file of the record"))
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+        raise Stop("the signing record is not in the shape it should be (%s)" % type(e).__name__)
+
+
+def _check_record(final: Path, version: str, commit: str, ref: str = "", rehearsal: bool = False,
+                  agent: Path = None) -> dict:
     """The signing record tools/release.sh takes the Windows files from,
     held to the tag's commit. A rehearsal's record passes only when its
     branch is named, or for the tag when rehearsal is asked. It must hold
@@ -459,6 +475,9 @@ def _check_zip(path: Path, version: str, signed: dict, pin: dict, stage: dict) -
                 if sha256(z.read(members[rel])) != stage[rel]:
                     raise Stop("%s in %s is not the stage's file" % (rel, path.name))
             for rel, digest in signed.items():
+                # The stage's own file is the one the record says was sent.
+                if stage[rel.replace("\\", "/")] != digest.get("sha256"):
+                    raise Stop("the stage manifest and record.json disagree on %s before it was signed" % rel)
                 entry = members.get(rel.replace("\\", "/"))
                 if entry is None:
                     raise Stop("%s holds no %s" % (path.name, rel))
@@ -556,26 +575,26 @@ class World:
             p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise Stop("gh %s timed out after %d s" % (verb, timeout))
-        except OSError as e:
-            raise Stop("gh could not be run, %s" % (e.strerror or type(e).__name__))
+        except OSError:
+            raise Stop("gh could not be run")
         if p.returncode != 0:
-            raise Stop("gh %s failed, %s" % (verb, clean((p.stderr or p.stdout).strip()[-400:])))
+            # gh's own words can name any path or account, so only its code.
+            raise Stop("gh %s failed, exit %d" % (verb, p.returncode))
         return p.stdout
 
     def ssh(self, words: list, data: bytes = b"", timeout: int = 300) -> tuple[int, bytes]:
-        # Fixed words for a timeout, whose own text is the whole command
-        # line with the destination in it, and ssh's own words redacted.
+        # Fixed words only. A timeout's own text is the whole command line,
+        # with the destination in it, and ssh's words can name anything.
         try:
             p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", SSH_HOST,
                                 HANDOFF + " " + " ".join(words)],
                                input=data, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise ConnectionError("ssh to the signing PC timed out after %d s" % timeout)
-        except OSError as e:
-            raise ConnectionError("ssh could not be run, %s" % (e.strerror or type(e).__name__))
+        except OSError:
+            raise ConnectionError("ssh could not be run")
         if p.returncode not in (0, 2):
-            said = (p.stderr or b"").decode("utf-8", "replace").strip()[-400:]
-            raise ConnectionError(ssh_redact(said, ssh_names()) or "ssh exited %d" % p.returncode)
+            raise ConnectionError("ssh to the signing PC failed, exit %d" % p.returncode)
         return p.returncode, p.stdout
 
     def sleep(self, seconds: float) -> None:
@@ -591,12 +610,17 @@ class World:
         """Runs the maintainer's notifier with message as its one argument,
         no shell between, so nothing in the message is ever run. A notifier
         that fails is said and otherwise ignored."""
+        # Never the command or its error's text, which may hold a token.
         try:
             p = subprocess.run(command_words(command) + [message], capture_output=True, timeout=60)
             if p.returncode != 0:
                 self.say("the notify command exited %d" % p.returncode)
-        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-            self.say("the notify command did not run, %s" % e)
+        except subprocess.TimeoutExpired:
+            self.say("the notify command timed out after 60 s")
+        except ValueError:
+            self.say("the notify command did not run, it is not words or a JSON list of words")
+        except OSError:
+            self.say("the notify command could not be run")
 
 
 def command_words(command: str, windows: bool = os.name == "nt") -> list:
@@ -660,7 +684,7 @@ class Signing:
         said = base64.b64decode(content["content"]).decode("utf-8").strip()
         if said != self.version:
             raise Stop("VERSION at %s says %s, not %s" % (commit, said, self.version))
-        if self.ref.startswith("v"):
+        if TAG_LIKE.match(self.ref):
             local = subprocess.run(["git", "-C", str(self.root), "rev-parse", "--verify", "--quiet",
                                     "refs/tags/%s^{commit}" % self.ref], capture_output=True, text=True)
             if local.returncode == 0 and local.stdout.strip() != commit:
@@ -783,7 +807,7 @@ class Signing:
             r = self.wait_run(run, "stage")
             unsigned_dir = self.dir / "unsigned"
             shutil.rmtree(unsigned_dir, ignore_errors=True)
-            if not self.has_files_to_sign(run):
+            if not self.has_files_to_sign(run, "PaperPull-stage"):
                 # GitHub expires a run's files after a while. A run picked
                 # by its name that has none left is of no use, and picking
                 # it again would find it again.
@@ -845,8 +869,8 @@ class Signing:
             if code == 2:
                 try:
                     why = json.loads(out.decode("utf-8-sig")).get("error")
-                except ValueError:
-                    why = out.decode("utf-8", "replace")[-400:]
+                except (ValueError, AttributeError):
+                    why = "with an answer that is not JSON"
                 raise Stop("the signing PC refused %s, %s" % (words[0], why))
             return out
 
@@ -1113,8 +1137,10 @@ def _scp(local: Path, remote: str) -> None:
                            capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
         raise Stop("copying %s to the signing PC timed out after 300 s" % local.name)
+    except OSError:
+        raise Stop("scp could not be run")
     if p.returncode != 0:
-        raise Stop("copying %s to the signing PC failed, %s" % (local.name, redact(p.stderr.strip()[-400:], {})))
+        raise Stop("copying %s to the signing PC failed, exit %d" % (local.name, p.returncode))
 
 
 def _remote(command: str, timeout: int = 300) -> subprocess.CompletedProcess:
@@ -1251,6 +1277,14 @@ def install_agent(commit: str) -> int:
                        r'-Source "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming" '
                        r'-Hashes "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming.sha256"')
         _show(done, _private())
+        if done.returncode == 0:
+            try:
+                has = json.loads(World().ssh(["version"], timeout=120)[1].decode("utf-8-sig")).get("signtool")
+            except (ConnectionError, ValueError, AttributeError):
+                has = None
+            print("signtool: found" if has else
+                  "signtool: not found. Install the Windows SDK's signing tools (Windows Kits 10), which put "
+                  "signtool.exe under %ProgramFiles(x86)%\\Windows Kits\\10\\bin\\<version>\\x64")
         _remote(r'rmdir /s /q "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming" & '
                 r'del "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming.sha256"')
         return done.returncode
@@ -1306,6 +1340,9 @@ def main(argv=None) -> int:
         except Stop as e:
             print(str(e), file=sys.stderr)
             return 1
+        except Exception as e:
+            print("the signing record could not be checked, %s" % type(e).__name__, file=sys.stderr)
+            return 1
         return 0
     if args.command in ("install-agent", "test-agent"):
         try:
@@ -1321,7 +1358,7 @@ def main(argv=None) -> int:
         print("the version is N.N.N, as in VERSION", file=sys.stderr)
         return 2
     ref = args.ref or "v" + args.version
-    if args.ref and args.ref.startswith("v"):
+    if args.ref and TAG_LIKE.match(args.ref):
         print("--ref is for a rehearsal on a branch. A release signs its own tag, with no --ref,"
               " and --rehearsal rehearses on it", file=sys.stderr)
         return 2

@@ -264,8 +264,8 @@ def test_a_lookup_that_fails_after_an_upload_says_the_file_is_public(tmp_path, m
     ("upload", subprocess.TimeoutExpired(["gh"], 1800), "setup.exe did not go up, timed out after 1800 s"),
     ("upload", KeyboardInterrupt(), "setup.exe did not go up, KeyboardInterrupt"),
     ("edit", subprocess.TimeoutExpired(["gh"], 1800), "notes were not changed, timed out after 1800 s"),
-    ("edit", OSError("disk"), "notes were not changed, disk"),
-    ("read", ValueError("not JSON"), "could not be read, not JSON"),
+    ("edit", OSError("disk /srv/private/x"), "notes were not changed, OSError"),
+    ("read", ValueError("not JSON at /mnt/x"), "could not be read, ValueError"),
 ])
 def test_a_timeout_or_any_other_error_after_an_upload_says_what_is_public(tmp_path, monkeypatch, fails_at,
                                                                          error, says):
@@ -386,3 +386,52 @@ def test_a_gh_timeout_says_fixed_words_never_its_command_line(tmp_path, monkeypa
     assert says in err, err
     for private in (str(tmp_path), str(Path.home()), "--notes-file", "#Windows"):
         assert private not in err, err
+
+
+def test_attach_with_both_windows_files_there_still_checks_the_other_files(tmp_path, monkeypatch):
+    """Nothing to upload, so only the final read can see a Mac file go."""
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    rw.attach("0.74.0", gh)
+    gh.release["body"] = SHORTLY.format(v="0.74.0")
+    real = gh.__call__
+    reads = []
+
+    def mac_gone(*args):
+        if args[0] == "api" and "/releases/7" in args[1]:
+            reads.append(1)
+            gh.release["assets"] = [a for a in gh.release["assets"] if not a["name"].endswith(".dmg")]
+        return real(*args)
+    with pytest.raises(rw.Partly, match="other files changed meanwhile"):
+        rw.attach("0.74.0", mac_gone)
+    assert reads and gh.release["body"] == SHORTLY.format(v="0.74.0")
+
+
+def test_a_windows_line_for_an_earlier_version_is_put_back_as_this_one_s():
+    old = ("Notes.\n\n## Downloads\n\n- **Windows**, PaperPull-0.73.0-setup.exe\n- **Mac**, x\n\n"
+           "## Checksums\n")
+    new = rw.windows_notes(old, "0.74.0")
+    downloads = new.split("## Downloads", 1)[1].split("## Checksums", 1)[0]
+    assert "0.73.0" not in downloads and all(line in downloads for line in rw.windows_lines("0.74.0"))
+    assert downloads.index("PaperPull-0.74.0-setup.exe") < downloads.index("**Mac**"), "in the old line's place"
+    assert rw.windows_notes(new, "0.74.0") == new
+
+
+def test_an_edit_whose_answer_and_read_back_were_both_lost_says_the_notes_are_unknown(tmp_path, monkeypatch):
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    real = gh.__call__
+    edited = []
+
+    def lost(*args):
+        if edited and args[0] == "api" and "/releases/7" in args[1]:
+            raise rw.Refused("gh api failed, exit 1")
+        out = real(*args)
+        if args[:2] == ("release", "edit"):
+            edited.append(1)
+            raise subprocess.TimeoutExpired(["gh"], 1800)
+        return out
+    with pytest.raises(rw.Partly) as stop:
+        rw.attach("0.74.0", lost)
+    said = str(stop.value)
+    assert "whether its notes changed is not known" in said and "notes are as they were" not in said

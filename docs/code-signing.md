@@ -181,6 +181,10 @@ Certum's 2021 code signing intermediate (`gui/updater.py`).
 The maintainer's signing PC is a Windows PC signed in to SimplySign
 Desktop, which the Linux machine that drives a release reaches over SSH
 with a key of its own. Nothing on the PC builds or packages anything.
+It needs signtool, from the Windows SDK's signing tools, which put it
+under `%ProgramFiles(x86)%\Windows Kits\10\bin\<version>\x64`. The agent
+takes the newest there, unless `%LOCALAPPDATA%\PaperPull-Signing\sdk`
+holds a copy of its own, and `install-agent` says whether it found one.
 
 **Once, and after any change to `packaging/windows_signing`:**
 

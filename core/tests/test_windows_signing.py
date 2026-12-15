@@ -1047,14 +1047,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_release_runs_tool as rr  # noqa: E402
 
 
-def _release_with_record(tmp_path, commit_for_record=None):
+def _release_with_record(tmp_path, commit_for_record=None, meanwhile=None):
     root, sha = rr._checkout(tmp_path)
     for name in ("windows_sign.py", "authenticode.py"):
         (root / "tools" / name).write_bytes((REPO / "tools" / name).read_bytes())
     _record(root / ".release" / "windows-signing" / "9.9.9" / "final", version="9.9.9",
             commit=commit_for_record or sha)
     scene = rr._good(sha)
-    scene.update(github_tag_sha=sha, view={}, tag_sha=sha)
+    scene.update(github_tag_sha=sha, view={}, tag_sha=sha, meanwhile=meanwhile(root) if meanwhile else {})
     (tmp_path / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
     (tmp_path / "fake_gh.py").write_text(rr.FAKE_GH, encoding="utf-8")
     py = sys.executable.replace("\\", "/")
@@ -1081,6 +1081,21 @@ def test_release_sh_takes_windows_from_the_signing_record(tmp_path):
     assert sorted(p.name for p in took.iterdir()) == ["PaperPull-9.9.9-setup.exe", "PaperPull-9.9.9.zip",
                                                       "SHA256SUMS.txt"]
     assert not any(c[:2] == ["release", "create"] for c in calls)
+
+
+@rr.needs_bash
+def test_release_sh_publishes_the_signing_folder_it_checked_whatever_happens_to_it_meanwhile(tmp_path):
+    """Another folder of the same version put back while Tests is waited
+    for, its own checksums made to fit. What goes up is what was checked."""
+    def swap(root):
+        final = root / ".release" / "windows-signing" / "9.9.9" / "final"
+        setup = "PaperPull-9.9.9-setup.exe"
+        return {str(final / setup): "another installer",
+                str(final / "SHA256SUMS.txt"): "%s  %s\n" % (hashlib.sha256(b"another installer").hexdigest(), setup)}
+    done, calls, root = _release_with_record(tmp_path, meanwhile=swap)
+    took = root / ".release" / "9.9.9" / "Windows package" / "signed" / "PaperPull-9.9.9-setup.exe"
+    assert took.is_file(), done.stderr
+    assert took.read_bytes() != b"another installer" and authenticode.check_signature(took.read_bytes(), shared_keys().pin)
 
 
 @rr.needs_bash
@@ -1127,7 +1142,7 @@ class FakeGitHub(FakeWorld):
             return json.dumps({"login": self.me})
         if args[0] == "api" and re.search(r"/actions/runs/\d+/artifacts", args[1]):
             run = int(args[1].split("/actions/runs/")[1].split("/")[0])
-            return json.dumps({"artifacts": [{"name": n, "expired": run in self.expired}
+            return json.dumps({"artifacts": [{"name": n, "expired": run in self.expired or (run, n) in self.expired}
                                              for n in ("PaperPull-stage", "PaperPull-to-sign",
                                                        "PaperPull-signed-stage-package")]})
         if args[0] == "api" and "/actions/runs/" in args[1]:
@@ -1146,7 +1161,8 @@ class FakeGitHub(FakeWorld):
                                 "createdAt": "2026-12-15T12:00:00Z"})
             return ""
         if args[:2] == ("run", "download"):
-            assert int(args[2]) not in self.expired, "an expired run's files are never asked for"
+            assert int(args[2]) not in self.expired and (int(args[2]), "PaperPull-to-sign") not in self.expired, \
+                "an expired run's files are never asked for"
             folder = Path(args[args.index("-D") + 1])
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "manifest.json").write_text(json.dumps({"commit": self.built.get(int(args[2]), COMMIT)}))
@@ -1615,7 +1631,7 @@ def test_ssh_s_own_words_never_carry_the_account_host_or_address(monkeypatch):
     said = str(caught.value)
     for private in ("pat", "100.101", "dell-signing", "tail1234", "fd7a"):
         assert private not in said, said
-    assert said.startswith("<account>@<host>: Permission denied") and "at 15:35:08" in said
+    assert said == "ssh to the signing PC failed, exit 255", "only fixed words and the exit code"
     world = FakeWorld({"status": [ConnectionError(said)] * 10})
     s = _signing(world, Path("/nonexistent"))
     with pytest.raises(windows_sign.Stop) as stop:
@@ -1654,3 +1670,88 @@ def test_ssh_s_words_never_carry_an_identity_file_or_a_home(monkeypatch):
     for private in ("/home/pat", "id_dell", "other", "pat@", "100.64"):
         assert private not in said, said
     assert said.count("<identity file>") == 2 and "<account>@<host>: Permission denied" in said
+
+
+def test_a_stage_run_missing_either_of_its_files_is_not_taken(tmp_path):
+    """Its files to sign are there but its stage is gone, so no package run
+    could build from it. It is never signed from, and a new one starts."""
+    title = windows_sign.run_title("stage", "v0.78.0", "old")
+    old = {"databaseId": 50, "displayTitle": title, "headBranch": "main", "event": "workflow_dispatch",
+           "status": "completed", "conclusion": "success"}
+    world = FakeGitHub({50: _api_run()}, listed=[old], expired={(50, "PaperPull-stage")})
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path)
+    state = {}
+    assert s.stage_run(state, COMMIT) == 901 and state["stage_run"] == 901
+    assert not any(c[:2] == ["run", "download"] and c[2] == "50" for c in world.gh_calls)
+
+
+def test_the_notifier_s_failures_never_say_its_command(monkeypatch):
+    """A webhook token in the notify command, or the path of a script."""
+    command = "/home/pat/bin/notify --token=s3cret"
+    for error, says in ((subprocess.TimeoutExpired(["/home/pat/bin/notify", "--token=s3cret", "m"], 60),
+                         "the notify command timed out after 60 s"),
+                        (FileNotFoundError(2, "No such file", "/home/pat/bin/notify"),
+                         "the notify command could not be run")):
+        world = FakeWorld()
+
+        def run(*a, error=error, **kw):
+            raise error
+        monkeypatch.setattr(windows_sign.subprocess, "run", run)
+        windows_sign.World.notify(world, command, "WAITING")
+        assert world.said == [says]
+
+
+def test_gh_s_own_words_are_never_said(monkeypatch):
+    """They can name any path, as a configuration error under /srv does."""
+    def run(cmd, *a, **kw):
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="open /srv/pat/gh/hosts.yml: denied")
+    monkeypatch.setattr(windows_sign.subprocess, "run", run)
+    with pytest.raises(windows_sign.Stop) as stop:
+        windows_sign.World().gh("api", "user")
+    assert str(stop.value) == "gh api user failed, exit 1"
+    import release_windows
+    monkeypatch.setattr(release_windows.subprocess, "run", run)
+    with pytest.raises(release_windows.Refused) as refused:
+        release_windows.gh("release", "upload", "v1", "/srv/pat/x.exe#Windows")
+    assert str(refused.value) == "gh release upload failed, exit 1"
+
+
+def test_a_record_with_a_file_missing_is_said_by_the_file_s_name(tmp_path, monkeypatch, capsys):
+    """An interrupted copy of the signing folder. No path, no traceback."""
+    _record(tmp_path / "final")
+    (tmp_path / "final" / "SHA256SUMS.txt").unlink()
+    with pytest.raises(windows_sign.Stop) as stop:
+        _check_record(tmp_path / "final", "0.78.0", COMMIT)
+    assert str(stop.value) == "SHA256SUMS.txt is missing or cannot be read"
+    monkeypatch.setattr(windows_sign, "AGENT_SOURCE", agent_dir(tmp_path / "agent"))
+    assert windows_sign.main(["check-record", "0.78.0", COMMIT, str(tmp_path / "final")]) == 1
+    err = capsys.readouterr().err
+    assert err.strip() == "SHA256SUMS.txt is missing or cannot be read" and str(tmp_path) not in err
+    (tmp_path / "final" / "SHA256SUMS.txt").write_text("not a line of checksums\n", encoding="ascii")
+    with pytest.raises(windows_sign.Stop, match="not in the shape it should be"):
+        _check_record(tmp_path / "final", "0.78.0", COMMIT)
+
+
+def test_the_stage_and_the_record_must_agree_on_each_file_before_it_was_signed(tmp_path):
+    """A manifest from one attempt of the stage run, a record from another."""
+    final = tmp_path / "final"
+    _record(final)
+    manifest = json.loads((final / "stage-manifest.json").read_text())
+    for f in manifest["stage"]:
+        if f["path"] == "PaperPull.exe":
+            f["sha256"] = "0" * 64
+    (final / "stage-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(windows_sign.Stop, match="disagree on PaperPull.exe before it was signed"):
+        _check_record(final, "0.78.0", COMMIT)
+
+
+def test_only_a_ref_named_like_a_tag_is_taken_for_one(monkeypatch, capsys):
+    assert windows_sign.TAG_LIKE.match("v0.78.0") and not windows_sign.TAG_LIKE.match("validate-signing")
+    assert windows_sign.main(["sign", "0.78.0", "--ref", "v0.78.0"]) == 2
+
+    def stop(self):
+        raise windows_sign.Stop("reached the run")
+    monkeypatch.setattr(windows_sign.Signing, "run", stop)
+    monkeypatch.setenv("PAPERPULL_SIGN_NOTIFY", "")
+    assert windows_sign.main(["sign", "0.78.0", "--ref", "validate-signing"]) == 1
+    assert "reached the run" in capsys.readouterr().err

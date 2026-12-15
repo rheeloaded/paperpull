@@ -108,6 +108,8 @@ if args[0] == "api":
     sys.exit(0)
 if args[:2] == ["run", "list"]:
     name = args[args.index("--workflow") + 1]
+    for path, text in scene.get("meanwhile", {}).items():
+        open(path, "w").write(text)
     if name in scene.get("list_fails", []):
         sys.exit(4)
     print(json.dumps(scene["runs"].get(name, [])))

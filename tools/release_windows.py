@@ -82,19 +82,26 @@ def windows_notes(notes: str, version: str) -> str:
             downloads = True
             continue
         out.append(line)
-    text = "\n".join(out)
-    heading = DOWNLOADS.search(text)
-    if heading is None:
+    heads = [i for i, line in enumerate(out) if DOWNLOADS.fullmatch(line)]
+    if not heads:
         raise Refused("the notes have no Downloads section, so where the Windows lines go is not clear")
-    # Windows lines are looked for in the Downloads section alone, up to the
-    # next heading, so a Windows bullet under Troubleshooting is not one.
-    after = text[heading.end():]
-    following = re.search(r"^#{1,2} ", after, re.M)
-    section = after[:following.start()] if following else after
-    if not downloads and not re.search(r"^- \*\*Windows", section, re.M):
-        head, rest = text[:heading.end()], text[heading.end():]
-        body = rest.lstrip("\n")
-        text = head + "\n\n" + "\n".join(windows_lines(version)) + "\n" + body
+    # The Downloads section alone, up to the next heading, so a Windows
+    # bullet under Troubleshooting is not one. Its Windows lines count only
+    # when they are this version's own, and any other Windows line in it,
+    # an earlier version's, is put back as this version's.
+    start = heads[0] + 1
+    end = next((i for i in range(start, len(out)) if re.match(r"#{1,2} ", out[i])), len(out))
+    section, want = out[start:end], windows_lines(version)
+    if not all(line in section for line in want):
+        stale = [i for i, line in enumerate(section) if line.startswith("- **Windows")]
+        if stale:
+            new = section[:stale[0]] + want + [line for line in section[stale[0]:]
+                                                if not line.startswith("- **Windows")]
+        else:
+            lead = next((i for i, line in enumerate(section) if line.strip()), len(section))
+            new = [""] + want + section[lead:]
+        out = out[:start] + new + out[end:]
+    text = "\n".join(out)
     if not said and HERE_NOW.format(v=version) not in text and "Windows installer and zip for" in text:
         raise Refused("the notes speak of the Windows files in words this does not know")
     return text
@@ -108,10 +115,11 @@ def gh(*args: str, timeout: int = 1800) -> str:
         p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Refused("gh %s timed out after %d s" % (verb, timeout))
-    except OSError as e:
-        raise Refused("gh could not be run, %s" % (e.strerror or type(e).__name__))
+    except OSError:
+        raise Refused("gh could not be run")
     if p.returncode != 0:
-        raise Refused("gh %s failed, %s" % (verb, windows_sign.clean((p.stderr or p.stdout).strip()[-400:])))
+        # gh's own words can name any path or account, so only its code.
+        raise Refused("gh %s failed, exit %d" % (verb, p.returncode))
     return p.stdout
 
 
@@ -195,10 +203,14 @@ def said(e: BaseException) -> str:
         return "timed out after %d s" % e.timeout
     if isinstance(e, subprocess.CalledProcessError):
         return "a command exited %d" % e.returncode
-    if isinstance(e, OSError) and e.strerror:
-        return e.strerror
-    text = str(e).strip()
-    return windows_sign.clean(text.splitlines()[-1]) if text else type(e).__name__
+    if isinstance(e, OSError):
+        return e.strerror or type(e).__name__
+    # Words of its own only from these tools, never from anything else,
+    # whose text can name a path or a command.
+    if isinstance(e, (Refused, Partly, windows_sign.Stop)):
+        text = str(e).strip()
+        return text.splitlines()[-1] if text else type(e).__name__
+    return type(e).__name__
 
 
 def attach(version: str, gh=gh) -> None:
@@ -208,11 +220,11 @@ def attach(version: str, gh=gh) -> None:
     before = others(plan["release"]["assets"], version)
     public, maybe = list(plan["already"]), []
 
-    def stopped(why: str) -> Partly:
+    def stopped(why: str, notes: str = "its notes are as they were") -> Partly:
         now = ", ".join(public) if public else "no Windows file"
         also = " and %s may be" % ", ".join(maybe) if maybe else ""
-        return Partly("%s. %s on %s is public now%s, and its notes are as they were. Look at the release, then "
-                      "run attach again to finish, which adds only what is missing" % (why, now, tag, also))
+        return Partly("%s. %s on %s is public now%s, and %s. Look at the release, then "
+                      "run attach again to finish, which adds only what is missing" % (why, now, tag, also, notes))
 
     def look() -> dict:
         try:
@@ -249,6 +261,8 @@ def attach(version: str, gh=gh) -> None:
         # GitHub's release edit cannot be made conditional on what it replaces,
         # so an edit saved between this read and the edit below is still lost.
         now = look()
+        if others(now.get("assets", []), version) != before:
+            raise stopped("the release's other files changed meanwhile, so the notes were left alone. Look at it now")
         there = {a["name"]: a for a in now.get("assets", [])}
         for name, digest in plan["hashes"].items():
             if name not in there:
@@ -268,7 +282,14 @@ def attach(version: str, gh=gh) -> None:
                 gh("release", "edit", tag, "-R", REPO, "--notes-file", str(notes_file))
             except (Exception, KeyboardInterrupt) as e:
                 # GitHub may have saved it and only the answer was lost.
-                if (look().get("body") or "").replace("\r\n", "\n") == plan["new_notes"]:
+                try:
+                    back = json.loads(gh("api", "repos/%s/releases/%d" % (REPO, release_id)))
+                except (Exception, KeyboardInterrupt) as again:
+                    raise stopped("the notes edit got no answer, %s, and the release could not be read back, %s"
+                                  % (said(e), said(again)),
+                                  notes="whether its notes changed is not known. Its page shows them, and "
+                                        "attach run again leaves notes that already say so alone")
+                if (back.get("body") or "").replace("\r\n", "\n") == plan["new_notes"]:
                     print("the notes were changed, though gh said %s" % said(e))
                 else:
                     raise stopped("the notes were not changed, %s" % said(e))
@@ -294,6 +315,10 @@ def main(argv=None) -> int:
         return 1
     except Refused as e:
         print("nothing was changed on the release, %s" % e, file=sys.stderr)
+        return 1
+    except Exception as e:
+        # Before attach's first upload, so nothing changed. Its kind only.
+        print("nothing was changed on the release, it stopped on %s" % type(e).__name__, file=sys.stderr)
         return 1
     return 0
 
