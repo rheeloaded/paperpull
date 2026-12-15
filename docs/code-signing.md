@@ -7,18 +7,20 @@ signed with the maintainer's Developer ID, notarized by Apple, and stapled,
 so they open on any Mac with no warning. There is one for Apple Silicon
 and one for Intel.
 
-**Windows is signed with Azure Artifact Signing.** From the first release
-built after it was set up, the installer and the `PaperPull.exe` inside the
-installer, the portable zip and the MSIX are signed with the maintainer's
-Artifact Signing certificate and timestamped, so Windows names the publisher
-instead of calling it unknown. The bundled Python's own programs and
-libraries are signed the same way, from the first release built on
-python-build-standalone. SmartScreen builds its trust in a publisher
-from downloads over time, so a new certificate can still meet its prompt for
-a while, and that fades as the signed releases are used. The certificates
-Artifact Signing issues last a few days each and are replaced for every
-signing, and the timestamp keeps a signature valid after its certificate
-has expired.
+**Windows is signed with TNE Enterprises LLC's Certum certificate.** The
+installer, and the `PaperPull.exe` and the bundled Python's own programs and
+libraries inside the installer, the portable zip and the MSIX, are signed
+with the code signing certificate Certum issued to TNE Enterprises LLC, the
+company behind PaperPull, and timestamped by Certum, so Windows names the
+publisher instead of calling it unknown. The certificate's key lives in
+Certum's SimplySign cloud and only the maintainer's signing PC can use it,
+so the signing happens there, between two runs of the build workflow, as
+[below](#how-a-release-is-built). Releases 0.70 to 0.73 were signed the same
+way with an Azure Artifact Signing certificate instead, which the workflow
+can still use. SmartScreen builds its trust in a publisher from downloads
+over time, so a new certificate can still meet its prompt for a while, and
+that fades as the signed releases are used. The timestamp keeps a signature
+valid after its certificate has expired.
 
 **The Microsoft Store edition is signed by the Store.** The same build
 produces an unsigned `.msix`, and the Store signs it with Microsoft's
@@ -39,17 +41,29 @@ Nothing that ships is built on a developer's machine.
    config, download history, browser profile or PDF is found in the stage,
    runs a smoke test under the packaged interpreter that also asks it which
    Python it is, and compiles the installer with Inno Setup.
-3. Between staging and packaging, the workflow signs `PaperPull.exe` and
-   the bundled Python's own programs and libraries with Azure Artifact
-   Signing, then builds the zip, the MSIX and the installer from the signed
-   stage, and signs the installer. It signs in to Azure through OpenID
+3. Between staging and packaging, `PaperPull.exe` and the bundled Python's
+   own programs and libraries are signed, then the zip, the MSIX and the
+   installer are built from the signed stage, and the installer is signed.
+   With the Certum certificate this is
+   [`tools/windows_sign.py`](../tools/windows_sign.py), run by the
+   maintainer, as [Signing on the signing PC](#signing-on-the-signing-pc)
+   describes. A stage run of the workflow uploads the tested stage
+   unsigned, with the SHA-256 of every file in it. The 30 files to sign go
+   to the signing PC and come back signed, and are checked, before a package
+   run builds the zip, the MSIX and the installer from them without
+   building anything again, and checks each one again. The installer goes
+   back to the signing PC. Every file that comes back has to be exactly the
+   file that was sent but for its signature, signed by the pinned
+   certificate, and timestamped, or the job stops. With Azure Artifact
+   Signing it is one run instead, which signs in to Azure through OpenID
    Connect from the repository's `release` environment, so no password or
-   key is stored anywhere, and only a workflow run of this repository in
-   that environment can ask for a signature. If signing is set up and any
-   file it signs comes out unsigned, or any program or library of the
-   bundled Python is left without a valid signature, the job fails.
-4. The workflow uploads the signed installer, the portable zip, the MSIX and
-   a `SHA256SUMS.txt` taken after signing, as run artifacts.
+   key is stored anywhere. Either way, if any file comes out unsigned, or
+   any program or library of the bundled Python is left without a valid
+   signature, nothing is released.
+4. The signed installer, the portable zip, the MSIX and a `SHA256SUMS.txt`
+   taken after signing are kept, with a record of the commit, the runs, and
+   every file's signature, on the maintainer's machine, or with Azure as
+   artifacts of the run.
 5. The [macOS package](../.github/workflows/build-macos.yml) workflow runs
    on the same tag, twice side by side, on a clean GitHub-hosted Apple
    Silicon runner for the arm64 dmg and an Intel one for the x86_64 dmg.
@@ -61,9 +75,11 @@ Nothing that ships is built on a developer's machine.
    is checked against the SHA-256 its publisher lists before it is used,
    and its packages against the hashes in the Mac lock.
 6. A maintainer runs `tools/release.sh`, which waits for a passing Tests
-   run of the tag's own commit, takes only package runs built from that
-   commit, checks each artifact against the checksums its run published,
-   and makes the GitHub release only when every download is there. No step
+   run of the tag's own commit, takes the Windows files from the signing
+   record, which must be for that commit, or else from the Windows package
+   run, takes only package runs built from that commit, checks each file
+   against the checksums published with it, and makes the GitHub release
+   only when every download is there. No step
    in the workflow publishes on its own. Every action a workflow runs is
    named by its full commit, so nobody can change one by moving its tag.
 
@@ -109,8 +125,8 @@ user has turned that check on in Settings and then presses the button for
 it, and never at launch or in the background. On a Mac, and on Windows when
 it was installed with the installer, it downloads a newer version from
 GitHub only when the user then presses the button for that, and on Windows
-it runs the new installer only if it carries the maintainer's Artifact
-Signing signature described above. The one other download it may
+it runs the new installer only if it carries the publisher's signature
+described above. The one other download it may
 offer is a browser, at sign-in time, only if no usable browser is already on
 the machine, and only after the user agrees on screen. Everything it saves stays
 on the user's own computer.
@@ -125,18 +141,101 @@ requires a pull request.
 |------|-----|---------------|
 | Authors | [rheeloaded](https://github.com/rheeloaded) | May change source code without a separate review |
 | Reviewers | [rheeloaded](https://github.com/rheeloaded) | Review every change from anyone who is not an Author before it merges |
-| Approvers | [rheeloaded](https://github.com/rheeloaded) | Push the version tags whose builds are signed, and hold the Azure account that signs them |
+| Approvers | [rheeloaded](https://github.com/rheeloaded) | Push the version tags whose builds are signed, and hold the SimplySign and Azure accounts that sign them |
 
 Contributors whose providers are in the repository, David Rudnick, David
 Riordan and Champ, hold none of these roles. Their work is reviewed and
 merged by the maintainer.
 
-All roles use multi-factor authentication for GitHub and for Azure.
+All roles use multi-factor authentication for GitHub, SimplySign and Azure.
 
-## Setting up Windows signing (maintainer, once)
+## Updating from a copy signed by Azure
 
-The workflow signs only when the repository is set up for it, and builds
-unsigned otherwise, so a fork builds without any of this.
+A copy of PaperPull checks that an update is signed by the publisher
+before it runs it, by the rules of its own release. Copies of 0.70 to
+0.73 accept only certificates from Microsoft's Artifact Signing, so they
+turn down a release signed by Certum with "the installer is not signed by
+PaperPull's publisher". That is the check working, not a fault. Download
+`PaperPull-<version>-setup.exe` from the release page once and run it. It
+installs over the old copy and keeps its settings, and from then on the
+copy accepts the company's Certum signature and updates itself again.
+Copies of the unsigned `windows-test` builds, and copies built locally,
+never update themselves, and are moved the same way.
+
+The release that first accepts Certum is the one whose notes say so.
+Signatures by Bryan Rhee are accepted from Microsoft's Artifact Signing
+only, and those by TNE Enterprises LLC from Microsoft's or exactly
+Certum's 2021 code signing intermediate (`gui/updater.py`).
+
+## Signing on the signing PC
+
+The maintainer's signing PC is a Windows PC signed in to SimplySign
+Desktop, which the Linux machine that drives a release reaches over SSH
+with a key of its own. Nothing on the PC builds or packages anything.
+
+**Once, and after any change to `packaging/windows_signing`:**
+
+    python tools/windows_sign.py install-agent
+    python tools/windows_sign.py test-agent
+
+`install-agent` copies the agent from the checkout's commit to the PC, with
+the SHA-256 of every file as that commit holds it, and the agent's
+`install.ps1` refuses anything else. It installs to
+`%LOCALAPPDATA%\PaperPull-Signing\agent`, and registers the scheduled task
+"PaperPull Signing", which runs only while the maintainer is signed in and
+in that session, so a SimplySign prompt shows where the maintainer can
+answer it. `test-agent` runs the agent's own check of a job over the cases
+in `packaging/windows_signing/tests/job_cases.json`, which
+`core/tests/test_windows_signing.py` holds the orchestrator to as well.
+Before every job the orchestrator checks the agent on the PC is the one in
+its checkout.
+
+**For a release,** after the tag is pushed:
+
+    python tools/windows_sign.py sign 0.78.0
+    bash tools/release.sh 0.78.0
+
+`sign` finds the tag's stage run, or starts one, and checks that it built
+the tag's commit. Only files from the list in
+`packaging/windows_signing/files.txt` are signed, each only while its
+SHA-256 is the one the stage run recorded, with the certificate pinned in
+`packaging/windows_signing/signer.json` by its thumbprint, its subject and
+its issuer. The signed files reach the package run through a draft release
+named `windows-signing-<version>-<run>`, which is never published and is
+deleted once the package run has its files. The result is in
+`.release/windows-signing/<version>/final`, with `record.json` naming the
+commit, both runs, and the SHA-256, signer and timestamp of every file.
+
+When SimplySign needs the maintainer, signed out or asking for its code,
+the job waits for up to two hours and says so in one line starting
+`WAITING`. Sign in to SimplySign Desktop on the PC, through RustDesk from
+elsewhere, and the job goes on by itself. It exits with code 3 if the wait
+runs out, and running the same command again carries on. A signature by
+any other certificate, a file that is not the one that was sent, or one
+without a timestamp stops the job with code 1, and it is not retried.
+Running `sign` again for the same version always carries on with the same
+commit and the same stage run, and never signs a file twice that came back
+signed and checked. To start over, move `.release/windows-signing/<version>`
+aside.
+
+A rehearsal runs the same way on a branch, `sign <version> --ref <branch>`.
+Its draft release is named `signing-rehearsal-...`, its record is marked as
+a rehearsal, and `tools/release.sh` never takes it.
+
+The SSH key the orchestrator uses can be pinned to the agent alone, so it
+can run nothing else on the PC. In
+`C:\ProgramData\ssh\administrators_authorized_keys`, put this before the
+key, on its line:
+
+    command="%LOCALAPPDATA%\PaperPull-Signing\agent\handoff.cmd",no-port-forwarding,no-pty
+
+`install-agent` and `test-agent` copy files with scp and need the key
+unpinned, or a second key for maintenance.
+
+## Setting up Azure signing (maintainer, once)
+
+The workflow signs with Azure only when the repository is set up for it,
+and builds unsigned otherwise, so a fork builds without any of this.
 
 1. In Azure, the Artifact Signing account and a Public Trust certificate
    profile, with the identity validation they need.
