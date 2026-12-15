@@ -231,6 +231,18 @@ def test_accounts_that_would_read_alike_get_their_account_in_brackets(panel):
     assert panel.evaluate("() => subOf(ROWS[1]) === subOf(ROWS[2])")
 
 
+def test_two_installs_of_one_provider_are_told_apart_by_their_folder(panel):
+    panel.evaluate("""() => { ROWS = [Object.assign({}, ROWS[0], {app: 'Chase A', account: 'primary'}),
+        Object.assign({}, ROWS[0], {app: 'Chase B', account: 'primary'}),
+        Object.assign({}, ROWS[0], {app: 'Chase B', account: 'sam'})];
+        document.getElementById('g-browsercard').hidden = false; openPmPicker(); }""")
+    names = panel.evaluate("[...document.getElementById('pmpick').options].map(o => o.textContent)")
+    assert names == ["Chase [primary, Chase A]", "Chase [primary, Chase B]", "Chase, sam"], names
+    assert len(set(names)) == 3
+    panel.evaluate("() => openPasswordManager(ROWS[1])")
+    assert _state(panel)["title"].endswith("Chase [primary, Chase B]")
+
+
 def test_server_offers_no_action(server_panel):
     items = _menu(server_panel, 0)
     assert not [i for i in items if i[0] == "password-manager"], items
@@ -258,12 +270,13 @@ def test_an_account_the_server_cannot_vouch_for_gets_the_warning(panel):
 
 # -- what the server says of each account's window --------------------------------
 
-def _install(root, folder, accounts):
+def _install(root, folder, accounts, provider="Chase", example=None):
     d = root / folder
     d.mkdir(parents=True)
     (d / "chase_docs.py").write_text("", encoding="utf-8")
-    (d / "storage.py").write_text('SPEC = AppSpec(provider="Chase", kind=DOCUMENT)\n', encoding="utf-8")
-    (d / "config.example.json").write_text("{}", encoding="utf-8")
+    (d / "storage.py").write_text('SPEC = AppSpec(provider="%s", kind=DOCUMENT)\n' % provider, encoding="utf-8")
+    (d / "config.example.json").write_text(json.dumps({"cdp_url": example} if example else {}),
+                                           encoding="utf-8")
     for name, cfg in accounts.items():
         (d / ("config.json" if name == "primary" else "config.%s.json" % name)).write_text(
             json.dumps(cfg), encoding="utf-8")
@@ -332,3 +345,36 @@ def test_one_account_without_its_own_profile_leaves_every_account_of_that_provid
                                 "sam": {"cdp_url": "http://127.0.0.1:9602"}})
     got = _own(apps_root)
     assert got == {("One", "primary"): False, ("One", "sam"): False}, got
+
+
+def test_an_implicit_default_port_counts_against_another_providers_explicit_one(apps_root, tmp_path):
+    """E-ZPass names 9284 outright and Interactive Brokers comes with it."""
+    _install(apps_root, "EZPass", {"primary": {"cdp_url": "http://127.0.0.1:9283", "profile_dir": str(tmp_path / "a")},
+                                   "sam": {"cdp_url": "http://127.0.0.1:9284", "profile_dir": str(tmp_path / "b")}},
+             provider="E-ZPass", example="http://127.0.0.1:9283")
+    _install(apps_root, "IBKR", {"primary": {"profile_dir": str(tmp_path / "c")}},
+             provider="Interactive Brokers", example="http://127.0.0.1:9284")
+    got = _own(apps_root)
+    assert got[("EZPass", "sam")] is False and got[("IBKR", "primary")] is False, got
+    assert got[("EZPass", "primary")] is True, got
+
+
+def test_a_default_port_nobody_else_holds_is_its_own(apps_root, tmp_path):
+    _install(apps_root, "IBKR", {"primary": {"profile_dir": str(tmp_path / "c")}},
+             provider="Interactive Brokers", example="http://127.0.0.1:9284")
+    _install(apps_root, "EZPass", {"primary": {"cdp_url": "http://127.0.0.1:9283", "profile_dir": str(tmp_path / "a")}},
+             provider="E-ZPass", example="http://127.0.0.1:9283")
+    assert set(_own(apps_root).values()) == {True}
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "symlink"), reason="no links here")
+def test_a_brand_folder_that_is_a_link_to_another_accounts_profile_does_not_pass(apps_root, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    b.mkdir()
+    try:
+        (tmp_path / "a-googlechrome").symlink_to(b, target_is_directory=True)
+    except OSError:
+        pytest.skip("links cannot be made here")
+    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(a)},
+                                "sam": {"cdp_url": "http://127.0.0.1:9602", "profile_dir": str(b)}})
+    assert set(_own(apps_root).values()) == {False}

@@ -2379,20 +2379,23 @@ def _own_windows(apps: dict) -> dict:
     own, which the password manager guide needs before it gives steps (#342).
     True only when its config names a cdp_url, no other account's config
     names that port, and the profile folder it opens, resolved as the
-    launcher resolves it, is no other account's. A config with no cdp_url
-    takes its provider's default port, which another account may hold, and
-    a profile_dir left out is the install's one folder for every person in
-    it. So when any account of a provider lacks either, none of that
-    provider's accounts is vouched for, since what a default is cannot be
-    told from here. Anything that cannot be read is not."""
+    launcher resolves it (links followed), is no other account's. A config
+    with no cdp_url takes the port its install's config.example.json names,
+    counted with every other account's, whatever the provider. Where that
+    cannot be found, and for a profile_dir left out, which is the install's
+    one folder for every person in it, none of that provider's accounts is
+    vouched for. Anything that cannot be read is not."""
     mod = _ports()
     seen = []
     for name, meta in apps.items():
         slug = str(meta.get("script_name") or "").rsplit("_", 1)[0]
         for account in meta.get("accounts", ()):
             cfg = _config_of(meta, account)
-            port = mod.port_of(cfg.get("cdp_url")) if mod else None
             install = Path(meta["dir"])
+            port = mod.port_of(cfg.get("cdp_url")) if mod else None
+            if mod and not port:
+                example = _read_json(install / "config.example.json")
+                port = mod.port_of(example.get("cdp_url")) if isinstance(example, dict) else None
             profile = cfg.get("profile_dir")
             try:
                 if isinstance(profile, str) and profile.strip():
@@ -2402,7 +2405,8 @@ def _own_windows(apps: dict) -> dict:
                     held = install / ("%s-browser-profile" % slug)
                 from paperpull_core import browser
                 # Every folder a browser of this account's can open, as the launcher names them.
-                folder = frozenset(os.path.normcase(str(f)) for f in browser.profile_folders(held))
+                folder = frozenset(os.path.normcase(os.path.realpath(str(f)))
+                                   for f in browser.profile_folders(held))
             except Exception:
                 folder = None
             explicit = bool(port and isinstance(profile, str) and profile.strip())

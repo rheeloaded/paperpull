@@ -2937,8 +2937,12 @@ async function bwGo() {
 function pmLabel(r) { const w = whoStoreOf(r); return r.provider + (w.length ? ', ' + w.join(' · ') : ''); }
 // Two accounts that would read alike are told apart by the account's own name in brackets.
 function pmWho(r) {
-  const same = (ROWS || []).filter(x => pmLabel(x) === pmLabel(r)).length > 1;
-  return pmLabel(r) + (same ? ' [' + r.account + ']' : '');
+  const rows = ROWS || [];
+  if (rows.filter(x => pmLabel(x) === pmLabel(r)).length < 2) return pmLabel(r);
+  const withId = x => pmLabel(x) + ' [' + x.account + ']';
+  // Still alike, as two installs of one provider are, so the install's folder is named too.
+  return rows.filter(x => withId(x) === withId(r)).length < 2 ? withId(r)
+    : pmLabel(r) + ' [' + r.account + ', ' + r.app + ']';
 }
 function pmShow() { $('pm-steps').hidden = $('pm-shared').hidden === false || !$('pm-accept').checked; }
 function openPasswordManager(r) {
