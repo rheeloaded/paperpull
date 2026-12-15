@@ -1,0 +1,800 @@
+"""Signs a Windows release with the Certum certificate on the signing PC,
+run by the maintainer on the Linux machine that drives it.
+
+    python tools/windows_sign.py sign 0.78.0
+    python tools/windows_sign.py sign 0.78.0 --ref some-branch    a rehearsal, never released
+    python tools/windows_sign.py install-agent
+    python tools/windows_sign.py test-agent
+    python tools/windows_sign.py check-record 0.78.0 <commit> <folder>    for tools/release.sh
+
+The certificate's key is in SimplySign, which only the signing PC can use,
+so no runner can sign. `sign` takes the tag's stage run of the Windows
+package workflow (starting one if there is none), checks that it built the
+tag's commit and that each file to sign is the one it staged, and sends the
+30 files to the signing PC over SSH. The agent there (packaging/
+windows_signing) signs them in the signed-in session. Every file that
+comes back is checked here (tools/authenticode.py) to be the file that was
+sent, signed by the pinned certificate and timestamped. The signed files go
+to a draft release, never published and deleted again, and a package run
+of the workflow builds the zip, the installer and the MSIX from them. The
+installer goes back to the signing PC, is checked the same way, and the
+three files land with SHA256SUMS.txt and record.json in
+.release/windows-signing/<version>/final, where tools/release.sh takes them
+from.
+
+When SimplySign needs the maintainer, the job waits rather than fails. One
+line starting WAITING is printed, once, and the job goes on by itself once
+the signing PC can sign again, for up to two hours. Exit code 3 means the
+wait ran out, 1 a failure, a signature or a file that is wrong, which stops
+the job for good.
+
+Run it again with the same version and it carries on where it stopped. The
+state in .release/windows-signing/<version> is for one commit and one stage
+run, and is never mixed with another. A file signed and checked is never
+sent to be signed again.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import authenticode  # noqa: E402
+
+HERE = Path(__file__).resolve().parents[1]
+REPO = "rheeloaded/paperpull"
+WORKFLOW = "build-windows.yml"
+WORKFLOW_PATH = ".github/workflows/build-windows.yml"
+AGENT_SOURCE = HERE / "packaging" / "windows_signing"
+AGENT_FILES = ("common.ps1", "handoff.ps1", "sign.ps1", "install.ps1", "files.txt", "signer.json")
+SSH_HOST = os.environ.get("PAPERPULL_SIGNING_HOST", "dell-signing")
+AGENT_DIR = r"%LOCALAPPDATA%\PaperPull-Signing\agent"
+HANDOFF = ('powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%s\\handoff.ps1"'
+           % AGENT_DIR)
+POLL = 45
+WAIT_LIMIT = 2 * 60 * 60 + 10 * 60
+QUEUED_TOO_LONG = 3 * 60
+ZIP_TIME = (2020, 1, 1, 0, 0, 0)
+
+
+class Stop(Exception):
+    """A failure. The job stops and says why."""
+
+
+class StillWaiting(Exception):
+    """SimplySign was not back within the wait. Not a failure."""
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def write_json(path: Path, data) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def fixed_files(text: str) -> list:
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def job_id(version: str, run: int, commit: str) -> str:
+    return "%s-%d-%s" % (version, run, commit[:12])
+
+
+def draft_name(version: str, run: int, rehearsal: bool) -> str:
+    return "%s-%s-%d" % ("signing-rehearsal" if rehearsal else "windows-signing", version, run)
+
+
+def windows_files(version: str) -> dict:
+    return {"setup": "PaperPull-%s-setup.exe" % version, "zip": "PaperPull-%s.zip" % version,
+            "msix": "PaperPull-%s.msix" % version}
+
+
+# -- what may be signed --------------------------------------------------------------
+
+def _is_count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10 ** 20
+
+
+def check_job(job, files: list) -> str | None:
+    """Why a job.json may not be signed, or None. The agent's Test-Job
+    (packaging/windows_signing/common.ps1) asks the same, and
+    packaging/windows_signing/tests/job_cases.json holds both to it."""
+    if not isinstance(job, dict):
+        return "job.json is not an object"
+    allowed = ["kind", "job_id", "version", "commit", "run_id", "phase", "files"]
+    if job.get("phase") == 2 and type(job.get("phase")) is int:
+        allowed.append("package_run")
+    for k in job:
+        if k not in allowed:
+            return "job.json holds %s, which a job does not" % k
+    for k in allowed:
+        if k not in job:
+            return "job.json has no %s" % k
+    if job["kind"] != "paperpull-signing-job":
+        return "job.json is not a signing job"
+    if not isinstance(job["version"], str) or not re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", job["version"], re.A):
+        return "the version is not N.N.N"
+    if not isinstance(job["commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", job["commit"]):
+        return "the commit is not 40 hex digits"
+    if not _is_count(job["run_id"]):
+        return "the run id is not a number"
+    if type(job["phase"]) is not int or job["phase"] not in (1, 2):
+        return "the phase is not 1 or 2"
+    want_id = job_id(job["version"], job["run_id"], job["commit"])
+    if job["job_id"] != want_id:
+        return "the job id is not %s" % want_id
+    if job["phase"] == 2 and not _is_count(job["package_run"]):
+        return "the package run id is not a number"
+    if not isinstance(job["files"], list):
+        return "files is not a list"
+    want = files if job["phase"] == 1 else ["PaperPull-%s-setup.exe" % job["version"]]
+    if len(job["files"]) != len(want):
+        return "files lists %d, not %d" % (len(job["files"]), len(want))
+    for i, (f, path) in enumerate(zip(job["files"], want)):
+        if not isinstance(f, dict):
+            return "file %d is not an object" % i
+        if sorted(f) != ["path", "sha256"]:
+            return "file %d is not a path and a sha256" % i
+        if f["path"] != path:
+            return "file %d is not %s" % (i, path)
+        if not isinstance(f["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", f["sha256"]):
+            return "the sha256 of %s is not 64 hex digits" % path
+    return None
+
+
+def check_manifest(manifest, files: list, *, version: str, commit: str, run: int, ref: str) -> dict:
+    """The stage run's manifest, held to the run it came from. {path:
+    sha256} of the files to sign."""
+    if not isinstance(manifest, dict) or manifest.get("kind") != "paperpull-windows-stage":
+        raise Stop("the manifest is not a stage manifest")
+    said = {k: manifest.get(k) for k in ("version", "commit", "run_id", "ref")}
+    if said != {"version": version, "commit": commit, "run_id": run, "ref": ref}:
+        raise Stop("the manifest is for %s, and this is %s" % (
+            said, {"version": version, "commit": commit, "run_id": run, "ref": ref}))
+    listed = manifest.get("files") or []
+    if [f.get("path") for f in listed] != files:
+        raise Stop("the manifest lists other files to sign than packaging/windows_signing/files.txt")
+    staged = {f.get("path"): f.get("sha256") for f in manifest.get("stage") or []}
+    out = {}
+    for f in listed:
+        if staged.get(f["path"]) != f["sha256"]:
+            raise Stop("%s to sign is not the file the stage holds" % f["path"])
+        out[f["path"]] = f["sha256"]
+    return out
+
+
+def check_unsigned(folder: Path, want: dict) -> None:
+    """The stage run's files to sign, exactly the manifest's, by SHA-256."""
+    have = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+    if have != sorted(rel.replace("\\", "/") for rel in want):
+        raise Stop("the files to sign that came down are not the manifest's list")
+    for rel, digest in want.items():
+        if sha256_file(folder / rel.replace("\\", "/")) != digest:
+            raise Stop("%s is not the file the manifest names" % rel)
+
+
+def check_signed_files(unsigned: dict, signed: dict, pin: dict) -> dict:
+    """{name: what authenticode.check_signed found} for every file, each
+    the matching unsigned file signed as pinned. Raises Stop."""
+    if sorted(unsigned) != sorted(signed):
+        raise Stop("the signed files are not the files sent")
+    found = {}
+    for name in unsigned:
+        try:
+            found[name] = authenticode.check_signed(unsigned[name], signed[name], pin)
+        except authenticode.NotSigned as e:
+            raise Stop("%s came back wrong, %s" % (name, e))
+        found[name].update(sha256=sha256(unsigned[name]), signed_sha256=sha256(signed[name]))
+    return found
+
+
+def check_fetched(archive: bytes, job: bytes, files: list) -> dict:
+    """The signing PC's answer to fetch. {path: bytes} of the signed files,
+    once the archive holds exactly them, the job.json that was sent and
+    the status saying signed."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(archive))
+    except zipfile.BadZipFile:
+        raise Stop("the signed files did not come back as a zip")
+    names = z.namelist()
+    want = ["files/" + f.replace("\\", "/") for f in files] + ["status.json", "job.json"]
+    if sorted(names) != sorted(want) or len(set(names)) != len(names):
+        raise Stop("the signed archive holds %s, not the files sent" % ", ".join(sorted(set(names) ^ set(want))))
+    if z.read("job.json") != job:
+        raise Stop("the signed archive is for another job.json")
+    status = json.loads(z.read("status.json").decode("utf-8-sig"))
+    if status.get("state") != "signed":
+        raise Stop("the signing PC says the job is %s" % status.get("state"))
+    return {f: z.read("files/" + f.replace("\\", "/")) for f in files}
+
+
+def _zip_members(path: Path, prefix: str, unquote: bool) -> dict:
+    out = {}
+    with zipfile.ZipFile(path) as z:
+        for info in z.infolist():
+            name = urllib.parse.unquote(info.filename) if unquote else info.filename
+            if name.startswith(prefix):
+                out[name[len(prefix):]] = info.filename
+    return out
+
+
+def check_package(folder: Path, version: str, signed: dict) -> dict:
+    """The package run's files. The installer is unsigned and the zip and
+    MSIX each hold every signed file, byte for byte. {name: sha256}."""
+    names = windows_files(version)
+    sums = {}
+    for line in (folder / "package-SHA256SUMS.txt").read_text(encoding="ascii").splitlines():
+        if line.strip():
+            digest, name = line.split("  ", 1)
+            sums[name.strip()] = digest.strip()
+    if sorted(sums) != sorted(names.values()):
+        raise Stop("the package run made %s" % ", ".join(sorted(sums)))
+    have = sorted(p.name for p in folder.iterdir() if p.is_file())
+    if have != sorted(list(names.values()) + ["package-SHA256SUMS.txt"]):
+        raise Stop("the package run's files are %s" % ", ".join(have))
+    for name, digest in sums.items():
+        if sha256_file(folder / name) != digest:
+            raise Stop("%s is not the file the package run made" % name)
+    if authenticode.pe_layout((folder / names["setup"]).read_bytes())[3]:
+        raise Stop("the installer came out of the package run already signed")
+    for kind, prefix, unquote in (("zip", "PaperPull/", False), ("msix", "", True)):
+        members = _zip_members(folder / names[kind], prefix, unquote)
+        with zipfile.ZipFile(folder / names[kind]) as z:
+            for rel, digest in signed.items():
+                entry = members.get(rel.replace("\\", "/"))
+                if entry is None:
+                    raise Stop("%s holds no %s" % (names[kind], rel))
+                if sha256(z.read(entry)) != digest:
+                    raise Stop("%s in %s is not the signed file" % (rel, names[kind]))
+    return sums
+
+
+def check_record(final: Path, version: str, commit: str, ref: str = "") -> dict:
+    """The signing record tools/release.sh takes the Windows files from,
+    held to the tag's commit. A rehearsal's record passes only when its
+    branch is named. Raises Stop."""
+    ref = ref or "v" + version
+    try:
+        record = read_json(final / "record.json")
+    except (OSError, ValueError):
+        raise Stop("no readable record.json in %s" % final)
+    if record.get("kind") != "paperpull-windows-signing-record":
+        raise Stop("record.json is not a signing record")
+    if record.get("rehearsal") is not (ref != "v" + version) or record.get("ref") != ref \
+            or record.get("version") != version:
+        raise Stop("record.json is for %s at %s%s, not %s at %s" % (
+            record.get("version"), record.get("ref"), ", a rehearsal" if record.get("rehearsal") else "",
+            version, ref))
+    if record.get("commit") != commit:
+        raise Stop("record.json is for commit %s, and %s is %s" % (record.get("commit"), ref, commit))
+    names = windows_files(version)
+    files = record.get("files") or {}
+    if sorted(files) != sorted(names.values()):
+        raise Stop("record.json names %s" % ", ".join(sorted(files)))
+    sums = {}
+    for line in (final / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines():
+        if line.strip():
+            digest, name = line.split("  ", 1)
+            sums[name] = digest
+    if sums != files:
+        raise Stop("SHA256SUMS.txt and record.json disagree")
+    for name, digest in files.items():
+        if not (final / name).is_file() or sha256_file(final / name) != digest:
+            raise Stop("%s is not the file record.json names" % name)
+    return record
+
+
+def deterministic_zip(entries: dict) -> bytes:
+    """A zip of {name: bytes}, the same bytes for the same files."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(entries):
+            info = zipfile.ZipInfo(name, ZIP_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            z.writestr(info, entries[name])
+    return buf.getvalue()
+
+
+def pick_stage_run(runs: list, commit: str, ref: str) -> tuple[str, int | None]:
+    """("take", id), ("wait", id) or ("none", None) among gh's list of the
+    workflow's runs. Only a stage run, named so by the workflow, of exactly
+    this commit on this ref."""
+    mine = [r for r in runs if r.get("headSha") == commit and r.get("headBranch") == ref
+            and str(r.get("displayTitle", "")).startswith("Windows package, stage for signing job ")]
+    done = [r for r in mine if r.get("status") == "completed" and r.get("conclusion") == "success"]
+    if done:
+        return "take", max(int(r["databaseId"]) for r in done)
+    going = [r for r in mine if r.get("status") != "completed"]
+    if going:
+        return "wait", max(int(r["databaseId"]) for r in going)
+    return "none", None
+
+
+# -- the world outside ---------------------------------------------------------------
+
+class World:
+    """gh, ssh and the clock. Tests replace it."""
+
+    def gh(self, *args: str, timeout: int = 600) -> str:
+        p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+        if p.returncode != 0:
+            raise Stop("gh %s failed, %s" % (" ".join(args[:3]), (p.stderr or p.stdout).strip()[-400:]))
+        return p.stdout
+
+    def ssh(self, words: list, data: bytes = b"", timeout: int = 300) -> tuple[int, bytes]:
+        p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", SSH_HOST,
+                            HANDOFF + " " + " ".join(words)],
+                           input=data, capture_output=True, timeout=timeout)
+        if p.returncode not in (0, 2):
+            raise ConnectionError((p.stderr or b"").decode("utf-8", "replace").strip()[-400:]
+                                  or "ssh exited %d" % p.returncode)
+        return p.returncode, p.stdout
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def now(self) -> float:
+        return time.time()
+
+    def say(self, text: str) -> None:
+        print(text, flush=True)
+
+
+class Signing:
+    def __init__(self, world: World, version: str, ref: str, root: Path = HERE):
+        self.w = world
+        self.version = version
+        self.ref = ref
+        self.rehearsal = ref != "v" + version
+        self.root = root
+        self.dir = root / ".release" / "windows-signing" / (("rehearsal-" if self.rehearsal else "") + version)
+        self.pin = read_json(AGENT_SOURCE / "signer.json")
+        self.waiting_said = False
+
+    # state ---------------------------------------------------------------------
+
+    def load(self) -> dict:
+        at = self.dir / "state.json"
+        return read_json(at) if at.is_file() else {}
+
+    def save(self, state: dict) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        write_json(self.dir / "state.json", state)
+
+    # GitHub --------------------------------------------------------------------
+
+    def api(self, path: str):
+        return json.loads(self.w.gh("api", "repos/%s/%s" % (REPO, path)))
+
+    def resolve(self) -> str:
+        commit = self.api("commits/" + urllib.parse.quote(self.ref, safe=""))["sha"]
+        content = self.api("contents/VERSION?ref=" + commit)
+        said = base64.b64decode(content["content"]).decode("utf-8").strip()
+        if said != self.version:
+            raise Stop("VERSION at %s says %s, not %s" % (commit, said, self.version))
+        if not self.rehearsal:
+            local = subprocess.run(["git", "-C", str(self.root), "rev-parse", "--verify", "--quiet",
+                                    "refs/tags/%s^{commit}" % self.ref], capture_output=True, text=True)
+            if local.returncode == 0 and local.stdout.strip() != commit:
+                raise Stop("%s is %s here and %s on GitHub" % (self.ref, local.stdout.strip(), commit))
+        return commit
+
+    def check_run(self, run: int, commit: str) -> dict:
+        r = self.api("actions/runs/%d" % run)
+        if r.get("path") != WORKFLOW_PATH or r.get("head_sha") != commit or r.get("head_branch") != self.ref:
+            raise Stop("run %d is %s at %s on %s, not this workflow at %s on %s" % (
+                run, r.get("path"), r.get("head_sha"), r.get("head_branch"), commit, self.ref))
+        return r
+
+    def wait_run(self, run: int, commit: str, what: str) -> None:
+        said = False
+        while True:
+            r = self.check_run(run, commit)
+            if r.get("status") == "completed":
+                if r.get("conclusion") != "success":
+                    raise Stop("%s run %d ended %s, https://github.com/%s/actions/runs/%d"
+                               % (what, run, r.get("conclusion"), REPO, run))
+                return
+            if not said:
+                self.w.say("waiting for %s run %d, https://github.com/%s/actions/runs/%d" % (what, run, REPO, run))
+                said = True
+            self.w.sleep(30)
+
+    def runs(self, commit: str) -> list:
+        return json.loads(self.w.gh("run", "list", "-R", REPO, "--workflow", WORKFLOW, "--commit", commit,
+                                    "--limit", "50", "--json",
+                                    "databaseId,headSha,headBranch,event,status,conclusion,displayTitle"))
+
+    def dispatch(self, commit: str, title: str, *fields: str) -> int:
+        args = ["workflow", "run", WORKFLOW, "-R", REPO, "--ref", self.ref]
+        for f in fields:
+            args += ["-f", f]
+        self.w.gh(*args)
+        for _ in range(40):
+            self.w.sleep(6)
+            for r in self.runs(commit):
+                if r.get("displayTitle") == title and r.get("headSha") == commit:
+                    return int(r["databaseId"])
+        raise Stop("the run started as %r did not show up" % title)
+
+    def stage_run(self, state: dict, commit: str) -> int:
+        if state.get("stage_run"):
+            run = int(state["stage_run"])
+        else:
+            verdict, run = pick_stage_run(self.runs(commit), commit, self.ref)
+            if verdict == "none":
+                nonce = "stage-%s-%s-%d" % (self.version, commit[:12], int(self.w.now()))
+                run = self.dispatch(commit, "Windows package, stage for signing job " + nonce,
+                                    "mode=stage", "job_id=" + nonce)
+                self.w.say("started stage run %d" % run)
+        self.wait_run(run, commit, "stage")
+        if not state.get("stage_run"):
+            state["stage_run"] = run
+            self.save(state)
+        return run
+
+    # the signing PC ------------------------------------------------------------
+
+    def call(self, words: list, data: bytes = b"", timeout: int = 300) -> bytes:
+        tries = 0
+        while True:
+            try:
+                code, out = self.w.ssh(words, data, timeout)
+            except (ConnectionError, subprocess.TimeoutExpired, OSError) as e:
+                tries += 1
+                if tries >= 10:
+                    raise Stop("the signing PC did not answer %s, %s" % (words[0], e))
+                self.w.sleep(30)
+                continue
+            if code == 2:
+                try:
+                    why = json.loads(out.decode("utf-8-sig")).get("error")
+                except ValueError:
+                    why = out.decode("utf-8", "replace")[-400:]
+                raise Stop("the signing PC refused %s, %s" % (words[0], why))
+            return out
+
+    def check_agent(self) -> dict:
+        said = json.loads(self.call(["version"], timeout=120).decode("utf-8-sig"))
+        want = {name: sha256_file(AGENT_SOURCE / name) for name in AGENT_FILES}
+        have = {k: v for k, v in (said.get("agent") or {}).items() if k != "agent.sha256"}
+        if have != want:
+            raise Stop("the signing PC's agent is not this checkout's packaging/windows_signing. "
+                       "Run: python tools/windows_sign.py install-agent")
+        if said.get("task") in (None, "missing") or not said.get("signtool"):
+            raise Stop("the signing PC has no task or no signtool, %s" % said)
+        return want
+
+    def sign_phase(self, state: dict, key: str, job: dict, unsigned: dict) -> dict:
+        """Phase 1 or 2 of the job, sent, waited for, fetched and checked.
+        {path: what was found} of the signed files, saved under
+        <dir>/<key>, which a later run checks again rather than asks for."""
+        names = [f["path"] for f in job["files"]]
+        job_bytes = json.dumps(job, indent=2, sort_keys=True).encode("utf-8")
+        out_dir = self.dir / key
+        if state.get(key, {}).get("done"):
+            signed = {n: (out_dir / n.replace("\\", "/")).read_bytes() for n in names}
+            return check_signed_files(unsigned, signed, self.pin)
+        words = [job["job_id"], str(job["phase"])]
+        archive = deterministic_zip(dict({"job.json": job_bytes},
+                                         **{"files/" + n.replace("\\", "/"): unsigned[n] for n in names}))
+        answer = json.loads(self.call(["submit"] + words, base64.b64encode(archive)).decode("utf-8-sig"))
+        self.w.say("sent %d files to the signing PC as %s phase %d, %s"
+                   % (len(names), job["job_id"], job["phase"], answer.get("state")))
+        self.wait_signed(words, answer)
+        fetched = base64.b64decode(self.call(["fetch"] + words, timeout=600))
+        signed = check_fetched(fetched, job_bytes, names)
+        found = check_signed_files(unsigned, signed, self.pin)
+        for n, data in signed.items():
+            at = out_dir / n.replace("\\", "/")
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_bytes(data)
+        state[key] = {"done": True, "job": job}
+        self.save(state)
+        self.w.say("phase %d signed and checked, %d files" % (job["phase"], len(names)))
+        return found
+
+    def wait_signed(self, words: list, status: dict) -> None:
+        started = self.w.now()
+        queued_since = None
+        retried = False
+        while True:
+            state = status.get("state", "")
+            if state == "signed":
+                return
+            if state.startswith("failed:"):
+                raise Stop("the signing PC failed the job, %s" % state[len("failed:"):])
+            if state == "absent":
+                raise Stop("the signing PC has no such job")
+            if state == "waiting_for_simplysign":
+                self.waiting("SimplySign on the signing PC is not answering (%s). Sign in to SimplySign "
+                             "Desktop there; the job goes on by itself" % status.get("reason", ""), words)
+                if status.get("wait_expired"):
+                    if retried:
+                        raise StillWaiting("SimplySign did not answer within two hours. Run this again to go on")
+                    status = json.loads(self.call(["retry"] + words).decode("utf-8-sig"))
+                    retried = True
+                    continue
+            if state == "queued":
+                queued_since = queued_since or self.w.now()
+                if self.w.now() - queued_since > QUEUED_TOO_LONG and status.get("task") != "Running":
+                    self.waiting("the signing task has not started. Is the maintainer signed in on the "
+                                 "signing PC?", words)
+            else:
+                queued_since = None
+            if self.w.now() - started > WAIT_LIMIT:
+                raise StillWaiting("the signing PC did not finish within two hours. Run this again to go on")
+            self.w.sleep(POLL)
+            if state == "queued" and status.get("task") != "Running" and queued_since \
+                    and self.w.now() - queued_since > QUEUED_TOO_LONG:
+                # Starting the task again does nothing while it runs.
+                self.call(["start"] + words, timeout=120)
+            status = json.loads(self.call(["status"] + words, timeout=120).decode("utf-8-sig"))
+
+    def waiting(self, why: str, words: list) -> None:
+        if not self.waiting_said:
+            self.w.say("WAITING %s (job %s phase %s)" % (why, words[0], words[1]))
+            self.waiting_said = True
+
+    # releases ------------------------------------------------------------------
+
+    def drafts(self, name: str) -> list:
+        listed = json.loads(self.w.gh("api", "--paginate", "repos/%s/releases?per_page=100" % REPO))
+        return [r for r in listed if r.get("tag_name") == name]
+
+    def put_draft(self, name: str, commit: str, data: bytes) -> None:
+        for r in self.drafts(name):
+            if not r.get("draft"):
+                raise Stop("%s is a published release, and is never touched" % name)
+            self.w.gh("api", "-X", "DELETE", "repos/%s/releases/%d" % (REPO, r["id"]))
+        path = self.dir / "signed.zip"
+        path.write_bytes(data)
+        title = ("Signing rehearsal %s, not a release" if self.rehearsal
+                 else "Windows signing handoff %s, not a release") % self.version
+        self.w.gh("release", "create", name, "-R", REPO, "--draft", "--target", commit, "--title", title,
+                  "--notes", "Signed files for one package run. Deleted once it has run. Never published.",
+                  str(path))
+
+    def drop_draft(self, name: str) -> None:
+        for r in self.drafts(name):
+            if not r.get("draft"):
+                raise Stop("%s is a published release, and is never touched" % name)
+            self.w.gh("api", "-X", "DELETE", "repos/%s/releases/%d" % (REPO, r["id"]))
+
+    # the whole job -------------------------------------------------------------
+
+    def run(self) -> Path:
+        commit = self.resolve()
+        state = self.load()
+        if state and (state.get("commit") != commit or state.get("ref") != self.ref):
+            raise Stop("%s holds a job for %s at %s, and %s is now %s. Move it aside to start again"
+                       % (self.dir, state.get("ref"), state.get("commit"), self.ref, commit))
+        if not state:
+            state = {"version": self.version, "ref": self.ref, "commit": commit, "rehearsal": self.rehearsal}
+            self.save(state)
+        self.w.say("%s %s at %s" % ("rehearsal of" if self.rehearsal else "signing", self.ref, commit))
+        agent = self.check_agent()
+        files = fixed_files((AGENT_SOURCE / "files.txt").read_text(encoding="ascii"))
+        listed = self.api("contents/packaging/windows_signing/files.txt?ref=" + commit)
+        if fixed_files(base64.b64decode(listed["content"]).decode("ascii")) != files:
+            raise Stop("the commit's list of files to sign is not this checkout's, which the agent holds")
+
+        run = self.stage_run(state, commit)
+        unsigned_dir = self.dir / "unsigned"
+        if not (unsigned_dir / "manifest.json").is_file():
+            shutil.rmtree(unsigned_dir, ignore_errors=True)
+            self.w.gh("run", "download", str(run), "-R", REPO, "-n", "PaperPull-to-sign", "-D", str(unsigned_dir))
+        manifest = read_json(unsigned_dir / "manifest.json")
+        want = check_manifest(manifest, files, version=self.version, commit=commit, run=run, ref=self.ref)
+        check_unsigned(unsigned_dir / "files", want)
+        unsigned = {rel: (unsigned_dir / "files" / rel.replace("\\", "/")).read_bytes() for rel in files}
+        jid = job_id(self.version, run, commit)
+        job1 = {"kind": "paperpull-signing-job", "job_id": jid, "version": self.version, "commit": commit,
+                "run_id": run, "phase": 1, "files": [{"path": rel, "sha256": want[rel]} for rel in files]}
+        why = check_job(job1, files)
+        if why:
+            raise Stop(why)
+        found1 = self.sign_phase(state, "phase1", job1, unsigned)
+        signed_hashes = {rel: found1[rel]["signed_sha256"] for rel in files}
+
+        name = draft_name(self.version, run, self.rehearsal)
+        package_dir = self.dir / "package"
+        if not state.get("package_checked"):
+            if not state.get("package_run"):
+                data = deterministic_zip({rel.replace("\\", "/"): (self.dir / "phase1" / rel.replace("\\", "/")).read_bytes()
+                                          for rel in files})
+                self.put_draft(name, commit, data)
+                title = "Windows package, package for signing job " + jid
+                state["package_run"] = self.dispatch(commit, title, "mode=package", "stage_run=%d" % run,
+                                                     "signed_release=" + name, "signed_sha256=" + sha256(data),
+                                                     "job_id=" + jid)
+                state["signed_zip_sha256"] = sha256(data)
+                self.save(state)
+                self.w.say("started package run %d" % state["package_run"])
+            self.wait_run(int(state["package_run"]), commit, "package")
+            shutil.rmtree(package_dir, ignore_errors=True)
+            self.w.gh("run", "download", str(state["package_run"]), "-R", REPO, "-n",
+                      "PaperPull-signed-stage-package", "-D", str(package_dir))
+            check_package(package_dir, self.version, signed_hashes)
+            state["package_checked"] = True
+            self.save(state)
+        sums = check_package(package_dir, self.version, signed_hashes)
+        self.drop_draft(name)
+
+        names = windows_files(self.version)
+        setup = (package_dir / names["setup"]).read_bytes()
+        job2 = dict(job1, phase=2, package_run=int(state["package_run"]),
+                    files=[{"path": names["setup"], "sha256": sums[names["setup"]]}])
+        why = check_job(job2, files)
+        if why:
+            raise Stop(why)
+        found2 = self.sign_phase(state, "phase2", job2, {names["setup"]: setup})
+
+        final = self.dir / "final"
+        shutil.rmtree(final, ignore_errors=True)
+        final.mkdir(parents=True)
+        shutil.copyfile(self.dir / "phase2" / names["setup"], final / names["setup"])
+        for kind in ("zip", "msix"):
+            shutil.copyfile(package_dir / names[kind], final / names[kind])
+        digests = {n: sha256_file(final / n) for n in names.values()}
+        (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (digests[n], n) for n in sorted(digests)),
+                                              encoding="ascii")
+        record = {
+            "kind": "paperpull-windows-signing-record", "version": self.version, "ref": self.ref,
+            "rehearsal": self.rehearsal, "commit": commit, "job_id": jid, "stage_run": run,
+            "package_run": int(state["package_run"]), "signer": {k: self.pin[k] for k in ("thumbprint", "subject", "issuer")},
+            "files": digests, "signed": found1, "installer": found2[names["setup"]], "agent": agent,
+            "made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.w.now())),
+        }
+        write_json(final / "record.json", record)
+        check_record(final, self.version, commit, self.ref)
+        self.w.say("done. %s" % final)
+        for n in sorted(digests):
+            self.w.say("  %s  %s" % (digests[n], n))
+        return final
+
+
+# -- the agent -----------------------------------------------------------------------
+
+def _git_files(commit: str) -> dict:
+    out = {}
+    for name in AGENT_FILES:
+        p = subprocess.run(["git", "-C", str(HERE), "show", "%s:packaging/windows_signing/%s" % (commit, name)],
+                           capture_output=True, check=True)
+        out[name] = p.stdout
+    return out
+
+
+def _scp(local: Path, remote: str) -> None:
+    subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "-r", str(local), "%s:%s" % (SSH_HOST, remote)],
+                   check=True, timeout=300)
+
+
+def _remote(command: str, timeout: int = 300) -> subprocess.CompletedProcess:
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", SSH_HOST, command], capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def install_agent(commit: str) -> int:
+    """Copies packaging/windows_signing at a commit to the signing PC and
+    has install.ps1 check and install it."""
+    import tempfile
+    files = _git_files(commit)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "agent-incoming"
+        src.mkdir()
+        for name, data in files.items():
+            (src / name).write_bytes(data)
+        hashes = Path(tmp) / "agent-incoming.sha256"
+        hashes.write_text("".join("%s  %s\n" % (sha256(files[n]), n) for n in AGENT_FILES), encoding="ascii")
+        _remote(r'if exist "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming" rmdir /s /q '
+                r'"%LOCALAPPDATA%\PaperPull-Signing\agent-incoming"')
+        _scp(src, "AppData/Local/PaperPull-Signing/")
+        _scp(hashes, "AppData/Local/PaperPull-Signing/")
+        # install.ps1 checks every other file. It is checked here before it runs.
+        said = _remote(r'powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath '
+                       r'$env:LOCALAPPDATA\PaperPull-Signing\agent-incoming\install.ps1).Hash"')
+        if said.stdout.strip().lower() != sha256(files["install.ps1"]):
+            print("install.ps1 on the signing PC is not the one sent", file=sys.stderr)
+            return 1
+        done = _remote(r'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '
+                       r'"%LOCALAPPDATA%\PaperPull-Signing\agent-incoming\install.ps1" '
+                       r'-Source "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming" '
+                       r'-Hashes "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming.sha256"')
+        print((done.stdout + done.stderr).strip())
+        _remote(r'rmdir /s /q "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming" & '
+                r'del "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming.sha256"')
+        return done.returncode
+
+
+def test_agent() -> int:
+    """Runs the agent's job check on the signing PC against
+    packaging/windows_signing/tests/job_cases.json, as installed."""
+    tests = AGENT_SOURCE / "tests"
+    _remote(r'if not exist "%LOCALAPPDATA%\PaperPull-Signing\agent-tests" mkdir '
+            r'"%LOCALAPPDATA%\PaperPull-Signing\agent-tests"')
+    for name in ("test_validation.ps1", "job_cases.json"):
+        _scp(tests / name, "AppData/Local/PaperPull-Signing/agent-tests/")
+    done = _remote(r'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '
+                   r'"%LOCALAPPDATA%\PaperPull-Signing\agent-tests\test_validation.ps1"')
+    print((done.stdout + done.stderr).strip())
+    return done.returncode
+
+
+# -- the command ---------------------------------------------------------------------
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("sign", help="sign a version's Windows package on the signing PC")
+    s.add_argument("version")
+    s.add_argument("--ref", help="a branch to rehearse on, never released (the tag v<version> otherwise)")
+    i = sub.add_parser("install-agent", help="install packaging/windows_signing on the signing PC")
+    i.add_argument("--commit", default="HEAD")
+    sub.add_parser("test-agent", help="run the agent's job check against the shared cases on the signing PC")
+    c = sub.add_parser("check-record", help="check a signing record for tools/release.sh")
+    c.add_argument("version")
+    c.add_argument("commit")
+    c.add_argument("folder")
+    args = ap.parse_args(argv)
+
+    if args.command == "check-record":
+        try:
+            check_record(Path(args.folder), args.version, args.commit)
+        except Stop as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        return 0
+    if args.command == "install-agent":
+        return install_agent(args.commit)
+    if args.command == "test-agent":
+        return test_agent()
+
+    if not re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", args.version):
+        print("the version is N.N.N, as in VERSION", file=sys.stderr)
+        return 2
+    ref = args.ref or "v" + args.version
+    if args.ref and args.ref.startswith("v"):
+        print("--ref is for a rehearsal on a branch. A release signs its own tag, with no --ref", file=sys.stderr)
+        return 2
+    try:
+        Signing(World(), args.version, ref).run()
+    except StillWaiting as e:
+        print("still waiting, %s" % e, file=sys.stderr)
+        return 3
+    except Stop as e:
+        print("stopped, %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

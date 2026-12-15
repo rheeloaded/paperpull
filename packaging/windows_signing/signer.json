@@ -4,5 +4,5 @@
   "issuer": "CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=PL",
   "not_after": "2027-12-04",
   "timestamp_url": "http://time.certum.pl",
-  "timestamp_issuer_org": "O=Asseco Data Systems S.A., C=PL"
+  "timestamp_subject_end": ", O=Asseco Data Systems S.A., C=PL"
 }

@@ -416,9 +416,9 @@ jobs:
           SIGNED_SHA256: ${{ inputs.signed_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:STAGE_RUN -cnotmatch '^\d{1,20}$') { throw "stage_run is not a run id" }
-          if ($env:SIGNED_RELEASE -cnotmatch '^(windows-signing|signing-rehearsal)-\d+\.\d+\.\d+-\d{1,20}$') { throw "signed_release is not a signing release's name" }
-          if ($env:SIGNED_SHA256 -cnotmatch '^[0-9a-f]{64}$') { throw "signed_sha256 is not a SHA-256" }
+          if ($env:STAGE_RUN -cnotmatch '^\d{1,20}\z') { throw "stage_run is not a run id" }
+          if ($env:SIGNED_RELEASE -cnotmatch '^(windows-signing|signing-rehearsal)-\d+\.\d+\.\d+-\d{1,20}\z') { throw "signed_release is not a signing release's name" }
+          if ($env:SIGNED_SHA256 -cnotmatch '^[0-9a-f]{64}\z') { throw "signed_sha256 is not a SHA-256" }
           $repo = $env:GITHUB_REPOSITORY
           $run = gh api "repos/$repo/actions/runs/$($env:STAGE_RUN)" | ConvertFrom-Json
           if ($run.path -ne '.github/workflows/build-windows.yml') { throw "run $($env:STAGE_RUN) is $($run.path), not this workflow" }
