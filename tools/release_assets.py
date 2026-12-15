@@ -132,62 +132,22 @@ def _downloads_section(version: str) -> str:
             "source on Linux or anywhere else.\n").format(v=version)
 
 
-def outside_code(lines: list) -> list:
-    """For each line, whether it is outside a fenced code block, so an
-    example in the notes is never taken for their own Downloads heading. Fences as
-    CommonMark has them. One opens with three or more backticks or tildes
-    indented up to three spaces, a backtick one with no backtick after it,
-    and closes with the same character, at least as many, and nothing
-    after them but spaces or tabs. A fence never closed runs to the end."""
-    out, fence = [], None
-    for line in lines:
-        line = line.rstrip("\r")
-        if fence is None:
-            mark = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
-            if mark and not (mark.group(1)[0] == "`" and "`" in mark.group(2)):
-                fence = mark.group(1)
-                out.append(False)
-            else:
-                out.append(True)
-            continue
-        out.append(False)
-        close = re.fullmatch(r" {0,3}(`{3,}|~{3,})[ \t]*", line)
-        if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= len(fence):
-            fence = None
-    return out
+CODE_BLOCK = "the notes hold a code block, which this does not read. Edit them by hand"
 
 
-def downloads_span(notes_lines: list) -> tuple:
-    """(first line, line after the last) of the Downloads section, by the
-    heading's own line outside any code block, up to the next heading.
-    None when there is none."""
-    plain = outside_code(notes_lines)
-    heads = [i for i, line in enumerate(notes_lines) if plain[i] and re.fullmatch(r"## Downloads[ \t]*\r?", line)]
-    if not heads:
-        return None
-    start = heads[0] + 1
-    end = next((i for i in range(start, len(notes_lines)) if plain[i] and re.match(r"#{1,2} ", notes_lines[i])),
-               len(notes_lines))
-    return start, end
-
-
-CODE_IN_DOWNLOADS = "the Downloads section holds a code block, which this does not read. Edit the notes by hand"
-
-
-def has_code(lines: list) -> bool:
-    """Whether the lines hold a code block, a fence, a <pre> or <code> tag,
-    or a line indented four spaces that does not go on with a list item.
-    Notes like that are never read here, as where Markdown ends such a block
-    is too easily misread. A fence is three or more backticks or tildes and
-    an info string with no backtick, never a code span on a line of text."""
+def has_code(notes: str) -> bool:
+    """Whether the notes hold a code block anywhere, a fence, a <pre> or
+    <code> tag, or a line indented four spaces that does not go on with a
+    list item. Notes like that are never read here, as where Markdown ends
+    such a block is too easily misread. No release's notes have had one."""
     item = False
-    for line in lines:
+    for line in notes.split("\n"):
         body = line.rstrip("\r").expandtabs(4)
         if not body.strip():
             continue
         text = body.lstrip(" ")
         indent = len(body) - len(text)
-        if re.match(r"(`{3,}[^`]*|~{3,}.*)$", text) or re.search(r"<(pre|code)\b", body, re.I):
+        if text.startswith(("```", "~~~")) or re.search(r"<(pre|code)\b", body, re.I):
             return True
         if indent >= 4:
             if not item:
@@ -203,15 +163,14 @@ def with_downloads(notes: str, version: str) -> str:
     """The notes, ending with the Downloads section unless they have one.
     A release with no Windows files whose own Downloads section names one
     is refused (ValueError), rather than have it offer a file it lacks."""
-    # The heading's own line, never "## Downloads" said in a sentence or
-    # shown in a code block.
-    lines = notes.split("\n")
-    found = downloads_span(lines)
-    if found:
-        if has_code(lines[found[0]:found[1]]):
-            raise ValueError(CODE_IN_DOWNLOADS)
+    if has_code(notes):
+        raise ValueError(CODE_BLOCK)
+    # The heading's own line, never "## Downloads" said in a sentence.
+    heading = re.search(r"^## Downloads[ \t]*\r?$", notes, re.M)
+    if heading:
         if not windows_ships(version):
-            section = "\n".join(lines[found[0]:found[1]])
+            section = notes[heading.end():]
+            section = re.split(r"^#{1,2} ", section, maxsplit=1, flags=re.M)[0]
             windows = r"^- \*\*Windows|setup\.exe|\bPaperPull-%s\.(zip|msix)\b" % re.escape(version)
             if re.search(windows, section, re.M):
                 raise ValueError("%s ships no Windows files, and the notes' Downloads section names one. "

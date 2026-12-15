@@ -67,36 +67,33 @@ def windows_notes(notes: str, version: str) -> str:
     replaced, and the Downloads section's Windows lines in place of the one
     that said so, or before the Mac lines where there was none. Nothing
     else changes, and notes already updated come back as they are."""
+    if release_assets.has_code(notes):
+        raise Refused(release_assets.CODE_BLOCK)
     lines = notes.replace("\r\n", "\n").split("\n")
     out, said, downloads, inside = [], False, False, False
-    for line, plain in zip(lines, release_assets.outside_code(lines)):
-        if plain and re.match(r"#{1,2} ", line):
+    for line in lines:
+        if re.match(r"#{1,2} ", line):
             inside = bool(DOWNLOADS.fullmatch(line))
         if any(line.startswith(p.format(v=version)) for p in PENDING):
-            # Where a code block ends is too easily misread to leave one alone.
-            if not plain:
-                raise Refused("the notes show the Windows paragraph in a code block. Edit them by hand")
             out.append(HERE_NOW.format(v=version))
             said = True
             continue
         # Only the Downloads section's own line, never one like it elsewhere.
-        if inside and plain and line.startswith(COMING):
+        if inside and line.startswith(COMING):
             out.extend(windows_lines(version))
             downloads = True
             continue
         out.append(line)
-    # The Downloads section alone, up to the next heading, never one shown
-    # in a code block, so a Windows bullet under Troubleshooting is not one.
-    # Its Windows lines count only when they are this version's own, and
-    # any other Windows line in it, an earlier version's, is put back as
-    # this version's.
-    found = release_assets.downloads_span(out)
-    if not found:
+    heads = [i for i, line in enumerate(out) if DOWNLOADS.fullmatch(line)]
+    if not heads:
         raise Refused("the notes have no Downloads section, so where the Windows lines go is not clear")
-    start, end = found
+    # The Downloads section alone, up to the next heading, so a Windows
+    # bullet under Troubleshooting is not one. Its Windows lines count only
+    # when they are this version's own, and any other Windows line in it,
+    # an earlier version's, is put back as this version's.
+    start = heads[0] + 1
+    end = next((i for i in range(start, len(out)) if re.match(r"#{1,2} ", out[i])), len(out))
     section, want = out[start:end], windows_lines(version)
-    if release_assets.has_code(section):
-        raise Refused(release_assets.CODE_IN_DOWNLOADS)
     if not all(line in section for line in want):
         stale = [i for i, line in enumerate(section) if line.startswith("- **Windows")]
         if stale:
@@ -107,8 +104,6 @@ def windows_notes(notes: str, version: str) -> str:
             new = [""] + want + section[lead:]
         out = out[:start] + new + out[end:]
     text = "\n".join(out)
-    # All of the notes, code blocks included, as where one ends is too
-    # easily misread.
     if not said and HERE_NOW.format(v=version) not in text and "Windows installer and zip for" in text:
         raise Refused("the notes speak of the Windows files in words this does not know")
     return text
