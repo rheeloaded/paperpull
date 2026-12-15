@@ -8,6 +8,7 @@ a commit whose Tests run was red could be published once its packages
 built, and a tag pushed again from another commit could hand over an older
 run's files.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -107,6 +108,8 @@ if args[0] == "api":
     sys.exit(0)
 if args[:2] == ["run", "list"]:
     name = args[args.index("--workflow") + 1]
+    for path, text in scene.get("meanwhile", {}).items():
+        open(path, "w").write(text)
     if name in scene.get("list_fails", []):
         sys.exit(4)
     print(json.dumps(scene["runs"].get(name, [])))
@@ -118,6 +121,9 @@ if args[:2] == ["run", "download"]:
     folder = os.path.join(args[args.index("-D") + 1], "artifact")
     os.makedirs(folder, exist_ok=True)
     open(os.path.join(folder, "downloaded.txt"), "w").write(args[2])
+    for name, text in scene.get("artifacts", {}).get(args[2], {}).items():
+        with open(os.path.join(folder, name), "w", newline="") as f:
+            f.write(text)
     sys.exit(0)
 sys.exit(9)
 '''
@@ -134,11 +140,12 @@ needs_bash = pytest.mark.skipif(_bash() is None or shutil.which("git") is None,
                                 reason="needs Git's bash and git")
 
 
-def _checkout(tmp_path: Path) -> tuple[Path, str]:
-    """A checkout holding the release tools, its notes and an annotated tag."""
+def _checkout(tmp_path: Path, record: bool = True) -> tuple[Path, str]:
+    """A checkout holding the release tools, its notes and an annotated
+    tag, and the Windows signing record of the tag's commit unless not."""
     root = tmp_path / "checkout"
     (root / "tools").mkdir(parents=True)
-    for name in ("release.sh", "release_runs.py", "release_assets.py"):
+    for name in ("release.sh", "release_runs.py", "release_assets.py", "windows_sign.py", "authenticode.py"):
         shutil.copy2(REPO / "tools" / name, root / "tools" / name)
     (root / ".release").mkdir()
     (root / ".release" / "notes-9.9.9.md").write_text("notes\n", encoding="utf-8")
@@ -150,11 +157,24 @@ def _checkout(tmp_path: Path) -> tuple[Path, str]:
     subprocess.run([*git, "tag", "-a", TAG, "-m", TAG], check=True)
     sha = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True,
                          check=True).stdout.strip()
+    if record:
+        signing_record(root / ".release" / "windows-signing" / "9.9.9" / "final", "9.9.9", sha)
     return root, sha
 
 
-def _release(tmp_path, scene_for):
-    root, sha = _checkout(tmp_path)
+def signing_record(final: Path, version: str, commit: str) -> None:
+    """What tools/windows_sign.py leaves for a release, with the signing
+    PC's pin in the checkout, as test_windows_signing makes them."""
+    # Imported here, since it imports this. Its keys are shared however
+    # many times it is loaded.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_windows_signing as ws
+    ws._record(final, version=version, commit=commit)
+    ws.agent_dir(final.parents[3] / "packaging" / "windows_signing")
+
+
+def _release(tmp_path, scene_for, record=True, args=("9.9.9",)):
+    root, sha = _checkout(tmp_path, record)
     scene = scene_for(sha)
     scene.setdefault("github_tag_sha", sha)
     scene.setdefault("view", {})
@@ -168,9 +188,10 @@ def _release(tmp_path, scene_for):
     gh.chmod(0o755)
     env = dict(os.environ, GH=str(gh).replace("\\", "/"), PY=py,
                FAKE_GH_SCENE=str(tmp_path / "scene.json"), FAKE_GH_LOG=str(tmp_path / "gh.log"))
-    done = subprocess.run([_bash(), str(root / "tools" / "release.sh"), "9.9.9"], cwd=str(root),
+    done = subprocess.run([_bash(), str(root / "tools" / "release.sh"), *args], cwd=str(root),
                           env=env, capture_output=True, text=True, timeout=120)
-    calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()]
+    log = tmp_path / "gh.log"
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     return done, calls, sha
 
 
@@ -182,23 +203,59 @@ def _good(sha, **over):
     runs = {"Tests": [run(100, "Tests", sha=sha, branch="main")],
             "Windows package": [run(200, "Windows package", sha=sha)],
             "macOS package": [run(300, "macOS package", sha=sha)]}
+    # Windows comes from the signing record, never from its package run,
+    # which is listed here only to show it is never taken.
     runs.update(over)
-    return {"runs": runs}
+    return {"runs": runs, "artifacts": {"300": mac_files()}}
+
+
+def mac_files(sums=True):
+    """The Mac run's two disk images, with its own list of their checksums."""
+    dmgs = {"PaperPull-9.9.9-%s.dmg" % arch: "a %s disk image" % arch for arch in ("arm64", "x86_64")}
+    if sums:
+        dmgs["SHA256SUMS.txt"] = "".join("%s  %s\r\n" % (hashlib.sha256(text.encode()).hexdigest(), name)
+                                         for name, text in sorted(dmgs.items()))
+    return dmgs
 
 
 @needs_bash
 def test_release_sh_takes_each_run_for_the_tags_commit(tmp_path):
     done, calls, sha = _release(tmp_path, _good)
-    assert _downloads(calls) == ["200", "300"], done.stderr
+    assert _downloads(calls) == ["300"], done.stderr
     lists = [c for c in calls if c[:2] == ["run", "list"]]
-    assert [c[c.index("--workflow") + 1] for c in lists] == ["Tests", "Windows package", "macOS package"]
+    assert [c[c.index("--workflow") + 1] for c in lists] == ["Tests", "macOS package"]
     assert all(c[c.index("--commit") + 1] == sha for c in lists)
     # Each run's commit is read again by its id before its files come down.
     views = [c[2] for c in calls if c[:2] == ["run", "view"]]
-    assert views == ["100", "200", "300"]
+    assert views == ["100", "300"]
     assert not any(c[:2] == ["release", "create"] for c in calls)
-    # The stand-in downloads hold no checksums, so it stops there, unpublished.
-    assert done.returncode != 0 and "SHA256SUMS" in done.stderr
+    assert "PaperPull-9.9.9-arm64.dmg: OK" in done.stdout and "PaperPull-9.9.9-setup.exe: OK" in done.stdout
+    # The stand-in checkout holds no server files to put beside the
+    # packages, so it stops there, unpublished.
+    assert done.returncode != 0 and "v9.9.9:server" in done.stderr
+
+
+@needs_bash
+def test_release_sh_checks_each_platform_against_its_own_checksums(tmp_path):
+    """The Windows list in the signing record never stands for the Mac
+    files, so Mac files without a list of their own stop the release."""
+    def scene(sha):
+        s = _good(sha)
+        s["artifacts"] = {"300": mac_files(sums=False)}
+        return s
+    done, calls, _ = _release(tmp_path, scene)
+    assert done.returncode == 1, done.stderr
+    assert "has no checksum from the macOS package run's own SHA256SUMS.txt" in done.stderr
+    assert not any(c[0] == "release" for c in calls)
+
+    def wrong(sha):
+        s = _good(sha)
+        files = mac_files()
+        files["PaperPull-9.9.9-arm64.dmg"] = "another disk image"
+        s["artifacts"] = {"300": files}
+        return s
+    done, calls, _ = _release(tmp_path / "wrong", wrong)
+    assert done.returncode == 1 and "do not match its checksums" in done.stderr
 
 
 @needs_bash
@@ -213,8 +270,8 @@ def test_release_sh_downloads_nothing_from_a_commit_whose_tests_failed(tmp_path)
 @needs_bash
 def test_release_sh_takes_no_package_run_built_from_another_commit(tmp_path):
     done, calls, _ = _release(tmp_path, lambda sha: _good(
-        sha, **{"Windows package": [run(200, "Windows package", sha=OTHER)]}))
-    assert done.returncode == 1 and "no Windows package run" in done.stderr
+        sha, **{"macOS package": [run(300, "macOS package", sha=OTHER)]}))
+    assert done.returncode == 1 and "no macOS package run" in done.stderr
     assert _downloads(calls) == []
 
 
@@ -227,7 +284,29 @@ def test_release_sh_reads_the_run_s_commit_again_before_its_files(tmp_path):
         return s
     done, calls, _ = _release(tmp_path, scene)
     assert done.returncode == 1 and "macOS package run 300 is for " + OTHER in done.stderr
-    assert _downloads(calls) == ["200"], "the Mac run's files never came down"
+    assert _downloads(calls) == [], "the Mac run's files never came down"
+
+
+@needs_bash
+def test_release_sh_without_a_signing_record_publishes_nothing_and_never_takes_the_unsigned_run(tmp_path):
+    done, calls, _ = _release(tmp_path, _good, record=False)
+    assert done.returncode == 1
+    assert "no Windows signing record" in done.stderr and "nothing was published" in done.stderr
+    assert "windows_sign.py sign 9.9.9" in done.stderr
+    assert not any(c[:2] == ["run", "list"] for c in calls), "no run was looked at"
+    assert _downloads(calls) == [] and not any(c[0] == "release" for c in calls)
+
+
+@needs_bash
+def test_release_sh_refuses_a_suffixed_version_not_called_a_prerelease(tmp_path):
+    """It would go out with no Windows files as a stable release, and move
+    the Server image's latest tag with it."""
+    done, calls, _ = _release(tmp_path, _good, args=("9.9.9-kroger.1",))
+    assert done.returncode == 2, done.stderr
+    assert "Run it again with --prerelease" in done.stderr and "Nothing was published" in done.stderr
+    assert calls == [], "nothing was asked of GitHub"
+    done, _, _ = _release(tmp_path / "asked", _good, args=("9.9.9-kroger.1", "--prerelease"))
+    assert "--prerelease" not in done.stderr, done.stderr
 
 
 @needs_bash

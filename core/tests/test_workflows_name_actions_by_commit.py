@@ -77,7 +77,12 @@ def test_each_package_workflow_checks_the_python_it_installed():
     the build, against the version the builder names. The installed MSIX
     is asked through its interpreter DLL's version, since a program inside
     WindowsApps does not start by its path with its output read."""
+    # The MSIX is proved by packaging/prove_msix.ps1, which the build and
+    # the package from a signed stage both run.
     win = (REPO / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
+    runs = re.findall(r"^ +run: \./(ci/)?packaging/prove_msix\.ps1 *$", win, re.M)
+    assert sorted(runs) == ["", "ci/"], "the build and the package from a signed stage each run it, %s" % runs
+    win += (REPO / "packaging" / "prove_msix.ps1").read_text(encoding="utf-8")
     mac = (REPO / ".github" / "workflows" / "build-macos.yml").read_text(encoding="utf-8")
     assert "build_windows.PY_VERSION" in win and '-Filter "python3*.dll"' in win
     assert "$dll.VersionInfo.ProductVersion" in win

@@ -937,9 +937,64 @@ def test_near_misses_of_each_accepted_signer_are_refused(name):
 
 
 def test_the_accepted_signers_are_held_in_one_place():
-    assert sorted(re.match(r"^\^CN=(.+?), O=", p.pattern).group(1) for p in updater._SIGNERS) == sorted(SIGNER_NAMES)
-    for name, pattern in zip(SIGNER_NAMES, updater._SIGNERS):
+    assert sorted(re.match(r"^\^CN=(.+?), O=", p.pattern).group(1) for p, _ in updater._SIGNERS) == sorted(SIGNER_NAMES)
+    for name, (pattern, _) in zip(SIGNER_NAMES, updater._SIGNERS):
         assert pattern.pattern == r"^CN=%s, O=%s, .*, C=US$" % (name, name)
+
+
+# -- which issuer, for which signer --------------------------------------------
+#
+# TNE Enterprises LLC signs with a Certum certificate held in SimplySign
+# (tools/windows_sign.py), from Certum's 2021 code signing intermediate.
+# That issuer is accepted for the company alone. The maintainer's own
+# signature, the other name in _SIGNERS, is accepted only from Microsoft's
+# intermediates, as before.
+
+CERTUM = "CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=PL"
+TNE = _subject("TNE Enterprises LLC", rest="L=Richmond, S=Virginia, C=US")
+
+
+def test_the_company_s_certum_signature_is_the_publishers():
+    assert updater.signed_by_publisher(dict(PUBLISHER, subject=TNE, issuer=CERTUM))
+    assert updater.signed_by_publisher(dict(PUBLISHER, subject=TNE))     # and Microsoft's still
+
+
+def test_a_certum_signature_is_the_publishers_only_for_the_company():
+    for name in SIGNER_NAMES:
+        if name != "TNE Enterprises LLC":
+            assert not updater.signed_by_publisher(dict(PUBLISHER, subject=_subject(name), issuer=CERTUM)), name
+    for subject in _near_misses("TNE Enterprises LLC"):
+        assert not updater.signed_by_publisher(dict(PUBLISHER, subject=subject, issuer=CERTUM)), subject
+
+
+CERTUM_NEAR_MISSES = (
+    "CN=Certum Code Signing 2021 CA, O=Asseco Data Systems SXA., C=PL",       # the dots are dots
+    "CN=Certum Code Signing 2022 CA, O=Asseco Data Systems S.A., C=PL",
+    "CN=Certum Code Signing CA, O=Asseco Data Systems S.A., C=PL",
+    "CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=US",
+    "CN=Certum Code Signing 2021 CA, O=Evil, C=PL",
+    "CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=PL, O=Evil",
+    "CN=Certum Code Signing 2021 CA Evil, O=Asseco Data Systems S.A., C=PL",
+    "CN=Certum Timestamping 2021 CA, O=Asseco Data Systems S.A., C=PL",
+    "CN=Certum Trusted Network CA 2, O=Unizeto Technologies S.A., OU=Certum Certification Authority, C=PL",
+    "cn=certum code signing 2021 ca, o=asseco data systems s.a., c=pl",
+    "O=Asseco Data Systems S.A., CN=Certum Code Signing 2021 CA, C=PL",
+    " " + CERTUM,
+)
+
+
+@pytest.mark.parametrize("issuer", CERTUM_NEAR_MISSES)
+def test_near_misses_of_the_certum_issuer_are_refused(issuer):
+    assert not updater.signed_by_publisher(dict(PUBLISHER, subject=TNE, issuer=issuer))
+
+
+def test_the_signing_pc_signs_as_a_publisher_the_update_check_accepts():
+    """packaging/windows_signing/signer.json pins the certificate the
+    signing PC signs with. A release signed by it must be one a copy with
+    this check takes as the publisher's."""
+    pin = json.loads((REPO_ROOT / "packaging" / "windows_signing" / "signer.json").read_text(encoding="utf-8"))
+    assert pin["issuer"] == CERTUM
+    assert updater.signed_by_publisher(dict(PUBLISHER, subject=pin["subject"], issuer=pin["issuer"]))
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -958,31 +1013,37 @@ def _tracked_files():
             yield rel
 
 
+# The issuers' own names, which are not publishers.
+ISSUER_ORGS = ("Microsoft Corporation", "Asseco Data Systems S.A.", "Asseco Data Systems S\\.A\\.")
+
+
 def test_every_place_that_checks_the_signer_accepts_the_same_two():
     """A census of the repository, tests left out. Every file that spells
     out a publisher's certificate subject, or reads a signer at all, names
-    either no publisher or exactly the two this check accepts. The scripts
-    the panel starts name none, and the one that runs the installer is
-    handed the panel's own list."""
+    either no publisher or exactly the two this check accepts. The one
+    exception is the signing PC's pin, which names the company alone, and
+    which the check accepts (above). The scripts the panel starts name
+    none, and the one that runs the installer is handed the panel's own
+    list."""
     pinned, readers = {}, {}
     for rel in _tracked_files():
         try:
             text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        names = {cn.strip() for cn, o in _PINNED.findall(text) if o.strip() != "Microsoft Corporation"}
+        names = {cn.strip() for cn, o in _PINNED.findall(text) if o.strip() not in ISSUER_ORGS}
         if names:
             pinned[rel] = names
         if "SignerCertificate" in text or "Get-AuthenticodeSignature" in text:
             readers[rel] = {n for n in SIGNER_NAMES if n in text} | names
-    assert pinned == {"gui/updater.py": set(SIGNER_NAMES)}
+    assert pinned == {"gui/updater.py": set(SIGNER_NAMES),
+                      "packaging/windows_signing/signer.json": {"TNE Enterprises LLC"}}
     for rel, names in readers.items():
         assert names in (set(), set(SIGNER_NAMES)), (rel, names)
     for script in (updater.INSTALL_PS, updater._SIGNATURE_PS):
         assert "CN=" not in script and not [n for n in SIGNER_NAMES if n in script]
     assert updater._signer_env() == {
-        "PAPERPULL_UPDATE_SIGNERS": "\n".join(p.pattern for p in updater._SIGNERS),
-        "PAPERPULL_UPDATE_ISSUER": updater._ISSUER.pattern}
+        "PAPERPULL_UPDATE_SIGNERS": "\n".join("%s\t%s" % (p.pattern, i.pattern) for p, i in updater._SIGNERS)}
 
 
 def test_the_install_script_is_handed_the_panels_own_signers(tmp_path, monkeypatch):
@@ -993,9 +1054,10 @@ def test_the_install_script_is_handed_the_panels_own_signers(tmp_path, monkeypat
     _Started.seen.clear()
     updater.start_installer(folder, setup, sha, "0.61.0", pid=4242)
     env = _Started.seen[-1]
-    assert env["PAPERPULL_UPDATE_SIGNERS"].split("\n") == [p.pattern for p in updater._SIGNERS]
-    assert env["PAPERPULL_UPDATE_ISSUER"] == updater._ISSUER.pattern
-    assert "'SIGNERS', 'ISSUER'" in updater.INSTALL_PS     # read, then removed like the rest
+    assert [line.split("\t") for line in env["PAPERPULL_UPDATE_SIGNERS"].split("\n")] == [
+        [p.pattern, i.pattern] for p, i in updater._SIGNERS]
+    assert "PAPERPULL_UPDATE_ISSUER" not in env
+    assert "'STARTED', 'SIGNERS', 'WAIT'" in updater.INSTALL_PS     # read, then removed like the rest
 
 
 _JUDGE = r"""
@@ -1019,9 +1081,9 @@ def test_the_install_script_judges_a_signature_as_the_panel_does(tmp_path):
     signers, answers as signed_by_publisher and the version check do, for
     each accepted signer, each near miss, and each other way a signature
     can fail. The file it reads says no version, as a plain file does."""
-    read = "\n".join(re.findall(r"^\$(?:signers|issuer) = .*$", updater.INSTALL_PS, re.M))
+    read = "\n".join(re.findall(r"^\$signers = .*$", updater.INSTALL_PS, re.M))
     publisher = re.search(r"^function Publisher\b.*?^}$", updater.INSTALL_PS, re.M | re.S)
-    assert read.count("\n") == 1 and publisher
+    assert read.count("\n") == 0 and read and publisher
     cases = []
     for name in SIGNER_NAMES:
         for subject in [_subject(name)] + _near_misses(name):
@@ -1030,8 +1092,12 @@ def test_the_install_script_judges_a_signature_as_the_panel_does(tmp_path):
                    {"issuer": "CN=Microsoft ID Verified CS AOC CA 04, O=Evil, C=US"},
                    {"issuer": "CN=Microsoft ID Verified CS EOC CA 01, O=Microsoft Corporation, C=US"},
                    {"issuer": "cn=microsoft id verified cs eoc ca 01, o=microsoft corporation, c=us"},
+                   {"issuer": CERTUM},
                    {"want": "0.61.0"}):
         cases.append(dict(dict(PUBLISHER, want=""), **change))
+    cases.append(dict(PUBLISHER, subject=TNE, issuer=CERTUM, want=""))
+    for issuer in CERTUM_NEAR_MISSES:
+        cases.append(dict(PUBLISHER, subject=TNE, issuer=issuer, want=""))
     for case in cases:
         case["version"] = ""
     checked = tmp_path / "checked.exe"
@@ -1046,7 +1112,7 @@ def test_the_install_script_judges_a_signature_as_the_panel_does(tmp_path):
     for case, answer in zip(cases, said):
         panel = updater.signed_by_publisher(case) and str(case["version"]).strip() == case["want"]
         assert answer == str(panel), case
-    assert said.count("True") == len(SIGNER_NAMES) + 1
+    assert said.count("True") == len(SIGNER_NAMES) + 2
 
 
 def _installer(where, body=b"installer"):
