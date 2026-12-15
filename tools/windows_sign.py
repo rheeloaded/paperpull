@@ -476,6 +476,7 @@ class Signing:
                 tries += 1
                 if tries >= 10:
                     raise Stop("the signing PC did not answer %s, %s" % (words[0], e))
+                self.w.say("the signing PC did not answer %s (%s), trying again" % (words[0], e))
                 self.w.sleep(30)
                 continue
             if code == 2:
