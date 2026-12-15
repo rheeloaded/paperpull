@@ -308,3 +308,50 @@ def test_a_windows_bullet_outside_downloads_does_not_stand_for_the_download_line
     assert all(line in downloads for line in rw.windows_lines("0.74.0")), new
     assert new.count("- **Windows**, if SmartScreen warns") == 1
     assert rw.windows_notes(new, "0.74.0") == new, "running it again changes nothing"
+
+
+def test_notes_never_name_an_installer_taken_away_while_the_zip_went_up(tmp_path, monkeypatch):
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    real = gh.__call__
+
+    def removing(*args):
+        out = real(*args)
+        if args[:2] == ("release", "upload") and "PaperPull-0.74.0.zip#" in args[5]:
+            gh.release["assets"] = [a for a in gh.release["assets"] if a["name"] != "PaperPull-0.74.0-setup.exe"]
+        return out
+    with pytest.raises(rw.Partly, match="PaperPull-0.74.0-setup.exe is no longer on the release"):
+        rw.attach("0.74.0", removing)
+    assert gh.release["body"] == SHORTLY.format(v="0.74.0")
+    assert not any(c[:2] == ["release", "edit"] for c in gh.calls)
+
+    gh.release["assets"].append({"name": "PaperPull-0.74.0-setup.exe", "size": 1, "id": 98,
+                                 "digest": "sha256:" + "0" * 64})
+    with pytest.raises(rw.Refused, match="not the signed one"):
+        rw.attach("0.74.0", gh)
+
+
+def test_a_notes_edit_that_timed_out_after_github_saved_it_is_reported_done(tmp_path, monkeypatch, capsys):
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    real = gh.__call__
+
+    def saved_then_timed_out(*args):
+        out = real(*args)
+        if args[:2] == ("release", "edit"):
+            raise subprocess.TimeoutExpired(["gh"], 1800)
+        return out
+    rw.attach("0.74.0", saved_then_timed_out)
+    out = capsys.readouterr().out
+    assert "the notes were changed, though gh said" in out and "done." in out
+    assert gh.release["body"] == rw.windows_notes(SHORTLY.format(v="0.74.0"), "0.74.0")
+
+
+def test_a_coming_shortly_line_outside_downloads_is_left_where_it_is():
+    coming = rw.COMING
+    notes = ("Five new apps.\n\n## Troubleshooting\n\n%s\n\n## Downloads\n\n- **Mac**, x\n" % coming)
+    new = rw.windows_notes(notes, "0.74.0")
+    troubleshooting, downloads = new.split("## Downloads", 1)
+    assert coming in troubleshooting and coming not in downloads
+    assert all(line in downloads for line in rw.windows_lines("0.74.0"))
+    assert rw.windows_notes(new, "0.74.0") == new

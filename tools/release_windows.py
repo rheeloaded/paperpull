@@ -68,13 +68,16 @@ def windows_notes(notes: str, version: str) -> str:
     that said so, or before the Mac lines where there was none. Nothing
     else changes, and notes already updated come back as they are."""
     lines = notes.replace("\r\n", "\n").split("\n")
-    out, said, downloads = [], False, False
+    out, said, downloads, inside = [], False, False, False
     for line in lines:
+        if re.match(r"#{1,2} ", line):
+            inside = bool(DOWNLOADS.fullmatch(line))
         if any(line.startswith(p.format(v=version)) for p in PENDING):
             out.append(HERE_NOW.format(v=version))
             said = True
             continue
-        if line.startswith(COMING):
+        # Only the Downloads section's own line, never one like it elsewhere.
+        if inside and line.startswith(COMING):
             out.extend(windows_lines(version))
             downloads = True
             continue
@@ -158,7 +161,8 @@ def prepare(version: str, gh=gh) -> dict:
             files.append((final / name, release_assets.label(name, version)))
     notes = (release.get("body") or "").replace("\r\n", "\n")
     return {"tag": tag, "sha": sha, "final": final, "release": release, "notes": notes,
-            "new_notes": windows_notes(notes, version), "files": files, "already": already}
+            "new_notes": windows_notes(notes, version), "files": files, "already": already,
+            "hashes": {names[kind]: record["files"][names[kind]] for kind in ("setup", "zip")}}
 
 
 def show(plan: dict) -> None:
@@ -223,10 +227,19 @@ def attach(version: str, gh=gh) -> None:
             if others(after.get("assets", []), version) != before:
                 raise stopped("the release's other files changed while %s went up. Look at it now" % path.name)
 
-        # The notes as they are now, which someone may have edited meanwhile.
+        # Both Windows files, as they are now, by their SHA-256, so notes that
+        # name them never go out after one was taken away meanwhile. And the
+        # notes as they are now, which someone may have edited meanwhile.
         # GitHub's release edit cannot be made conditional on what it replaces,
         # so an edit saved between this read and the edit below is still lost.
-        body = (look().get("body") or "").replace("\r\n", "\n")
+        now = look()
+        there = {a["name"]: a for a in now.get("assets", [])}
+        for name, digest in plan["hashes"].items():
+            if name not in there:
+                raise stopped("%s is no longer on the release, so the notes were left alone" % name)
+            if asset_sha256(there[name], tag, gh) != digest:
+                raise stopped("%s on the release is not the signed one now, so the notes were left alone" % name)
+        body = (now.get("body") or "").replace("\r\n", "\n")
         if body == plan["new_notes"]:
             print("the notes say so already")
         elif body != plan["notes"]:
@@ -238,7 +251,11 @@ def attach(version: str, gh=gh) -> None:
             try:
                 gh("release", "edit", tag, "-R", REPO, "--notes-file", str(notes_file))
             except (Exception, KeyboardInterrupt) as e:
-                raise stopped("the notes were not changed, %s" % said(e))
+                # GitHub may have saved it and only the answer was lost.
+                if (look().get("body") or "").replace("\r\n", "\n") == plan["new_notes"]:
+                    print("the notes were changed, though gh said %s" % said(e))
+                else:
+                    raise stopped("the notes were not changed, %s" % said(e))
     except Partly:
         raise
     except (Exception, KeyboardInterrupt) as e:

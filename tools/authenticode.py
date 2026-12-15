@@ -70,6 +70,64 @@ def pe_layout(data: bytes) -> tuple[int, int, int, int]:
     return opt + 64, entry, _u32(data, entry), _u32(data, entry + 4)
 
 
+def product_version(data: bytes) -> str:
+    """The ProductVersion a program's version resource names, as Windows
+    shows it in the file's properties. Raises NotSigned when there is none.
+    The resource is inside what the signature covers."""
+    checksum, entry, _, _ = pe_layout(data)
+    pe = _u32(data, 0x3C)
+    opt = pe + 24
+    dirs = entry - 4 * 8
+    sections_at = opt + _u16(data, pe + 20)
+    sections = [(_u32(data, at + 12), max(_u32(data, at + 8), _u32(data, at + 16)), _u32(data, at + 20))
+                for at in range(sections_at, sections_at + 40 * _u16(data, pe + 6), 40)]
+
+    def offset(rva: int, size: int) -> int:
+        for start, length, raw in sections:
+            if start <= rva and rva + size <= start + length:
+                at = raw + rva - start
+                if at + size <= len(data):
+                    return at
+        raise NotSigned("a version resource outside the program")
+
+    root_rva, root_size = _u32(data, dirs + 2 * 8), _u32(data, dirs + 2 * 8 + 4)
+    if not root_rva or not root_size:
+        raise NotSigned("the program has no resources, so no version")
+    root = offset(root_rva, root_size)
+
+    def entries(at: int) -> list:
+        count = _u16(data, at + 12) + _u16(data, at + 14)
+        if at + 16 + 8 * count > len(data):
+            raise NotSigned("a version resource that does not fit")
+        return [(_u32(data, e), _u32(data, e + 4)) for e in range(at + 16, at + 16 + 8 * count, 8)]
+
+    def first_below(at: int, name: int = None) -> int:
+        for ident, target in entries(at):
+            if name is None or ident == name:
+                return target
+        raise NotSigned("the program has no version resource")
+
+    level = first_below(root, 16)          # RT_VERSION
+    for _ in range(2):                     # its name, then its language
+        if not level & 0x80000000:
+            raise NotSigned("a version resource of a shape this does not read")
+        level = first_below(root + (level & 0x7FFFFFFF))
+    if level & 0x80000000 or root + level + 16 > len(data):
+        raise NotSigned("a version resource of a shape this does not read")
+    rva, size = _u32(data, root + level), _u32(data, root + level + 4)
+    blob = data[offset(rva, size):][:size]
+    key = "ProductVersion\0".encode("utf-16-le")
+    found = blob.find(key)
+    if found < 0:
+        raise NotSigned("the version resource names no ProductVersion")
+    at = found + len(key)
+    at += -at % 4                          # the value starts on four bytes
+    end = at
+    while end + 1 < len(blob) and blob[end:end + 2] != b"\0\0":
+        end += 2
+    return blob[at:end].decode("utf-16-le", "replace").strip()
+
+
 def _without_signature(data: bytes) -> tuple[bytes, int, int]:
     """The file with its checksum and certificate table entry zeroed and
     the table cut off, with the table's offset and size."""

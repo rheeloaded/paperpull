@@ -22,6 +22,7 @@ went out without one would point people at a file it does not have.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -132,8 +133,17 @@ def _downloads_section(version: str) -> str:
 
 
 def with_downloads(notes: str, version: str) -> str:
-    """The notes, ending with the Downloads section unless they have one."""
+    """The notes, ending with the Downloads section unless they have one.
+    A release with no Windows files whose own Downloads section names one
+    is refused (ValueError), rather than have it offer a file it lacks."""
     if "## Downloads" in notes:
+        if not windows_ships(version):
+            section = notes.split("## Downloads", 1)[1]
+            section = re.split(r"^#{1,2} ", section, maxsplit=1, flags=re.M)[0]
+            windows = r"^- \*\*Windows|setup\.exe|\bPaperPull-%s\.(zip|msix)\b" % re.escape(version)
+            if re.search(windows, section, re.M):
+                raise ValueError("%s ships no Windows files, and the notes' Downloads section names one. "
+                                 "Take the Windows lines out of it" % version)
         return notes
     return notes.rstrip("\n") + "\n\n" + downloads_section(version)
 
@@ -146,7 +156,12 @@ def main(argv=None) -> int:
         print(label(args[1], args[2]))
     elif len(args) == 4 and args[0] == "notes":
         notes = Path(args[2]).read_text(encoding="utf-8")
-        Path(args[3]).write_text(with_downloads(notes, args[1]), encoding="utf-8", newline="\n")
+        try:
+            text = with_downloads(notes, args[1])
+        except ValueError as e:
+            print("%s. Nothing was published." % e, file=sys.stderr)
+            return 1
+        Path(args[3]).write_text(text, encoding="utf-8", newline="\n")
     elif len(args) == 3 and args[0] == "assets":
         gone = missing_files(args[1], args[2])
         if gone:

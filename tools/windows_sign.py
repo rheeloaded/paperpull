@@ -350,6 +350,9 @@ def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsa
             version, ref))
     if record.get("commit") != commit:
         raise Stop("record.json is for commit %s, and %s is %s" % (record.get("commit"), ref, commit))
+    if not rehearsal and record.get("workflow_ref") != "main":
+        raise Stop("record.json was made by the workflow on %s, not main, so it is a rehearsal"
+                   % record.get("workflow_ref"))
     names = windows_files(version)
     files = record.get("files") or {}
     if sorted(files) != sorted(names.values()):
@@ -377,24 +380,32 @@ def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsa
     _evidence(setup, record.get("installer"), pin)
     if record["installer"]["signed_sha256"] != files[setup]:
         raise Stop("record.json's installer evidence is for another file than %s" % setup)
-    _check_zip(final / names["zip"], version, {name: signed[name]["signed_sha256"] for name in listed})
     try:
         import authenticode
     except ImportError as e:
-        raise Stop("the installer's signature cannot be checked without cryptography (%s). Install it for "
+        raise Stop("the signatures cannot be checked without cryptography (%s). Install it for "
                    "this Python, pip install cryptography, and run this again" % e)
+    _check_zip(final / names["zip"], version, signed, pin)
+    installer = (final / setup).read_bytes()
     try:
-        found = authenticode.check_signature((final / setup).read_bytes(), pin)
+        found = authenticode.check_signature(installer, pin)
+        said = authenticode.product_version(installer)
     except authenticode.NotSigned as e:
         raise Stop("%s is not signed as pinned, %s" % (setup, e))
     if found["timestamp"] != record["installer"]["timestamp"]:
         raise Stop("%s carries another timestamp than record.json says" % setup)
+    # Its own signed version resource, which the updater holds it to as well,
+    # so an installer of another version renamed is never taken.
+    if said != version:
+        raise Stop("%s says it is version %s, not %s" % (setup, said, version))
     return record
 
 
-def _check_zip(path: Path, version: str, signed: dict) -> None:
+def _check_zip(path: Path, version: str, signed: dict, pin: dict) -> None:
     """The portable zip holds each signed file as the record says it was
-    signed, and is this version's."""
+    signed, each signed as pinned and timestamped when read from the zip
+    itself, and is this version's."""
+    import authenticode
     try:
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
@@ -405,8 +416,15 @@ def _check_zip(path: Path, version: str, signed: dict) -> None:
                 entry = members.get(rel.replace("\\", "/"))
                 if entry is None:
                     raise Stop("%s holds no %s" % (path.name, rel))
-                if sha256(z.read(entry)) != digest:
+                data = z.read(entry)
+                if sha256(data) != digest["signed_sha256"]:
                     raise Stop("%s in %s is not the file record.json says was signed" % (rel, path.name))
+                try:
+                    found = authenticode.check_signature(data, pin)
+                except authenticode.NotSigned as e:
+                    raise Stop("%s in %s is not signed as pinned, %s" % (rel, path.name, e))
+                if found["timestamp"] != digest["timestamp"]:
+                    raise Stop("%s in %s carries another timestamp than record.json says" % (rel, path.name))
             if "VERSION" not in members or z.read(members["VERSION"]).decode("utf-8", "replace").strip() != version:
                 raise Stop("%s is not %s by its VERSION" % (path.name, version))
     except (zipfile.BadZipFile, OSError) as e:
@@ -490,8 +508,8 @@ class World:
                             HANDOFF + " " + " ".join(words)],
                            input=data, capture_output=True, timeout=timeout)
         if p.returncode not in (0, 2):
-            raise ConnectionError((p.stderr or b"").decode("utf-8", "replace").strip()[-400:]
-                                  or "ssh exited %d" % p.returncode)
+            said = (p.stderr or b"").decode("utf-8", "replace").strip()[-400:]
+            raise ConnectionError(ssh_redact(said, ssh_names()) or "ssh exited %d" % p.returncode)
         return p.returncode, p.stdout
 
     def sleep(self, seconds: float) -> None:
@@ -534,8 +552,8 @@ class Signing:
     """One version's signing. ref is what is built, the tag v<version> for a
     release, an earlier release's included. The workflow's runs are started
     on workflow_ref, main unless it is a rehearsal of the workflow itself,
-    and build ref with ref's own code. A rehearsal is anything but the tag,
-    or the tag when asked, and is never released."""
+    and build ref with ref's own code. A rehearsal is anything but the tag
+    built by main's workflow, or the tag when asked, and is never released."""
 
     def __init__(self, world: World, version: str, ref: str, root: Path = HERE,
                  workflow_ref: str = "main", rehearsal: bool = False):
@@ -543,7 +561,9 @@ class Signing:
         self.version = version
         self.ref = ref
         self.workflow_ref = workflow_ref
-        self.rehearsal = rehearsal or ref != "v" + version
+        # Another branch's workflow builds with packaging steps nobody has
+        # reviewed onto main, so what it makes is a rehearsal, whatever ref.
+        self.rehearsal = rehearsal or ref != "v" + version or workflow_ref != "main"
         self.root = root
         self.dir = root / ".release" / "windows-signing" / (("rehearsal-" if self.rehearsal else "") + version)
         self.pin = read_json(AGENT_SOURCE / "signer.json")
@@ -668,6 +688,13 @@ class Signing:
         if state.get("stage_run"):
             run = int(state["stage_run"])
             self.wait_run(run, "stage")
+            # The package run builds from this stage's files at GitHub. Gone,
+            # no package run can, and the files signed so far are this
+            # stage's, so the job starts over rather than fail every retry.
+            if not state.get("package_checked") and not self.has_files_to_sign(run, "PaperPull-stage"):
+                raise Stop("stage run %d's files have expired at GitHub, and the files signed so far are that "
+                           "stage's. Move %s aside and run this again to start over"
+                           % (run, shown(self.dir, self.root)))
             return run
         verdict, run = pick_stage_run(self.runs(), self.ref, self.workflow_ref)
         built = None
@@ -702,9 +729,12 @@ class Signing:
             raise Stop("stage run %d has no files to sign" % run)
         raise Stop("stage run %d built %s, not %s" % (run, built, commit))
 
-    def has_files_to_sign(self, run: int) -> bool:
+    def has_files_to_sign(self, run: int, *also: str) -> bool:
+        """Whether the stage run's files to sign, and any other of its
+        artifacts named, are still at GitHub."""
         listed = self.api("actions/runs/%d/artifacts?per_page=100" % run).get("artifacts") or []
-        return any(a.get("name") == "PaperPull-to-sign" and not a.get("expired") for a in listed)
+        kept = {a.get("name") for a in listed if not a.get("expired")}
+        return {"PaperPull-to-sign", *also} <= kept
 
     # the signing PC ------------------------------------------------------------
 
@@ -985,13 +1015,53 @@ def agent_files(commit: str) -> dict:
 
 
 def _scp(local: Path, remote: str) -> None:
-    subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "-r", str(local), "%s:%s" % (SSH_HOST, remote)],
-                   check=True, timeout=300)
+    p = subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "-r", str(local), "%s:%s" % (SSH_HOST, remote)],
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        raise Stop("copying %s to the signing PC failed, %s" % (local.name, redact(p.stderr.strip()[-400:], {})))
 
 
 def _remote(command: str, timeout: int = 300) -> subprocess.CompletedProcess:
     return subprocess.run(["ssh", "-o", "BatchMode=yes", SSH_HOST, command], capture_output=True,
                           text=True, timeout=timeout)
+
+
+_SSH_NAMES = []
+
+
+def ssh_names() -> dict:
+    """The signing PC's account, host name and address as ssh resolves
+    SSH_HOST, only to keep them out of what is said. Read once."""
+    if not _SSH_NAMES:
+        names = {"alias": SSH_HOST}
+        try:
+            p = subprocess.run(["ssh", "-G", SSH_HOST], capture_output=True, text=True, timeout=30)
+            for line in p.stdout.splitlines():
+                key, _, value = line.partition(" ")
+                if key in ("user", "hostname") and value.strip():
+                    names[key] = value.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        _SSH_NAMES.append(names)
+    return _SSH_NAMES[0]
+
+
+def ssh_redact(text: str, names: dict) -> str:
+    """ssh's own words with the account, the host and any address in them
+    as placeholders, so a failed connection can be said and sent to the
+    notifier."""
+    pairs = sorted(((names.get(k) or "", holder) for k, holder in
+                    (("hostname", "<host>"), ("alias", "<host>"), ("user", "<account>"))),
+                   key=lambda p: -len(p[0]))
+    for value, holder in pairs:
+        if len(value) > 1:
+            text = re.sub(r"(?<![\w.-])%s(?![\w-])" % re.escape(value), holder, text, flags=re.I)
+    text = re.sub(r"[^\s@'\"]+@(?=[^\s@'\"]+)", "<account>@", text)
+    text = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "<address>", text)
+    # An IPv6 address, never a time of day, which has two colons only.
+    text = re.sub(r"(?i)(?<![\w:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?![\w:])",
+                  lambda m: "<address>" if m.group().count(":") >= 4 or "::" in m.group() else m.group(), text)
+    return re.sub(r"(?i)\b[\w-]+(?:\.[\w-]+)*\.(?:ts\.net|local|lan|home|internal)\b", "<host>", text)
 
 
 def redact(text: str, private: dict) -> str:
@@ -1013,7 +1083,9 @@ def redact(text: str, private: dict) -> str:
     # Longest first, so a computer name holding the account's is put whole.
     for value, holder in sorted(pairs, key=lambda p: -len(p[0])):
         text = re.sub(re.escape(value), lambda _: holder, text, flags=re.I)
-    return re.sub(r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|]+", "%USERPROFILE%", text)
+    # Up to the next separator, so a profile named with a space is put whole.
+    text = re.sub(r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\r\n\"'<>|:]+", "%USERPROFILE%", text)
+    return ssh_redact(text, ssh_names())
 
 
 def _private() -> dict:
@@ -1122,10 +1194,15 @@ def main(argv=None) -> int:
             print(str(e), file=sys.stderr)
             return 1
         return 0
-    if args.command == "install-agent":
-        return install_agent(args.commit)
-    if args.command == "test-agent":
-        return test_agent()
+    if args.command in ("install-agent", "test-agent"):
+        try:
+            return install_agent(args.commit) if args.command == "install-agent" else test_agent()
+        except Stop as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        except subprocess.TimeoutExpired:
+            print("the signing PC did not answer in time", file=sys.stderr)
+            return 1
 
     if not re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", args.version):
         print("the version is N.N.N, as in VERSION", file=sys.stderr)

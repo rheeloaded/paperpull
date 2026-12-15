@@ -10,6 +10,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 
@@ -172,3 +174,15 @@ def test_a_suffixed_prerelease_ships_mac_and_server_only():
     assert "Windows" not in section and "- **Mac**" in section and "- **PaperPull Server**" in section
     assert "- **Windows**" in release_assets.downloads_section("0.31.0")
     assert release_assets.release_files("0.31.0")[:2] == ["PaperPull-0.31.0-setup.exe", "PaperPull-0.31.0.zip"]
+
+
+def test_a_suffixed_prereleases_own_downloads_section_may_not_name_windows():
+    v = "0.31.0-kroger.1"
+    mine = "Notes.\n\n## Downloads\n\n- **Mac**, x\n- **Server**, PaperPull-Server-%s.zip\n" % v
+    assert release_assets.with_downloads(mine, v) == mine
+    for line in ("- **Windows**, PaperPull-%s-setup.exe" % v, "- the zip, PaperPull-%s.zip" % v):
+        with pytest.raises(ValueError, match="ships no Windows files"):
+            release_assets.with_downloads(mine + line + "\n", v)
+    later = mine + "\n## Known issues\n\n- **Windows** users of 0.30 should update first.\n"
+    assert release_assets.with_downloads(later, v) == later, "only the Downloads section counts"
+    assert "- **Windows" in release_assets.with_downloads(mine.replace(v, "0.31.0") + "- **Windows**, x\n", "0.31.0")

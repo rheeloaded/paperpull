@@ -8,6 +8,7 @@ a commit whose Tests run was red could be published once its packages
 built, and a tag pushed again from another commit could hand over an older
 run's files.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -118,6 +119,9 @@ if args[:2] == ["run", "download"]:
     folder = os.path.join(args[args.index("-D") + 1], "artifact")
     os.makedirs(folder, exist_ok=True)
     open(os.path.join(folder, "downloaded.txt"), "w").write(args[2])
+    for name, text in scene.get("artifacts", {}).get(args[2], {}).items():
+        with open(os.path.join(folder, name), "w", newline="") as f:
+            f.write(text)
     sys.exit(0)
 sys.exit(9)
 '''
@@ -159,13 +163,10 @@ def _checkout(tmp_path: Path, record: bool = True) -> tuple[Path, str]:
 def signing_record(final: Path, version: str, commit: str) -> None:
     """What tools/windows_sign.py leaves for a release, with the signing
     PC's pin in the checkout, as test_windows_signing makes them."""
-    # The one pytest loaded, under whatever name, so its test keys are the
-    # ones the other tests sign with. Imported here since it imports this.
-    ws = next((m for m in list(sys.modules.values())
-               if getattr(m, "__file__", None) and Path(m.__file__).name == "test_windows_signing.py"), None)
-    if ws is None:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import test_windows_signing as ws
+    # Imported here, since it imports this. Its keys are shared however
+    # many times it is loaded.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_windows_signing as ws
     ws._record(final, version=version, commit=commit)
     ws.agent_dir(final.parents[3] / "packaging" / "windows_signing")
 
@@ -203,7 +204,16 @@ def _good(sha, **over):
     # Windows comes from the signing record, never from its package run,
     # which is listed here only to show it is never taken.
     runs.update(over)
-    return {"runs": runs}
+    return {"runs": runs, "artifacts": {"300": mac_files()}}
+
+
+def mac_files(sums=True):
+    """The Mac run's two disk images, with its own list of their checksums."""
+    dmgs = {"PaperPull-9.9.9-%s.dmg" % arch: "a %s disk image" % arch for arch in ("arm64", "x86_64")}
+    if sums:
+        dmgs["SHA256SUMS.txt"] = "".join("%s  %s\r\n" % (hashlib.sha256(text.encode()).hexdigest(), name)
+                                         for name, text in sorted(dmgs.items()))
+    return dmgs
 
 
 @needs_bash
@@ -217,9 +227,33 @@ def test_release_sh_takes_each_run_for_the_tags_commit(tmp_path):
     views = [c[2] for c in calls if c[:2] == ["run", "view"]]
     assert views == ["100", "300"]
     assert not any(c[:2] == ["release", "create"] for c in calls)
+    assert "PaperPull-9.9.9-arm64.dmg: OK" in done.stdout and "PaperPull-9.9.9-setup.exe: OK" in done.stdout
     # The stand-in checkout holds no server files to put beside the
     # packages, so it stops there, unpublished.
     assert done.returncode != 0 and "v9.9.9:server" in done.stderr
+
+
+@needs_bash
+def test_release_sh_checks_each_platform_against_its_own_checksums(tmp_path):
+    """The Windows list in the signing record never stands for the Mac
+    files, so Mac files without a list of their own stop the release."""
+    def scene(sha):
+        s = _good(sha)
+        s["artifacts"] = {"300": mac_files(sums=False)}
+        return s
+    done, calls, _ = _release(tmp_path, scene)
+    assert done.returncode == 1, done.stderr
+    assert "has no checksum from the macOS package run's own SHA256SUMS.txt" in done.stderr
+    assert not any(c[0] == "release" for c in calls)
+
+    def wrong(sha):
+        s = _good(sha)
+        files = mac_files()
+        files["PaperPull-9.9.9-arm64.dmg"] = "another disk image"
+        s["artifacts"] = {"300": files}
+        return s
+    done, calls, _ = _release(tmp_path / "wrong", wrong)
+    assert done.returncode == 1 and "do not match its checksums" in done.stderr
 
 
 @needs_bash

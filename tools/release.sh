@@ -215,35 +215,43 @@ for f in "$WORK"/*/*/PaperPull-"$VERSION"-setup.exe \
   [ -f "$f" ] && cp "$f" "$WORK/flat/"
 done
 
-# Each artifact comes down into a folder of its own, and one run's list of
-# checksums covers files that are now in three of them, so the checking is
-# done where the files about to be uploaded are. The Windows run writes its
-# list with carriage returns on the ends of the lines, which made every
-# name in it a name no file has, and a check that verifies nothing at all
-# reports success at having found nothing to do. So the line endings come
-# off, and a list that verified nothing is an error here.
+# Each platform's files are checked against that platform's own checksums,
+# the Windows files against the signing record's list and each Mac file
+# against the list its own run published, so one platform's list never
+# stands for another's. The Windows run wrote its list with carriage
+# returns on the ends of the lines, which made every name in it a name no
+# file has, so the line endings come off, and a file no list of its own
+# platform names stops the release by name.
 echo "checking the files against the checksums the runs published ..."
-SUMS="$(find "$WORK" -name "SHA256SUMS.txt")"
-[ -n "$SUMS" ] || { echo "nothing that came down carries a SHA256SUMS.txt" >&2; exit 1; }
-CHECKED=0
-while IFS= read -r sums; do
-  [ -n "$sums" ] || continue
-  tr -d '\r' < "$sums" > "$WORK/flat/.sums"
-  # An if rather than [ -f ] && echo. Under pipefail, a list whose last
-  # name did not come down failed the loop's last test, and that ended the
-  # whole script here with no word of why. The check by name further down
-  # says what is missing instead.
-  wanted=$(cd "$WORK/flat" && awk '{print $NF}' .sums | while read -r n; do
-             if [ -f "$n" ]; then echo "$n"; fi; done | wc -l)
-  if [ "$wanted" -gt 0 ]; then
-    (cd "$WORK/flat" && sha256sum -c --ignore-missing .sums)
-    CHECKED=$((CHECKED + wanted))
-  fi
-  rm -f "$WORK/flat/.sums"
-done <<SUMSLIST
-$SUMS
+check_platform() {
+  local name="$1" dir="$WORK/$1" f base line lines=""
+  local files
+  files="$(find "$dir" -type f \( -name "PaperPull-$VERSION-setup.exe" -o -name "PaperPull-$VERSION.zip" \
+            -o -name "PaperPull-$VERSION-*.dmg" \) 2>/dev/null)"
+  [ -n "$files" ] || { echo "$name brought no file to publish" >&2; return 1; }
+  cat /dev/null > "$WORK/flat/.sums"
+  while IFS= read -r sums; do
+    [ -n "$sums" ] && tr -d '\r' < "$sums" >> "$WORK/flat/.sums"
+  done <<SUMSLIST
+$(find "$dir" -type f -name "SHA256SUMS.txt")
 SUMSLIST
-[ "$CHECKED" -gt 0 ] || { echo "no file was checked against a published checksum" >&2; exit 1; }
+  while IFS= read -r f; do
+    base="$(basename "$f")"
+    line="$(awk -v n="$base" '$NF == n || $NF == "*" n {print; exit}' "$WORK/flat/.sums")"
+    [ -n "$line" ] || { echo "$base has no checksum from the $name run's own SHA256SUMS.txt" >&2; return 1; }
+    lines="$lines$line"$'\n'
+  done <<FILES
+$files
+FILES
+  printf '%s' "$lines" > "$WORK/flat/.sums"
+  (cd "$WORK/flat" && sha256sum -c .sums) || { echo "$name's files do not match its checksums" >&2; return 1; }
+  rm -f "$WORK/flat/.sums"
+}
+PLATFORMS=("${PACKAGES[@]}")
+[ "$WINDOWS" = 1 ] && PLATFORMS=("Windows package" "${PLATFORMS[@]}")
+for name in "${PLATFORMS[@]}"; do
+  check_platform "$name" || { echo "stopped before publishing $TAG" >&2; exit 1; }
+done
 
 # PaperPull Server has no package. Its image goes to the container registry
 # from the Server image workflow, and a person needs compose.yaml and the

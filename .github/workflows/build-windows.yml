@@ -327,6 +327,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.build_ref || github.sha }}
+          persist-credentials: false
 
       # The steps' own files, from the commit this run was started on, in ci,
       # which git does not track in the tag's checkout and so never ships.
@@ -334,6 +335,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: ci
+          persist-credentials: false
           sparse-checkout: |
             packaging/windows_signing
             packaging/prove_msix.ps1
@@ -415,17 +417,50 @@ jobs:
   # each signed file must be the pinned certificate's valid, timestamped
   # signature on one of the listed files before it takes that file's place.
   # The installer comes out unsigned and goes back to the signing PC.
+  # Reading a draft release's file takes the right to write releases, so
+  # that one download is a job of its own, which checks out and runs no
+  # code from any ref, and hands the file on as this run's artifact. The
+  # package job, which runs the built ref's own packaging, has read rights
+  # only.
+  handoff:
+    if: inputs.mode == 'package'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Take the signed files from their draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_RELEASE: ${{ inputs.signed_release }}
+          SIGNED_SHA256: ${{ inputs.signed_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$SIGNED_RELEASE" =~ ^(windows-signing|signing-rehearsal)-[0-9]+\.[0-9]+\.[0-9]+-[0-9]{1,20}$ ]] \
+            || { echo "signed_release is not a signing release's name"; exit 1; }
+          [[ "$SIGNED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "signed_sha256 is not a SHA-256"; exit 1; }
+          gh release download "$SIGNED_RELEASE" -R "$GITHUB_REPOSITORY" -p signed.zip -D signed-in
+          echo "$SIGNED_SHA256  signed-in/signed.zip" | sha256sum -c --quiet
+
+      - name: Hand the signed files to the package job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PaperPull-signed-handoff
+          path: signed-in/signed.zip
+          if-no-files-found: error
+          retention-days: 1
+
   package:
     if: inputs.mode == 'package'
+    needs: handoff
     runs-on: windows-latest
     permissions:
-      # Reading a draft release's file takes the right to write releases.
-      contents: write
+      contents: read
       actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.build_ref || github.sha }}
+          persist-credentials: false
 
       # The steps' own files, from the commit this run was started on, in ci,
       # which git does not track in the tag's checkout and so never ships.
@@ -433,6 +468,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: ci
+          persist-credentials: false
           sparse-checkout: |
             packaging/windows_signing
             packaging/prove_msix.ps1
@@ -444,6 +480,12 @@ jobs:
 
       - name: Install Inno Setup for the signed stage
         run: choco install innosetup --no-progress -y
+
+      - name: Take the signed files the handoff job took
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: PaperPull-signed-handoff
+          path: signed-in
 
       - name: Take the stage run's stage and the signed files
         shell: pwsh
@@ -494,8 +536,6 @@ jobs:
           foreach ($f in $m.files) {
             if ($want[$f.path] -ne $f.sha256) { throw "$($f.path) to sign is not the staged file" }
           }
-          gh release download $env:SIGNED_RELEASE -R $repo -p signed.zip -D signed-in
-          if ($LASTEXITCODE) { throw "signed.zip did not download from $($env:SIGNED_RELEASE)" }
           if ((Get-FileHash -Algorithm SHA256 signed-in\signed.zip).Hash.ToLower() -ne $env:SIGNED_SHA256) { throw "signed.zip is not the file the signing PC handed over" }
           Expand-Archive signed-in\signed.zip -DestinationPath signed
           $got = @(Get-ChildItem signed -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path signed).Path.Length + 1) } | Sort-Object)

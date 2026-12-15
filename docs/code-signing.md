@@ -222,7 +222,10 @@ authority whose chain reaches Certum Trusted Network CA 2, pinned in
 `signer.json` by its key. The package run checks the same of each signed
 file against its own stage before building from it. The signed files reach the package run through a draft release
 named `windows-signing-<version>-<run>`, which is never published and is
-deleted once the package run has its files. The result is in
+deleted once the package run has its files. Reading a draft takes the
+right to write releases, so a job of its own, which checks out and runs
+no code, takes the file and hands it on. The job that builds runs with
+read rights only, and no checkout leaves a credential behind. The result is in
 `.release/windows-signing/<version>/final`, with `record.json` naming the
 commit, both runs, and the SHA-256, signer and timestamp of every file.
 
@@ -237,7 +240,9 @@ Running `sign` again for the same version always carries on with the same
 commit and the same stage run, and never signs a file twice that came back
 signed and checked. If the package run failed or was cancelled, `sign`
 says so, and `sign --retry` starts one new package run from the same
-checked stage and signed files. To start over, move
+checked stage and signed files. A stage whose files GitHub has expired
+before the package run built from them cannot be used again, and `sign`
+says to start over. To start over, move
 `.release/windows-signing/<version>` aside.
 
 To hear of a wait away from the screen, give a notifier:
@@ -271,7 +276,9 @@ check, the run names and the updater's installer name do, and widening
 all of them for a prerelease was the larger change.
 
 A rehearsal runs the same way on a branch, `sign <version> --ref <branch>`,
-or on a release's own tag with `--rehearsal`. Its draft release is named
+or on a release's own tag with `--rehearsal`. Any run whose workflow is
+not main's, `--workflow-ref <branch>`, is a rehearsal too, since that
+branch's packaging steps were never reviewed onto main. Its draft release is named
 `signing-rehearsal-...`, its record is marked as a rehearsal, and
 `tools/release.sh` never takes it. Its jobs on the signing PC are named
 `rehearsal-...` and a release's `release-...`, so a release of a tag that
@@ -281,10 +288,12 @@ Without a record for the tag's commit, `tools/release.sh` publishes
 nothing and says to sign first. It never falls back to the Windows
 package run of the tag, which is unsigned now. The record must hold the
 signer, timestamp and SHA-256 of each of the 30 files and of the
-installer, by the pinned certificate. The zip must hold exactly the
-signed files the record names and the version's own `VERSION`, and the
-installer's own signature is checked again from its bytes before it is
-taken, so the Python that runs `tools/release.sh` needs `cryptography`,
+installer, by the pinned certificate, and come from main's workflow. The
+zip must hold exactly the signed files the record names, each signed as
+pinned and timestamped when read from the zip, and the version's own
+`VERSION`. The installer's own signature is checked again from its bytes
+before it is taken, and its signed version resource must name the
+version, so the Python that runs `tools/release.sh` needs `cryptography`,
 and without it nothing is published. A suffixed version is
 refused unless `--prerelease` is given, since without it the release
 would go out as a stable one with no Windows files.

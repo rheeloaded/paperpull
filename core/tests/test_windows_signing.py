@@ -207,14 +207,14 @@ class Keys:
                     "timestamp_root_spki_sha256": _spki(self.root_key)}
 
 
-_KEYS = []
-
-
 def shared_keys() -> Keys:
-    """One set of test keys for every test here and in the release tests."""
-    if not _KEYS:
-        _KEYS.append(Keys())
-    return _KEYS[0]
+    """One set of test keys for every test here and in the release tests,
+    kept where this file loaded twice, under two names, finds the same."""
+    import types
+    held = sys.modules.setdefault("_paperpull_test_signing_keys", types.ModuleType("_paperpull_test_signing_keys"))
+    if not hasattr(held, "keys"):
+        held.keys = Keys()
+    return held.keys
 
 
 @pytest.fixture(scope="module")
@@ -241,9 +241,19 @@ def _timestamp(keys, signature, when=b"20261215130804Z", over=None, tsa=None, ts
     return token
 
 
-def _program(body=b"PaperPull" * 97):
+def _program(body=b"PaperPull" * 97, version=None):
     """A PE32+ file, as small as the reader needs, of an odd length so
-    signing has to align it."""
+    signing has to align it. With version, its one section is a resource
+    tree holding a version resource whose ProductVersion is version."""
+    if version is not None:
+        rsrc = bytearray()
+        for ident, target in ((16, 0x80000000 | 24), (1, 0x80000000 | 48), (0x409, 72)):
+            rsrc += struct.pack("<IIHHHH", 0, 0, 0, 0, 0, 1) + struct.pack("<II", ident, target)
+        key = "ProductVersion\0".encode("utf-16-le")
+        blob = bytearray(b"\0" * 6) + key
+        blob += b"\0" * (-len(blob) % 4) + (version + "\0").encode("utf-16-le")
+        rsrc += struct.pack("<IIII", 0x1000 + 88, len(blob), 0, 0) + blob
+        body = bytes(rsrc) + body
     head = bytearray(0x40)
     head[:2] = b"MZ"
     struct.pack_into("<I", head, 0x3C, 0x40)
@@ -254,6 +264,11 @@ def _program(body=b"PaperPull" * 97):
     struct.pack_into("<I", opt, 108, 16)               # sixteen data directories
     section = bytearray(40)
     section[:5] = b".text"
+    if version is not None:
+        section[:5] = b".rsrc"
+        at = 0x40 + 4 + len(coff) + len(opt) + len(section)
+        struct.pack_into("<IIII", section, 8, len(body), 0x1000, len(body), at)
+        struct.pack_into("<II", opt, 112 + 2 * 8, 0x1000, 88 + len(blob))
     data = bytes(head) + b"PE\0\0" + coff + bytes(opt) + bytes(section) + body
     return data + (b"\x01" if len(data) % 8 == 0 else b"")
 
@@ -630,13 +645,13 @@ def _evidence(keys, unsigned, signed):
     return dict(found, sha256=hashlib.sha256(unsigned).hexdigest(), signed_sha256=hashlib.sha256(signed).hexdigest())
 
 
-def _record(final, version="0.78.0", commit=COMMIT, zip_entries=None, **over):
+def _record(final, version="0.78.0", commit=COMMIT, zip_entries=None, installer_version=None, **over):
     """What windows_sign.py leaves in final, its installer signed with the
     test keys, as check_record with agent_dir's pin takes it."""
     keys = shared_keys()
     final.mkdir(parents=True, exist_ok=True)
     names = windows_sign.windows_files(version)
-    plain = _program(b"installer " + version.encode())
+    plain = _program(b"installer " + version.encode(), version=installer_version or version)
     setup = sign(keys, plain)
     one = _program(b"one of the thirty")
     one_signed = sign(keys, one)
@@ -651,7 +666,7 @@ def _record(final, version="0.78.0", commit=COMMIT, zip_entries=None, **over):
     (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (files[n], n) for n in sorted(files)),
                                           encoding="ascii")
     record = {"kind": "paperpull-windows-signing-record", "version": version, "ref": "v" + version,
-              "rehearsal": False, "commit": commit, "files": files,
+              "rehearsal": False, "commit": commit, "files": files, "workflow_ref": "main",
               "signer": {k: keys.pin[k] for k in ("thumbprint", "subject", "issuer")},
               "signed": {name: dict(evidence) for name in FILES},
               "installer": _evidence(keys, plain, setup)}
@@ -837,6 +852,20 @@ def test_a_job_is_never_carried_on_for_another_commit(tmp_path, monkeypatch):
         s.run()
 
 
+def test_a_tag_built_by_another_branchs_workflow_is_a_rehearsal(tmp_path):
+    """Its packaging steps were never reviewed onto main, so what it makes
+    is never published, --rehearsal or not."""
+    s = windows_sign.Signing(FakeWorld(), "0.78.0", "v0.78.0", root=tmp_path, workflow_ref="workflow-work")
+    assert s.rehearsal and s.mode == "rehearsal" and s.dir.name == "rehearsal-0.78.0"
+    assert not windows_sign.Signing(FakeWorld(), "0.78.0", "v0.78.0", root=tmp_path).rehearsal
+    _record(tmp_path / "final", workflow_ref="workflow-work")
+    with pytest.raises(windows_sign.Stop, match="workflow on workflow-work, not main"):
+        _check_record(tmp_path / "final", "0.78.0", COMMIT)
+    _record(tmp_path / "old" / "final", workflow_ref=None)
+    with pytest.raises(windows_sign.Stop, match="not main"):
+        _check_record(tmp_path / "old" / "final", "0.78.0", COMMIT)
+
+
 def test_a_rehearsal_keeps_its_own_state_and_record():
     world = FakeWorld()
     rehearsal = windows_sign.Signing(world, "0.78.0", "some-branch", root=REPO)
@@ -911,6 +940,28 @@ def test_a_zip_that_does_not_hold_the_signed_files_is_refused(tmp_path):
     _rewrite(final, "PaperPull-0.78.0.zip", b"PaperPull-0.78.0.zip")
     with pytest.raises(windows_sign.Stop, match="cannot be read as a zip"):
         _check_record(final, "0.78.0", COMMIT)
+
+
+def test_an_unsigned_program_in_the_zip_is_refused_when_every_hash_agrees(tmp_path):
+    """The record, its evidence and SHA256SUMS.txt all made to fit an
+    unsigned PaperPull.exe in the zip. Its own signature is what fails."""
+    unsigned = _program(b"never signed")
+    final = tmp_path / "final"
+    record = _record(final, zip_entries={"PaperPull/PaperPull.exe": unsigned})
+    record["signed"]["PaperPull.exe"]["signed_sha256"] = hashlib.sha256(unsigned).hexdigest()
+    (final / "record.json").write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(windows_sign.Stop, match="PaperPull.exe in PaperPull-0.78.0.zip is not signed as pinned"):
+        _check_record(final, "0.78.0", COMMIT)
+
+
+def test_an_installer_of_another_version_is_refused_when_every_hash_agrees(tmp_path):
+    """0.77.0's signed installer under 0.78.0's name, its evidence and
+    hashes made to fit. Its own version resource says what it is."""
+    _record(tmp_path / "final", installer_version="0.77.0")
+    with pytest.raises(windows_sign.Stop, match="says it is version 0.77.0, not 0.78.0"):
+        _check_record(tmp_path / "final", "0.78.0", COMMIT)
+    with pytest.raises(authenticode.NotSigned, match="no resources"):
+        authenticode.product_version(_program())
 
 
 def _rewrite(final, name, data):
@@ -1134,6 +1185,19 @@ def test_a_stage_run_whose_files_github_expired_is_never_kept(tmp_path):
     assert any("stage run 50 has no files to sign left" in line for line in world.said)
     assert json.loads((s.dir / "unsigned" / "manifest.json").read_text())["commit"] == COMMIT
     assert len([c for c in world.gh_calls if c[:2] == ["workflow", "run"]]) == 1
+
+
+def test_a_saved_stage_whose_files_expired_stops_the_job_once(tmp_path):
+    """Phase 1 signed its files, then GitHub expired the stage. Every new
+    package run would fail on it, so the job says to start over."""
+    world = FakeGitHub({50: _api_run()}, expired={50})
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path)
+    with pytest.raises(windows_sign.Stop, match="stage run 50's files have expired.*Move .release/windows-signing/0.78.0 aside"):
+        s.stage_run({"stage_run": 50}, COMMIT)
+    assert not any(c[:2] == ["workflow", "run"] for c in world.gh_calls)
+    assert s.stage_run({"stage_run": 50, "package_checked": True}, COMMIT) == 50, "done with it, it is not needed"
+    world.expired.clear()
+    assert s.stage_run({"stage_run": 50}, COMMIT) == 50
 
 
 def test_a_new_stage_with_no_files_to_sign_stops_and_keeps_nothing(tmp_path):
@@ -1408,6 +1472,7 @@ def test_main_tells_the_notify_command_when_the_job_stops(tmp_path, monkeypatch)
 
 
 def test_what_the_signing_pc_says_is_shown_without_its_folders_or_names(monkeypatch, capsys):
+    monkeypatch.setattr(windows_sign, "_SSH_NAMES", [{"alias": "dell-signing"}])
     private = {"USERPROFILE": r"C:\Users\pat", "LOCALAPPDATA": r"C:\Users\pat\AppData\Local",
                "USERNAME": "pat", "COMPUTERNAME": "PAT-LAPTOP", "USERDOMAIN": "PAT-LAPTOP"}
     said = (r"At C:\Users\pat\AppData\Local\PaperPull-Signing\agent-incoming\install.ps1:12 char:3"
@@ -1423,3 +1488,60 @@ def test_what_the_signing_pc_says_is_shown_without_its_folders_or_names(monkeypa
     windows_sign._show(done, {})
     out = capsys.readouterr().out
     assert "exited 1" in out and "Users" not in out
+
+
+def _workflow_jobs() -> dict:
+    """build-windows.yml's jobs, each as its own text."""
+    text = (REPO / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([a-z][\w-]*):\n", body, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def test_only_the_job_that_runs_no_code_may_write_releases():
+    """The package job builds with the built ref's own packaging, which a
+    rehearsal of an unreviewed branch controls. It reads only, and no
+    checkout leaves a credential behind for that code to find."""
+    jobs = _workflow_jobs()
+    writers = [name for name, job in jobs.items() if re.search(r"^\s+contents: write", job, re.M)]
+    assert writers == ["handoff"]
+    assert "actions/checkout@" not in jobs["handoff"] and "run: python" not in jobs["handoff"]
+    assert "needs: handoff" in jobs["package"]
+    for name in ("stage", "package"):
+        checkouts = jobs[name].count("actions/checkout@")
+        assert checkouts == 2 and jobs[name].count("persist-credentials: false") == checkouts, name
+    assert "gh release download" not in jobs["package"], "the package job never reads the draft itself"
+
+
+def test_a_profile_named_with_a_space_is_put_whole(monkeypatch):
+    monkeypatch.setattr(windows_sign, "_SSH_NAMES", [{"alias": "dell-signing"}])
+    said = r"Access to C:\Users\Jane Q Public\AppData\Local\x.ps1 denied, and to C:/Users/Ann Lee/y"
+    shown = windows_sign.redact(said, {})
+    assert "Jane" not in shown and "Public" not in shown and "Ann" not in shown and "Lee" not in shown
+    assert r"%USERPROFILE%\AppData\Local\x.ps1 denied" in shown and "%USERPROFILE%/y" in shown
+
+
+def test_ssh_s_own_words_never_carry_the_account_host_or_address(monkeypatch):
+    """What a failed connection says goes to the screen and to the
+    notifier, so the account and the signing PC's name and address are
+    put as placeholders where it is caught."""
+    names = {"alias": "dell-signing", "user": "pat", "hostname": "100.101.102.103"}
+    monkeypatch.setattr(windows_sign, "_SSH_NAMES", [names])
+    stderr = (b"pat@100.101.102.103: Permission denied (publickey,password).\r\n"
+              b"ssh: connect to host dell-signing port 22: timed out, via pats-pc.tail1234.ts.net "
+              b"and fd7a:115c:a1e0::1 at 15:35:08")
+
+    def failed(*args, **kw):
+        return subprocess.CompletedProcess(args, 255, stdout=b"", stderr=stderr)
+    monkeypatch.setattr(windows_sign.subprocess, "run", failed)
+    with pytest.raises(ConnectionError) as caught:
+        windows_sign.World().ssh(["status", "x", "1"])
+    said = str(caught.value)
+    for private in ("pat", "100.101", "dell-signing", "tail1234", "fd7a"):
+        assert private not in said, said
+    assert said.startswith("<account>@<host>: Permission denied") and "at 15:35:08" in said
+    world = FakeWorld({"status": [ConnectionError(said)] * 10})
+    s = _signing(world, Path("/nonexistent"))
+    with pytest.raises(windows_sign.Stop) as stop:
+        s.call(["status", "x", "1"])
+    assert "pat@" not in str(stop.value) and all("pat@" not in line for line in world.said)
