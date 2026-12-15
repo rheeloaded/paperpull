@@ -119,6 +119,20 @@ NOT_A_DOCUMENT = {
         "a history export, read under the module's own MAX_ limits",
     ("tools/migrate.py", "build", "zip"):
         "a history export being written, nothing read in",
+    ("tools/windows_sign.py", "check_fetched", "zip"):
+        "the signed files the signing PC sends back, checked one by one against the "
+        "hashes and signatures of the files sent, never a provider's document",
+    ("tools/windows_sign.py", "_zip_members", "zip"):
+        "a Windows release's own package from its own workflow run, never a provider's document",
+    ("tools/windows_sign.py", "check_package", "zip"):
+        "a Windows release's own package from its own workflow run, never a provider's document",
+    ("tools/windows_sign.py", "deterministic_zip", "zip"):
+        "a signing job being written for the signing PC, nothing read in",
+    ("tools/windows_sign.py", "resolve", "decode"):
+        "the release's VERSION file from GitHub, a few bytes, never a document",
+    ("tools/windows_sign.py", "sign_phase", "decode"):
+        "the signed files the signing PC sends back, checked one by one against the "
+        "hashes and signatures of the files sent, never a provider's document",
 }
 
 # A body read whole inside a page, in a snippet's own text.
