@@ -1,6 +1,8 @@
 # Builds the Windows package on a clean runner, so a release never depends on
 # something that only exists on one machine, and signs it with Azure Artifact
-# Signing when the repository is set up for it.
+# Signing when the repository is set up for it. That service signed 0.70 to
+# 0.73 and is no longer available, so these steps only wait unused, and do
+# nothing while ARTIFACT_SIGNING_ENDPOINT is unset.
 #
 # Signing happens in two places. PaperPull.exe and the bundled Python's own
 # programs and libraries are signed in the staged folder, before it is
