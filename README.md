@@ -267,8 +267,11 @@ store in that account's sign-in window, stays there for every later
 sign-in to that account. PaperPull never installs one for you. **Set up a
 password manager**, under the account's **More** menu (or Settings,
 Sign-in browser), is a guide that explains the risk and the steps. Each
-account's profile is normally separate, and the guide checks that before it
-gives steps, saying so when it cannot tell. The extension goes in once for
+account's profile is normally separate, but PaperPull cannot confirm that
+from the guide. If two accounts share a window or profile, a manager installed
+there reaches both, so the guide tells you to check the window shows only the
+account you mean, and the provider's page shows the right account after you
+sign in. The extension goes in once for
 each account you set up, and it can be removed again from that window's
 extensions menu. If you switch the account's sign-in browser later, the
 extension stays in the old browser's window, so remove it there first.

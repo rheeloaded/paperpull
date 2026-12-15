@@ -20,8 +20,7 @@ sync_api = pytest.importorskip("playwright.sync_api")
 
 ROW = {"kind": "DOCUMENT", "runnable": True, "needs_setup": False, "documents": 0, "gaps": [], "latest": [],
        "runs": [], "running": None, "settled": False, "last_run": None, "last_outcome": "", "owner": "",
-       "group": "investing", "gets": "Statements", "shell": False, "state": "not_started",
-       "pm_own_window": True}
+       "group": "investing", "gets": "Statements", "shell": False, "state": "not_started"}
 
 
 def _open(server, requests):
@@ -181,25 +180,61 @@ def test_accounts_are_named_as_the_accounts_list_names_them(panel):
     assert _state(panel)["title"].endswith("Amazon, amazon.com")
 
 
-def test_a_shared_sign_in_window_gets_a_warning_and_no_steps(panel):
-    panel.evaluate("""() => { ROWS[0].shared_port = {say: 'Fidelity uses the same browser as this account, on port 9300. Change cdp_url.'};
-        ROWS[0].pm_own_window = false;
+def test_the_warning_is_always_there_before_the_checkbox_and_hides_nothing(panel):
+    for i in (0, 1):
+        panel.evaluate("(i) => { document.getElementById('dlg-pm').close?.(); openPasswordManager(ROWS[i]); }", i)
+        got = panel.evaluate("""(() => { const w = document.getElementById('pm-shared'), c = document.getElementById('pm-accept');
+            return {text: w.textContent.replace(/\\s+/g, ' '), shown: !w.hidden && w.offsetParent !== null,
+                    before: Boolean(w.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING)}; })()""")
+        assert got["shown"] and got["before"], got
+        assert "If two accounts share a sign-in window or browser profile, a password manager installed here " \
+            "reaches both" in got["text"], got
+        assert "give each account its own window first if you are not sure" in got["text"].lower(), got
+        assert "cannot check this here" in got["text"], got
+        _accept(panel)
+        assert _state(panel)["steps"]
+        panel.evaluate("() => document.getElementById('dlg-pm').close()")
+
+
+def test_a_shared_port_note_from_the_panel_is_shown_and_hides_no_steps(panel):
+    panel.evaluate("""() => { ROWS[0].shared_port = {say: 'Fidelity uses the same browser as this account, on port 9300.'};
         openPasswordManager(ROWS[0]); }""")
-    got = panel.evaluate("""(() => ({
-        shared: !document.getElementById('pm-shared').hidden,
-        text: document.getElementById('pm-shared').textContent,
-        consent: !document.getElementById('pm-consent').hidden,
-        steps: !document.getElementById('pm-steps').hidden}))()""")
-    assert got["shared"] and not got["consent"] and not got["steps"], got
-    assert "may share its sign-in window or browser profile" in got["text"] and "own window and profile first" in got["text"], got
-    assert "port 9300" in got["text"], got
-    # The check cannot reveal them either.
-    _accept(panel)
-    assert not _state(panel)["steps"]
-    # An account that shares nothing is offered the steps again.
-    panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[1]); }")
+    assert "port 9300" in panel.evaluate("document.getElementById('pm-shared-say').textContent")
+    assert panel.evaluate("!document.getElementById('pm-shared-say').hidden")
     _accept(panel)
     assert _state(panel)["steps"]
+    panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[1]); }")
+    assert panel.evaluate("document.getElementById('pm-shared-say').hidden")
+
+
+def test_the_account_is_confirmed_before_and_after_signing_in(panel):
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    steps = panel.evaluate("[...document.querySelectorAll('#pm-steps li')].map(li => li.textContent.replace(/\\s+/g, ' ').trim())")
+    first, last = steps[0], [x for x in steps if x.startswith("After signing in")]
+    assert first.startswith("Make sure you are signing in to the account named above."), first
+    assert len(last) == 1, steps
+    assert "check that the provider shows the account you meant, such as its name or account number, " \
+        "before you run Get new documents" in last[0], last
+    assert "does not show that the window is its own" in last[0] and "cannot check" in last[0], last
+    assert steps.index(last[0]) > steps.index("Keep the browser's sync off.")
+    # Nothing in them says the check proves isolation.
+    assert not [x for x in steps if "isolated" in x.lower() or "proves" in x.lower()], steps
+
+
+def test_no_row_carries_an_isolation_flag(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPS_ROOT", str(tmp_path / "apps"))
+    monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
+    monkeypatch.setattr(app_module, "_SAMPLE", None)
+    d = tmp_path / "apps" / "Chase Statements"
+    d.mkdir(parents=True)
+    (d / "chase_docs.py").write_text("", encoding="utf-8")
+    (d / "storage.py").write_text('SPEC = AppSpec(provider="Chase", kind=DOCUMENT)\n', encoding="utf-8")
+    (d / "config.example.json").write_text("{}", encoding="utf-8")
+    (d / "config.json").write_text("{}", encoding="utf-8")
+    rows = app_module.account_rows()
+    assert rows and not [r for r in rows if "pm_own_window" in r]
+    assert not hasattr(app_module, "_own_windows")
 
 
 def test_the_wording_is_a_guide_not_a_lock(panel):
@@ -259,122 +294,3 @@ def test_the_dialog_names_no_particular_manager():
     dialog = html[start:html.index("</dialog>", start)].lower()
     for name in ("bitwarden", "1password", "lastpass", "keepass", "dashlane", "http"):
         assert name not in dialog, name
-
-
-def test_an_account_the_server_cannot_vouch_for_gets_the_warning(panel):
-    panel.evaluate("() => { ROWS[1].pm_own_window = false; openPasswordManager(ROWS[1]); }")
-    _accept(panel)
-    got = _state(panel)
-    assert not got["steps"] and panel.evaluate("!document.getElementById('pm-shared').hidden")
-
-
-# -- what the server says of each account's window --------------------------------
-
-def _install(root, folder, accounts, provider="Chase", example=None):
-    d = root / folder
-    d.mkdir(parents=True)
-    (d / "chase_docs.py").write_text("", encoding="utf-8")
-    (d / "storage.py").write_text('SPEC = AppSpec(provider="%s", kind=DOCUMENT)\n' % provider, encoding="utf-8")
-    (d / "config.example.json").write_text(json.dumps({"cdp_url": example} if example else {}),
-                                           encoding="utf-8")
-    for name, cfg in accounts.items():
-        (d / ("config.json" if name == "primary" else "config.%s.json" % name)).write_text(
-            json.dumps(cfg), encoding="utf-8")
-    return d
-
-
-@pytest.fixture()
-def apps_root(tmp_path, monkeypatch):
-    monkeypatch.setenv("APPS_ROOT", str(tmp_path / "apps"))
-    monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
-    monkeypatch.setattr(app_module, "_SAMPLE", None)
-    return tmp_path / "apps"
-
-
-def _own(root):
-    return {(r["app"], r["account"]): r["pm_own_window"] for r in app_module.account_rows()}
-
-
-def test_an_account_with_its_own_port_and_profile_has_its_own_window(apps_root, tmp_path):
-    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "p1")}})
-    _install(apps_root, "Two", {"primary": {"cdp_url": "http://127.0.0.1:9602", "profile_dir": str(tmp_path / "p2")}})
-    assert _own(apps_root) == {("One", "primary"): True, ("Two", "primary"): True}
-
-
-def test_two_accounts_on_one_profile_with_different_ports_do_not(apps_root, tmp_path):
-    shared = str(tmp_path / "same")
-    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": shared},
-                                "sam": {"cdp_url": "http://127.0.0.1:9602", "profile_dir": shared + "/../same"}})
-    _install(apps_root, "Two", {"primary": {"cdp_url": "http://127.0.0.1:9603", "profile_dir": str(tmp_path / "p")}})
-    got = _own(apps_root)
-    assert got[("One", "primary")] is False and got[("One", "sam")] is False, got
-    assert got[("Two", "primary")] is True, got
-
-
-def test_two_accounts_on_one_port_do_not(apps_root, tmp_path):
-    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "a")}})
-    _install(apps_root, "Two", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "b")}})
-    assert set(_own(apps_root).values()) == {False}
-
-
-def test_an_account_with_no_cdp_url_is_not_vouched_for(apps_root, tmp_path):
-    _install(apps_root, "One", {"primary": {"profile_dir": str(tmp_path / "a")}})
-    assert _own(apps_root) == {("One", "primary"): False}
-
-
-def test_a_profile_left_out_is_the_installs_shared_one(apps_root):
-    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601"},
-                                "sam": {"cdp_url": "http://127.0.0.1:9602"}})
-    assert set(_own(apps_root).values()) == {False}
-
-
-def test_one_account_without_its_own_port_leaves_every_account_of_that_provider_unvouched(apps_root, tmp_path):
-    """Chase's default port is another account's to take, so none of its accounts is told its own."""
-    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "a")},
-                                "sam": {"profile_dir": str(tmp_path / "b")}})
-    _install(apps_root, "Two", {"primary": {"cdp_url": "http://127.0.0.1:9602", "profile_dir": str(tmp_path / "c")}})
-    got = _own(apps_root)
-    assert got[("One", "primary")] is False and got[("One", "sam")] is False, got
-    # Another install of the same provider is Chase too.
-    assert got[("Two", "primary")] is False, got
-
-
-def test_one_account_without_its_own_profile_leaves_every_account_of_that_provider_unvouched(apps_root, tmp_path):
-    """BofA's default profile is the install's own, and no one can say who else opens it."""
-    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "a")},
-                                "sam": {"cdp_url": "http://127.0.0.1:9602"}})
-    got = _own(apps_root)
-    assert got == {("One", "primary"): False, ("One", "sam"): False}, got
-
-
-def test_an_implicit_default_port_counts_against_another_providers_explicit_one(apps_root, tmp_path):
-    """E-ZPass names 9284 outright and Interactive Brokers comes with it."""
-    _install(apps_root, "EZPass", {"primary": {"cdp_url": "http://127.0.0.1:9283", "profile_dir": str(tmp_path / "a")},
-                                   "sam": {"cdp_url": "http://127.0.0.1:9284", "profile_dir": str(tmp_path / "b")}},
-             provider="E-ZPass", example="http://127.0.0.1:9283")
-    _install(apps_root, "IBKR", {"primary": {"profile_dir": str(tmp_path / "c")}},
-             provider="Interactive Brokers", example="http://127.0.0.1:9284")
-    got = _own(apps_root)
-    assert got[("EZPass", "sam")] is False and got[("IBKR", "primary")] is False, got
-    assert got[("EZPass", "primary")] is True, got
-
-
-def test_a_default_port_nobody_else_holds_is_its_own(apps_root, tmp_path):
-    _install(apps_root, "IBKR", {"primary": {"profile_dir": str(tmp_path / "c")}},
-             provider="Interactive Brokers", example="http://127.0.0.1:9284")
-    _install(apps_root, "EZPass", {"primary": {"cdp_url": "http://127.0.0.1:9283", "profile_dir": str(tmp_path / "a")}},
-             provider="E-ZPass", example="http://127.0.0.1:9283")
-    assert set(_own(apps_root).values()) == {True}
-
-
-@pytest.mark.skipif(not hasattr(__import__("os"), "symlink"), reason="no links here")
-def test_a_brand_folder_that_is_a_link_to_another_accounts_profile_does_not_pass(apps_root, tmp_path):
-    a, b = tmp_path / "a", tmp_path / "b"
-    b.mkdir()
-    try:
-        (tmp_path / "a-googlechrome").symlink_to(b, target_is_directory=True)
-    except OSError:
-        pytest.skip("links cannot be made here")
-    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(a)},
-                                "sam": {"cdp_url": "http://127.0.0.1:9602", "profile_dir": str(b)}})
-    assert set(_own(apps_root).values()) == {False}

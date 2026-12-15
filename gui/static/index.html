@@ -566,21 +566,19 @@ __CSS__
       <div><h2 id="pm-title">Set up a password manager</h2>
         <p id="pm-lead"></p></div></div>
     <div class="dlg-body">
-      <div id="pm-shared" hidden>
-        <p class="callout warn">This account may share its sign-in window or browser profile with another account, so a password
-          manager installed there could reach both. Give it its own window and profile first.</p>
-        <p class="hint" id="pm-shared-say"></p>
-      </div>
-      <div id="pm-consent">
+      <p class="callout warn" id="pm-shared">If two accounts share a sign-in window or browser profile, a password
+        manager installed here reaches both, and PaperPull may sign in to or file documents under the wrong
+        account. Give each account its own window first if you are not sure. PaperPull cannot check this here.</p>
+      <p class="hint" id="pm-shared-say" hidden></p>
       <p id="pm-risk"></p>
       <p>PaperPull never stores or types your passwords. Lock the manager as soon as you finish signing in.
         Keep the sign-in window's profile folder private, since a manager adds its data to it.</p>
       <label class="checkline"><input type="checkbox" id="pm-accept">I accept this risk for this account</label>
-      </div>
       <div id="pm-steps" class="stack" hidden>
         <h3>Steps</h3>
         <ol>
-          <li>Close this guide, go to this account and press Open sign-in window.</li>
+          <li>Make sure you are signing in to the account named above. Close this guide, go to this account and
+            press Open sign-in window.</li>
           <li>Check that the window shows this account's sign-in and no tabs from another account. If it does
             not, stop here and close it.</li>
           <li>In that window, open the browser's extension store.</li>
@@ -588,6 +586,9 @@ __CSS__
           <li>Fill in a password only when you choose to.</li>
           <li>Lock the manager after you sign in.</li>
           <li>Keep the browser's sync off.</li>
+          <li>After signing in, check that the provider shows the account you meant, such as its name or account
+            number, before you run Get new documents. This does not show that the window is its own, which
+            PaperPull cannot check here.</li>
           <li>If Get new documents starts on its own, let it finish. If the window closes, open it again from this account to carry on.</li>
         </ol>
         <h3>To undo</h3>

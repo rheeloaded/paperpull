@@ -2944,16 +2944,14 @@ function pmWho(r) {
   return rows.filter(x => withId(x) === withId(r)).length < 2 ? withId(r)
     : pmLabel(r) + ' [' + r.account + ', ' + r.app + ']';
 }
-function pmShow() { $('pm-steps').hidden = $('pm-shared').hidden === false || !$('pm-accept').checked; }
+function pmShow() { $('pm-steps').hidden = !$('pm-accept').checked; }
 function openPasswordManager(r) {
   if (SERVER || !r) return;
   // A new showing, and so a new account, starts without the risk accepted.
   $('pm-accept').checked = false;
-  // Steps only for an account whose window and profile are its own (the server's pm_own_window).
-  const shared = !r.pm_own_window || Boolean(r.shared_port);
-  $('pm-shared').hidden = !shared;
+  // The panel's own note about a shared port, when it has one, is shown beside the warning. It hides nothing.
+  $('pm-shared-say').hidden = !r.shared_port;
   $('pm-shared-say').textContent = r.shared_port ? r.shared_port.say : '';
-  $('pm-consent').hidden = shared;
   pmShow();
   const who = pmWho(r);
   $('pm-title').textContent = 'Set up a password manager for ' + who;
