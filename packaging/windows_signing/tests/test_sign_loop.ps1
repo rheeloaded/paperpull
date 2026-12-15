@@ -74,6 +74,8 @@ try {
   Check (-not (Test-Private $kept)) "no account, computer or folder is kept: $kept"
   $fixed = 'release-0.78.0-1-0123456789ab p2-5: signtool failed on python\DLLs\libffi-8.dll, try 2, key_unavailable exit 1'
   Check ((Protect-Text $fixed) -ceq $fixed) "a fixed message is kept whole: $(Protect-Text $fixed)"
+  $done = 'release-0.78.0-1-0123456789ab p2: signed 1 files'
+  Check ((Protect-Text $done) -ceq $done) "the line a phase 2 ends with is kept whole: $(Protect-Text $done)"
   Fail $status $dir ('error ' + $said)
   Set-Waiting $status $dir $said
   $text = (Get-Content -LiteralPath $Log -Raw) + (Get-Content -LiteralPath (Join-Path $dir 'status.json') -Raw)

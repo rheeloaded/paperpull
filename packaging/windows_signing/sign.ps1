@@ -62,7 +62,7 @@ $Vocabulary = @(
 function Test-Word([string]$word) {
   if (-not $word) { return $true }
   if ($Vocabulary -contains $word) { return $true }
-  if ($word -cmatch '^(\d{1,20}|p(1|2-\d{1,20})|status_[a-z]{1,30}|[A-Z][A-Za-z]{1,60}Exception)\z') { return $true }
+  if ($word -cmatch '^(\d{1,20}|p(1|2|2-\d{1,20})|status_[a-z]{1,30}|[A-Z][A-Za-z]{1,60}Exception)\z') { return $true }
   if (Test-JobId $word) { return $true }
   if ($FixedFiles -ccontains $word) { return $true }
   return $word -cmatch '^PaperPull-\d{1,4}\.\d{1,4}\.\d{1,4}-setup\.exe\z'
