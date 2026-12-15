@@ -382,6 +382,7 @@ class Signing:
         self.dir = root / ".release" / "windows-signing" / (("rehearsal-" if self.rehearsal else "") + version)
         self.pin = read_json(AGENT_SOURCE / "signer.json")
         self.waiting_said = False
+        self.retry = False
 
     # state ---------------------------------------------------------------------
 
@@ -537,6 +538,11 @@ class Signing:
             if state == "signed":
                 return
             if state.startswith("failed:"):
+                if self.retry and not retried and state.startswith(("failed:signtool", "failed:error")):
+                    self.w.say("the signing PC failed the job, %s. Trying it again" % state[len("failed:"):])
+                    status = json.loads(self.call(["retry"] + words).decode("utf-8-sig"))
+                    retried = True
+                    continue
                 raise Stop("the signing PC failed the job, %s" % state[len("failed:"):])
             if state == "absent":
                 raise Stop("the signing PC has no such job")
@@ -768,6 +774,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("sign", help="sign a version's Windows package on the signing PC")
     s.add_argument("version")
     s.add_argument("--ref", help="a branch to rehearse on, never released (the tag v<version> otherwise)")
+    s.add_argument("--retry", action="store_true",
+                   help="try a job again that failed in signtool or in the agent, never one with a wrong file")
     i = sub.add_parser("install-agent", help="install packaging/windows_signing on the signing PC")
     i.add_argument("--commit", default="HEAD")
     sub.add_parser("test-agent", help="run the agent's job check against the shared cases on the signing PC")
@@ -797,7 +805,9 @@ def main(argv=None) -> int:
         print("--ref is for a rehearsal on a branch. A release signs its own tag, with no --ref", file=sys.stderr)
         return 2
     try:
-        Signing(World(), args.version, ref).run()
+        signing = Signing(World(), args.version, ref)
+        signing.retry = args.retry
+        signing.run()
     except StillWaiting as e:
         print("still waiting, %s" % e, file=sys.stderr)
         return 3

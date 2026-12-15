@@ -724,3 +724,21 @@ def test_release_sh_stops_on_a_signing_record_for_another_commit(tmp_path):
     assert "nothing was published" in done.stderr
     assert not any(c[:2] == ["run", "list"] for c in calls), "stopped before any run was taken"
     assert not any(c[0] == "release" for c in calls)
+
+
+def test_a_job_the_agent_failed_on_is_tried_again_only_when_asked_and_only_once(tmp_path):
+    failed = {"state": "failed:error The property cannot be found"}
+    world = FakeWorld({"status": [failed], "retry": [{"state": "queued", "task": "Running"}]})
+    with pytest.raises(windows_sign.Stop, match="property"):
+        _signing(world, tmp_path).wait_signed(WORDS, failed)
+    assert world.calls == []
+    s = _signing(world, tmp_path)
+    s.retry = True
+    with pytest.raises(windows_sign.Stop, match="property"):
+        s.wait_signed(WORDS, failed)
+    assert world.calls == ["retry", "status"]
+    bad = {"state": "failed:bad_signature PaperPull.exe signed by someone else"}
+    world.calls.clear()
+    with pytest.raises(windows_sign.Stop, match="bad_signature"):
+        s.wait_signed(WORDS, bad)
+    assert world.calls == [], "a wrong signature is never tried again"

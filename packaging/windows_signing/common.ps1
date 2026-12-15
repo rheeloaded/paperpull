@@ -104,7 +104,11 @@ function New-Status($job) {
   }
 }
 
+function Test-FileRecord($status, [string]$rel) {
+  return @($status.files.PSObject.Properties | Where-Object { $_.Name -ceq $rel }).Count -gt 0
+}
+
 function Set-FileRecord($status, [string]$rel, $record) {
-  if ($status.files.PSObject.Properties.Name -contains $rel) { $status.files.$rel = $record }
+  if (Test-FileRecord $status $rel) { $status.files.$rel = $record }
   else { $status.files | Add-Member -NotePropertyName $rel -NotePropertyValue $record }
 }

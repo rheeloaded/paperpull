@@ -19,7 +19,9 @@
 # the job waiting, marked expired, for handoff.ps1 retry.
 #
 # A signature that comes out wrong, or a file that no longer matches
-# job.json, fails the job at once and for good.
+# job.json, fails the job at once and for good. Only a signtool that kept
+# failing, or an error in this script, can be tried again (handoff.ps1
+# retry).
 
 $AgentDir = $PSScriptRoot
 . (Join-Path $AgentDir 'common.ps1')
@@ -133,7 +135,7 @@ function Invoke-Job([string]$dir) {
     $in = Join-Path (Join-Path $dir 'in') $f.path
     $out = Join-Path (Join-Path $dir 'out') $f.path
     if (-not (Test-Path -LiteralPath $in) -or (Get-Sha256 $in) -cne $f.sha256) { Fail $status $dir "input_changed $($f.path)"; return }
-    $kept = $status.files.PSObject.Properties.Name -contains $f.path
+    $kept = Test-FileRecord $status $f.path
     if ($kept -and (Test-Path -LiteralPath $out) -and (Get-Sha256 $out) -ceq $status.files.($f.path).signed_sha256 -and -not (Test-Signed $out)) {
       continue
     }

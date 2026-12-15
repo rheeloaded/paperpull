@@ -5,7 +5,7 @@
 #     handoff.ps1 submit <job id> <phase>   a job archive, base64, on standard input
 #     handoff.ps1 status <job id> <phase>
 #     handoff.ps1 fetch <job id> <phase>    the signed files, base64, on standard output
-#     handoff.ps1 retry <job id> <phase>    again after a signtool failure or a wait that ran out
+#     handoff.ps1 retry <job id> <phase>    again after signtool or the script failed, or a wait ran out
 #     handoff.ps1 start <job id> <phase>    the task again, for a job still to finish
 #     handoff.ps1 version                   the installed agent's files and their SHA-256
 #
@@ -93,7 +93,7 @@ switch ($Verb) {
   'retry' {
     $status = Read-Status $Dir
     if (-not $status) { Refuse 'no such job' }
-    $again = ($status.state -like 'failed:signtool*') -or
+    $again = ($status.state -like 'failed:signtool*') -or ($status.state -like 'failed:error*') -or
       ($status.state -ceq 'waiting_for_simplysign' -and $status.wait_expired)
     if (-not $again) { Refuse "the job is $($status.state), which is not tried again" }
     $status.state = 'queued'
