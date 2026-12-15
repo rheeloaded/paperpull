@@ -833,6 +833,7 @@ function openMenu(btn) {
         r.marked_done ? 'Put this account back on the list' : 'Take this account off the list for now') +
       menuItem('owner', k, P.pencil, 'Name on the account', 'Change the name PaperPull uses for this account') +
       (!SERVER ? menuItem('browser', k, P.lock, 'Sign-in browser', 'Choose the browser its sign-in window opens') : '') +
+      (!SERVER ? menuItem('password-manager', k, P.lock, 'Set up a password manager', 'Off unless you accept the risk for this account') : '') +
       menuItem('person', k, P.person, 'Add another person', 'Their own sign-in window, folder and download history') +
       menuItem('remove', k, P.box, 'Remove from PaperPull', 'Moves its folder to Removed. Nothing is deleted');
   }
@@ -2847,6 +2848,7 @@ function renderSettings() {
   for (const el of document.querySelectorAll('input[name=theme]')) el.checked = el.value === theme;
   openDocuments();
   openBrowserChoice();
+  openPmPicker();
 }
 // The sign-in browser (#302). Settings chooses one for every account that
 // follows it, an account's More menu one for that account alone, and the
@@ -2925,6 +2927,34 @@ async function bwGo() {
   const name = ((BR && BR.choices.find(c => c.value === d.browser)) || {name: d.browser}).name;
   notice((d.follows ? r.provider + ' follows Settings and signs in with ' : r.provider + ' now signs in with ') + name + '.' +
     (d.close_first.length ? ' ' + d.close_first.join(' ') : ''), d.close_first.length ? 'warn' : 'ok');
+}
+// A password manager in one account's sign-in window (#342). Off unless the
+// person accepts the risk for that account, in each showing of the dialog.
+// The panel stores nothing of it, no choice, no consent and nothing of a
+// vault, and changes no launch setting. Not on PaperPull Server.
+function pmWho(r) { return r.provider + (whoOf(r) && r.account !== 'primary' ? ' (' + whoOf(r) + ')' : ''); }
+function pmShow() { $('pm-steps').hidden = !$('pm-accept').checked; }
+function openPasswordManager(r) {
+  if (SERVER || !r) return;
+  // A new showing, and so a new account, starts without the risk accepted.
+  $('pm-accept').checked = false;
+  pmShow();
+  const who = pmWho(r);
+  $('pm-title').textContent = 'Set up a password manager for ' + who;
+  $('pm-lead').textContent = 'Off by default. Nothing changes until you accept the risk below and follow the steps.';
+  $('pm-risk').textContent = 'If you add a password manager here, another program on this computer could see a ' +
+    'password as you fill it in the ' + who + ' window. While your vault is unlocked, that program might also ' +
+    'be able to use logins for other sites.';
+  $('dlg-pm').showModal();
+}
+function openPmPicker() {
+  const card = $('pmcard');
+  card.hidden = SERVER;
+  if (card.hidden) return;
+  const was = $('pmpick').value;
+  $('pmpick').innerHTML = (ROWS || []).map(r => '<option value="' + esc(keyOf(r)) + '"' +
+    (keyOf(r) === was ? ' selected' : '') + '>' + esc(pmWho(r)) + '</option>').join('');
+  card.querySelector('[data-do=pm-open]').disabled = !(ROWS || []).length;
 }
 // The documents folder (#102). One folder for every provider, each provider's
 // person given a folder of their own inside it, or one of their own set here,
@@ -3158,6 +3188,8 @@ const DO = {
   },
   'person': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openPerson(r); },
   'owner': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openOwner(r); },
+  'password-manager': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openPasswordManager(r); },
+  'pm-open': () => openPasswordManager(rowByKey($('pmpick').value)),
   'browser': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openBrowserDlg(r); },
   'mark-done': async el => {
     const r = rowByKey(el.dataset.key);
@@ -3342,6 +3374,7 @@ document.addEventListener('change', e => {
   else if (t.name === 'theme') { store.set('theme', t.value); applyTheme(); }
   else if (t.id === 'dcpick') dcLoad();
   else if (t.id === 'brpick' && BR) brNote(t.value, BR.browser, $('brnote'));
+  else if (t.id === 'pm-accept') pmShow();
   else if (t.id === 'bw-pick') brNote(bwPicked(), t.dataset.was, $('bw-note'));
   else if (t.id === 'hxfile') planHistory();
   else if (t.id === 'nmapp') loadNaming();

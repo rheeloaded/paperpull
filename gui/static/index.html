@@ -336,6 +336,14 @@ __CSS__
           account's More menu to have it follow this choice again.</p>
         <ul class="small" id="brownlist" style="margin:0;padding-left:20px"></ul>
       </div>
+      <div id="pmcard" class="stack">
+        <h3 id="pm-settings">Password manager</h3>
+        <p class="hint">A password manager is off in every sign-in window unless you set one up for one
+          account. Each account's window is a profile of its own, so each needs its own set up. The steps
+          come after you read the risk and accept it for that account.</p>
+        <label class="field" for="pmpick">Account<select id="pmpick"></select></label>
+        <div class="row-actions"><button class="btn btn-s" type="button" data-do="pm-open">Set up a password manager</button></div>
+      </div>
       <div id="brunsettled" class="stack" hidden>
         <p class="hint">The browser for these accounts is unsettled, since an earlier save stopped before it was
           done. Saving a choice here finishes an account that follows Settings. An account that was being given
@@ -550,6 +558,36 @@ __CSS__
     </div>
     <div class="dlg-foot"><button class="btn btn-s" value="cancel" formnovalidate>Cancel</button>
       <button class="btn btn-p" type="button" data-do="bw-go">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-pm" aria-labelledby="pm-title">
+  <form method="dialog">
+    <div class="dlg-head"><div class="icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+      <div><h2 id="pm-title">Set up a password manager</h2>
+        <p id="pm-lead"></p></div></div>
+    <div class="dlg-body">
+      <p id="pm-risk"></p>
+      <p>PaperPull never stores or types your passwords. Lock the manager as soon as you finish signing in.
+        Keep the sign-in window's profile folder private, since a manager adds its data to it.</p>
+      <label class="checkline"><input type="checkbox" id="pm-accept">I accept this risk for this account</label>
+      <div id="pm-steps" class="stack" hidden>
+        <h3>Steps</h3>
+        <ol>
+          <li>Press Open sign-in window for this account.</li>
+          <li>In that window, open the browser's extension store.</li>
+          <li>Install your password manager's official extension, from the browser's own extension store.</li>
+          <li>Fill in a password only when you choose to.</li>
+          <li>Lock the manager after you sign in.</li>
+          <li>Keep the browser's sync off.</li>
+        </ol>
+        <h3>To undo</h3>
+        <p>In that window, open the extensions menu and remove the extension, then close the window.
+          Do this for each account you set up. A password you filled in stays known to the provider's
+          site, so change it there if you think it was seen.</p>
+      </div>
+    </div>
+    <div class="dlg-foot"><button class="btn btn-s" value="cancel" formnovalidate>Cancel</button></div>
   </form>
 </dialog>
 

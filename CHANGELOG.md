@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Set up a password manager for one account's sign-in window (#342).**
+  Under an account's More menu, and from Settings, Sign-in browser, a new
+  Set up a password manager names the provider and account, says plainly
+  what the risk is, and shows its steps only after you accept the risk for
+  that account. It is off until then, asks again each time it opens, and
+  stores nothing in your settings, logs or history exports. It names no
+  particular manager and is not on PaperPull Server. The sign-in window
+  opens as before. The README now says the risk is real, in place of low.
+
 ### Fixed
 
 - **Get new on the accounts list keeps the dates you chose (#330, thanks
