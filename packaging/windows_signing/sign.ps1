@@ -56,11 +56,12 @@ function Protect-Text([string]$text) {
     $text = [regex]::Replace($text, [regex]::Escape($short), $f[1].Replace('$', '$$'), 'IgnoreCase')
   }
   $text = [regex]::Replace($text, '(?i)[a-z]:[\\/]+(users|documents and settings)[\\/]+[^\\/\s"'']+', '%USERPROFILE%')
-  if ($env:USERNAME) {
-    $text = [regex]::Replace($text, '(?i)(?<![a-z0-9])' + [regex]::Escape($env:USERNAME) + '(?![a-z0-9])', '%USERNAME%')
-  }
+  # The computer's name first, since it can hold the account's.
   if ($env:COMPUTERNAME) {
     $text = [regex]::Replace($text, '(?i)(?<![a-z0-9])' + [regex]::Escape($env:COMPUTERNAME) + '(?![a-z0-9])', '%COMPUTERNAME%')
+  }
+  if ($env:USERNAME) {
+    $text = [regex]::Replace($text, '(?i)(?<![a-z0-9])' + [regex]::Escape($env:USERNAME) + '(?![a-z0-9])', '%USERNAME%')
   }
   return $text
 }

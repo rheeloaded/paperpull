@@ -54,7 +54,7 @@ try {
     "C:\Users\$env:USERNAME\Desktop\b.exe and $($env:USERPROFILE -replace '\\', '/')/c.exe on $env:COMPUTERNAME"
   $kept = Protect-Text $said
   Check ($kept -notmatch [regex]::Escape($env:USERNAME)) "no account name is kept: $kept"
-  Check ($kept -notmatch [regex]::Escape($env:COMPUTERNAME)) 'no computer name is kept'
+  Check ($kept -notmatch [regex]::Escape($env:COMPUTERNAME) -and $kept -match '%COMPUTERNAME%') "no computer name is kept: $kept"
   Check ($kept -match '%LOCALAPPDATA%\\PaperPull-Signing\\jobs') 'the folder below the account is kept, to tell what failed'
   Fail $status $dir ('error ' + $said)
   $text = (Get-Content -LiteralPath $Log -Raw) + (Get-Content -LiteralPath (Join-Path $dir 'status.json') -Raw)
