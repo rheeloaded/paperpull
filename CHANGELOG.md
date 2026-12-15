@@ -9,6 +9,26 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-15
+
+Windows builds are signed again, now with PaperPull's new code signing
+certificate, and the panel's update check accepts it. Windows users install
+0.78.0 once by hand, and from then on the panel updates by itself again.
+Get new on the accounts list keeps the dates you chose.
+
+### Changed
+
+- **Windows builds are signed with the new certificate.** The installer, the
+  program and the Python it carries are signed by TNE Enterprises LLC with a
+  Certum code signing certificate and timestamped, and the panel's update
+  check accepts that certificate as well as the old one. A copy from before
+  0.78.0 checks an update against the old certificate only, so on Windows
+  download `PaperPull-0.78.0-setup.exe` from the release page once and run
+  it over the copy you have. The panel updates by itself from then on.
+  Copies from the Microsoft Store update through the Store as before. The
+  Windows installers and zips for 0.74.0 through 0.77.0 are on their release
+  pages now, signed the same way.
+
 ### Fixed
 
 - **Get new on the accounts list keeps the dates you chose (#330, thanks
