@@ -1806,23 +1806,98 @@ def test_the_workflow_takes_the_tag_by_its_full_name():
     assert "build_ref=refs/tags/v0.78.0" in start
 
 
-def test_a_file_the_job_kept_that_is_gone_is_said_by_name_never_a_traceback(tmp_path, monkeypatch, capsys):
-    """Resumed after a signed file of phase 1 was removed."""
+def test_a_file_the_job_kept_that_is_gone_is_said_by_name_never_a_traceback(monkeypatch, capsys):
+    """Resumed after a signed file of phase 1 was removed, a state that
+    could not be saved, and errors on files that are not the job's own."""
     heard = []
     monkeypatch.setattr(windows_sign.Signing, "tell", lambda self, m: heard.append(m))
-    gone = tmp_path / "secret" / ".release" / "windows-signing" / "0.78.0" / "phase1" / "PaperPull.exe"
 
-    def run(self):
-        gone.read_bytes()
-    monkeypatch.setattr(windows_sign.Signing, "run", run)
-    assert windows_sign.main(["sign", "0.78.0"]) == 1
-    err = capsys.readouterr().err
-    assert err.strip() == ("stopped, PaperPull.exe, kept from an earlier run of this job, is missing or cannot be "
-                           "read. Move .release/windows-signing/0.78.0 aside to start over")
-    assert str(tmp_path) not in err and heard == [err.strip()]
+    def stops(raise_it, *more):
+        monkeypatch.setattr(windows_sign.Signing, "run", raise_it)
+        assert windows_sign.main(["sign", "0.78.0", *more]) == 1
+        err = capsys.readouterr().err.strip()
+        assert "/" + os.path.basename(str(REPO)) not in err and str(REPO) not in err
+        return err
+
+    def gone(self):
+        (self.dir / "phase1" / "python" / "pythonw.exe").read_bytes()
+    assert stops(gone) == ("stopped, pythonw.exe, kept from an earlier run of this job, is missing. Move "
+                           ".release/windows-signing/0.78.0 aside to start over")
+    assert heard[-1] == "stopped, pythonw.exe, kept from an earlier run of this job, is missing. Move " \
+                        ".release/windows-signing/0.78.0 aside to start over"
+
+    def unsaved(self):
+        raise PermissionError(13, "Permission denied", str(self.dir / "state.json.tmp"))
+    said = stops(unsaved, "--rehearsal")
+    assert said.startswith("stopped, the job's state could not be saved in state.json.tmp, PermissionError")
+    assert "aside" not in said and "rehearsal-0.78.0" in said
+
+    def unreadable(self):
+        raise PermissionError(13, "Permission denied", str(self.dir / "package" / "pat-private-notes.txt"))
+    assert stops(unreadable) == "stopped, an unexpected PermissionError"
+
+    def elsewhere(self):
+        raise FileNotFoundError(2, "No such file", "/home/pat/PaperPull.exe")
+    assert stops(elsewhere) == "stopped, an unexpected FileNotFoundError"
 
     def broken(self):
         raise KeyError("/home/pat/x")
-    monkeypatch.setattr(windows_sign.Signing, "run", broken)
-    assert windows_sign.main(["sign", "0.78.0", "--ref", "some-branch"]) == 1
-    assert capsys.readouterr().err.strip() == "stopped, an unexpected KeyError"
+    assert stops(broken, "--ref", "some-branch") == "stopped, an unexpected KeyError"
+
+
+def test_ctrl_c_in_any_command_is_said_in_fixed_words(monkeypatch, capsys):
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(windows_sign.Signing, "run", interrupted)
+    monkeypatch.setattr(windows_sign, "install_agent", interrupted)
+    monkeypatch.setattr(windows_sign, "test_agent", interrupted)
+    monkeypatch.setattr(windows_sign, "check_record", interrupted)
+    for argv in (["sign", "0.78.0"], ["install-agent"], ["test-agent"], ["check-record", "0.78.0", COMMIT, "x"]):
+        assert windows_sign.main(argv) == 130
+        assert capsys.readouterr().err.strip() == "stopped by Ctrl-C"
+
+
+def test_the_agent_commands_never_show_a_traceback(monkeypatch, capsys):
+    def broken(*args, **kwargs):
+        raise OSError(5, "Input/output error", "/home/pat/.ssh/id_ed25519")
+    monkeypatch.setattr(windows_sign, "install_agent", broken)
+    monkeypatch.setattr(windows_sign, "test_agent", broken)
+    for argv in (["install-agent"], ["test-agent"]):
+        assert windows_sign.main(argv) == 1
+        assert capsys.readouterr().err.strip() == "stopped, an unexpected OSError"
+
+
+def test_a_stage_from_before_the_tag_went_by_its_full_name_still_resumes():
+    files = ["PaperPull.exe"]
+    manifest = {"kind": "paperpull-windows-stage", "version": "0.78.0", "commit": COMMIT, "run_id": 50,
+                "ref": "v0.78.0", "files": [{"path": "PaperPull.exe", "sha256": "0" * 64}],
+                "stage": [{"path": "PaperPull.exe", "sha256": "0" * 64}]}
+    kwargs = dict(version="0.78.0", commit=COMMIT, run=50)
+    assert windows_sign.check_manifest(manifest, files, ref="refs/tags/v0.78.0", **kwargs)
+    with pytest.raises(windows_sign.Stop):
+        windows_sign.check_manifest(dict(manifest, ref="v0.79.0"), files, ref="refs/tags/v0.78.0", **kwargs)
+    with pytest.raises(windows_sign.Stop):
+        windows_sign.check_manifest(dict(manifest, ref="refs/tags/v0.78.0"), files, ref="v0.78.0", **kwargs)
+    workflow = (REPO / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
+    assert "$sameRef = ($m.ref -replace '^refs/tags/', '') -ceq ($ref -replace '^refs/tags/', '')" in workflow
+
+
+def test_a_tag_of_a_tag_is_followed_five_deep_and_no_further(tmp_path):
+    class Nested(FakeTags):
+        def __init__(self, depth):
+            super().__init__({"v0.78.0"}, {})
+            self.depth = depth
+
+        def gh(self, *args, timeout=600):
+            path = args[1].split("/", 3)[3]
+            if path.startswith("git/ref/tags/"):
+                return json.dumps({"object": {"type": "tag", "sha": "%040d" % 1}})
+            if path.startswith("git/tags/"):
+                n = int(path[len("git/tags/"):])
+                last = n == self.depth
+                return json.dumps({"object": {"type": "commit" if last else "tag",
+                                              "sha": COMMIT if last else "%040d" % (n + 1)}})
+            return super().gh(*args, timeout=timeout)
+    assert windows_sign.Signing(Nested(5), "0.78.0", "v0.78.0", root=tmp_path).resolve() == COMMIT
+    with pytest.raises(windows_sign.Stop, match="GitHub has no tag"):
+        windows_sign.Signing(Nested(6), "0.78.0", "v0.78.0", root=tmp_path).resolve()

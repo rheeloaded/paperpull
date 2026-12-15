@@ -518,7 +518,9 @@ jobs:
           if ($LASTEXITCODE) { throw "the stage did not download" }
           $m = Get-Content to-sign\manifest.json -Raw | ConvertFrom-Json
           $version = (Get-Content VERSION -Raw).Trim()
-          if ($m.kind -ne 'paperpull-windows-stage' -or $m.commit -ne $commit -or $m.ref -ne $ref -or "$($m.run_id)" -ne $env:STAGE_RUN -or $m.version -ne $version) {
+          # A stage started before the tag went by its full name says it bare.
+          $sameRef = ($m.ref -replace '^refs/tags/', '') -ceq ($ref -replace '^refs/tags/', '')
+          if ($m.kind -ne 'paperpull-windows-stage' -or $m.commit -ne $commit -or -not $sameRef -or "$($m.run_id)" -ne $env:STAGE_RUN -or $m.version -ne $version) {
             throw "the manifest is for $($m.version) at $($m.commit) on $($m.ref) from run $($m.run_id), and this is $version at $commit on $ref"
           }
           $sign = @(Get-Content ci\packaging\windows_signing\files.txt | Where-Object { $_ })

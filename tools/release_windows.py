@@ -72,12 +72,12 @@ def windows_notes(notes: str, version: str) -> str:
     for line, plain in zip(lines, release_assets.outside_code(lines)):
         if plain and re.match(r"#{1,2} ", line):
             inside = bool(DOWNLOADS.fullmatch(line))
-        if any(line.startswith(p.format(v=version)) for p in PENDING):
+        if plain and any(line.startswith(p.format(v=version)) for p in PENDING):
             out.append(HERE_NOW.format(v=version))
             said = True
             continue
         # Only the Downloads section's own line, never one like it elsewhere.
-        if inside and line.startswith(COMING):
+        if inside and plain and line.startswith(COMING):
             out.extend(windows_lines(version))
             downloads = True
             continue
@@ -91,12 +91,14 @@ def windows_notes(notes: str, version: str) -> str:
     if not found:
         raise Refused("the notes have no Downloads section, so where the Windows lines go is not clear")
     start, end = found
-    section, want = out[start:end], windows_lines(version)
-    if not all(line in section for line in want):
-        stale = [i for i, line in enumerate(section) if line.startswith("- **Windows")]
+    # Only the section's own lines, never an example's in a code block.
+    section, want, shown = out[start:end], windows_lines(version), release_assets.outside_code(out)[start:end]
+    if not all(any(own and line == w for line, own in zip(section, shown)) for w in want):
+        bullet = [own and line.startswith("- **Windows") for line, own in zip(section, shown)]
+        stale = [i for i, b in enumerate(bullet) if b]
         if stale:
-            new = section[:stale[0]] + want + [line for line in section[stale[0]:]
-                                                if not line.startswith("- **Windows")]
+            new = section[:stale[0]] + want + [line for i, line in enumerate(section)
+                                                if i >= stale[0] and not bullet[i]]
         else:
             lead = next((i for i, line in enumerate(section) if line.strip()), len(section))
             new = [""] + want + section[lead:]
@@ -222,6 +224,8 @@ class Partly(Exception):
 def said(e: BaseException) -> str:
     """An error in one line, its kind when it has no words of its own, and
     never a command line or a local path."""
+    if isinstance(e, KeyboardInterrupt):
+        return "stopped by Ctrl-C"
     if isinstance(e, subprocess.TimeoutExpired):
         return "timed out after %d s" % e.timeout
     if isinstance(e, subprocess.CalledProcessError):
@@ -237,9 +241,18 @@ def said(e: BaseException) -> str:
 
 
 def attach(version: str, gh=gh) -> None:
+    import shutil
     import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
+    tmp = tempfile.mkdtemp(prefix="paperpull-attach-")
+    try:
         _attach(version, gh, take_copy(version, Path(tmp)))
+    finally:
+        # A copy that cannot be taken away, a file Windows holds open, is
+        # left, and never stands in for what attach says went public.
+        try:
+            shutil.rmtree(tmp, ignore_errors=True)
+        except (Exception, KeyboardInterrupt):
+            pass
 
 
 def _attach(version: str, gh, final: Path) -> None:
@@ -322,11 +335,11 @@ def _attach(version: str, gh, final: Path) -> None:
                     print("the notes were changed, though gh said %s" % said(e))
                 else:
                     raise stopped("the notes were not changed, %s" % said(e))
+        print("done. https://github.com/%s/releases/tag/%s" % (REPO, tag))
     except Partly:
         raise
     except (Exception, KeyboardInterrupt) as e:
         raise stopped("it stopped, %s" % said(e))
-    print("done. https://github.com/%s/releases/tag/%s" % (REPO, tag))
 
 
 def main(argv=None) -> int:
@@ -345,6 +358,10 @@ def main(argv=None) -> int:
     except Refused as e:
         print("nothing was changed on the release, %s" % e, file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        # Before attach's first upload, which says what went public itself.
+        print("nothing was changed on the release, stopped by Ctrl-C", file=sys.stderr)
+        return 130
     except Exception as e:
         # Before attach's first upload, so nothing changed. Its kind only.
         print("nothing was changed on the release, it stopped on %s" % type(e).__name__, file=sys.stderr)

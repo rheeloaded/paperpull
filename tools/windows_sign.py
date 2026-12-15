@@ -193,6 +193,10 @@ def check_manifest(manifest, files: list, *, version: str, commit: str, run: int
     if not isinstance(manifest, dict) or manifest.get("kind") != "paperpull-windows-stage":
         raise Stop("the manifest is not a stage manifest")
     said = {k: manifest.get(k) for k in ("version", "commit", "run_id", "ref")}
+    # A stage run started before the tag went by its full name says it bare,
+    # and is the same tag, its commit held to the same one.
+    if ref.startswith("refs/tags/") and said["ref"] == ref[len("refs/tags/"):]:
+        said["ref"] = ref
     if said != {"version": version, "commit": commit, "run_id": run, "ref": ref}:
         raise Stop("the manifest is for %s, and this is %s" % (
             said, {"version": version, "commit": commit, "run_id": run, "ref": ref}))
@@ -702,13 +706,14 @@ class Signing:
         never a branch of the same name. Raises Stop when there is none."""
         try:
             obj = self.api("git/ref/tags/" + urllib.parse.quote(self.ref, safe=""))["object"]
-            for _ in range(5):
+            # An annotated tag, or a tag of one, up to five deep.
+            for depth in range(6):
                 if obj.get("type") == "commit":
                     return obj["sha"]
-                if obj.get("type") != "tag":
+                if obj.get("type") != "tag" or depth == 5:
                     break
                 obj = self.api("git/tags/" + obj["sha"])["object"]
-        except (Stop, KeyError, TypeError):
+        except (Stop, KeyError, TypeError, AttributeError):
             pass
         raise Stop("GitHub has no tag %s naming a commit, or it could not be read. A release signs its tag "
                    "once it is pushed" % self.ref)
@@ -1332,7 +1337,49 @@ def test_agent() -> int:
 
 # -- the command ---------------------------------------------------------------------
 
+def job_file_words(e: OSError, signing, version: str) -> str:
+    """What a failed read or write of a job's own file says. Its name only
+    when it is one of the job's own files in the job's own folder, and
+    anything else by its kind alone, so no other path is ever said."""
+    unexpected = "an unexpected %s" % type(e).__name__
+    if signing is None or not e.filename or not isinstance(e.filename, str):
+        return unexpected
+    path = Path(os.path.abspath(e.filename))
+    if Path(os.path.abspath(signing.dir)) not in path.parents:
+        return unexpected
+    name = path.name
+    try:
+        signed = {f.replace("\\", "/").rsplit("/", 1)[-1]
+                  for f in fixed_files((AGENT_SOURCE / "files.txt").read_text(encoding="ascii"))}
+    except OSError:
+        signed = set()
+    known = signed | {"state.json", "manifest.json", "stage-manifest.json", "record.json", "signed.zip",
+                      "SHA256SUMS.txt", "notes-after.md"}
+    own = name[:-len(".tmp")] if name.endswith(".tmp") else name
+    if own not in known and not re.fullmatch(r"PaperPull-%s(-setup\.exe|\.zip|\.msix)" % re.escape(version), own):
+        return unexpected
+    folder = ".release/windows-signing/%s" % signing.dir.name
+    if own == "state.json" and not isinstance(e, FileNotFoundError):
+        return ("the job's state could not be saved in %s, %s. Check that %s can be written, then run this again"
+                % (name, type(e).__name__, folder))
+    if isinstance(e, FileNotFoundError):
+        return ("%s, kept from an earlier run of this job, is missing. Move %s aside to start over"
+                % (name, folder))
+    return ("%s in this job's folder could not be read or written, %s. Check %s, then run this again"
+            % (name, type(e).__name__, folder))
+
+
 def main(argv=None) -> int:
+    # Ctrl-C, from any command, in fixed words and never a traceback, whose
+    # paths name the maintainer's folders.
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        print("stopped by Ctrl-C", file=sys.stderr)
+        return 130
+
+
+def _main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="command", required=True)
     s = sub.add_parser("sign", help="sign a version's Windows package on the signing PC")
@@ -1403,14 +1450,9 @@ def main(argv=None) -> int:
             signing.tell("stopped, %s" % e)
         return 1
     except Exception as e:
-        # Never a traceback, whose paths name the maintainer's folders. A
-        # file the job kept from an earlier run that is gone is said by its
-        # name, and anything else by its kind alone.
-        if isinstance(e, OSError) and e.filename:
-            why = ("%s, kept from an earlier run of this job, is missing or cannot be read. Move "
-                   ".release/windows-signing/%s%s aside to start over"
-                   % (Path(e.filename).name, "rehearsal-" if signing is not None and signing.rehearsal else "",
-                      args.version))
+        # Never a traceback, whose paths name the maintainer's folders.
+        if isinstance(e, OSError):
+            why = job_file_words(e, signing, args.version)
         else:
             why = "an unexpected %s" % type(e).__name__
         print("stopped, %s" % why, file=sys.stderr)

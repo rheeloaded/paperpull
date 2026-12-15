@@ -134,19 +134,26 @@ def _downloads_section(version: str) -> str:
 
 def outside_code(lines: list) -> list:
     """For each line, whether it is outside a fenced code block, so an
-    example in the notes is never taken for their own headings."""
+    example in the notes is never taken for their own lines. Fences as
+    CommonMark has them. One opens with three or more backticks or tildes
+    indented up to three spaces, a backtick one with no backtick after it,
+    and closes with the same character, at least as many, and nothing
+    after them but spaces or tabs. A fence never closed runs to the end."""
     out, fence = [], None
     for line in lines:
-        mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
-        if fence is None and mark:
-            fence = mark.group(1)[0] * len(mark.group(1))
-            out.append(False)
-        elif fence is not None:
-            out.append(False)
-            if mark and mark.group(1).startswith(fence) and not line.strip(" `~\r"):
-                fence = None
-        else:
-            out.append(True)
+        line = line.rstrip("\r")
+        if fence is None:
+            mark = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+            if mark and not (mark.group(1)[0] == "`" and "`" in mark.group(2)):
+                fence = mark.group(1)
+                out.append(False)
+            else:
+                out.append(True)
+            continue
+        out.append(False)
+        close = re.fullmatch(r" {0,3}(`{3,}|~{3,})[ \t]*", line)
+        if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= len(fence):
+            fence = None
     return out
 
 
@@ -174,7 +181,8 @@ def with_downloads(notes: str, version: str) -> str:
     found = downloads_span(lines)
     if found:
         if not windows_ships(version):
-            section = "\n".join(lines[found[0]:found[1]])
+            plain = outside_code(lines)
+            section = "\n".join(line for i, line in enumerate(lines[found[0]:found[1]], found[0]) if plain[i])
             windows = r"^- \*\*Windows|setup\.exe|\bPaperPull-%s\.(zip|msix)\b" % re.escape(version)
             if re.search(windows, section, re.M):
                 raise ValueError("%s ships no Windows files, and the notes' Downloads section names one. "

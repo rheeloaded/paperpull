@@ -262,7 +262,7 @@ def test_a_lookup_that_fails_after_an_upload_says_the_file_is_public(tmp_path, m
 
 @pytest.mark.parametrize("fails_at, error, says", [
     ("upload", subprocess.TimeoutExpired(["gh"], 1800), "setup.exe did not go up, timed out after 1800 s"),
-    ("upload", KeyboardInterrupt(), "setup.exe did not go up, KeyboardInterrupt"),
+    ("upload", KeyboardInterrupt(), "setup.exe did not go up, stopped by Ctrl-C"),
     ("edit", subprocess.TimeoutExpired(["gh"], 1800), "notes were not changed, timed out after 1800 s"),
     ("edit", OSError("disk /srv/private/x"), "notes were not changed, OSError"),
     ("read", ValueError("not JSON at /mnt/x"), "could not be read, ValueError"),
@@ -470,3 +470,102 @@ def test_a_downloads_heading_in_a_code_block_is_not_the_section():
     only_fenced = "```\n## Downloads\n```\n"
     assert rw.release_assets.with_downloads(only_fenced, "0.31.0").endswith(
         rw.release_assets.downloads_section("0.31.0")), "an example is not the notes' own section"
+
+
+def test_ctrl_c_before_the_first_upload_says_nothing_changed(tmp_path, monkeypatch, capsys):
+    _checkout(tmp_path, monkeypatch)
+
+    def gh(*args):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(rw.attach, "__defaults__", (gh,))
+    monkeypatch.setattr(rw.prepare, "__defaults__", (gh, None))
+    assert rw.main(["attach", "0.74.0"]) == 130
+    assert capsys.readouterr().err.strip() == "nothing was changed on the release, stopped by Ctrl-C"
+
+
+def test_a_copy_that_cannot_be_taken_away_never_hides_what_went_public(tmp_path, monkeypatch, capsys):
+    """Windows holding the copied installer open, as a permission error
+    here, and cleanup raising outright."""
+    import shutil
+    for how in ("held", "raises"):
+        (tmp_path / how).mkdir()
+        sha = _checkout(tmp_path / how, monkeypatch)
+        gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+        real, copies = gh.__call__, []
+
+        def held(*args):
+            if args[:2] == ("release", "upload"):
+                copies.append(Path(args[5].split("#", 1)[0]).parent)
+                copies[-1].chmod(0o500)
+            return real(*args)
+        if how == "raises":
+            def rmtree(*args, **kwargs):
+                raise PermissionError(13, "Permission denied", "/home/pat/x")
+            monkeypatch.setattr(shutil, "rmtree", rmtree)
+        rw.attach("0.74.0", held)
+        if how == "raises":
+            monkeypatch.undo()
+        assert "done." in capsys.readouterr().out
+        assert gh.release["body"] == rw.windows_notes(SHORTLY.format(v="0.74.0"), "0.74.0")
+        copies[0].chmod(0o700)
+        shutil.rmtree(copies[0].parent)
+
+
+def test_attach_takes_a_record_whose_stage_manifest_is_beside_it(tmp_path, monkeypatch):
+    """A record made before sign kept the manifest in final, its manifest
+    in unsigned/ only, as tools/release.sh takes it too."""
+    sha = _checkout(tmp_path, monkeypatch)
+    final = rw.signing_folder("0.74.0")
+    (final.parent / "unsigned").mkdir()
+    (final / "stage-manifest.json").rename(final.parent / "unsigned" / "manifest.json")
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    rw.attach("0.74.0", gh)
+    assert len([c for c in gh.calls if c[:2] == ["release", "upload"]]) == 2
+    assert not (final / "stage-manifest.json").exists(), "the signing folder itself is left as it was"
+    (final.parent / "unsigned" / "manifest.json").unlink()
+    with pytest.raises(rw.Refused, match="no stage manifest"):
+        rw.attach("0.74.0", FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0")))
+
+
+def _visible(text):
+    lines = text.split("\n")
+    return [line for line, own in zip(lines, rw.release_assets.outside_code(lines)) if own]
+
+
+def test_fences_close_as_commonmark_closes_them():
+    plain = rw.release_assets.outside_code
+    assert plain(["```", "x", "```\t", "y"]) == [False, False, False, True], "a tab after the closing fence"
+    assert plain(["```", "```~", "y", "```", "z"]) == [False, False, False, False, True], \
+        "backticks with a tilde after them do not close"
+    assert plain(["~~~~", "~~~", "x", "~~~~~", "y"]) == [False, False, False, False, True]
+    assert plain(["```", "~~~", "x", "```", "y"]) == [False, False, False, False, True]
+    assert plain(["   ```", "x", "   ```", "y"]) == [False, False, False, True]
+    assert plain(["    ```", "y"]) == [True, True], "four spaces is indented code, never a fence"
+    assert plain(["``` a`b", "y"]) == [True, True], "a backtick in the info string is not a fence"
+    assert plain(["```", "y"]) == [False, False], "a fence never closed runs to the end"
+    notes = "```\nexample\n```\t\n\n## Downloads\n\n- **Mac**, x\n"
+    assert all(line in _visible(rw.windows_notes(notes, "0.74.0")) for line in rw.windows_lines("0.74.0"))
+    hidden = "```\n```~\n## Downloads\n\n- **Mac**, example\n```\n\n## Downloads\n\n- **Mac**, x\n"
+    new = rw.windows_notes(hidden, "0.74.0")
+    assert new.split("```\n\n", 1)[0] == hidden.split("```\n\n", 1)[0]
+    assert all(line in _visible(new) for line in rw.windows_lines("0.74.0"))
+    v = "0.31.0-kroger.1"
+    with pytest.raises(ValueError, match="ships no Windows files"):
+        rw.release_assets.with_downloads(
+            "```\nx\n```\t\n\n## Downloads\n\n- **Windows**, PaperPull-%s-setup.exe\n" % v, v)
+
+
+def test_windows_lines_in_an_example_inside_the_section_are_not_its_own():
+    want = rw.windows_lines("0.74.0")
+    example = "## Downloads\n\n```markdown\n## Example\n\n%s\n```\n\n- **Mac**, x\n" % "\n".join(want)
+    new = rw.windows_notes(example, "0.74.0")
+    assert new != example and all(line in _visible(new) for line in want)
+    assert "```markdown\n## Example\n\n%s\n```" % "\n".join(want) in new, "the example as it was"
+    stale = ("## Downloads\n\n```\n- **Windows**, an example\n```\n\n"
+             "- **Windows**, `PaperPull-0.73.0-setup.exe`, old\n- **Mac**, x\n")
+    new = rw.windows_notes(stale, "0.74.0")
+    assert "```\n- **Windows**, an example\n```" in new and "0.73.0" not in new
+    assert all(line in _visible(new) for line in want)
+    v = "0.31.0-kroger.1"
+    fenced = "## Downloads\n\n```\n- **Windows**, PaperPull-%s-setup.exe\n```\n\n- **Mac**, x\n" % v
+    assert rw.release_assets.with_downloads(fenced, v) == fenced
