@@ -107,8 +107,16 @@ def fixed_files(text: str) -> list:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-def job_id(version: str, run: int, commit: str) -> str:
-    return "%s-%d-%s" % (version, run, commit[:12])
+def job_id(version: str, run: int, commit: str, mode: str = "release") -> str:
+    """A job's name on the signing PC. A rehearsal's never meets a
+    release's, so a release of a tag rehearsed before starts clean."""
+    return "%s-%s-%d-%s" % (mode, version, run, commit[:12])
+
+
+def phase_word(job: dict) -> str:
+    """The phase as the signing PC names its folder, 1, or 2 and the
+    package run, so a second package run of one stage is its own job."""
+    return "1" if job["phase"] == 1 else "2-%d" % job["package_run"]
 
 
 def draft_name(version: str, run: int, rehearsal: bool) -> str:
@@ -132,7 +140,7 @@ def check_job(job, files: list) -> str | None:
     packaging/windows_signing/tests/job_cases.json holds both to it."""
     if not isinstance(job, dict):
         return "job.json is not an object"
-    allowed = ["kind", "job_id", "version", "commit", "run_id", "phase", "files"]
+    allowed = ["kind", "job_id", "mode", "version", "commit", "run_id", "phase", "files"]
     if job.get("phase") == 2 and type(job.get("phase")) is int:
         allowed.append("package_run")
     for k in job:
@@ -143,6 +151,8 @@ def check_job(job, files: list) -> str | None:
             return "job.json has no %s" % k
     if job["kind"] != "paperpull-signing-job":
         return "job.json is not a signing job"
+    if job["mode"] not in ("release", "rehearsal"):
+        return "the mode is not release or rehearsal"
     if not isinstance(job["version"], str) or not re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", job["version"], re.A):
         return "the version is not N.N.N"
     if not isinstance(job["commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", job["commit"]):
@@ -151,7 +161,7 @@ def check_job(job, files: list) -> str | None:
         return "the run id is not a number"
     if type(job["phase"]) is not int or job["phase"] not in (1, 2):
         return "the phase is not 1 or 2"
-    want_id = job_id(job["version"], job["run_id"], job["commit"])
+    want_id = job_id(job["version"], job["run_id"], job["commit"], job["mode"])
     if job["job_id"] != want_id:
         return "the job id is not %s" % want_id
     if job["phase"] == 2 and not _is_count(job["package_run"]):
@@ -338,17 +348,18 @@ def run_title(mode: str, ref: str, job: str) -> str:
 
 def pick_stage_run(runs: list, ref: str, workflow_ref: str) -> tuple[str, int | None]:
     """("take", id), ("wait", id) or ("none", None) among gh's list of the
-    workflow's runs. Only a stage run, named so by the workflow, of this ref
-    started on workflow_ref. Which commit it built is in its manifest."""
-    mine = [r for r in runs if r.get("headBranch") == workflow_ref
-            and str(r.get("displayTitle", "")).startswith(run_title("stage", ref, ""))]
-    done = [r for r in mine if r.get("status") == "completed" and r.get("conclusion") == "success"]
-    if done:
-        return "take", max(int(r["databaseId"]) for r in done)
-    going = [r for r in mine if r.get("status") != "completed"]
-    if going:
-        return "wait", max(int(r["databaseId"]) for r in going)
-    return "none", None
+    workflow's runs: the newest stage run, named so by the workflow, of
+    this ref, started by hand on workflow_ref, that has not failed. Never a
+    run a pull request or a push started, whose name and branch anyone
+    with a fork can choose. Signing.check_run then asks GitHub who started
+    it and from where, and the manifest which commit it built."""
+    mine = [r for r in runs if r.get("headBranch") == workflow_ref and r.get("event") == "workflow_dispatch"
+            and str(r.get("displayTitle", "")).startswith(run_title("stage", ref, ""))
+            and (r.get("status") != "completed" or r.get("conclusion") == "success")]
+    if not mine:
+        return "none", None
+    newest = max(mine, key=lambda r: int(r["databaseId"]))
+    return ("take" if newest.get("status") == "completed" else "wait"), int(newest["databaseId"])
 
 
 # -- the world outside ---------------------------------------------------------------
@@ -400,6 +411,8 @@ class Signing:
         self.pin = read_json(AGENT_SOURCE / "signer.json")
         self.waiting_said = False
         self.retry = False
+        self.held = set()
+        self.mode = "rehearsal" if self.rehearsal else "release"
 
     # state ---------------------------------------------------------------------
 
@@ -429,11 +442,40 @@ class Signing:
                 raise Stop("%s is %s here and %s on GitHub" % (self.ref, local.stdout.strip(), commit))
         return commit
 
+    def me(self) -> str:
+        if not getattr(self, "_me", None):
+            self._me = self.api_root("user")["login"]
+        return self._me
+
+    def api_root(self, path: str):
+        return json.loads(self.w.gh("api", path))
+
     def check_run(self, run: int) -> dict:
+        """The run, once GitHub says it is this workflow, in this
+        repository, started by hand by whoever this gh is signed in as, on
+        workflow_ref from a commit that branch holds. A run from a fork or
+        a pull request, whatever its name and branch, is refused."""
         r = self.api("actions/runs/%d" % run)
         if r.get("path") != WORKFLOW_PATH or r.get("head_branch") != self.workflow_ref:
             raise Stop("run %d is %s on %s, not this workflow on %s" % (
                 run, r.get("path"), r.get("head_branch"), self.workflow_ref))
+        if r.get("event") != "workflow_dispatch":
+            raise Stop("run %d was started by %s, not by hand" % (run, r.get("event")))
+        for key in ("repository", "head_repository"):
+            if (r.get(key) or {}).get("full_name") != REPO:
+                raise Stop("run %d's %s is %s, not %s" % (run, key.replace("_", " "),
+                                                          (r.get(key) or {}).get("full_name"), REPO))
+        who = (r.get("triggering_actor") or r.get("actor") or {}).get("login")
+        if who != self.me():
+            raise Stop("run %d was started by %s, and this is %s" % (run, who, self.me()))
+        sha = r.get("head_sha") or ""
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise Stop("run %d names no commit" % run)
+        if sha not in self.held:
+            compare = self.api("compare/%s...%s" % (sha, urllib.parse.quote(self.workflow_ref, safe="")))
+            if compare.get("status") not in ("identical", "ahead"):
+                raise Stop("run %d ran %s, which %s does not hold" % (run, sha, self.workflow_ref))
+            self.held.add(sha)
         return r
 
     def wait_run(self, run: int, what: str) -> dict:
@@ -468,20 +510,36 @@ class Signing:
         raise Stop("the run started as %r did not show up" % title)
 
     def stage_run(self, state: dict, commit: str) -> int:
+        """The stage run of this commit, its files to sign downloaded into
+        unsigned/. A run taken by its name that built another commit, a
+        branch's before it moved, is never kept; a new one is started."""
         if state.get("stage_run"):
             run = int(state["stage_run"])
-        else:
-            verdict, run = pick_stage_run(self.runs(), self.ref, self.workflow_ref)
+            self.wait_run(run, "stage")
+            return run
+        verdict, run = pick_stage_run(self.runs(), self.ref, self.workflow_ref)
+        for _ in range(2):
             if verdict == "none":
                 nonce = "stage-%s-%s-%d" % (self.version, commit[:12], int(self.w.now()))
                 run = self.dispatch(run_title("stage", self.ref, nonce), "mode=stage", "job_id=" + nonce)
                 self.w.say("started stage run %d" % run)
-        r = self.wait_run(run, "stage")
-        if not state.get("stage_run"):
-            state["stage_run"] = run
-            state["stage_workflow_commit"] = r.get("head_sha")
-            self.save(state)
-        return run
+            r = self.wait_run(run, "stage")
+            unsigned_dir = self.dir / "unsigned"
+            shutil.rmtree(unsigned_dir, ignore_errors=True)
+            self.w.gh("run", "download", str(run), "-R", REPO, "-n", "PaperPull-to-sign", "-D", str(unsigned_dir))
+            try:
+                built = read_json(unsigned_dir / "manifest.json").get("commit")
+            except (OSError, ValueError, AttributeError):
+                built = None
+            if built == commit:
+                state["stage_run"] = run
+                state["stage_workflow_commit"] = r.get("head_sha")
+                self.save(state)
+                return run
+            shutil.rmtree(unsigned_dir, ignore_errors=True)
+            self.w.say("stage run %d built %s, and %s is %s now. Starting a new one" % (run, built, self.ref, commit))
+            verdict = "none"
+        raise Stop("stage run %d built %s, not %s" % (run, built, commit))
 
     # the signing PC ------------------------------------------------------------
 
@@ -526,7 +584,7 @@ class Signing:
         if state.get(key, {}).get("done"):
             signed = {n: (out_dir / n.replace("\\", "/")).read_bytes() for n in names}
             return check_signed_files(unsigned, signed, self.pin)
-        words = [job["job_id"], str(job["phase"])]
+        words = [job["job_id"], phase_word(job)]
         archive = deterministic_zip(dict({"job.json": job_bytes},
                                          **{"files/" + n.replace("\\", "/"): unsigned[n] for n in names}))
         # In lines, which findstr on the signing PC reads (handoff.cmd).
@@ -645,8 +703,9 @@ class Signing:
         want = check_manifest(manifest, files, version=self.version, commit=commit, run=run, ref=self.ref)
         check_unsigned(unsigned_dir / "files", want)
         unsigned = {rel: (unsigned_dir / "files" / rel.replace("\\", "/")).read_bytes() for rel in files}
-        jid = job_id(self.version, run, commit)
-        job1 = {"kind": "paperpull-signing-job", "job_id": jid, "version": self.version, "commit": commit,
+        jid = job_id(self.version, run, commit, self.mode)
+        job1 = {"kind": "paperpull-signing-job", "job_id": jid, "mode": self.mode, "version": self.version,
+                "commit": commit,
                 "run_id": run, "phase": 1, "files": [{"path": rel, "sha256": want[rel]} for rel in files]}
         why = check_job(job1, files)
         if why:
@@ -771,17 +830,21 @@ def install_agent(commit: str) -> int:
 
 
 def test_agent() -> int:
-    """Runs the agent's job check on the signing PC against
-    packaging/windows_signing/tests/job_cases.json, as installed."""
+    """Runs the installed agent's job check on the signing PC against
+    packaging/windows_signing/tests/job_cases.json, and its signing loop
+    and log with signtool replaced (tests/test_sign_loop.ps1)."""
     tests = AGENT_SOURCE / "tests"
     _remote(r'if not exist "%LOCALAPPDATA%\PaperPull-Signing\agent-tests" mkdir '
             r'"%LOCALAPPDATA%\PaperPull-Signing\agent-tests"')
-    for name in ("test_validation.ps1", "job_cases.json"):
+    for name in ("test_validation.ps1", "test_sign_loop.ps1", "job_cases.json"):
         _scp(tests / name, "AppData/Local/PaperPull-Signing/agent-tests/")
-    done = _remote(r'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '
-                   r'"%LOCALAPPDATA%\PaperPull-Signing\agent-tests\test_validation.ps1"')
-    print((done.stdout + done.stderr).strip())
-    return done.returncode
+    code = 0
+    for script in ("test_validation.ps1", "test_sign_loop.ps1"):
+        done = _remote(r'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '
+                       '"%LOCALAPPDATA%\\PaperPull-Signing\\agent-tests\\' + script + '"')
+        print((done.stdout + done.stderr).strip())
+        code = code or done.returncode
+    return code
 
 
 # -- the command ---------------------------------------------------------------------

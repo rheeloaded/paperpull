@@ -946,8 +946,9 @@ def test_the_accepted_signers_are_held_in_one_place():
 #
 # TNE Enterprises LLC signs with a Certum certificate held in SimplySign
 # (tools/windows_sign.py), from Certum's 2021 code signing intermediate.
-# That issuer is accepted for the company alone. Bryan Rhee's signature is
-# accepted only from Microsoft's intermediates, as before.
+# That issuer is accepted for the company alone. The maintainer's own
+# signature, the other name in _SIGNERS, is accepted only from Microsoft's
+# intermediates, as before.
 
 CERTUM = "CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=PL"
 TNE = _subject("TNE Enterprises LLC", rest="L=Richmond, S=Virginia, C=US")

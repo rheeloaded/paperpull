@@ -80,7 +80,8 @@ def test_each_package_workflow_checks_the_python_it_installed():
     # The MSIX is proved by packaging/prove_msix.ps1, which the build and
     # the package from a signed stage both run.
     win = (REPO / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
-    assert win.count("packaging/prove_msix.ps1\n") >= 2
+    runs = re.findall(r"^ +run: \./(ci/)?packaging/prove_msix\.ps1 *$", win, re.M)
+    assert sorted(runs) == ["", "ci/"], "the build and the package from a signed stage each run it, %s" % runs
     win += (REPO / "packaging" / "prove_msix.ps1").read_text(encoding="utf-8")
     mac = (REPO / ".github" / "workflows" / "build-macos.yml").read_text(encoding="utf-8")
     assert "build_windows.PY_VERSION" in win and '-Filter "python3*.dll"' in win

@@ -462,6 +462,11 @@ jobs:
           $run = gh api "repos/$repo/actions/runs/$($env:STAGE_RUN)" | ConvertFrom-Json
           if ($run.path -ne '.github/workflows/build-windows.yml') { throw "run $($env:STAGE_RUN) is $($run.path), not this workflow" }
           if ($run.head_branch -ne $env:GITHUB_REF_NAME) { throw "stage run $($env:STAGE_RUN) ran on $($run.head_branch), not $($env:GITHUB_REF_NAME)" }
+          # Started by hand in this repository, never by a pull request or a
+          # fork, whose run names and branches anyone can choose.
+          if ($run.event -ne 'workflow_dispatch' -or $run.repository.full_name -ne $repo -or $run.head_repository.full_name -ne $repo) {
+            throw "stage run $($env:STAGE_RUN) is a $($run.event) run of $($run.head_repository.full_name)"
+          }
           $commit = (git rev-parse HEAD).Trim()
           $ref = $(if ($env:BUILD_REF) { $env:BUILD_REF } else { $env:GITHUB_REF_NAME })
           if ($run.conclusion -ne 'success') { throw "stage run $($env:STAGE_RUN) ended $($run.conclusion)" }
@@ -496,8 +501,49 @@ jobs:
           $got = @(Get-ChildItem signed -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path signed).Path.Length + 1) } | Sort-Object)
           if (($got -join '|') -cne (@($sign | Sort-Object) -join '|')) { throw "signed.zip holds other files than the list: $($got -join ', ')" }
           $pin = Get-Content ci\packaging\windows_signing\signer.json -Raw | ConvertFrom-Json
+          # A program with its checksum, its certificate table entry and the
+          # table cleared away, which is all signing changes, and the table's
+          # size. Signed and stripped, it is the stage's file, or the signed
+          # one is not of this stage, whoever signed it.
+          function Get-Program([string]$path) {
+            $b = [IO.File]::ReadAllBytes($path)
+            if ($b.Length -lt 64 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { throw "$path is not a Windows program" }
+            $pe = [BitConverter]::ToInt32($b, 0x3C)
+            if ($pe -lt 0 -or $pe + 24 -gt $b.Length -or [BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { throw "$path is not a Windows program" }
+            $opt = $pe + 24
+            $magic = [BitConverter]::ToUInt16($b, $opt)
+            if ($magic -eq 0x20B) { $dirs = $opt + 112 } elseif ($magic -eq 0x10B) { $dirs = $opt + 96 } else { throw "$path is a program of a kind not read here" }
+            $entry = $dirs + 32
+            $at = [BitConverter]::ToUInt32($b, $entry)
+            $size = [BitConverter]::ToUInt32($b, $entry + 4)
+            [Array]::Clear($b, $opt + 64, 4)
+            [Array]::Clear($b, $entry, 8)
+            if ($size) {
+              if ($at + $size -ne $b.Length) { throw "$path carries its certificate table somewhere signtool does not put it" }
+              [Array]::Resize([ref]$b, [int]$at)
+            }
+            return [pscustomobject]@{ Bytes = $b; Size = $size }
+          }
+          function Test-SameProgram([string]$unsigned, [string]$signed) {
+            $u = Get-Program $unsigned
+            $s = Get-Program $signed
+            if ($u.Size) { return 'the stage file was signed already' }
+            if (-not $s.Size) { return 'it carries no signature' }
+            $n = $u.Bytes.Length
+            if ($s.Bytes.Length -lt $n -or $s.Bytes.Length -ge $n + 8) { return 'it is not the stage file signed' }
+            for ($i = $n; $i -lt $s.Bytes.Length; $i++) { if ($s.Bytes[$i]) { return 'it is not the stage file signed' } }
+            $head = New-Object byte[] $n
+            [Array]::Copy($s.Bytes, $head, $n)
+            $sha = [Security.Cryptography.SHA256]::Create()
+            if ([Convert]::ToBase64String($sha.ComputeHash($head)) -cne [Convert]::ToBase64String($sha.ComputeHash($u.Bytes))) {
+              return 'it is not the stage file signed'
+            }
+            return $null
+          }
           foreach ($rel in $sign) {
             $at = Join-Path signed $rel
+            $why = Test-SameProgram (Join-Path dist\PaperPull $rel) $at
+            if ($why) { throw "$rel from $($env:SIGNED_RELEASE) is not stage run $($env:STAGE_RUN)'s file, $why" }
             $sig = Get-AuthenticodeSignature -LiteralPath $at
             $cert = $sig.SignerCertificate
             if ($sig.Status -ne 'Valid') { throw "$rel is not validly signed: $($sig.Status)" }

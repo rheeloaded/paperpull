@@ -10,9 +10,14 @@ The files come from tools/windows_sign.py's record in
 tag names, here and on GitHub, every file against the record. The
 installer and the zip go up with the labels tools/release_assets.py gives
 them, and nothing else on the release changes: a release that already has
-either file is refused, no file is replaced or deleted, and the Mac and
+either file, other than the record's, is refused, no file is replaced or
+deleted, and the Mac and
 Server files are read before and after and must be the same. Then the
-notes' Windows lines are updated (windows_notes), shown first by plan.
+notes' Windows lines are updated (windows_notes), shown first by plan,
+from the notes as they are just before the edit, which must still be
+the ones plan read. An attach that stops partway says exactly which files
+are public, and run again it takes a Windows file already there as done
+when its SHA-256 is the record's and adds only what is missing.
 
 Like tools/release.sh, this is a step a person runs. attach publishes.
 """
@@ -96,8 +101,23 @@ def others(assets: list, version: str) -> list:
                   if a["name"] not in windows)
 
 
+def asset_sha256(asset: dict, tag: str, gh=gh) -> str:
+    """The SHA-256 GitHub holds for an asset, as it says, or of the file
+    downloaded when it does not say."""
+    digest = asset.get("digest") or ""
+    if digest.startswith("sha256:"):
+        return digest[len("sha256:"):]
+    import hashlib
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        gh("release", "download", tag, "-R", REPO, "-p", asset["name"], "-D", tmp)
+        return hashlib.sha256((Path(tmp) / asset["name"]).read_bytes()).hexdigest()
+
+
 def prepare(version: str, gh=gh) -> dict:
-    """Everything checked, nothing changed. What attach needs."""
+    """Everything checked, nothing changed. What attach needs. A Windows
+    file the release has already is taken as done only when it is exactly
+    the record's, by SHA-256, as an attach stopped halfway leaves it."""
     tag = "v" + version
     local = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--verify", "--quiet", "refs/tags/%s^{commit}" % tag],
                            capture_output=True, text=True)
@@ -109,49 +129,87 @@ def prepare(version: str, gh=gh) -> dict:
         raise Refused("%s is %s here and %s on GitHub" % (tag, sha, remote))
     final = HERE / ".release" / "windows-signing" / version / "final"
     try:
-        windows_sign.check_record(final, version, sha)
+        record = windows_sign.check_record(final, version, sha)
     except windows_sign.Stop as e:
         raise Refused(str(e))
     release = json.loads(gh("api", "repos/%s/releases/tags/%s" % (REPO, tag)))
     if release.get("draft"):
         raise Refused("%s is a draft. tools/release.sh makes a release with its Windows files" % tag)
     names = windows_sign.windows_files(version)
-    have = [a["name"] for a in release.get("assets", [])]
+    there = {a["name"]: a for a in release.get("assets", [])}
+    files, already = [], []
     for kind in ("setup", "zip"):
-        if names[kind] in have:
-            raise Refused("%s already has %s, and nothing on a release is replaced" % (tag, names[kind]))
-    notes = release.get("body") or ""
+        name = names[kind]
+        if name in there:
+            if asset_sha256(there[name], tag, gh) != record["files"][name]:
+                raise Refused("%s already has a %s that is not the signed one, and nothing on a release is "
+                              "replaced" % (tag, name))
+            already.append(name)
+        else:
+            files.append((final / name, release_assets.label(name, version)))
+    notes = (release.get("body") or "").replace("\r\n", "\n")
     return {"tag": tag, "sha": sha, "final": final, "release": release, "notes": notes,
-            "new_notes": windows_notes(notes, version),
-            "files": [(final / names[k], release_assets.label(names[k], version)) for k in ("setup", "zip")]}
+            "new_notes": windows_notes(notes, version), "files": files, "already": already}
 
 
 def show(plan: dict) -> None:
     print("%s at %s, from %s" % (plan["tag"], plan["sha"], plan["final"]))
+    for name in plan["already"]:
+        print("  has %s already, the signed one" % name)
     for path, label in plan["files"]:
         print("  adds %s as %r" % (path.name, label))
-    diff = difflib.unified_diff(plan["notes"].replace("\r\n", "\n").splitlines(), plan["new_notes"].splitlines(),
+    diff = difflib.unified_diff(plan["notes"].splitlines(), plan["new_notes"].splitlines(),
                                 "notes now", "notes after", lineterm="", n=1)
     print("\n".join(diff) or "  the notes stay as they are")
+
+
+class Partly(Exception):
+    """attach stopped after something became public. Says what."""
 
 
 def attach(version: str, gh=gh) -> None:
     plan = prepare(version, gh)
     show(plan)
+    tag, release_id = plan["tag"], plan["release"]["id"]
     before = others(plan["release"]["assets"], version)
-    gh("release", "upload", plan["tag"], "-R", REPO, *["%s#%s" % (p, label) for p, label in plan["files"]])
-    after = json.loads(gh("api", "repos/%s/releases/%d" % (REPO, plan["release"]["id"])))
-    if others(after["assets"], version) != before:
-        raise Refused("the release's other files changed while the Windows files went up. Look at it now")
-    names = {a["name"]: a.get("size") for a in after["assets"]}
-    for path, _ in plan["files"]:
-        if names.get(path.name) != path.stat().st_size:
-            raise Refused("%s did not go up whole" % path.name)
-    if plan["new_notes"] != plan["notes"].replace("\r\n", "\n"):
+    public = list(plan["already"])
+
+    def stopped(why: str) -> Partly:
+        now = ", ".join(public) if public else "no Windows file"
+        return Partly("%s. %s on %s is public now, and its notes are as they were. Run attach again to "
+                      "finish, which adds only what is missing" % (why, now, tag))
+
+    # One file at a time, so a failure says exactly which went up.
+    for path, label in plan["files"]:
+        try:
+            gh("release", "upload", tag, "-R", REPO, "%s#%s" % (path, label))
+        except Refused as e:
+            raise stopped("%s did not go up, %s" % (path.name, e))
+        after = json.loads(gh("api", "repos/%s/releases/%d" % (REPO, release_id)))
+        sizes = {a["name"]: a.get("size") for a in after["assets"]}
+        if path.name in sizes:
+            public.append(path.name)
+        if sizes.get(path.name) != path.stat().st_size:
+            raise stopped("%s did not go up whole" % path.name)
+        if others(after["assets"], version) != before:
+            raise stopped("the release's other files changed while %s went up. Look at it now" % path.name)
+
+    # The notes as they are now, which someone may have edited meanwhile.
+    current = json.loads(gh("api", "repos/%s/releases/%d" % (REPO, release_id)))
+    body = (current.get("body") or "").replace("\r\n", "\n")
+    if body == plan["new_notes"]:
+        print("the notes say so already")
+    elif body != plan["notes"]:
+        raise stopped("the notes changed since they were read, so they were left alone. Check them, "
+                      "then run attach again")
+    else:
         notes_file = plan["final"].parent / "notes-after.md"
-        notes_file.write_text(plan["new_notes"], encoding="utf-8", newline="\n")
-        gh("release", "edit", plan["tag"], "-R", REPO, "--notes-file", str(notes_file))
-    print("done. https://github.com/%s/releases/tag/%s" % (REPO, plan["tag"]))
+        notes_file.write_text(windows_notes(body, version), encoding="utf-8", newline="\n")
+        try:
+            gh("release", "edit", tag, "-R", REPO, "--notes-file", str(notes_file))
+        except Refused as e:
+            raise stopped("the notes were not changed, %s" % e)
+    print("done. https://github.com/%s/releases/tag/%s" % (REPO, tag))
 
 
 def main(argv=None) -> int:
@@ -164,9 +222,11 @@ def main(argv=None) -> int:
             show(prepare(args[1]))
         else:
             attach(args[1])
+    except Partly as e:
+        print(str(e), file=sys.stderr)
+        return 1
     except Refused as e:
-        print("nothing was changed on the release, %s" % e if args[0] == "plan" or "went up" not in str(e)
-              else str(e), file=sys.stderr)
+        print("nothing was changed on the release, %s" % e, file=sys.stderr)
         return 1
     return 0
 

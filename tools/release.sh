@@ -17,10 +17,14 @@
 #
 # Windows is signed on the maintainer's signing PC by tools/windows_sign.py,
 # which leaves the signed files with its record in
-# .release/windows-signing/<version>/final. When that record is there, the
-# Windows files come from it and not from a Windows package run, once the
-# record is checked to be for exactly the tag's commit, every file against
-# it, and it stops on a record for any other commit.
+# .release/windows-signing/<version>/final. The Windows files come from that
+# record and never from a Windows package run, once the record is checked
+# to be for exactly the tag's commit, every file against it. With no
+# record, or one for any other commit, nothing is published. A tag's own
+# Windows package run is unsigned since Azure signing ended, and its
+# installer would be refused by every copy that checks an update, so there
+# is no falling back to it, and no release without Windows either: a
+# release goes out with every download or not at all.
 #
 # Beside the packages it puts PaperPull Server's setup files, compose.yaml
 # and the security profile from the tag itself, as one zip, gives every file
@@ -147,22 +151,22 @@ take_run() {
 }
 
 SIGNED="$HERE/.release/windows-signing/$VERSION/final"
-PACKAGES=("Windows package" "macOS package")
-if [ -f "$SIGNED/record.json" ]; then
-  "$PY" "$SIGN_PY" check-record "$VERSION" "$SHA" "$(pypath "$SIGNED")" \
-    || { echo "the Windows signing record in $SIGNED is not $TAG's, so nothing was published" >&2; exit 1; }
-  PACKAGES=("macOS package")
+if [ ! -f "$SIGNED/record.json" ]; then
+  echo "no Windows signing record in $SIGNED, so nothing was published." >&2
+  echo "sign the Windows package first: python tools/windows_sign.py sign $VERSION" >&2
+  exit 1
 fi
+"$PY" "$SIGN_PY" check-record "$VERSION" "$SHA" "$(pypath "$SIGNED")" \
+  || { echo "the Windows signing record in $SIGNED is not $TAG's, so nothing was published" >&2; exit 1; }
+PACKAGES=("macOS package")
 
 echo "waiting for the Tests run and the package runs on $TAG ($SHA) ..."
 id="$(take_run "Tests")" || { echo "stopped before anything was downloaded or published" >&2; exit 1; }
 echo "  Tests run $id: success"
-if [ "${#PACKAGES[@]}" = 1 ]; then
-  rm -rf "$WORK/Windows package"; mkdir -p "$WORK/Windows package/signed"
-  cp "$SIGNED/PaperPull-$VERSION-setup.exe" "$SIGNED/PaperPull-$VERSION.zip" "$SIGNED/SHA256SUMS.txt" \
-     "$WORK/Windows package/signed/"
-  echo "  Windows: signed on the signing PC, record checked for $SHA"
-fi
+rm -rf "$WORK/Windows package"; mkdir -p "$WORK/Windows package/signed"
+cp "$SIGNED/PaperPull-$VERSION-setup.exe" "$SIGNED/PaperPull-$VERSION.zip" "$SIGNED/SHA256SUMS.txt" \
+   "$WORK/Windows package/signed/"
+echo "  Windows: signed on the signing PC, record checked for $SHA"
 for name in "${PACKAGES[@]}"; do
   id="$(take_run "$name")" || { echo "stopped before anything was published" >&2; exit 1; }
   echo "  $name run $id: success"

@@ -157,9 +157,9 @@ PaperPull's publisher. That is the check working, not a fault, and there
 is no release in between that carries both, since Azure Artifact Signing
 is no longer available to sign one.
 
-So every Windows user installs the first release that accepts Certum by
-hand, once. Download `PaperPull-<version>-setup.exe` from its release page
-and run it. It installs over the old copy and keeps its settings, and from
+So every Windows user of the installer or the zip installs the first
+release that accepts Certum by hand, once. Download
+`PaperPull-<version>-setup.exe` from its release page and run it. It installs over the old copy and keeps its settings, and from
 then on the panel updates itself again. The release notes say which
 release that is. The Windows files added later to 0.74.0 to 0.77.0 are
 signed by Certum too, but their own update check is the old one, so a copy
@@ -167,8 +167,12 @@ of one of them is also moved by hand. Copies of the unsigned
 `windows-test` builds, and copies built locally, never update themselves,
 and are moved the same way.
 
-Signatures by Bryan Rhee are accepted from Microsoft's Artifact Signing
-only, and those by TNE Enterprises LLC from Microsoft's or exactly
+The Microsoft Store edition is not affected. The Store signs and updates
+it, and it should not be moved to the installer, which would install a
+second copy beside it and leave the Store's in place.
+
+The maintainer's own certificate is accepted from Microsoft's Artifact
+Signing only, and TNE Enterprises LLC's from Microsoft's or exactly
 Certum's 2021 code signing intermediate (`gui/updater.py`).
 
 ## Signing on the signing PC
@@ -204,7 +208,16 @@ the tag's commit. Only files from the list in
 `packaging/windows_signing/files.txt` are signed, each only while its
 SHA-256 is the one the stage run recorded, with the certificate pinned in
 `packaging/windows_signing/signer.json` by its thumbprint, its subject and
-its issuer. The signed files reach the package run through a draft release
+its issuer. Only a stage run started by hand in this repository, by the
+account `gh` is signed in as, on the workflow branch from a commit that
+branch holds, is taken, never one a pull request or a fork started, and
+a stage run of the ref that built another commit, as when a branch moved,
+is set aside for a new one. Every signature that comes back is checked on
+the Linux machine from its bytes (`tools/authenticode.py`): the program is
+the one sent, the signer the pinned certificate, and the timestamp by an
+authority whose chain reaches Certum Trusted Network CA 2, pinned in
+`signer.json` by its key. The package run checks the same of each signed
+file against its own stage before building from it. The signed files reach the package run through a draft release
 named `windows-signing-<version>-<run>`, which is never published and is
 deleted once the package run has its files. The result is in
 `.release/windows-signing/<version>/final`, with `record.json` naming the
@@ -222,9 +235,16 @@ commit and the same stage run, and never signs a file twice that came back
 signed and checked. To start over, move `.release/windows-signing/<version>`
 aside.
 
-A rehearsal runs the same way on a branch, `sign <version> --ref <branch>`.
-Its draft release is named `signing-rehearsal-...`, its record is marked as
-a rehearsal, and `tools/release.sh` never takes it.
+A rehearsal runs the same way on a branch, `sign <version> --ref <branch>`,
+or on a release's own tag with `--rehearsal`. Its draft release is named
+`signing-rehearsal-...`, its record is marked as a rehearsal, and
+`tools/release.sh` never takes it. Its jobs on the signing PC are named
+`rehearsal-...` and a release's `release-...`, so a release of a tag that
+was rehearsed starts its own jobs.
+
+Without a record for the tag's commit, `tools/release.sh` publishes
+nothing and says to sign first. It never falls back to the Windows
+package run of the tag, which is unsigned now.
 
 The SSH key the orchestrator uses can be pinned to the agent alone, so it
 can run nothing else on the PC. In
@@ -234,7 +254,20 @@ key, on its line:
     command="%LOCALAPPDATA%\PaperPull-Signing\agent\handoff.cmd",no-port-forwarding,no-pty
 
 `install-agent` and `test-agent` copy files with scp and need the key
-unpinned, or a second key for maintenance.
+unpinned, or a second key for maintenance. This has not been tried yet.
+
+**What the signing PC trusts.** The agent signs whatever an SSH caller
+sends it under one of the 30 names on the list, or as the installer, once
+the bytes match the SHA-256 in the same submission. It has no evidence of
+its own that a stage or package run built them, so whoever holds the key
+can have any program signed under an allowed name. The pinned forced
+command above narrows what the key can run on the PC, and not what it can
+have signed. This is an accepted risk. The Linux machine that holds the
+key also holds the GitHub credentials that start the runs and publish the
+release, so a signing PC that checked the runs itself would only move the
+trust to the same machine. Keep the key on that machine alone, with a
+passphrase or in an agent, and remove it from `administrators_authorized_keys`
+if that machine is ever in doubt.
 
 ## Setting up Azure signing (no longer used)
 

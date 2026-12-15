@@ -26,8 +26,12 @@ import hashlib
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID
+
+# Everything here is in cryptography 41, the oldest this has been run with
+# (Ubuntu 24.04's python3-cryptography is 41.0.7).
 
 
 class NotSigned(Exception):
@@ -301,7 +305,64 @@ def _timestamp(values: list, signature: bytes, pin: dict) -> dict:
     end = pin.get("timestamp_subject_end", "")
     if end and not subject.endswith(end):
         raise NotSigned("the timestamp is by %s" % subject)
-    return {"when": _generalized(fields[4]), "by": subject}
+    when = _generalized(fields[4])
+    _check_timestamp_chain(cert, certs, pin, when)
+    return {"when": when, "by": subject}
+
+
+def _spki_sha256(cert: x509.Certificate) -> str:
+    return hashlib.sha256(cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+
+
+def _valid_from(cert: x509.Certificate) -> datetime.datetime:
+    at = getattr(cert, "not_valid_before_utc", None)
+    return at if at is not None else cert.not_valid_before.replace(tzinfo=datetime.timezone.utc)
+
+
+def _valid_to(cert: x509.Certificate) -> datetime.datetime:
+    at = getattr(cert, "not_valid_after_utc", None)
+    return at if at is not None else cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+
+
+def _issued_by(cert: x509.Certificate, issuer: x509.Certificate) -> bool:
+    try:
+        cert.verify_directly_issued_by(issuer)
+        return True
+    except (ValueError, TypeError, InvalidSignature):
+        return False
+
+
+def _time_stamping(cert: x509.Certificate) -> bool:
+    try:
+        usage = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    except x509.ExtensionNotFound:
+        return False
+    return ExtendedKeyUsageOID.TIME_STAMPING in usage
+
+
+def _check_timestamp_chain(tsa: x509.Certificate, certs: list, pin: dict, when: datetime.datetime) -> None:
+    """The timestamp's certificate, for time stamping, issued by a CA for
+    time stamping that the pinned root's key signed. The root is pinned by
+    its key, which the token carries in a certificate of the root's own or
+    a cross-signed one, and by its name."""
+    root_key = pin.get("timestamp_root_spki_sha256")
+    if not root_key or not pin.get("timestamp_root"):
+        raise NotSigned("the pin names no timestamp root")
+    if not _time_stamping(tsa):
+        raise NotSigned("the timestamp's certificate is not for time stamping")
+    if not _valid_from(tsa) <= when <= _valid_to(tsa):
+        raise NotSigned("the timestamp is outside its own certificate's time")
+    ca = next((c for c in certs if c.subject == tsa.issuer and _issued_by(tsa, c)), None)
+    if ca is None:
+        raise NotSigned("the timestamp's certificate is not issued by a CA the token carries")
+    if not _time_stamping(ca):
+        raise NotSigned("the timestamp's CA is not for time stamping")
+    if not _valid_from(ca) <= when <= _valid_to(ca):
+        raise NotSigned("the timestamp is outside its CA's time")
+    root = next((c for c in certs if _spki_sha256(c) == root_key.lower()), None)
+    if root is None or windows_name(root.subject) != pin.get("timestamp_root") or not _issued_by(ca, root):
+        raise NotSigned("the timestamp's CA is not issued by the pinned root, %s" % pin.get("timestamp_root"))
 
 
 def read_signature(signed: bytes) -> dict:
@@ -341,8 +402,8 @@ def check_signed(unsigned: bytes, signed: bytes, pin: dict) -> dict:
     if thumb != pin["thumbprint"].upper() or subject != pin["subject"] or issuer != pin["issuer"]:
         raise NotSigned("signed by %s (%s), from %s, not the pinned certificate" % (subject, thumb, issuer))
     stamp = _timestamp(found["timestamp_values"], found["signature"], pin)
-    valid_from = cert.not_valid_before_utc
-    valid_to = cert.not_valid_after_utc
+    valid_from = _valid_from(cert)
+    valid_to = _valid_to(cert)
     if not valid_from <= stamp["when"] <= valid_to:
         raise NotSigned("timestamped %s, outside the certificate's %s to %s"
                         % (stamp["when"].isoformat(), valid_from.isoformat(), valid_to.isoformat()))

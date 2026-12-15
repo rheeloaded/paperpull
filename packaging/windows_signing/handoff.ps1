@@ -2,6 +2,8 @@
 # through handoff.cmd, which stores standard input in a file first and names
 # it with -StdinFile.
 #
+# The phase is 1, or 2-<package run id> (common.ps1).
+#
 #     handoff.ps1 submit <job id> <phase>   a job archive, base64, on standard input
 #     handoff.ps1 status <job id> <phase>
 #     handoff.ps1 fetch <job id> <phase>    the signed files, base64, on standard output
@@ -44,9 +46,9 @@ if (-not $Verb -and $env:SSH_ORIGINAL_COMMAND) {
 if ($Verb -cnotmatch '^(submit|status|fetch|retry|start|version)\z') { Refuse "no such verb: $Verb" }
 if ($Verb -ne 'version') {
   if (-not (Test-JobId $Id)) { Refuse 'not a job id' }
-  if ($Phase -cnotmatch '^[12]\z') { Refuse 'the phase is not 1 or 2' }
-  $PhaseNo = [int]$Phase
-  $Dir = Get-PhaseDir $Id $PhaseNo
+  if (-not (Test-PhaseWord $Phase)) { Refuse 'the phase is not 1 or 2-<package run>' }
+  $PhaseNo = [int]$Phase.Substring(0, 1)
+  $Dir = Get-PhaseDir $Id $Phase
 }
 
 function Start-Signing {
@@ -158,7 +160,7 @@ switch ($Verb) {
     try { $job = [Text.Encoding]::UTF8.GetString($jobBytes) | ConvertFrom-Json } catch { Refuse 'job.json is not JSON' }
     $why = Test-Job $job
     if ($why) { Refuse $why }
-    if ($job.job_id -cne $Id -or $job.phase -ne $PhaseNo) { Refuse 'job.json is for another job or phase' }
+    if ($job.job_id -cne $Id -or (Get-PhaseWord $job) -cne $Phase) { Refuse 'job.json is for another job or phase' }
     $want = @('job.json') + @($job.files | ForEach-Object { 'files/' + $_.path.Replace('\', '/') })
     if ($entries.Count -ne $want.Count) { Refuse "the archive holds $($entries.Count) entries, not $($want.Count)" }
     foreach ($w in $want) { if (-not $entries.ContainsKey($w)) { Refuse "the archive holds no $w" } }
@@ -169,14 +171,14 @@ switch ($Verb) {
       # The same job again resumes it. Anything else under its id is refused,
       # so one job's folder never holds another build's files.
       $there = Get-Sha256 (Join-Path $Dir 'job.json')
-      if ($there -cne $jobHash) { Refuse "a different job.json is already here as $Id phase $PhaseNo" }
+      if ($there -cne $jobHash) { Refuse "a different job.json is already here as $Id phase $Phase" }
       $status = Read-Status $Dir
       $task = ''
       if (Test-Live $status) { $task = Start-Signing }
       Answer (Get-Answer $task)
     }
     if ($PhaseNo -eq 2) {
-      $first = Read-Status (Get-PhaseDir $Id 1)
+      $first = Read-Status (Get-PhaseDir $Id '1')
       if (-not $first -or $first.state -cne 'signed') { Refuse 'phase 1 of this job is not signed' }
     }
 

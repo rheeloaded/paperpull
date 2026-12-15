@@ -5,9 +5,12 @@
 #
 # A job is a folder under jobs\<job id>\p<phase>, holding job.json as the
 # orchestrator sent it, in\ with the files to sign, out\ with the signed
-# ones and status.json. The job id is <version>-<stage run id>-<first 12 of
-# the commit>, so a job folder can only ever hold one build's files, and a
-# job.json that is not exactly the one already there is refused.
+# ones and status.json. The job id is <mode>-<version>-<stage run id>-<first
+# 12 of the commit>, the mode release or rehearsal, so a job folder can only
+# ever hold one build's files and a rehearsal's never meets a release's, and
+# a job.json that is not exactly the one already there is refused. Phase 1
+# is p1. Phase 2 is p2-<package run id>, so each package run's installer is
+# its own job.
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
@@ -18,7 +21,7 @@ $SignTool = Join-Path $Root 'sdk\bin\10.0.28000.0\x64\signtool.exe'
 $Pin = Get-Content -LiteralPath (Join-Path $AgentDir 'signer.json') -Raw | ConvertFrom-Json
 $FixedFiles = @(Get-Content -LiteralPath (Join-Path $AgentDir 'files.txt') | Where-Object { $_ })
 
-$JobKeys = @('kind', 'job_id', 'version', 'commit', 'run_id', 'phase', 'files')
+$JobKeys = @('kind', 'job_id', 'mode', 'version', 'commit', 'run_id', 'phase', 'files')
 $JobKeysPhase2 = @('package_run')
 
 function Test-Integer($value) {
@@ -35,11 +38,12 @@ function Test-Job($job) {
   foreach ($n in $names) { if ($allowed -cnotcontains $n) { return "job.json holds $n, which a job does not" } }
   foreach ($n in $allowed) { if ($names -cnotcontains $n) { return "job.json has no $n" } }
   if ($job.kind -cne 'paperpull-signing-job') { return 'job.json is not a signing job' }
+  if ($job.mode -isnot [string] -or $job.mode -cnotmatch '^(release|rehearsal)\z') { return 'the mode is not release or rehearsal' }
   if ($job.version -isnot [string] -or $job.version -cnotmatch '^\d{1,4}\.\d{1,4}\.\d{1,4}\z') { return 'the version is not N.N.N' }
   if ($job.commit -isnot [string] -or $job.commit -cnotmatch '^[0-9a-f]{40}\z') { return 'the commit is not 40 hex digits' }
   if (-not (Test-Integer $job.run_id) -or "$($job.run_id)" -cnotmatch '^\d{1,20}\z') { return 'the run id is not a number' }
   if (-not ($job.phase -is [int] -and ($job.phase -eq 1 -or $job.phase -eq 2))) { return 'the phase is not 1 or 2' }
-  $id = '{0}-{1}-{2}' -f $job.version, $job.run_id, $job.commit.Substring(0, 12)
+  $id = '{0}-{1}-{2}-{3}' -f $job.mode, $job.version, $job.run_id, $job.commit.Substring(0, 12)
   if ($job.job_id -isnot [string] -or $job.job_id -cne $id) { return "the job id is not $id" }
   if ($job.phase -eq 2 -and (-not (Test-Integer $job.package_run) -or "$($job.package_run)" -cnotmatch '^\d{1,20}\z')) { return 'the package run id is not a number' }
   if ($job.files -isnot [array]) { return 'files is not a list' }
@@ -57,14 +61,24 @@ function Test-Job($job) {
 }
 
 function Test-JobId([string]$id) {
-  return $id -cmatch '^\d{1,4}\.\d{1,4}\.\d{1,4}-\d{1,20}-[0-9a-f]{12}\z'
+  return $id -cmatch '^(release|rehearsal)-\d{1,4}\.\d{1,4}\.\d{1,4}-\d{1,20}-[0-9a-f]{12}\z'
+}
+
+# 1, or 2-<package run id>, as the orchestrator names a phase.
+function Test-PhaseWord([string]$phase) {
+  return $phase -cmatch '^(1|2-\d{1,20})\z'
+}
+
+function Get-PhaseWord($job) {
+  if ($job.phase -eq 1) { return '1' }
+  return '2-' + $job.package_run
 }
 
 function Get-Sha256([string]$path) {
   return (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
 }
 
-function Get-PhaseDir([string]$id, [int]$phase) {
+function Get-PhaseDir([string]$id, [string]$phase) {
   return Join-Path (Join-Path $JobsDir $id) ('p' + $phase)
 }
 

@@ -14,6 +14,8 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import release_windows as rw  # noqa: E402
+import hashlib  # noqa: E402
+
 from test_windows_signing import _record  # noqa: E402
 
 # The shapes the four releases' notes have, shortened.
@@ -76,9 +78,10 @@ def test_notes_it_does_not_understand_are_refused():
 
 
 class FakeGh:
-    def __init__(self, sha, assets, body, draft=False):
+    def __init__(self, sha, assets, body, draft=False, fail_upload=(), fail_edit=False, edit_meanwhile=None):
         self.sha, self.calls = sha, []
         self.release = {"id": 7, "draft": draft, "body": body, "assets": assets}
+        self.fail_upload, self.fail_edit, self.edit_meanwhile = set(fail_upload), fail_edit, edit_meanwhile
 
     def __call__(self, *args):
         self.calls.append(list(args))
@@ -89,9 +92,16 @@ class FakeGh:
         if args[:2] == ("release", "upload"):
             for spec in args[5:]:
                 path = Path(spec.split("#", 1)[0])
-                self.release["assets"].append({"name": path.name, "size": path.stat().st_size, "id": 99})
+                if path.name in self.fail_upload:
+                    raise rw.Refused("upload of %s failed" % path.name)
+                self.release["assets"].append({"name": path.name, "size": path.stat().st_size, "id": 99,
+                                               "digest": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
+            if self.edit_meanwhile:
+                self.release["body"] = self.edit_meanwhile
             return ""
         if args[:2] == ("release", "edit"):
+            if self.fail_edit:
+                raise rw.Refused("edit failed")
             self.release["body"] = Path(args[args.index("--notes-file") + 1]).read_text(encoding="utf-8")
             return ""
         raise AssertionError(args)
@@ -123,10 +133,10 @@ def test_attach_adds_exactly_the_two_files_labeled_and_the_notes(tmp_path, monke
     gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
     rw.attach("0.74.0", gh)
     uploads = [c for c in gh.calls if c[:2] == ["release", "upload"]]
-    assert len(uploads) == 1 and uploads[0][2] == "v0.74.0"
-    assert [s.split("#", 1)[1] for s in uploads[0][5:]] == [
+    assert len(uploads) == 2 and {u[2] for u in uploads} == {"v0.74.0"}
+    assert [u[5].split("#", 1)[1] for u in uploads] == [
         "Windows installer (PaperPull-0.74.0-setup.exe)", "Windows, no installer (PaperPull-0.74.0.zip)"]
-    assert "--clobber" not in uploads[0]
+    assert not any("--clobber" in u for u in uploads)
     assert not any(c[:2] in (["release", "delete"], ["release", "delete-asset"]) for c in gh.calls)
     assert gh.release["body"] == rw.windows_notes(SHORTLY.format(v="0.74.0"), "0.74.0")
     assert [a for a in gh.release["assets"] if a["id"] in (1, 2)] == MAC
@@ -156,10 +166,65 @@ def test_a_tag_github_holds_elsewhere_is_refused(tmp_path, monkeypatch):
         rw.attach("0.74.0", gh)
 
 
-def test_a_release_that_has_a_windows_file_or_is_a_draft_is_refused(tmp_path, monkeypatch):
+def test_a_release_that_has_another_windows_file_or_is_a_draft_is_refused(tmp_path, monkeypatch):
     sha = _checkout(tmp_path, monkeypatch)
-    has = [dict(a) for a in MAC] + [{"name": "PaperPull-0.74.0.zip", "size": 1, "id": 3}]
+    has = [dict(a) for a in MAC] + [{"name": "PaperPull-0.74.0.zip", "size": 1, "id": 3,
+                                     "digest": "sha256:" + "0" * 64}]
     with pytest.raises(rw.Refused, match="nothing on a release is replaced"):
         rw.attach("0.74.0", FakeGh(sha, has, SHORTLY.format(v="0.74.0")))
     with pytest.raises(rw.Refused, match="draft"):
         rw.attach("0.74.0", FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"), draft=True))
+
+
+def test_an_upload_that_fails_halfway_says_what_is_public_and_attach_again_finishes(tmp_path, monkeypatch, capsys):
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"), fail_upload={"PaperPull-0.74.0.zip"})
+    with pytest.raises(rw.Partly) as stop:
+        rw.attach("0.74.0", gh)
+    said = str(stop.value)
+    assert "PaperPull-0.74.0.zip did not go up" in said
+    assert "PaperPull-0.74.0-setup.exe on v0.74.0 is public now" in said and "notes are as they were" in said
+    assert gh.release["body"] == SHORTLY.format(v="0.74.0")
+    gh.fail_upload.clear()
+    gh.calls.clear()
+    rw.attach("0.74.0", gh)
+    uploads = [c for c in gh.calls if c[:2] == ["release", "upload"]]
+    assert [Path(u[5].split("#")[0]).name for u in uploads] == ["PaperPull-0.74.0.zip"], "only what was missing"
+    assert gh.release["body"] == rw.windows_notes(SHORTLY.format(v="0.74.0"), "0.74.0")
+    assert sorted(a["name"] for a in gh.release["assets"]).count("PaperPull-0.74.0-setup.exe") == 1
+
+
+def test_notes_that_failed_to_change_are_changed_by_attach_again(tmp_path, monkeypatch):
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"), fail_edit=True)
+    with pytest.raises(rw.Partly, match="PaperPull-0.74.0-setup.exe, PaperPull-0.74.0.zip on v0.74.0 is public now"):
+        rw.attach("0.74.0", gh)
+    gh.fail_edit = False
+    gh.calls.clear()
+    rw.attach("0.74.0", gh)
+    assert not any(c[:2] == ["release", "upload"] for c in gh.calls)
+    assert gh.release["body"] == rw.windows_notes(SHORTLY.format(v="0.74.0"), "0.74.0")
+    gh.calls.clear()
+    rw.attach("0.74.0", gh)
+    assert not any(c[:2] in (["release", "upload"], ["release", "edit"]) for c in gh.calls), "done is done"
+
+
+def test_notes_edited_meanwhile_are_never_overwritten(tmp_path, monkeypatch):
+    sha = _checkout(tmp_path, monkeypatch)
+    theirs = SHORTLY.format(v="0.74.0").replace("Five new apps.", "Five new apps, and a fix.")
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"), edit_meanwhile=theirs)
+    with pytest.raises(rw.Partly, match="notes changed since they were read"):
+        rw.attach("0.74.0", gh)
+    assert gh.release["body"] == theirs
+    assert not any(c[:2] == ["release", "edit"] for c in gh.calls)
+
+
+def test_a_partial_attach_is_never_reported_as_nothing_changed(tmp_path, monkeypatch, capsys):
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"), fail_upload={"PaperPull-0.74.0.zip"})
+    monkeypatch.setattr(rw, "gh", gh)
+    monkeypatch.setattr(rw.attach, "__defaults__", (gh,))
+    monkeypatch.setattr(rw.prepare, "__defaults__", (gh,))
+    assert rw.main(["attach", "0.74.0"]) == 1
+    err = capsys.readouterr().err
+    assert "nothing was changed" not in err and "is public now" in err
