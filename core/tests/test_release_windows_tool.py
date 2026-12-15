@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_windows as rw  # noqa: E402
 import hashlib  # noqa: E402
 
-from test_windows_signing import _record  # noqa: E402
+from test_windows_signing import _record, agent_dir  # noqa: E402
 
 # The shapes the four releases' notes have, shortened.
 SHORTLY = """Five new apps.
@@ -125,6 +125,7 @@ def _checkout(tmp_path, monkeypatch, record_commit=None):
     _record(root / ".release" / "windows-signing" / "0.74.0" / "final", version="0.74.0",
             commit=record_commit or sha)
     monkeypatch.setattr(rw, "HERE", root)
+    monkeypatch.setattr(rw.windows_sign, "AGENT_SOURCE", agent_dir(tmp_path / "agent"))
     return sha
 
 
@@ -257,3 +258,43 @@ def test_a_lookup_that_fails_after_an_upload_says_the_file_is_public(tmp_path, m
     said = str(stop.value)
     assert "could not be read, HTTP 502" in said
     assert "PaperPull-0.74.0-setup.exe may be" in said and "nothing was changed" not in said
+
+
+@pytest.mark.parametrize("fails_at, error, says", [
+    ("upload", subprocess.TimeoutExpired(["gh"], 1800), "setup.exe did not go up, Command '['gh']' timed out after 1800 seconds"),
+    ("upload", KeyboardInterrupt(), "setup.exe did not go up, KeyboardInterrupt"),
+    ("edit", subprocess.TimeoutExpired(["gh"], 1800), "notes were not changed, Command '['gh']' timed out"),
+    ("edit", OSError("disk"), "notes were not changed, disk"),
+    ("read", ValueError("not JSON"), "could not be read, not JSON"),
+])
+def test_a_timeout_or_any_other_error_after_an_upload_says_what_is_public(tmp_path, monkeypatch, fails_at,
+                                                                         error, says):
+    """gh gave up after GitHub took the installer, or anything else went
+    wrong once a file may be public. The report says what is, never a
+    traceback, and attach again finishes."""
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    real = gh.__call__
+    once = []
+
+    def failing(*args):
+        if not once and fails_at == "upload" and args[:2] == ("release", "upload"):
+            once.append(real(*args))
+            raise error
+        if not once and fails_at == "edit" and args[:2] == ("release", "edit"):
+            once.append(1)
+            raise error
+        if not once and fails_at == "read" and args[0] == "api" and "/releases/7" in args[1]:
+            once.append(1)
+            raise error
+        return real(*args)
+    with pytest.raises(rw.Partly) as stop:
+        rw.attach("0.74.0", failing)
+    said = str(stop.value)
+    assert says in said, said
+    if fails_at != "read":
+        assert "PaperPull-0.74.0-setup.exe" in said.split(" is public now")[0].rsplit(". ", 1)[1], said
+    rw.attach("0.74.0", failing)
+    names = sorted(a["name"] for a in gh.release["assets"])
+    assert names.count("PaperPull-0.74.0-setup.exe") == 1 and names.count("PaperPull-0.74.0.zip") == 1
+    assert gh.release["body"] == rw.windows_notes(SHORTLY.format(v="0.74.0"), "0.74.0")

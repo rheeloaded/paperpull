@@ -294,16 +294,52 @@ def check_package(folder: Path, version: str, signed: dict) -> dict:
     return sums
 
 
-def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsal: bool = False) -> dict:
+def shown(path: Path, root: Path = None) -> str:
+    """path as a message shows it: from the checkout's root, never the
+    absolute path, which names the maintainer's own folders."""
+    root = root or HERE
+    try:
+        return Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        return Path(path).name
+
+
+_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+
+
+def _evidence(what: str, entry, pin: dict) -> None:
+    """One file's signing evidence in a record: the pinned signer, a
+    timestamp and its authority, the SHA-256 before and after."""
+    if not isinstance(entry, dict):
+        raise Stop("record.json holds no signing evidence for %s" % what)
+    for k in ("thumbprint", "subject", "issuer"):
+        if entry.get(k) != pin[k]:
+            raise Stop("record.json says %s was signed with %s %s, not the pinned one" % (what, k, entry.get(k)))
+    if not _TIME.fullmatch(str(entry.get("timestamp", ""))) \
+            or not str(entry.get("timestamp_by", "")).endswith(pin.get("timestamp_subject_end", "")) \
+            or not entry.get("timestamp_by"):
+        raise Stop("record.json holds no timestamp for %s" % what)
+    for k in ("sha256", "signed_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", str(entry.get(k, ""))):
+            raise Stop("record.json holds no %s for %s" % (k, what))
+
+
+def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsal: bool = False,
+                 agent: Path = None) -> dict:
     """The signing record tools/release.sh takes the Windows files from,
     held to the tag's commit. A rehearsal's record passes only when its
-    branch is named, or for the tag when rehearsal is asked. Raises Stop."""
+    branch is named, or for the tag when rehearsal is asked. It must hold
+    the signing evidence of the 30 files on the list and of the installer,
+    by the certificate pinned in agent/signer.json, and the installer's own
+    signature is checked again here when cryptography is installed
+    (record["installer_checked"] says whether it was). Raises Stop."""
     ref = ref or "v" + version
     rehearsal = rehearsal or ref != "v" + version
+    agent = Path(agent or AGENT_SOURCE)
     try:
         record = read_json(final / "record.json")
     except (OSError, ValueError):
-        raise Stop("no readable record.json in %s" % final)
+        raise Stop("no readable record.json in %s" % shown(final))
     if record.get("kind") != "paperpull-windows-signing-record":
         raise Stop("record.json is not a signing record")
     if record.get("rehearsal") is not rehearsal or record.get("ref") != ref \
@@ -327,6 +363,31 @@ def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsa
     for name, digest in files.items():
         if not (final / name).is_file() or sha256_file(final / name) != digest:
             raise Stop("%s is not the file record.json names" % name)
+    pin = read_json(agent / "signer.json")
+    listed = fixed_files((agent / "files.txt").read_text(encoding="ascii"))
+    if record.get("signer") != {k: pin[k] for k in ("thumbprint", "subject", "issuer")}:
+        raise Stop("record.json names no signer, or not the pinned one")
+    signed = record.get("signed")
+    if not isinstance(signed, dict) or sorted(signed) != sorted(listed):
+        raise Stop("record.json holds no signing evidence for the %d files on the list" % len(listed))
+    for name in listed:
+        _evidence(name, signed[name], pin)
+    setup = names["setup"]
+    _evidence(setup, record.get("installer"), pin)
+    if record["installer"]["signed_sha256"] != files[setup]:
+        raise Stop("record.json's installer evidence is for another file than %s" % setup)
+    try:
+        import authenticode
+    except ImportError:
+        record["installer_checked"] = False
+        return record
+    try:
+        found = authenticode.check_signature((final / setup).read_bytes(), pin)
+    except authenticode.NotSigned as e:
+        raise Stop("%s is not signed as pinned, %s" % (setup, e))
+    if found["timestamp"] != record["installer"]["timestamp"]:
+        raise Stop("%s carries another timestamp than record.json says" % setup)
+    record["installer_checked"] = True
     return record
 
 
@@ -425,11 +486,25 @@ class World:
         no shell between, so nothing in the message is ever run. A notifier
         that fails is said and otherwise ignored."""
         try:
-            p = subprocess.run(shlex.split(command) + [message], capture_output=True, timeout=60)
+            p = subprocess.run(command_words(command) + [message], capture_output=True, timeout=60)
             if p.returncode != 0:
                 self.say("the notify command exited %d" % p.returncode)
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             self.say("the notify command did not run, %s" % e)
+
+
+def command_words(command: str, windows: bool = os.name == "nt") -> list:
+    """The notify command's words. A JSON list is taken as it is. Otherwise
+    it is split as this system's shell would, so on Windows a backslash is a
+    backslash and double quotes only group, as cmd has them."""
+    if command.lstrip().startswith("["):
+        words = json.loads(command)
+        if not isinstance(words, list) or not words or not all(isinstance(w, str) for w in words):
+            raise ValueError("the notify command's JSON is not a list of words")
+        return words
+    if not windows:
+        return shlex.split(command)
+    return [w[1:-1] if len(w) >= 2 and w[0] == w[-1] == '"' else w for w in shlex.split(command, posix=False)]
 
 
 class Signing:
@@ -506,9 +581,14 @@ class Signing:
             if (r.get(key) or {}).get("full_name") != REPO:
                 raise Stop("run %d's %s is %s, not %s" % (run, key.replace("_", " "),
                                                           (r.get(key) or {}).get("full_name"), REPO))
-        who = (r.get("triggering_actor") or r.get("actor") or {}).get("login")
-        if who != self.me():
-            raise Stop("run %d was started by %s, and this is %s" % (run, who, self.me()))
+        # actor dispatched it and triggering_actor started this attempt of
+        # it. A rerun by one maintainer of another's dispatch has both, so
+        # both must be whoever this gh is signed in as, on every attempt.
+        actor = (r.get("actor") or {}).get("login")
+        trigger = (r.get("triggering_actor") or {}).get("login")
+        if actor != self.me() or trigger != self.me():
+            raise Stop("run %d was started by %s, its attempt %s by %s, and this is %s" % (
+                run, actor, r.get("run_attempt") or 1, trigger, self.me()))
         sha = r.get("head_sha") or ""
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise Stop("run %d names no commit" % run)
@@ -567,6 +647,7 @@ class Signing:
             self.wait_run(run, "stage")
             return run
         verdict, run = pick_stage_run(self.runs(), self.ref, self.workflow_ref)
+        built = None
         for _ in range(2):
             if verdict == "none":
                 run = self.dispatch("stage", "stage-%s-%s" % (self.version, commit[:12]))
@@ -574,6 +655,13 @@ class Signing:
             r = self.wait_run(run, "stage")
             unsigned_dir = self.dir / "unsigned"
             shutil.rmtree(unsigned_dir, ignore_errors=True)
+            if not self.has_files_to_sign(run):
+                # GitHub expires a run's files after a while. A run picked
+                # by its name that has none left is of no use, and picking
+                # it again would find it again.
+                self.w.say("stage run %d has no files to sign left. Starting a new one" % run)
+                verdict, built = "none", None
+                continue
             self.w.gh("run", "download", str(run), "-R", REPO, "-n", "PaperPull-to-sign", "-D", str(unsigned_dir))
             try:
                 built = read_json(unsigned_dir / "manifest.json").get("commit")
@@ -587,7 +675,13 @@ class Signing:
             shutil.rmtree(unsigned_dir, ignore_errors=True)
             self.w.say("stage run %d built %s, and %s is %s now. Starting a new one" % (run, built, self.ref, commit))
             verdict = "none"
+        if built is None:
+            raise Stop("stage run %d has no files to sign" % run)
         raise Stop("stage run %d built %s, not %s" % (run, built, commit))
+
+    def has_files_to_sign(self, run: int) -> bool:
+        listed = self.api("actions/runs/%d/artifacts?per_page=100" % run).get("artifacts") or []
+        return any(a.get("name") == "PaperPull-to-sign" and not a.get("expired") for a in listed)
 
     # the signing PC ------------------------------------------------------------
 
@@ -740,7 +834,7 @@ class Signing:
         if state and (state.get("commit") != commit or state.get("ref") != self.ref
                       or state.get("workflow_ref", self.workflow_ref) != self.workflow_ref):
             raise Stop("%s holds a job for %s at %s, and %s is now %s. Move it aside to start again"
-                       % (self.dir, state.get("ref"), state.get("commit"), self.ref, commit))
+                       % (shown(self.dir, self.root), state.get("ref"), state.get("commit"), self.ref, commit))
         if not state:
             state = {"version": self.version, "ref": self.ref, "commit": commit, "rehearsal": self.rehearsal,
                      "workflow_ref": self.workflow_ref}
@@ -820,7 +914,7 @@ class Signing:
         }
         write_json(final / "record.json", record)
         check_record(final, self.version, commit, self.ref, self.rehearsal)
-        self.w.say("done. %s" % final)
+        self.w.say("done. %s" % shown(final, self.root))
         for n in sorted(digests):
             self.w.say("  %s  %s" % (digests[n], n))
         return final
@@ -928,10 +1022,13 @@ def main(argv=None) -> int:
 
     if args.command == "check-record":
         try:
-            check_record(Path(args.folder), args.version, args.commit)
+            record = check_record(Path(args.folder), args.version, args.commit)
         except Stop as e:
             print(str(e), file=sys.stderr)
             return 1
+        if not record["installer_checked"]:
+            print("cryptography is not installed for this Python, so the installer's signature was taken "
+                  "from the record and not checked again", file=sys.stderr)
         return 0
     if args.command == "install-agent":
         return install_agent(args.commit)

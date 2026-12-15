@@ -341,6 +341,20 @@ def _time_stamping(cert: x509.Certificate) -> bool:
     return ExtendedKeyUsageOID.TIME_STAMPING in usage
 
 
+def _a_ca(cert: x509.Certificate) -> bool:
+    """basicConstraints says CA, and keyUsage, when there is one, allows
+    signing certificates."""
+    try:
+        if not cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+            return False
+    except x509.ExtensionNotFound:
+        return False
+    try:
+        return cert.extensions.get_extension_for_class(x509.KeyUsage).value.key_cert_sign
+    except x509.ExtensionNotFound:
+        return True
+
+
 def _check_timestamp_chain(tsa: x509.Certificate, certs: list, pin: dict, when: datetime.datetime) -> None:
     """The timestamp's certificate, for time stamping, issued by a CA for
     time stamping that the pinned root's key signed. The root is pinned by
@@ -358,6 +372,8 @@ def _check_timestamp_chain(tsa: x509.Certificate, certs: list, pin: dict, when: 
         raise NotSigned("the timestamp's certificate is not issued by a CA the token carries")
     if not _time_stamping(ca):
         raise NotSigned("the timestamp's CA is not for time stamping")
+    if not _a_ca(ca):
+        raise NotSigned("the timestamp's CA is not a CA by its own certificate")
     if not _valid_from(ca) <= when <= _valid_to(ca):
         raise NotSigned("the timestamp is outside its CA's time")
     root = next((c for c in certs if _spki_sha256(c) == root_key.lower()), None)
@@ -375,7 +391,12 @@ def read_signature(signed: bytes) -> dict:
     length, revision, kind = _u32(table, 0), _u16(table, 4), _u16(table, 6)
     if revision != 0x0200 or kind != 0x0002 or not 8 < length <= size or size - length >= 8:
         raise NotSigned("the certificate table holds something other than one signature")
-    content, certs, info = _signed_data(_read(table, 8, length), SPC_INDIRECT_DATA)
+    message = _read(table, 8, length)
+    # The one signature and then nothing but the zeros that align the table.
+    rest = table[message.end:]
+    if len(rest) >= 8 or rest.strip(b"\0"):
+        raise NotSigned("the certificate table holds more than one signature and its alignment")
+    content, certs, info = _signed_data(message, SPC_INDIRECT_DATA)
     spc = _want(content, 0x30, "program digest").kids()
     if _oid(_want(spc[0], 0x30, "program data").kids()[0]) != SPC_PE_IMAGE_DATA:
         raise NotSigned("the signature is not a program's")
@@ -396,6 +417,13 @@ def check_signed(unsigned: bytes, signed: bytes, pin: dict) -> dict:
     """What check_signed's caller records: the signer's thumbprint, subject
     and issuer, and the timestamp's time and signer. Raises NotSigned."""
     same_program(unsigned, signed)
+    return check_signature(signed, pin)
+
+
+def check_signature(signed: bytes, pin: dict) -> dict:
+    """check_signed for a file whose unsigned bytes are not at hand, as a
+    release has only the signed installer: the signature over the program
+    it is in, by the pinned certificate, timestamped as pinned."""
     found = read_signature(signed)
     cert = found["cert"]
     thumb, subject, issuer = _thumbprint(cert), windows_name(cert.subject), windows_name(cert.issuer)

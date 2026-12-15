@@ -157,7 +157,7 @@ def prepare(version: str, gh=gh) -> dict:
 
 
 def show(plan: dict) -> None:
-    print("%s at %s, from %s" % (plan["tag"], plan["sha"], plan["final"]))
+    print("%s at %s, from %s" % (plan["tag"], plan["sha"], windows_sign.shown(plan["final"], HERE)))
     for name in plan["already"]:
         print("  has %s already, the signed one" % name)
     for path, label in plan["files"]:
@@ -169,6 +169,11 @@ def show(plan: dict) -> None:
 
 class Partly(Exception):
     """attach stopped after something became public. Says what."""
+
+
+def said(e: BaseException) -> str:
+    """An error in one line, its kind when it has no words of its own."""
+    return str(e).strip().splitlines()[-1] if str(e).strip() else type(e).__name__
 
 
 def attach(version: str, gh=gh) -> None:
@@ -187,44 +192,52 @@ def attach(version: str, gh=gh) -> None:
     def look() -> dict:
         try:
             return json.loads(gh("api", "repos/%s/releases/%d" % (REPO, release_id)))
-        except (Refused, ValueError) as e:
-            raise stopped("the release could not be read, %s" % e)
+        except (Exception, KeyboardInterrupt) as e:
+            raise stopped("the release could not be read, %s" % said(e))
 
     # One file at a time, so a failure says exactly which went up. From the
-    # first upload on, every way out says what is public.
-    for path, label in plan["files"]:
-        failed = None
-        maybe.append(path.name)
-        try:
-            gh("release", "upload", tag, "-R", REPO, "%s#%s" % (path, label))
-        except Refused as e:
-            failed = e
-        after = look()
-        maybe.remove(path.name)
-        sizes = {a["name"]: a.get("size") for a in after.get("assets", [])}
-        if path.name in sizes:
-            public.append(path.name)
-        if failed is not None:
-            raise stopped("%s did not go up, %s" % (path.name, failed))
-        if sizes.get(path.name) != path.stat().st_size:
-            raise stopped("%s did not go up whole" % path.name)
-        if others(after.get("assets", []), version) != before:
-            raise stopped("the release's other files changed while %s went up. Look at it now" % path.name)
+    # first upload on, every way out says what is public, a timeout or an
+    # interrupt included.
+    try:
+        for path, label in plan["files"]:
+            failed = None
+            maybe.append(path.name)
+            try:
+                gh("release", "upload", tag, "-R", REPO, "%s#%s" % (path, label))
+            except (Exception, KeyboardInterrupt) as e:
+                failed = e
+            after = look()
+            maybe.remove(path.name)
+            sizes = {a["name"]: a.get("size") for a in after.get("assets", [])}
+            if path.name in sizes:
+                public.append(path.name)
+            if failed is not None:
+                raise stopped("%s did not go up, %s" % (path.name, said(failed)))
+            if sizes.get(path.name) != path.stat().st_size:
+                raise stopped("%s did not go up whole" % path.name)
+            if others(after.get("assets", []), version) != before:
+                raise stopped("the release's other files changed while %s went up. Look at it now" % path.name)
 
-    # The notes as they are now, which someone may have edited meanwhile.
-    body = (look().get("body") or "").replace("\r\n", "\n")
-    if body == plan["new_notes"]:
-        print("the notes say so already")
-    elif body != plan["notes"]:
-        raise stopped("the notes changed since they were read, so they were left alone. Check them, "
-                      "then run attach again")
-    else:
-        notes_file = plan["final"].parent / "notes-after.md"
-        notes_file.write_text(windows_notes(body, version), encoding="utf-8", newline="\n")
-        try:
-            gh("release", "edit", tag, "-R", REPO, "--notes-file", str(notes_file))
-        except Refused as e:
-            raise stopped("the notes were not changed, %s" % e)
+        # The notes as they are now, which someone may have edited meanwhile.
+        # GitHub's release edit cannot be made conditional on what it replaces,
+        # so an edit saved between this read and the edit below is still lost.
+        body = (look().get("body") or "").replace("\r\n", "\n")
+        if body == plan["new_notes"]:
+            print("the notes say so already")
+        elif body != plan["notes"]:
+            raise stopped("the notes changed since they were read, so they were left alone. Check them, "
+                          "then run attach again")
+        else:
+            notes_file = plan["final"].parent / "notes-after.md"
+            notes_file.write_text(windows_notes(body, version), encoding="utf-8", newline="\n")
+            try:
+                gh("release", "edit", tag, "-R", REPO, "--notes-file", str(notes_file))
+            except (Exception, KeyboardInterrupt) as e:
+                raise stopped("the notes were not changed, %s" % said(e))
+    except Partly:
+        raise
+    except (Exception, KeyboardInterrupt) as e:
+        raise stopped("it stopped, %s" % said(e))
     print("done. https://github.com/%s/releases/tag/%s" % (REPO, tag))
 
 

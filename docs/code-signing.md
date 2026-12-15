@@ -211,9 +211,11 @@ SHA-256 is the one the stage run recorded, with the certificate pinned in
 `packaging/windows_signing/signer.json` by its thumbprint, its subject and
 its issuer. Only a stage run started by hand in this repository, by the
 account `gh` is signed in as, on the workflow branch from a commit that
-branch holds, is taken, never one a pull request or a fork started, and
-a stage run of the ref that built another commit, as when a branch moved,
-is set aside for a new one. Every signature that comes back is checked on
+branch holds, is taken, never one a pull request or a fork started. A
+run that was rerun is taken only when the same account both started it
+and reran it. A stage run of the ref that built another commit, as when
+a branch moved, or whose files GitHub has since expired, is set aside
+for a new one. Every signature that comes back is checked on
 the Linux machine from its bytes (`tools/authenticode.py`): the program is
 the one sent, the signer the pinned certificate, and the timestamp by an
 authority whose chain reaches Certum Trusted Network CA 2, pinned in
@@ -243,8 +245,9 @@ To hear of a wait away from the screen, give a notifier:
 or set `PAPERPULL_SIGN_NOTIFY` to the same. It runs once when the job
 starts waiting for SimplySign, and once when it stops with code 1 or 3,
 with a one-line message added as its last argument. The command is split
-into words as a shell would split them, and run with no shell, so nothing
-in the message is ever run. A notifier that fails is said and otherwise
+into words as this system's shell would split them (on Windows, double
+quotes group and backslashes stay), or given as a JSON list of words, and
+run with no shell, so nothing in the message is ever run. A notifier that fails is said and otherwise
 ignored.
 
 The signing PC's `sign.log` and each job's `status.json` hold fixed words
@@ -267,7 +270,21 @@ was rehearsed starts its own jobs.
 
 Without a record for the tag's commit, `tools/release.sh` publishes
 nothing and says to sign first. It never falls back to the Windows
-package run of the tag, which is unsigned now.
+package run of the tag, which is unsigned now. The record must hold the
+signer, timestamp and SHA-256 of each of the 30 files and of the
+installer, by the pinned certificate, and the installer's own signature
+is checked again from its bytes before it is taken. A suffixed version is
+refused unless `--prerelease` is given, since without it the release
+would go out as a stable one with no Windows files.
+
+The Windows files of 0.74.0 to 0.77.0, which went out without them, are
+added to their published releases from the same record with
+`python tools/release_windows.py plan <version>`, which changes nothing,
+then `attach <version>`. It adds only the installer and the zip, checks
+that nothing else on the release changed, and updates the notes only if
+they are still the ones `plan` read. GitHub's release edit cannot be
+made conditional on the notes it replaces, so an edit someone saves in
+the moment between that last read and the edit is still lost.
 
 The SSH key the orchestrator uses can be pinned to the agent alone, so it
 can run nothing else on the PC. In

@@ -50,6 +50,20 @@ if [ -z "$VERSION" ]; then
   echo "usage: bash tools/release.sh <version> [--prerelease]" >&2
   exit 2
 fi
+# A suffixed version ships with no Windows files, which only a prerelease
+# may. Published as a stable release, it would also move the Server image's
+# latest tag, so it is refused rather than made a prerelease unasked.
+PRERELEASE=0
+for arg in ${EXTRA[@]+"${EXTRA[@]}"}; do
+  [ "$arg" = "--prerelease" ] && PRERELEASE=1
+done
+case "$VERSION" in
+  *-*)
+    if [ "$PRERELEASE" = 0 ]; then
+      echo "$VERSION has a suffix, so it is a prerelease, and ships with no Windows files. Run it again with --prerelease. Nothing was published." >&2
+      exit 2
+    fi ;;
+esac
 
 # The GitHub CLI is installed for Windows, and the bash this runs under is
 # not always the one that has it on its PATH. Started from cmd, `bash` can
@@ -162,13 +176,13 @@ case "$VERSION" in *-*) WINDOWS=0 ;; esac
 if [ "$WINDOWS" = 0 ]; then
   echo "$VERSION is a suffixed prerelease, which ships Mac and Server only, with no Windows files."
 elif [ ! -f "$SIGNED/record.json" ]; then
-  echo "no Windows signing record in $SIGNED, so nothing was published." >&2
+  echo "no Windows signing record in .release/windows-signing/$VERSION/final, so nothing was published." >&2
   echo "sign the Windows package first: python tools/windows_sign.py sign $VERSION" >&2
   exit 1
 fi
 if [ "$WINDOWS" = 1 ]; then
   "$PY" "$SIGN_PY" check-record "$VERSION" "$SHA" "$(pypath "$SIGNED")" \
-    || { echo "the Windows signing record in $SIGNED is not $TAG's, so nothing was published" >&2; exit 1; }
+    || { echo "the Windows signing record in .release/windows-signing/$VERSION/final is not $TAG's, so nothing was published" >&2; exit 1; }
 fi
 PACKAGES=("macOS package")
 

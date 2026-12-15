@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -151,7 +152,7 @@ def _name(cn, o, rest=()):
                      [x509.NameAttribute(NameOID.ORGANIZATION_NAME, o), x509.NameAttribute(NameOID.COMMON_NAME, cn)])
 
 
-def _cert(subject, issuer, key, signer_key, days=(-14, 351), time_stamping=False):
+def _cert(subject, issuer, key, signer_key, days=(-14, 351), time_stamping=False, ca=False, cert_sign=None):
     now = datetime.datetime(2026, 12, 15, tzinfo=datetime.timezone.utc)
     b = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(key.public_key())
          .serial_number(x509.random_serial_number())
@@ -159,6 +160,13 @@ def _cert(subject, issuer, key, signer_key, days=(-14, 351), time_stamping=False
          .not_valid_after(now + datetime.timedelta(days=days[1])))
     if time_stamping:
         b = b.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.TIME_STAMPING]), critical=True)
+    if ca:
+        b = b.add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+    if cert_sign is not None:
+        b = b.add_extension(x509.KeyUsage(digital_signature=not cert_sign, content_commitment=False,
+                                          key_encipherment=False, data_encipherment=False, key_agreement=False,
+                                          key_cert_sign=cert_sign, crl_sign=cert_sign, encipher_only=False,
+                                          decipher_only=False), critical=True)
     return b.sign(signer_key, hashes.SHA256())
 
 
@@ -183,9 +191,10 @@ class Keys:
         self.root_key, self.ts_ca_key = new(), new()
         self.root_name = _name("Test Trusted Root", "Test Root Org", [(NameOID.COUNTRY_NAME, "PL")])
         self.ts_ca_name = _name("Test Timestamping CA", "Test CA Org", [(NameOID.COUNTRY_NAME, "PL")])
-        self.root = _cert(self.root_name, self.root_name, self.root_key, self.root_key, days=(-3000, 3000))
+        self.root = _cert(self.root_name, self.root_name, self.root_key, self.root_key, days=(-3000, 3000),
+                          ca=True, cert_sign=True)
         self.ts_ca = _cert(self.ts_ca_name, self.root_name, self.ts_ca_key, self.root_key, days=(-2000, 3000),
-                           time_stamping=True)
+                           time_stamping=True, ca=True, cert_sign=True)
         self.tsa_name = _name("Test Timestamp 2026", "Test CA Org", [(NameOID.COUNTRY_NAME, "PL")])
         self.tsa = _cert(self.tsa_name, self.ts_ca_name, self.tsa_key, self.ts_ca_key, days=(-300, 3000),
                          time_stamping=True)
@@ -198,9 +207,19 @@ class Keys:
                     "timestamp_root_spki_sha256": _spki(self.root_key)}
 
 
+_KEYS = []
+
+
+def shared_keys() -> Keys:
+    """One set of test keys for every test here and in the release tests."""
+    if not _KEYS:
+        _KEYS.append(Keys())
+    return _KEYS[0]
+
+
 @pytest.fixture(scope="module")
 def keys():
-    return Keys()
+    return shared_keys()
 
 
 def _signed_data(content_oid, content, cert, key, digest, extra_certs=(), unsigned=b"", content_type=None):
@@ -401,9 +420,9 @@ def test_the_timestamp_must_chain_to_the_pinned_root_not_only_carry_its_names(ke
         "CN=Test Timestamp 2026")
     fake_root_key, fake_ca_key, fake_tsa_key = (rsa.generate_private_key(public_exponent=65537, key_size=2048)
                                                 for _ in range(3))
-    fake_root = _cert(keys.root_name, keys.root_name, fake_root_key, fake_root_key, days=(-3000, 3000))
+    fake_root = _cert(keys.root_name, keys.root_name, fake_root_key, fake_root_key, days=(-3000, 3000), ca=True)
     fake_ca = _cert(keys.ts_ca_name, keys.root_name, fake_ca_key, fake_root_key, days=(-2000, 3000),
-                    time_stamping=True)
+                    time_stamping=True, ca=True)
     fake_tsa = _cert(keys.tsa_name, keys.ts_ca_name, fake_tsa_key, fake_ca_key, days=(-300, 3000),
                      time_stamping=True)
     _refused(keys, plain, _stamped(keys, plain, tsa=fake_tsa, tsa_key=fake_tsa_key, chain=(fake_ca, fake_root)),
@@ -424,6 +443,44 @@ def test_the_timestamp_certificate_must_be_for_time_stamping(keys):
     short_tsa = _cert(keys.tsa_name, keys.ts_ca_name, keys.tsa_key, keys.ts_ca_key, days=(-300, -1),
                       time_stamping=True)
     _refused(keys, plain, _stamped(keys, plain, tsa=short_tsa), "outside its own certificate's time")
+
+
+def test_the_timestamps_ca_must_be_a_ca_by_its_own_certificate(keys):
+    """Signed by the pinned root and for time stamping, but not marked a
+    CA, or marked one whose key may not sign certificates."""
+    plain = _program()
+    for ca, cert_sign in ((False, None), (False, True), (True, False)):
+        not_ca = _cert(keys.ts_ca_name, keys.root_name, keys.ts_ca_key, keys.root_key, days=(-2000, 3000),
+                       time_stamping=True, ca=ca, cert_sign=cert_sign)
+        _refused(keys, plain, _stamped(keys, plain, chain=(not_ca, keys.root)), "not a CA by its own certificate")
+    plain_ca = _cert(keys.ts_ca_name, keys.root_name, keys.ts_ca_key, keys.root_key, days=(-2000, 3000),
+                     time_stamping=True, ca=True)
+    assert authenticode.check_signed(plain, _stamped(keys, plain, chain=(plain_ca, keys.root)), keys.pin), \
+        "a CA with no keyUsage at all is a CA"
+
+
+def _table_grown(signed, extra, *, into_length):
+    """signed with extra bytes at the end of its certificate table, counted
+    in the table's own length or only in the directory's size."""
+    data = bytearray(signed)
+    _, entry, at, size = authenticode.pe_layout(signed)
+    data += extra
+    struct.pack_into("<I", data, entry + 4, size + len(extra))
+    if into_length:
+        struct.pack_into("<I", data, at, struct.unpack_from("<I", data, at)[0] + len(extra))
+    return bytes(data)
+
+
+def test_the_certificate_table_holds_one_signature_and_only_zeros_after_it(keys):
+    plain = _program()
+    signed = sign(keys, plain)
+    assert authenticode.check_signed(plain, signed, keys.pin), "signtool's own zeros, fewer than eight, are fine"
+    for extra, into in ((b"\0" * 8, True), (b"JUNKJUNK", True), (b"\x30\x00" + b"\0" * 6, True),
+                        (b"JUNKJUNK", False)):
+        with pytest.raises(authenticode.NotSigned):
+            authenticode.read_signature(_table_grown(signed, extra, into_length=into))
+    with pytest.raises(authenticode.NotSigned, match="more than one signature"):
+        authenticode.read_signature(_table_grown(signed, b"JUNKJUNK", into_length=True))
 
 
 def test_the_real_signer_json_pins_certums_root_key():
@@ -548,44 +605,75 @@ def test_the_package_must_hold_the_signed_files_and_an_unsigned_installer(tmp_pa
         windows_sign.check_package(tmp_path / "changed", "0.78.0", hashes_)
 
 
+def agent_dir(at: Path) -> Path:
+    """A packaging/windows_signing holding the list of files and the test
+    keys' pin, for check_record."""
+    at.mkdir(parents=True, exist_ok=True)
+    (at / "files.txt").write_bytes((SIGNING / "files.txt").read_bytes())
+    (at / "signer.json").write_text(json.dumps(shared_keys().pin), encoding="utf-8")
+    return at
+
+
+def _evidence(keys, unsigned, signed):
+    found = authenticode.check_signed(unsigned, signed, keys.pin)
+    return dict(found, sha256=hashlib.sha256(unsigned).hexdigest(), signed_sha256=hashlib.sha256(signed).hexdigest())
+
+
 def _record(final, version="0.78.0", commit=COMMIT, **over):
+    """What windows_sign.py leaves in final, its installer signed with the
+    test keys, as check_record with agent_dir's pin takes it."""
+    keys = shared_keys()
     final.mkdir(parents=True, exist_ok=True)
-    files = {}
-    for name in windows_sign.windows_files(version).values():
-        (final / name).write_bytes(name.encode())
-        files[name] = windows_sign.sha256_file(final / name)
+    names = windows_sign.windows_files(version)
+    plain = _program(b"installer " + version.encode())
+    setup = sign(keys, plain)
+    (final / names["setup"]).write_bytes(setup)
+    (final / names["zip"]).write_bytes(names["zip"].encode())
+    (final / names["msix"]).write_bytes(names["msix"].encode())
+    files = {n: windows_sign.sha256_file(final / n) for n in names.values()}
     (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (files[n], n) for n in sorted(files)),
                                           encoding="ascii")
+    one = _program(b"one of the thirty")
+    evidence = _evidence(keys, one, sign(keys, one))
     record = {"kind": "paperpull-windows-signing-record", "version": version, "ref": "v" + version,
-              "rehearsal": False, "commit": commit, "files": files}
+              "rehearsal": False, "commit": commit, "files": files,
+              "signer": {k: keys.pin[k] for k in ("thumbprint", "subject", "issuer")},
+              "signed": {name: dict(evidence) for name in FILES},
+              "installer": _evidence(keys, plain, setup)}
     record.update(over)
     (final / "record.json").write_text(json.dumps(record), encoding="utf-8")
+    return record
+
+
+def _check_record(final, *args, **kw):
+    return windows_sign.check_record(final, *args, agent=agent_dir(final.parent / "agent"), **kw)
 
 
 def test_a_record_is_taken_only_for_its_tags_commit(tmp_path):
     _record(tmp_path / "good")
-    windows_sign.check_record(tmp_path / "good", "0.78.0", COMMIT)
+    _check_record(tmp_path / "good", "0.78.0", COMMIT)
     with pytest.raises(windows_sign.Stop, match="for commit"):
-        windows_sign.check_record(tmp_path / "good", "0.78.0", "f" * 40)
+        _check_record(tmp_path / "good", "0.78.0", "f" * 40)
     with pytest.raises(windows_sign.Stop, match="not 0.78.1 at v0.78.1"):
-        windows_sign.check_record(tmp_path / "good", "0.78.1", COMMIT)
+        _check_record(tmp_path / "good", "0.78.1", COMMIT)
     _record(tmp_path / "rehearsal", rehearsal=True, ref="some-branch")
     with pytest.raises(windows_sign.Stop, match="a rehearsal"):
-        windows_sign.check_record(tmp_path / "rehearsal", "0.78.0", COMMIT)
-    windows_sign.check_record(tmp_path / "rehearsal", "0.78.0", COMMIT, "some-branch")
+        _check_record(tmp_path / "rehearsal", "0.78.0", COMMIT)
+    _check_record(tmp_path / "rehearsal", "0.78.0", COMMIT, "some-branch")
     _record(tmp_path / "tag-rehearsal", ref="v0.78.0", rehearsal=True)
     with pytest.raises(windows_sign.Stop, match="a rehearsal"):
-        windows_sign.check_record(tmp_path / "tag-rehearsal", "0.78.0", COMMIT)
-    windows_sign.check_record(tmp_path / "tag-rehearsal", "0.78.0", COMMIT, rehearsal=True)
+        _check_record(tmp_path / "tag-rehearsal", "0.78.0", COMMIT)
+    _check_record(tmp_path / "tag-rehearsal", "0.78.0", COMMIT, rehearsal=True)
     with pytest.raises(windows_sign.Stop, match="0.78.0 at v0.78.0, not"):
-        windows_sign.check_record(tmp_path / "good", "0.78.0", COMMIT, rehearsal=True)
+        _check_record(tmp_path / "good", "0.78.0", COMMIT, rehearsal=True)
     _record(tmp_path / "changed")
     (tmp_path / "changed" / "PaperPull-0.78.0.zip").write_bytes(b"another zip")
     with pytest.raises(windows_sign.Stop, match="not the file record.json names"):
-        windows_sign.check_record(tmp_path / "changed", "0.78.0", COMMIT)
+        _check_record(tmp_path / "changed", "0.78.0", COMMIT)
 
 
-def test_check_record_answers_release_sh_by_its_exit_code(tmp_path, capsys):
+def test_check_record_answers_release_sh_by_its_exit_code(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(windows_sign, "AGENT_SOURCE", agent_dir(tmp_path / "agent"))
     _record(tmp_path / "final")
     assert windows_sign.main(["check-record", "0.78.0", COMMIT, str(tmp_path / "final")]) == 0
     assert windows_sign.main(["check-record", "0.78.0", "f" * 40, str(tmp_path / "final")]) == 1
@@ -757,6 +845,48 @@ def test_the_draft_release_names_the_workflow_takes_are_the_ones_made():
     assert not re.match(pattern, "v0.78.0")
 
 
+def test_a_record_without_its_signing_evidence_is_refused(tmp_path):
+    """Matching names and checksums are not enough. The record must show
+    who signed the 30 files and the installer, and the installer itself is
+    checked again."""
+    good = _record(tmp_path / "good")
+    assert _check_record(tmp_path / "good", "0.78.0", COMMIT)["installer_checked"] is True
+    cases = [
+        ({"signer": None}, "names no signer"),
+        ({"signer": dict(good["signer"], thumbprint="0" * 40)}, "names no signer"),
+        ({"signed": None}, "no signing evidence for the 30"),
+        ({"signed": {k: v for k, v in good["signed"].items() if k != FILES[3]}}, "no signing evidence for the 30"),
+        ({"signed": dict(good["signed"], **{FILES[0]: dict(good["signed"][FILES[0]], subject="CN=Someone")})},
+         "signed with subject CN=Someone"),
+        ({"signed": dict(good["signed"], **{FILES[0]: dict(good["signed"][FILES[0]], timestamp="")})},
+         "no timestamp for PaperPull.exe"),
+        ({"installer": None}, "no signing evidence for PaperPull-0.78.0-setup.exe"),
+        ({"installer": dict(good["installer"], signed_sha256="0" * 64)}, "for another file"),
+        ({"installer": dict(good["installer"], timestamp="2026-01-01T00:00:00Z")}, "another timestamp"),
+    ]
+    for i, (over, says) in enumerate(cases):
+        final = tmp_path / str(i) / "final"
+        _record(final, **over)
+        with pytest.raises(windows_sign.Stop, match=says):
+            _check_record(final, "0.78.0", COMMIT)
+
+
+def test_an_installer_that_is_not_signed_as_pinned_is_refused_whatever_the_record_says(tmp_path):
+    """The record's own hashes made to fit a file that is not signed."""
+    final = tmp_path / "final"
+    record = _record(final)
+    setup = final / "PaperPull-0.78.0-setup.exe"
+    setup.write_bytes(_program(b"not signed at all"))
+    digest = windows_sign.sha256_file(setup)
+    record["files"][setup.name] = digest
+    record["installer"]["signed_sha256"] = digest
+    (final / "record.json").write_text(json.dumps(record), encoding="utf-8")
+    (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (record["files"][n], n)
+                                                  for n in sorted(record["files"])), encoding="ascii")
+    with pytest.raises(windows_sign.Stop, match="not signed as pinned"):
+        _check_record(final, "0.78.0", COMMIT)
+
+
 # -- release.sh with a signing record -----------------------------------------------------
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -767,7 +897,6 @@ def _release_with_record(tmp_path, commit_for_record=None):
     root, sha = rr._checkout(tmp_path)
     for name in ("windows_sign.py", "authenticode.py"):
         (root / "tools" / name).write_bytes((REPO / "tools" / name).read_bytes())
-    (root / "packaging" / "windows_signing").mkdir(parents=True)
     _record(root / ".release" / "windows-signing" / "9.9.9" / "final", version="9.9.9",
             commit=commit_for_record or sha)
     scene = rr._good(sha)
@@ -832,16 +961,20 @@ def test_a_job_the_agent_failed_on_is_tried_again_only_when_asked_and_only_once(
 class FakeGitHub(FakeWorld):
     """GitHub's answers about runs, by path, and gh's other verbs."""
 
-    def __init__(self, runs, me="maintainer", held=("identical", "ahead"), listed=(), built=None):
+    def __init__(self, runs, me="maintainer", held=("identical", "ahead"), listed=(), built=None, expired=()):
         super().__init__()
         self.run_info, self.me, self.held, self.listed = runs, me, held, list(listed)
-        self.built = built or {}
+        self.built, self.expired = built or {}, set(expired)
         self.gh_calls, self.next_run = [], 900
 
     def gh(self, *args, timeout=600):
         self.gh_calls.append(list(args))
         if args[:2] == ("api", "user"):
             return json.dumps({"login": self.me})
+        if args[0] == "api" and re.search(r"/actions/runs/\d+/artifacts", args[1]):
+            run = int(args[1].split("/actions/runs/")[1].split("/")[0])
+            return json.dumps({"artifacts": [{"name": n, "expired": run in self.expired}
+                                             for n in ("PaperPull-stage", "PaperPull-to-sign")]})
         if args[0] == "api" and "/actions/runs/" in args[1]:
             return json.dumps(self.run_info[int(args[1].rsplit("/", 1)[1])])
         if args[0] == "api" and "/compare/" in args[1]:
@@ -858,6 +991,7 @@ class FakeGitHub(FakeWorld):
                                 "createdAt": "2026-12-15T12:00:00Z"})
             return ""
         if args[:2] == ("run", "download"):
+            assert int(args[2]) not in self.expired, "an expired run's files are never asked for"
             folder = Path(args[args.index("-D") + 1])
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "manifest.json").write_text(json.dumps({"commit": self.built.get(int(args[2]), COMMIT)}))
@@ -880,7 +1014,13 @@ def _api_run(**over):
     ({"event": "push"}, "started by push"),
     ({"head_repository": {"full_name": "someone/paperpull"}}, "head repository is someone/paperpull"),
     ({"repository": {"full_name": "someone/paperpull"}}, "repository is someone/paperpull"),
-    ({"triggering_actor": {"login": "someone"}}, "started by someone"),
+    ({"triggering_actor": {"login": "someone"}}, "started by maintainer, its attempt 1 by someone"),
+    ({"actor": {"login": "someone"}, "run_attempt": 2}, "started by someone, its attempt 2 by maintainer"),
+    ({"actor": {"login": "someone"}, "triggering_actor": {"login": "someone"}, "run_attempt": 2},
+     "started by someone, its attempt 2 by someone"),
+    ({"triggering_actor": None}, "its attempt 1 by None"),
+    ({"actor": None}, "started by None"),
+    ({"run_attempt": 3}, None),
     ({"head_branch": "other"}, "not this workflow on main"),
     ({"path": ".github/workflows/other.yml"}, "not this workflow"),
     ({"head_sha": "f" * 40}, "which main does not hold"),
@@ -911,6 +1051,31 @@ def test_a_stage_run_that_built_the_branch_before_it_moved_is_never_kept(tmp_pat
     assert json.loads((s.dir / "unsigned" / "manifest.json").read_text())["commit"] == COMMIT
     starts = [c for c in world.gh_calls if c[:2] == ["workflow", "run"]]
     assert len(starts) == 1 and "build_ref=some-branch" in starts[0] and "mode=stage" in starts[0]
+
+
+def test_a_stage_run_whose_files_github_expired_is_never_kept(tmp_path):
+    """The newest stage of the tag, long ago. Its files are gone, so it is
+    not saved and a new stage is started, and a second run of the command
+    would not pick it again either."""
+    title = windows_sign.run_title("stage", "v0.78.0", "old")
+    old = {"databaseId": 50, "displayTitle": title, "headBranch": "main", "event": "workflow_dispatch",
+           "status": "completed", "conclusion": "success"}
+    world = FakeGitHub({50: _api_run()}, listed=[old], expired={50})
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path)
+    state = {}
+    assert s.stage_run(state, COMMIT) == 901 and state["stage_run"] == 901
+    assert any("stage run 50 has no files to sign left" in line for line in world.said)
+    assert json.loads((s.dir / "unsigned" / "manifest.json").read_text())["commit"] == COMMIT
+    assert len([c for c in world.gh_calls if c[:2] == ["workflow", "run"]]) == 1
+
+
+def test_a_new_stage_with_no_files_to_sign_stops_and_keeps_nothing(tmp_path):
+    world = FakeGitHub({}, expired={901, 902})
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path)
+    state = {}
+    with pytest.raises(windows_sign.Stop, match="stage run 902 has no files to sign"):
+        s.stage_run(state, COMMIT)
+    assert "stage_run" not in state and not (s.dir / "unsigned").exists()
 
 
 def test_a_new_stage_that_still_built_another_commit_stops_and_keeps_nothing(tmp_path):
@@ -1071,9 +1236,30 @@ def test_the_notify_command_gets_the_message_as_one_argument_through_no_shell(tm
     script = tmp_path / "notify.py"
     script.write_text("import sys; open(sys.argv[1], 'w').write(repr(sys.argv[2:]))", encoding="utf-8")
     msg = "WAITING it's $(touch %s) ; `x` \"q\"" % (tmp_path / "pwned")
-    windows_sign.World().notify("%s %s %s" % (sys.executable, script, out), msg)
-    assert out.read_text() == repr([msg])
+    quoted = "%s %s %s" % tuple(('"%s"' if os.name == "nt" else "%s") % shlex_quote(str(p))
+                                for p in (sys.executable, script, out))
+    for command in (quoted, json.dumps([sys.executable, str(script), str(out)])):
+        out.unlink(missing_ok=True)
+        windows_sign.World().notify(command, msg)
+        assert out.read_text() == repr([msg]), command
     assert not (tmp_path / "pwned").exists()
+
+
+def shlex_quote(path):
+    """A path as the notify command would be typed here."""
+    return path if os.name == "nt" else shlex.quote(path)
+
+
+def test_a_notify_command_on_windows_keeps_its_backslashes():
+    """What a Windows maintainer types, split as cmd would, on any system."""
+    typed = r'"C:\Program Files\Python\python.exe" C:\Users\me\notify.py "two words"'
+    assert windows_sign.command_words(typed, windows=True) == [
+        r"C:\Program Files\Python\python.exe", r"C:\Users\me\notify.py", "two words"]
+    assert windows_sign.command_words("notify-send 'Paper Pull'", windows=False) == ["notify-send", "Paper Pull"]
+    assert windows_sign.command_words(r'["C:\\a b\\n.exe", "x"]', windows=False) == [r"C:\a b\n.exe", "x"]
+    for bad in ("[]", '["a", 1]', "[1"):
+        with pytest.raises(ValueError):
+            windows_sign.command_words(bad)
 
 
 def test_main_tells_the_notify_command_when_the_job_stops(tmp_path, monkeypatch):

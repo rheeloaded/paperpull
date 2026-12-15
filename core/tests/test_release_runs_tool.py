@@ -8,7 +8,6 @@ a commit whose Tests run was red could be published once its packages
 built, and a tag pushed again from another commit could hand over an older
 run's files.
 """
-import hashlib
 import json
 import os
 import shutil
@@ -158,20 +157,20 @@ def _checkout(tmp_path: Path, record: bool = True) -> tuple[Path, str]:
 
 
 def signing_record(final: Path, version: str, commit: str) -> None:
-    """What tools/windows_sign.py leaves for a release, its files stand-ins."""
-    final.mkdir(parents=True, exist_ok=True)
-    files = {}
-    for name in ("PaperPull-%s-setup.exe" % version, "PaperPull-%s.zip" % version, "PaperPull-%s.msix" % version):
-        (final / name).write_bytes(name.encode())
-        files[name] = hashlib.sha256(name.encode()).hexdigest()
-    (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (files[n], n) for n in sorted(files)),
-                                          encoding="ascii")
-    (final / "record.json").write_text(json.dumps({
-        "kind": "paperpull-windows-signing-record", "version": version, "ref": "v" + version,
-        "rehearsal": False, "commit": commit, "files": files}), encoding="utf-8")
+    """What tools/windows_sign.py leaves for a release, with the signing
+    PC's pin in the checkout, as test_windows_signing makes them."""
+    # The one pytest loaded, under whatever name, so its test keys are the
+    # ones the other tests sign with. Imported here since it imports this.
+    ws = next((m for m in list(sys.modules.values())
+               if getattr(m, "__file__", None) and Path(m.__file__).name == "test_windows_signing.py"), None)
+    if ws is None:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import test_windows_signing as ws
+    ws._record(final, version=version, commit=commit)
+    ws.agent_dir(final.parents[3] / "packaging" / "windows_signing")
 
 
-def _release(tmp_path, scene_for, record=True):
+def _release(tmp_path, scene_for, record=True, args=("9.9.9",)):
     root, sha = _checkout(tmp_path, record)
     scene = scene_for(sha)
     scene.setdefault("github_tag_sha", sha)
@@ -186,9 +185,10 @@ def _release(tmp_path, scene_for, record=True):
     gh.chmod(0o755)
     env = dict(os.environ, GH=str(gh).replace("\\", "/"), PY=py,
                FAKE_GH_SCENE=str(tmp_path / "scene.json"), FAKE_GH_LOG=str(tmp_path / "gh.log"))
-    done = subprocess.run([_bash(), str(root / "tools" / "release.sh"), "9.9.9"], cwd=str(root),
+    done = subprocess.run([_bash(), str(root / "tools" / "release.sh"), *args], cwd=str(root),
                           env=env, capture_output=True, text=True, timeout=120)
-    calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()]
+    log = tmp_path / "gh.log"
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     return done, calls, sha
 
 
@@ -259,6 +259,18 @@ def test_release_sh_without_a_signing_record_publishes_nothing_and_never_takes_t
     assert "windows_sign.py sign 9.9.9" in done.stderr
     assert not any(c[:2] == ["run", "list"] for c in calls), "no run was looked at"
     assert _downloads(calls) == [] and not any(c[0] == "release" for c in calls)
+
+
+@needs_bash
+def test_release_sh_refuses_a_suffixed_version_not_called_a_prerelease(tmp_path):
+    """It would go out with no Windows files as a stable release, and move
+    the Server image's latest tag with it."""
+    done, calls, _ = _release(tmp_path, _good, args=("9.9.9-kroger.1",))
+    assert done.returncode == 2, done.stderr
+    assert "Run it again with --prerelease" in done.stderr and "Nothing was published" in done.stderr
+    assert calls == [], "nothing was asked of GitHub"
+    done, _, _ = _release(tmp_path / "asked", _good, args=("9.9.9-kroger.1", "--prerelease"))
+    assert "--prerelease" not in done.stderr, done.stderr
 
 
 @needs_bash
