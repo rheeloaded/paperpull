@@ -110,8 +110,9 @@ const CADENCE = {'weekly': 'every week', '2x month': 'twice a month', 'monthly':
 function whoOf(r) { return r.owner || (r.account !== 'primary' ? r.account : ''); }
 // Under an account's name, whose it is, the store of a provider with a
 // store per country (amazon.de), and what it gets.
+function whoStoreOf(r) { return [whoOf(r), r.store].filter(Boolean); }
 function subOf(r) {
-  return [whoOf(r), r.store, r.gets || (r.kind === 'RECEIPT' ? 'Receipts' : 'Statements')].filter(Boolean).join(' · ');
+  return whoStoreOf(r).concat(r.gets || (r.kind === 'RECEIPT' ? 'Receipts' : 'Statements')).filter(Boolean).join(' · ');
 }
 // Each provider's symbol is its kind's, from its group in providers.json, so
 // the symbol says something true about the row. A provider with no card has
@@ -2932,17 +2933,17 @@ async function bwGo() {
 // person accepts the risk for that account, in each showing of the dialog.
 // The panel stores nothing of it, no choice, no consent and nothing of a
 // vault, and changes no launch setting. Not on PaperPull Server.
-// Named by provider, account label and owner, so two accounts at one provider are told apart.
-function pmWho(r) { return r.provider + (r.account !== 'primary' ? ', ' + r.account : '') + (r.owner ? ' (' + r.owner + ')' : ''); }
+// Named as the Accounts list names an account, its provider, then whoever it is for and its store.
+function pmWho(r) { const w = whoStoreOf(r); return r.provider + (w.length ? ', ' + w.join(' · ') : ''); }
 function pmShow() { $('pm-steps').hidden = $('pm-shared').hidden === false || !$('pm-accept').checked; }
 function openPasswordManager(r) {
   if (SERVER || !r) return;
   // A new showing, and so a new account, starts without the risk accepted.
   $('pm-accept').checked = false;
-  // An account that shares its debugging port shares its window, so no steps are given until that is fixed.
-  const shared = Boolean(r.shared_port);
+  // Steps only for an account whose window and profile are its own (the server's pm_own_window).
+  const shared = !r.pm_own_window || Boolean(r.shared_port);
   $('pm-shared').hidden = !shared;
-  $('pm-shared-say').textContent = shared ? r.shared_port.say : '';
+  $('pm-shared-say').textContent = r.shared_port ? r.shared_port.say : '';
   $('pm-consent').hidden = shared;
   pmShow();
   const who = pmWho(r);

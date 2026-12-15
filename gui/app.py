@@ -2374,6 +2374,42 @@ def _issue_slug(slug: str, cards: dict) -> str:
     return slug if isinstance(cards, dict) and slug in cards else ""
 
 
+def _own_windows(apps: dict) -> dict:
+    """For each account, (app, account) -> whether its sign-in window is its
+    own, which the password manager guide needs before it gives steps (#342).
+    True only when its config names a cdp_url, no other account's config
+    names that port, and the profile folder it opens, resolved as the
+    launcher resolves it, is no other account's. A config with no cdp_url
+    takes its provider's default port, which another account may hold, and
+    a profile_dir left out is the install's one folder for every person in
+    it, so neither counts as its own. Anything that cannot be read is not."""
+    mod = _ports()
+    seen = []
+    for name, meta in apps.items():
+        slug = str(meta.get("script_name") or "").rsplit("_", 1)[0]
+        for account in meta.get("accounts", ()):
+            cfg = _config_of(meta, account)
+            port = mod.port_of(cfg.get("cdp_url")) if mod else None
+            install = Path(meta["dir"])
+            profile = cfg.get("profile_dir")
+            try:
+                if isinstance(profile, str) and profile.strip():
+                    held = Path(server_mode.with_home(profile.strip()))
+                    held = held if held.is_absolute() else install / held
+                else:
+                    held = install / ("%s-browser-profile" % slug)
+                from paperpull_core import browser
+                # Every folder a browser of this account's can open, as the launcher names them.
+                folder = frozenset(os.path.normcase(str(f)) for f in browser.profile_folders(held))
+            except Exception:
+                folder = None
+            seen.append(((name, account), port, folder))
+    ports = [p for _k, p, _f in seen if p]
+    folders = [f for _k, _p, f in seen if f]
+    return {k: bool(p and f and ports.count(p) == 1 and sum(1 for g in folders if g & f) == 1)
+            for k, p, f in seen}
+
+
 def account_rows() -> list:
     """Every provider and person, with where each stands. One account that
     cannot be read, a config written by hand say, gets a row that says so
@@ -2382,7 +2418,12 @@ def account_rows() -> list:
     cards = _provider_notes()
     shared = _shared_ports()
     rows = []
-    for name, meta in discover_apps().items():
+    apps = discover_apps()
+    try:
+        own = _own_windows(apps)
+    except Exception:
+        own = {}
+    for name, meta in apps.items():
         provider, kind = _provider_of(meta)
         # The template an install came from is named for its entry script,
         # chase_docs.py for apps/chase, which is how its line is found.
@@ -2410,6 +2451,7 @@ def account_rows() -> list:
                 row["shared_port"] = _port_note(shared, meta, account)
             except Exception:
                 row["shared_port"] = None
+            row["pm_own_window"] = own.get((name, account), False)
             rows.append(row)
     order = {s: i for i, s in enumerate(STATE_ORDER)}
     rows.sort(key=lambda r: (order.get(r["state"], len(order)), -(r["age_days"] or 0),

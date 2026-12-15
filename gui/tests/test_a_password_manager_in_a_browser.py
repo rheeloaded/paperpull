@@ -20,7 +20,8 @@ sync_api = pytest.importorskip("playwright.sync_api")
 
 ROW = {"kind": "DOCUMENT", "runnable": True, "needs_setup": False, "documents": 0, "gaps": [], "latest": [],
        "runs": [], "running": None, "settled": False, "last_run": None, "last_outcome": "", "owner": "",
-       "group": "investing", "gets": "Statements", "shell": False, "state": "not_started"}
+       "group": "investing", "gets": "Statements", "shell": False, "state": "not_started",
+       "pm_own_window": True}
 
 
 def _open(server, requests):
@@ -133,19 +134,19 @@ def test_another_account_starts_unaccepted_and_is_named(panel):
     assert _state(panel)["steps"]
     panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[1]); }")
     got = _state(panel)
-    assert got["title"] == "Set up a password manager for Fidelity, second (Sam)", got
-    assert "in the Fidelity, second (Sam) window" in got["risk"], got
+    assert got["title"] == "Set up a password manager for Fidelity, Sam", got
+    assert "in the Fidelity, Sam window" in got["risk"], got
     assert not got["checked"] and not got["steps"], got
 
 
 def test_settings_leads_to_the_accounts_own_action(panel):
     panel.evaluate("() => { document.getElementById('g-browsercard').hidden = false; openPmPicker(); }")
     assert panel.evaluate("[...document.getElementById('pmpick').options].map(o => o.textContent)") == \
-        ["Chase", "Fidelity, second (Sam)"]
+        ["Chase", "Fidelity, Sam"]
     panel.evaluate("() => { const s = document.getElementById('pmpick'); s.selectedIndex = 1; }")
     panel.evaluate("() => document.querySelector('[data-do=pm-open]').click()")
     got = _state(panel)
-    assert got["open"] and "Fidelity, second (Sam)" in got["title"] and not got["steps"], got
+    assert got["open"] and "Fidelity, Sam" in got["title"] and not got["steps"], got
 
 
 def test_it_stores_and_sends_nothing(panel):
@@ -168,19 +169,21 @@ def test_the_panel_has_no_route_that_keeps_it():
                     and k.endswith("_KEY")], key
 
 
-def test_two_accounts_at_one_provider_are_told_apart(panel):
-    panel.evaluate("""() => { ROWS.push(Object.assign({}, ROWS[1], {account: 'third'}),
-        Object.assign({}, ROWS[0], {account: 'named', owner: 'Pat'}));
+def test_accounts_are_named_as_the_accounts_list_names_them(panel):
+    panel.evaluate("""() => { ROWS.push(Object.assign({}, ROWS[0], {app: 'Amazon', provider: 'Amazon', store: 'amazon.de'}),
+        Object.assign({}, ROWS[0], {app: 'Amazon2', provider: 'Amazon', store: 'amazon.com'}));
         document.getElementById('g-browsercard').hidden = false; openPmPicker(); }""")
     names = panel.evaluate("[...document.getElementById('pmpick').options].map(o => o.textContent)")
-    assert names == ["Chase", "Fidelity, second (Sam)", "Fidelity, third (Sam)", "Chase, named (Pat)"], names
-    assert len(set(names)) == len(names)
+    assert names == ["Chase", "Fidelity, Sam", "Amazon, amazon.de", "Amazon, amazon.com"], names
+    # The Accounts list's own line under the provider starts with the same words.
+    assert panel.evaluate("""() => ROWS.slice(1).every(r => subOf(r).startsWith(pmWho(r).slice(r.provider.length + 2)))""")
     panel.evaluate("() => openPasswordManager(ROWS[3])")
-    assert _state(panel)["title"].endswith("Chase, named (Pat)")
+    assert _state(panel)["title"].endswith("Amazon, amazon.com")
 
 
 def test_a_shared_sign_in_window_gets_a_warning_and_no_steps(panel):
     panel.evaluate("""() => { ROWS[0].shared_port = {say: 'Fidelity uses the same browser as this account, on port 9300. Change cdp_url.'};
+        ROWS[0].pm_own_window = false;
         openPasswordManager(ROWS[0]); }""")
     got = panel.evaluate("""(() => ({
         shared: !document.getElementById('pm-shared').hidden,
@@ -188,7 +191,7 @@ def test_a_shared_sign_in_window_gets_a_warning_and_no_steps(panel):
         consent: !document.getElementById('pm-consent').hidden,
         steps: !document.getElementById('pm-steps').hidden}))()""")
     assert got["shared"] and not got["consent"] and not got["steps"], got
-    assert "would reach both" in got["text"] and "Give it its own window first" in got["text"], got
+    assert "may share its sign-in window or browser profile" in got["text"] and "own window and profile first" in got["text"], got
     assert "port 9300" in got["text"], got
     # The check cannot reveal them either.
     _accept(panel)
@@ -210,6 +213,7 @@ def test_the_wording_is_a_guide_not_a_lock(panel):
     text = " ".join(_state(panel)["stepsText"].split())
     assert "Close this guide, go to this account and press Open sign-in window." in text, text
     assert "the extension stays in the old browser's window" in text, text
+    assert "press Stop waiting so the window stays open" in text, text
 
 
 def test_server_offers_no_action(server_panel):
@@ -228,3 +232,69 @@ def test_the_dialog_names_no_particular_manager():
     dialog = html[start:html.index("</dialog>", start)].lower()
     for name in ("bitwarden", "1password", "lastpass", "keepass", "dashlane", "http"):
         assert name not in dialog, name
+
+
+def test_an_account_the_server_cannot_vouch_for_gets_the_warning(panel):
+    panel.evaluate("() => { ROWS[1].pm_own_window = false; openPasswordManager(ROWS[1]); }")
+    _accept(panel)
+    got = _state(panel)
+    assert not got["steps"] and panel.evaluate("!document.getElementById('pm-shared').hidden")
+
+
+# -- what the server says of each account's window --------------------------------
+
+def _install(root, folder, accounts):
+    d = root / folder
+    d.mkdir(parents=True)
+    (d / "chase_docs.py").write_text("", encoding="utf-8")
+    (d / "storage.py").write_text('SPEC = AppSpec(provider="Chase", kind=DOCUMENT)\n', encoding="utf-8")
+    (d / "config.example.json").write_text("{}", encoding="utf-8")
+    for name, cfg in accounts.items():
+        (d / ("config.json" if name == "primary" else "config.%s.json" % name)).write_text(
+            json.dumps(cfg), encoding="utf-8")
+    return d
+
+
+@pytest.fixture()
+def apps_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPS_ROOT", str(tmp_path / "apps"))
+    monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
+    monkeypatch.setattr(app_module, "_SAMPLE", None)
+    return tmp_path / "apps"
+
+
+def _own(root):
+    return {(r["app"], r["account"]): r["pm_own_window"] for r in app_module.account_rows()}
+
+
+def test_an_account_with_its_own_port_and_profile_has_its_own_window(apps_root, tmp_path):
+    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "p1")}})
+    _install(apps_root, "Two", {"primary": {"cdp_url": "http://127.0.0.1:9602", "profile_dir": str(tmp_path / "p2")}})
+    assert _own(apps_root) == {("One", "primary"): True, ("Two", "primary"): True}
+
+
+def test_two_accounts_on_one_profile_with_different_ports_do_not(apps_root, tmp_path):
+    shared = str(tmp_path / "same")
+    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": shared},
+                                "sam": {"cdp_url": "http://127.0.0.1:9602", "profile_dir": shared + "/../same"}})
+    _install(apps_root, "Two", {"primary": {"cdp_url": "http://127.0.0.1:9603", "profile_dir": str(tmp_path / "p")}})
+    got = _own(apps_root)
+    assert got[("One", "primary")] is False and got[("One", "sam")] is False, got
+    assert got[("Two", "primary")] is True, got
+
+
+def test_two_accounts_on_one_port_do_not(apps_root, tmp_path):
+    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "a")}})
+    _install(apps_root, "Two", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "b")}})
+    assert set(_own(apps_root).values()) == {False}
+
+
+def test_an_account_with_no_cdp_url_is_not_vouched_for(apps_root, tmp_path):
+    _install(apps_root, "One", {"primary": {"profile_dir": str(tmp_path / "a")}})
+    assert _own(apps_root) == {("One", "primary"): False}
+
+
+def test_a_profile_left_out_is_the_installs_shared_one(apps_root):
+    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601"},
+                                "sam": {"cdp_url": "http://127.0.0.1:9602"}})
+    assert set(_own(apps_root).values()) == {False}
