@@ -849,11 +849,13 @@ class FakeGitHub(FakeWorld):
         if args[:2] == ("run", "list"):
             return json.dumps(self.listed)
         if args[:2] == ("workflow", "run"):
-            title = windows_sign.run_title("stage", "some-branch", [a for a in args if a.startswith("job_id=")][0][7:])
+            field = lambda k: [a for a in args if a.startswith(k + "=")][0][len(k) + 1:]  # noqa: E731
+            title = windows_sign.run_title(field("mode"), field("build_ref"), field("job_id"))
             self.next_run += 1
             self.run_info[self.next_run] = _api_run()
             self.listed.append({"databaseId": self.next_run, "displayTitle": title, "headBranch": "main",
-                                "event": "workflow_dispatch", "status": "completed", "conclusion": "success"})
+                                "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
+                                "createdAt": "2026-12-15T12:00:00Z"})
             return ""
         if args[:2] == ("run", "download"):
             folder = Path(args[args.index("-D") + 1])
@@ -983,3 +985,104 @@ def test_one_job_name_never_takes_another_job(tmp_path, keys):
     other = dict(job, files=[{"path": setup, "sha256": hashlib.sha256(_program(b"x")).hexdigest()}])
     with pytest.raises(windows_sign.Stop, match="a different job.json"):
         s.sign_phase({}, "phase2", other, {setup: _program(b"x")})
+
+
+def test_pages_of_releases_are_read_as_one_list():
+    """gh api --paginate writes one JSON array a page, one after another."""
+    two = json.dumps([{"tag_name": "a"}, {"tag_name": "b"}]) + json.dumps([{"tag_name": "c"}]) + "\n"
+    assert [r["tag_name"] for r in windows_sign.json_pages(two)] == ["a", "b", "c"]
+    assert windows_sign.json_pages("[]\n[]\n") == []
+
+    class Pages(FakeWorld):
+        def gh(self, *args, timeout=600):
+            return json.dumps([{"tag_name": "x", "id": 1}] * 100) + json.dumps([{"tag_name": "signing-rehearsal-0.78.0-5",
+                                                                             "id": 2, "draft": True}])
+    s = windows_sign.Signing(Pages(), "0.78.0", "some-branch", root=REPO)
+    assert [r["id"] for r in s.drafts("signing-rehearsal-0.78.0-5")] == [2]
+
+
+def test_a_start_finds_its_own_run_never_an_earlier_one_of_the_same_job(tmp_path):
+    """GitHub lists the new run late. Until it does, an earlier run of the
+    same job, a failed one say, with the name it had, is not taken."""
+    world = FakeGitHub({})
+    world.clock = 1_800_000_000.0
+    s = windows_sign.Signing(world, "0.78.0", "some-branch", root=tmp_path)
+    old = {"databaseId": 40, "headBranch": "main", "event": "workflow_dispatch", "status": "completed",
+           "conclusion": "failure", "createdAt": "2026-01-01T00:00:00Z"}
+    world.listed = [dict(old, displayTitle=windows_sign.run_title("package", "some-branch", "job-1"))]
+    calls = {"n": 0}
+    real_gh = world.gh
+
+    def late(*args, timeout=600):
+        if args[:2] == ("workflow", "run"):
+            calls["start"] = args
+            return ""
+        if args[:2] == ("run", "list"):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                job = [a for a in calls["start"] if a.startswith("job_id=")][0][7:]
+                # The old run under the very name this start chose, as if a
+                # name could come round again, and then the new one.
+                world.listed.append(dict(old, databaseId=41, displayTitle=windows_sign.run_title(
+                    "package", "some-branch", job)))
+            if calls["n"] == 5:
+                job = [a for a in calls["start"] if a.startswith("job_id=")][0][7:]
+                world.listed.append({"databaseId": 42, "headBranch": "main", "event": "workflow_dispatch",
+                                     "status": "queued", "conclusion": None, "createdAt": "2027-01-15T08:00:05Z",
+                                     "displayTitle": windows_sign.run_title("package", "some-branch", job)})
+        return real_gh(*args, timeout=timeout)
+    world.gh = late
+    assert s.dispatch("package", "job-1") == 42
+    job = [a for a in calls["start"] if a.startswith("job_id=")][0][7:]
+    assert job.startswith("job-1.") and job != "job-1"
+    other = windows_sign.Signing(world, "0.78.0", "some-branch", root=tmp_path)
+    world.clock += 1
+    calls["n"] = 99
+    del world.listed[:]
+    try:
+        other.dispatch("package", "job-1")
+    except windows_sign.Stop:
+        pass
+    assert [a for a in calls["start"] if a.startswith("job_id=")][0][7:] != job, "each start its own name"
+
+
+def test_the_notify_command_hears_of_a_wait_once_and_of_a_stop(tmp_path, monkeypatch):
+    heard = []
+
+    class Heard(FakeWorld):
+        def notify(self, command, message):
+            heard.append((command, message))
+    waiting = {"state": "waiting_for_simplysign", "reason": "probe_timeout", "wait_expired": False}
+    world = Heard({"status": [waiting, waiting, {"state": "signed"}]})
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path)
+    s.notify_command = "notify-me --to phone"
+    s.wait_signed(WORDS, {"state": "queued", "task": "Running"})
+    assert len(heard) == 1 and heard[0][0] == "notify-me --to phone"
+    assert heard[0][1].startswith("PaperPull Windows signing 0.78.0: WAITING SimplySign")
+    s.tell("stopped, no")
+    assert heard[-1][1].endswith("stopped, no")
+    quiet = windows_sign.Signing(Heard(), "0.78.0", "v0.78.0", root=tmp_path)
+    quiet.tell("x")
+    assert len(heard) == 2, "no command, no notice"
+
+
+def test_the_notify_command_gets_the_message_as_one_argument_through_no_shell(tmp_path):
+    out = tmp_path / "said.txt"
+    script = tmp_path / "notify.py"
+    script.write_text("import sys; open(sys.argv[1], 'w').write(repr(sys.argv[2:]))", encoding="utf-8")
+    msg = "WAITING it's $(touch %s) ; `x` \"q\"" % (tmp_path / "pwned")
+    windows_sign.World().notify("%s %s %s" % (sys.executable, script, out), msg)
+    assert out.read_text() == repr([msg])
+    assert not (tmp_path / "pwned").exists()
+
+
+def test_main_tells_the_notify_command_when_the_job_stops(tmp_path, monkeypatch):
+    heard = []
+    monkeypatch.setattr(windows_sign.World, "notify", lambda self, c, m: heard.append(m))
+
+    def stop(self):
+        raise windows_sign.Stop("the stage failed")
+    monkeypatch.setattr(windows_sign.Signing, "run", stop)
+    monkeypatch.setenv("PAPERPULL_SIGN_NOTIFY", "notify-me")
+    assert windows_sign.main(["sign", "0.78.0", "--ref", "some-branch"]) == 1
+    assert heard == ["PaperPull Windows signing 0.78.0: stopped, the stage failed"]

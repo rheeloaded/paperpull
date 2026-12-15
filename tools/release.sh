@@ -26,6 +26,12 @@
 # is no falling back to it, and no release without Windows either: a
 # release goes out with every download or not at all.
 #
+# A suffixed prerelease, such as 0.31.0-kroger.1, ships Mac and Server
+# only, and its Downloads section names no Windows file. Signing takes
+# plain N.N.N versions alone, as the signing PC's job check and the
+# workflow's names do, and widening all of them for a prerelease was not
+# worth it.
+#
 # Beside the packages it puts PaperPull Server's setup files, compose.yaml
 # and the security profile from the tag itself, as one zip, gives every file
 # a label that says what it is for, and ends the notes with a Downloads
@@ -151,22 +157,31 @@ take_run() {
 }
 
 SIGNED="$HERE/.release/windows-signing/$VERSION/final"
-if [ ! -f "$SIGNED/record.json" ]; then
+WINDOWS=1
+case "$VERSION" in *-*) WINDOWS=0 ;; esac
+if [ "$WINDOWS" = 0 ]; then
+  echo "$VERSION is a suffixed prerelease, which ships Mac and Server only, with no Windows files."
+elif [ ! -f "$SIGNED/record.json" ]; then
   echo "no Windows signing record in $SIGNED, so nothing was published." >&2
   echo "sign the Windows package first: python tools/windows_sign.py sign $VERSION" >&2
   exit 1
 fi
-"$PY" "$SIGN_PY" check-record "$VERSION" "$SHA" "$(pypath "$SIGNED")" \
-  || { echo "the Windows signing record in $SIGNED is not $TAG's, so nothing was published" >&2; exit 1; }
+if [ "$WINDOWS" = 1 ]; then
+  "$PY" "$SIGN_PY" check-record "$VERSION" "$SHA" "$(pypath "$SIGNED")" \
+    || { echo "the Windows signing record in $SIGNED is not $TAG's, so nothing was published" >&2; exit 1; }
+fi
 PACKAGES=("macOS package")
 
 echo "waiting for the Tests run and the package runs on $TAG ($SHA) ..."
 id="$(take_run "Tests")" || { echo "stopped before anything was downloaded or published" >&2; exit 1; }
 echo "  Tests run $id: success"
-rm -rf "$WORK/Windows package"; mkdir -p "$WORK/Windows package/signed"
-cp "$SIGNED/PaperPull-$VERSION-setup.exe" "$SIGNED/PaperPull-$VERSION.zip" "$SIGNED/SHA256SUMS.txt" \
-   "$WORK/Windows package/signed/"
-echo "  Windows: signed on the signing PC, record checked for $SHA"
+rm -rf "$WORK/Windows package"
+if [ "$WINDOWS" = 1 ]; then
+  mkdir -p "$WORK/Windows package/signed"
+  cp "$SIGNED/PaperPull-$VERSION-setup.exe" "$SIGNED/PaperPull-$VERSION.zip" "$SIGNED/SHA256SUMS.txt" \
+     "$WORK/Windows package/signed/"
+  echo "  Windows: signed on the signing PC, record checked for $SHA"
+fi
 for name in "${PACKAGES[@]}"; do
   id="$(take_run "$name")" || { echo "stopped before anything was published" >&2; exit 1; }
   echo "  $name run $id: success"

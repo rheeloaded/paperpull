@@ -228,3 +228,32 @@ def test_a_partial_attach_is_never_reported_as_nothing_changed(tmp_path, monkeyp
     assert rw.main(["attach", "0.74.0"]) == 1
     err = capsys.readouterr().err
     assert "nothing was changed" not in err and "is public now" in err
+
+
+def test_a_downloads_heading_with_spaces_after_it_gets_the_lines_once(tmp_path):
+    old = IN_PLACE.format(v="0.76.0").replace("## Downloads\n", "## Downloads  \n")
+    new = rw.windows_notes(old, "0.76.0")
+    assert new.count("## Downloads") == 1
+    lines = new.splitlines()
+    at = lines.index("## Downloads  ")
+    assert lines[at + 2:at + 4] == rw.windows_lines("0.76.0") and lines[at + 4].startswith("- **Mac**")
+    assert rw.windows_notes(new, "0.76.0") == new
+
+
+def test_a_lookup_that_fails_after_an_upload_says_the_file_is_public(tmp_path, monkeypatch):
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    real = gh.__call__
+    uploaded = []
+
+    def flaky(*args):
+        if args[:2] == ("release", "upload"):
+            uploaded.append(args)
+        if args[0] == "api" and "/releases/7" in args[1] and uploaded:
+            raise rw.Refused("HTTP 502")
+        return real(*args)
+    with pytest.raises(rw.Partly) as stop:
+        rw.attach("0.74.0", flaky)
+    said = str(stop.value)
+    assert "could not be read, HTTP 502" in said
+    assert "PaperPull-0.74.0-setup.exe may be" in said and "nothing was changed" not in said

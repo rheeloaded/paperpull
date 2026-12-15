@@ -83,17 +83,55 @@ function Get-PhaseDir([string]$id, [string]$phase) {
 }
 
 # Why the signature on a file is not the pinned certificate's, valid and
-# timestamped, or $null when it is.
+# timestamped, as a fixed code, or $null when it is. Codes only, since what
+# Windows says can name the file's full path.
 function Test-Signed([string]$path) {
   $sig = Get-AuthenticodeSignature -LiteralPath $path
   $cert = $sig.SignerCertificate
-  if ([string]$sig.Status -cne 'Valid') { return "not validly signed: $($sig.Status) $($sig.StatusMessage)" }
-  if ([string]$sig.SignatureType -cne 'Authenticode') { return "a $($sig.SignatureType) signature" }
-  if ($cert.Thumbprint -cne $Pin.thumbprint) { return "signed by certificate $($cert.Thumbprint)" }
-  if ($cert.Subject -cne $Pin.subject) { return "signed by $($cert.Subject)" }
-  if ($cert.Issuer -cne $Pin.issuer) { return "its certificate is from $($cert.Issuer)" }
-  if (-not $sig.TimeStamperCertificate) { return 'no timestamp' }
+  if ([string]$sig.Status -cne 'Valid') { return 'status_' + ([string]$sig.Status).ToLowerInvariant() }
+  if ([string]$sig.SignatureType -cne 'Authenticode') { return 'not_authenticode' }
+  if ($cert.Thumbprint -cne $Pin.thumbprint) { return 'other_thumbprint' }
+  if ($cert.Subject -cne $Pin.subject) { return 'other_subject' }
+  if ($cert.Issuer -cne $Pin.issuer) { return 'other_issuer' }
+  if (-not $sig.TimeStamperCertificate) { return 'no_timestamp' }
   return $null
+}
+
+# A program with its checksum, its certificate table entry and the table
+# cleared away, which is all signing changes, and the table's size.
+function Get-Program([string]$path) {
+  $b = [IO.File]::ReadAllBytes($path)
+  if ($b.Length -lt 64 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { return $null }
+  $pe = [BitConverter]::ToInt32($b, 0x3C)
+  if ($pe -lt 0 -or $pe + 24 -gt $b.Length -or [BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { return $null }
+  $opt = $pe + 24
+  $magic = [BitConverter]::ToUInt16($b, $opt)
+  if ($magic -eq 0x20B) { $dirs = $opt + 112 } elseif ($magic -eq 0x10B) { $dirs = $opt + 96 } else { return $null }
+  $entry = $dirs + 32
+  if ($entry + 8 -gt $b.Length) { return $null }
+  $at = [BitConverter]::ToUInt32($b, $entry)
+  $size = [BitConverter]::ToUInt32($b, $entry + 4)
+  [Array]::Clear($b, $opt + 64, 4)
+  [Array]::Clear($b, $entry, 8)
+  if ($size) {
+    if ($at + $size -ne $b.Length) { return $null }
+    [Array]::Resize([ref]$b, [int]$at)
+  }
+  return [pscustomobject]@{ Bytes = $b; Size = $size }
+}
+
+# $true when signed is unsigned with a signature added and nothing else.
+function Test-SameProgram([string]$unsigned, [string]$signed) {
+  $u = Get-Program $unsigned
+  $s = Get-Program $signed
+  if (-not $u -or -not $s -or $u.Size -or -not $s.Size) { return $false }
+  $n = $u.Bytes.Length
+  if ($s.Bytes.Length -lt $n -or $s.Bytes.Length -ge $n + 8) { return $false }
+  for ($i = $n; $i -lt $s.Bytes.Length; $i++) { if ($s.Bytes[$i]) { return $false } }
+  $head = New-Object byte[] $n
+  [Array]::Copy($s.Bytes, $head, $n)
+  $sha = [Security.Cryptography.SHA256]::Create()
+  return [Convert]::ToBase64String($sha.ComputeHash($head)) -ceq [Convert]::ToBase64String($sha.ComputeHash($u.Bytes))
 }
 
 function Read-Status([string]$dir) {

@@ -39,11 +39,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime
 import hashlib
 import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -340,6 +342,33 @@ def deterministic_zip(entries: dict) -> bytes:
     return buf.getvalue()
 
 
+# How far GitHub's clock and this one may differ, in seconds.
+CLOCK_SLACK = 60
+
+
+def created(run: dict) -> float:
+    """When gh says a run was created, as a time, or never."""
+    try:
+        return datetime.datetime.fromisoformat(str(run.get("createdAt")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return float("-inf")
+
+
+def json_pages(text: str) -> list:
+    """gh api --paginate's output, one JSON array a page written one after
+    another (gh 2.45 has no --slurp), as one list."""
+    decoder, out, at = json.JSONDecoder(), [], 0
+    while True:
+        while at < len(text) and text[at].isspace():
+            at += 1
+        if at >= len(text):
+            return out
+        page, at = decoder.raw_decode(text, at)
+        if not isinstance(page, list):
+            raise Stop("gh api gave a page that is not a list")
+        out.extend(page)
+
+
 def run_title(mode: str, ref: str, job: str) -> str:
     """The name the workflow gives a run it was started with job_id (its
     run-name)."""
@@ -391,6 +420,17 @@ class World:
     def say(self, text: str) -> None:
         print(text, flush=True)
 
+    def notify(self, command: str, message: str) -> None:
+        """Runs the maintainer's notifier with message as its one argument,
+        no shell between, so nothing in the message is ever run. A notifier
+        that fails is said and otherwise ignored."""
+        try:
+            p = subprocess.run(shlex.split(command) + [message], capture_output=True, timeout=60)
+            if p.returncode != 0:
+                self.say("the notify command exited %d" % p.returncode)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            self.say("the notify command did not run, %s" % e)
+
 
 class Signing:
     """One version's signing. ref is what is built, the tag v<version> for a
@@ -412,6 +452,7 @@ class Signing:
         self.waiting_said = False
         self.retry = False
         self.held = set()
+        self.notify_command = ""
         self.mode = "rehearsal" if self.rehearsal else "release"
 
     # state ---------------------------------------------------------------------
@@ -495,17 +536,25 @@ class Signing:
     def runs(self) -> list:
         return json.loads(self.w.gh("run", "list", "-R", REPO, "--workflow", WORKFLOW, "--branch",
                                     self.workflow_ref, "--limit", "100", "--json",
-                                    "databaseId,headSha,headBranch,event,status,conclusion,displayTitle"))
+                                    "databaseId,headSha,headBranch,event,status,conclusion,displayTitle,createdAt"))
 
-    def dispatch(self, title: str, *fields: str) -> int:
-        args = ["workflow", "run", WORKFLOW, "-R", REPO, "--ref", self.workflow_ref, "-f", "build_ref=" + self.ref]
+    def dispatch(self, mode: str, label: str, *fields: str) -> int:
+        """Starts a run and finds it by its name, which holds a nonce of
+        this start alone, among runs created since, so a run started before
+        under the same job, a failed one included, is never taken for it."""
+        nonce = "%s.%d.%s" % (label, int(self.w.now()), os.urandom(3).hex())
+        title = run_title(mode, self.ref, nonce)
+        started = self.w.now()
+        args = ["workflow", "run", WORKFLOW, "-R", REPO, "--ref", self.workflow_ref, "-f", "build_ref=" + self.ref,
+                "-f", "mode=" + mode, "-f", "job_id=" + nonce]
         for f in fields:
             args += ["-f", f]
         self.w.gh(*args)
         for _ in range(40):
             self.w.sleep(6)
             for r in self.runs():
-                if r.get("displayTitle") == title and r.get("headBranch") == self.workflow_ref:
+                if r.get("displayTitle") == title and r.get("headBranch") == self.workflow_ref \
+                        and created(r) >= started - CLOCK_SLACK:
                     return int(r["databaseId"])
         raise Stop("the run started as %r did not show up" % title)
 
@@ -520,8 +569,7 @@ class Signing:
         verdict, run = pick_stage_run(self.runs(), self.ref, self.workflow_ref)
         for _ in range(2):
             if verdict == "none":
-                nonce = "stage-%s-%s-%d" % (self.version, commit[:12], int(self.w.now()))
-                run = self.dispatch(run_title("stage", self.ref, nonce), "mode=stage", "job_id=" + nonce)
+                run = self.dispatch("stage", "stage-%s-%s" % (self.version, commit[:12]))
                 self.w.say("started stage run %d" % run)
             r = self.wait_run(run, "stage")
             unsigned_dir = self.dir / "unsigned"
@@ -649,13 +697,20 @@ class Signing:
 
     def waiting(self, why: str, words: list) -> None:
         if not self.waiting_said:
-            self.w.say("WAITING %s (job %s phase %s)" % (why, words[0], words[1]))
+            line = "WAITING %s (job %s phase %s)" % (why, words[0], words[1])
+            self.w.say(line)
+            self.tell(line)
             self.waiting_said = True
+
+    def tell(self, line: str) -> None:
+        """The line to the notify command, when there is one."""
+        if self.notify_command:
+            self.w.notify(self.notify_command, "PaperPull Windows signing %s: %s" % (self.version, line))
 
     # releases ------------------------------------------------------------------
 
     def drafts(self, name: str) -> list:
-        listed = json.loads(self.w.gh("api", "--paginate", "repos/%s/releases?per_page=100" % REPO))
+        listed = json_pages(self.w.gh("api", "--paginate", "repos/%s/releases?per_page=100" % REPO))
         return [r for r in listed if r.get("tag_name") == name]
 
     def put_draft(self, name: str, commit: str, data: bytes) -> None:
@@ -720,9 +775,8 @@ class Signing:
                 data = deterministic_zip({rel.replace("\\", "/"): (self.dir / "phase1" / rel.replace("\\", "/")).read_bytes()
                                           for rel in files})
                 self.put_draft(name, commit, data)
-                state["package_run"] = self.dispatch(run_title("package", self.ref, jid), "mode=package", "stage_run=%d" % run,
-                                                     "signed_release=" + name, "signed_sha256=" + sha256(data),
-                                                     "job_id=" + jid)
+                state["package_run"] = self.dispatch("package", jid, "stage_run=%d" % run,
+                                                     "signed_release=" + name, "signed_sha256=" + sha256(data))
                 state["signed_zip_sha256"] = sha256(data)
                 self.save(state)
                 self.w.say("started package run %d" % state["package_run"])
@@ -858,6 +912,9 @@ def main(argv=None) -> int:
     s.add_argument("--rehearsal", action="store_true", help="a rehearsal on the tag itself, never released")
     s.add_argument("--workflow-ref", default="main",
                    help="the branch whose Windows package workflow runs the build (main)")
+    s.add_argument("--notify-command", default=os.environ.get("PAPERPULL_SIGN_NOTIFY", ""),
+                   help="a command run, once with a one-line message as its last argument, when the job "
+                        "starts waiting for SimplySign and when it stops (PAPERPULL_SIGN_NOTIFY)")
     s.add_argument("--retry", action="store_true",
                    help="try a job again that failed in signtool or in the agent, never one with a wrong file")
     i = sub.add_parser("install-agent", help="install packaging/windows_signing on the signing PC")
@@ -889,15 +946,20 @@ def main(argv=None) -> int:
         print("--ref is for a rehearsal on a branch. A release signs its own tag, with no --ref,"
               " and --rehearsal rehearses on it", file=sys.stderr)
         return 2
+    signing = None
     try:
         signing = Signing(World(), args.version, ref, workflow_ref=args.workflow_ref, rehearsal=args.rehearsal)
         signing.retry = args.retry
+        signing.notify_command = args.notify_command
         signing.run()
     except StillWaiting as e:
         print("still waiting, %s" % e, file=sys.stderr)
+        signing.tell("still waiting, %s" % e)
         return 3
     except Stop as e:
         print("stopped, %s" % e, file=sys.stderr)
+        if signing is not None:
+            signing.tell("stopped, %s" % e)
         return 1
     return 0
 

@@ -70,12 +70,19 @@ def server_kit(version: str, out_dir, repo=REPO) -> Path:
     return out
 
 
+def windows_ships(version: str) -> bool:
+    """Whether a release of this version carries Windows. A suffixed
+    prerelease, such as 0.31.0-kroger.1, does not: Windows is signed on the
+    signing PC for plain N.N.N versions only (tools/windows_sign.py)."""
+    return "-" not in version
+
+
 def release_files(version: str) -> list:
     """Every file a release carries, in the order the Assets list shows
     them, which is the Downloads section's order, so the two Mac disk images
     sit together."""
-    return ["PaperPull-%s-setup.exe" % version,
-            "PaperPull-%s.zip" % version,
+    windows = ["PaperPull-%s-setup.exe" % version, "PaperPull-%s.zip" % version] if windows_ships(version) else []
+    return windows + [
             "PaperPull-%s-arm64.dmg" % version,
             "PaperPull-%s-x86_64.dmg" % version,
             server_kit_name(version)]
@@ -100,6 +107,13 @@ def label(name: str, version: str) -> str:
 
 
 def downloads_section(version: str) -> str:
+    text = _downloads_section(version)
+    if windows_ships(version):
+        return text
+    return "".join(line for line in text.splitlines(keepends=True) if not line.startswith("- **Windows"))
+
+
+def _downloads_section(version: str) -> str:
     return ("## Downloads\n"
             "\n"
             "- **Windows**, `PaperPull-{v}-setup.exe`. The installer, with no admin rights "

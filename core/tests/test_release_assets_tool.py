@@ -159,3 +159,16 @@ def test_release_sh_labels_every_asset_and_adds_the_server_kit_and_downloads():
     assert '#$label"' in script, "each asset goes up with its label"
     assert '--notes-file "$(winpath "$WORK/notes.md")"' in script, \
         "the release is made from the notes with Downloads at their end"
+
+
+def test_a_suffixed_prerelease_ships_mac_and_server_only():
+    """Windows is signed for plain N.N.N versions alone, so a prerelease
+    such as 0.31.0-kroger.1 neither carries nor names a Windows file."""
+    v = "0.31.0-kroger.1"
+    assert not release_assets.windows_ships(v) and release_assets.windows_ships("0.31.0")
+    assert release_assets.release_files(v) == ["PaperPull-%s-arm64.dmg" % v, "PaperPull-%s-x86_64.dmg" % v,
+                                               release_assets.server_kit_name(v)]
+    section = release_assets.downloads_section(v)
+    assert "Windows" not in section and "- **Mac**" in section and "- **PaperPull Server**" in section
+    assert "- **Windows**" in release_assets.downloads_section("0.31.0")
+    assert release_assets.release_files("0.31.0")[:2] == ["PaperPull-0.31.0-setup.exe", "PaperPull-0.31.0.zip"]

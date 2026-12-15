@@ -62,4 +62,5 @@ $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Execution
   -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable:$false
 Register-ScheduledTask -TaskName 'PaperPull Signing' -Action $action -Principal $principal -Settings $settings `
   -Description 'Signs PaperPull releases with the Certum certificate, when handoff.ps1 starts it.' -Force | Out-Null
-Write-Output ('installed {0} files in {1}, task PaperPull Signing runs as {2} while signed in' -f $Names.Count, $Agent, $user)
+# No path or account name, since this output can be shared.
+Write-Output ('installed {0} files in %LOCALAPPDATA%\PaperPull-Signing\agent, task PaperPull Signing runs as the signed-in account while signed in' -f $Names.Count)

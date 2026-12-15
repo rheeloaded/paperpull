@@ -73,8 +73,9 @@ Nothing that ships is built on a developer's machine.
    and its packages against the hashes in the Mac lock.
 6. A maintainer runs `tools/release.sh`, which waits for a passing Tests
    run of the tag's own commit, takes the Windows files from the signing
-   record, which must be for that commit, or else from the Windows package
-   run, takes only package runs built from that commit, checks each file
+   record, which must be for that commit, and publishes nothing when there
+   is none (never falling back to the tag's Windows package run, which is
+   unsigned), takes only package runs built from that commit, checks each file
    against the checksums published with it, and makes the GitHub release
    only when every download is there. No step
    in the workflow publishes on its own. Every action a workflow runs is
@@ -234,6 +235,28 @@ Running `sign` again for the same version always carries on with the same
 commit and the same stage run, and never signs a file twice that came back
 signed and checked. To start over, move `.release/windows-signing/<version>`
 aside.
+
+To hear of a wait away from the screen, give a notifier:
+
+    python tools/windows_sign.py sign 0.78.0 --notify-command "notify-send PaperPull"
+
+or set `PAPERPULL_SIGN_NOTIFY` to the same. It runs once when the job
+starts waiting for SimplySign, and once when it stops with code 1 or 3,
+with a one-line message added as its last argument. The command is split
+into words as a shell would split them, and run with no shell, so nothing
+in the message is ever run. A notifier that fails is said and otherwise
+ignored.
+
+The signing PC's `sign.log` and each job's `status.json` hold fixed words
+only: codes, job ids and the names on the list of files. signtool's own
+output, which names full paths, is read into a code and deleted, and a run
+that was stopped has what it left swept away when the task next starts.
+
+A suffixed prerelease, such as `0.31.0-kroger.1`, is not signed. Its
+release ships the Mac and Server files only, and `tools/release.sh` says
+so. Signing takes plain N.N.N versions alone, as the signing PC's job
+check, the run names and the updater's installer name do, and widening
+all of them for a prerelease was the larger change.
 
 A rehearsal runs the same way on a branch, `sign <version> --ref <branch>`,
 or on a release's own tag with `--rehearsal`. Its draft release is named

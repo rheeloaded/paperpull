@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -46,6 +47,8 @@ HERE_NOW = ("**The Windows installer and zip for {v} are here, signed with the n
             "`PaperPull-{v}-setup.exe` below and run it, over the copy you have. The panel updates by "
             "itself again from the first release that accepts the new certificate.")
 COMING = "- **Windows**, coming shortly with the new signing certificate."
+# The Downloads heading, as a person may leave it, spaces after included.
+DOWNLOADS = re.compile(r"^## Downloads[ \t]*$", re.M)
 
 
 class Refused(Exception):
@@ -77,12 +80,13 @@ def windows_notes(notes: str, version: str) -> str:
             continue
         out.append(line)
     text = "\n".join(out)
-    if "## Downloads" not in text:
+    heading = DOWNLOADS.search(text)
+    if heading is None:
         raise Refused("the notes have no Downloads section, so where the Windows lines go is not clear")
     if not downloads and "- **Windows**" not in text:
-        head, _, rest = text.partition("## Downloads\n")
+        head, rest = text[:heading.end()], text[heading.end():]
         body = rest.lstrip("\n")
-        text = head + "## Downloads\n\n" + "\n".join(windows_lines(version)) + "\n" + body
+        text = head + "\n\n" + "\n".join(windows_lines(version)) + "\n" + body
     if not said and HERE_NOW.format(v=version) not in text and "Windows installer and zip for" in text:
         raise Refused("the notes speak of the Windows files in words this does not know")
     return text
@@ -172,31 +176,43 @@ def attach(version: str, gh=gh) -> None:
     show(plan)
     tag, release_id = plan["tag"], plan["release"]["id"]
     before = others(plan["release"]["assets"], version)
-    public = list(plan["already"])
+    public, maybe = list(plan["already"]), []
 
     def stopped(why: str) -> Partly:
         now = ", ".join(public) if public else "no Windows file"
-        return Partly("%s. %s on %s is public now, and its notes are as they were. Run attach again to "
-                      "finish, which adds only what is missing" % (why, now, tag))
+        also = " and %s may be" % ", ".join(maybe) if maybe else ""
+        return Partly("%s. %s on %s is public now%s, and its notes are as they were. Look at the release, then "
+                      "run attach again to finish, which adds only what is missing" % (why, now, tag, also))
 
-    # One file at a time, so a failure says exactly which went up.
+    def look() -> dict:
+        try:
+            return json.loads(gh("api", "repos/%s/releases/%d" % (REPO, release_id)))
+        except (Refused, ValueError) as e:
+            raise stopped("the release could not be read, %s" % e)
+
+    # One file at a time, so a failure says exactly which went up. From the
+    # first upload on, every way out says what is public.
     for path, label in plan["files"]:
+        failed = None
+        maybe.append(path.name)
         try:
             gh("release", "upload", tag, "-R", REPO, "%s#%s" % (path, label))
         except Refused as e:
-            raise stopped("%s did not go up, %s" % (path.name, e))
-        after = json.loads(gh("api", "repos/%s/releases/%d" % (REPO, release_id)))
-        sizes = {a["name"]: a.get("size") for a in after["assets"]}
+            failed = e
+        after = look()
+        maybe.remove(path.name)
+        sizes = {a["name"]: a.get("size") for a in after.get("assets", [])}
         if path.name in sizes:
             public.append(path.name)
+        if failed is not None:
+            raise stopped("%s did not go up, %s" % (path.name, failed))
         if sizes.get(path.name) != path.stat().st_size:
             raise stopped("%s did not go up whole" % path.name)
-        if others(after["assets"], version) != before:
+        if others(after.get("assets", []), version) != before:
             raise stopped("the release's other files changed while %s went up. Look at it now" % path.name)
 
     # The notes as they are now, which someone may have edited meanwhile.
-    current = json.loads(gh("api", "repos/%s/releases/%d" % (REPO, release_id)))
-    body = (current.get("body") or "").replace("\r\n", "\n")
+    body = (look().get("body") or "").replace("\r\n", "\n")
     if body == plan["new_notes"]:
         print("the notes say so already")
     elif body != plan["notes"]:

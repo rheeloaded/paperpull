@@ -25,9 +25,16 @@
 # Only a signtool that kept failing, or an error in this script, can be
 # tried again (handoff.ps1 retry).
 #
-# What goes into sign.log and status.json is first stripped of this
-# account's own folders and name (Protect-Text), since signtool and
-# Windows name full paths in what they say, and a log may be shared.
+# sign.log and status.json carry fixed words only: codes, the job's id and
+# the names on its list of files. signtool's own output, which names full
+# paths, is read into a code (Get-SaidCode) and deleted in a finally, and
+# whatever a stopped run left of it is swept away when the task starts.
+# Protect-Text drops any word that is none of those, a whitelist, so a
+# message built wrongly loses words rather than leaks them.
+#
+# A signed file moved to out\ whose record was not written, the task
+# stopped in between, is kept when its signature checks and it is the
+# file in in\ signed (Test-SameProgram), rather than failing the job.
 #
 # Dot-sourced, it defines its functions and signs nothing, for
 # tests\test_sign_loop.ps1.
@@ -42,28 +49,33 @@ $PollEvery = 60
 $Log = Join-Path $Root 'logs\sign.log'
 New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
 
-# The text with this account's folders and name in it replaced by fixed
-# words. The longest folder first, since the others sit inside it.
+# Words a message may hold. Anything else is dropped.
+$Vocabulary = @(
+  'simplysign', 'answers', 'again', 'gave', 'up', 'waiting', 'for', 'failed', 'signtool', 'ran', 'past',
+  's', 'on', 'stopped', 'try', 'signed', 'files', 'file', 'kept', 'the', 'task', 'was', 'stopped', 'before',
+  'its', 'record', 'bad_job', 'input_changed', 'output_changed', 'signtool_timeout', 'bad_signature', 'error',
+  'line', 'probe_timeout', 'timestamp_server', 'certificate_not_found', 'key_unavailable', 'file_in_use',
+  'unrecognized', 'exit', 'not_authenticode', 'other_thumbprint', 'other_subject', 'other_issuer',
+  'no_timestamp', 'three', 'times', 'swept', 'raw', 'output', 'left', 'by', 'a', 'run'
+)
+
+function Test-Word([string]$word) {
+  if (-not $word) { return $true }
+  if ($Vocabulary -contains $word) { return $true }
+  if ($word -cmatch '^(\d{1,20}|p(1|2-\d{1,20})|status_[a-z]{1,30}|[A-Z][A-Za-z]{1,60}Exception)\z') { return $true }
+  if (Test-JobId $word) { return $true }
+  if ($FixedFiles -ccontains $word) { return $true }
+  return $word -cmatch '^PaperPull-\d{1,4}\.\d{1,4}\.\d{1,4}-setup\.exe\z'
+}
+
+# The text with every word that is not a fixed one replaced.
 function Protect-Text([string]$text) {
   if (-not $text) { return $text }
-  $folders = @(
-    @($env:LOCALAPPDATA, '%LOCALAPPDATA%'), @($env:APPDATA, '%APPDATA%'), @($env:TEMP, '%TEMP%'),
-    @($env:TMP, '%TMP%'), @($env:USERPROFILE, '%USERPROFILE%')
-  ) | Where-Object { $_[0] } | Sort-Object { $_[0].Length } -Descending
-  foreach ($f in $folders) {
-    $text = [regex]::Replace($text, [regex]::Escape($f[0]), $f[1].Replace('$', '$$'), 'IgnoreCase')
-    $short = $f[0] -replace '\\', '/'
-    $text = [regex]::Replace($text, [regex]::Escape($short), $f[1].Replace('$', '$$'), 'IgnoreCase')
+  $out = foreach ($word in ($text -split ' ')) {
+    $bare = $word.TrimEnd(',', ':', '.')
+    if (Test-Word $bare) { $word } else { '[removed]' + $word.Substring($bare.Length) }
   }
-  $text = [regex]::Replace($text, '(?i)[a-z]:[\\/]+(users|documents and settings)[\\/]+[^\\/\s"'']+', '%USERPROFILE%')
-  # The computer's name first, since it can hold the account's.
-  if ($env:COMPUTERNAME) {
-    $text = [regex]::Replace($text, '(?i)(?<![a-z0-9])' + [regex]::Escape($env:COMPUTERNAME) + '(?![a-z0-9])', '%COMPUTERNAME%')
-  }
-  if ($env:USERNAME) {
-    $text = [regex]::Replace($text, '(?i)(?<![a-z0-9])' + [regex]::Escape($env:USERNAME) + '(?![a-z0-9])', '%USERNAME%')
-  }
-  return $text
+  return ($out -join ' ')
 }
 
 function Say([string]$text) {
@@ -75,9 +87,15 @@ function Stop-Tree($process) {
   & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
 }
 
+$RawDir = Join-Path $Root 'raw'
+
+# signtool's output goes to raw\, read into a code by Get-SaidCode and
+# deleted, in a finally, by Close-SignTool.
 function Start-SignTool([string[]]$arguments, [string]$tag) {
-  $out = Join-Path $Root ('logs\signtool-' + $tag + '.out')
-  $err = Join-Path $Root ('logs\signtool-' + $tag + '.err')
+  New-Item -ItemType Directory -Force $RawDir | Out-Null
+  $name = 'signtool-' + $tag + '-' + [guid]::NewGuid().ToString('N')
+  $out = Join-Path $RawDir ($name + '.out')
+  $err = Join-Path $RawDir ($name + '.err')
   $quoted = @($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
   $p = Start-Process -FilePath $SignTool -ArgumentList $quoted -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput $out -RedirectStandardError $err
@@ -85,17 +103,35 @@ function Start-SignTool([string[]]$arguments, [string]$tag) {
   return [pscustomobject]@{ Process = $p; Out = $out; Err = $err }
 }
 
-# What signtool said, read and then deleted, so only the protected words
-# are kept anywhere.
-function Read-Said($run) {
+# What signtool said, as a fixed code and its exit code. Its words are
+# never kept.
+function Get-SaidCode($run) {
   $text = ''
   foreach ($f in $run.Out, $run.Err) {
-    if (Test-Path -LiteralPath $f) {
-      $text += (Get-Content -LiteralPath $f -Raw)
-      Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-    }
+    if (Test-Path -LiteralPath $f) { $text += (Get-Content -LiteralPath $f -Raw) }
   }
-  return (Protect-Text (($text -replace '\s+', ' ').Trim()))
+  if ($text -match '(?i)timestamp') { $code = 'timestamp_server' }
+  elseif ($text -match '(?i)no certificates were found') { $code = 'certificate_not_found' }
+  elseif ($text -match '(?i)private key|smart ?card|keyset|\bCSP\b|provider') { $code = 'key_unavailable' }
+  elseif ($text -match '(?i)being used by another process|access is denied') { $code = 'file_in_use' }
+  else { $code = 'unrecognized' }
+  $exit = ''
+  try { if ($run.Process.HasExited) { $exit = ' exit ' + [int]$run.Process.ExitCode } } catch { }
+  return $code + $exit
+}
+
+function Close-SignTool($run) {
+  foreach ($f in $run.Out, $run.Err) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+}
+
+# Whatever a run that was stopped left of signtool's output, in raw\ or,
+# from agents before raw\, in logs\.
+function Clear-RawOutput {
+  $left = @()
+  if (Test-Path -LiteralPath $RawDir) { $left += @(Get-ChildItem -LiteralPath $RawDir -File) }
+  $left += @(Get-ChildItem -LiteralPath (Split-Path $Log) -File -Filter 'signtool-*')
+  foreach ($f in $left) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+  if ($left.Count) { Say "swept $($left.Count) raw output files left by a run" }
 }
 
 # $true once the certificate's key answers. Waits as described above, and
@@ -108,35 +144,36 @@ function Wait-SimplySign($status, [string]$dir) {
     $probe = Join-Path $probeDir ('probe-' + [guid]::NewGuid().ToString('N') + '.ps1')
     Set-Content -LiteralPath $probe -Encoding ascii -Value ("'PaperPull signing probe " + (Get-Date).ToString('o') + "'")
     $run = Start-SignTool @('sign', '/sha1', $Pin.thumbprint, '/fd', 'SHA256', $probe) 'probe'
-    if ($run.Process.WaitForExit($ProbeTimeout * 1000)) {
-      $code = $run.Process.ExitCode
-      Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
-      if ($code -eq 0) {
-        $null = Read-Said $run
-        if ($status.state -ceq 'waiting_for_simplysign') { Say "$($status.job_id) p$($status.phase): SimplySign answers again" }
-        $status.state = 'signing'; $status.reason = ''; $status.waiting_since = ''
-        Write-Status $dir $status
-        return $true
-      }
-      $why = Read-Said $run
-    } else {
-      $why = 'the probe has not finished in ' + $ProbeTimeout + ' s, likely a SimplySign prompt'
-      if ($status.state -cne 'waiting_for_simplysign') { Set-Waiting $status $dir $why }
-      $left = $WaitLimit - ((Get-Date) - $started).TotalSeconds
-      if ($left -gt 0 -and $run.Process.WaitForExit([int]($left * 1000))) {
-        $code = $run.Process.ExitCode
-        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
-        if ($code -eq 0) { $null = Read-Said $run; continue }
-        $why = Read-Said $run
+    $answered = $false
+    $why = ''
+    try {
+      if ($run.Process.WaitForExit($ProbeTimeout * 1000)) {
+        if ($run.Process.ExitCode -eq 0) { $answered = $true } else { $why = Get-SaidCode $run }
       } else {
-        Stop-Tree $run.Process
-        $null = Read-Said $run
-        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
-        $status.wait_expired = $true
-        Write-Status $dir $status
-        Say "$($status.job_id) p$($status.phase): gave up waiting for SimplySign"
-        return $false
+        if ($status.state -cne 'waiting_for_simplysign') { Set-Waiting $status $dir 'probe_timeout' }
+        $left = $WaitLimit - ((Get-Date) - $started).TotalSeconds
+        if ($left -gt 0 -and $run.Process.WaitForExit([int]($left * 1000))) {
+          # The prompt was answered. The next probe, a moment later, says
+          # whether the key works now.
+          if ($run.Process.ExitCode -eq 0) { continue }
+          $why = Get-SaidCode $run
+        } else {
+          Stop-Tree $run.Process
+          $status.wait_expired = $true
+          Write-Status $dir $status
+          Say "$($status.job_id) p$($status.phase): gave up waiting for SimplySign"
+          return $false
+        }
       }
+    } finally {
+      Close-SignTool $run
+      Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    }
+    if ($answered) {
+      if ($status.state -ceq 'waiting_for_simplysign') { Say "$($status.job_id) p$($status.phase): SimplySign answers again" }
+      $status.state = 'signing'; $status.reason = ''; $status.waiting_since = ''
+      Write-Status $dir $status
+      return $true
     }
     if ($status.state -cne 'waiting_for_simplysign') { Set-Waiting $status $dir $why }
     if (((Get-Date) - $started).TotalSeconds -ge $WaitLimit) {
@@ -165,11 +202,20 @@ function Fail($status, [string]$dir, [string]$why) {
   Say "$($status.job_id) p$($status.phase): failed, $why"
 }
 
+function Add-Signed($status, [string]$dir, $f, [string]$out) {
+  $sig = Get-AuthenticodeSignature -LiteralPath $out
+  Set-FileRecord $status $f.path ([pscustomobject][ordered]@{
+    sha256 = $f.sha256; signed_sha256 = (Get-Sha256 $out)
+    timestamp_by = $sig.TimeStamperCertificate.Subject
+  })
+  $status.state = 'signing'
+  Write-Status $dir $status
+}
+
 function Invoke-Job([string]$dir) {
   $status = Read-Status $dir
   $job = Get-Content -LiteralPath (Join-Path $dir 'job.json') -Raw | ConvertFrom-Json
-  $why = Test-Job $job
-  if ($why) { Fail $status $dir ('bad_job ' + $why); return }
+  if (Test-Job $job) { Fail $status $dir 'bad_job'; return }
   $status.signer = [pscustomobject][ordered]@{ thumbprint = $Pin.thumbprint; subject = $Pin.subject; issuer = $Pin.issuer }
   $work = Join-Path $dir 'work'
   $probed = $false
@@ -179,6 +225,12 @@ function Invoke-Job([string]$dir) {
     if (-not (Test-Path -LiteralPath $in) -or (Get-Sha256 $in) -cne $f.sha256) { Fail $status $dir "input_changed $($f.path)"; return }
     $kept = Test-FileRecord $status $f.path
     if ($kept -and (Test-Path -LiteralPath $out) -and (Get-Sha256 $out) -ceq $status.files.($f.path).signed_sha256 -and -not (Test-Signed $out)) {
+      continue
+    }
+    if (-not $kept -and (Test-Path -LiteralPath $out) -and -not (Test-Signed $out) -and (Test-SameProgram $in $out)) {
+      # Moved to out\ and then the task stopped, before its record.
+      Add-Signed $status $dir $f $out
+      Say "$($job.job_id) p$($job.phase): kept signed $($f.path), the task stopped before its record"
       continue
     }
     if (Test-Path -LiteralPath $out) { Fail $status $dir "output_changed $($f.path)"; return }
@@ -192,34 +244,39 @@ function Invoke-Job([string]$dir) {
       New-Item -ItemType Directory -Force (Split-Path $at) | Out-Null
       Copy-Item -LiteralPath $in -Destination $at -Force
       $run = Start-SignTool @('sign', '/sha1', $Pin.thumbprint, '/fd', 'SHA256', '/tr', $Pin.timestamp_url, '/td', 'SHA256', $at) 'file'
-      if (-not $run.Process.WaitForExit($SignTimeout * 1000)) {
-        Stop-Tree $run.Process
-        $null = Read-Said $run
-        $tries++
+      $outcome = ''
+      $said = ''
+      try {
+        if (-not $run.Process.WaitForExit($SignTimeout * 1000)) {
+          Stop-Tree $run.Process
+          $outcome = 'timeout'
+        } elseif ($run.Process.ExitCode -eq 0) {
+          $outcome = 'signed'
+        } else {
+          $outcome = 'failed'
+          $said = Get-SaidCode $run
+        }
+      } finally {
+        Close-SignTool $run
+      }
+      if ($outcome -ceq 'signed') { break }
+      $tries++
+      if ($outcome -ceq 'timeout') {
         Say "$($job.job_id) p$($job.phase): signtool ran past $SignTimeout s on $($f.path), stopped, try $tries"
-        if ($tries -ge 3) { Fail $status $dir "signtool_timeout $($f.path) ran past $SignTimeout s three times"; return }
+        if ($tries -ge 3) { Fail $status $dir "signtool_timeout $($f.path) three times"; return }
         $probed = $false
         continue
       }
-      if ($run.Process.ExitCode -eq 0) { $null = Read-Said $run; break }
-      $tries++
-      $said = Read-Said $run
       Say "$($job.job_id) p$($job.phase): signtool failed on $($f.path), try $tries, $said"
-      if ($tries -ge 3) { Fail $status $dir ("signtool $($f.path) " + $said); return }
+      if ($tries -ge 3) { Fail $status $dir "signtool $($f.path) $said"; return }
       $probed = $false
       Start-Sleep -Seconds 30
     }
     $why = Test-Signed $at
     if ($why) { Fail $status $dir "bad_signature $($f.path) $why"; return }
-    $sig = Get-AuthenticodeSignature -LiteralPath $at
     New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
     Move-Item -LiteralPath $at -Destination $out
-    Set-FileRecord $status $f.path ([pscustomobject][ordered]@{
-      sha256 = $f.sha256; signed_sha256 = (Get-Sha256 $out)
-      timestamp_by = $sig.TimeStamperCertificate.Subject
-    })
-    $status.state = 'signing'
-    Write-Status $dir $status
+    Add-Signed $status $dir $f $out
   }
   $status.state = 'signed'
   $status.reason = ''
@@ -228,6 +285,7 @@ function Invoke-Job([string]$dir) {
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }
+Clear-RawOutput
 if (-not (Test-Path -LiteralPath $JobsDir)) { exit 0 }
 $done = @{}
 while ($true) {
@@ -242,6 +300,6 @@ while ($true) {
   $done[$next] = $true
   try { Invoke-Job $next } catch {
     $status = Read-Status $next
-    Fail $status $next ('error ' + $_.Exception.Message)
+    Fail $status $next ('error ' + $_.Exception.GetType().Name + ' line ' + $_.InvocationInfo.ScriptLineNumber)
   }
 }
