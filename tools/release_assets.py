@@ -134,7 +134,7 @@ def _downloads_section(version: str) -> str:
 
 def outside_code(lines: list) -> list:
     """For each line, whether it is outside a fenced code block, so an
-    example in the notes is never taken for their own lines. Fences as
+    example in the notes is never taken for their own Downloads heading. Fences as
     CommonMark has them. One opens with three or more backticks or tildes
     indented up to three spaces, a backtick one with no backtick after it,
     and closes with the same character, at least as many, and nothing
@@ -171,6 +171,32 @@ def downloads_span(notes_lines: list) -> tuple:
     return start, end
 
 
+CODE_IN_DOWNLOADS = "the Downloads section holds a code block, which this does not read. Edit the notes by hand"
+
+
+def has_code(lines: list) -> bool:
+    """Whether the lines hold a code block, a fence or a line indented four
+    spaces that does not go on with a list item. Notes like that are never
+    read here, as where Markdown ends such a block is too easily misread."""
+    item = False
+    for line in lines:
+        body = line.rstrip("\r").expandtabs(4)
+        if not body.strip():
+            continue
+        text = body.lstrip(" ")
+        indent = len(body) - len(text)
+        if text.startswith(("```", "~~~")):
+            return True
+        if indent >= 4:
+            if not item:
+                return True
+        elif re.match(r"([-*+]|\d{1,9}[.)])( |$)", text):
+            item = True
+        elif indent == 0:
+            item = False
+    return False
+
+
 def with_downloads(notes: str, version: str) -> str:
     """The notes, ending with the Downloads section unless they have one.
     A release with no Windows files whose own Downloads section names one
@@ -180,9 +206,10 @@ def with_downloads(notes: str, version: str) -> str:
     lines = notes.split("\n")
     found = downloads_span(lines)
     if found:
+        if has_code(lines[found[0]:found[1]]):
+            raise ValueError(CODE_IN_DOWNLOADS)
         if not windows_ships(version):
-            plain = outside_code(lines)
-            section = "\n".join(line for i, line in enumerate(lines[found[0]:found[1]], found[0]) if plain[i])
+            section = "\n".join(lines[found[0]:found[1]])
             windows = r"^- \*\*Windows|setup\.exe|\bPaperPull-%s\.(zip|msix)\b" % re.escape(version)
             if re.search(windows, section, re.M):
                 raise ValueError("%s ships no Windows files, and the notes' Downloads section names one. "

@@ -1806,9 +1806,11 @@ def test_the_workflow_takes_the_tag_by_its_full_name():
     assert "build_ref=refs/tags/v0.78.0" in start
 
 
-def test_a_file_the_job_kept_that_is_gone_is_said_by_name_never_a_traceback(monkeypatch, capsys):
+def test_a_file_the_job_kept_that_is_gone_is_said_by_name_never_a_traceback(tmp_path, monkeypatch, capsys):
     """Resumed after a signed file of phase 1 was removed, a state that
     could not be saved, and errors on files that are not the job's own."""
+    defaults = windows_sign.Signing.__init__.__defaults__
+    monkeypatch.setattr(windows_sign.Signing.__init__, "__defaults__", (tmp_path,) + defaults[1:])
     heard = []
     monkeypatch.setattr(windows_sign.Signing, "tell", lambda self, m: heard.append(m))
 
@@ -1816,7 +1818,7 @@ def test_a_file_the_job_kept_that_is_gone_is_said_by_name_never_a_traceback(monk
         monkeypatch.setattr(windows_sign.Signing, "run", raise_it)
         assert windows_sign.main(["sign", "0.78.0", *more]) == 1
         err = capsys.readouterr().err.strip()
-        assert "/" + os.path.basename(str(REPO)) not in err and str(REPO) not in err
+        assert str(tmp_path) not in err and str(REPO) not in err
         return err
 
     def gone(self):
@@ -1826,11 +1828,13 @@ def test_a_file_the_job_kept_that_is_gone_is_said_by_name_never_a_traceback(monk
     assert heard[-1] == "stopped, pythonw.exe, kept from an earlier run of this job, is missing. Move " \
                         ".release/windows-signing/0.78.0 aside to start over"
 
-    def unsaved(self):
-        raise PermissionError(13, "Permission denied", str(self.dir / "state.json.tmp"))
-    said = stops(unsaved, "--rehearsal")
-    assert said.startswith("stopped, the job's state could not be saved in state.json.tmp, PermissionError")
-    assert "aside" not in said and "rehearsal-0.78.0" in said
+    for error in (PermissionError, FileNotFoundError):
+        def unsaved(self):
+            raise error(13, "No", str(self.dir / "state.json.k2x_9q.tmp"))
+        said = stops(unsaved, "--rehearsal")
+        assert said.startswith("stopped, the job's state could not be saved in state.json.k2x_9q.tmp, "
+                               + error.__name__)
+        assert "aside" not in said and "rehearsal-0.78.0" in said
 
     def unreadable(self):
         raise PermissionError(13, "Permission denied", str(self.dir / "package" / "pat-private-notes.txt"))
@@ -1901,3 +1905,21 @@ def test_a_tag_of_a_tag_is_followed_five_deep_and_no_further(tmp_path):
     assert windows_sign.Signing(Nested(5), "0.78.0", "v0.78.0", root=tmp_path).resolve() == COMMIT
     with pytest.raises(windows_sign.Stop, match="GitHub has no tag"):
         windows_sign.Signing(Nested(6), "0.78.0", "v0.78.0", root=tmp_path).resolve()
+
+
+def test_two_saves_at_once_never_take_each_others_file(tmp_path, monkeypatch):
+    """A save that starts while another is between writing and renaming
+    its file, which with one shared name renamed it from under the first."""
+    path = tmp_path / "state.json"
+    real, nested = os.replace, []
+
+    def replace(src, dst):
+        if not nested:
+            nested.append(src)
+            windows_sign.write_json(path, {"saved": "second"})
+        real(src, dst)
+    monkeypatch.setattr(windows_sign.os, "replace", replace)
+    windows_sign.write_json(path, {"saved": "first"})
+    assert json.loads(path.read_text()) == {"saved": "first"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.json"]
+    assert Path(nested[0]).name.startswith("state.json.") and nested[0].endswith(".tmp")

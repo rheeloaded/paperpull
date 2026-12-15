@@ -91,20 +91,22 @@ def windows_notes(notes: str, version: str) -> str:
     if not found:
         raise Refused("the notes have no Downloads section, so where the Windows lines go is not clear")
     start, end = found
-    # Only the section's own lines, never an example's in a code block.
-    section, want, shown = out[start:end], windows_lines(version), release_assets.outside_code(out)[start:end]
-    if not all(any(own and line == w for line, own in zip(section, shown)) for w in want):
-        bullet = [own and line.startswith("- **Windows") for line, own in zip(section, shown)]
-        stale = [i for i, b in enumerate(bullet) if b]
+    section, want = out[start:end], windows_lines(version)
+    if release_assets.has_code(section):
+        raise Refused(release_assets.CODE_IN_DOWNLOADS)
+    if not all(line in section for line in want):
+        stale = [i for i, line in enumerate(section) if line.startswith("- **Windows")]
         if stale:
-            new = section[:stale[0]] + want + [line for i, line in enumerate(section)
-                                                if i >= stale[0] and not bullet[i]]
+            new = section[:stale[0]] + want + [line for line in section[stale[0]:]
+                                                if not line.startswith("- **Windows")]
         else:
             lead = next((i for i, line in enumerate(section) if line.strip()), len(section))
             new = [""] + want + section[lead:]
         out = out[:start] + new + out[end:]
     text = "\n".join(out)
-    if not said and HERE_NOW.format(v=version) not in text and "Windows installer and zip for" in text:
+    # The notes' own words, never an example of them in a code block.
+    own = "\n".join(line for line, plain in zip(out, release_assets.outside_code(out)) if plain)
+    if not said and HERE_NOW.format(v=version) not in own and "Windows installer and zip for" in own:
         raise Refused("the notes speak of the Windows files in words this does not know")
     return text
 
@@ -261,8 +263,11 @@ def _attach(version: str, gh, final: Path) -> None:
     tag, release_id = plan["tag"], plan["release"]["id"]
     before = others(plan["release"]["assets"], version)
     public, maybe = list(plan["already"]), []
+    notes_saved = False
 
-    def stopped(why: str, notes: str = "its notes are as they were") -> Partly:
+    def stopped(why: str, notes: str = None) -> Partly:
+        if notes is None:
+            notes = "its notes say so now" if notes_saved else "its notes are as they were"
         now = ", ".join(public) if public else "no Windows file"
         also = " and %s may be" % ", ".join(maybe) if maybe else ""
         return Partly("%s. %s on %s is public now%s, and %s. Look at the release, then "
@@ -313,6 +318,7 @@ def _attach(version: str, gh, final: Path) -> None:
                 raise stopped("%s on the release is not the signed one now, so the notes were left alone" % name)
         body = (now.get("body") or "").replace("\r\n", "\n")
         if body == plan["new_notes"]:
+            notes_saved = True
             print("the notes say so already")
         elif body != plan["notes"]:
             raise stopped("the notes changed since they were read, so they were left alone. Check them, "
@@ -322,6 +328,7 @@ def _attach(version: str, gh, final: Path) -> None:
             notes_file.write_text(windows_notes(body, version), encoding="utf-8", newline="\n")
             try:
                 gh("release", "edit", tag, "-R", REPO, "--notes-file", str(notes_file))
+                notes_saved = True
             except (Exception, KeyboardInterrupt) as e:
                 # GitHub may have saved it and only the answer was lost.
                 try:
@@ -332,6 +339,7 @@ def _attach(version: str, gh, final: Path) -> None:
                                   notes="whether its notes changed is not known. Its page shows them, and "
                                         "attach run again leaves notes that already say so alone")
                 if (back.get("body") or "").replace("\r\n", "\n") == plan["new_notes"]:
+                    notes_saved = True
                     print("the notes were changed, though gh said %s" % said(e))
                 else:
                     raise stopped("the notes were not changed, %s" % said(e))

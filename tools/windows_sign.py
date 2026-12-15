@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime
 import hashlib
 import io
@@ -49,6 +50,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import zipfile
@@ -102,9 +104,17 @@ def read_json(path: Path):
 
 
 def write_json(path: Path, data) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    # A name of its own for each save, so two saves at once never take each
+    # other's half-written file.
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def fixed_files(text: str) -> list:
@@ -1355,11 +1365,13 @@ def job_file_words(e: OSError, signing, version: str) -> str:
         signed = set()
     known = signed | {"state.json", "manifest.json", "stage-manifest.json", "record.json", "signed.zip",
                       "SHA256SUMS.txt", "notes-after.md"}
-    own = name[:-len(".tmp")] if name.endswith(".tmp") else name
+    # A save's own file, state.json.<random>.tmp, is the file it saves.
+    saving = re.fullmatch(r"(.+?\.(?:json|txt|md|zip))(?:\.[^.]+)?\.tmp", name)
+    own = saving.group(1) if saving else name
     if own not in known and not re.fullmatch(r"PaperPull-%s(-setup\.exe|\.zip|\.msix)" % re.escape(version), own):
         return unexpected
     folder = ".release/windows-signing/%s" % signing.dir.name
-    if own == "state.json" and not isinstance(e, FileNotFoundError):
+    if own == "state.json" and (saving or not isinstance(e, FileNotFoundError)):
         return ("the job's state could not be saved in %s, %s. Check that %s can be written, then run this again"
                 % (name, type(e).__name__, folder))
     if isinstance(e, FileNotFoundError):

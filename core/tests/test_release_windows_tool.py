@@ -555,17 +555,52 @@ def test_fences_close_as_commonmark_closes_them():
             "```\nx\n```\t\n\n## Downloads\n\n- **Windows**, PaperPull-%s-setup.exe\n" % v, v)
 
 
-def test_windows_lines_in_an_example_inside_the_section_are_not_its_own():
+def test_a_downloads_section_holding_code_is_left_for_the_maintainer():
+    """Where Markdown ends a code block is too easily misread, so a Downloads
+    section with one is never changed, nor taken as saying anything."""
     want = rw.windows_lines("0.74.0")
-    example = "## Downloads\n\n```markdown\n## Example\n\n%s\n```\n\n- **Mac**, x\n" % "\n".join(want)
-    new = rw.windows_notes(example, "0.74.0")
-    assert new != example and all(line in _visible(new) for line in want)
-    assert "```markdown\n## Example\n\n%s\n```" % "\n".join(want) in new, "the example as it was"
-    stale = ("## Downloads\n\n```\n- **Windows**, an example\n```\n\n"
-             "- **Windows**, `PaperPull-0.73.0-setup.exe`, old\n- **Mac**, x\n")
-    new = rw.windows_notes(stale, "0.74.0")
-    assert "```\n- **Windows**, an example\n```" in new and "0.73.0" not in new
-    assert all(line in _visible(new) for line in want)
     v = "0.31.0-kroger.1"
-    fenced = "## Downloads\n\n```\n- **Windows**, PaperPull-%s-setup.exe\n```\n\n- **Mac**, x\n" % v
-    assert rw.release_assets.with_downloads(fenced, v) == fenced
+    cases = {
+        "a fence in a list item, never closed": "## Downloads\n\n- Example\n  ```\n  x\n- **Windows**, "
+                                                "PaperPull-%s-setup.exe\n" % v,
+        "an indented fence": "## Downloads\n\n  ```\n%s\n  ```\n\n- **Mac**, x\n" % "\n".join(want),
+        "a fence of tildes": "## Downloads\n\n~~~\n- **Windows**, an example\n~~~\n\n- **Mac**, x\n",
+        "indented code": "## Downloads\n\nLike this:\n\n    - **Windows**, an example\n\n- **Mac**, x\n",
+        "a fenced pending paragraph": "## Downloads\n\n```\n**The Windows installer and zip for 0.74.0 will be "
+                                      "out shortly.**\n```\n\n- **Mac**, x\n",
+    }
+    for case, notes in cases.items():
+        with pytest.raises(rw.Refused, match="holds a code block"):
+            rw.windows_notes(notes, "0.74.0")
+        with pytest.raises(ValueError, match="holds a code block"):
+            rw.release_assets.with_downloads(notes, v)
+    # A list item going on, indented, is not code.
+    fine = "## Downloads\n\n- **Mac**, x\n\n    More on the Mac download.\n"
+    assert all(line in rw.windows_notes(fine, "0.74.0") for line in want)
+
+
+def test_a_pending_paragraph_shown_in_an_example_elsewhere_is_not_the_notes_own():
+    notes = ("Notes say this until then:\n\n```\n**The Windows installer and zip for 0.74.0 will be out "
+             "shortly.** Text.\n```\n\n## Downloads\n\n- **Mac**, x\n")
+    new = rw.windows_notes(notes, "0.74.0")
+    assert "```\n**The Windows installer and zip for 0.74.0 will be out shortly.** Text.\n```" in new
+    assert all(line in new for line in rw.windows_lines("0.74.0"))
+
+
+def test_ctrl_c_after_the_notes_were_saved_says_they_were(tmp_path, monkeypatch, capsys):
+    sha = _checkout(tmp_path, monkeypatch)
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    monkeypatch.setattr(rw.attach, "__defaults__", (gh,))
+    monkeypatch.setattr(rw.prepare, "__defaults__", (gh, None))
+
+    import builtins
+
+    def say(*args, **kwargs):
+        if args and str(args[0]).startswith("done."):
+            raise KeyboardInterrupt
+        builtins.print(*args, **kwargs)
+    monkeypatch.setattr(rw, "print", say, raising=False)
+    assert rw.main(["attach", "0.74.0"]) == 1
+    err = capsys.readouterr().err
+    assert gh.release["body"] == rw.windows_notes(SHORTLY.format(v="0.74.0"), "0.74.0")
+    assert "stopped by Ctrl-C" in err and "its notes say so now" in err and "as they were" not in err
