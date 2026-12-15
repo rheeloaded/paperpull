@@ -175,9 +175,11 @@ CODE_IN_DOWNLOADS = "the Downloads section holds a code block, which this does n
 
 
 def has_code(lines: list) -> bool:
-    """Whether the lines hold a code block, a fence or a line indented four
-    spaces that does not go on with a list item. Notes like that are never
-    read here, as where Markdown ends such a block is too easily misread."""
+    """Whether the lines hold a code block, a fence, a <pre> or <code> tag,
+    or a line indented four spaces that does not go on with a list item.
+    Notes like that are never read here, as where Markdown ends such a block
+    is too easily misread. A fence is three or more backticks or tildes and
+    an info string with no backtick, never a code span on a line of text."""
     item = False
     for line in lines:
         body = line.rstrip("\r").expandtabs(4)
@@ -185,7 +187,7 @@ def has_code(lines: list) -> bool:
             continue
         text = body.lstrip(" ")
         indent = len(body) - len(text)
-        if text.startswith(("```", "~~~")):
+        if re.match(r"(`{3,}[^`]*|~{3,}.*)$", text) or re.search(r"<(pre|code)\b", body, re.I):
             return True
         if indent >= 4:
             if not item:

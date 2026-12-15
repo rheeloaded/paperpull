@@ -1828,13 +1828,13 @@ def test_a_file_the_job_kept_that_is_gone_is_said_by_name_never_a_traceback(tmp_
     assert heard[-1] == "stopped, pythonw.exe, kept from an earlier run of this job, is missing. Move " \
                         ".release/windows-signing/0.78.0 aside to start over"
 
-    for error in (PermissionError, FileNotFoundError):
+    for error, temp in ((PermissionError, "state.json.k2x_9q.tmp"), (FileNotFoundError, "state.json.k2x_9q.tmp"),
+                        (PermissionError, "state.json.Pat Private Name.tmp")):
         def unsaved(self):
-            raise error(13, "No", str(self.dir / "state.json.k2x_9q.tmp"))
+            raise error(13, "No", str(self.dir / temp))
         said = stops(unsaved, "--rehearsal")
-        assert said.startswith("stopped, the job's state could not be saved in state.json.k2x_9q.tmp, "
-                               + error.__name__)
-        assert "aside" not in said and "rehearsal-0.78.0" in said
+        assert said.startswith("stopped, the job's state could not be saved in state.json, " + error.__name__)
+        assert "aside" not in said and "rehearsal-0.78.0" in said and "k2x" not in said and "Pat" not in said
 
     def unreadable(self):
         raise PermissionError(13, "Permission denied", str(self.dir / "package" / "pat-private-notes.txt"))

@@ -1368,12 +1368,15 @@ def job_file_words(e: OSError, signing, version: str) -> str:
     # A save's own file, state.json.<random>.tmp, is the file it saves.
     saving = re.fullmatch(r"(.+?\.(?:json|txt|md|zip))(?:\.[^.]+)?\.tmp", name)
     own = saving.group(1) if saving else name
+    if saving:
+        name = own
     if own not in known and not re.fullmatch(r"PaperPull-%s(-setup\.exe|\.zip|\.msix)" % re.escape(version), own):
         return unexpected
     folder = ".release/windows-signing/%s" % signing.dir.name
     if own == "state.json" and (saving or not isinstance(e, FileNotFoundError)):
-        return ("the job's state could not be saved in %s, %s. Check that %s can be written, then run this again"
-                % (name, type(e).__name__, folder))
+        # state.json, never a save file's own name, which could be any.
+        return ("the job's state could not be saved in state.json, %s. Check that %s can be written, then run "
+                "this again" % (type(e).__name__, folder))
     if isinstance(e, FileNotFoundError):
         return ("%s, kept from an earlier run of this job, is missing. Move %s aside to start over"
                 % (name, folder))

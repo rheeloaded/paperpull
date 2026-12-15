@@ -570,7 +570,7 @@ def test_a_downloads_section_holding_code_is_left_for_the_maintainer():
                                       "out shortly.**\n```\n\n- **Mac**, x\n",
     }
     for case, notes in cases.items():
-        with pytest.raises(rw.Refused, match="holds a code block"):
+        with pytest.raises(rw.Refused, match="code block"):
             rw.windows_notes(notes, "0.74.0")
         with pytest.raises(ValueError, match="holds a code block"):
             rw.release_assets.with_downloads(notes, v)
@@ -579,12 +579,34 @@ def test_a_downloads_section_holding_code_is_left_for_the_maintainer():
     assert all(line in rw.windows_notes(fine, "0.74.0") for line in want)
 
 
-def test_a_pending_paragraph_shown_in_an_example_elsewhere_is_not_the_notes_own():
+def test_a_pending_paragraph_in_a_code_block_anywhere_is_refused():
+    """All of the notes are read for it, code blocks included, as where
+    one ends is too easily misread."""
     notes = ("Notes say this until then:\n\n```\n**The Windows installer and zip for 0.74.0 will be out "
              "shortly.** Text.\n```\n\n## Downloads\n\n- **Mac**, x\n")
-    new = rw.windows_notes(notes, "0.74.0")
-    assert "```\n**The Windows installer and zip for 0.74.0 will be out shortly.** Text.\n```" in new
-    assert all(line in new for line in rw.windows_lines("0.74.0"))
+    with pytest.raises(rw.Refused, match="in a code block"):
+        rw.windows_notes(notes, "0.74.0")
+    later = ("## Troubleshooting\n\n```\nThe Windows installer and zip for 0.74.0 will arrive later.\n```\n\n"
+             "## Downloads\n\n- **Mac**, x\n")
+    with pytest.raises(rw.Refused, match="words this does not know"):
+        rw.windows_notes(later, "0.74.0")
+
+
+def test_pre_and_code_tags_in_downloads_are_refused_and_a_code_span_is_not():
+    v = "0.31.0-kroger.1"
+    for tag in ("<pre>", "<PRE class=x>", "<code>", "<Code>"):
+        notes = "## Downloads\n\n%s\n- **Windows**, an example\n</pre>\n\n- **Mac**, x\n" % tag
+        with pytest.raises(rw.Refused, match="holds a code block"):
+            rw.windows_notes(notes, "0.74.0")
+        with pytest.raises(ValueError, match="holds a code block"):
+            rw.release_assets.with_downloads(notes, v)
+    span = "## Downloads\n\n```paperpull --help``` prints usage.\n\n- **Mac**, x\n"
+    assert all(line in rw.windows_notes(span, "0.74.0") for line in rw.windows_lines("0.74.0"))
+    assert rw.release_assets.with_downloads(span, v) == span
+    for fence in ("```", "   ```python", "~~~ a`b", "````"):
+        notes = "## Downloads\n\n%s\nx\n\n- **Mac**, x\n" % fence
+        with pytest.raises(rw.Refused, match="holds a code block"):
+            rw.windows_notes(notes, "0.74.0")
 
 
 def test_ctrl_c_after_the_notes_were_saved_says_they_were(tmp_path, monkeypatch, capsys):

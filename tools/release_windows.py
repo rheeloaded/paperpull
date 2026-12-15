@@ -72,7 +72,10 @@ def windows_notes(notes: str, version: str) -> str:
     for line, plain in zip(lines, release_assets.outside_code(lines)):
         if plain and re.match(r"#{1,2} ", line):
             inside = bool(DOWNLOADS.fullmatch(line))
-        if plain and any(line.startswith(p.format(v=version)) for p in PENDING):
+        if any(line.startswith(p.format(v=version)) for p in PENDING):
+            # Where a code block ends is too easily misread to leave one alone.
+            if not plain:
+                raise Refused("the notes show the Windows paragraph in a code block. Edit them by hand")
             out.append(HERE_NOW.format(v=version))
             said = True
             continue
@@ -104,9 +107,9 @@ def windows_notes(notes: str, version: str) -> str:
             new = [""] + want + section[lead:]
         out = out[:start] + new + out[end:]
     text = "\n".join(out)
-    # The notes' own words, never an example of them in a code block.
-    own = "\n".join(line for line, plain in zip(out, release_assets.outside_code(out)) if plain)
-    if not said and HERE_NOW.format(v=version) not in own and "Windows installer and zip for" in own:
+    # All of the notes, code blocks included, as where one ends is too
+    # easily misread.
+    if not said and HERE_NOW.format(v=version) not in text and "Windows installer and zip for" in text:
         raise Refused("the notes speak of the Windows files in words this does not know")
     return text
 
