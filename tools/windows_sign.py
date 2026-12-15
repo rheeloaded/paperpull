@@ -64,9 +64,9 @@ AGENT_SOURCE = HERE / "packaging" / "windows_signing"
 AGENT_FILES = ("common.ps1", "handoff.cmd", "handoff.ps1", "sign.ps1", "install.ps1", "files.txt", "signer.json")
 SSH_HOST = os.environ.get("PAPERPULL_SIGNING_HOST", "dell-signing")
 AGENT_DIR = r"%LOCALAPPDATA%\PaperPull-Signing\agent"
-# The PC's SSH shell is cmd. The path has no space in it, so it needs no
-# quotes, which cmd /c would strip in its own way.
-HANDOFF = AGENT_DIR + r"\handoff.cmd"
+# The PC's SSH shell is cmd. Quoted, as the first word, so a profile folder
+# with a space in its name still finds it (tried on the signing PC).
+HANDOFF = '"' + AGENT_DIR + r'\handoff.cmd"'
 # Seconds between looks at a job's status. Each look reads status.json and
 # nothing else, so it can never raise a SimplySign prompt.
 POLL = 45
@@ -385,7 +385,7 @@ def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsa
     except ImportError as e:
         raise Stop("the signatures cannot be checked without cryptography (%s). Install it for "
                    "this Python, pip install cryptography, and run this again" % e)
-    _check_zip(final / names["zip"], version, signed, pin)
+    _check_zip(final / names["zip"], version, signed, pin, stage_files(final, record))
     installer = (final / setup).read_bytes()
     try:
         found = authenticode.check_signature(installer, pin)
@@ -401,10 +401,41 @@ def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsa
     return record
 
 
-def _check_zip(path: Path, version: str, signed: dict, pin: dict) -> None:
-    """The portable zip holds each signed file as the record says it was
-    signed, each signed as pinned and timestamped when read from the zip
-    itself, and is this version's."""
+def stage_files(final: Path, record: dict) -> dict:
+    """{path: sha256} of every file the stage run staged, from its manifest,
+    which sign keeps beside the record (stage-manifest.json, or the job's
+    unsigned/manifest.json for a record made before it did). Raises Stop."""
+    for at in (final / "stage-manifest.json", final.parent / "unsigned" / "manifest.json"):
+        if at.is_file():
+            break
+    else:
+        raise Stop("no stage manifest beside record.json, so the zip cannot be held to the stage")
+    try:
+        manifest = read_json(at)
+    except (OSError, ValueError):
+        raise Stop("the stage manifest cannot be read")
+    if manifest.get("kind") != "paperpull-windows-stage" or manifest.get("version") != record.get("version") \
+            or manifest.get("commit") != record.get("commit") or manifest.get("run_id") != record.get("stage_run"):
+        raise Stop("the stage manifest is for %s at %s from run %s, not the record's"
+                   % (manifest.get("version"), manifest.get("commit"), manifest.get("run_id")))
+    stage = {}
+    for f in manifest.get("stage") or []:
+        path = str(f.get("path", "")).replace("\\", "/")
+        if not path or not re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256", ""))) or path in stage:
+            raise Stop("the stage manifest lists a file twice or without its SHA-256")
+        stage[path] = f["sha256"]
+    if not stage:
+        raise Stop("the stage manifest lists no files")
+    return stage
+
+
+def _check_zip(path: Path, version: str, signed: dict, pin: dict, stage: dict) -> None:
+    """The portable zip holds exactly the files the stage run staged, under
+    PaperPull/, each the stage's own but for the signed ones, which are as
+    the record says they were signed, each signed as pinned and timestamped
+    when read from the zip itself, and is this version's. Exactly the
+    stage, not a few trees, since the stage manifest names every file and
+    its SHA-256 already, and the check costs one read of the zip."""
     import authenticode
     try:
         with zipfile.ZipFile(path) as z:
@@ -412,6 +443,21 @@ def _check_zip(path: Path, version: str, signed: dict, pin: dict) -> None:
             if len(set(names)) != len(names):
                 raise Stop("%s holds a name twice" % path.name)
             members = _zip_members(path, "PaperPull/", False)
+            files = {name for name in names if not name.endswith("/")}
+            if any(not name.startswith("PaperPull/") for name in files):
+                raise Stop("%s holds files outside PaperPull/" % path.name)
+            listed = {rel.replace("\\", "/") for rel in signed}
+            have = {name[len("PaperPull/"):] for name in files}
+            if have != set(stage):
+                gone, extra = sorted(set(stage) - have), sorted(have - set(stage))
+                raise Stop("%s is not the stage. It lacks %d files%s and adds %d%s" % (
+                    path.name, len(gone), " (%s)" % ", ".join(gone[:3]) if gone else "",
+                    len(extra), " (%s)" % ", ".join(extra[:3]) if extra else ""))
+            if not listed <= set(stage):
+                raise Stop("the stage manifest lacks a file on the list to sign")
+            for rel in sorted(set(stage) - listed):
+                if sha256(z.read(members[rel])) != stage[rel]:
+                    raise Stop("%s in %s is not the stage's file" % (rel, path.name))
             for rel, digest in signed.items():
                 entry = members.get(rel.replace("\\", "/"))
                 if entry is None:
@@ -483,13 +529,19 @@ def pick_stage_run(runs: list, ref: str, workflow_ref: str) -> tuple[str, int | 
     run a pull request or a push started, whose name and branch anyone
     with a fork can choose. Signing.check_run then asks GitHub who started
     it and from where, and the manifest which commit it built."""
+    mine = stage_candidates(runs, ref, workflow_ref)
+    if not mine:
+        return "none", None
+    newest = mine[0]
+    return ("take" if newest.get("status") == "completed" else "wait"), int(newest["databaseId"])
+
+
+def stage_candidates(runs: list, ref: str, workflow_ref: str) -> list:
+    """pick_stage_run's runs, every one, newest first."""
     mine = [r for r in runs if r.get("headBranch") == workflow_ref and r.get("event") == "workflow_dispatch"
             and str(r.get("displayTitle", "")).startswith(run_title("stage", ref, ""))
             and (r.get("status") != "completed" or r.get("conclusion") == "success")]
-    if not mine:
-        return "none", None
-    newest = max(mine, key=lambda r: int(r["databaseId"]))
-    return ("take" if newest.get("status") == "completed" else "wait"), int(newest["databaseId"])
+    return sorted(mine, key=lambda r: -int(r["databaseId"]))
 
 
 # -- the world outside ---------------------------------------------------------------
@@ -498,15 +550,29 @@ class World:
     """gh, ssh and the clock. Tests replace it."""
 
     def gh(self, *args: str, timeout: int = 600) -> str:
-        p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+        # Never the command line in what is said, which can name local paths.
+        verb = " ".join(a for a in args[:2] if not a.startswith("-"))
+        try:
+            p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise Stop("gh %s timed out after %d s" % (verb, timeout))
+        except OSError as e:
+            raise Stop("gh could not be run, %s" % (e.strerror or type(e).__name__))
         if p.returncode != 0:
-            raise Stop("gh %s failed, %s" % (" ".join(args[:3]), (p.stderr or p.stdout).strip()[-400:]))
+            raise Stop("gh %s failed, %s" % (verb, clean((p.stderr or p.stdout).strip()[-400:])))
         return p.stdout
 
     def ssh(self, words: list, data: bytes = b"", timeout: int = 300) -> tuple[int, bytes]:
-        p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", SSH_HOST,
-                            HANDOFF + " " + " ".join(words)],
-                           input=data, capture_output=True, timeout=timeout)
+        # Fixed words for a timeout, whose own text is the whole command
+        # line with the destination in it, and ssh's own words redacted.
+        try:
+            p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", SSH_HOST,
+                                HANDOFF + " " + " ".join(words)],
+                               input=data, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise ConnectionError("ssh to the signing PC timed out after %d s" % timeout)
+        except OSError as e:
+            raise ConnectionError("ssh could not be run, %s" % (e.strerror or type(e).__name__))
         if p.returncode not in (0, 2):
             said = (p.stderr or b"").decode("utf-8", "replace").strip()[-400:]
             raise ConnectionError(ssh_redact(said, ssh_names()) or "ssh exited %d" % p.returncode)
@@ -691,12 +757,24 @@ class Signing:
             # The package run builds from this stage's files at GitHub. Gone,
             # no package run can, and the files signed so far are this
             # stage's, so the job starts over rather than fail every retry.
-            if not state.get("package_checked") and not self.has_files_to_sign(run, "PaperPull-stage"):
+            if not state.get("package_checked") and not self.has_files_to_sign(run, "PaperPull-stage") \
+                    and not self.package_done(state):
                 raise Stop("stage run %d's files have expired at GitHub, and the files signed so far are that "
                            "stage's. Move %s aside and run this again to start over"
                            % (run, shown(self.dir, self.root)))
             return run
-        verdict, run = pick_stage_run(self.runs(), self.ref, self.workflow_ref)
+        # The newest stage run GitHub says this account started here, on the
+        # branch. One someone else started or reran is passed over, never
+        # stopped at, so the next command does not find it again.
+        verdict, run = "none", None
+        for candidate in stage_candidates(self.runs(), self.ref, self.workflow_ref):
+            try:
+                self.check_run(int(candidate["databaseId"]))
+            except Stop as e:
+                self.w.say("passing over %s" % e)
+                continue
+            verdict, run = "take", int(candidate["databaseId"])
+            break
         built = None
         for _ in range(2):
             if verdict == "none":
@@ -729,6 +807,18 @@ class Signing:
             raise Stop("stage run %d has no files to sign" % run)
         raise Stop("stage run %d built %s, not %s" % (run, built, commit))
 
+    def package_done(self, state: dict) -> bool:
+        """Whether the saved package run succeeded and its package is still
+        at GitHub, which is all that is left to take from the stage."""
+        if not state.get("package_run"):
+            return False
+        run = int(state["package_run"])
+        r = self.check_run(run)
+        if r.get("status") != "completed" or r.get("conclusion") != "success":
+            return False
+        listed = self.api("actions/runs/%d/artifacts?per_page=100" % run).get("artifacts") or []
+        return any(a.get("name") == "PaperPull-signed-stage-package" and not a.get("expired") for a in listed)
+
     def has_files_to_sign(self, run: int, *also: str) -> bool:
         """Whether the stage run's files to sign, and any other of its
         artifacts named, are still at GitHub."""
@@ -744,10 +834,12 @@ class Signing:
             try:
                 code, out = self.w.ssh(words, data, timeout)
             except (ConnectionError, subprocess.TimeoutExpired, OSError) as e:
+                # World.ssh says ConnectionError in fixed or redacted words.
+                why = str(e) if isinstance(e, ConnectionError) else type(e).__name__
                 tries += 1
                 if tries >= 10:
-                    raise Stop("the signing PC did not answer %s, %s" % (words[0], e))
-                self.w.say("the signing PC did not answer %s (%s), trying again" % (words[0], e))
+                    raise Stop("the signing PC did not answer %s, %s" % (words[0], why))
+                self.w.say("the signing PC did not answer %s (%s), trying again" % (words[0], why))
                 self.w.sleep(30)
                 continue
             if code == 2:
@@ -978,6 +1070,7 @@ class Signing:
         shutil.copyfile(self.dir / "phase2" / names["setup"], final / names["setup"])
         for kind in ("zip", "msix"):
             shutil.copyfile(package_dir / names[kind], final / names[kind])
+        shutil.copyfile(unsigned_dir / "manifest.json", final / "stage-manifest.json")
         digests = {n: sha256_file(final / n) for n in names.values()}
         (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (digests[n], n) for n in sorted(digests)),
                                               encoding="ascii")
@@ -1015,8 +1108,11 @@ def agent_files(commit: str) -> dict:
 
 
 def _scp(local: Path, remote: str) -> None:
-    p = subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "-r", str(local), "%s:%s" % (SSH_HOST, remote)],
-                       capture_output=True, text=True, timeout=300)
+    try:
+        p = subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "-r", str(local), "%s:%s" % (SSH_HOST, remote)],
+                           capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        raise Stop("copying %s to the signing PC timed out after 300 s" % local.name)
     if p.returncode != 0:
         raise Stop("copying %s to the signing PC failed, %s" % (local.name, redact(p.stderr.strip()[-400:], {})))
 
@@ -1027,6 +1123,16 @@ def _remote(command: str, timeout: int = 300) -> subprocess.CompletedProcess:
 
 
 _SSH_NAMES = []
+
+
+def clean(text: str) -> str:
+    """text with this checkout, this machine's home and any other home
+    folder put as placeholders, so no local path is said or sent."""
+    for path, holder in sorted(((str(HERE), "<checkout>"), (str(Path.home()), "~")), key=lambda p: -len(p[0])):
+        if len(path) > 1:
+            text = text.replace(path, holder).replace(path.replace("\\", "/"), holder)
+    text = re.sub(r"(?<![\w~])/(?:home|Users|root)(?:/[^\s/'\":]+)?", "~", text)
+    return re.sub(r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\r\n\"'<>|:]+", "%USERPROFILE%", text)
 
 
 def ssh_names() -> dict:
@@ -1040,6 +1146,8 @@ def ssh_names() -> dict:
                 key, _, value = line.partition(" ")
                 if key in ("user", "hostname") and value.strip():
                     names[key] = value.strip()
+                elif key == "identityfile" and value.strip():
+                    names.setdefault("identities", []).append(os.path.expanduser(value.strip()))
         except (OSError, subprocess.TimeoutExpired):
             pass
         _SSH_NAMES.append(names)
@@ -1053,6 +1161,11 @@ def ssh_redact(text: str, names: dict) -> str:
     pairs = sorted(((names.get(k) or "", holder) for k, holder in
                     (("hostname", "<host>"), ("alias", "<host>"), ("user", "<account>"))),
                    key=lambda p: -len(p[0]))
+    for identity in sorted(names.get("identities") or [], key=len, reverse=True):
+        if len(identity) > 3:
+            text = text.replace(identity, "<identity file>")
+    text = re.sub(r"(?i)(identity file|key file|load key) \"?(?:[a-z]:)?[^\s\":<]+\"?", r"\1 <identity file>", text)
+    text = clean(text)
     for value, holder in pairs:
         if len(value) > 1:
             text = re.sub(r"(?<![\w.-])%s(?![\w-])" % re.escape(value), holder, text, flags=re.I)

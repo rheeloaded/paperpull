@@ -261,9 +261,9 @@ def test_a_lookup_that_fails_after_an_upload_says_the_file_is_public(tmp_path, m
 
 
 @pytest.mark.parametrize("fails_at, error, says", [
-    ("upload", subprocess.TimeoutExpired(["gh"], 1800), "setup.exe did not go up, Command '['gh']' timed out after 1800 seconds"),
+    ("upload", subprocess.TimeoutExpired(["gh"], 1800), "setup.exe did not go up, timed out after 1800 s"),
     ("upload", KeyboardInterrupt(), "setup.exe did not go up, KeyboardInterrupt"),
-    ("edit", subprocess.TimeoutExpired(["gh"], 1800), "notes were not changed, Command '['gh']' timed out"),
+    ("edit", subprocess.TimeoutExpired(["gh"], 1800), "notes were not changed, timed out after 1800 s"),
     ("edit", OSError("disk"), "notes were not changed, disk"),
     ("read", ValueError("not JSON"), "could not be read, not JSON"),
 ])
@@ -355,3 +355,34 @@ def test_a_coming_shortly_line_outside_downloads_is_left_where_it_is():
     assert coming in troubleshooting and coming not in downloads
     assert all(line in downloads for line in rw.windows_lines("0.74.0"))
     assert rw.windows_notes(new, "0.74.0") == new
+
+
+@pytest.mark.parametrize("verb, says", [("upload", "did not go up, gh release upload timed out after 1800 s"),
+                                        ("edit", "notes were not changed, gh release edit timed out after 1800 s")])
+def test_a_gh_timeout_says_fixed_words_never_its_command_line(tmp_path, monkeypatch, capsys, verb, says):
+    """A TimeoutExpired's own text is the whole command line, with the
+    file's or the notes' full local path in it."""
+    sha = _checkout(tmp_path, monkeypatch)
+    fake = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    real_run = subprocess.run
+
+    def run(cmd, *a, **kw):
+        if cmd[0] == "gh":
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return real_run(cmd, *a, **kw)
+    monkeypatch.setattr(rw.subprocess, "run", run)
+
+    real_gh = rw.gh
+
+    def gh(*args):
+        if args[:2] == ("release", verb):
+            return real_gh(*args)
+        return fake(*args)
+    monkeypatch.setattr(rw, "gh", gh)
+    monkeypatch.setattr(rw.attach, "__defaults__", (gh,))
+    monkeypatch.setattr(rw.prepare, "__defaults__", (gh,))
+    assert rw.main(["attach", "0.74.0"]) == 1
+    err = capsys.readouterr().err
+    assert says in err, err
+    for private in (str(tmp_path), str(Path.home()), "--notes-file", "#Windows"):
+        assert private not in err, err

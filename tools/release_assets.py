@@ -136,9 +136,11 @@ def with_downloads(notes: str, version: str) -> str:
     """The notes, ending with the Downloads section unless they have one.
     A release with no Windows files whose own Downloads section names one
     is refused (ValueError), rather than have it offer a file it lacks."""
-    if "## Downloads" in notes:
+    # The heading's own line, never "## Downloads" said in a sentence.
+    heading = re.search(r"^## Downloads[ \t]*\r?$", notes, re.M)
+    if heading:
         if not windows_ships(version):
-            section = notes.split("## Downloads", 1)[1]
+            section = notes[heading.end():]
             section = re.split(r"^#{1,2} ", section, maxsplit=1, flags=re.M)[0]
             windows = r"^- \*\*Windows|setup\.exe|\bPaperPull-%s\.(zip|msix)\b" % re.escape(version)
             if re.search(windows, section, re.M):

@@ -213,7 +213,8 @@ its issuer. Only a stage run started by hand in this repository, by the
 account `gh` is signed in as, on the workflow branch from a commit that
 branch holds, is taken, never one a pull request or a fork started. A
 run that was rerun is taken only when the same account both started it
-and reran it. A stage run of the ref that built another commit, as when
+and reran it. A newer one that is not is passed over for the next, or a
+new stage when there is none. A stage run of the ref that built another commit, as when
 a branch moved, or whose files GitHub has since expired, is set aside
 for a new one. Every signature that comes back is checked on
 the Linux machine from its bytes (`tools/authenticode.py`): the program is
@@ -242,7 +243,8 @@ signed and checked. If the package run failed or was cancelled, `sign`
 says so, and `sign --retry` starts one new package run from the same
 checked stage and signed files. A stage whose files GitHub has expired
 before the package run built from them cannot be used again, and `sign`
-says to start over. To start over, move
+says to start over. Once that package run succeeded, its package is all
+that is needed, and `sign` carries on from it while GitHub keeps it. To start over, move
 `.release/windows-signing/<version>` aside.
 
 To hear of a wait away from the screen, give a notifier:
@@ -289,9 +291,11 @@ nothing and says to sign first. It never falls back to the Windows
 package run of the tag, which is unsigned now. The record must hold the
 signer, timestamp and SHA-256 of each of the 30 files and of the
 installer, by the pinned certificate, and come from main's workflow. The
-zip must hold exactly the signed files the record names, each signed as
-pinned and timestamped when read from the zip, and the version's own
-`VERSION`. The installer's own signature is checked again from its bytes
+zip must hold exactly the files the stage run staged, as its manifest
+kept beside the record (`stage-manifest.json`) lists them by SHA-256, each
+the stage's own but for the signed ones, which must be as the record
+says, each signed as pinned and timestamped when read from the zip, and
+the version's own `VERSION`. The installer's own signature is checked again from its bytes
 before it is taken, and its signed version resource must name the
 version, so the Python that runs `tools/release.sh` needs `cryptography`,
 and without it nothing is published. A suffixed version is

@@ -100,10 +100,18 @@ def windows_notes(notes: str, version: str) -> str:
     return text
 
 
-def gh(*args: str) -> str:
-    p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=1800)
+def gh(*args: str, timeout: int = 1800) -> str:
+    # Never the command line in what is said: an upload's names the file's
+    # full local path.
+    verb = " ".join(a for a in args[:2] if not a.startswith("-"))
+    try:
+        p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Refused("gh %s timed out after %d s" % (verb, timeout))
+    except OSError as e:
+        raise Refused("gh could not be run, %s" % (e.strerror or type(e).__name__))
     if p.returncode != 0:
-        raise Refused("gh %s failed, %s" % (" ".join(args[:3]), (p.stderr or p.stdout).strip()[-400:]))
+        raise Refused("gh %s failed, %s" % (verb, windows_sign.clean((p.stderr or p.stdout).strip()[-400:])))
     return p.stdout
 
 
@@ -181,8 +189,16 @@ class Partly(Exception):
 
 
 def said(e: BaseException) -> str:
-    """An error in one line, its kind when it has no words of its own."""
-    return str(e).strip().splitlines()[-1] if str(e).strip() else type(e).__name__
+    """An error in one line, its kind when it has no words of its own, and
+    never a command line or a local path."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        return "timed out after %d s" % e.timeout
+    if isinstance(e, subprocess.CalledProcessError):
+        return "a command exited %d" % e.returncode
+    if isinstance(e, OSError) and e.strerror:
+        return e.strerror
+    text = str(e).strip()
+    return windows_sign.clean(text.splitlines()[-1]) if text else type(e).__name__
 
 
 def attach(version: str, gh=gh) -> None:

@@ -186,3 +186,13 @@ def test_a_suffixed_prereleases_own_downloads_section_may_not_name_windows():
     later = mine + "\n## Known issues\n\n- **Windows** users of 0.30 should update first.\n"
     assert release_assets.with_downloads(later, v) == later, "only the Downloads section counts"
     assert "- **Windows" in release_assets.with_downloads(mine.replace(v, "0.31.0") + "- **Windows**, x\n", "0.31.0")
+
+
+def test_only_the_downloads_heading_itself_starts_the_section():
+    v = "0.31.0-kroger.1"
+    notes = ("Notes. The files are under ## Downloads below.\n\n## Downloads\n\n- **Mac**, x\n"
+             "- **Windows**, PaperPull-%s-setup.exe\n" % v)
+    with pytest.raises(ValueError, match="ships no Windows files"):
+        release_assets.with_downloads(notes, v)
+    inline_only = "Notes. See ## Downloads, coming.\n"
+    assert release_assets.with_downloads(inline_only, "0.31.0").count("## Downloads\n") == 1

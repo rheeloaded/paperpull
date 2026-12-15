@@ -657,16 +657,26 @@ def _record(final, version="0.78.0", commit=COMMIT, zip_entries=None, installer_
     one_signed = sign(keys, one)
     evidence = _evidence(keys, one, one_signed)
     entries = {"PaperPull/" + name.replace("\\", "/"): one_signed for name in FILES}
-    entries.update({"PaperPull/VERSION": (version + "\n").encode(), "PaperPull/README.md": b"readme"})
+    # The layout a real stage has, the launcher among the signed files.
+    stage = {"VERSION": (version + "\n").encode(), "README.md": b"readme", "gui/app.py": b"the panel",
+             "gui/static/panel.js": b"js", "core/paperpull_core/__init__.py": b"core",
+             "apps/amazon/amazon_docs.py": b"an app", "python/Lib/os.py": b"os"}
+    entries.update({"PaperPull/" + name: data for name, data in stage.items()})
+    manifest = {"kind": "paperpull-windows-stage", "version": version, "commit": commit, "run_id": RUN,
+                "stage": [{"path": name.replace("/", "\\"), "sha256": hashlib.sha256(data).hexdigest()}
+                          for name, data in stage.items()]
+                         + [{"path": name, "sha256": hashlib.sha256(one).hexdigest()} for name in FILES]}
     entries.update(zip_entries or {})
+    entries = {name: data for name, data in entries.items() if data is not None}
     (final / names["setup"]).write_bytes(setup)
     (final / names["zip"]).write_bytes(windows_sign.deterministic_zip(entries))
     (final / names["msix"]).write_bytes(names["msix"].encode())
+    (final / "stage-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     files = {n: windows_sign.sha256_file(final / n) for n in names.values()}
     (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (files[n], n) for n in sorted(files)),
                                           encoding="ascii")
     record = {"kind": "paperpull-windows-signing-record", "version": version, "ref": "v" + version,
-              "rehearsal": False, "commit": commit, "files": files, "workflow_ref": "main",
+              "rehearsal": False, "commit": commit, "files": files, "workflow_ref": "main", "stage_run": RUN,
               "signer": {k: keys.pin[k] for k in ("thumbprint", "subject", "issuer")},
               "signed": {name: dict(evidence) for name in FILES},
               "installer": _evidence(keys, plain, setup)}
@@ -920,7 +930,7 @@ def test_a_zip_that_does_not_hold_the_signed_files_is_refused(tmp_path):
     what the evidence says was signed, or not this version."""
     cases = [
         ({"PaperPull/PaperPull.exe": _program(b"unsigned")}, "PaperPull.exe in PaperPull-0.78.0.zip is not the file"),
-        ({"PaperPull/VERSION": b"0.77.0\n"}, "not 0.78.0 by its VERSION"),
+        ({"PaperPull/VERSION": b"0.77.0\n"}, "VERSION in PaperPull-0.78.0.zip is not the stage's file"),
     ]
     for i, (entries, says) in enumerate(cases):
         final = tmp_path / str(i) / "final"
@@ -933,7 +943,7 @@ def test_a_zip_that_does_not_hold_the_signed_files_is_refused(tmp_path):
     kept = {n: good.read(n) for n in good.namelist() if not n.endswith("python.exe")}
     good.close()
     _rewrite(final, "PaperPull-0.78.0.zip", windows_sign.deterministic_zip(kept))
-    with pytest.raises(windows_sign.Stop, match="holds no python"):
+    with pytest.raises(windows_sign.Stop, match=r"lacks 1 files \(python/python.exe\)"):
         _check_record(final, "0.78.0", COMMIT)
     final = tmp_path / "text" / "final"
     _record(final)
@@ -962,6 +972,32 @@ def test_an_installer_of_another_version_is_refused_when_every_hash_agrees(tmp_p
         _check_record(tmp_path / "final", "0.78.0", COMMIT)
     with pytest.raises(authenticode.NotSigned, match="no resources"):
         authenticode.product_version(_program())
+
+
+def test_a_zip_that_is_not_exactly_the_stage_is_refused(tmp_path):
+    """A packaging step that left gui/ out, or added a file, or changed one,
+    though the record and its checksums were made to fit the zip."""
+    cases = [
+        ({"PaperPull/gui/app.py": None, "PaperPull/gui/static/panel.js": None},
+         r"not the stage. It lacks 2 files \(gui/app.py, gui/static/panel.js\) and adds 0"),
+        ({"PaperPull/extra.txt": b"x"}, r"lacks 0 files and adds 1 \(extra.txt\)"),
+        ({"PaperPull/core/paperpull_core/__init__.py": b"changed"}, "core/paperpull_core/__init__.py in .* is not the stage's"),
+        ({"Other/x.txt": b"x"}, "files outside PaperPull/"),
+    ]
+    for i, (entries, says) in enumerate(cases):
+        final = tmp_path / str(i) / "final"
+        _record(final, zip_entries=entries)
+        with pytest.raises(windows_sign.Stop, match=says):
+            _check_record(final, "0.78.0", COMMIT)
+    final = tmp_path / "nomanifest" / "final"
+    _record(final)
+    (final / "stage-manifest.json").unlink()
+    with pytest.raises(windows_sign.Stop, match="no stage manifest"):
+        _check_record(final, "0.78.0", COMMIT)
+    final = tmp_path / "othermanifest" / "final"
+    _record(final, stage_run=RUN + 1)
+    with pytest.raises(windows_sign.Stop, match="not the record's"):
+        _check_record(final, "0.78.0", COMMIT)
 
 
 def _rewrite(final, name, data):
@@ -1092,7 +1128,8 @@ class FakeGitHub(FakeWorld):
         if args[0] == "api" and re.search(r"/actions/runs/\d+/artifacts", args[1]):
             run = int(args[1].split("/actions/runs/")[1].split("/")[0])
             return json.dumps({"artifacts": [{"name": n, "expired": run in self.expired}
-                                             for n in ("PaperPull-stage", "PaperPull-to-sign")]})
+                                             for n in ("PaperPull-stage", "PaperPull-to-sign",
+                                                       "PaperPull-signed-stage-package")]})
         if args[0] == "api" and "/actions/runs/" in args[1]:
             return json.dumps(self.run_info[int(args[1].rsplit("/", 1)[1])])
         if args[0] == "api" and "/compare/" in args[1]:
@@ -1198,6 +1235,45 @@ def test_a_saved_stage_whose_files_expired_stops_the_job_once(tmp_path):
     assert s.stage_run({"stage_run": 50, "package_checked": True}, COMMIT) == 50, "done with it, it is not needed"
     world.expired.clear()
     assert s.stage_run({"stage_run": 50}, COMMIT) == 50
+
+
+def test_a_package_run_that_finished_is_taken_though_its_stage_expired(tmp_path):
+    """Stopped after the package run succeeded, before its files were
+    checked here. The stage is not needed again, the package is."""
+    world = FakeGitHub({50: _api_run(), 60: _api_run()}, expired={50})
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path)
+    assert s.stage_run({"stage_run": 50, "package_run": 60}, COMMIT) == 50
+    world.expired.add(60)
+    with pytest.raises(windows_sign.Stop, match="have expired"):
+        s.stage_run({"stage_run": 50, "package_run": 60}, COMMIT)
+    world.expired.discard(60)
+    world.run_info[60] = _api_run(conclusion="cancelled")
+    with pytest.raises(windows_sign.Stop, match="have expired"):
+        s.stage_run({"stage_run": 50, "package_run": 60}, COMMIT)
+
+
+def test_a_stage_run_someone_else_started_is_passed_over(tmp_path):
+    """The newest stage of the tag was another account's, or a rerun by
+    one. The next one this account started is taken, and with none, a new
+    stage is started, so the same run never stops every command."""
+    title = windows_sign.run_title("stage", "v0.78.0", "x")
+
+    def listed(*ids):
+        return [{"databaseId": i, "displayTitle": title, "headBranch": "main", "event": "workflow_dispatch",
+                 "status": "completed", "conclusion": "success"} for i in ids]
+    theirs = _api_run(actor={"login": "someone"}, triggering_actor={"login": "someone"})
+    rerun = _api_run(triggering_actor={"login": "someone"}, run_attempt=2)
+    world = FakeGitHub({52: theirs, 51: rerun, 50: _api_run()}, listed=listed(50, 51, 52))
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path)
+    state = {}
+    assert s.stage_run(state, COMMIT) == 50 and state["stage_run"] == 50
+    assert sum("passing over run" in line for line in world.said) == 2
+    assert not any(c[:2] == ["workflow", "run"] for c in world.gh_calls)
+
+    world = FakeGitHub({52: theirs}, listed=listed(52))
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path / "none")
+    assert s.stage_run({}, COMMIT) == 901
+    assert len([c for c in world.gh_calls if c[:2] == ["workflow", "run"]]) == 1
 
 
 def test_a_new_stage_with_no_files_to_sign_stops_and_keeps_nothing(tmp_path):
@@ -1545,3 +1621,36 @@ def test_ssh_s_own_words_never_carry_the_account_host_or_address(monkeypatch):
     with pytest.raises(windows_sign.Stop) as stop:
         s.call(["status", "x", "1"])
     assert "pat@" not in str(stop.value) and all("pat@" not in line for line in world.said)
+
+
+def test_an_ssh_timeout_says_fixed_words_never_its_command_line(monkeypatch):
+    """The timeout's own text is the command line, with the destination,
+    an identity file and the agent's path in it."""
+    monkeypatch.setattr(windows_sign, "_SSH_NAMES", [{"alias": "dell-signing"}])
+
+    def run(cmd, *a, **kw):
+        raise subprocess.TimeoutExpired(["ssh", "-i", "/home/pat/.ssh/id_dell", "pat@100.64.0.9"] + cmd[1:],
+                                        kw.get("timeout"))
+    monkeypatch.setattr(windows_sign.subprocess, "run", run)
+    with pytest.raises(ConnectionError) as caught:
+        windows_sign.World().ssh(["status", "x", "1"], timeout=45)
+    said = str(caught.value)
+    assert said == "ssh to the signing PC timed out after 45 s"
+    with pytest.raises(windows_sign.Stop) as stop:
+        windows_sign.World().gh("release", "upload", "v1", "/home/pat/src/paperpull/x.exe#Windows", timeout=30)
+    assert str(stop.value) == "gh release upload timed out after 30 s"
+    with pytest.raises(windows_sign.Stop) as stop:
+        windows_sign._scp(Path("/home/pat/agent-incoming"), "AppData/Local/PaperPull-Signing/")
+    assert str(stop.value) == "copying agent-incoming to the signing PC timed out after 300 s"
+
+
+def test_ssh_s_words_never_carry_an_identity_file_or_a_home(monkeypatch):
+    names = {"alias": "dell-signing", "user": "pat", "hostname": "100.64.0.9",
+             "identities": ["/home/pat/.ssh/id_dell"]}
+    said = windows_sign.ssh_redact(
+        'Warning: Identity file /home/pat/.ssh/id_dell not accessible: No such file or directory.\n'
+        'Load key "C:\\keys\\other": invalid format\nWarning: /home/pat/.ssh/known_hosts is unreadable\n'
+        'pat@100.64.0.9: Permission denied (publickey).', names)
+    for private in ("/home/pat", "id_dell", "other", "pat@", "100.64"):
+        assert private not in said, said
+    assert said.count("<identity file>") == 2 and "<account>@<host>: Permission denied" in said
