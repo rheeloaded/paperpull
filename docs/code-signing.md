@@ -15,9 +15,10 @@ company behind PaperPull, and timestamped by Certum, so Windows names the
 publisher instead of calling it unknown. The certificate's key lives in
 Certum's SimplySign cloud and only the maintainer's signing PC can use it,
 so the signing happens there, between two runs of the build workflow, as
-[below](#how-a-release-is-built). Releases 0.70 to 0.73 were signed the same
-way with an Azure Artifact Signing certificate instead, which the workflow
-can still use. SmartScreen builds its trust in a publisher from downloads
+[below](#how-a-release-is-built). Releases 0.70 to 0.73 were signed with an
+Azure Artifact Signing certificate in the maintainer's name instead. That
+service is no longer available to the project, and the workflow's Azure
+steps stay only as code that runs when the repository is set up for it. SmartScreen builds its trust in a publisher from downloads
 over time, so a new certificate can still meet its prompt for a while, and
 that fades as the signed releases are used. The timestamp keeps a signature
 valid after its certificate has expired.
@@ -54,16 +55,12 @@ Nothing that ships is built on a developer's machine.
    building anything again, and checks each one again. The installer goes
    back to the signing PC. Every file that comes back has to be exactly the
    file that was sent but for its signature, signed by the pinned
-   certificate, and timestamped, or the job stops. With Azure Artifact
-   Signing it is one run instead, which signs in to Azure through OpenID
-   Connect from the repository's `release` environment, so no password or
-   key is stored anywhere. Either way, if any file comes out unsigned, or
-   any program or library of the bundled Python is left without a valid
-   signature, nothing is released.
+   certificate, and timestamped, or the job stops. If any file comes out
+   unsigned, or any program or library of the bundled Python is left
+   without a valid signature, nothing is released.
 4. The signed installer, the portable zip, the MSIX and a `SHA256SUMS.txt`
    taken after signing are kept, with a record of the commit, the runs, and
-   every file's signature, on the maintainer's machine, or with Azure as
-   artifacts of the run.
+   every file's signature, on the maintainer's machine.
 5. The [macOS package](../.github/workflows/build-macos.yml) workflow runs
    on the same tag, twice side by side, on a clean GitHub-hosted Apple
    Silicon runner for the arm64 dmg and an Intel one for the x86_64 dmg.
@@ -141,28 +138,35 @@ requires a pull request.
 |------|-----|---------------|
 | Authors | [rheeloaded](https://github.com/rheeloaded) | May change source code without a separate review |
 | Reviewers | [rheeloaded](https://github.com/rheeloaded) | Review every change from anyone who is not an Author before it merges |
-| Approvers | [rheeloaded](https://github.com/rheeloaded) | Push the version tags whose builds are signed, and hold the SimplySign and Azure accounts that sign them |
+| Approvers | [rheeloaded](https://github.com/rheeloaded) | Push the version tags whose builds are signed, and hold the SimplySign account that signs them |
 
 Contributors whose providers are in the repository, David Rudnick, David
 Riordan and Champ, hold none of these roles. Their work is reviewed and
 merged by the maintainer.
 
-All roles use multi-factor authentication for GitHub, SimplySign and Azure.
+All roles use multi-factor authentication for GitHub and SimplySign.
 
-## Updating from a copy signed by Azure
+## Moving to the Certum certificate, once, by hand
 
 A copy of PaperPull checks that an update is signed by the publisher
-before it runs it, by the rules of its own release. Copies of 0.70 to
-0.73 accept only certificates from Microsoft's Artifact Signing, so they
-turn down a release signed by Certum with "the installer is not signed by
-PaperPull's publisher". That is the check working, not a fault. Download
-`PaperPull-<version>-setup.exe` from the release page once and run it. It
-installs over the old copy and keeps its settings, and from then on the
-copy accepts the company's Certum signature and updates itself again.
-Copies of the unsigned `windows-test` builds, and copies built locally,
-never update themselves, and are moved the same way.
+before it runs it, and that the copy itself is, by the rules of its own
+release. Every copy from before the first release that accepts the Certum
+certificate knows only the Azure certificate. Such a copy turns down a
+release signed by Certum, saying the installer is not signed by
+PaperPull's publisher. That is the check working, not a fault, and there
+is no release in between that carries both, since Azure Artifact Signing
+is no longer available to sign one.
 
-The release that first accepts Certum is the one whose notes say so.
+So every Windows user installs the first release that accepts Certum by
+hand, once. Download `PaperPull-<version>-setup.exe` from its release page
+and run it. It installs over the old copy and keeps its settings, and from
+then on the panel updates itself again. The release notes say which
+release that is. The Windows files added later to 0.74.0 to 0.77.0 are
+signed by Certum too, but their own update check is the old one, so a copy
+of one of them is also moved by hand. Copies of the unsigned
+`windows-test` builds, and copies built locally, never update themselves,
+and are moved the same way.
+
 Signatures by Bryan Rhee are accepted from Microsoft's Artifact Signing
 only, and those by TNE Enterprises LLC from Microsoft's or exactly
 Certum's 2021 code signing intermediate (`gui/updater.py`).
@@ -232,10 +236,14 @@ key, on its line:
 `install-agent` and `test-agent` copy files with scp and need the key
 unpinned, or a second key for maintenance.
 
-## Setting up Azure signing (maintainer, once)
+## Setting up Azure signing (no longer used)
 
-The workflow signs with Azure only when the repository is set up for it,
-and builds unsigned otherwise, so a fork builds without any of this.
+Azure Artifact Signing is no longer available to the project. The
+workflow's build job still signs with it when the repository variable
+`ARTIFACT_SIGNING_ENDPOINT` is set, and builds unsigned when it is not, so
+a fork builds without any of this. A tag push with the variable set and
+the service gone fails that job, which publishes nothing either way. What
+the setup was:
 
 1. In Azure, the Artifact Signing account and a Public Trust certificate
    profile, with the identity validation they need.

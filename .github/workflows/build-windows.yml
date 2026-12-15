@@ -26,8 +26,11 @@
 # files, checks the signed ones are the same files signed by the pinned
 # certificate, and builds the zip, the installer and the MSIX from them
 # without building again. The installer goes back to the PC to be signed.
-# Neither mode uses Azure or the "release" environment. See
-# docs/code-signing.md.
+# Neither mode uses Azure or the "release" environment. Both build the tag
+# named by build_ref with that tag's own code, its build_windows.py, VERSION
+# and lock, while the steps here, the list of files to sign and the pinned
+# signer come from the ref the run was started on, so an earlier release
+# can be signed with this workflow. See docs/code-signing.md.
 #
 # Nothing here publishes. The artifacts sit on the workflow run and
 # tools/release.sh attaches them to a release, so a tag push cannot ship
@@ -57,13 +60,17 @@ on:
         description: "package: the SHA-256 of signed.zip"
         type: string
         default: ""
+      build_ref:
+        description: "stage and package: the tag to build, an earlier release's included (a branch for a rehearsal). This run's own commit when empty"
+        type: string
+        default: ""
       job_id:
         description: "the signing job this run belongs to, which names the run"
         type: string
         default: ""
 
 # tools/windows_sign.py finds the run it started by this name.
-run-name: ${{ inputs.job_id && format('Windows package, {0} for signing job {1}', inputs.mode, inputs.job_id) || '' }}
+run-name: ${{ inputs.job_id && format('Windows package, {0} of {1} for signing job {2}', inputs.mode, inputs.build_ref || github.ref_name, inputs.job_id) || '' }}
 
 permissions:
   contents: read
@@ -316,6 +323,19 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.build_ref || github.sha }}
+
+      # The steps' own files, from the commit this run was started on, in ci,
+      # which git does not track in the tag's checkout and so never ships.
+      - name: Take this run's signing files for the stage
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: ci
+          sparse-checkout: |
+            packaging/windows_signing
+            packaging/prove_msix.ps1
+          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -326,14 +346,16 @@ jobs:
 
       # packaging/windows_signing/files.txt is the list the build job sets
       # aside, and core/tests holds them equal. The manifest names this
-      # run, its commit and version, each file to sign with its SHA-256,
+      # run, the commit it built and its version, the ref it built, each file to sign with its SHA-256,
       # and every file of the stage with its SHA-256, which the package run
       # checks the stage it downloads against.
       - name: Copy the files to sign out of the stage, with a manifest
         shell: pwsh
+        env:
+          BUILD_REF: ${{ inputs.build_ref }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $sign = @(Get-Content packaging\windows_signing\files.txt | Where-Object { $_ })
+          $sign = @(Get-Content ci\packaging\windows_signing\files.txt | Where-Object { $_ })
           $came = @{}
           foreach ($line in Get-Content dist\python-files.sha256) {
             $hash, $rel = $line -split '  ', 2
@@ -360,14 +382,15 @@ jobs:
           [ordered]@{
             kind = 'paperpull-windows-stage'
             version = (Get-Content VERSION -Raw).Trim()
-            commit = $env:GITHUB_SHA
-            ref = $env:GITHUB_REF_NAME
+            commit = (git rev-parse HEAD).Trim()
+            ref = $(if ($env:BUILD_REF) { $env:BUILD_REF } else { $env:GITHUB_REF_NAME })
+            workflow_commit = $env:GITHUB_SHA
             run_id = [long]$env:GITHUB_RUN_ID
             run_attempt = [int]$env:GITHUB_RUN_ATTEMPT
             files = @($files)
             stage = @($stage)
           } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 to-sign\manifest.json
-          Write-Output ("{0} files to sign of {1} staged, at {2}" -f @($files).Count, @($stage).Count, $env:GITHUB_SHA)
+          Write-Output ("{0} files to sign of {1} staged, at {2}" -f @($files).Count, @($stage).Count, (git rev-parse HEAD))
 
       - name: Upload the files to sign and the manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -399,6 +422,19 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.build_ref || github.sha }}
+
+      # The steps' own files, from the commit this run was started on, in ci,
+      # which git does not track in the tag's checkout and so never ships.
+      - name: Take this run's signing files for the package
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: ci
+          sparse-checkout: |
+            packaging/windows_signing
+            packaging/prove_msix.ps1
+          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -414,6 +450,7 @@ jobs:
           STAGE_RUN: ${{ inputs.stage_run }}
           SIGNED_RELEASE: ${{ inputs.signed_release }}
           SIGNED_SHA256: ${{ inputs.signed_sha256 }}
+          BUILD_REF: ${{ inputs.build_ref }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:STAGE_RUN -cnotmatch '^\d{1,20}\z') { throw "stage_run is not a run id" }
@@ -422,8 +459,9 @@ jobs:
           $repo = $env:GITHUB_REPOSITORY
           $run = gh api "repos/$repo/actions/runs/$($env:STAGE_RUN)" | ConvertFrom-Json
           if ($run.path -ne '.github/workflows/build-windows.yml') { throw "run $($env:STAGE_RUN) is $($run.path), not this workflow" }
-          if ($run.head_sha -ne $env:GITHUB_SHA) { throw "stage run $($env:STAGE_RUN) built $($run.head_sha), and this run is $($env:GITHUB_SHA)" }
           if ($run.head_branch -ne $env:GITHUB_REF_NAME) { throw "stage run $($env:STAGE_RUN) ran on $($run.head_branch), not $($env:GITHUB_REF_NAME)" }
+          $commit = (git rev-parse HEAD).Trim()
+          $ref = $(if ($env:BUILD_REF) { $env:BUILD_REF } else { $env:GITHUB_REF_NAME })
           if ($run.conclusion -ne 'success') { throw "stage run $($env:STAGE_RUN) ended $($run.conclusion)" }
           gh run download $env:STAGE_RUN -R $repo -n PaperPull-to-sign -D to-sign
           if ($LASTEXITCODE) { throw "the files to sign did not download" }
@@ -431,10 +469,10 @@ jobs:
           if ($LASTEXITCODE) { throw "the stage did not download" }
           $m = Get-Content to-sign\manifest.json -Raw | ConvertFrom-Json
           $version = (Get-Content VERSION -Raw).Trim()
-          if ($m.kind -ne 'paperpull-windows-stage' -or $m.commit -ne $env:GITHUB_SHA -or "$($m.run_id)" -ne $env:STAGE_RUN -or $m.version -ne $version) {
-            throw "the manifest is for $($m.version) at $($m.commit) from run $($m.run_id)"
+          if ($m.kind -ne 'paperpull-windows-stage' -or $m.commit -ne $commit -or $m.ref -ne $ref -or "$($m.run_id)" -ne $env:STAGE_RUN -or $m.version -ne $version) {
+            throw "the manifest is for $($m.version) at $($m.commit) on $($m.ref) from run $($m.run_id), and this is $version at $commit on $ref"
           }
-          $sign = @(Get-Content packaging\windows_signing\files.txt | Where-Object { $_ })
+          $sign = @(Get-Content ci\packaging\windows_signing\files.txt | Where-Object { $_ })
           if ((@($m.files.path) -join '|') -cne ($sign -join '|')) { throw "the manifest lists other files to sign" }
           $root = (Resolve-Path dist\PaperPull).Path
           $want = @{}
@@ -455,7 +493,7 @@ jobs:
           Expand-Archive signed-in\signed.zip -DestinationPath signed
           $got = @(Get-ChildItem signed -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path signed).Path.Length + 1) } | Sort-Object)
           if (($got -join '|') -cne (@($sign | Sort-Object) -join '|')) { throw "signed.zip holds other files than the list: $($got -join ', ')" }
-          $pin = Get-Content packaging\windows_signing\signer.json -Raw | ConvertFrom-Json
+          $pin = Get-Content ci\packaging\windows_signing\signer.json -Raw | ConvertFrom-Json
           foreach ($rel in $sign) {
             $at = Join-Path signed $rel
             $sig = Get-AuthenticodeSignature -LiteralPath $at
@@ -471,7 +509,7 @@ jobs:
             Where-Object { $_.Extension -in '.exe', '.dll', '.pyd' } |
             Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' })
           if ($unsigned) { throw "not signed and not on the list to sign: $($unsigned.Name -join ', ')" }
-          Write-Output ("{0} files signed by {1}, from stage run {2} at {3}" -f $sign.Count, $pin.subject, $env:STAGE_RUN, $env:GITHUB_SHA)
+          Write-Output ("{0} files signed by {1}, from stage run {2} of {3} at {4}" -f $sign.Count, $pin.subject, $env:STAGE_RUN, $ref, $commit)
 
       - name: Build the zip, installer and MSIX from the signed stage
         env:
@@ -483,7 +521,7 @@ jobs:
 
       - name: Prove the MSIX from the signed stage installs and runs
         shell: pwsh
-        run: ./packaging/prove_msix.ps1
+        run: ./ci/packaging/prove_msix.ps1
 
       # Of the files as they come out here, so the signing PC's orchestrator
       # can tell the download is whole. The final checksums are its own,

@@ -49,7 +49,7 @@ def test_the_list_to_sign_is_the_build_jobs_list():
     assert FILES == list(pkg.SIGNED)
     assert FILES == pkg._set_aside_list(pkg._windows_steps())
     workflow = (REPO / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
-    assert workflow.count(r"Get-Content packaging\windows_signing\files.txt") == 2, "the stage and the package job"
+    assert workflow.count(r"Get-Content ci\packaging\windows_signing\files.txt") == 2, "the stage and the package job"
 
 
 def test_the_agent_installs_exactly_its_files():
@@ -527,18 +527,26 @@ def test_the_hand_over_zip_is_the_same_bytes_for_the_same_files():
     assert zipfile.ZipFile(io.BytesIO(a)).namelist() == ["a", "b"]
 
 
-def test_only_a_successful_stage_run_of_this_commit_on_this_ref_is_taken():
-    def run(i, sha=COMMIT, ref="v0.78.0", title="Windows package, stage for signing job x",
-            status="completed", conclusion="success"):
-        return {"databaseId": i, "headSha": sha, "headBranch": ref, "displayTitle": title,
-                "status": status, "conclusion": conclusion}
+def test_only_a_successful_stage_run_of_this_ref_from_the_workflow_ref_is_taken():
+    """The run's own commit is the workflow's, main's for an earlier
+    release, so which commit it built is held to the tag by its manifest."""
+    def run(i, ref="v0.78.0", on="main", mode="stage", status="completed", conclusion="success"):
+        return {"databaseId": i, "headSha": "e" * 40, "headBranch": on,
+                "displayTitle": windows_sign.run_title(mode, ref, "x"), "status": status, "conclusion": conclusion}
     pick = windows_sign.pick_stage_run
-    assert pick([run(5), run(7), run(6, conclusion="failure")], COMMIT, "v0.78.0") == ("take", 7)
-    assert pick([run(5, title="Windows package")], COMMIT, "v0.78.0") == ("none", None)
-    assert pick([run(5, title="Windows package, package for signing job x")], COMMIT, "v0.78.0") == ("none", None)
-    assert pick([run(5, sha="f" * 40), run(6, ref="main")], COMMIT, "v0.78.0") == ("none", None)
-    assert pick([run(5, status="in_progress", conclusion=None)], COMMIT, "v0.78.0") == ("wait", 5)
-    assert pick([run(5, conclusion="failure")], COMMIT, "v0.78.0") == ("none", None)
+    assert pick([run(5), run(7), run(6, conclusion="failure")], "v0.78.0", "main") == ("take", 7)
+    assert pick([dict(run(5), displayTitle="Windows package")], "v0.78.0", "main") == ("none", None)
+    assert pick([run(5, mode="package")], "v0.78.0", "main") == ("none", None)
+    assert pick([run(5, ref="v0.74.0"), run(6, on="other")], "v0.78.0", "main") == ("none", None)
+    assert pick([run(5, ref="v0.78.0-rc")], "v0.78.0", "main") == ("none", None), "another ref named alike"
+    assert pick([run(5, status="in_progress", conclusion=None)], "v0.78.0", "main") == ("wait", 5)
+    assert pick([run(5, conclusion="failure")], "v0.78.0", "main") == ("none", None)
+
+
+def test_the_workflow_names_its_runs_as_the_orchestrator_finds_them():
+    workflow = (REPO / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
+    form = re.search(r"format\('(Windows package, [^']+)'", workflow).group(1)
+    assert form.format("stage", "v0.74.0", "j") == windows_sign.run_title("stage", "v0.74.0", "j")
 
 
 # -- waiting, failing and going on -------------------------------------------------------

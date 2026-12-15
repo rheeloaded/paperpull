@@ -2,7 +2,9 @@
 run by the maintainer on the Linux machine that drives it.
 
     python tools/windows_sign.py sign 0.78.0
+    python tools/windows_sign.py sign 0.74.0                       an earlier release, from main
     python tools/windows_sign.py sign 0.78.0 --ref some-branch    a rehearsal, never released
+    python tools/windows_sign.py sign 0.74.0 --rehearsal --workflow-ref some-branch
     python tools/windows_sign.py install-agent
     python tools/windows_sign.py test-agent
     python tools/windows_sign.py check-record 0.78.0 <commit> <folder>    for tools/release.sh
@@ -327,12 +329,18 @@ def deterministic_zip(entries: dict) -> bytes:
     return buf.getvalue()
 
 
-def pick_stage_run(runs: list, commit: str, ref: str) -> tuple[str, int | None]:
+def run_title(mode: str, ref: str, job: str) -> str:
+    """The name the workflow gives a run it was started with job_id (its
+    run-name)."""
+    return "Windows package, %s of %s for signing job %s" % (mode, ref, job)
+
+
+def pick_stage_run(runs: list, ref: str, workflow_ref: str) -> tuple[str, int | None]:
     """("take", id), ("wait", id) or ("none", None) among gh's list of the
-    workflow's runs. Only a stage run, named so by the workflow, of exactly
-    this commit on this ref."""
-    mine = [r for r in runs if r.get("headSha") == commit and r.get("headBranch") == ref
-            and str(r.get("displayTitle", "")).startswith("Windows package, stage for signing job ")]
+    workflow's runs. Only a stage run, named so by the workflow, of this ref
+    started on workflow_ref. Which commit it built is in its manifest."""
+    mine = [r for r in runs if r.get("headBranch") == workflow_ref
+            and str(r.get("displayTitle", "")).startswith(run_title("stage", ref, ""))]
     done = [r for r in mine if r.get("status") == "completed" and r.get("conclusion") == "success"]
     if done:
         return "take", max(int(r["databaseId"]) for r in done)
@@ -373,11 +381,19 @@ class World:
 
 
 class Signing:
-    def __init__(self, world: World, version: str, ref: str, root: Path = HERE):
+    """One version's signing. ref is what is built, the tag v<version> for a
+    release, an earlier release's included. The workflow's runs are started
+    on workflow_ref, main unless it is a rehearsal of the workflow itself,
+    and build ref with ref's own code. A rehearsal is anything but the tag,
+    or the tag when asked, and is never released."""
+
+    def __init__(self, world: World, version: str, ref: str, root: Path = HERE,
+                 workflow_ref: str = "main", rehearsal: bool = False):
         self.w = world
         self.version = version
         self.ref = ref
-        self.rehearsal = ref != "v" + version
+        self.workflow_ref = workflow_ref
+        self.rehearsal = rehearsal or ref != "v" + version
         self.root = root
         self.dir = root / ".release" / "windows-signing" / (("rehearsal-" if self.rehearsal else "") + version)
         self.pin = read_json(AGENT_SOURCE / "signer.json")
@@ -405,48 +421,48 @@ class Signing:
         said = base64.b64decode(content["content"]).decode("utf-8").strip()
         if said != self.version:
             raise Stop("VERSION at %s says %s, not %s" % (commit, said, self.version))
-        if not self.rehearsal:
+        if self.ref.startswith("v"):
             local = subprocess.run(["git", "-C", str(self.root), "rev-parse", "--verify", "--quiet",
                                     "refs/tags/%s^{commit}" % self.ref], capture_output=True, text=True)
             if local.returncode == 0 and local.stdout.strip() != commit:
                 raise Stop("%s is %s here and %s on GitHub" % (self.ref, local.stdout.strip(), commit))
         return commit
 
-    def check_run(self, run: int, commit: str) -> dict:
+    def check_run(self, run: int) -> dict:
         r = self.api("actions/runs/%d" % run)
-        if r.get("path") != WORKFLOW_PATH or r.get("head_sha") != commit or r.get("head_branch") != self.ref:
-            raise Stop("run %d is %s at %s on %s, not this workflow at %s on %s" % (
-                run, r.get("path"), r.get("head_sha"), r.get("head_branch"), commit, self.ref))
+        if r.get("path") != WORKFLOW_PATH or r.get("head_branch") != self.workflow_ref:
+            raise Stop("run %d is %s on %s, not this workflow on %s" % (
+                run, r.get("path"), r.get("head_branch"), self.workflow_ref))
         return r
 
-    def wait_run(self, run: int, commit: str, what: str) -> None:
+    def wait_run(self, run: int, what: str) -> dict:
         said = False
         while True:
-            r = self.check_run(run, commit)
+            r = self.check_run(run)
             if r.get("status") == "completed":
                 if r.get("conclusion") != "success":
                     raise Stop("%s run %d ended %s, https://github.com/%s/actions/runs/%d"
                                % (what, run, r.get("conclusion"), REPO, run))
-                return
+                return r
             if not said:
                 self.w.say("waiting for %s run %d, https://github.com/%s/actions/runs/%d" % (what, run, REPO, run))
                 said = True
             self.w.sleep(30)
 
-    def runs(self, commit: str) -> list:
-        return json.loads(self.w.gh("run", "list", "-R", REPO, "--workflow", WORKFLOW, "--commit", commit,
-                                    "--limit", "50", "--json",
+    def runs(self) -> list:
+        return json.loads(self.w.gh("run", "list", "-R", REPO, "--workflow", WORKFLOW, "--branch",
+                                    self.workflow_ref, "--limit", "100", "--json",
                                     "databaseId,headSha,headBranch,event,status,conclusion,displayTitle"))
 
-    def dispatch(self, commit: str, title: str, *fields: str) -> int:
-        args = ["workflow", "run", WORKFLOW, "-R", REPO, "--ref", self.ref]
+    def dispatch(self, title: str, *fields: str) -> int:
+        args = ["workflow", "run", WORKFLOW, "-R", REPO, "--ref", self.workflow_ref, "-f", "build_ref=" + self.ref]
         for f in fields:
             args += ["-f", f]
         self.w.gh(*args)
         for _ in range(40):
             self.w.sleep(6)
-            for r in self.runs(commit):
-                if r.get("displayTitle") == title and r.get("headSha") == commit:
+            for r in self.runs():
+                if r.get("displayTitle") == title and r.get("headBranch") == self.workflow_ref:
                     return int(r["databaseId"])
         raise Stop("the run started as %r did not show up" % title)
 
@@ -454,15 +470,15 @@ class Signing:
         if state.get("stage_run"):
             run = int(state["stage_run"])
         else:
-            verdict, run = pick_stage_run(self.runs(commit), commit, self.ref)
+            verdict, run = pick_stage_run(self.runs(), self.ref, self.workflow_ref)
             if verdict == "none":
                 nonce = "stage-%s-%s-%d" % (self.version, commit[:12], int(self.w.now()))
-                run = self.dispatch(commit, "Windows package, stage for signing job " + nonce,
-                                    "mode=stage", "job_id=" + nonce)
+                run = self.dispatch(run_title("stage", self.ref, nonce), "mode=stage", "job_id=" + nonce)
                 self.w.say("started stage run %d" % run)
-        self.wait_run(run, commit, "stage")
+        r = self.wait_run(run, "stage")
         if not state.get("stage_run"):
             state["stage_run"] = run
+            state["stage_workflow_commit"] = r.get("head_sha")
             self.save(state)
         return run
 
@@ -607,18 +623,17 @@ class Signing:
     def run(self) -> Path:
         commit = self.resolve()
         state = self.load()
-        if state and (state.get("commit") != commit or state.get("ref") != self.ref):
+        if state and (state.get("commit") != commit or state.get("ref") != self.ref
+                      or state.get("workflow_ref", self.workflow_ref) != self.workflow_ref):
             raise Stop("%s holds a job for %s at %s, and %s is now %s. Move it aside to start again"
                        % (self.dir, state.get("ref"), state.get("commit"), self.ref, commit))
         if not state:
-            state = {"version": self.version, "ref": self.ref, "commit": commit, "rehearsal": self.rehearsal}
+            state = {"version": self.version, "ref": self.ref, "commit": commit, "rehearsal": self.rehearsal,
+                     "workflow_ref": self.workflow_ref}
             self.save(state)
         self.w.say("%s %s at %s" % ("rehearsal of" if self.rehearsal else "signing", self.ref, commit))
         agent = self.check_agent()
         files = fixed_files((AGENT_SOURCE / "files.txt").read_text(encoding="ascii"))
-        listed = self.api("contents/packaging/windows_signing/files.txt?ref=" + commit)
-        if fixed_files(base64.b64decode(listed["content"]).decode("ascii")) != files:
-            raise Stop("the commit's list of files to sign is not this checkout's, which the agent holds")
 
         run = self.stage_run(state, commit)
         unsigned_dir = self.dir / "unsigned"
@@ -645,14 +660,13 @@ class Signing:
                 data = deterministic_zip({rel.replace("\\", "/"): (self.dir / "phase1" / rel.replace("\\", "/")).read_bytes()
                                           for rel in files})
                 self.put_draft(name, commit, data)
-                title = "Windows package, package for signing job " + jid
-                state["package_run"] = self.dispatch(commit, title, "mode=package", "stage_run=%d" % run,
+                state["package_run"] = self.dispatch(run_title("package", self.ref, jid), "mode=package", "stage_run=%d" % run,
                                                      "signed_release=" + name, "signed_sha256=" + sha256(data),
                                                      "job_id=" + jid)
                 state["signed_zip_sha256"] = sha256(data)
                 self.save(state)
                 self.w.say("started package run %d" % state["package_run"])
-            self.wait_run(int(state["package_run"]), commit, "package")
+            state["package_workflow_commit"] = self.wait_run(int(state["package_run"]), "package").get("head_sha")
             shutil.rmtree(package_dir, ignore_errors=True)
             self.w.gh("run", "download", str(state["package_run"]), "-R", REPO, "-n",
                       "PaperPull-signed-stage-package", "-D", str(package_dir))
@@ -683,7 +697,10 @@ class Signing:
         record = {
             "kind": "paperpull-windows-signing-record", "version": self.version, "ref": self.ref,
             "rehearsal": self.rehearsal, "commit": commit, "job_id": jid, "stage_run": run,
-            "package_run": int(state["package_run"]), "signer": {k: self.pin[k] for k in ("thumbprint", "subject", "issuer")},
+            "package_run": int(state["package_run"]), "workflow_ref": self.workflow_ref,
+            "workflow_commits": {"stage": state.get("stage_workflow_commit"),
+                                 "package": state.get("package_workflow_commit")},
+            "signer": {k: self.pin[k] for k in ("thumbprint", "subject", "issuer")},
             "files": digests, "signed": found1, "installer": found2[names["setup"]], "agent": agent,
             "made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.w.now())),
         }
@@ -774,6 +791,9 @@ def main(argv=None) -> int:
     s = sub.add_parser("sign", help="sign a version's Windows package on the signing PC")
     s.add_argument("version")
     s.add_argument("--ref", help="a branch to rehearse on, never released (the tag v<version> otherwise)")
+    s.add_argument("--rehearsal", action="store_true", help="a rehearsal on the tag itself, never released")
+    s.add_argument("--workflow-ref", default="main",
+                   help="the branch whose Windows package workflow runs the build (main)")
     s.add_argument("--retry", action="store_true",
                    help="try a job again that failed in signtool or in the agent, never one with a wrong file")
     i = sub.add_parser("install-agent", help="install packaging/windows_signing on the signing PC")
@@ -802,10 +822,11 @@ def main(argv=None) -> int:
         return 2
     ref = args.ref or "v" + args.version
     if args.ref and args.ref.startswith("v"):
-        print("--ref is for a rehearsal on a branch. A release signs its own tag, with no --ref", file=sys.stderr)
+        print("--ref is for a rehearsal on a branch. A release signs its own tag, with no --ref,"
+              " and --rehearsal rehearses on it", file=sys.stderr)
         return 2
     try:
-        signing = Signing(World(), args.version, ref)
+        signing = Signing(World(), args.version, ref, workflow_ref=args.workflow_ref, rehearsal=args.rehearsal)
         signing.retry = args.retry
         signing.run()
     except StillWaiting as e:
