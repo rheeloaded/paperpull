@@ -56,7 +56,7 @@ $Vocabulary = @(
   'its', 'record', 'bad_job', 'input_changed', 'output_changed', 'signtool_timeout', 'bad_signature', 'error',
   'line', 'probe_timeout', 'timestamp_server', 'certificate_not_found', 'key_unavailable', 'file_in_use',
   'unrecognized', 'exit', 'not_authenticode', 'other_thumbprint', 'other_subject', 'other_issuer',
-  'no_timestamp', 'three', 'times', 'swept', 'raw', 'output', 'left', 'by', 'a', 'run'
+  'no_timestamp', 'other_timestamp', 'three', 'times', 'swept', 'raw', 'output', 'left', 'by', 'a', 'run'
 )
 
 function Test-Word([string]$word) {
@@ -206,7 +206,9 @@ function Add-Signed($status, [string]$dir, $f, [string]$out) {
   $sig = Get-AuthenticodeSignature -LiteralPath $out
   Set-FileRecord $status $f.path ([pscustomobject][ordered]@{
     sha256 = $f.sha256; signed_sha256 = (Get-Sha256 $out)
-    timestamp_by = $sig.TimeStamperCertificate.Subject
+    # A fixed word, not the certificate's own subject. Test-Signed has held
+    # the timestamp's signer to the pin before a file is recorded.
+    timestamp_by = 'certum_timestamp'
   })
   $status.state = 'signing'
   Write-Status $dir $status

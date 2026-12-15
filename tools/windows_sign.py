@@ -330,9 +330,10 @@ def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsa
     held to the tag's commit. A rehearsal's record passes only when its
     branch is named, or for the tag when rehearsal is asked. It must hold
     the signing evidence of the 30 files on the list and of the installer,
-    by the certificate pinned in agent/signer.json, and the installer's own
-    signature is checked again here when cryptography is installed
-    (record["installer_checked"] says whether it was). Raises Stop."""
+    by the certificate pinned in agent/signer.json. The zip must hold
+    exactly those 30 signed files and this version's VERSION, and the
+    installer's own signature is checked again, so without cryptography
+    nothing passes. Raises Stop."""
     ref = ref or "v" + version
     rehearsal = rehearsal or ref != "v" + version
     agent = Path(agent or AGENT_SOURCE)
@@ -376,19 +377,40 @@ def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsa
     _evidence(setup, record.get("installer"), pin)
     if record["installer"]["signed_sha256"] != files[setup]:
         raise Stop("record.json's installer evidence is for another file than %s" % setup)
+    _check_zip(final / names["zip"], version, {name: signed[name]["signed_sha256"] for name in listed})
     try:
         import authenticode
-    except ImportError:
-        record["installer_checked"] = False
-        return record
+    except ImportError as e:
+        raise Stop("the installer's signature cannot be checked without cryptography (%s). Install it for "
+                   "this Python, pip install cryptography, and run this again" % e)
     try:
         found = authenticode.check_signature((final / setup).read_bytes(), pin)
     except authenticode.NotSigned as e:
         raise Stop("%s is not signed as pinned, %s" % (setup, e))
     if found["timestamp"] != record["installer"]["timestamp"]:
         raise Stop("%s carries another timestamp than record.json says" % setup)
-    record["installer_checked"] = True
     return record
+
+
+def _check_zip(path: Path, version: str, signed: dict) -> None:
+    """The portable zip holds each signed file as the record says it was
+    signed, and is this version's."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            if len(set(names)) != len(names):
+                raise Stop("%s holds a name twice" % path.name)
+            members = _zip_members(path, "PaperPull/", False)
+            for rel, digest in signed.items():
+                entry = members.get(rel.replace("\\", "/"))
+                if entry is None:
+                    raise Stop("%s holds no %s" % (path.name, rel))
+                if sha256(z.read(entry)) != digest:
+                    raise Stop("%s in %s is not the file record.json says was signed" % (rel, path.name))
+            if "VERSION" not in members or z.read(members["VERSION"]).decode("utf-8", "replace").strip() != version:
+                raise Stop("%s is not %s by its VERSION" % (path.name, version))
+    except (zipfile.BadZipFile, OSError) as e:
+        raise Stop("%s cannot be read as a zip, %s" % (path.name, e))
 
 
 def deterministic_zip(entries: dict) -> bytes:
@@ -496,7 +518,8 @@ class World:
 def command_words(command: str, windows: bool = os.name == "nt") -> list:
     """The notify command's words. A JSON list is taken as it is. Otherwise
     it is split as this system's shell would, so on Windows a backslash is a
-    backslash and double quotes only group, as cmd has them."""
+    backslash and double quotes group only whole words. A quoted value
+    inside a word, --title="two words", takes the JSON form."""
     if command.lstrip().startswith("["):
         words = json.loads(command)
         if not isinstance(words, list) or not words or not all(isinstance(w, str) for w in words):
@@ -599,12 +622,12 @@ class Signing:
             self.held.add(sha)
         return r
 
-    def wait_run(self, run: int, what: str) -> dict:
+    def wait_run(self, run: int, what: str, any_end: bool = False) -> dict:
         said = False
         while True:
             r = self.check_run(run)
             if r.get("status") == "completed":
-                if r.get("conclusion") != "success":
+                if r.get("conclusion") != "success" and not any_end:
                     raise Stop("%s run %d ended %s, https://github.com/%s/actions/runs/%d"
                                % (what, run, r.get("conclusion"), REPO, run))
                 return r
@@ -826,6 +849,40 @@ class Signing:
                 raise Stop("%s is a published release, and is never touched" % name)
             self.w.gh("api", "-X", "DELETE", "repos/%s/releases/%d" % (REPO, r["id"]))
 
+    def package_run(self, state: dict, name: str, commit: str, jid: str, run: int, files: list) -> dict:
+        """The package run that built from the signed files, waited for.
+        Its number is saved as soon as it starts, so a command run again
+        waits for the same one."""
+        retried = False
+        while True:
+            if not state.get("package_run"):
+                data = deterministic_zip({rel.replace("\\", "/"): (self.dir / "phase1" / rel.replace("\\", "/")).read_bytes()
+                                          for rel in files})
+                self.put_draft(name, commit, data)
+                state["package_run"] = self.dispatch("package", jid, "stage_run=%d" % run,
+                                                     "signed_release=" + name, "signed_sha256=" + sha256(data))
+                state["signed_zip_sha256"] = sha256(data)
+                self.save(state)
+                self.w.say("started package run %d" % state["package_run"])
+            package_run = int(state["package_run"])
+            ended = self.wait_run(package_run, "package", any_end=True)
+            if ended.get("conclusion") == "success":
+                return ended
+            # A runner that failed or was cancelled leaves nothing to
+            # take. With --retry, once, a new package run is started from
+            # the same checked stage and signed files, under its own run
+            # number, so its phase 2 is a job of its own.
+            why = "package run %d ended %s, https://github.com/%s/actions/runs/%d" % (
+                package_run, ended.get("conclusion"), REPO, package_run)
+            if not self.retry or retried:
+                raise Stop(why + (". Run this again with --retry to start a new package run from the same "
+                                  "stage and signed files" if not self.retry else ""))
+            retried = True
+            self.w.say(why + ". Starting a new one from the same stage and signed files")
+            for key in ("package_run", "signed_zip_sha256", "package_workflow_commit"):
+                state.pop(key, None)
+            self.save(state)
+
     # the whole job -------------------------------------------------------------
 
     def run(self) -> Path:
@@ -865,16 +922,8 @@ class Signing:
         name = draft_name(self.version, run, self.rehearsal)
         package_dir = self.dir / "package"
         if not state.get("package_checked"):
-            if not state.get("package_run"):
-                data = deterministic_zip({rel.replace("\\", "/"): (self.dir / "phase1" / rel.replace("\\", "/")).read_bytes()
-                                          for rel in files})
-                self.put_draft(name, commit, data)
-                state["package_run"] = self.dispatch("package", jid, "stage_run=%d" % run,
-                                                     "signed_release=" + name, "signed_sha256=" + sha256(data))
-                state["signed_zip_sha256"] = sha256(data)
-                self.save(state)
-                self.w.say("started package run %d" % state["package_run"])
-            state["package_workflow_commit"] = self.wait_run(int(state["package_run"]), "package").get("head_sha")
+            ended = self.package_run(state, name, commit, jid, run, files)
+            state["package_workflow_commit"] = ended.get("head_sha")
             shutil.rmtree(package_dir, ignore_errors=True)
             self.w.gh("run", "download", str(state["package_run"]), "-R", REPO, "-n",
                       "PaperPull-signed-stage-package", "-D", str(package_dir))
@@ -945,6 +994,51 @@ def _remote(command: str, timeout: int = 300) -> subprocess.CompletedProcess:
                           text=True, timeout=timeout)
 
 
+def redact(text: str, private: dict) -> str:
+    """text with the signing PC's own folders and names, as private gives
+    them ({"USERPROFILE": "C:\\Users\\me", ...}), and this machine's home
+    put as placeholders. Any other Windows profile path is put as one too."""
+    pairs = []
+    for key in ("LOCALAPPDATA", "USERPROFILE"):
+        value = (private.get(key) or "").strip()
+        if len(value) > 3:
+            pairs += [(value, "%" + key + "%"), (value.replace("\\", "/"), "%" + key + "%")]
+    home = str(Path.home())
+    if len(home) > 1:
+        pairs.append((home, "~"))
+    for key, holder in (("COMPUTERNAME", "<computer>"), ("USERDOMAIN", "<computer>"), ("USERNAME", "<account>")):
+        value = (private.get(key) or "").strip()
+        if len(value) > 1 and "%" not in value:
+            pairs.append((value, holder))
+    # Longest first, so a computer name holding the account's is put whole.
+    for value, holder in sorted(pairs, key=lambda p: -len(p[0])):
+        text = re.sub(re.escape(value), lambda _: holder, text, flags=re.I)
+    return re.sub(r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|]+", "%USERPROFILE%", text)
+
+
+def _private() -> dict:
+    """The signing PC's folders and names, only to keep them out of what is
+    printed. Empty when it does not say."""
+    keys = ("USERPROFILE", "LOCALAPPDATA", "USERNAME", "COMPUTERNAME", "USERDOMAIN")
+    try:
+        said = _remote("echo " + ";".join("%" + k + "%" for k in keys), timeout=60).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    values = said.split(";")
+    return dict(zip(keys, values)) if len(values) == len(keys) else {}
+
+
+def _show(done: subprocess.CompletedProcess, private: dict) -> None:
+    """What a script on the signing PC said, with what names the PC or its
+    account put as placeholders, or only its exit code when the PC's names
+    could not be read."""
+    if not private:
+        print("the signing PC's script exited %d. Its own words are not shown, since its names could not be "
+              "read to keep them out" % done.returncode)
+        return
+    print(redact((done.stdout + done.stderr).strip(), private))
+
+
 def install_agent(commit: str) -> int:
     """Copies packaging/windows_signing at a commit to the signing PC and
     has install.ps1 check and install it."""
@@ -971,7 +1065,7 @@ def install_agent(commit: str) -> int:
                        r'"%LOCALAPPDATA%\PaperPull-Signing\agent-incoming\install.ps1" '
                        r'-Source "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming" '
                        r'-Hashes "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming.sha256"')
-        print((done.stdout + done.stderr).strip())
+        _show(done, _private())
         _remote(r'rmdir /s /q "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming" & '
                 r'del "%LOCALAPPDATA%\PaperPull-Signing\agent-incoming.sha256"')
         return done.returncode
@@ -986,11 +1080,11 @@ def test_agent() -> int:
             r'"%LOCALAPPDATA%\PaperPull-Signing\agent-tests"')
     for name in ("test_validation.ps1", "test_sign_loop.ps1", "job_cases.json"):
         _scp(tests / name, "AppData/Local/PaperPull-Signing/agent-tests/")
-    code = 0
+    code, private = 0, _private()
     for script in ("test_validation.ps1", "test_sign_loop.ps1"):
         done = _remote(r'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '
                        '"%LOCALAPPDATA%\\PaperPull-Signing\\agent-tests\\' + script + '"')
-        print((done.stdout + done.stderr).strip())
+        _show(done, private)
         code = code or done.returncode
     return code
 
@@ -1010,7 +1104,8 @@ def main(argv=None) -> int:
                    help="a command run, once with a one-line message as its last argument, when the job "
                         "starts waiting for SimplySign and when it stops (PAPERPULL_SIGN_NOTIFY)")
     s.add_argument("--retry", action="store_true",
-                   help="try a job again that failed in signtool or in the agent, never one with a wrong file")
+                   help="try a job again that failed in signtool or in the agent, never one with a wrong file, "
+                        "and start a new package run when the saved one failed or was cancelled")
     i = sub.add_parser("install-agent", help="install packaging/windows_signing on the signing PC")
     i.add_argument("--commit", default="HEAD")
     sub.add_parser("test-agent", help="run the agent's job check against the shared cases on the signing PC")
@@ -1022,13 +1117,10 @@ def main(argv=None) -> int:
 
     if args.command == "check-record":
         try:
-            record = check_record(Path(args.folder), args.version, args.commit)
+            check_record(Path(args.folder), args.version, args.commit)
         except Stop as e:
             print(str(e), file=sys.stderr)
             return 1
-        if not record["installer_checked"]:
-            print("cryptography is not installed for this Python, so the installer's signature was taken "
-                  "from the record and not checked again", file=sys.stderr)
         return 0
     if args.command == "install-agent":
         return install_agent(args.commit)

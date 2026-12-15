@@ -298,3 +298,13 @@ def test_a_timeout_or_any_other_error_after_an_upload_says_what_is_public(tmp_pa
     names = sorted(a["name"] for a in gh.release["assets"])
     assert names.count("PaperPull-0.74.0-setup.exe") == 1 and names.count("PaperPull-0.74.0.zip") == 1
     assert gh.release["body"] == rw.windows_notes(SHORTLY.format(v="0.74.0"), "0.74.0")
+
+
+def test_a_windows_bullet_outside_downloads_does_not_stand_for_the_download_lines():
+    notes = ("Five new apps.\n\n## Troubleshooting\n\n- **Windows**, if SmartScreen warns, choose More info.\n\n"
+             "## Downloads\n\n- **Mac**, x\n\n## Checksums\n\n- **Windows** files are listed above.\n")
+    new = rw.windows_notes(notes, "0.74.0")
+    downloads = new.split("## Downloads", 1)[1].split("## Checksums", 1)[0]
+    assert all(line in downloads for line in rw.windows_lines("0.74.0")), new
+    assert new.count("- **Windows**, if SmartScreen warns") == 1
+    assert rw.windows_notes(new, "0.74.0") == new, "running it again changes nothing"

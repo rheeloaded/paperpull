@@ -83,7 +83,12 @@ def windows_notes(notes: str, version: str) -> str:
     heading = DOWNLOADS.search(text)
     if heading is None:
         raise Refused("the notes have no Downloads section, so where the Windows lines go is not clear")
-    if not downloads and "- **Windows**" not in text:
+    # Windows lines are looked for in the Downloads section alone, up to the
+    # next heading, so a Windows bullet under Troubleshooting is not one.
+    after = text[heading.end():]
+    following = re.search(r"^#{1,2} ", after, re.M)
+    section = after[:following.start()] if following else after
+    if not downloads and not re.search(r"^- \*\*Windows", section, re.M):
         head, rest = text[:heading.end()], text[heading.end():]
         body = rest.lstrip("\n")
         text = head + "\n\n" + "\n".join(windows_lines(version)) + "\n" + body

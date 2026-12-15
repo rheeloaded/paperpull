@@ -126,6 +126,8 @@ NOT_A_DOCUMENT = {
         "a Windows release's own package from its own workflow run, never a provider's document",
     ("tools/windows_sign.py", "check_package", "zip"):
         "a Windows release's own package from its own workflow run, never a provider's document",
+    ("tools/windows_sign.py", "_check_zip", "zip"):
+        "a Windows release's own signed zip, held to its signing record, never a provider's document",
     ("tools/windows_sign.py", "deterministic_zip", "zip"):
         "a signing job being written for the signing PC, nothing read in",
     ("tools/windows_sign.py", "resolve", "decode"):

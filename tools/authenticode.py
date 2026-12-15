@@ -387,6 +387,10 @@ def read_signature(signed: bytes) -> dict:
     _, _, at, size = pe_layout(signed)
     if not size:
         raise NotSigned("the file carries no signature")
+    # The digest stops where the table starts, so anything after the table
+    # would be unsigned. The table, its alignment zeros included, is last.
+    if at + size != len(signed) or at % 8:
+        raise NotSigned("the certificate table is not where signtool puts it, at the end")
     table = signed[at:at + size]
     length, revision, kind = _u32(table, 0), _u16(table, 4), _u16(table, 6)
     if revision != 0x0200 or kind != 0x0002 or not 8 < length <= size or size - length >= 8:

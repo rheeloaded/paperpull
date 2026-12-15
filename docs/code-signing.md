@@ -235,8 +235,10 @@ any other certificate, a file that is not the one that was sent, or one
 without a timestamp stops the job with code 1, and it is not retried.
 Running `sign` again for the same version always carries on with the same
 commit and the same stage run, and never signs a file twice that came back
-signed and checked. To start over, move `.release/windows-signing/<version>`
-aside.
+signed and checked. If the package run failed or was cancelled, `sign`
+says so, and `sign --retry` starts one new package run from the same
+checked stage and signed files. To start over, move
+`.release/windows-signing/<version>` aside.
 
 To hear of a wait away from the screen, give a notifier:
 
@@ -247,11 +249,18 @@ starts waiting for SimplySign, and once when it stops with code 1 or 3,
 with a one-line message added as its last argument. The command is split
 into words as this system's shell would split them (on Windows, double
 quotes group and backslashes stay), or given as a JSON list of words, and
-run with no shell, so nothing in the message is ever run. A notifier that fails is said and otherwise
+run with no shell, so nothing in the message is ever run. On Windows only
+whole words may be quoted. A command with a quoted value inside a word,
+such as `--title="two words"`, must be given as a JSON list,
+`["notify.exe", "--title=two words"]`. A notifier that fails is said and otherwise
 ignored.
 
 The signing PC's `sign.log` and each job's `status.json` hold fixed words
-only: codes, job ids and the names on the list of files. signtool's own
+only: codes, job ids and the names on the list of files. The timestamp's
+signer is held to the pin and written as `certum_timestamp`, never as its
+certificate's own subject. `install-agent` and `test-agent` print what the
+PC's scripts say with its folders, account and computer names put as
+placeholders, or only their exit code. signtool's own
 output, which names full paths, is read into a code and deleted, and a run
 that was stopped has what it left swept away when the task next starts.
 
@@ -272,8 +281,11 @@ Without a record for the tag's commit, `tools/release.sh` publishes
 nothing and says to sign first. It never falls back to the Windows
 package run of the tag, which is unsigned now. The record must hold the
 signer, timestamp and SHA-256 of each of the 30 files and of the
-installer, by the pinned certificate, and the installer's own signature
-is checked again from its bytes before it is taken. A suffixed version is
+installer, by the pinned certificate. The zip must hold exactly the
+signed files the record names and the version's own `VERSION`, and the
+installer's own signature is checked again from its bytes before it is
+taken, so the Python that runs `tools/release.sh` needs `cryptography`,
+and without it nothing is published. A suffixed version is
 refused unless `--prerelease` is given, since without it the release
 would go out as a stable one with no Windows files.
 

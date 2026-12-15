@@ -483,6 +483,17 @@ def test_the_certificate_table_holds_one_signature_and_only_zeros_after_it(keys)
         authenticode.read_signature(_table_grown(signed, b"JUNKJUNK", into_length=True))
 
 
+def test_bytes_after_the_certificate_table_are_refused_without_the_unsigned_file(keys):
+    """check_signature has only the signed file, so it alone must see that
+    nothing the digest skips was added after the table."""
+    plain = _program()
+    signed = sign(keys, plain)
+    assert authenticode.check_signature(signed, keys.pin)
+    for extra in (b"\0" * 8, b"\0", b"tail", b"\0" * 4096):
+        with pytest.raises(authenticode.NotSigned, match="at the end"):
+            authenticode.check_signature(signed + extra, keys.pin)
+
+
 def test_the_real_signer_json_pins_certums_root_key():
     pin = json.loads((REPO / "packaging" / "windows_signing" / "signer.json").read_text(encoding="utf-8"))
     assert pin["timestamp_root"].startswith("CN=Certum Trusted Network CA 2, ")
@@ -619,7 +630,7 @@ def _evidence(keys, unsigned, signed):
     return dict(found, sha256=hashlib.sha256(unsigned).hexdigest(), signed_sha256=hashlib.sha256(signed).hexdigest())
 
 
-def _record(final, version="0.78.0", commit=COMMIT, **over):
+def _record(final, version="0.78.0", commit=COMMIT, zip_entries=None, **over):
     """What windows_sign.py leaves in final, its installer signed with the
     test keys, as check_record with agent_dir's pin takes it."""
     keys = shared_keys()
@@ -627,14 +638,18 @@ def _record(final, version="0.78.0", commit=COMMIT, **over):
     names = windows_sign.windows_files(version)
     plain = _program(b"installer " + version.encode())
     setup = sign(keys, plain)
+    one = _program(b"one of the thirty")
+    one_signed = sign(keys, one)
+    evidence = _evidence(keys, one, one_signed)
+    entries = {"PaperPull/" + name.replace("\\", "/"): one_signed for name in FILES}
+    entries.update({"PaperPull/VERSION": (version + "\n").encode(), "PaperPull/README.md": b"readme"})
+    entries.update(zip_entries or {})
     (final / names["setup"]).write_bytes(setup)
-    (final / names["zip"]).write_bytes(names["zip"].encode())
+    (final / names["zip"]).write_bytes(windows_sign.deterministic_zip(entries))
     (final / names["msix"]).write_bytes(names["msix"].encode())
     files = {n: windows_sign.sha256_file(final / n) for n in names.values()}
     (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (files[n], n) for n in sorted(files)),
                                           encoding="ascii")
-    one = _program(b"one of the thirty")
-    evidence = _evidence(keys, one, sign(keys, one))
     record = {"kind": "paperpull-windows-signing-record", "version": version, "ref": "v" + version,
               "rehearsal": False, "commit": commit, "files": files,
               "signer": {k: keys.pin[k] for k in ("thumbprint", "subject", "issuer")},
@@ -850,7 +865,7 @@ def test_a_record_without_its_signing_evidence_is_refused(tmp_path):
     who signed the 30 files and the installer, and the installer itself is
     checked again."""
     good = _record(tmp_path / "good")
-    assert _check_record(tmp_path / "good", "0.78.0", COMMIT)["installer_checked"] is True
+    assert _check_record(tmp_path / "good", "0.78.0", COMMIT)["installer"]["signed_sha256"]
     cases = [
         ({"signer": None}, "names no signer"),
         ({"signer": dict(good["signer"], thumbprint="0" * 40)}, "names no signer"),
@@ -869,6 +884,58 @@ def test_a_record_without_its_signing_evidence_is_refused(tmp_path):
         _record(final, **over)
         with pytest.raises(windows_sign.Stop, match=says):
             _check_record(final, "0.78.0", COMMIT)
+
+
+def test_a_zip_that_does_not_hold_the_signed_files_is_refused(tmp_path):
+    """The zip's own hash matches the record, but what is in it is not
+    what the evidence says was signed, or not this version."""
+    cases = [
+        ({"PaperPull/PaperPull.exe": _program(b"unsigned")}, "PaperPull.exe in PaperPull-0.78.0.zip is not the file"),
+        ({"PaperPull/VERSION": b"0.77.0\n"}, "not 0.78.0 by its VERSION"),
+    ]
+    for i, (entries, says) in enumerate(cases):
+        final = tmp_path / str(i) / "final"
+        _record(final, zip_entries=entries)
+        with pytest.raises(windows_sign.Stop, match=says):
+            _check_record(final, "0.78.0", COMMIT)
+    final = tmp_path / "missing" / "final"
+    _record(final)
+    good = zipfile.ZipFile(final / "PaperPull-0.78.0.zip")
+    kept = {n: good.read(n) for n in good.namelist() if not n.endswith("python.exe")}
+    good.close()
+    _rewrite(final, "PaperPull-0.78.0.zip", windows_sign.deterministic_zip(kept))
+    with pytest.raises(windows_sign.Stop, match="holds no python"):
+        _check_record(final, "0.78.0", COMMIT)
+    final = tmp_path / "text" / "final"
+    _record(final)
+    _rewrite(final, "PaperPull-0.78.0.zip", b"PaperPull-0.78.0.zip")
+    with pytest.raises(windows_sign.Stop, match="cannot be read as a zip"):
+        _check_record(final, "0.78.0", COMMIT)
+
+
+def _rewrite(final, name, data):
+    """One file of final replaced, and the record and SHA256SUMS.txt made
+    to agree with it, as someone covering their tracks would."""
+    (final / name).write_bytes(data)
+    record = json.loads((final / "record.json").read_text())
+    record["files"][name] = hashlib.sha256(data).hexdigest()
+    if name.endswith("setup.exe"):
+        record["installer"]["signed_sha256"] = record["files"][name]
+    (final / "record.json").write_text(json.dumps(record), encoding="utf-8")
+    (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (record["files"][n], n)
+                                                  for n in sorted(record["files"])), encoding="ascii")
+
+
+def test_without_cryptography_no_record_passes(tmp_path, monkeypatch, capsys):
+    """The installer's signature cannot be checked again, so release.sh and
+    release_windows.py, which both ask check_record, publish nothing."""
+    _record(tmp_path / "final")
+    monkeypatch.setitem(sys.modules, "authenticode", None)
+    with pytest.raises(windows_sign.Stop, match="cannot be checked without cryptography"):
+        _check_record(tmp_path / "final", "0.78.0", COMMIT)
+    monkeypatch.setattr(windows_sign, "AGENT_SOURCE", agent_dir(tmp_path / "agent"))
+    assert windows_sign.main(["check-record", "0.78.0", COMMIT, str(tmp_path / "final")]) == 1
+    assert "pip install cryptography" in capsys.readouterr().err
 
 
 def test_an_installer_that_is_not_signed_as_pinned_is_refused_whatever_the_record_says(tmp_path):
@@ -1078,6 +1145,65 @@ def test_a_new_stage_with_no_files_to_sign_stops_and_keeps_nothing(tmp_path):
     assert "stage_run" not in state and not (s.dir / "unsigned").exists()
 
 
+class FakeReleases(FakeGitHub):
+    """FakeGitHub with the draft releases the package run is handed."""
+
+    def gh(self, *args, timeout=600):
+        if args[0] == "api" and "/releases?" in args[-1]:
+            self.gh_calls.append(list(args))
+            return "[]"
+        if args[:2] == ("release", "create"):
+            self.gh_calls.append(list(args))
+            return ""
+        return super().gh(*args, timeout=timeout)
+
+
+def _package_scene(tmp_path, retry):
+    """A saved package run, 40, that a runner cancelled."""
+    world = FakeReleases({40: _api_run(conclusion="cancelled")})
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path)
+    s.retry = retry
+    (s.dir / "phase1").mkdir(parents=True)
+    (s.dir / "phase1" / "PaperPull.exe").write_bytes(b"signed")
+    state = {"package_run": 40, "signed_zip_sha256": "0" * 64}
+    s.save(state)
+    return world, s, state
+
+
+def test_a_package_run_that_failed_is_said_and_started_again_only_on_retry(tmp_path):
+    world, s, state = _package_scene(tmp_path, retry=False)
+    with pytest.raises(windows_sign.Stop, match="package run 40 ended cancelled.*--retry"):
+        s.package_run(state, "signing-x", COMMIT, "release-job", RUN, ["PaperPull.exe"])
+    assert state["package_run"] == 40 and not any(c[:2] == ["workflow", "run"] for c in world.gh_calls)
+
+    world, s, state = _package_scene(tmp_path / "retry", retry=True)
+    ended = s.package_run(state, "signing-x", COMMIT, "release-job", RUN, ["PaperPull.exe"])
+    assert ended["conclusion"] == "success" and state["package_run"] == 901
+    assert json.loads((s.dir / "state.json").read_text())["package_run"] == 901, "the new run is saved"
+    starts = [c for c in world.gh_calls if c[:2] == ["workflow", "run"]]
+    assert len(starts) == 1 and "mode=package" in starts[0] and "stage_run=%d" % RUN in starts[0]
+    assert any(c[:2] == ["release", "create"] for c in world.gh_calls), "the signed files are handed over again"
+    assert any(line.startswith("package run 40 ended cancelled") and "Starting a new one" in line
+               for line in world.said)
+
+
+def test_a_retried_package_run_that_fails_again_stops(tmp_path):
+    world, s, state = _package_scene(tmp_path, retry=True)
+    world.next_run = 40 - 1
+    world.run_info[40] = _api_run(conclusion="failure")
+    real = world.gh
+
+    def again(*args, timeout=600):
+        out = real(*args, timeout=timeout)
+        if args[:2] == ("workflow", "run"):
+            world.run_info[world.next_run] = _api_run(conclusion="failure")
+        return out
+    world.gh = again
+    with pytest.raises(windows_sign.Stop, match="ended failure"):
+        s.package_run(state, "signing-x", COMMIT, "release-job", RUN, ["PaperPull.exe"])
+    assert len([c for c in world.gh_calls if c[:2] == ["workflow", "run"]]) == 1, "retried once only"
+
+
 def test_a_new_stage_that_still_built_another_commit_stops_and_keeps_nothing(tmp_path):
     world = FakeGitHub({}, built={901: "f" * 40, 902: "f" * 40})
     s = windows_sign.Signing(world, "0.78.0", "some-branch", root=tmp_path)
@@ -1257,6 +1383,13 @@ def test_a_notify_command_on_windows_keeps_its_backslashes():
         r"C:\Program Files\Python\python.exe", r"C:\Users\me\notify.py", "two words"]
     assert windows_sign.command_words("notify-send 'Paper Pull'", windows=False) == ["notify-send", "Paper Pull"]
     assert windows_sign.command_words(r'["C:\\a b\\n.exe", "x"]', windows=False) == [r"C:\a b\n.exe", "x"]
+    # A quoted value inside a word is not split as cmd's programs would read
+    # it, which is why the docs send such a command to the JSON form.
+    embedded = r'notify.exe --title="two words"'
+    assert windows_sign.command_words(embedded, windows=True) != ["notify.exe", "--title=two words"]
+    assert windows_sign.command_words('["notify.exe", "--title=two words"]', windows=True) == [
+        "notify.exe", "--title=two words"]
+    assert "must be given as a JSON list" in (REPO / "docs" / "code-signing.md").read_text(encoding="utf-8")
     for bad in ("[]", '["a", 1]', "[1"):
         with pytest.raises(ValueError):
             windows_sign.command_words(bad)
@@ -1272,3 +1405,21 @@ def test_main_tells_the_notify_command_when_the_job_stops(tmp_path, monkeypatch)
     monkeypatch.setenv("PAPERPULL_SIGN_NOTIFY", "notify-me")
     assert windows_sign.main(["sign", "0.78.0", "--ref", "some-branch"]) == 1
     assert heard == ["PaperPull Windows signing 0.78.0: stopped, the stage failed"]
+
+
+def test_what_the_signing_pc_says_is_shown_without_its_folders_or_names(monkeypatch, capsys):
+    private = {"USERPROFILE": r"C:\Users\pat", "LOCALAPPDATA": r"C:\Users\pat\AppData\Local",
+               "USERNAME": "pat", "COMPUTERNAME": "PAT-LAPTOP", "USERDOMAIN": "PAT-LAPTOP"}
+    said = (r"At C:\Users\pat\AppData\Local\PaperPull-Signing\agent-incoming\install.ps1:12 char:3"
+            "\nRegister-ScheduledTask, access denied for PAT-LAPTOP\\pat, also c:/users/pat/x and "
+            r"C:\Users\someone\y and %s/src" % Path.home())
+    shown = windows_sign.redact(said, private)
+    assert "pat" not in shown.lower() and "someone" not in shown and str(Path.home()) not in shown
+    assert r"%LOCALAPPDATA%\PaperPull-Signing\agent-incoming\install.ps1:12" in shown
+    assert r"<computer>\<account>" in shown and "~/src" in shown
+    done = subprocess.CompletedProcess([], 1, stdout="", stderr=said)
+    windows_sign._show(done, private)
+    assert "pat" not in capsys.readouterr().out.lower()
+    windows_sign._show(done, {})
+    out = capsys.readouterr().out
+    assert "exited 1" in out and "Users" not in out

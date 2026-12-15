@@ -94,6 +94,9 @@ function Test-Signed([string]$path) {
   if ($cert.Subject -cne $Pin.subject) { return 'other_subject' }
   if ($cert.Issuer -cne $Pin.issuer) { return 'other_issuer' }
   if (-not $sig.TimeStamperCertificate) { return 'no_timestamp' }
+  if (-not ([string]$sig.TimeStamperCertificate.Subject).EndsWith([string]$Pin.timestamp_subject_end, [StringComparison]::Ordinal)) {
+    return 'other_timestamp'
+  }
   return $null
 }
 
