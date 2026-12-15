@@ -282,18 +282,19 @@ def check_package(folder: Path, version: str, signed: dict) -> dict:
     return sums
 
 
-def check_record(final: Path, version: str, commit: str, ref: str = "") -> dict:
+def check_record(final: Path, version: str, commit: str, ref: str = "", rehearsal: bool = False) -> dict:
     """The signing record tools/release.sh takes the Windows files from,
     held to the tag's commit. A rehearsal's record passes only when its
-    branch is named. Raises Stop."""
+    branch is named, or for the tag when rehearsal is asked. Raises Stop."""
     ref = ref or "v" + version
+    rehearsal = rehearsal or ref != "v" + version
     try:
         record = read_json(final / "record.json")
     except (OSError, ValueError):
         raise Stop("no readable record.json in %s" % final)
     if record.get("kind") != "paperpull-windows-signing-record":
         raise Stop("record.json is not a signing record")
-    if record.get("rehearsal") is not (ref != "v" + version) or record.get("ref") != ref \
+    if record.get("rehearsal") is not rehearsal or record.get("ref") != ref \
             or record.get("version") != version:
         raise Stop("record.json is for %s at %s%s, not %s at %s" % (
             record.get("version"), record.get("ref"), ", a rehearsal" if record.get("rehearsal") else "",
@@ -705,7 +706,7 @@ class Signing:
             "made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.w.now())),
         }
         write_json(final / "record.json", record)
-        check_record(final, self.version, commit, self.ref)
+        check_record(final, self.version, commit, self.ref, self.rehearsal)
         self.w.say("done. %s" % final)
         for n in sorted(digests):
             self.w.say("  %s  %s" % (digests[n], n))

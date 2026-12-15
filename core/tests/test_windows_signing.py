@@ -508,6 +508,12 @@ def test_a_record_is_taken_only_for_its_tags_commit(tmp_path):
     with pytest.raises(windows_sign.Stop, match="a rehearsal"):
         windows_sign.check_record(tmp_path / "rehearsal", "0.78.0", COMMIT)
     windows_sign.check_record(tmp_path / "rehearsal", "0.78.0", COMMIT, "some-branch")
+    _record(tmp_path / "tag-rehearsal", ref="v0.78.0", rehearsal=True)
+    with pytest.raises(windows_sign.Stop, match="a rehearsal"):
+        windows_sign.check_record(tmp_path / "tag-rehearsal", "0.78.0", COMMIT)
+    windows_sign.check_record(tmp_path / "tag-rehearsal", "0.78.0", COMMIT, rehearsal=True)
+    with pytest.raises(windows_sign.Stop, match="0.78.0 at v0.78.0, not"):
+        windows_sign.check_record(tmp_path / "good", "0.78.0", COMMIT, rehearsal=True)
     _record(tmp_path / "changed")
     (tmp_path / "changed" / "PaperPull-0.78.0.zip").write_bytes(b"another zip")
     with pytest.raises(windows_sign.Stop, match="not the file record.json names"):
