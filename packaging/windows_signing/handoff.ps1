@@ -1,4 +1,6 @@
-# The one way in to the signing PC, for tools/windows_sign.py over SSH.
+# The one way in to the signing PC, for tools/windows_sign.py over SSH,
+# through handoff.cmd, which stores standard input in a file first and names
+# it with -StdinFile.
 #
 #     handoff.ps1 submit <job id> <phase>   a job archive, base64, on standard input
 #     handoff.ps1 status <job id> <phase>
@@ -16,7 +18,7 @@
 # Run as an SSH key's forced command, it is given no arguments and reads them
 # from SSH_ORIGINAL_COMMAND, the command the orchestrator asked for, so the
 # key can run this and nothing else.
-param([string]$Verb = '', [string]$Id = '', [string]$Phase = '')
+param([string]$Verb = '', [string]$Id = '', [string]$Phase = '', [string]$StdinFile = '')
 
 $AgentDir = $PSScriptRoot
 . (Join-Path $AgentDir 'common.ps1')
@@ -31,7 +33,7 @@ function Answer($object, [int]$code = 0) {
 function Refuse([string]$why) { Answer ([ordered]@{ error = $why }) 2 }
 
 if (-not $Verb -and $env:SSH_ORIGINAL_COMMAND) {
-  $asked = $env:SSH_ORIGINAL_COMMAND -replace '^.*handoff\.ps1"?\s*', ''
+  $asked = $env:SSH_ORIGINAL_COMMAND -replace '^.*handoff\.(cmd|ps1)"?\s*', ''
   $words = @($asked.Trim() -split '\s+' | Where-Object { $_ })
   if ($words.Count -gt 3) { Refuse 'too many words in the command' }
   if ($words.Count -gt 0) { $Verb = $words[0] }
@@ -133,7 +135,11 @@ switch ($Verb) {
   }
 
   'submit' {
-    $text = [Console]::In.ReadToEnd()
+    $inbox = Join-Path $Root 'inbox'
+    if (-not $StdinFile -or (Split-Path -Parent $StdinFile) -ne $inbox -or -not (Test-Path -LiteralPath $StdinFile)) {
+      Refuse 'no standard input came through handoff.cmd'
+    }
+    $text = [IO.File]::ReadAllText($StdinFile)
     if ($text.Length -gt ($MaxArchive / 3 * 4 + 16)) { Refuse 'the archive is too large' }
     try { $bytes = [Convert]::FromBase64String($text.Trim()) } catch { Refuse 'the archive is not base64' }
     Add-Type -AssemblyName System.IO.Compression

@@ -15,6 +15,13 @@
 # included, it stops and names it, and nothing is published.
 # tools/release_runs.py decides which run each workflow may give.
 #
+# Windows is signed on the maintainer's signing PC by tools/windows_sign.py,
+# which leaves the signed files with its record in
+# .release/windows-signing/<version>/final. When that record is there, the
+# Windows files come from it and not from a Windows package run, once the
+# record is checked to be for exactly the tag's commit, every file against
+# it, and it stops on a record for any other commit.
+#
 # Beside the packages it puts PaperPull Server's setup files, compose.yaml
 # and the security profile from the tag itself, as one zip, gives every file
 # a label that says what it is for, and ends the notes with a Downloads
@@ -109,6 +116,7 @@ pypath() {
 }
 ASSETS_PY="$(pypath "$HERE/tools/release_assets.py")"
 RUNS_PY="$(pypath "$HERE/tools/release_runs.py")"
+SIGN_PY="$(pypath "$HERE/tools/windows_sign.py")"
 
 # The tag a release is made from is GitHub's, so a tag moved here and not
 # pushed, or pushed again from another commit, would publish one commit's
@@ -138,10 +146,24 @@ take_run() {
   printf '%s' "$verdict"
 }
 
+SIGNED="$HERE/.release/windows-signing/$VERSION/final"
+PACKAGES=("Windows package" "macOS package")
+if [ -f "$SIGNED/record.json" ]; then
+  "$PY" "$SIGN_PY" check-record "$VERSION" "$SHA" "$(pypath "$SIGNED")" \
+    || { echo "the Windows signing record in $SIGNED is not $TAG's, so nothing was published" >&2; exit 1; }
+  PACKAGES=("macOS package")
+fi
+
 echo "waiting for the Tests run and the package runs on $TAG ($SHA) ..."
 id="$(take_run "Tests")" || { echo "stopped before anything was downloaded or published" >&2; exit 1; }
 echo "  Tests run $id: success"
-for name in "Windows package" "macOS package"; do
+if [ "${#PACKAGES[@]}" = 1 ]; then
+  rm -rf "$WORK/Windows package"; mkdir -p "$WORK/Windows package/signed"
+  cp "$SIGNED/PaperPull-$VERSION-setup.exe" "$SIGNED/PaperPull-$VERSION.zip" "$SIGNED/SHA256SUMS.txt" \
+     "$WORK/Windows package/signed/"
+  echo "  Windows: signed on the signing PC, record checked for $SHA"
+fi
+for name in "${PACKAGES[@]}"; do
   id="$(take_run "$name")" || { echo "stopped before anything was published" >&2; exit 1; }
   echo "  $name run $id: success"
   rm -rf "$WORK/$name"; mkdir -p "$WORK/$name"

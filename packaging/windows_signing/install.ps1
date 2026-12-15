@@ -16,7 +16,7 @@ param([Parameter(Mandatory = $true)][string]$Source,
       [Parameter(Mandatory = $true)][string]$Hashes)
 
 $ErrorActionPreference = 'Stop'
-$Names = @('common.ps1', 'handoff.ps1', 'sign.ps1', 'install.ps1', 'files.txt', 'signer.json')
+$Names = @('common.ps1', 'handoff.cmd', 'handoff.ps1', 'sign.ps1', 'install.ps1', 'files.txt', 'signer.json')
 $Root = Join-Path $env:LOCALAPPDATA 'PaperPull-Signing'
 $Agent = Join-Path $Root 'agent'
 
@@ -27,7 +27,7 @@ function Get-Sha256([string]$path) {
 $want = [ordered]@{}
 foreach ($line in Get-Content -LiteralPath $Hashes) {
   if (-not $line) { continue }
-  if ($line -cnotmatch '^([0-9a-f]{64})  ([a-z]+\.(ps1|txt|json))\z') { throw "not a hash line: $line" }
+  if ($line -cnotmatch '^([0-9a-f]{64})  ([a-z]+\.(ps1|cmd|txt|json))\z') { throw "not a hash line: $line" }
   $want[$Matches[2]] = $Matches[1]
 }
 if ((@($want.Keys) | Sort-Object) -join ',' -cne (($Names | Sort-Object) -join ',')) {

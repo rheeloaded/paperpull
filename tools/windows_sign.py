@@ -51,18 +51,20 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import authenticode  # noqa: E402
 
 HERE = Path(__file__).resolve().parents[1]
 REPO = "rheeloaded/paperpull"
 WORKFLOW = "build-windows.yml"
 WORKFLOW_PATH = ".github/workflows/build-windows.yml"
 AGENT_SOURCE = HERE / "packaging" / "windows_signing"
-AGENT_FILES = ("common.ps1", "handoff.ps1", "sign.ps1", "install.ps1", "files.txt", "signer.json")
+AGENT_FILES = ("common.ps1", "handoff.cmd", "handoff.ps1", "sign.ps1", "install.ps1", "files.txt", "signer.json")
 SSH_HOST = os.environ.get("PAPERPULL_SIGNING_HOST", "dell-signing")
 AGENT_DIR = r"%LOCALAPPDATA%\PaperPull-Signing\agent"
-HANDOFF = ('powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%s\\handoff.ps1"'
-           % AGENT_DIR)
+# The PC's SSH shell is cmd. The path has no space in it, so it needs no
+# quotes, which cmd /c would strip in its own way.
+HANDOFF = AGENT_DIR + r"\handoff.cmd"
+# Seconds between looks at a job's status. Each look reads status.json and
+# nothing else, so it can never raise a SimplySign prompt.
 POLL = 45
 WAIT_LIMIT = 2 * 60 * 60 + 10 * 60
 QUEUED_TOO_LONG = 3 * 60
@@ -203,6 +205,7 @@ def check_unsigned(folder: Path, want: dict) -> None:
 def check_signed_files(unsigned: dict, signed: dict, pin: dict) -> dict:
     """{name: what authenticode.check_signed found} for every file, each
     the matching unsigned file signed as pinned. Raises Stop."""
+    import authenticode   # here, so check-record runs without cryptography
     if sorted(unsigned) != sorted(signed):
         raise Stop("the signed files are not the files sent")
     found = {}
@@ -262,6 +265,7 @@ def check_package(folder: Path, version: str, signed: dict) -> dict:
     for name, digest in sums.items():
         if sha256_file(folder / name) != digest:
             raise Stop("%s is not the file the package run made" % name)
+    import authenticode
     if authenticode.pe_layout((folder / names["setup"]).read_bytes())[3]:
         raise Stop("the installer came out of the package run already signed")
     for kind, prefix, unquote in (("zip", "PaperPull/", False), ("msix", "", True)):
@@ -484,7 +488,7 @@ class Signing:
 
     def check_agent(self) -> dict:
         said = json.loads(self.call(["version"], timeout=120).decode("utf-8-sig"))
-        want = {name: sha256_file(AGENT_SOURCE / name) for name in AGENT_FILES}
+        want = {name: sha256(data) for name, data in agent_files("HEAD").items()}
         have = {k: v for k, v in (said.get("agent") or {}).items() if k != "agent.sha256"}
         if have != want:
             raise Stop("the signing PC's agent is not this checkout's packaging/windows_signing. "
@@ -506,7 +510,8 @@ class Signing:
         words = [job["job_id"], str(job["phase"])]
         archive = deterministic_zip(dict({"job.json": job_bytes},
                                          **{"files/" + n.replace("\\", "/"): unsigned[n] for n in names}))
-        answer = json.loads(self.call(["submit"] + words, base64.b64encode(archive)).decode("utf-8-sig"))
+        # In lines, which findstr on the signing PC reads (handoff.cmd).
+        answer = json.loads(self.call(["submit"] + words, base64.encodebytes(archive)).decode("utf-8-sig"))
         self.w.say("sent %d files to the signing PC as %s phase %d, %s"
                    % (len(names), job["job_id"], job["phase"], answer.get("state")))
         self.wait_signed(words, answer)
@@ -543,9 +548,11 @@ class Signing:
                     status = json.loads(self.call(["retry"] + words).decode("utf-8-sig"))
                     retried = True
                     continue
+            stuck = False
             if state == "queued":
-                queued_since = queued_since or self.w.now()
-                if self.w.now() - queued_since > QUEUED_TOO_LONG and status.get("task") != "Running":
+                queued_since = self.w.now() if queued_since is None else queued_since
+                stuck = self.w.now() - queued_since > QUEUED_TOO_LONG and status.get("task") != "Running"
+                if stuck:
                     self.waiting("the signing task has not started. Is the maintainer signed in on the "
                                  "signing PC?", words)
             else:
@@ -553,8 +560,7 @@ class Signing:
             if self.w.now() - started > WAIT_LIMIT:
                 raise StillWaiting("the signing PC did not finish within two hours. Run this again to go on")
             self.w.sleep(POLL)
-            if state == "queued" and status.get("task") != "Running" and queued_since \
-                    and self.w.now() - queued_since > QUEUED_TOO_LONG:
+            if stuck:
                 # Starting the task again does nothing while it runs.
                 self.call(["start"] + words, timeout=120)
             status = json.loads(self.call(["status"] + words, timeout=120).decode("utf-8-sig"))
@@ -684,11 +690,15 @@ class Signing:
 
 # -- the agent -----------------------------------------------------------------------
 
-def _git_files(commit: str) -> dict:
+def agent_files(commit: str) -> dict:
+    """{name: bytes} of the agent at a commit, as a checkout writes them,
+    so handoff.cmd has the CRLF line ends .gitattributes gives it."""
     out = {}
     for name in AGENT_FILES:
-        p = subprocess.run(["git", "-C", str(HERE), "show", "%s:packaging/windows_signing/%s" % (commit, name)],
-                           capture_output=True, check=True)
+        p = subprocess.run(["git", "-C", str(HERE), "cat-file", "--filters",
+                            "%s:packaging/windows_signing/%s" % (commit, name)], capture_output=True)
+        if p.returncode != 0:
+            raise Stop("packaging/windows_signing/%s is not in %s" % (name, commit))
         out[name] = p.stdout
     return out
 
@@ -707,7 +717,7 @@ def install_agent(commit: str) -> int:
     """Copies packaging/windows_signing at a commit to the signing PC and
     has install.ps1 check and install it."""
     import tempfile
-    files = _git_files(commit)
+    files = agent_files(commit)
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "agent-incoming"
         src.mkdir()

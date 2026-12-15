@@ -1,0 +1,726 @@
+"""Windows releases are signed on the maintainer's signing PC with the
+Certum certificate held in SimplySign (tools/windows_sign.py, the agent in
+packaging/windows_signing). Nothing here touches the network or the PC.
+
+What comes back from the PC is checked from its bytes alone
+(tools/authenticode.py): the same program that was sent, with one signature
+by exactly the pinned certificate over it, and an RFC 3161 timestamp over
+that signature. The signatures here are made in the test, with a
+certificate made for it, the way signtool lays them out.
+"""
+import base64
+import datetime
+import hashlib
+import io
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools"))
+
+import authenticode  # noqa: E402
+import windows_sign  # noqa: E402
+
+from cryptography import x509  # noqa: E402
+from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import padding, rsa  # noqa: E402
+from cryptography.x509.oid import NameOID  # noqa: E402
+
+SIGNING = REPO / "packaging" / "windows_signing"
+FILES = windows_sign.fixed_files((SIGNING / "files.txt").read_text(encoding="ascii"))
+
+
+# -- the list of files to sign ---------------------------------------------------------
+
+def test_the_list_to_sign_is_the_build_jobs_list():
+    """The stage run copies out, and the agent accepts, exactly the files
+    the Azure build job sets aside, which core/tests holds to what
+    python-build-standalone leaves unsigned."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_desktop_package_python as pkg
+    assert FILES == list(pkg.SIGNED)
+    assert FILES == pkg._set_aside_list(pkg._windows_steps())
+    workflow = (REPO / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
+    assert workflow.count(r"Get-Content packaging\windows_signing\files.txt") == 2, "the stage and the package job"
+
+
+def test_the_agent_installs_exactly_its_files():
+    install = (SIGNING / "install.ps1").read_text(encoding="ascii")
+    names = re.search(r"\$Names = @\(([^)]*)\)", install).group(1)
+    assert sorted(re.findall(r"'([^']+)'", names)) == sorted(windows_sign.AGENT_FILES)
+    assert sorted(p.name for p in SIGNING.iterdir() if p.is_file()) == sorted(windows_sign.AGENT_FILES)
+
+
+def test_the_agent_scripts_are_ascii_for_windows_powershell():
+    """Windows PowerShell 5.1 reads a script with no byte order mark as
+    the PC's code page, so anything past ASCII could read as something
+    else."""
+    for p in list(SIGNING.glob("*.ps1")) + list(SIGNING.glob("tests/*.ps1")):
+        p.read_bytes().decode("ascii")
+
+
+def test_the_agent_anchors_every_pattern_at_the_very_end():
+    """In .NET a pattern ending in $ also matches before a final newline,
+    so "0.78.0\\n" would pass for a version. \\z does not."""
+    for p in SIGNING.glob("*.ps1"):
+        text = p.read_text(encoding="ascii")
+        assert not re.findall(r"-c?(?:not)?match '\^[^']*\$'", text), p.name
+
+
+# -- which jobs may be signed ------------------------------------------------------------
+
+CASES = json.loads((SIGNING / "tests" / "job_cases.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_the_orchestrator_and_the_agent_take_the_same_jobs(case):
+    """test_validation.ps1 runs the same cases through the agent's
+    Test-Job on the signing PC (python tools/windows_sign.py test-agent)."""
+    why = windows_sign.check_job(json.loads(case["json"]), FILES)
+    assert (why is None) == case["ok"], why
+
+
+def test_the_cases_cover_both_phases_and_every_field():
+    taken = [c for c in CASES if c["ok"]]
+    assert {json.loads(c["json"])["phase"] for c in taken} == {1, 2}
+    refused = " ".join(c["name"] for c in CASES if not c["ok"])
+    for word in ("kind", "version", "commit", "run id", "phase", "job id", "file", "hash", "package run"):
+        assert word in refused, word
+
+
+# -- a signature like signtool's, made here ----------------------------------------------
+
+def _der(tag, content):
+    n = len(content)
+    if n < 0x80:
+        head = bytes([n])
+    else:
+        raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        head = bytes([0x80 | len(raw)]) + raw
+    return bytes([tag]) + head + content
+
+
+def _seq(*items):
+    return _der(0x30, b"".join(items))
+
+
+def _set(*items):
+    return _der(0x31, b"".join(sorted(items)))
+
+
+def _int(n):
+    return _der(0x02, n.to_bytes(max(1, (n.bit_length() + 8) // 8), "big"))
+
+
+def _oid(dotted):
+    parts = [int(p) for p in dotted.split(".")]
+    out = bytes([parts[0] * 40 + parts[1]])
+    for p in parts[2:]:
+        chunk = [p & 0x7F]
+        p >>= 7
+        while p:
+            chunk.insert(0, 0x80 | (p & 0x7F))
+            p >>= 7
+        out += bytes(chunk)
+    return _der(0x06, out)
+
+
+def _octets(b):
+    return _der(0x04, b)
+
+
+def _ctx(n, content):
+    return _der(0xA0 + n, content)
+
+
+NULL = b"\x05\x00"
+SHA256_ALG = _seq(_oid(authenticode.SHA256), NULL)
+RSA_ALG = _seq(_oid("1.2.840.113549.1.1.1"), NULL)
+
+
+def _name(cn, o, rest=()):
+    return x509.Name([x509.NameAttribute(k, v) for k, v in rest] +
+                     [x509.NameAttribute(NameOID.ORGANIZATION_NAME, o), x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+
+def _cert(subject, issuer, key, signer_key, days=(-14, 351)):
+    now = datetime.datetime(2026, 12, 15, tzinfo=datetime.timezone.utc)
+    return (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now + datetime.timedelta(days=days[0]))
+            .not_valid_after(now + datetime.timedelta(days=days[1]))
+            .sign(signer_key, hashes.SHA256()))
+
+
+class Keys:
+    def __init__(self):
+        new = lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048)  # noqa: E731
+        self.ca_key, self.key, self.tsa_key, self.other_key = new(), new(), new(), new()
+        ca_name = _name("Test Code Signing CA", "Test CA Org", [(NameOID.COUNTRY_NAME, "PL")])
+        self.subject = _name("Test Publisher LLC", "Test Publisher LLC", [
+            (NameOID.COUNTRY_NAME, "US"), (NameOID.STATE_OR_PROVINCE_NAME, "Virginia"),
+            (NameOID.LOCALITY_NAME, "Richmond")])
+        self.ca = _cert(ca_name, ca_name, self.ca_key, self.ca_key)
+        self.cert = _cert(self.subject, ca_name, self.key, self.ca_key)
+        self.other = _cert(self.subject, ca_name, self.other_key, self.ca_key)
+        tsa_name = _name("Test Timestamp 2026", "Test CA Org", [(NameOID.COUNTRY_NAME, "PL")])
+        self.tsa = _cert(tsa_name, ca_name, self.tsa_key, self.ca_key, days=(-300, 3000))
+        self.pin = {"thumbprint": self.cert.fingerprint(hashes.SHA1()).hex().upper(),
+                    "subject": "CN=Test Publisher LLC, O=Test Publisher LLC, L=Richmond, S=Virginia, C=US",
+                    "issuer": "CN=Test Code Signing CA, O=Test CA Org, C=PL",
+                    "timestamp_subject_end": ", O=Test CA Org, C=PL"}
+
+
+@pytest.fixture(scope="module")
+def keys():
+    return Keys()
+
+
+def _signed_data(content_oid, content, cert, key, digest, extra_certs=(), unsigned=b"", content_type=None):
+    attrs = (_seq(_oid(authenticode.CONTENT_TYPE), _set(_oid(content_type or content_oid))) +
+             _seq(_oid(authenticode.MESSAGE_DIGEST), _set(_octets(digest))))
+    signature = key.sign(_der(0x31, attrs), padding.PKCS1v15(), hashes.SHA256())
+    info = _seq(_int(1), _seq(cert.issuer.public_bytes(), _int(cert.serial_number)), SHA256_ALG,
+                _der(0xA0, attrs), RSA_ALG, _octets(signature), unsigned)
+    certs = b"".join(c.public_bytes(serialization.Encoding.DER) for c in (cert,) + tuple(extra_certs))
+    sd = _seq(_int(1), _set(SHA256_ALG), _seq(_oid(content_oid), _ctx(0, content)), _ctx(0, certs), _set(info))
+    return _seq(_oid(authenticode.SIGNED_DATA), _ctx(0, sd)), signature
+
+
+def _timestamp(keys, signature, when=b"20261215130804Z", over=None):
+    imprint = hashlib.sha256(over if over is not None else signature).digest()
+    tst = _seq(_int(1), _oid("1.2.3.4"), _seq(SHA256_ALG, _octets(imprint)), _int(7), _der(0x18, when))
+    token, _ = _signed_data(authenticode.TST_INFO, _octets(tst), keys.tsa, keys.tsa_key, hashlib.sha256(tst).digest())
+    return token
+
+
+def _program(body=b"PaperPull" * 97):
+    """A PE32+ file, as small as the reader needs, of an odd length so
+    signing has to align it."""
+    head = bytearray(0x40)
+    head[:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3C, 0x40)
+    coff = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 240, 0x22)
+    opt = bytearray(240)
+    struct.pack_into("<H", opt, 0, 0x20B)
+    struct.pack_into("<I", opt, 64, 0x1234)            # a checksum
+    struct.pack_into("<I", opt, 108, 16)               # sixteen data directories
+    section = bytearray(40)
+    section[:5] = b".text"
+    data = bytes(head) + b"PE\0\0" + coff + bytes(opt) + bytes(section) + body
+    return data + (b"\x01" if len(data) % 8 == 0 else b"")
+
+
+def sign(keys, unsigned, *, cert=None, key=None, timestamp=True, stamp=None, nested=False, tamper=None):
+    """unsigned signed as signtool would. tamper(bytes) -> bytes runs on
+    the program before its digest is taken, so the signature is over it."""
+    cert, key = cert or keys.cert, key or keys.key
+    data = bytearray(unsigned + b"\0" * (-len(unsigned) % 8))
+    if tamper:
+        data = bytearray(tamper(bytes(data)))
+    digest = authenticode.pe_digest(bytes(data))
+    spc = _seq(_seq(_oid(authenticode.SPC_PE_IMAGE_DATA), _seq(_der(0x03, b"\x00"))),
+               _seq(SHA256_ALG, _octets(digest)))
+    spc_value = authenticode._read(spc, 0).value
+    unsigned_attrs = b""
+    # The signature's own bytes are needed for the timestamp, so sign once
+    # without, then again with the attributes, which the signature does not cover.
+    _, signature = _signed_data(authenticode.SPC_INDIRECT_DATA, spc, cert, key, hashlib.sha256(spc_value).digest())
+    attrs = []
+    if timestamp:
+        attrs.append(_seq(_oid(authenticode.RFC3161_TIMESTAMP), _set(stamp or _timestamp(keys, signature))))
+    if nested:
+        attrs.append(_seq(_oid(authenticode.NESTED_SIGNATURE), _set(_seq(_oid("1.2.3")))))
+    if attrs:
+        unsigned_attrs = _der(0xA1, b"".join(attrs))
+    pkcs7, _ = _signed_data(authenticode.SPC_INDIRECT_DATA, spc, cert, key, hashlib.sha256(spc_value).digest(),
+                            extra_certs=(keys.ca,), unsigned=unsigned_attrs)
+    table = struct.pack("<IHH", 8 + len(pkcs7), 0x0200, 2) + pkcs7
+    table += b"\0" * (-len(table) % 8)
+    checksum, entry, _, _ = authenticode.pe_layout(bytes(data))
+    struct.pack_into("<II", data, entry, len(data), len(table))
+    struct.pack_into("<I", data, checksum, 0xBEEF)
+    return bytes(data) + table
+
+
+def test_a_file_signed_as_pinned_is_taken(keys):
+    plain = _program()
+    found = authenticode.check_signed(plain, sign(keys, plain), keys.pin)
+    assert found == {"thumbprint": keys.pin["thumbprint"], "subject": keys.pin["subject"],
+                     "issuer": keys.pin["issuer"], "timestamp": "2026-12-15T13:08:04Z",
+                     "timestamp_by": "CN=Test Timestamp 2026, O=Test CA Org, C=PL"}
+
+
+def test_a_file_already_aligned_is_taken_too(keys):
+    plain = _program(b"x" * 64)
+    plain = plain[:len(plain) - len(plain) % 8]
+    assert len(plain) % 8 == 0
+    authenticode.check_signed(plain, sign(keys, plain), keys.pin)
+
+
+def _refused(keys, plain, signed, says, pin=None):
+    with pytest.raises(authenticode.NotSigned, match=says):
+        authenticode.check_signed(plain, signed, pin or keys.pin)
+
+
+def test_a_file_changed_and_signed_is_refused(keys):
+    """The signing PC signed something else, validly. The bytes differ
+    from the file sent, so it is not the program that was built."""
+    plain = _program()
+    changed = sign(keys, plain, tamper=lambda d: d[:-16] + b"EVIL" + d[-12:])
+    _refused(keys, plain, changed, "changed, not only signed")
+    longer = sign(keys, plain + b"\0" * 8)
+    _refused(keys, plain, longer, "changed, not only signed")
+
+
+def test_a_file_changed_after_signing_is_refused(keys):
+    plain = _program()
+    signed = bytearray(sign(keys, plain))
+    signed[0x200] ^= 1
+    _refused(keys, plain, bytes(signed), "changed")
+    # The same change in the file sent too: the program then matches and
+    # the signature is what no longer fits.
+    altered = bytearray(plain)
+    altered[0x200] ^= 1
+    _refused(keys, bytes(altered), bytes(signed), "over another program")
+
+
+def test_another_certificate_with_the_same_name_is_refused(keys):
+    plain = _program()
+    _refused(keys, plain, sign(keys, plain, cert=keys.other, key=keys.other_key), "not the pinned certificate")
+
+
+def test_a_pin_on_another_name_or_issuer_refuses(keys):
+    plain = _program()
+    signed = sign(keys, plain)
+    for change in ({"subject": keys.pin["subject"].replace("Richmond", "Norfolk")},
+                   {"issuer": "CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=PL"},
+                   {"thumbprint": "A873151231CDFCC55DA88CFC05C0DEE0C66D4021"}):
+        _refused(keys, plain, signed, "not the pinned certificate", dict(keys.pin, **change))
+
+
+def test_a_signature_its_key_did_not_make_is_refused(keys):
+    """The pinned certificate carried, and the signature by another key."""
+    plain = _program()
+    data = plain + b"\0" * (-len(plain) % 8)
+    digest = authenticode.pe_digest(data)
+    spc = _seq(_seq(_oid(authenticode.SPC_PE_IMAGE_DATA)), _seq(SHA256_ALG, _octets(digest)))
+    spc_value = authenticode._read(spc, 0).value
+    attrs = (_seq(_oid(authenticode.CONTENT_TYPE), _set(_oid(authenticode.SPC_INDIRECT_DATA))) +
+             _seq(_oid(authenticode.MESSAGE_DIGEST), _set(_octets(hashlib.sha256(spc_value).digest()))))
+    forged = keys.other_key.sign(_der(0x31, attrs), padding.PKCS1v15(), hashes.SHA256())
+    info = _seq(_int(1), _seq(keys.cert.issuer.public_bytes(), _int(keys.cert.serial_number)), SHA256_ALG,
+                _der(0xA0, attrs), RSA_ALG, _octets(forged))
+    sd = _seq(_int(1), _set(SHA256_ALG), _seq(_oid(authenticode.SPC_INDIRECT_DATA), _ctx(0, spc)),
+              _ctx(0, keys.cert.public_bytes(serialization.Encoding.DER)), _set(info))
+    pkcs7 = _seq(_oid(authenticode.SIGNED_DATA), _ctx(0, sd))
+    table = struct.pack("<IHH", 8 + len(pkcs7), 0x0200, 2) + pkcs7
+    table += b"\0" * (-len(table) % 8)
+    out = bytearray(data)
+    _, entry, _, _ = authenticode.pe_layout(data)
+    struct.pack_into("<II", out, entry, len(data), len(table))
+    _refused(keys, plain, bytes(out) + table, "does not verify")
+
+
+def test_a_signature_without_a_good_timestamp_is_refused(keys):
+    plain = _program()
+    _refused(keys, plain, sign(keys, plain, timestamp=False), "no RFC 3161 timestamp")
+    _refused(keys, plain, sign(keys, plain, stamp=_timestamp(keys, b"", over=b"another signature")),
+             "not over this signature")
+
+
+def test_a_timestamp_outside_the_certificate_is_refused(keys):
+    """RSA signatures of this kind are the same each time, so the file is
+    signed once to learn its signature and again with a timestamp, from
+    2030, over it."""
+    plain = _program()
+    signature = authenticode.read_signature(sign(keys, plain))["signature"]
+    late = sign(keys, plain, stamp=_timestamp(keys, signature, when=b"20300101000000Z"))
+    _refused(keys, plain, late, "outside the certificate")
+
+
+def test_a_second_signature_is_refused(keys):
+    plain = _program()
+    _refused(keys, plain, sign(keys, plain, nested=True), "second signature")
+
+
+def test_a_file_sent_signed_already_or_returned_unsigned_is_refused(keys):
+    plain = _program()
+    signed = sign(keys, plain)
+    _refused(keys, signed, sign(keys, plain), "signed already")
+    _refused(keys, plain, plain, "no signature")
+    _refused(keys, plain, b"MZ" + b"\0" * 10, "not a Windows program")
+    _refused(keys, plain, signed + b"\0" * 8, "not where signtool puts it")
+
+
+def test_the_timestamp_must_be_by_the_pinned_authority(keys):
+    plain = _program()
+    _refused(keys, plain, sign(keys, plain), "the timestamp is by",
+             dict(keys.pin, timestamp_subject_end=", O=Asseco Data Systems S.A., C=PL"))
+
+
+# -- what the stage run, the signing PC and the package run hand over --------------------
+
+COMMIT = "0123456789abcdef" * 2 + "01234567"
+RUN = 49546976544
+
+
+def _manifest(**over):
+    m = {"kind": "paperpull-windows-stage", "version": "0.78.0", "commit": COMMIT, "run_id": RUN,
+         "ref": "v0.78.0", "files": [{"path": p, "sha256": hashlib.sha256(p.encode()).hexdigest()} for p in FILES],
+         "stage": [{"path": p, "sha256": hashlib.sha256(p.encode()).hexdigest()} for p in FILES + ["VERSION"]]}
+    m.update(over)
+    return m
+
+
+def _check_manifest(m):
+    return windows_sign.check_manifest(m, FILES, version="0.78.0", commit=COMMIT, run=RUN, ref="v0.78.0")
+
+
+def test_the_manifest_must_be_this_runs_for_this_commit():
+    assert sorted(_check_manifest(_manifest())) == sorted(FILES)
+    for over in ({"commit": "f" * 40}, {"run_id": RUN + 1}, {"version": "0.78.1"}, {"ref": "main"},
+                 {"kind": "other"}, {"files": _manifest()["files"][1:]}, {"files": _manifest()["files"][::-1]}):
+        with pytest.raises(windows_sign.Stop):
+            _check_manifest(_manifest(**over))
+    m = _manifest()
+    m["stage"][3]["sha256"] = "0" * 64
+    with pytest.raises(windows_sign.Stop, match="not the file the stage holds"):
+        _check_manifest(m)
+
+
+def test_the_files_to_sign_must_be_exactly_the_manifests(tmp_path):
+    want = {}
+    for rel in FILES:
+        at = tmp_path / rel.replace("\\", "/")
+        at.parent.mkdir(parents=True, exist_ok=True)
+        at.write_bytes(rel.encode())
+        want[rel] = hashlib.sha256(rel.encode()).hexdigest()
+    windows_sign.check_unsigned(tmp_path, want)
+    (tmp_path / "python" / "extra.dll").write_bytes(b"x")
+    with pytest.raises(windows_sign.Stop, match="not the manifest's list"):
+        windows_sign.check_unsigned(tmp_path, want)
+    (tmp_path / "python" / "extra.dll").unlink()
+    (tmp_path / "PaperPull.exe").write_bytes(b"changed")
+    with pytest.raises(windows_sign.Stop, match="PaperPull.exe is not the file"):
+        windows_sign.check_unsigned(tmp_path, want)
+
+
+def _fetched(files, job=b"{}", state="signed", extra=None):
+    entries = {"files/" + f.replace("\\", "/"): f.encode() for f in files}
+    entries.update({"job.json": job, "status.json": json.dumps({"state": state}).encode()})
+    entries.update(extra or {})
+    return windows_sign.deterministic_zip(entries)
+
+
+def test_the_signed_archive_must_hold_exactly_the_jobs_files():
+    got = windows_sign.check_fetched(_fetched(FILES), b"{}", FILES)
+    assert got["PaperPull.exe"] == b"PaperPull.exe"
+    for bad, says in ((_fetched(FILES[1:]), "not the files sent"),
+                      (_fetched(FILES, extra={"files/python/evil.dll": b"x"}), "not the files sent"),
+                      (_fetched(FILES, job=b'{"other": 1}'), "another job.json"),
+                      (_fetched(FILES, state="signing"), "says the job is signing"),
+                      (b"not a zip", "did not come back as a zip")):
+        with pytest.raises(windows_sign.Stop, match=says):
+            windows_sign.check_fetched(bad, b"{}", FILES)
+
+
+def test_every_signed_file_is_checked_and_one_bad_one_stops_all(keys):
+    plain = {"PaperPull.exe": _program(b"a" * 101), "python\\python.exe": _program(b"b" * 77)}
+    signed = {k: sign(keys, v) for k, v in plain.items()}
+    found = windows_sign.check_signed_files(plain, signed, keys.pin)
+    assert found["PaperPull.exe"]["sha256"] == hashlib.sha256(plain["PaperPull.exe"]).hexdigest()
+    assert found["PaperPull.exe"]["signed_sha256"] == hashlib.sha256(signed["PaperPull.exe"]).hexdigest()
+    signed["python\\python.exe"] = sign(keys, plain["python\\python.exe"], timestamp=False)
+    with pytest.raises(windows_sign.Stop, match=r"python\\python.exe came back wrong"):
+        windows_sign.check_signed_files(plain, signed, keys.pin)
+    with pytest.raises(windows_sign.Stop, match="not the files sent"):
+        windows_sign.check_signed_files(plain, {"PaperPull.exe": signed["PaperPull.exe"]}, keys.pin)
+
+
+def _package(folder, version="0.78.0", signed=None, setup=None, zip_override=None):
+    signed = signed or {rel: ("signed " + rel).encode() for rel in FILES}
+    names = windows_sign.windows_files(version)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / names["setup"]).write_bytes(setup or _program())
+    with zipfile.ZipFile(folder / names["zip"], "w") as z:
+        for rel, data in signed.items():
+            z.writestr("PaperPull/" + rel.replace("\\", "/"), (zip_override or {}).get(rel, data))
+        z.writestr("PaperPull/VERSION", version)
+    with zipfile.ZipFile(folder / names["msix"], "w") as z:
+        for rel, data in signed.items():
+            z.writestr(rel.replace("\\", "/"), data)
+        z.writestr("AppxManifest.xml", "<Package/>")
+    (folder / "package-SHA256SUMS.txt").write_text("".join(
+        "%s  %s\r\n" % (windows_sign.sha256_file(folder / n), n) for n in names.values()), encoding="ascii")
+    return {rel: hashlib.sha256(d).hexdigest() for rel, d in signed.items()}
+
+
+def test_the_package_must_hold_the_signed_files_and_an_unsigned_installer(tmp_path, keys):
+    hashes_ = _package(tmp_path / "good")
+    sums = windows_sign.check_package(tmp_path / "good", "0.78.0", hashes_)
+    assert sorted(sums) == sorted(windows_sign.windows_files("0.78.0").values())
+
+    hashes_ = _package(tmp_path / "stale", zip_override={"python\\DLLs\\_ssl.pyd": b"unsigned"})
+    with pytest.raises(windows_sign.Stop, match=r"_ssl.pyd in PaperPull-0.78.0.zip is not the signed file"):
+        windows_sign.check_package(tmp_path / "stale", "0.78.0", hashes_)
+
+    hashes_ = _package(tmp_path / "signed-setup", setup=sign(keys, _program()))
+    with pytest.raises(windows_sign.Stop, match="already signed"):
+        windows_sign.check_package(tmp_path / "signed-setup", "0.78.0", hashes_)
+
+    hashes_ = _package(tmp_path / "changed")
+    (tmp_path / "changed" / "PaperPull-0.78.0.msix").write_bytes(b"other")
+    with pytest.raises(windows_sign.Stop, match="not the file the package run made"):
+        windows_sign.check_package(tmp_path / "changed", "0.78.0", hashes_)
+
+
+def _record(final, version="0.78.0", commit=COMMIT, **over):
+    final.mkdir(parents=True, exist_ok=True)
+    files = {}
+    for name in windows_sign.windows_files(version).values():
+        (final / name).write_bytes(name.encode())
+        files[name] = windows_sign.sha256_file(final / name)
+    (final / "SHA256SUMS.txt").write_text("".join("%s  %s\n" % (files[n], n) for n in sorted(files)),
+                                          encoding="ascii")
+    record = {"kind": "paperpull-windows-signing-record", "version": version, "ref": "v" + version,
+              "rehearsal": False, "commit": commit, "files": files}
+    record.update(over)
+    (final / "record.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_record_is_taken_only_for_its_tags_commit(tmp_path):
+    _record(tmp_path / "good")
+    windows_sign.check_record(tmp_path / "good", "0.78.0", COMMIT)
+    with pytest.raises(windows_sign.Stop, match="for commit"):
+        windows_sign.check_record(tmp_path / "good", "0.78.0", "f" * 40)
+    with pytest.raises(windows_sign.Stop, match="not 0.78.1 at v0.78.1"):
+        windows_sign.check_record(tmp_path / "good", "0.78.1", COMMIT)
+    _record(tmp_path / "rehearsal", rehearsal=True, ref="some-branch")
+    with pytest.raises(windows_sign.Stop, match="a rehearsal"):
+        windows_sign.check_record(tmp_path / "rehearsal", "0.78.0", COMMIT)
+    windows_sign.check_record(tmp_path / "rehearsal", "0.78.0", COMMIT, "some-branch")
+    _record(tmp_path / "changed")
+    (tmp_path / "changed" / "PaperPull-0.78.0.zip").write_bytes(b"another zip")
+    with pytest.raises(windows_sign.Stop, match="not the file record.json names"):
+        windows_sign.check_record(tmp_path / "changed", "0.78.0", COMMIT)
+
+
+def test_check_record_answers_release_sh_by_its_exit_code(tmp_path, capsys):
+    _record(tmp_path / "final")
+    assert windows_sign.main(["check-record", "0.78.0", COMMIT, str(tmp_path / "final")]) == 0
+    assert windows_sign.main(["check-record", "0.78.0", "f" * 40, str(tmp_path / "final")]) == 1
+    assert "for commit" in capsys.readouterr().err
+
+
+def test_the_hand_over_zip_is_the_same_bytes_for_the_same_files():
+    a = windows_sign.deterministic_zip({"b": b"2", "a": b"1"})
+    assert a == windows_sign.deterministic_zip({"a": b"1", "b": b"2"})
+    assert zipfile.ZipFile(io.BytesIO(a)).namelist() == ["a", "b"]
+
+
+def test_only_a_successful_stage_run_of_this_commit_on_this_ref_is_taken():
+    def run(i, sha=COMMIT, ref="v0.78.0", title="Windows package, stage for signing job x",
+            status="completed", conclusion="success"):
+        return {"databaseId": i, "headSha": sha, "headBranch": ref, "displayTitle": title,
+                "status": status, "conclusion": conclusion}
+    pick = windows_sign.pick_stage_run
+    assert pick([run(5), run(7), run(6, conclusion="failure")], COMMIT, "v0.78.0") == ("take", 7)
+    assert pick([run(5, title="Windows package")], COMMIT, "v0.78.0") == ("none", None)
+    assert pick([run(5, title="Windows package, package for signing job x")], COMMIT, "v0.78.0") == ("none", None)
+    assert pick([run(5, sha="f" * 40), run(6, ref="main")], COMMIT, "v0.78.0") == ("none", None)
+    assert pick([run(5, status="in_progress", conclusion=None)], COMMIT, "v0.78.0") == ("wait", 5)
+    assert pick([run(5, conclusion="failure")], COMMIT, "v0.78.0") == ("none", None)
+
+
+# -- waiting, failing and going on -------------------------------------------------------
+
+class FakeWorld(windows_sign.World):
+    """The signing PC as a list of answers for each verb, the last one
+    given again once the list runs out."""
+
+    def __init__(self, answers=None):
+        self.answers = {k: list(v) for k, v in (answers or {}).items()}
+        self.calls, self.said, self.clock = [], [], 0.0
+
+    def gh(self, *args, timeout=600):
+        raise AssertionError("no gh here: %s" % (args,))
+
+    def ssh(self, words, data=b"", timeout=300):
+        self.calls.append(words[0])
+        queue = self.answers[words[0]]
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return (2 if "error" in answer else 0), json.dumps(answer).encode()
+
+    def sleep(self, seconds):
+        self.clock += seconds
+
+    def now(self):
+        return self.clock
+
+    def say(self, text):
+        self.said.append(text)
+
+
+def _signing(world, tmp_path):
+    return windows_sign.Signing(world, "0.78.0", "v0.78.0", root=tmp_path)
+
+
+WORDS = ["0.78.0-%d-%s" % (RUN, COMMIT[:12]), "1"]
+
+
+def test_waiting_for_simplysign_is_said_once_and_goes_on_by_itself(tmp_path):
+    waiting = {"state": "waiting_for_simplysign", "reason": "the probe has not finished", "wait_expired": False}
+    world = FakeWorld({"status": [waiting, waiting, waiting, {"state": "signing"}, {"state": "signed"}]})
+    s = _signing(world, tmp_path)
+    s.wait_signed(WORDS, {"state": "queued", "task": "Running"})
+    assert [line for line in world.said if line.startswith("WAITING")] == [world.said[0]]
+    assert "SimplySign" in world.said[0] and WORDS[0] in world.said[0]
+    assert set(world.calls) == {"status"}, "waiting only reads the job's status, which raises no prompt"
+
+
+def test_a_wait_that_runs_out_is_tried_once_more_then_is_not_a_failure(tmp_path):
+    expired = {"state": "waiting_for_simplysign", "reason": "", "wait_expired": True}
+    world = FakeWorld({"status": [expired], "retry": [expired]})
+    with pytest.raises(windows_sign.StillWaiting):
+        _signing(world, tmp_path).wait_signed(WORDS, {"state": "queued", "task": "Running"})
+    assert world.calls == ["status", "retry"]
+
+
+def test_a_failed_job_stops_at_once(tmp_path):
+    world = FakeWorld({"status": [{"state": "failed:bad_signature PaperPull.exe signed by someone else"}]})
+    with pytest.raises(windows_sign.Stop, match="bad_signature"):
+        _signing(world, tmp_path).wait_signed(WORDS, {"state": "signing"})
+    with pytest.raises(windows_sign.Stop, match="input_changed"):
+        _signing(world, tmp_path).wait_signed(WORDS, {"state": "failed:input_changed PaperPull.exe"})
+
+
+def test_a_task_that_never_starts_is_a_wait_and_is_started_again(tmp_path):
+    queued = {"state": "queued", "task": "Ready"}
+    world = FakeWorld({"status": [queued] * 5 + [{"state": "signed"}], "start": [{"started": "started"}]})
+    _signing(world, tmp_path).wait_signed(WORDS, {"state": "queued", "task": "Ready"})
+    assert [line for line in world.said if line.startswith("WAITING")] == [
+        "WAITING the signing task has not started. Is the maintainer signed in on the signing PC? "
+        "(job %s phase 1)" % WORDS[0]]
+    assert world.calls == ["status"] * 5 + ["start", "status"]
+
+
+def test_a_refusal_from_the_signing_pc_stops_and_says_why(tmp_path):
+    world = FakeWorld({"submit": [{"error": "a different job.json is already here"}]})
+    with pytest.raises(windows_sign.Stop, match="refused submit, a different job.json"):
+        _signing(world, tmp_path).call(["submit"] + WORDS)
+
+
+def test_a_signing_pc_that_does_not_answer_is_tried_again(tmp_path):
+    world = FakeWorld({"status": [ConnectionError("timed out"), ConnectionError("timed out"), {"state": "signed"}]})
+    assert json.loads(_signing(world, tmp_path).call(["status"] + WORDS)) == {"state": "signed"}
+
+
+def test_a_phase_signed_and_checked_before_is_checked_again_not_sent_again(tmp_path, keys):
+    plain = {"PaperPull.exe": _program()}
+    s = _signing(FakeWorld(), tmp_path)
+    s.pin = keys.pin
+    job = {"files": [{"path": "PaperPull.exe"}], "job_id": WORDS[0], "phase": 1}
+    out = s.dir / "phase1"
+    out.mkdir(parents=True)
+    (out / "PaperPull.exe").write_bytes(sign(keys, plain["PaperPull.exe"]))
+    state = {"phase1": {"done": True}}
+    found = s.sign_phase(state, "phase1", job, plain)
+    assert found["PaperPull.exe"]["thumbprint"] == keys.pin["thumbprint"]
+    assert s.w.calls == [], "nothing went to the signing PC"
+    (out / "PaperPull.exe").write_bytes(sign(keys, plain["PaperPull.exe"], timestamp=False))
+    with pytest.raises(windows_sign.Stop, match="came back wrong"):
+        s.sign_phase(state, "phase1", job, plain)
+
+
+def test_a_job_is_never_carried_on_for_another_commit(tmp_path, monkeypatch):
+    s = _signing(FakeWorld(), tmp_path)
+    s.save({"version": "0.78.0", "ref": "v0.78.0", "commit": "f" * 40})
+    monkeypatch.setattr(s, "resolve", lambda: COMMIT)
+    with pytest.raises(windows_sign.Stop, match="Move it aside"):
+        s.run()
+
+
+def test_a_rehearsal_keeps_its_own_state_and_record():
+    world = FakeWorld()
+    rehearsal = windows_sign.Signing(world, "0.78.0", "some-branch", root=REPO)
+    real = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=REPO)
+    assert rehearsal.rehearsal and not real.rehearsal
+    assert rehearsal.dir != real.dir and rehearsal.dir.name == "rehearsal-0.78.0"
+    assert windows_sign.draft_name("0.78.0", RUN, True).startswith("signing-rehearsal-")
+    assert not windows_sign.draft_name("0.78.0", RUN, False).startswith("v")
+
+
+def test_a_rehearsal_is_never_run_on_a_version_tag(capsys):
+    assert windows_sign.main(["sign", "0.78.0", "--ref", "v0.78.0"]) == 2
+    assert windows_sign.main(["sign", "v0.78.0"]) == 2
+
+
+def test_the_draft_release_names_the_workflow_takes_are_the_ones_made():
+    workflow = (REPO / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
+    pattern = re.search(r"SIGNED_RELEASE -cnotmatch '([^']+)'", workflow).group(1).replace(r"\z", "$")
+    for rehearsal in (True, False):
+        assert re.match(pattern, windows_sign.draft_name("0.78.0", RUN, rehearsal))
+    assert not re.match(pattern, "v0.78.0")
+
+
+# -- release.sh with a signing record -----------------------------------------------------
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_release_runs_tool as rr  # noqa: E402
+
+
+def _release_with_record(tmp_path, commit_for_record=None):
+    root, sha = rr._checkout(tmp_path)
+    for name in ("windows_sign.py", "authenticode.py"):
+        (root / "tools" / name).write_bytes((REPO / "tools" / name).read_bytes())
+    (root / "packaging" / "windows_signing").mkdir(parents=True)
+    _record(root / ".release" / "windows-signing" / "9.9.9" / "final", version="9.9.9",
+            commit=commit_for_record or sha)
+    scene = rr._good(sha)
+    scene.update(github_tag_sha=sha, view={}, tag_sha=sha)
+    (tmp_path / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
+    (tmp_path / "fake_gh.py").write_text(rr.FAKE_GH, encoding="utf-8")
+    py = sys.executable.replace("\\", "/")
+    gh = tmp_path / "gh"
+    gh.write_text('#!/usr/bin/env bash\nexec "%s" "%s" "$@"\n'
+                  % (py, str(tmp_path / "fake_gh.py").replace("\\", "/")), encoding="utf-8", newline="\n")
+    gh.chmod(0o755)
+    env = dict(os.environ, GH=str(gh).replace("\\", "/"), PY=py,
+               FAKE_GH_SCENE=str(tmp_path / "scene.json"), FAKE_GH_LOG=str(tmp_path / "gh.log"))
+    done = subprocess.run([rr._bash(), str(root / "tools" / "release.sh"), "9.9.9"], cwd=str(root),
+                          env=env, capture_output=True, text=True, timeout=120)
+    calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()]
+    return done, calls, root
+
+
+@rr.needs_bash
+def test_release_sh_takes_windows_from_the_signing_record(tmp_path):
+    done, calls, root = _release_with_record(tmp_path)
+    lists = [c[c.index("--workflow") + 1] for c in calls if c[:2] == ["run", "list"]]
+    assert lists == ["Tests", "macOS package"], done.stderr
+    assert rr._downloads(calls) == ["300"]
+    assert "record checked" in done.stdout
+    took = root / ".release" / "9.9.9" / "Windows package" / "signed"
+    assert sorted(p.name for p in took.iterdir()) == ["PaperPull-9.9.9-setup.exe", "PaperPull-9.9.9.zip",
+                                                      "SHA256SUMS.txt"]
+    assert not any(c[:2] == ["release", "create"] for c in calls)
+
+
+@rr.needs_bash
+def test_release_sh_stops_on_a_signing_record_for_another_commit(tmp_path):
+    done, calls, _ = _release_with_record(tmp_path, commit_for_record="f" * 40)
+    assert done.returncode == 1 and "for commit " + "f" * 40 in done.stderr
+    assert "nothing was published" in done.stderr
+    assert not any(c[:2] == ["run", "list"] for c in calls), "stopped before any run was taken"
+    assert not any(c[0] == "release" for c in calls)
