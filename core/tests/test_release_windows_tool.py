@@ -435,3 +435,38 @@ def test_an_edit_whose_answer_and_read_back_were_both_lost_says_the_notes_are_un
         rw.attach("0.74.0", lost)
     said = str(stop.value)
     assert "whether its notes changed is not known" in said and "notes are as they were" not in said
+
+
+def test_attach_uploads_the_copy_it_checked_whatever_happens_to_the_folder(tmp_path, monkeypatch):
+    """A signing run put the folder back after prepare. What goes up is
+    the copy attach took and checked, the signed installer."""
+    sha = _checkout(tmp_path, monkeypatch)
+    final = rw.signing_folder("0.74.0")
+    signed = (final / "PaperPull-0.74.0-setup.exe").read_bytes()
+    gh = FakeGh(sha, [dict(a) for a in MAC], SHORTLY.format(v="0.74.0"))
+    real = gh.__call__
+
+    def replaced(*args):
+        if args[:2] == ("release", "upload"):
+            (final / "PaperPull-0.74.0-setup.exe").write_bytes(b"another installer")
+            assert str(final) not in args[5], "never uploaded from the signing folder itself"
+        return real(*args)
+    rw.attach("0.74.0", replaced)
+    setup = [a for a in gh.release["assets"] if a["name"] == "PaperPull-0.74.0-setup.exe"][0]
+    assert setup["digest"] == "sha256:" + hashlib.sha256(signed).hexdigest()
+
+
+def test_a_downloads_heading_in_a_code_block_is_not_the_section():
+    notes = ("Notes. Release notes look like this:\n\n```markdown\n## Downloads\n\n- **Mac**, an example\n```\n\n"
+             "## Downloads\n\n- **Mac**, x\n")
+    new = rw.windows_notes(notes, "0.74.0")
+    example, rest = new.split("```\n\n", 1)
+    assert "Windows" not in example
+    assert all(line in rest for line in rw.windows_lines("0.74.0"))
+    v = "0.31.0-kroger.1"
+    fenced = "~~~\n## Downloads\n~~~\n\n## Downloads\n\n- **Windows**, PaperPull-%s-setup.exe\n" % v
+    with pytest.raises(ValueError, match="ships no Windows files"):
+        rw.release_assets.with_downloads(fenced, v)
+    only_fenced = "```\n## Downloads\n```\n"
+    assert rw.release_assets.with_downloads(only_fenced, "0.31.0").endswith(
+        rw.release_assets.downloads_section("0.31.0")), "an example is not the notes' own section"

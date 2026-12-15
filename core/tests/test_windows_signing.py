@@ -19,6 +19,7 @@ import shlex
 import struct
 import subprocess
 import sys
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -1228,7 +1229,7 @@ def test_a_stage_run_whose_files_github_expired_is_never_kept(tmp_path):
     """The newest stage of the tag, long ago. Its files are gone, so it is
     not saved and a new stage is started, and a second run of the command
     would not pick it again either."""
-    title = windows_sign.run_title("stage", "v0.78.0", "old")
+    title = windows_sign.run_title("stage", "refs/tags/v0.78.0", "old")
     old = {"databaseId": 50, "displayTitle": title, "headBranch": "main", "event": "workflow_dispatch",
            "status": "completed", "conclusion": "success"}
     world = FakeGitHub({50: _api_run()}, listed=[old], expired={50})
@@ -1272,7 +1273,7 @@ def test_a_stage_run_someone_else_started_is_passed_over(tmp_path):
     """The newest stage of the tag was another account's, or a rerun by
     one. The next one this account started is taken, and with none, a new
     stage is started, so the same run never stops every command."""
-    title = windows_sign.run_title("stage", "v0.78.0", "x")
+    title = windows_sign.run_title("stage", "refs/tags/v0.78.0", "x")
 
     def listed(*ids):
         return [{"databaseId": i, "displayTitle": title, "headBranch": "main", "event": "workflow_dispatch",
@@ -1675,7 +1676,7 @@ def test_ssh_s_words_never_carry_an_identity_file_or_a_home(monkeypatch):
 def test_a_stage_run_missing_either_of_its_files_is_not_taken(tmp_path):
     """Its files to sign are there but its stage is gone, so no package run
     could build from it. It is never signed from, and a new one starts."""
-    title = windows_sign.run_title("stage", "v0.78.0", "old")
+    title = windows_sign.run_title("stage", "refs/tags/v0.78.0", "old")
     old = {"databaseId": 50, "displayTitle": title, "headBranch": "main", "event": "workflow_dispatch",
            "status": "completed", "conclusion": "success"}
     world = FakeGitHub({50: _api_run()}, listed=[old], expired={(50, "PaperPull-stage")})
@@ -1755,3 +1756,73 @@ def test_only_a_ref_named_like_a_tag_is_taken_for_one(monkeypatch, capsys):
     monkeypatch.setenv("PAPERPULL_SIGN_NOTIFY", "")
     assert windows_sign.main(["sign", "0.78.0", "--ref", "validate-signing"]) == 1
     assert "reached the run" in capsys.readouterr().err
+
+
+class FakeTags(FakeWorld):
+    """GitHub's answers to resolve: tags, commits and VERSION."""
+
+    def __init__(self, tags, branches):
+        super().__init__()
+        self.tags, self.branches, self.asked = tags, branches, []
+
+    def gh(self, *args, timeout=600):
+        path = args[1].split("/", 3)[3]
+        self.asked.append(path)
+        if path.startswith("git/ref/tags/"):
+            name = path[len("git/ref/tags/"):]
+            if name not in self.tags:
+                raise windows_sign.Stop("gh api failed, exit 1")
+            return json.dumps({"object": {"type": "tag", "sha": "a" * 40}})
+        if path.startswith("git/tags/"):
+            return json.dumps({"object": {"type": "commit", "sha": COMMIT}})
+        if path.startswith("commits/"):
+            return json.dumps({"sha": self.branches[urllib.parse.unquote(path[len("commits/"):])]})
+        if path.startswith("contents/VERSION"):
+            return json.dumps({"content": base64.b64encode(b"0.78.0\n").decode()})
+        raise AssertionError(path)
+
+
+def test_a_release_signs_a_tag_never_a_branch_named_like_one(tmp_path):
+    """A branch v0.78.0 with the right VERSION, and no tag yet."""
+    s = windows_sign.Signing(FakeTags({}, {"v0.78.0": COMMIT}), "0.78.0", "v0.78.0", root=tmp_path)
+    assert s.build_ref == "refs/tags/v0.78.0"
+    with pytest.raises(windows_sign.Stop, match="GitHub has no tag v0.78.0"):
+        s.resolve()
+    assert not any(p.startswith("commits/") for p in s.w.asked)
+    tagged = windows_sign.Signing(FakeTags({"v0.78.0"}, {}), "0.78.0", "v0.78.0", root=tmp_path)
+    assert tagged.resolve() == COMMIT, "an annotated tag, followed to its commit"
+    branch = windows_sign.Signing(FakeTags({}, {"validate-signing": COMMIT}), "0.78.0", "validate-signing",
+                                  root=tmp_path)
+    assert branch.build_ref == "validate-signing" and branch.resolve() == COMMIT
+
+
+def test_the_workflow_takes_the_tag_by_its_full_name():
+    workflow = (REPO / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
+    assert workflow.count("ref: ${{ inputs.build_ref || github.sha }}") == 2
+    world = FakeGitHub({})
+    s = windows_sign.Signing(world, "0.78.0", "v0.78.0", root=REPO)
+    s.dispatch("stage", "label")
+    start = [c for c in world.gh_calls if c[:2] == ["workflow", "run"]][0]
+    assert "build_ref=refs/tags/v0.78.0" in start
+
+
+def test_a_file_the_job_kept_that_is_gone_is_said_by_name_never_a_traceback(tmp_path, monkeypatch, capsys):
+    """Resumed after a signed file of phase 1 was removed."""
+    heard = []
+    monkeypatch.setattr(windows_sign.Signing, "tell", lambda self, m: heard.append(m))
+    gone = tmp_path / "secret" / ".release" / "windows-signing" / "0.78.0" / "phase1" / "PaperPull.exe"
+
+    def run(self):
+        gone.read_bytes()
+    monkeypatch.setattr(windows_sign.Signing, "run", run)
+    assert windows_sign.main(["sign", "0.78.0"]) == 1
+    err = capsys.readouterr().err
+    assert err.strip() == ("stopped, PaperPull.exe, kept from an earlier run of this job, is missing or cannot be "
+                           "read. Move .release/windows-signing/0.78.0 aside to start over")
+    assert str(tmp_path) not in err and heard == [err.strip()]
+
+    def broken(self):
+        raise KeyError("/home/pat/x")
+    monkeypatch.setattr(windows_sign.Signing, "run", broken)
+    assert windows_sign.main(["sign", "0.78.0", "--ref", "some-branch"]) == 1
+    assert capsys.readouterr().err.strip() == "stopped, an unexpected KeyError"

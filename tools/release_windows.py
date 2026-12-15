@@ -69,8 +69,8 @@ def windows_notes(notes: str, version: str) -> str:
     else changes, and notes already updated come back as they are."""
     lines = notes.replace("\r\n", "\n").split("\n")
     out, said, downloads, inside = [], False, False, False
-    for line in lines:
-        if re.match(r"#{1,2} ", line):
+    for line, plain in zip(lines, release_assets.outside_code(lines)):
+        if plain and re.match(r"#{1,2} ", line):
             inside = bool(DOWNLOADS.fullmatch(line))
         if any(line.startswith(p.format(v=version)) for p in PENDING):
             out.append(HERE_NOW.format(v=version))
@@ -82,15 +82,15 @@ def windows_notes(notes: str, version: str) -> str:
             downloads = True
             continue
         out.append(line)
-    heads = [i for i, line in enumerate(out) if DOWNLOADS.fullmatch(line)]
-    if not heads:
+    # The Downloads section alone, up to the next heading, never one shown
+    # in a code block, so a Windows bullet under Troubleshooting is not one.
+    # Its Windows lines count only when they are this version's own, and
+    # any other Windows line in it, an earlier version's, is put back as
+    # this version's.
+    found = release_assets.downloads_span(out)
+    if not found:
         raise Refused("the notes have no Downloads section, so where the Windows lines go is not clear")
-    # The Downloads section alone, up to the next heading, so a Windows
-    # bullet under Troubleshooting is not one. Its Windows lines count only
-    # when they are this version's own, and any other Windows line in it,
-    # an earlier version's, is put back as this version's.
-    start = heads[0] + 1
-    end = next((i for i in range(start, len(out)) if re.match(r"#{1,2} ", out[i])), len(out))
+    start, end = found
     section, want = out[start:end], windows_lines(version)
     if not all(line in section for line in want):
         stale = [i for i, line in enumerate(section) if line.startswith("- **Windows")]
@@ -142,10 +142,32 @@ def asset_sha256(asset: dict, tag: str, gh=gh) -> str:
         return hashlib.sha256((Path(tmp) / asset["name"]).read_bytes()).hexdigest()
 
 
-def prepare(version: str, gh=gh) -> dict:
+def signing_folder(version: str) -> Path:
+    return HERE / ".release" / "windows-signing" / version / "final"
+
+
+def take_copy(version: str, into: Path) -> Path:
+    """The signing folder copied once into a private folder, which attach
+    then checks and uploads from, so a folder put back meanwhile is never
+    what goes up. Its stage manifest comes along, from beside it for a
+    record made before sign kept one in it."""
+    import shutil
+    source = signing_folder(version)
+    if not (source / "record.json").is_file():
+        raise Refused("no Windows signing record for %s" % version)
+    final = into / "final"
+    shutil.copytree(source, final)
+    kept = source.parent / "unsigned" / "manifest.json"
+    if not (final / "stage-manifest.json").is_file() and kept.is_file():
+        shutil.copyfile(kept, final / "stage-manifest.json")
+    return final
+
+
+def prepare(version: str, gh=gh, final: Path = None) -> dict:
     """Everything checked, nothing changed. What attach needs. A Windows
     file the release has already is taken as done only when it is exactly
-    the record's, by SHA-256, as an attach stopped halfway leaves it."""
+    the record's, by SHA-256, as an attach stopped halfway leaves it. final
+    is the signing folder, or attach's own copy of it."""
     tag = "v" + version
     local = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--verify", "--quiet", "refs/tags/%s^{commit}" % tag],
                            capture_output=True, text=True)
@@ -155,7 +177,7 @@ def prepare(version: str, gh=gh) -> dict:
     remote = json.loads(gh("api", "repos/%s/commits/refs/tags/%s" % (REPO, tag)))["sha"]
     if remote != sha:
         raise Refused("%s is %s here and %s on GitHub" % (tag, sha, remote))
-    final = HERE / ".release" / "windows-signing" / version / "final"
+    final = final or signing_folder(version)
     try:
         record = windows_sign.check_record(final, version, sha)
     except windows_sign.Stop as e:
@@ -182,7 +204,8 @@ def prepare(version: str, gh=gh) -> dict:
 
 
 def show(plan: dict) -> None:
-    print("%s at %s, from %s" % (plan["tag"], plan["sha"], windows_sign.shown(plan["final"], HERE)))
+    print("%s at %s, from %s" % (plan["tag"], plan["sha"],
+                                 windows_sign.shown(signing_folder(plan["tag"][1:]), HERE)))
     for name in plan["already"]:
         print("  has %s already, the signed one" % name)
     for path, label in plan["files"]:
@@ -214,7 +237,13 @@ def said(e: BaseException) -> str:
 
 
 def attach(version: str, gh=gh) -> None:
-    plan = prepare(version, gh)
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        _attach(version, gh, take_copy(version, Path(tmp)))
+
+
+def _attach(version: str, gh, final: Path) -> None:
+    plan = prepare(version, gh, final)
     show(plan)
     tag, release_id = plan["tag"], plan["release"]["id"]
     before = others(plan["release"]["assets"], version)

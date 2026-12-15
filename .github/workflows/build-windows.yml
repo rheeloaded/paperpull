@@ -63,7 +63,7 @@ on:
         type: string
         default: ""
       build_ref:
-        description: "stage and package: the tag to build, an earlier release's included (a branch for a rehearsal). This run's own commit when empty"
+        description: "stage and package: the tag to build by its full name, refs/tags/vX.Y.Z, an earlier release's included (a branch for a rehearsal). This run's own commit when empty"
         type: string
         default: ""
       job_id:

@@ -650,6 +650,9 @@ class Signing:
         self.w = world
         self.version = version
         self.ref = ref
+        # What the workflow checks out. A tag by its full name, so a branch
+        # that happens to be named like one is never taken for it.
+        self.build_ref = "refs/tags/" + ref if TAG_LIKE.fullmatch(ref) else ref
         self.workflow_ref = workflow_ref
         # Another branch's workflow builds with packaging steps nobody has
         # reviewed onto main, so what it makes is a rehearsal, whatever ref.
@@ -679,7 +682,10 @@ class Signing:
         return json.loads(self.w.gh("api", "repos/%s/%s" % (REPO, path)))
 
     def resolve(self) -> str:
-        commit = self.api("commits/" + urllib.parse.quote(self.ref, safe=""))["sha"]
+        if self.build_ref.startswith("refs/tags/"):
+            commit = self.tag_commit()
+        else:
+            commit = self.api("commits/" + urllib.parse.quote(self.ref, safe=""))["sha"]
         content = self.api("contents/VERSION?ref=" + commit)
         said = base64.b64decode(content["content"]).decode("utf-8").strip()
         if said != self.version:
@@ -690,6 +696,22 @@ class Signing:
             if local.returncode == 0 and local.stdout.strip() != commit:
                 raise Stop("%s is %s here and %s on GitHub" % (self.ref, local.stdout.strip(), commit))
         return commit
+
+    def tag_commit(self) -> str:
+        """The commit GitHub's tag self.ref names, through the tag itself,
+        never a branch of the same name. Raises Stop when there is none."""
+        try:
+            obj = self.api("git/ref/tags/" + urllib.parse.quote(self.ref, safe=""))["object"]
+            for _ in range(5):
+                if obj.get("type") == "commit":
+                    return obj["sha"]
+                if obj.get("type") != "tag":
+                    break
+                obj = self.api("git/tags/" + obj["sha"])["object"]
+        except (Stop, KeyError, TypeError):
+            pass
+        raise Stop("GitHub has no tag %s naming a commit, or it could not be read. A release signs its tag "
+                   "once it is pushed" % self.ref)
 
     def me(self) -> str:
         if not getattr(self, "_me", None):
@@ -756,9 +778,9 @@ class Signing:
         this start alone, among runs created since, so a run started before
         under the same job, a failed one included, is never taken for it."""
         nonce = "%s.%d.%s" % (label, int(self.w.now()), os.urandom(3).hex())
-        title = run_title(mode, self.ref, nonce)
+        title = run_title(mode, self.build_ref, nonce)
         started = self.w.now()
-        args = ["workflow", "run", WORKFLOW, "-R", REPO, "--ref", self.workflow_ref, "-f", "build_ref=" + self.ref,
+        args = ["workflow", "run", WORKFLOW, "-R", REPO, "--ref", self.workflow_ref, "-f", "build_ref=" + self.build_ref,
                 "-f", "mode=" + mode, "-f", "job_id=" + nonce]
         for f in fields:
             args += ["-f", f]
@@ -791,7 +813,7 @@ class Signing:
         # branch. One someone else started or reran is passed over, never
         # stopped at, so the next command does not find it again.
         verdict, run = "none", None
-        for candidate in stage_candidates(self.runs(), self.ref, self.workflow_ref):
+        for candidate in stage_candidates(self.runs(), self.build_ref, self.workflow_ref):
             try:
                 self.check_run(int(candidate["databaseId"]))
             except Stop as e:
@@ -1052,7 +1074,7 @@ class Signing:
             shutil.rmtree(unsigned_dir, ignore_errors=True)
             self.w.gh("run", "download", str(run), "-R", REPO, "-n", "PaperPull-to-sign", "-D", str(unsigned_dir))
         manifest = read_json(unsigned_dir / "manifest.json")
-        want = check_manifest(manifest, files, version=self.version, commit=commit, run=run, ref=self.ref)
+        want = check_manifest(manifest, files, version=self.version, commit=commit, run=run, ref=self.build_ref)
         check_unsigned(unsigned_dir / "files", want)
         unsigned = {rel: (unsigned_dir / "files" / rel.replace("\\", "/")).read_bytes() for rel in files}
         jid = job_id(self.version, run, commit, self.mode)
@@ -1353,6 +1375,9 @@ def main(argv=None) -> int:
         except subprocess.TimeoutExpired:
             print("the signing PC did not answer in time", file=sys.stderr)
             return 1
+        except Exception as e:
+            print("stopped, an unexpected %s" % type(e).__name__, file=sys.stderr)
+            return 1
 
     if not re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", args.version):
         print("the version is N.N.N, as in VERSION", file=sys.stderr)
@@ -1376,6 +1401,21 @@ def main(argv=None) -> int:
         print("stopped, %s" % e, file=sys.stderr)
         if signing is not None:
             signing.tell("stopped, %s" % e)
+        return 1
+    except Exception as e:
+        # Never a traceback, whose paths name the maintainer's folders. A
+        # file the job kept from an earlier run that is gone is said by its
+        # name, and anything else by its kind alone.
+        if isinstance(e, OSError) and e.filename:
+            why = ("%s, kept from an earlier run of this job, is missing or cannot be read. Move "
+                   ".release/windows-signing/%s%s aside to start over"
+                   % (Path(e.filename).name, "rehearsal-" if signing is not None and signing.rehearsal else "",
+                      args.version))
+        else:
+            why = "an unexpected %s" % type(e).__name__
+        print("stopped, %s" % why, file=sys.stderr)
+        if signing is not None:
+            signing.tell("stopped, %s" % why)
         return 1
     return 0
 
