@@ -338,9 +338,8 @@ __CSS__
       </div>
       <div id="pmcard" class="stack">
         <h3 id="pm-settings">Password manager</h3>
-        <p class="hint">A password manager is off in every sign-in window unless you set one up for one
-          account. Each account's window is a profile of its own, so each needs its own set up. The steps
-          come after you read the risk and accept it for that account.</p>
+        <p class="hint">PaperPull never installs a password manager. This guide explains the risk and the
+          steps for one account. Each account's window is a profile of its own, so each needs its own setup.</p>
         <label class="field" for="pmpick">Account<select id="pmpick"></select></label>
         <div class="row-actions"><button class="btn btn-s" type="button" data-do="pm-open">Set up a password manager</button></div>
       </div>
@@ -567,14 +566,21 @@ __CSS__
       <div><h2 id="pm-title">Set up a password manager</h2>
         <p id="pm-lead"></p></div></div>
     <div class="dlg-body">
+      <div id="pm-shared" hidden>
+        <p class="callout warn">This account shares its sign-in window with another account, so a password manager
+          installed there would reach both. Give it its own window first.</p>
+        <p class="hint" id="pm-shared-say"></p>
+      </div>
+      <div id="pm-consent">
       <p id="pm-risk"></p>
       <p>PaperPull never stores or types your passwords. Lock the manager as soon as you finish signing in.
         Keep the sign-in window's profile folder private, since a manager adds its data to it.</p>
       <label class="checkline"><input type="checkbox" id="pm-accept">I accept this risk for this account</label>
+      </div>
       <div id="pm-steps" class="stack" hidden>
         <h3>Steps</h3>
         <ol>
-          <li>Press Open sign-in window for this account.</li>
+          <li>Close this guide, go to this account and press Open sign-in window.</li>
           <li>In that window, open the browser's extension store.</li>
           <li>Install your password manager's official extension, from the browser's own extension store.</li>
           <li>Fill in a password only when you choose to.</li>
@@ -583,7 +589,9 @@ __CSS__
         </ol>
         <h3>To undo</h3>
         <p>In that window, open the extensions menu and remove the extension, then close the window.
-          Do this for each account you set up. A password you filled in stays known to the provider's
+          Do this for each account you set up. If you later switch this account's sign-in browser, the
+          extension stays in the old browser's window. Remove it there first, or switch back to remove it.
+          A password you filled in stays known to the provider's
           site, so change it there if you think it was seen.</p>
       </div>
     </div>

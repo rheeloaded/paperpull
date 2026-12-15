@@ -234,8 +234,9 @@ The `.gitignore` already blocks all of the following. Do not override it.
   one and never stores or types a password. If you add one to an account's
   sign-in window, another program on your machine could see a password as it
   is filled in, and might use other logins while the vault is unlocked. The
-  panel asks you to accept that for each account first (Set up a password
-  manager, under More) and records nothing about it. Keep the profile folder
+  panel's guide (Set up a password manager, under More) explains that and
+  records nothing about it. The extension stays in the old browser's window if
+  you later switch the account's sign-in browser, so remove it there first. Keep the profile folder
   private, since the manager's data lives in it.
 - **Local only.** The browser's debugging port and the GUI both listen on
   `127.0.0.1` (localhost), nothing is exposed to your network. Note that while

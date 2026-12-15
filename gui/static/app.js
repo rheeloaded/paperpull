@@ -833,7 +833,7 @@ function openMenu(btn) {
         r.marked_done ? 'Put this account back on the list' : 'Take this account off the list for now') +
       menuItem('owner', k, P.pencil, 'Name on the account', 'Change the name PaperPull uses for this account') +
       (!SERVER ? menuItem('browser', k, P.lock, 'Sign-in browser', 'Choose the browser its sign-in window opens') : '') +
-      (!SERVER ? menuItem('password-manager', k, P.lock, 'Set up a password manager', 'Off unless you accept the risk for this account') : '') +
+      (!SERVER ? menuItem('password-manager', k, P.lock, 'Set up a password manager', 'Steps and risks for using one here') : '') +
       menuItem('person', k, P.person, 'Add another person', 'Their own sign-in window, folder and download history') +
       menuItem('remove', k, P.box, 'Remove from PaperPull', 'Moves its folder to Removed. Nothing is deleted');
   }
@@ -2932,16 +2932,22 @@ async function bwGo() {
 // person accepts the risk for that account, in each showing of the dialog.
 // The panel stores nothing of it, no choice, no consent and nothing of a
 // vault, and changes no launch setting. Not on PaperPull Server.
-function pmWho(r) { return r.provider + (whoOf(r) && r.account !== 'primary' ? ' (' + whoOf(r) + ')' : ''); }
-function pmShow() { $('pm-steps').hidden = !$('pm-accept').checked; }
+// Named by provider, account label and owner, so two accounts at one provider are told apart.
+function pmWho(r) { return r.provider + (r.account !== 'primary' ? ', ' + r.account : '') + (r.owner ? ' (' + r.owner + ')' : ''); }
+function pmShow() { $('pm-steps').hidden = $('pm-shared').hidden === false || !$('pm-accept').checked; }
 function openPasswordManager(r) {
   if (SERVER || !r) return;
   // A new showing, and so a new account, starts without the risk accepted.
   $('pm-accept').checked = false;
+  // An account that shares its debugging port shares its window, so no steps are given until that is fixed.
+  const shared = Boolean(r.shared_port);
+  $('pm-shared').hidden = !shared;
+  $('pm-shared-say').textContent = shared ? r.shared_port.say : '';
+  $('pm-consent').hidden = shared;
   pmShow();
   const who = pmWho(r);
   $('pm-title').textContent = 'Set up a password manager for ' + who;
-  $('pm-lead').textContent = 'Off by default. Nothing changes until you accept the risk below and follow the steps.';
+  $('pm-lead').textContent = 'PaperPull never installs a password manager. This guide explains the risk and the steps.';
   $('pm-risk').textContent = 'If you add a password manager here, another program on this computer could see a ' +
     'password as you fill it in the ' + who + ' window. While your vault is unlocked, that program might also ' +
     'be able to use logins for other sites.';

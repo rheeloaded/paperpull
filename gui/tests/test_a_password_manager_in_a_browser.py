@@ -133,19 +133,19 @@ def test_another_account_starts_unaccepted_and_is_named(panel):
     assert _state(panel)["steps"]
     panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[1]); }")
     got = _state(panel)
-    assert got["title"] == "Set up a password manager for Fidelity (Sam)", got
-    assert "in the Fidelity (Sam) window" in got["risk"], got
+    assert got["title"] == "Set up a password manager for Fidelity, second (Sam)", got
+    assert "in the Fidelity, second (Sam) window" in got["risk"], got
     assert not got["checked"] and not got["steps"], got
 
 
 def test_settings_leads_to_the_accounts_own_action(panel):
     panel.evaluate("() => { document.getElementById('g-browsercard').hidden = false; openPmPicker(); }")
     assert panel.evaluate("[...document.getElementById('pmpick').options].map(o => o.textContent)") == \
-        ["Chase", "Fidelity (Sam)"]
+        ["Chase", "Fidelity, second (Sam)"]
     panel.evaluate("() => { const s = document.getElementById('pmpick'); s.selectedIndex = 1; }")
     panel.evaluate("() => document.querySelector('[data-do=pm-open]').click()")
     got = _state(panel)
-    assert got["open"] and "Fidelity (Sam)" in got["title"] and not got["steps"], got
+    assert got["open"] and "Fidelity, second (Sam)" in got["title"] and not got["steps"], got
 
 
 def test_it_stores_and_sends_nothing(panel):
@@ -166,6 +166,50 @@ def test_the_panel_has_no_route_that_keeps_it():
     for key in ("password", "manager", "vault"):
         assert not [k for k in app_module.__dict__ if k.isupper() and key in k.lower()
                     and k.endswith("_KEY")], key
+
+
+def test_two_accounts_at_one_provider_are_told_apart(panel):
+    panel.evaluate("""() => { ROWS.push(Object.assign({}, ROWS[1], {account: 'third'}),
+        Object.assign({}, ROWS[0], {account: 'named', owner: 'Pat'}));
+        document.getElementById('g-browsercard').hidden = false; openPmPicker(); }""")
+    names = panel.evaluate("[...document.getElementById('pmpick').options].map(o => o.textContent)")
+    assert names == ["Chase", "Fidelity, second (Sam)", "Fidelity, third (Sam)", "Chase, named (Pat)"], names
+    assert len(set(names)) == len(names)
+    panel.evaluate("() => openPasswordManager(ROWS[3])")
+    assert _state(panel)["title"].endswith("Chase, named (Pat)")
+
+
+def test_a_shared_sign_in_window_gets_a_warning_and_no_steps(panel):
+    panel.evaluate("""() => { ROWS[0].shared_port = {say: 'Fidelity uses the same browser as this account, on port 9300. Change cdp_url.'};
+        openPasswordManager(ROWS[0]); }""")
+    got = panel.evaluate("""(() => ({
+        shared: !document.getElementById('pm-shared').hidden,
+        text: document.getElementById('pm-shared').textContent,
+        consent: !document.getElementById('pm-consent').hidden,
+        steps: !document.getElementById('pm-steps').hidden}))()""")
+    assert got["shared"] and not got["consent"] and not got["steps"], got
+    assert "would reach both" in got["text"] and "Give it its own window first" in got["text"], got
+    assert "port 9300" in got["text"], got
+    # The check cannot reveal them either.
+    _accept(panel)
+    assert not _state(panel)["steps"]
+    # An account that shares nothing is offered the steps again.
+    panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[1]); }")
+    _accept(panel)
+    assert _state(panel)["steps"]
+
+
+def test_the_wording_is_a_guide_not_a_lock(panel):
+    items = panel.evaluate("""() => { const b = document.createElement('button'); b.dataset.key = keyOf(ROWS[0]);
+        b.setAttribute('aria-expanded', 'false'); const w = document.createElement('span'); w.className = 'menu-wrap';
+        w.appendChild(b); document.body.appendChild(w); openMenu(b);
+        return [...document.querySelectorAll('.menu [data-do=password-manager]')].map(i => i.textContent); }""")
+    assert items == ["Set up a password managerSteps and risks for using one here"], items
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    text = " ".join(_state(panel)["stepsText"].split())
+    assert "Close this guide, go to this account and press Open sign-in window." in text, text
+    assert "the extension stays in the old browser's window" in text, text
 
 
 def test_server_offers_no_action(server_panel):

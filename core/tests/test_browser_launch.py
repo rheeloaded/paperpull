@@ -118,7 +118,8 @@ def test_the_launch_keeps_extensions_and_its_other_flags(monkeypatch, tmp_path, 
     assert seen["args"] == ["edge.exe", "--user-data-dir=%s" % (tmp_path / "p").resolve(),
                             "--remote-debugging-port=9231", "--no-first-run",
                             "--no-default-browser-check", "--", "https://bank.example/signin"]
-    assert not [a for a in seen["args"] if "extension" in a]
+    names = {a.split("=")[0] for a in seen["args"]}
+    assert not names & {"--disable-extensions", "--load-extension", "--disable-extensions-except"}
 
 
 # -- the address is never read as a switch ---------------------------------------

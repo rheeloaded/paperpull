@@ -264,12 +264,13 @@ are separate from your everyday browser on purpose, so each starts with no
 extensions and no saved logins. They are real browser profiles, though, so
 a password manager installed into one, from the browser's own extension
 store in that account's sign-in window, stays there for every later
-sign-in to that account. PaperPull never installs one for you. It is off
-until you choose **Set up a password manager** under the account's **More**
-menu (or Settings, Sign-in browser), read the risk and accept it for that
-account. Each account's profile is separate, so the extension goes in once
-for each account you set up, and it can be removed again from that
-window's extensions menu. The risk is real. While the sign-in window is
+sign-in to that account. PaperPull never installs one for you. **Set up a
+password manager**, under the account's **More** menu (or Settings,
+Sign-in browser), is a guide that explains the risk and the steps. Each
+account's profile is separate, so the extension goes in once for each
+account you set up, and it can be removed again from that window's
+extensions menu. If you switch the account's sign-in browser later, the
+extension stays in the old browser's window, so remove it there first. The risk is real. While the sign-in window is
 open, another program on this computer could see a password as you fill it
 in, and while your vault is unlocked it might also be able to use logins
 for other sites. PaperPull never stores or types your passwords. Lock the
