@@ -213,7 +213,22 @@ def test_the_wording_is_a_guide_not_a_lock(panel):
     text = " ".join(_state(panel)["stepsText"].split())
     assert "Close this guide, go to this account and press Open sign-in window." in text, text
     assert "the extension stays in the old browser's window" in text, text
-    assert "press Stop waiting so the window stays open" in text, text
+    assert "If Get new documents starts on its own, let it finish. If the window closes, open it again from " \
+        "this account to carry on." in text, text
+    assert "Check that the window shows this account's sign-in and no tabs from another account. If it does " \
+        "not, stop here and close it." in text, text
+    assert text.index("press Open sign-in window") < text.index("Check that the window shows")
+
+
+def test_accounts_that_would_read_alike_get_their_account_in_brackets(panel):
+    panel.evaluate("""() => { ROWS.push(Object.assign({}, ROWS[1], {account: 'third'}));
+        document.getElementById('g-browsercard').hidden = false; openPmPicker(); }""")
+    names = panel.evaluate("[...document.getElementById('pmpick').options].map(o => o.textContent)")
+    assert names == ["Chase", "Fidelity, Sam [second]", "Fidelity, Sam [third]"], names
+    panel.evaluate("() => openPasswordManager(ROWS[2])")
+    assert _state(panel)["title"].endswith("Fidelity, Sam [third]")
+    # The Accounts list keeps its own line.
+    assert panel.evaluate("() => subOf(ROWS[1]) === subOf(ROWS[2])")
 
 
 def test_server_offers_no_action(server_panel):
@@ -298,3 +313,22 @@ def test_a_profile_left_out_is_the_installs_shared_one(apps_root):
     _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601"},
                                 "sam": {"cdp_url": "http://127.0.0.1:9602"}})
     assert set(_own(apps_root).values()) == {False}
+
+
+def test_one_account_without_its_own_port_leaves_every_account_of_that_provider_unvouched(apps_root, tmp_path):
+    """Chase's default port is another account's to take, so none of its accounts is told its own."""
+    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "a")},
+                                "sam": {"profile_dir": str(tmp_path / "b")}})
+    _install(apps_root, "Two", {"primary": {"cdp_url": "http://127.0.0.1:9602", "profile_dir": str(tmp_path / "c")}})
+    got = _own(apps_root)
+    assert got[("One", "primary")] is False and got[("One", "sam")] is False, got
+    # Another install of the same provider is Chase too.
+    assert got[("Two", "primary")] is False, got
+
+
+def test_one_account_without_its_own_profile_leaves_every_account_of_that_provider_unvouched(apps_root, tmp_path):
+    """BofA's default profile is the install's own, and no one can say who else opens it."""
+    _install(apps_root, "One", {"primary": {"cdp_url": "http://127.0.0.1:9601", "profile_dir": str(tmp_path / "a")},
+                                "sam": {"cdp_url": "http://127.0.0.1:9602"}})
+    got = _own(apps_root)
+    assert got == {("One", "primary"): False, ("One", "sam"): False}, got

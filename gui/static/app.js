@@ -2934,7 +2934,12 @@ async function bwGo() {
 // The panel stores nothing of it, no choice, no consent and nothing of a
 // vault, and changes no launch setting. Not on PaperPull Server.
 // Named as the Accounts list names an account, its provider, then whoever it is for and its store.
-function pmWho(r) { const w = whoStoreOf(r); return r.provider + (w.length ? ', ' + w.join(' · ') : ''); }
+function pmLabel(r) { const w = whoStoreOf(r); return r.provider + (w.length ? ', ' + w.join(' · ') : ''); }
+// Two accounts that would read alike are told apart by the account's own name in brackets.
+function pmWho(r) {
+  const same = (ROWS || []).filter(x => pmLabel(x) === pmLabel(r)).length > 1;
+  return pmLabel(r) + (same ? ' [' + r.account + ']' : '');
+}
 function pmShow() { $('pm-steps').hidden = $('pm-shared').hidden === false || !$('pm-accept').checked; }
 function openPasswordManager(r) {
   if (SERVER || !r) return;

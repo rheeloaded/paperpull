@@ -2382,7 +2382,9 @@ def _own_windows(apps: dict) -> dict:
     launcher resolves it, is no other account's. A config with no cdp_url
     takes its provider's default port, which another account may hold, and
     a profile_dir left out is the install's one folder for every person in
-    it, so neither counts as its own. Anything that cannot be read is not."""
+    it. So when any account of a provider lacks either, none of that
+    provider's accounts is vouched for, since what a default is cannot be
+    told from here. Anything that cannot be read is not."""
     mod = _ports()
     seen = []
     for name, meta in apps.items():
@@ -2403,11 +2405,14 @@ def _own_windows(apps: dict) -> dict:
                 folder = frozenset(os.path.normcase(str(f)) for f in browser.profile_folders(held))
             except Exception:
                 folder = None
-            seen.append(((name, account), port, folder))
-    ports = [p for _k, p, _f in seen if p]
-    folders = [f for _k, _p, f in seen if f]
-    return {k: bool(p and f and ports.count(p) == 1 and sum(1 for g in folders if g & f) == 1)
-            for k, p, f in seen}
+            explicit = bool(port and isinstance(profile, str) and profile.strip())
+            seen.append(((name, account), port, folder, _provider_of(meta)[0], explicit))
+    ports = [p for _k, p, _f, _v, _e in seen if p]
+    folders = [f for _k, _p, f, _v, _e in seen if f]
+    loose = {v for _k, _p, _f, v, e in seen if not e}
+    return {k: bool(v not in loose and p and f and ports.count(p) == 1
+                    and sum(1 for g in folders if g & f) == 1)
+            for k, p, f, v, _e in seen}
 
 
 def account_rows() -> list:
