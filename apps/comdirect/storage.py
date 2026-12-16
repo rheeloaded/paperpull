@@ -76,7 +76,7 @@ SPEC = AppSpec(
         CsvSpec("document_index_csv", "comdirect Document Index.csv", DOCUMENT_INDEX_COLUMNS),
     ],
     config_defaults={
-        "pilot_count": 5,
+        "pilot_count": 1,
         # Which kinds a run downloads, once it can download anything. A
         # person who only wants Kontoauszuege and Wertpapierdokumente drops
         # the rest.

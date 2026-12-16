@@ -1740,7 +1740,8 @@ _NOTHING_TO_TAKE = ("Completed", "No Longer Listed")
 # account its menu holds with no usable id, and that run stops at its end, so
 # it would settle nothing anyway. Chase leaves out a statement its page saves
 # only through a menu, which it never presses. ING leaves a document its
-# Postbox marks unread alone when include_unread is false. The others pass
+# Postbox marks unread alone when include_unread is false, and comdirect every
+# PostBox row that looks unread, since asking for it may mark it read. The others pass
 # over a row they cannot date or open.
 # gui/tests/test_accounts.py finds these by a log line written out as one
 # string. An app can also pass over a document and say so some other way, or
@@ -1748,8 +1749,8 @@ _NOTHING_TO_TAKE = ("Completed", "No Longer Listed")
 # and PayPal with a report still being made, which is why _settled waits for
 # a second run on another day.
 _LISTS_LEAVE_OUT = frozenset({"aafmaa", "affirm", "ally", "amex", "amfam", "applecard",
-                              "att", "chase", "discoverbank", "dkb", "golden1", "ibkr",
-                              "ing", "sba", "statefarm", "tsp", "wellsfargo"})
+                              "att", "chase", "comdirect", "discoverbank", "dkb", "golden1",
+                              "ibkr", "ing", "sba", "statefarm", "tsp", "wellsfargo"})
 
 
 def _gap_keys(gaps) -> list:
@@ -1795,6 +1796,39 @@ def _noted(entry) -> set:
     """The gaps a whole run's log entry noted as left, none when it noted none."""
     left = entry.get("gaps_left")
     return {str(k) for k in left} if isinstance(left, list) else set()
+
+
+def _is_plain_file(path: Path) -> bool:
+    """Whether a path is a regular entry itself, never a link, so a link
+    never tells whether something it points at exists."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _older_unread(root: Path) -> bool:
+    """Whether the account's last-listing.json says its list was not read
+    whole, for the page's notice about older years and nothing else. It never
+    changes a run. The file is opened once, by the guarded reader, and read
+    as core's listing reads a note (listing.last, _before): a note that says
+    complete is False is a list not read whole, and a scoped listing that
+    stopped says what the note said before it. With no note at all, the old
+    mark a receipt app left is a list that stopped. A note that cannot be
+    read, or that says nothing, is False."""
+    try:
+        note = _read_json(root / "last-listing.json")
+        if isinstance(note, dict):
+            if note.get("scoped") is True and note.get("complete") is False \
+                    and note.get("before", "") in (True, False, None):
+                return note.get("before") is False
+            if isinstance(note.get("complete"), bool):
+                return note["complete"] is False
+        # A note that says nothing, or none: the mark an older version left
+        # while a list was being read is a list that stopped, as core reads it.
+        return _is_plain_file(root / ".discovery-unfinished")
+    except Exception:
+        return False
 
 
 def _settled(state: str, gaps, log: list) -> bool:
@@ -2216,6 +2250,9 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
         # A gap a whole, clean run could not fill, left out of "may have
         # something new" on the home page (#149).
         "settled": _settled(quiet["state"], open_gaps, log),
+        # The listing note says the list was not read whole. For the notice
+        # about older years only, never for what a run does.
+        "older_unread": _older_unread(root),
         "documents": (row or {}).get("documents") or 0,
         "newest": _jsonable((row or {}).get("newest")),
         # When the app last read the provider's whole list, from the note
@@ -2361,7 +2398,7 @@ def account_rows() -> list:
                     "gets": cards.get(slug, {}).get("documents", ""),
                     "group": cards.get(slug, {}).get("group", ""),
                     "shell": cards.get(slug, {}).get("shell") is True, "kind": kind,
-                    "state": "nostatus", "settled": False, "documents": 0, "newest": None,
+                    "state": "nostatus", "settled": False, "older_unread": False, "documents": 0, "newest": None,
                     "checked": None, "ran": None,
                     "age_days": None, "cadence_days": None, "cadence": "-", "gaps": [], "accepted_gaps": [],
                     "to_check": [],

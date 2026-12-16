@@ -112,19 +112,25 @@ _SETUP = re.compile(r"^PaperPull-\d{1,4}\.\d{1,4}\.\d{1,4}-setup\.exe$")
 
 # Who may sign the Windows installer, the only signers the update check
 # accepts, here and in the script that runs the installer, which is handed
-# these same patterns (_signer_env). Azure Artifact Signing issues a
-# certificate that lasts a few days, from one of Microsoft's ID Verified
-# intermediates, which rotate (AOC CA 03 and 04 and EOC CA 04 so far), and the
-# signature's timestamp keeps it valid after the certificate ends. The subject
-# names the publisher and the city on file, so only its first and last parts
-# are held here. Signing may move from Bryan Rhee to TNE Enterprises LLC, the
-# company behind PaperPull. A copy already installed accepts only the names
-# its own release holds, so a release that accepts both comes before any move.
+# these same patterns (_signer_env). Each signer is a subject and the issuers
+# its certificate may come from. Azure Artifact Signing issues a certificate
+# that lasts a few days, from one of Microsoft's ID Verified intermediates,
+# which rotate (AOC CA 03 and 04 and EOC CA 04 so far), and the signature's
+# timestamp keeps it valid after the certificate ends. TNE Enterprises LLC,
+# the company behind PaperPull, also signs with a Certum certificate held in
+# SimplySign (tools/windows_sign.py), from exactly Certum's 2021 code signing
+# intermediate, and that is accepted for the company alone. The subject names
+# the publisher and the city on file, so only its first and last parts are
+# held here. A copy already installed accepts only what its own release
+# holds, so a copy from before the Certum issuer was added refuses a Certum
+# build, and moves to it by a manual install once (docs/code-signing.md).
+_MICROSOFT_ISSUER = r"^CN=Microsoft ID Verified CS (AOC|EOC) CA \d{2}, O=Microsoft Corporation, C=US$"
+_CERTUM_ISSUER = r"^CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S\.A\., C=PL$"
 _SIGNERS = (
-    re.compile(r"^CN=Bryan Rhee, O=Bryan Rhee, .*, C=US$"),
-    re.compile(r"^CN=TNE Enterprises LLC, O=TNE Enterprises LLC, .*, C=US$"),
+    (re.compile(r"^CN=Bryan Rhee, O=Bryan Rhee, .*, C=US$"), re.compile(_MICROSOFT_ISSUER)),
+    (re.compile(r"^CN=TNE Enterprises LLC, O=TNE Enterprises LLC, .*, C=US$"),
+     re.compile(_MICROSOFT_ISSUER + "|" + _CERTUM_ISSUER)),
 )
-_ISSUER = re.compile(r"^CN=Microsoft ID Verified CS (AOC|EOC) CA \d{2}, O=Microsoft Corporation, C=US$")
 # Where the installer records the folder it installed in, for its next run.
 # The installer asks for no administrator rights (packaging/build_windows.py),
 # so it writes under the person's own key. PaperPull_is1 is the name Inno
@@ -720,20 +726,21 @@ def _read_signature(path: Path, what: str) -> dict:
 
 def signed_by_publisher(sig: dict) -> bool:
     """A valid Authenticode signature by PaperPull's publisher, one of the
-    signers in _SIGNERS, from one of Microsoft's ID Verified intermediates.
-    A valid status means Windows traced the chain to a root it trusts and
+    signers in _SIGNERS, from one of the issuers held for that signer. A
+    valid status means Windows traced the chain to a root it trusts and
     found the timestamp good."""
     subject = str(sig.get("subject") or "")
+    issuer = str(sig.get("issuer") or "")
     return (sig.get("status") == "Valid" and sig.get("type") == "Authenticode"
-            and any(signer.match(subject) for signer in _SIGNERS)
-            and bool(_ISSUER.match(str(sig.get("issuer") or ""))))
+            and any(signer.match(subject) and bool(issuers.match(issuer)) for signer, issuers in _SIGNERS))
 
 
 def _signer_env() -> dict:
-    """The signers and the issuer the update check accepts, as the script
-    that runs the installer is handed them, one pattern a line."""
-    return {"PAPERPULL_UPDATE_SIGNERS": "\n".join(signer.pattern for signer in _SIGNERS),
-            "PAPERPULL_UPDATE_ISSUER": _ISSUER.pattern}
+    """The signers the update check accepts, as the script that runs the
+    installer is handed them, one a line, its subject's pattern and its
+    issuers' pattern parted by a tab."""
+    return {"PAPERPULL_UPDATE_SIGNERS": "\n".join("%s\t%s" % (signer.pattern, issuers.pattern)
+                                                  for signer, issuers in _SIGNERS)}
 
 
 def _sha256_of(path: Path) -> str:
@@ -831,10 +838,9 @@ $sha256 = $env:PAPERPULL_UPDATE_SHA256
 $version = $env:PAPERPULL_UPDATE_VERSION
 $started = $env:PAPERPULL_UPDATE_STARTED
 $signers = @($env:PAPERPULL_UPDATE_SIGNERS -split [char]10 | Where-Object { $_ })
-$issuer = $env:PAPERPULL_UPDATE_ISSUER
 $waitFor = @($env:PAPERPULL_UPDATE_WAIT -split ' ' | Where-Object { $_ })
 $deadline = (Get-Date).AddSeconds([int]$env:PAPERPULL_UPDATE_WAIT_S)
-foreach ($name in @('LOG', 'SETUP', 'APP', 'SHA256', 'VERSION', 'STARTED', 'SIGNERS', 'ISSUER', 'WAIT', 'WAIT_S')) {
+foreach ($name in @('LOG', 'SETUP', 'APP', 'SHA256', 'VERSION', 'STARTED', 'SIGNERS', 'WAIT', 'WAIT_S')) {
   Remove-Item -Path ('Env:PAPERPULL_UPDATE_' + $name) -ErrorAction SilentlyContinue
 }
 $work = Split-Path -Parent $setup
@@ -864,11 +870,14 @@ function Publisher([string]$file) {
   $signature = Get-AuthenticodeSignature -LiteralPath $file
   $certificate = $signature.SignerCertificate
   $subject = [string]$certificate.Subject
-  $named = @($signers | Where-Object { $subject -cmatch $_ })
+  $from = [string]$certificate.Issuer
+  $named = @($signers | Where-Object {
+    $pair = @($_ -split [char]9)
+    $pair.Count -eq 2 -and [bool]$pair[0] -and [bool]$pair[1] -and $subject -cmatch $pair[0] -and $from -cmatch $pair[1]
+  })
   $product = [string][Diagnostics.FileVersionInfo]::GetVersionInfo($file).ProductVersion
   return ([string]$signature.Status -ceq 'Valid' -and [string]$signature.SignatureType -ceq 'Authenticode' -and
-    $named.Count -gt 0 -and [bool]$issuer -and [string]$certificate.Issuer -cmatch $issuer -and
-    $product.Trim() -ceq $version)
+    $named.Count -gt 0 -and $product.Trim() -ceq $version)
 }
 function OpenKept {
   if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) {

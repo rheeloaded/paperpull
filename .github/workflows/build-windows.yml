@@ -1,6 +1,8 @@
 # Builds the Windows package on a clean runner, so a release never depends on
 # something that only exists on one machine, and signs it with Azure Artifact
-# Signing when the repository is set up for it.
+# Signing when the repository is set up for it. That service signed 0.70 to
+# 0.73 and is no longer available, so these steps only wait unused, and do
+# nothing while ARTIFACT_SIGNING_ENDPOINT is unset.
 #
 # Signing happens in two places. PaperPull.exe and the bundled Python's own
 # programs and libraries are signed in the staged folder, before it is
@@ -15,6 +17,23 @@
 # OpenID Connect through the "release" environment, with no password stored
 # anywhere. See docs/code-signing.md for the one-time setup.
 #
+# The Certum certificate that signs releases now lives in SimplySign, a
+# cloud key that only the maintainer's signing PC can use, so it cannot sign
+# on a runner. Started by hand with mode "stage", the workflow builds and
+# tests the stage as above and uploads it unsigned, with the 30 files to
+# sign and a manifest of their SHA-256, and stops. tools/windows_sign.py
+# has them signed on that PC, checks every signature, and starts the
+# workflow again with mode "package", naming the stage run and a draft
+# release that holds the signed files. That run takes the stage run's
+# files, checks the signed ones are the same files signed by the pinned
+# certificate, and builds the zip, the installer and the MSIX from them
+# without building again. The installer goes back to the PC to be signed.
+# Neither mode uses Azure or the "release" environment. Both build the tag
+# named by build_ref with that tag's own code, its build_windows.py, VERSION
+# and lock, while the steps here, the list of files to sign and the pinned
+# signer come from the ref the run was started on, so an earlier release
+# can be signed with this workflow. See docs/code-signing.md.
+#
 # Nothing here publishes. The artifacts sit on the workflow run and
 # tools/release.sh attaches them to a release, so a tag push cannot ship
 # anything on its own.
@@ -25,12 +44,43 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "build (signed with Azure when it is set up), stage (for the signing PC) or package (from a signed stage)"
+        type: choice
+        options: [build, stage, package]
+        default: build
+      stage_run:
+        description: "package: the id of the stage run to package"
+        type: string
+        default: ""
+      signed_release:
+        description: "package: the draft release holding signed.zip"
+        type: string
+        default: ""
+      signed_sha256:
+        description: "package: the SHA-256 of signed.zip"
+        type: string
+        default: ""
+      build_ref:
+        description: "stage and package: the tag to build by its full name, refs/tags/vX.Y.Z, an earlier release's included (a branch for a rehearsal). This run's own commit when empty"
+        type: string
+        default: ""
+      job_id:
+        description: "the signing job this run belongs to, which names the run"
+        type: string
+        default: ""
+
+# tools/windows_sign.py finds the run it started by this name.
+run-name: ${{ inputs.job_id && format('Windows package, {0} of {1} for signing job {2}', inputs.mode, inputs.build_ref || github.ref_name, inputs.job_id) || '' }}
 
 permissions:
   contents: read
 
 jobs:
   build:
+    # A tag push has no inputs, and builds as it always has.
+    if: inputs.mode != 'stage' && inputs.mode != 'package'
     runs-on: windows-latest
     # The environment is what the Azure federated credential trusts. Its
     # secrets and variables hold the signing details.
@@ -220,63 +270,12 @@ jobs:
             Write-Output ("{0} signed by {1}" -f $f.Replace($zipRoot, "zip"), $sig.SignerCertificate.Subject)
           }
 
-      # The Store signs the real package. To prove this one installs, it is
-      # signed here with a certificate made for the job and thrown away, then
-      # sideloaded, listed, run for a moment and removed. Add-AppxPackage is
-      # the strictest manifest check there is short of the Store's own.
+      # The Store signs the real package. packaging/prove_msix.ps1 signs this
+      # one with a certificate made for the job and thrown away, sideloads
+      # it, runs it for a moment and removes it again.
       - name: Prove the MSIX installs and runs
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $msix = Get-ChildItem dist -Filter "PaperPull-*.msix" | Select-Object -First 1
-          if (-not $msix) { throw "no .msix was built" }
-          $publisher = ([xml](Get-Content dist/msix/AppxManifest.xml)).Package.Identity.Publisher
-          Write-Output "publisher in manifest: $publisher"
-          $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher `
-            -KeyUsage DigitalSignature -FriendlyName "PaperPull CI sideload" `
-            -CertStoreLocation "Cert:\CurrentUser\My" `
-            -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
-          $pfx = Join-Path $env:RUNNER_TEMP "sideload.pfx"
-          $pw = ConvertTo-SecureString -String (-join ((48..57 + 65..90) | Get-Random -Count 24 | ForEach-Object {[char]$_})) -Force -AsPlainText
-          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pw | Out-Null
-          Import-PfxCertificate -FilePath $pfx -CertStoreLocation "Cert:\LocalMachine\Root" -Password $pw | Out-Null
-          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          $signed = Join-Path $env:RUNNER_TEMP "sideload.msix"
-          Copy-Item $msix.FullName $signed
-          & $signtool.FullName sign /fd SHA256 /a /f $pfx /p ([System.Net.NetworkCredential]::new('', $pw).Password) $signed
-          Add-AppxPackage -Path $signed
-          $pkg = Get-AppxPackage | Where-Object { $_.Name -like "*PaperPull*" }
-          if (-not $pkg) { throw "the package did not install" }
-          Write-Output ("installed: " + $pkg.PackageFullName + " version " + $pkg.Version)
-          Write-Output ("install location: " + $pkg.InstallLocation)
-          $want = python -c "import sys; sys.path.insert(0, 'packaging'); import build_windows; print(build_windows.PY_VERSION)"
-          # A program inside WindowsApps starts only through the package, as
-          # PaperPull.exe does below, never by its path with its output read,
-          # so the installed interpreter is asked through its own DLL's version.
-          $dll = Get-ChildItem (Join-Path $pkg.InstallLocation "python") -Filter "python3*.dll" |
-            Where-Object { $_.Name -ne "python3.dll" } | Select-Object -First 1
-          if (-not $dll) { throw "the installed package has no python3XY.dll" }
-          $have = "$($dll.VersionInfo.ProductVersion)".Trim()
-          if ($have -ne $want) { throw "the installed package carries Python $have ($($dll.Name)), and the build names $want" }
-          Write-Output "the installed package carries Python $have"
-          $env:PAPERPULL_PORT = "8790"
-          $proc = Start-Process -FilePath (Join-Path $pkg.InstallLocation "PaperPull.exe") -PassThru
-          $ok = $false
-          foreach ($i in 1..30) {
-            Start-Sleep -Seconds 1
-            try {
-              $r = Invoke-WebRequest -UseBasicParsing -Headers @{Origin='http://127.0.0.1:8790'} http://127.0.0.1:8790/api/providers -TimeoutSec 2
-              if ($r.StatusCode -eq 200) { $ok = $true; break }
-            } catch {}
-          }
-          if (-not $ok) { throw "the panel did not answer from the installed package" }
-          $n = ($r.Content | ConvertFrom-Json).providers.Count
-          Write-Output "panel answered from the installed package with $n providers"
-          Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -like '*8790*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-          Remove-AppxPackage -Package $pkg.PackageFullName
-          Remove-Item $pfx, $signed -Force
-          Write-Output "removed again"
+        run: ./packaging/prove_msix.ps1
 
       # After signing, so the checksums are of the files that ship.
       - name: Checksums
@@ -312,4 +311,329 @@ jobs:
         with:
           name: PaperPull-msix-unsigned
           path: dist/PaperPull-*.msix
+          if-no-files-found: error
+
+  # The first half of a build signed on the maintainer's signing PC. The
+  # stage is built and tested exactly as above, and the files to sign are
+  # checked against the record of the archive they came from, as above,
+  # then copied out with a manifest. The stage itself is uploaded as it is,
+  # unsigned, for the package run to take.
+  stage:
+    if: inputs.mode == 'stage'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.build_ref || github.sha }}
+          persist-credentials: false
+
+      # The steps' own files, from the commit this run was started on, in ci,
+      # which git does not track in the tag's checkout and so never ships.
+      - name: Take this run's signing files for the stage
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: ci
+          persist-credentials: false
+          sparse-checkout: |
+            packaging/windows_signing
+            packaging/prove_msix.ps1
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Stage the package for external signing
+        run: python packaging/build_windows.py --stage-only
+
+      # packaging/windows_signing/files.txt is the list the build job sets
+      # aside, and core/tests holds them equal. The manifest names this
+      # run, the commit it built and its version, the ref it built, each file to sign with its SHA-256,
+      # and every file of the stage with its SHA-256, which the package run
+      # checks the stage it downloads against.
+      - name: Copy the files to sign out of the stage, with a manifest
+        shell: pwsh
+        env:
+          BUILD_REF: ${{ inputs.build_ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sign = @(Get-Content ci\packaging\windows_signing\files.txt | Where-Object { $_ })
+          $came = @{}
+          foreach ($line in Get-Content dist\python-files.sha256) {
+            $hash, $rel = $line -split '  ', 2
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path dist\PaperPull $rel)).Hash -ne $hash) {
+              throw "$rel is no longer the file the checked archive held"
+            }
+            $came[$rel] = $hash
+          }
+          $files = foreach ($rel in $sign) {
+            if ($rel -ne 'PaperPull.exe' -and -not $came.ContainsKey($rel)) { throw "$rel did not come from the checked archive" }
+            $at = Join-Path dist\PaperPull $rel
+            $to = Join-Path to-sign\files $rel
+            New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+            Copy-Item -LiteralPath $at -Destination $to
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $to).Hash.ToLower()
+            if ($hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $at).Hash.ToLower()) { throw "$rel did not copy whole" }
+            [ordered]@{ path = $rel; sha256 = $hash }
+          }
+          $root = (Resolve-Path dist\PaperPull).Path
+          $stage = Get-ChildItem -LiteralPath $root -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
+            [ordered]@{ path = $_.FullName.Substring($root.Length + 1)
+                        sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower() }
+          }
+          [ordered]@{
+            kind = 'paperpull-windows-stage'
+            version = (Get-Content VERSION -Raw).Trim()
+            commit = (git rev-parse HEAD).Trim()
+            ref = $(if ($env:BUILD_REF) { $env:BUILD_REF } else { $env:GITHUB_REF_NAME })
+            workflow_commit = $env:GITHUB_SHA
+            run_id = [long]$env:GITHUB_RUN_ID
+            run_attempt = [int]$env:GITHUB_RUN_ATTEMPT
+            files = @($files)
+            stage = @($stage)
+          } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 to-sign\manifest.json
+          Write-Output ("{0} files to sign of {1} staged, at {2}" -f @($files).Count, @($stage).Count, (git rev-parse HEAD))
+
+      - name: Upload the files to sign and the manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PaperPull-to-sign
+          path: to-sign/
+          if-no-files-found: error
+
+      - name: Upload the unsigned stage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PaperPull-stage
+          path: dist/PaperPull/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # The second half, from a stage run of this same commit and the files the
+  # signing PC signed. Nothing is built again. The stage comes from the
+  # stage run's artifact, checked file by file against its manifest, and
+  # each signed file must be the pinned certificate's valid, timestamped
+  # signature on one of the listed files before it takes that file's place.
+  # The installer comes out unsigned and goes back to the signing PC.
+  # Reading a draft release's file takes the right to write releases, so
+  # that one download is a job of its own, which checks out and runs no
+  # code from any ref, and hands the file on as this run's artifact. The
+  # package job, which runs the built ref's own packaging, has read rights
+  # only.
+  handoff:
+    if: inputs.mode == 'package'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Take the signed files from their draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_RELEASE: ${{ inputs.signed_release }}
+          SIGNED_SHA256: ${{ inputs.signed_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$SIGNED_RELEASE" =~ ^(windows-signing|signing-rehearsal)-[0-9]+\.[0-9]+\.[0-9]+-[0-9]{1,20}$ ]] \
+            || { echo "signed_release is not a signing release's name"; exit 1; }
+          [[ "$SIGNED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "signed_sha256 is not a SHA-256"; exit 1; }
+          gh release download "$SIGNED_RELEASE" -R "$GITHUB_REPOSITORY" -p signed.zip -D signed-in
+          echo "$SIGNED_SHA256  signed-in/signed.zip" | sha256sum -c --quiet
+
+      - name: Hand the signed files to the package job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PaperPull-signed-handoff
+          path: signed-in/signed.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    if: inputs.mode == 'package'
+    needs: handoff
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.build_ref || github.sha }}
+          persist-credentials: false
+
+      # The steps' own files, from the commit this run was started on, in ci,
+      # which git does not track in the tag's checkout and so never ships.
+      - name: Take this run's signing files for the package
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: ci
+          persist-credentials: false
+          sparse-checkout: |
+            packaging/windows_signing
+            packaging/prove_msix.ps1
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Inno Setup for the signed stage
+        run: choco install innosetup --no-progress -y
+
+      - name: Take the signed files the handoff job took
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: PaperPull-signed-handoff
+          path: signed-in
+
+      - name: Take the stage run's stage and the signed files
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE_RUN: ${{ inputs.stage_run }}
+          SIGNED_RELEASE: ${{ inputs.signed_release }}
+          SIGNED_SHA256: ${{ inputs.signed_sha256 }}
+          BUILD_REF: ${{ inputs.build_ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:STAGE_RUN -cnotmatch '^\d{1,20}\z') { throw "stage_run is not a run id" }
+          if ($env:SIGNED_RELEASE -cnotmatch '^(windows-signing|signing-rehearsal)-\d+\.\d+\.\d+-\d{1,20}\z') { throw "signed_release is not a signing release's name" }
+          if ($env:SIGNED_SHA256 -cnotmatch '^[0-9a-f]{64}\z') { throw "signed_sha256 is not a SHA-256" }
+          $repo = $env:GITHUB_REPOSITORY
+          $run = gh api "repos/$repo/actions/runs/$($env:STAGE_RUN)" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/build-windows.yml') { throw "run $($env:STAGE_RUN) is $($run.path), not this workflow" }
+          if ($run.head_branch -ne $env:GITHUB_REF_NAME) { throw "stage run $($env:STAGE_RUN) ran on $($run.head_branch), not $($env:GITHUB_REF_NAME)" }
+          # Started by hand in this repository, never by a pull request or a
+          # fork, whose run names and branches anyone can choose.
+          if ($run.event -ne 'workflow_dispatch' -or $run.repository.full_name -ne $repo -or $run.head_repository.full_name -ne $repo) {
+            throw "stage run $($env:STAGE_RUN) is a $($run.event) run of $($run.head_repository.full_name)"
+          }
+          $commit = (git rev-parse HEAD).Trim()
+          $ref = $(if ($env:BUILD_REF) { $env:BUILD_REF } else { $env:GITHUB_REF_NAME })
+          if ($run.conclusion -ne 'success') { throw "stage run $($env:STAGE_RUN) ended $($run.conclusion)" }
+          gh run download $env:STAGE_RUN -R $repo -n PaperPull-to-sign -D to-sign
+          if ($LASTEXITCODE) { throw "the files to sign did not download" }
+          gh run download $env:STAGE_RUN -R $repo -n PaperPull-stage -D dist\PaperPull
+          if ($LASTEXITCODE) { throw "the stage did not download" }
+          $m = Get-Content to-sign\manifest.json -Raw | ConvertFrom-Json
+          $version = (Get-Content VERSION -Raw).Trim()
+          # A stage started before the tag went by its full name says it bare.
+          $sameRef = ($m.ref -replace '^refs/tags/', '') -ceq ($ref -replace '^refs/tags/', '')
+          if ($m.kind -ne 'paperpull-windows-stage' -or $m.commit -ne $commit -or -not $sameRef -or "$($m.run_id)" -ne $env:STAGE_RUN -or $m.version -ne $version) {
+            throw "the manifest is for $($m.version) at $($m.commit) on $($m.ref) from run $($m.run_id), and this is $version at $commit on $ref"
+          }
+          $sign = @(Get-Content ci\packaging\windows_signing\files.txt | Where-Object { $_ })
+          if ((@($m.files.path) -join '|') -cne ($sign -join '|')) { throw "the manifest lists other files to sign" }
+          $root = (Resolve-Path dist\PaperPull).Path
+          $want = @{}
+          foreach ($f in $m.stage) { $want[$f.path] = $f.sha256 }
+          $have = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)
+          if ($have.Count -ne $want.Count) { throw "the stage holds $($have.Count) files and its manifest $($want.Count)" }
+          foreach ($f in $have) {
+            $rel = $f.FullName.Substring($root.Length + 1)
+            if (-not $want.ContainsKey($rel)) { throw "$rel is not in the stage's manifest" }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLower() -ne $want[$rel]) { throw "$rel is not the file the stage run staged" }
+          }
+          foreach ($f in $m.files) {
+            if ($want[$f.path] -ne $f.sha256) { throw "$($f.path) to sign is not the staged file" }
+          }
+          if ((Get-FileHash -Algorithm SHA256 signed-in\signed.zip).Hash.ToLower() -ne $env:SIGNED_SHA256) { throw "signed.zip is not the file the signing PC handed over" }
+          Expand-Archive signed-in\signed.zip -DestinationPath signed
+          $got = @(Get-ChildItem signed -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path signed).Path.Length + 1) } | Sort-Object)
+          if (($got -join '|') -cne (@($sign | Sort-Object) -join '|')) { throw "signed.zip holds other files than the list: $($got -join ', ')" }
+          $pin = Get-Content ci\packaging\windows_signing\signer.json -Raw | ConvertFrom-Json
+          # A program with its checksum, its certificate table entry and the
+          # table cleared away, which is all signing changes, and the table's
+          # size. Signed and stripped, it is the stage's file, or the signed
+          # one is not of this stage, whoever signed it.
+          function Get-Program([string]$path) {
+            $b = [IO.File]::ReadAllBytes($path)
+            if ($b.Length -lt 64 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { throw "$path is not a Windows program" }
+            $pe = [BitConverter]::ToInt32($b, 0x3C)
+            if ($pe -lt 0 -or $pe + 24 -gt $b.Length -or [BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { throw "$path is not a Windows program" }
+            $opt = $pe + 24
+            $magic = [BitConverter]::ToUInt16($b, $opt)
+            if ($magic -eq 0x20B) { $dirs = $opt + 112 } elseif ($magic -eq 0x10B) { $dirs = $opt + 96 } else { throw "$path is a program of a kind not read here" }
+            $entry = $dirs + 32
+            $at = [BitConverter]::ToUInt32($b, $entry)
+            $size = [BitConverter]::ToUInt32($b, $entry + 4)
+            [Array]::Clear($b, $opt + 64, 4)
+            [Array]::Clear($b, $entry, 8)
+            if ($size) {
+              if ($at + $size -ne $b.Length) { throw "$path carries its certificate table somewhere signtool does not put it" }
+              [Array]::Resize([ref]$b, [int]$at)
+            }
+            return [pscustomobject]@{ Bytes = $b; Size = $size }
+          }
+          function Test-SameProgram([string]$unsigned, [string]$signed) {
+            $u = Get-Program $unsigned
+            $s = Get-Program $signed
+            if ($u.Size) { return 'the stage file was signed already' }
+            if (-not $s.Size) { return 'it carries no signature' }
+            $n = $u.Bytes.Length
+            if ($s.Bytes.Length -lt $n -or $s.Bytes.Length -ge $n + 8) { return 'it is not the stage file signed' }
+            for ($i = $n; $i -lt $s.Bytes.Length; $i++) { if ($s.Bytes[$i]) { return 'it is not the stage file signed' } }
+            $head = New-Object byte[] $n
+            [Array]::Copy($s.Bytes, $head, $n)
+            $sha = [Security.Cryptography.SHA256]::Create()
+            if ([Convert]::ToBase64String($sha.ComputeHash($head)) -cne [Convert]::ToBase64String($sha.ComputeHash($u.Bytes))) {
+              return 'it is not the stage file signed'
+            }
+            return $null
+          }
+          foreach ($rel in $sign) {
+            $at = Join-Path signed $rel
+            $why = Test-SameProgram (Join-Path dist\PaperPull $rel) $at
+            if ($why) { throw "$rel from $($env:SIGNED_RELEASE) is not stage run $($env:STAGE_RUN)'s file, $why" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $at
+            $cert = $sig.SignerCertificate
+            if ($sig.Status -ne 'Valid') { throw "$rel is not validly signed: $($sig.Status)" }
+            if ($cert.Thumbprint -ne $pin.thumbprint -or $cert.Subject -cne $pin.subject -or $cert.Issuer -cne $pin.issuer) {
+              throw "$rel is signed by $($cert.Subject) ($($cert.Thumbprint)), from $($cert.Issuer)"
+            }
+            if (-not $sig.TimeStamperCertificate) { throw "$rel carries no timestamp" }
+            Copy-Item -LiteralPath $at -Destination (Join-Path dist\PaperPull $rel) -Force
+          }
+          $unsigned = @(Get-ChildItem dist\PaperPull\python, dist\PaperPull\python\DLLs -File |
+            Where-Object { $_.Extension -in '.exe', '.dll', '.pyd' } |
+            Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' })
+          if ($unsigned) { throw "not signed and not on the list to sign: $($unsigned.Name -join ', ')" }
+          Write-Output ("{0} files signed by {1}, from stage run {2} of {3} at {4}" -f $sign.Count, $pin.subject, $env:STAGE_RUN, $ref, $commit)
+
+      - name: Build the zip, installer and MSIX from the signed stage
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY: ${{ vars.MSIX_PUBLISHER_DISPLAY }}
+          MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
+        run: python packaging/build_windows.py --package-only --installer --msix
+
+      - name: Prove the MSIX from the signed stage installs and runs
+        shell: pwsh
+        run: ./ci/packaging/prove_msix.ps1
+
+      # Of the files as they come out here, so the signing PC's orchestrator
+      # can tell the download is whole. The final checksums are its own,
+      # taken after the installer is signed.
+      - name: Checksums of the package before the installer is signed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-ChildItem dist -File | Where-Object { $_.Name -like "PaperPull-*-setup.exe" -or $_.Name -like "PaperPull-*.zip" -or $_.Name -like "PaperPull-*.msix" })
+          if ($files.Count -ne 3) { throw "expected the installer, the zip and the MSIX, found $($files.Name -join ', ')" }
+          $files | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } |
+            Set-Content -Encoding ascii dist/package-SHA256SUMS.txt
+          Get-Content dist/package-SHA256SUMS.txt
+
+      - name: Upload the package from the signed stage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PaperPull-signed-stage-package
+          path: |
+            dist/PaperPull-*-setup.exe
+            dist/PaperPull-*.zip
+            dist/PaperPull-*.msix
+            dist/package-SHA256SUMS.txt
           if-no-files-found: error

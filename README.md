@@ -75,8 +75,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Twelve more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank and Republic Services, are built and
+Thirteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services and comdirect, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -86,11 +86,11 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#177](https://github.com/rheeloaded/paperpull/issues/177),
 [#178](https://github.com/rheeloaded/paperpull/issues/178),
 [#208](https://github.com/rheeloaded/paperpull/issues/208),
-[#286](https://github.com/rheeloaded/paperpull/issues/286), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA, comdirect, CHECK24 and AOK are first shells waiting for a tester to Record a trip to a document
+[#286](https://github.com/rheeloaded/paperpull/issues/286),
+[#259](https://github.com/rheeloaded/paperpull/issues/259), Trade Republic and Raisin have no issue yet), and CIBC,
+MBNA, CHECK24 and AOK are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
-[#259](https://github.com/rheeloaded/paperpull/issues/259),
 [#290](https://github.com/rheeloaded/paperpull/issues/290),
 [#303](https://github.com/rheeloaded/paperpull/issues/303)):
 
@@ -129,7 +129,7 @@ MBNA, comdirect, CHECK24 and AOK are first shells waiting for a tester to Record
 | [`citi`](apps/citi) | Citi (credit cards) | United States | Monthly card statements | Statements API from inside the page, nothing clicked; the site lists about two years online |
 | [`cloudflare`](apps/cloudflare) | Cloudflare | United States, may work elsewhere | Billing invoice PDFs | **Contributed by [@solkennedy](https://github.com/solkennedy), a full run saved the supported history on the contributor's account** ([#238](https://github.com/rheeloaded/paperpull/pull/238)). Reads the selected Dashboard account's paginated invoice history, nothing clicked. Checks the invoice number and date before filing each PDF. Invoices of Cloudflare's older billing system, or of one it does not know, are counted, not saved |
 | [`coinbase`](apps/coinbase) | Coinbase | United States, may work elsewhere | Monthly account statements, Coinbase One Card statements, tax forms, gain and loss reports | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 66 statements and 2 tax documents saved on a full run.** Each month's own PDF button on the Statements page pressed once and the download taken only from Coinbase's statements bucket, and tax PDFs from the list calls the Taxes page makes, nothing pressed. One Card statements from the Credit Card tab, each row's own PDF button pressed once, 13 saved on a full run on one account |
-| [`comdirect`](apps/comdirect) | comdirect | Germany | Account statements, securities documents, tax certificates | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/comdirect/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document. Requested in [#259](https://github.com/rheeloaded/paperpull/issues/259) |
+| [`comdirect`](apps/comdirect) | comdirect | Germany | Account statements, securities documents, tax certificates from the PostBox | **Untested, built from a tester's recording and not yet run. Have an account? [Help test it](apps/comdirect/README.md#help-test-it-no-programming-needed)** Each PostBox document asked for at the address its own row holds, checked exactly, nothing pressed. A row that looks unread waits, and a PostBox that may hold more than it shows stops the list. Requested in [#259](https://github.com/rheeloaded/paperpull/issues/259), recorded by [@OberstK](https://github.com/OberstK) |
 | [`consorsbank`](apps/consorsbank) | Consorsbank | Germany | Statements, securities documents, tax certificates from the Online-Archiv | **Untested, built from [@MelleD](https://github.com/MelleD)'s recording without an account. Have one? [Help test it](apps/consorsbank/README.md#help-test-it-no-programming-needed)** Reads the list call the Online-Archiv page made itself, for each account whose archive the tab has shown, and each PDF through the archive's own direct download from inside the signed-in tab, nothing clicked. A document the bank does not show as read is never opened and waits for you. Each PDF is checked for its account number before it is filed. Requested in [#178](https://github.com/rheeloaded/paperpull/issues/178) |
 | [`costco`](apps/costco) | Costco Wholesale | United States | Receipts, in-warehouse, gas, pharmacy and costco.com orders | **Written from a member's recording and run against their account, 34 purchases back to July 2024** ([#47](https://github.com/rheeloaded/paperpull/issues/47)). Each receipt names its part of Costco, Warehouse or Gas Station, for a file name pattern ([#60](https://github.com/rheeloaded/paperpull/issues/60)). One membership so far, so a second Pilot is welcome. Two tabs, quarters walked, the warehouse receipt is a dialog rendered with printToPDF, real Edge/Chrome |
 | [`direkt1822`](apps/direkt1822) | 1822direkt | Germany | Account and card statements, securities documents, tax certificates and other Postbox PDFs | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#213](https://github.com/rheeloaded/paperpull/pull/213)). The Postbox's own API from inside the page, nothing clicked. A conversation is never opened, since opening one marks it read at the bank, so a thread's further attachments are left out and counted. A Pilot saved five documents, and a whole run has not been reported yet. Requested in [#174](https://github.com/rheeloaded/paperpull/issues/174) |
@@ -1063,8 +1063,8 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 ## Status & roadmap
 
 - ✅ All **one hundred twenty** apps pass their tests, the one hundred one that are
-  supported, the fourteen still waiting for a tester and the CIBC, MBNA,
-  comdirect, CHECK24 and AOK shells, 60,138 of them
+  supported, the fifteen still waiting for a tester and the CIBC, MBNA,
+  CHECK24 and AOK shells, 60,984 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
