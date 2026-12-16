@@ -93,10 +93,12 @@ URLS = {
 class ListStopped(RuntimeError):
     """The complete PostBox list could not be read safely."""
 
-    def __init__(self, message: str, *, guard: str = "guard_not_named"):
+    def __init__(self, message: str, *, guard: str = "guard_not_named", facts=None):
         super().__init__(message)
         # A diagnostic key supplied by the app at the point where it stops.
         self.guard = guard
+        # Counts of what the page shows, no words, for the failure file.
+        self.facts = dict(facts or {})
 
 
 class SessionExpired(ListStopped):
@@ -902,6 +904,15 @@ def _counts_whole(text: str, shown: int, *loose) -> bool:
     return True
 
 
+def _rows_shown(page) -> bool:
+    """Whether the page shows a document row, which says nothing of what it
+    holds. A page that cannot say is taken to show one."""
+    try:
+        return page.locator(ROWS + ":visible").count() > 0
+    except Exception:
+        return True
+
+
 def is_postbox(page) -> bool:
     """A signed-in tab on kunde.comdirect.de that shows document rows."""
     try:
@@ -911,6 +922,29 @@ def is_postbox(page) -> bool:
         return False
 
 
+# What a page shows of the PostBox's shape, as counts only and no word of it
+# (#259). A page that shows none of a document row's parts is not the PostBox,
+# and these counts say what it shows instead.
+_SHAPE_JS = r"""(parts) => {
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    && getComputedStyle(el).visibility !== 'hidden';
+  const n = sel => Array.from(document.querySelectorAll(sel)).filter(shown).length;
+  return {tables_shown: n('table'), table_rows_shown: n('tr'),
+          row_links_shown: n(parts.link), row_menus_shown: n(parts.menu),
+          dialogs_shown: n('[role="dialog"], [role="alertdialog"], dialog[open]')};
+}"""
+
+
+def shape_facts(page) -> dict:
+    """Counts of the parts of a PostBox row that the page shows, and nothing
+    else of it. Empty when the page cannot say."""
+    try:
+        got = page.evaluate(_SHAPE_JS, {"link": TITLE_LINK, "menu": ROW_MENU})
+        return {str(k): int(v) for k, v in got.items()}
+    except Exception:
+        return {}
+
+
 def list_documents(page) -> List[dict]:
     """Every row of the PostBox, or a stop that names its guard. The list
     is read whole or not at all."""
@@ -918,6 +952,14 @@ def list_documents(page) -> List[dict]:
         raise ListStopped("Open the PostBox in the signed-in comdirect window.",
                           guard="postbox_not_signed_in")
     seen = _settled_rows(page)
+    if seen.get("dialog") and not _rows_shown(page):
+        # A dialog on a page that shows no document row, the start page with
+        # its notices, says nothing of a PostBox. The page is not the
+        # PostBox, and the list says so in place of blaming the dialog
+        # (#259, the 0.77.0 tester's start page).
+        raise ListStopped("The open comdirect page is not the PostBox. Open the PostBox "
+                          "in the signed-in window, then run again.",
+                          guard="postbox_not_open", facts=shape_facts(page))
     if seen.get("dialog"):
         # Nothing in it is read. A sign-in or a code asked again shows as one.
         raise ListStopped("comdirect shows a dialog over the PostBox. Answer or close it "
@@ -925,7 +967,7 @@ def list_documents(page) -> List[dict]:
     rows = seen["rows"]
     if not rows:
         raise ListStopped("No comdirect PostBox rows were found on the open page.",
-                          guard="no_visible_rows")
+                          guard="no_visible_rows", facts=shape_facts(page))
     if seen["hidden"]:
         # A document row the page does not show may be one the list holds
         # and the person cannot see, so the list is not read without it.

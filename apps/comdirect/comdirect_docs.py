@@ -309,7 +309,7 @@ class App:
     def _stop_listing(self, error: site.ListStopped) -> None:
         # The guard, the app's own word for the check that stopped it.
         self.write_failure("read the documents list", "the list stopped partway",
-                           extra={error.guard: True})
+                           extra={error.guard: True, **error.facts})
         listing.read_again_stopped(self, str(error))
 
     # -- commands ----------------------------------------------------------
@@ -893,6 +893,11 @@ class App:
         try:
             if stopped is not None:
                 raise stopped
+            if site.dialog_shown(page) and not site._rows_shown(page):
+                # A dialog on a page with no document row is not the PostBox.
+                raise pressing.Stop("read the postbox", "postbox_not_open",
+                                    ["The open comdirect page is not the PostBox."],
+                                    facts={"postbox_not_open": True, **site.shape_facts(page)})
             if site.dialog_shown(page):
                 # A sign-in or a code asked again shows as one, and nothing
                 # more is read of the page, its words least of all (review

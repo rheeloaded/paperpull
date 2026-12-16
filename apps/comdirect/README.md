@@ -133,6 +133,9 @@ How the app holds to that:
   dialog. A dialog shown anywhere on the page, a sign-in or a code asked
   again say, stops the run, and Diagnose, before anything more of the
   page is read.
+  Where the page shows no document row at all, a start page with a
+  notice, the run says the page is not the PostBox instead, and keeps only
+  counts of the tables, rows, links and menu buttons the page shows.
 - **A list still loading.** The list is read once the page's own
   requests are done, and a page whose requests never settle within five
   seconds stops it. Then reads half a second apart have found the same

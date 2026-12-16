@@ -9,6 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **comdirect says when the open page is not the PostBox (#259, thanks
+  @OberstK).** On 0.77.0 a run started on comdirect's start page stopped and
+  told you a dialog was over the PostBox, though no PostBox was open and the
+  page only showed a notice. It now says the open page is not the PostBox
+  and asks you to open the PostBox in the signed-in window. When a run
+  finds no PostBox rows, its failure file also keeps counts of the tables,
+  table rows, document links and menu buttons the page shows, with no text
+  from the page, so a PostBox that is open but drawn differently from the
+  recording can be told from a page that is not the PostBox. Please run
+  again with the PostBox open in the window and attach any new failure file.
+
 ## [0.78.0] - 2026-12-15
 
 Windows builds are signed again, now with PaperPull's new code signing

@@ -1684,6 +1684,46 @@ def test_diagnose_reads_nothing_of_a_page_showing_a_dialog(browser, tmp_path, mo
         context.close()
 
 
+START_PAGE = ('<!doctype html><title>Start</title><main><h1>Willkommen</h1>'
+              '<a href="/lp/home">Konto</a></main>'
+              '<div role="dialog" aria-label="Hinweis"><p>Neu bei uns</p>'
+              '<button>Schliessen</button></div>')
+
+
+def test_a_start_page_with_a_dialog_says_it_is_not_the_postbox(open_page):
+    """The 0.77.0 tester's start page showed a notice and no document row, and
+    the list blamed the dialog (#259)."""
+    page = open_page(Served(START_PAGE))
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "postbox_not_open"
+    assert "not the PostBox" in str(stop.value)
+    # Counts only, and no word of the page.
+    assert stop.value.facts == {"tables_shown": 0, "table_rows_shown": 0, "row_links_shown": 0,
+                                "row_menus_shown": 0, "dialogs_shown": 1}
+    assert "Neu bei uns" not in json.dumps(stop.value.facts)
+
+
+def test_a_page_with_no_rows_names_what_shape_it_shows(open_page):
+    page = open_page(Served('<!doctype html><main><table><tr><td>a</td></tr></table></main>'))
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "no_visible_rows"
+    assert stop.value.facts["tables_shown"] == 1 and stop.value.facts["table_rows_shown"] == 1
+
+
+def test_a_dialog_over_a_real_list_still_stops_as_a_dialog(open_page):
+    page = open_page(Served(page_html(row("one"), after='<div role="dialog"><p>x</p></div>')))
+    _stops(page, "dialog_shown")
+
+
+def test_the_shape_counts_reach_the_failure_file_as_written():
+    from paperpull_core import failure, words
+    facts = {"postbox_not_open": True, "tables_shown": 0, "table_rows_shown": 2,
+             "row_links_shown": 0, "row_menus_shown": 0, "dialogs_shown": 1}
+    assert words.shape_tree(failure._only_safe(facts), words.words_for("comdirect")) == facts
+
+
 def test_a_run_on_a_signed_in_page_other_than_the_postbox_stops_and_records_nothing(
         servers, tmp_path, monkeypatch):
     """The sign-in watcher may start a run before the PostBox is open. It
