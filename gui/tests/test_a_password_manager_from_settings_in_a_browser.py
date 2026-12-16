@@ -174,15 +174,16 @@ FAKE_STREAM = """() => {
     };
 }"""
 SHARED = "!! Another config beside this one names port 9471 too."
+LAUNCHED = "It also means you are NOT signed in here yet. Sign in as you would on"
 
 
-def _finish(tab, lines):
+def _finish(tab, lines, code="0"):
     """End the newest launch as the server would, and wait for the account refresh it causes to be
     answered and drawn, not just asked for."""
     tab.evaluate("() => { window.before = ROWS; }")
     with tab.expect_response(lambda r: "/api/accounts" in r.url and r.request.method == "GET"):
-        tab.evaluate("""(lines) => { const es = opened[opened.length - 1];
-            for (const l of lines) es.onmessage({data: l}); es.fire('done', '0'); }""", lines)
+        tab.evaluate("""([lines, code]) => { const es = opened[opened.length - 1];
+            for (const l of lines) es.onmessage({data: l}); es.fire('done', code); }""", [lines, code])
     tab.wait_for_function("() => ROWS !== window.before && RUN.state === 'done'")
 
 
@@ -231,7 +232,7 @@ def test_the_visible_button_checks_again_and_a_clean_launch_clears_the_conflict(
     assert _guide_state(tab)["conflict"] is True
     # Ports given back their own: a clean launch clears it and the steps show once the box is ticked.
     tab.click("#pm-signin2")
-    _finish(tab, ["Opened a sign-in browser."])
+    _finish(tab, [LAUNCHED])
     assert _guide_state(tab) == {"conflict": False, "recheck": False, "steps": True}
     assert not errors, errors
     tab.close()
@@ -248,7 +249,7 @@ def test_a_clean_sign_in_from_elsewhere_clears_the_conflict_too(browser, base, l
     tab.evaluate("() => document.getElementById('dlg-pm').close()")
     # A sign-in pressed on the account's page, not from the guide, finishing clean.
     tab.evaluate("(key) => { startRun(rowByKey(key), 'login', {stay: true}); }", key)
-    _finish(tab, ["Opened a sign-in browser."])
+    _finish(tab, [LAUNCHED])
     _open_guide(tab, key)
     tab.check("#pm-accept")
     assert _guide_state(tab) == {"conflict": False, "recheck": False, "steps": True}
@@ -256,5 +257,63 @@ def test_a_clean_sign_in_from_elsewhere_clears_the_conflict_too(browser, base, l
     tab.evaluate("(key) => { PM_CONFLICTS.add(key); startRun(rowByKey(key), 'verify', {stay: true}); }", key)
     _finish(tab, [])
     assert tab.evaluate("(key) => PM_CONFLICTS.has(key)", key) is True
+    assert not errors, errors
+    tab.close()
+
+
+def _conflicted(tab, key):
+    tab.evaluate(FAKE_STREAM)
+    _open_guide(tab, key)
+    tab.check("#pm-accept")
+    tab.click("#pm-signin")
+    _finish(tab, [SHARED])
+    _open_guide(tab, key)
+    tab.check("#pm-accept")
+    assert _guide_state(tab) == {"conflict": True, "recheck": True, "steps": False}
+
+
+@pytest.mark.parametrize("what, lines, code", [
+    ("a refused sign-in, the account running in another tab", ["Another run of this account is going."], "1"),
+    ("a cancelled one", ["Stopped."], "130"),
+    ("a stop from the person", [], "stopped"),
+    ("a lost stream", [], "lost"),
+    ("a launch that printed its note but failed", [LAUNCHED], "5"),
+])
+def test_a_refused_or_cancelled_recheck_keeps_the_conflict(browser, base, lookalikes, what, lines, code):
+    tab, errors = _page(browser, base)
+    key = tab.evaluate("keyOf(ROWS[0])")
+    _conflicted(tab, key)
+    tab.click("#pm-signin2")
+    _finish(tab, lines, code)
+    _open_guide(tab, key)
+    tab.check("#pm-accept")
+    assert _guide_state(tab) == {"conflict": True, "recheck": True, "steps": False}, what
+    assert not errors, errors
+    tab.close()
+
+
+def test_a_clean_recheck_with_the_dialog_open_leaves_no_stale_port_note(browser, base, lookalikes):
+    # Two accounts really do name one port, so the panel's own note is there when the guide opens.
+    second = lookalikes / "config.second.json"
+    cfg = json.loads(second.read_text(encoding="utf-8"))
+    cfg["cdp_url"] = "http://127.0.0.1:9471"
+    second.write_text(json.dumps(cfg), encoding="utf-8")
+    tab, errors = _page(browser, base)
+    tab.evaluate(FAKE_STREAM)
+    key = tab.evaluate("keyOf(ROWS.find(r => r.account === 'primary'))")
+    _open_guide(tab, key)
+    assert tab.evaluate("!document.getElementById('pm-shared-say').hidden")
+    tab.check("#pm-accept")
+    tab.click("#pm-signin")
+    _finish(tab, [SHARED])
+    assert tab.evaluate("document.getElementById('pm-steps').hidden")
+    # The port is fixed, then the check is made again from the visible button, the dialog never closed.
+    cfg["cdp_url"] = "http://127.0.0.1:9472"
+    second.write_text(json.dumps(cfg), encoding="utf-8")
+    tab.click("#pm-signin2")
+    _finish(tab, [LAUNCHED])
+    assert _guide_state(tab) == {"conflict": False, "recheck": False, "steps": True}
+    assert tab.evaluate("document.getElementById('pm-shared-say').hidden")
+    assert tab.evaluate("document.getElementById('pm-shared-say').textContent") == ""
     assert not errors, errors
     tab.close()

@@ -512,7 +512,7 @@ def test_a_detected_conflict_is_remembered_for_the_account_until_a_clean_launch(
     panel.evaluate("() => { document.getElementById('dlg-pm').close(); PM_CONFLICTS.add(keyOf(ROWS[0])); openPasswordManager(ROWS[0]); "
                    "PM_ROW = ROWS[0]; }")
     panel.evaluate("() => document.querySelector('[data-do=pm-signin]').click()")
-    panel.evaluate("""() => { RUN.outcome = {opened: true}; RUN.lines = ['Opened a sign-in browser.']; RUN.code = '0';
+    panel.evaluate("""() => { RUN.outcome = {opened: true}; RUN.lines = ['It also means you are NOT signed in here yet. Sign in as you would on']; RUN.code = '0';
         window.asked[window.asked.length - 1][1].onDone(); }""")
     panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[0]); }")
     assert panel.evaluate("document.getElementById('pm-conflict').hidden")

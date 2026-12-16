@@ -368,6 +368,7 @@ async function loadAccounts() {
   try { d = await getJSON('/api/accounts'); }
   catch (e) { ROWS = ROWS || []; notice('Could not read the accounts (' + e.message + '). Reload the page to try again.', 'warn'); return; }
   ROWS = d.accounts || [];
+  if (PM_ROW && $('dlg-pm').open) pmNote();
   // Without the status reader no row can say how current it is, and saying
   // so beats every account looking new.
   if (d.status_available === false) {
@@ -2998,9 +2999,25 @@ function pmShow() { $('pm-steps').hidden = PM_CONFLICT || !$('pm-accept').checke
 const pmSharedLine = l => l.trim().startsWith('!!') && l.indexOf('beside this one') >= 0;
 // A login that finished for an account says whether its port is still shared, however it was started. A lost
 // stream proves nothing either way.
+// A conflict is cleared only by positive evidence: a clean exit and a line the launcher prints once it has opened
+// a window or joined one. A refusal, a stop, any other exit, or a lost stream leaves it as it was.
+const pmLaunchedLine = l => /not signed in (here|there) yet/i.test(l) || /already listening on port/i.test(l);
 function pmNoteLogin(key, lines, code) {
-  if (lines.some(pmSharedLine)) PM_CONFLICTS.add(key); else if (code !== 'lost') PM_CONFLICTS.delete(key);
+  if (lines.some(pmSharedLine)) PM_CONFLICTS.add(key);
+  else if (String(code) === '0' && lines.some(pmLaunchedLine)) {
+    PM_CONFLICTS.delete(key);
+    // The note the guide opened with was about the port as it stood then.
+    if (PM_ROW && keyOf(PM_ROW) === key) PM_NOTE_OFF = true;
+  }
   if (PM_ROW && keyOf(PM_ROW) === key && $('dlg-pm').open) pmApply();
+}
+let PM_NOTE_OFF = false;
+// The panel's own note about a shared port, read from the account as the list now has it.
+function pmNote() {
+  const row = PM_ROW && (rowByKey(keyOf(PM_ROW)) || PM_ROW);
+  const say = row && row.shared_port && !PM_NOTE_OFF ? row.shared_port.say : '';
+  $('pm-shared-say').hidden = !say;
+  $('pm-shared-say').textContent = say;
 }
 // The guide as the remembered conflict for its account says it: the warning, and a button to check again in place of the steps.
 function pmApply() {
@@ -3008,6 +3025,7 @@ function pmApply() {
   $('pm-conflict').hidden = !PM_CONFLICT;
   $('pm-conflict').textContent = PM_CONFLICT ? PM_CONFLICT_SAY : '';
   $('pm-recheck').hidden = !PM_CONFLICT;
+  pmNote();
   pmShow();
 }
 let PM_ROW = null, PM_SHOWING = 0;
@@ -3019,11 +3037,9 @@ function openPasswordManager(r) {
   // loading never saves to this account and an open that ends later is not told under another's name.
   PM_ROW = r;
   PM_SHOWING += 1;
+  PM_NOTE_OFF = false;
   pmApply();
   $('pm-signsay').textContent = '';
-  // The panel's own note about a shared port, when it has one, is shown beside the warning. It hides nothing.
-  $('pm-shared-say').hidden = !r.shared_port;
-  $('pm-shared-say').textContent = r.shared_port ? r.shared_port.say : '';
   pmShow();
   const who = pmWho(r);
   $('pm-title').textContent = 'Set up a password manager for ' + who;
