@@ -607,7 +607,8 @@ body.docked .dock { display: flex; }
   .keepopen { padding: var(--s3); }
   .steps { padding: var(--s4); }
   .runbar { width: calc(100% - 24px); bottom: var(--s3); }
-  .menu { position: fixed; left: var(--s4); right: var(--s4); top: auto; bottom: var(--s4); width: auto; }
+  .menu { position: fixed; left: var(--s4); right: var(--s4); top: auto; bottom: var(--s4); width: auto;
+          max-height: calc(100vh - 2 * var(--s4)); overflow-y: auto; }
   .namebig { font-size: 16px; }
   footer.foot { padding: var(--s4); }
   .finder { max-width: none; }

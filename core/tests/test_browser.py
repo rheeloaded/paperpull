@@ -1032,6 +1032,14 @@ def test_the_wording_says_their_own_profile_is_not_used(monkeypatch):
     assert "microsoft edge" in flat
 
 
+def test_a_desktop_window_points_to_the_password_manager_guide_and_the_server_does_not(monkeypatch):
+    monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
+    flat = " ".join(browser.profile_note("Google Chrome").split())
+    assert "Set up a password manager" in flat and "More menu" in flat
+    monkeypatch.setenv("PAPERPULL_SERVER", "1")
+    assert "password manager" not in browser.profile_note("Google Chrome").lower()
+
+
 def test_on_the_server_it_says_where_the_window_is(monkeypatch):
     """On PaperPull Server the window opens on the container's own screen,
     so "the copy already on this computer" would be wrong and send the
