@@ -9,8 +9,8 @@ a document ([issue #303](https://github.com/rheeloaded/paperpull/issues/303),
 thanks [@OberstK](https://github.com/OberstK)), and not yet run on an
 account. The recording shows one opened message and its PDF, not the list,
 so the part that reads the list is a careful guess and is the likeliest
-place for a first run to stop. A first run with Diagnose, then a Pilot of
-up to the five newest, is welcome. See [Help test it](#help-test-it-no-programming-needed).
+place for a first run to stop. A first run with Diagnose, then a Pilot of the
+newest few, is welcome. See [Help test it](#help-test-it-no-programming-needed).
 
 ## What it does
 
@@ -133,7 +133,7 @@ is not known.
    more and listens to the page, and writes counts, yes or no and
    PaperPull's own fixed words only, no text from your account. On a
    sign-in or code page it loads nothing.
-5. Then run **Try the newest few first** (Pilot, which takes up to the five newest). Open each PDF it saved
+5. Then run **Try the newest few first** (Pilot, which tries the newest ones until five are saved or the list ends, passing over one that fails or is gone). Open each PDF it saved
    and check it is the document you expect. Only after that, press **Get
    new documents**.
 6. Attach **only the Diagnose files and any `failure-*.json`** to

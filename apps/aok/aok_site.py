@@ -69,7 +69,7 @@ import os
 import re
 from datetime import datetime
 from typing import List, Optional
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urldefrag, urlsplit
 
 from paperpull_core import delivery, intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
@@ -305,6 +305,30 @@ def looks_signed_out(page) -> bool:
     return False
 
 
+# A code being asked for in a field of the page: a visible input that says it
+# takes a one-time code, or the words of one (as whole words) in or beside a
+# visible text, number or telephone field. Nothing of the page is read out.
+_CODE_JS = r"""() => {
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    && getComputedStyle(el).visibility !== 'hidden';
+  const inputs = Array.from(document.querySelectorAll('input')).filter(i =>
+    (i.getAttribute('type') || 'text').toLowerCase() !== 'hidden' && shown(i));
+  if (inputs.some(i => (i.getAttribute('autocomplete') || '').toLowerCase()
+      .split(/\s+/).includes('one-time-code'))) return 'one-time-code field';
+  const word = /(^|[^\p{L}\p{N}])(tan|sms-code|sicherheitscode|bestätigungscode|einmalcode)(?![\p{L}\p{N}])/iu;
+  for (const i of inputs) {
+    const type = (i.getAttribute('type') || 'text').toLowerCase();
+    if (!['text', 'number', 'tel'].includes(type)) continue;
+    const near = [i.placeholder, i.getAttribute('aria-label'),
+      (i.labels && i.labels[0] ? i.labels[0].innerText : ''),
+      (i.parentElement && i.parentElement.parentElement
+        ? i.parentElement.parentElement.innerText : '').slice(0, 300)].join(' ');
+    if (word.test(near)) return 'code word beside a field';
+  }
+  return '';
+}"""
+
+
 def detect_security_challenge(page) -> Optional[str]:
     """Names the code, CAPTCHA or throttling prompt on screen, or None.
     Visible text only, and never a reason to think a session is signed in
@@ -324,6 +348,12 @@ def detect_security_challenge(page) -> Optional[str]:
     for m in RATE_LIMIT_MARKERS:
         if m in hay:
             return f"Possible rate limiting detected: '{m}'"
+    try:
+        found = page.evaluate(_CODE_JS)
+    except Exception:
+        found = ""
+    if isinstance(found, str) and found:
+        return f"Security challenge detected: '{found}'"
     return None
 
 
@@ -412,8 +442,6 @@ def reset() -> None:
     fresh process. A run starts from it, and so does each test."""
     global _SHOWN_READ, _BOUND
     _SHOWN_READ = _BOUND = None
-    _OWN_ADDRESS.clear()
-    _note["why"] = ""
     _read_at["list_url"] = ""
     _facts.clear()
     _left.update(unread=0, unclear=0, own_page=0)
@@ -488,6 +516,7 @@ def watch_requests(page) -> list:
         return _HEARD[key][1]
     out: list = []
     started: list = []
+    finished: list = []
 
     def heard(response):
         try:
@@ -505,28 +534,43 @@ def watch_requests(page) -> list:
                 del started[:-20]
         except Exception:
             pass
+    def done(request):
+        finished.append(request)
+        del finished[:-40]
     try:
         page.on("response", heard)
         page.on("request", began)
+        page.on("requestfinished", done)
     except Exception:
         pass
-    _HEARD[key] = (page, out, started)
+    _HEARD[key] = (page, out, started, finished)
     return out
 
 
 def list_calls_pending(page) -> int:
-    """How many list calls the tab started that have not been answered. A
-    call that failed is never answered, so it stays counted."""
+    """How many list calls the tab started that have not finished, a body
+    still arriving among them. A call that failed never finishes, so it stays
+    counted."""
     held = _HEARD.get(id(page))
     if not held or held[0] is not page:
         return 0
-    answered = set()
-    for response in held[1]:
-        try:
-            answered.add(id(response.request))
-        except Exception:
-            pass
-    return sum(1 for request in held[2] if id(request) not in answered)
+    done = {id(r) for r in held[3]}
+    return sum(1 for request in held[2] if id(request) not in done)
+
+
+def _finished(page, response) -> bool:
+    """Whether the request of an answer has finished, so its body can be read
+    without waiting for it."""
+    held = _HEARD.get(id(page))
+    try:
+        request = response.request
+    except Exception:
+        return False
+    if not held or held[0] is not page:
+        return True
+    if not any(r is request for r in held[2]):
+        return True
+    return any(r is request for r in held[3])
 
 
 def _answer(response):
@@ -703,6 +747,43 @@ def _first_page(boxes) -> str:
     return said
 
 
+def _filled(value) -> bool:
+    return not (value is None or value is False
+                or (isinstance(value, (str, list, dict)) and not (
+                    value.strip() if isinstance(value, str) else value)))
+
+
+def _links_check(links) -> None:
+    """A stop for any link relation other than self and first that holds a
+    value. A next relation is a further page, and any other, a continuation
+    or a cursor, means the list is not shown to be whole."""
+    if links is None:
+        return
+    found = []
+    if isinstance(links, dict):
+        found = [(key, value) for key, value in links.items()]
+    elif isinstance(links, list):
+        for item in links:
+            if isinstance(item, dict) and isinstance(item.get("rel"), str):
+                found.append((item["rel"], item.get("href", item.get("url", True))))
+            elif isinstance(item, dict) and isinstance(item.get("rel"), list):
+                found.extend((str(r), item.get("href", True)) for r in item["rel"])
+            else:
+                # A link with no relation named is not understood.
+                found.append(("unknown", True))
+    else:
+        found = [("unknown", True)]
+    for rel, value in found:
+        rel = str(rel).strip().lower()
+        if rel in ("self", "first") or not _filled(value):
+            continue
+        if "next" in rel:
+            raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
+        raise _stop("AOK's list shows a link this app does not understand, so it cannot be "
+                    "called the whole list. That is expected on a first run.",
+                    "list_not_known_whole")
+
+
 def _whole(boxes, shown: int, url: str = "") -> str:
     """What in the answer says the entries given are all there are, or a
     stop. A sign of a further page, a cursor or a next link, or a page that
@@ -715,9 +796,7 @@ def _whole(boxes, shown: int, url: str = "") -> str:
                 raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
         # Every link collection is looked at, never the first one found.
         for name in ("links", "_links"):
-            links = box.get(name)
-            if isinstance(links, (dict, list)) and "next" in json.dumps(links).lower():
-                raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
+            _links_check(box.get(name))
     _known_keys(boxes)
     first = _first_page(boxes)
     if first == "no":
@@ -843,10 +922,15 @@ def _read_state(entry: dict) -> str:
     every known mark says read and no other key at any depth looks like a
     mark, "unread" when every mark says unread and none else does, and
     "unclear" for marks that disagree, no mark, or a key that looks like one.
-    Only "read" is ever asked for."""
+    An outright unread mark (unread or isUnread true, read or isRead false)
+    is "unread" whatever else the entry holds. Only "read" is ever asked for."""
     marks = _marks_of(entry)
     if None in marks:
         return "unknown"
+    if (entry.get("unread") is True or entry.get("isUnread") is True
+            or entry.get("read") is False or entry.get("isRead") is False):
+        # Said outright, even next to an old readAt. Opening it clears it.
+        return "unread"
     if _other_mark_keys(entry) or not marks:
         return "unclear"
     if all(marks):
@@ -869,20 +953,29 @@ def _subject(entry: dict) -> str:
     return ""
 
 
-# The attachment ids whose list entry carried an address of its own.
-_OWN_ADDRESS: set = set()
 _ADDRESS_WORDS = ("url", "href", "link")
+
+
+def _looks_like_address(key) -> bool:
+    return any(w in str(key).lower() for w in _ADDRESS_WORDS)
 
 
 def _has_own_address(node, depth: int = 0) -> bool:
     """Whether an attachment holds, at any depth, a key with url, href or link
-    in its name."""
+    in its name and a value that is not empty. A null, an empty string and an
+    empty object are no address."""
     if depth > 6:
         return True
     if isinstance(node, dict):
-        return any(any(w in str(k).lower() for w in _ADDRESS_WORDS)
-                   or _has_own_address(v, depth + 1) for k, v in node.items())
-    if isinstance(node, list):
+        for key, value in node.items():
+            if _looks_like_address(key):
+                if value is None or (isinstance(value, (str, list, dict)) and not (
+                        value.strip() if isinstance(value, str) else value)):
+                    continue
+                return True
+            if _has_own_address(value, depth + 1):
+                return True
+    elif isinstance(node, list):
         return any(_has_own_address(v, depth + 1) for v in node)
     return False
 
@@ -896,11 +989,10 @@ def _attachments(entry: dict) -> list:
         if not isinstance(ident, str) or not UUID_RE.fullmatch(ident):
             raise _stop("An AOK attachment has no id this app takes.", "attachment_id_unrecognized")
         if _has_own_address(item):
-            # The attachment carries an address of its own. It is not used, the
-            # recorded form is asked for, and the fact is counted.
-            _facts["attachments_with_own_address"] = (
-                _facts.get("attachments_with_own_address", 0) + 1)
-            _OWN_ADDRESS.add(ident.lower())
+            # The attachment carries an address of its own, which the page may
+            # use instead of the recorded form. It is left, and nothing is
+            # asked for it. _read_list has counted it.
+            continue
         raw = item.get("contentType")
         if not isinstance(raw, str) or not raw.strip():
             # No type said is not taken for a PDF. It is asked for and kept
@@ -934,6 +1026,11 @@ def _inline_complete(entry: dict, held: int) -> str:
         if not isinstance(node, dict):
             continue
         for key, value in node.items():
+            if depth > 0 and _looks_like_address(key):
+                # An address inside the attachments, which _attachments counts
+                # and leaves, is not a claim about how many there are.
+                stack.append((value, depth + 1))
+                continue
             if "attachment" in str(key).lower() and not (depth == 0 and key == "attachments"):
                 if key == "attachmentCount":
                     if isinstance(value, bool) or not isinstance(value, int):
@@ -1003,6 +1100,9 @@ class _Guard:
         # How many navigations of the tab's own page were asked for. The
         # reload is the one, and any later is aborted before it is sent.
         self.navigations = 0
+        # The address of the tab when it was asked to reload, set by _reload.
+        # The one navigation is that address exactly, whatever order they come in.
+        self.expected = None
 
     def _route(self, route):
         request = route.request
@@ -1013,6 +1113,13 @@ class _Guard:
         if not main:
             # fallback, not continue_, so a route the context holds still answers
             route.fallback()
+            return
+        if self.expected is not None and urldefrag(request.url or "")[0] != urldefrag(
+                self.expected)[0]:
+            # Not the address the reload was asked for, a sign-in page the
+            # page's own timer sent the tab to say. It takes no place.
+            self.stopped.append("postbox_moved")
+            route.abort()
             return
         self.navigations += 1
         if self.navigations > 1:
@@ -1093,9 +1200,11 @@ def _reload(page, guard, before: str) -> list:
     if detect_security_challenge(page):
         raise _stop("AOK is asking for a code or a check. Answer it yourself in the browser "
                     "window, open the Postfach, then run again.", "challenge_shown")
+    guard.expected = before
     heard = watch_requests(page)
     del heard[:]
     del _HEARD[id(page)][2][:]
+    del _HEARD[id(page)][3][:]
     try:
         page.reload(wait_until="domcontentloaded", timeout=30000)
         page.wait_for_load_state("networkidle", timeout=IDLE_MS)
@@ -1112,7 +1221,7 @@ def _reload(page, guard, before: str) -> list:
             # still waiting and the shape of what has answered.
             _facts["list_calls_pending"] = list_calls_pending(page)
             _facts["list_answers"] = len(heard)
-            if heard:
+            if heard and _finished(page, heard[-1]):
                 try:
                     _remember_body(intake.json_of(heard[-1]))
                 except Exception:
@@ -1229,7 +1338,6 @@ def list_documents(page) -> List[dict]:
     list is read whole or not at all."""
     global _SHOWN_READ, _BOUND
     _SHOWN_READ = _BOUND = None
-    _OWN_ADDRESS.clear()
     _facts.clear()
     _left.update(unread=0, unclear=0, own_page=0)
     if not is_safe_url(page.url or "") or looks_signed_out(page):
@@ -1311,6 +1419,13 @@ def _read_list(page, guard, before: str) -> List[dict]:
         if not isinstance(entry["attachments"], list):
             raise _stop("An AOK entry's attachments could not be read.",
                         "attachments_unrecognized")
+        # Addresses of their own are counted first, so the count is right
+        # whatever the claims say.
+        own = sum(1 for item in entry["attachments"] if isinstance(item, dict)
+                  and _has_own_address(item))
+        if own:
+            _facts["attachments_with_own_address"] = (
+                _facts.get("attachments_with_own_address", 0) + own)
         if _inline_complete(entry, len(entry["attachments"])) != "yes":
             own_page += 1
             continue
@@ -1382,14 +1497,6 @@ def postbox_facts(page) -> dict:
 # counted, never asked for. NOT_LISTED is kept because the orchestrator names
 # it, and is never given: an unread entry's attachments are not known, so
 # gone and unread cannot be told apart.
-_note = {"why": ""}
-
-
-def why_not() -> str:
-    """The plain words for the last document that failed alone, or ''."""
-    return _note["why"]
-
-
 LEFT_UNREAD = "left unread"
 NOT_LISTED = "not listed"
 
@@ -1425,18 +1532,9 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
         raise _halt("A file is already where the document would be saved.", "file_already_there")
     response = None
     before = page.url or ""
-    _note["why"] = ""
-    own = document_id.lower() in _OWN_ADDRESS
     try:
         response = page.context.request.get(address, max_redirects=0, timeout=60000)
         status = response.status
-        if own and (300 <= status < 400 or status in (401, 403, 404)):
-            # The list gave this attachment an address of its own, which is not
-            # used. The recorded form was refused, so this document alone fails.
-            _note["why"] = ("AOK gave this document an address of its own that PaperPull does "
-                            "not use, and refused the usual one. Nothing was saved. Please "
-                            "attach the report from More, Get help to issue #303.")
-            return False
         kind = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
         if 300 <= status < 400:
             raise _halt("AOK answered the document with a redirect, which is not followed.",

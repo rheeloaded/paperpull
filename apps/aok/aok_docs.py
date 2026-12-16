@@ -604,7 +604,7 @@ class App:
             self._write_row(doc, "Capture failed", State.FAILED.value)
             self.write_failure('capture the document', 'the document would not render')
             self.stats["failed"] += 1
-            print("  " + (site.why_not() or "Could not capture this document. Nothing was saved, and the next run tries it again."))
+            print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
             return
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name

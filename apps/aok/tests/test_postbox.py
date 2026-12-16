@@ -1165,6 +1165,7 @@ def test_a_list_call_that_answers_during_the_wait_is_one_more_list():
         if ms == site.PENDING_STEP_MS and not waited:
             waited.append(ms)
             _fire(page, "response", other)
+            _fire(page, "requestfinished", late)
     page.wait_for_timeout = wait
     stops(page, "several_lists")
 
@@ -1178,6 +1179,12 @@ def test_a_list_call_that_answered_is_not_pending():
         _fire(page, "request", first.request)
         real(**kw)
     first.request = Started(first.url)
+    real_reload = page.reload
+
+    def reload(**kw):
+        _fire(page, "request", first.request)
+        real_reload(**kw)
+        _fire(page, "requestfinished", first.request)
     page.reload = reload
     assert len(site.list_documents(page)) == 1
 
@@ -1303,24 +1310,41 @@ def test_a_challenge_is_never_reloaded_by_any_command(monkeypatch, call):
     assert stop.value.guard == "challenge_shown" and page.asked == []
 
 
-def test_an_attachment_with_an_address_of_its_own_is_asked_for_by_the_recorded_form(tmp_path):
-    item = dict(attachment(1), downloadUrl="https://api.aok.de/x?sig=1")
-    page = Page(answers=[served_list(entry(1, attachments=[item]))],
-                served={site.API_BASE + "/attachments/" + A[1]: Resp("x", PDF, kind="application/pdf")})
-    assert [d["id"] for d in site.list_documents(page)] == [A[1]]
+@pytest.mark.parametrize("extra", [{"downloadUrl": "https://api.aok.de/x?sig=1"},
+                                   {"links": {"self": "x"}}, {"href": "/y"},
+                                   {"meta": {"attachmentUrl": "z"}}])
+def test_an_attachment_with_an_address_of_its_own_is_left_counted_and_never_asked_for(extra):
+    item = dict(attachment(1), **extra)
+    page = Page(answers=[served_list(entry(1, attachments=[item, attachment(2)]))])
+    assert [d["id"] for d in site.list_documents(page)] == [A[2]]
     assert site.shape_facts()["attachments_with_own_address"] == 1
-    assert _download(page, tmp_path) is True
-    assert [u for u, kw in page.context.request.gets] == [site.API_BASE + "/attachments/" + A[1]]
+    assert page.context.request.gets == []
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 302])
-def test_the_recorded_form_refused_for_such_an_attachment_fails_that_document_alone(tmp_path, status):
-    item = dict(attachment(1), links={"self": "x"})
+@pytest.mark.parametrize("empty", [None, "", "  ", {}, []])
+def test_a_null_or_empty_address_is_no_address(empty):
+    item = dict(attachment(1), downloadUrl=empty)
+    page = Page(answers=[served_list(entry(1, attachments=[item]))])
+    assert [d["id"] for d in site.list_documents(page)] == [A[1]]
+    assert "attachments_with_own_address" not in site.shape_facts()
+
+
+def test_an_address_inside_the_attachments_is_counted_and_the_entry_is_not_called_incomplete():
+    item = dict(attachment(1), attachmentUrl="https://x/y")
+    got = dict(entry(1, attachments=[item, attachment(2)]), attachmentCount=2)
+    page = Page(answers=[Resp(LIST_URL, listing(got))])
+    assert [d["id"] for d in site.list_documents(page)] == [A[2]]
+    facts = site.shape_facts()
+    assert facts["attachments_with_own_address"] == 1 and facts["entries_need_own_page"] == 0
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_401_or_403_always_means_sign_in_again_even_with_a_null_address(tmp_path, status):
+    item = dict(attachment(1), downloadUrl=None)
     page = Page(answers=[served_list(entry(1, attachments=[item]))],
                 served={site.API_BASE + "/attachments/" + A[1]: Resp("x", b"", status, "text/plain")})
     site.list_documents(page)
-    assert _download(page, tmp_path) is False
-    assert "address of its own" in site.why_not()
+    stops(page, "download_refused", lambda p: _download(p, tmp_path))
 
 
 def test_a_refusal_for_an_attachment_without_an_address_of_its_own_still_stops_the_run(tmp_path):
@@ -1394,8 +1418,172 @@ def test_unread_and_unclear_are_two_counts_with_two_messages(tmp_path, monkeypat
     assert "will not help" in out
 
 
-def test_the_readme_promises_up_to_the_five_newest_not_one():
+def test_the_readme_does_not_promise_a_pilot_of_one():
     text = (APP / "README.md").read_text(encoding="utf-8")
     assert "Pilot of\none" not in text and "Pilot of one" not in text
-    assert "five newest" in text
     assert "pilot_count\": 5" in (APP / "storage.py").read_text(encoding="utf-8")
+
+
+# -- the seventh review ---------------------------------------------------------------------
+
+class _Route:
+    def __init__(self, url, frame):
+        self.request = type("R", (), {
+            "url": url, "method": "GET", "post_data_buffer": None, "frame": frame,
+            "is_navigation_request": lambda self: True})()
+        self.done = []
+
+    def fetch(self, **kw):
+        self.done.append("fetch")
+        return type("A", (), {"status": 200})()
+
+    def fulfill(self, **kw):
+        self.done.append("fulfill")
+
+    def abort(self):
+        self.done.append("abort")
+
+    def fallback(self):
+        self.done.append("fallback")
+
+
+def test_the_one_navigation_is_the_address_asked_to_reload_whatever_order_they_come_in():
+    page = Page()
+    page.main_frame = object()
+    guard = site._Guard(page)
+    guard.expected = PAGE_URL
+    sign_in = _Route("https://meine.aok.de/anmelden", page.main_frame)
+    inbox = _Route(PAGE_URL, page.main_frame)
+    guard._route(sign_in)
+    guard._route(inbox)
+    assert sign_in.done == ["abort"] and inbox.done == ["fetch", "fulfill"]
+    assert guard.stopped == ["postbox_moved"]
+    again = _Route(PAGE_URL, page.main_frame)
+    guard._route(again)
+    assert again.done == ["abort"]
+
+
+# A real browser, and the real detector, never a stub.
+def _real_page_says(html):
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.set_content(html)
+            return site.detect_security_challenge(page)
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("html", [
+    '<h1>Anmeldung</h1><input autocomplete="one-time-code">',
+    '<form><label>TAN eingeben <input type="text"></label></form>',
+    '<div><div><span>Bitte SMS-Code eingeben</span><input type="number"></div></div>',
+    '<div><div>Ihr Sicherheitscode:<input type="tel"></div></div>',
+    '<div><div>Bestätigungscode<input type="text"></div></div>',
+    '<div><div>Einmalcode<input type="text"></div></div>',
+    '<input type="text" placeholder="TAN">',
+])
+def test_an_inline_code_prompt_is_a_challenge_by_the_real_detector(html):
+    assert _real_page_says(html)
+
+
+@pytest.mark.parametrize("html", [
+    '<p>Instanz, Tanne, Stand</p><input type="text">',
+    '<p>TAN eingeben</p>',
+    '<div><div>TAN</div><input type="hidden"></div>',
+    '<div><div>TAN</div><input type="text" style="display:none"></div>',
+    '<h1>Ihr Postfach</h1><input type="search" placeholder="Suche">',
+    '<input autocomplete="one-time-code" style="display:none">',
+])
+def test_a_page_with_no_code_prompt_is_no_challenge_by_the_real_detector(html):
+    assert _real_page_says(html) is None
+
+
+def test_a_challenge_in_a_field_stops_every_reload_in_a_real_page(monkeypatch):
+    pytest.importorskip("playwright.sync_api")
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.set_content('<label>TAN eingeben <input type="text"></label>')
+            with pytest.raises(site.ListStopped) as stop:
+                site._reload(page, site._Guard(page), page.url)
+            assert stop.value.guard == "challenge_shown"
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("links", [
+    {"continuation": {"href": "?cursor=1"}}, {"cursor": "abc"}, {"prev": {"href": "x"}},
+    [{"rel": "continuation", "href": "x"}], [{"rel": ["self", "last"], "href": "x"}],
+    [{"href": "x"}], "x",
+])
+def test_a_link_relation_other_than_self_and_first_means_the_list_is_not_whole(links):
+    body = listing(entry(1, attachments=[attachment(1)]), totalElements=1, links=links)
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(Page(answers=[Resp(LIST_URL, body)]))
+    assert stop.value.guard in ("list_not_known_whole", "further_page_shown")
+
+
+@pytest.mark.parametrize("links", [
+    {"self": {"href": "x"}, "first": {"href": "y"}}, [{"rel": "self", "href": "x"}],
+    {"self": {"href": "x"}, "next": None}, {"self": "x", "last": ""},
+])
+def test_self_and_first_and_empty_relations_are_understood(links):
+    body = listing(entry(1, attachments=[attachment(1)]), totalElements=1, _links=links)
+    assert len(site.list_documents(Page(answers=[Resp(LIST_URL, body)]))) == 1
+
+
+def test_a_list_answer_whose_body_has_not_finished_counts_as_pending():
+    first = served_list(entry(1, attachments=[attachment(1)]))
+    first.request = Started(first.url)
+    page = Page(answers=[first])
+    real = page.reload
+
+    def reload(**kw):
+        _fire(page, "request", first.request)
+        real(**kw)
+    page.reload = reload
+    stops(page, "list_not_known_whole")
+    assert site.shape_facts()["list_calls_pending"] == 1
+
+
+def test_the_timeout_handler_never_reads_a_body_that_has_not_finished(monkeypatch):
+    first = served_list(entry(1, attachments=[attachment(1)]))
+    first.request = Started(first.url)
+    page = Page(answers=[first], idle=False)
+    real = page.reload
+
+    def reload(**kw):
+        _fire(page, "request", first.request)
+        real(**kw)
+    page.reload = reload
+
+    def never(*a, **k):
+        raise AssertionError("a body that has not finished was read")
+    monkeypatch.setattr(site.intake, "json_of", never)
+    stops(page, "network_not_idle")
+    assert site.shape_facts()["list_calls_pending"] == 1
+
+
+@pytest.mark.parametrize("marks", [
+    {"readAt": "2026-03-03T08:00:00Z", "unread": True},
+    {"readAt": "2026-03-03T08:00:00Z", "isUnread": True},
+    {"readAt": "2026-03-03T08:00:00Z", "isRead": False},
+    {"readAt": "2026-03-03T08:00:00Z", "read": False},
+])
+def test_an_outright_unread_mark_is_unread_even_next_to_an_old_read_time(marks):
+    body = dict(entry(1, attachments=[attachment(1)]), **marks)
+    page = Page(answers=[Resp(LIST_URL, listing(body))])
+    assert site.list_documents(page) == []
+    assert site.left_aside()["unread"] == 1 and site.left_aside()["unclear"] == 0
+
+
+def test_the_readme_says_what_a_pilot_does():
+    text = " ".join((APP / "README.md").read_text(encoding="utf-8").split())
+    assert "until five are saved or the list ends" in text

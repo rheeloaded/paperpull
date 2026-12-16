@@ -24,6 +24,13 @@ from paperpull_core import run_reporting
 from paperpull_core.recorder import Recorder
 
 # What a page can be asked that does something rather than read.
+def _is_press(ask):
+    """A press, which the read-only look for a code field (aok_site._CODE_JS) is not."""
+    if ask[0] == "evaluate" and ask[1] and ask[1][0] == site._CODE_JS:
+        return False
+    return ask[0] in PRESSES
+
+
 PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "set_checked", "fill", "type",
            "press", "select_option", "dispatch_event", "set_input_files", "evaluate",
            "expose_binding", "route", "request"}
@@ -173,7 +180,7 @@ def test_login_says_connected_only_once_the_postbox_rows_show(page, tmp_path, ca
     page = Page("https://meine.aok.de/postfach/inbox")
     _login(tmp_path, monkeypatch, page, own=False)
     assert "Connected to the AOK Postfach" in capsys.readouterr().out
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
+    assert not [a for a in page.asked if _is_press(a) or a[0] == "goto"], page.asked
 
 
 @pytest.mark.parametrize("page", [
@@ -318,14 +325,14 @@ def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkey
     assert json.loads(written)["on_site"] is True
     # The rows are read by a script that only reads, which the browser test
     # of Diagnose holds to pressing nothing (test_postbox.py).
-    assert not [a for a in page.asked if (a[0] in PRESSES and a[0] != "evaluate")
+    assert not [a for a in page.asked if (_is_press(a) and a[0] != "evaluate")
                 or a[0] == "goto"], page.asked
 
 
 def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
     page = Page("https://meine.aok.de/a/b?accountId=12345#top")
     report = site.survey(page, dwell_ms=0)
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] in ("goto", "on")], page.asked
+    assert not [a for a in page.asked if _is_press(a) or a[0] in ("goto", "on")], page.asked
     summary = report["pages"][0]
     # Counts and yes or no only, no address, title or words of the page.
     assert summary == {"on_site": True, "headings": 1, "links": 2, "buttons": 2, "tabs": 2,
