@@ -842,19 +842,30 @@ def _payment_pdf_response(response) -> bool:
     return "@" not in parts.netloc and bool(PAYMENT_PDF_PATH_RE.fullmatch(parts.path))
 
 
-def _payment_check(answers: list, url: str, digits: str) -> dict:
+def _payment_check(answers: list, url: str, digits: str, finished=None) -> dict:
     """How far each payment answer got toward vouching for `url`, as counts
     only (#286): the answer, a 200, JSON, an object of the right shape, the
     invoice's digits, the tab's exact address, and the same address once
     its query is left off. "vouched" is True when one answer got all the
-    way."""
-    got = {"seen": len(answers), "ok_status": 0, "readable": 0, "data": 0,
+    way.
+
+    Every count comes from one snapshot of `answers`, since the listener may
+    add one while another is read. A body is read only once its request has
+    finished (`finished`, a callable, None meaning all have), because
+    Playwright's sync body read has no timeout and one that never finishes
+    would hang the run. An answer not finished is counted "unread" and never
+    vouches."""
+    answers = list(answers)
+    got = {"seen": len(answers), "ok_status": 0, "unread": 0, "readable": 0, "data": 0,
            "invoice_matches": 0, "address_matches": 0, "address_matches_without_query": 0,
            "vouched": False}
     for response in answers:
         if _status(response) != 200:
             continue
         got["ok_status"] += 1
+        if finished is not None and not finished(response):
+            got["unread"] += 1
+            continue
         try:
             answer = intake.json_of(response)
         except Exception:
@@ -881,6 +892,9 @@ def _payment_check(answers: list, url: str, digits: str) -> dict:
 
 def _payment_vouches(answers: list, url: str, digits: str) -> bool:
     return _payment_check(answers, url, digits)["vouched"]
+
+
+PAYMENT_FINISH_WAIT_MS = 3000
 
 
 def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[dict] = None,
@@ -1002,6 +1016,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     addresses: list = []
     heard: list = []
     payment_answers: list = []
+    finished_requests: list = []
     payment_heard = {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0}
     downloads: list = []
     # Navigations of frames inside the tab, the PDF viewer's own among them
@@ -1090,10 +1105,21 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             except Exception:
                 addresses.append("")
 
+    def on_finished(request):
+        if armed[0]:
+            finished_requests.append(request)
+
+    def payment_finished(response) -> bool:
+        try:
+            return any(response.request is r for r in list(finished_requests))
+        except Exception:
+            return False
+
     page.on("download", on_download)
     page.context.on("page", on_page)
     page.context.on("response", on_response)
     page.context.on("request", on_request)
+    page.context.on("requestfinished", on_finished)
     try:
         armed[0] = True
         try:
@@ -1149,7 +1175,12 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             raise _stop("The invoice's tab is another invoice's PDF address, so nothing was "
                         "taken.", "the tab names another invoice")
         if not recorded_invoice:
-            payment = _payment_check(payment_answers, url, digits)
+            waited_more = 0
+            while (waited_more < PAYMENT_FINISH_WAIT_MS
+                   and not all(payment_finished(r) for r in list(payment_answers))):
+                page.wait_for_timeout(POLL_MS)
+                waited_more += POLL_MS
+            payment = _payment_check(payment_answers, url, digits, payment_finished)
             vouched = payment["vouched"]
             if not (vouched and _vouched_pdf_url(url)):
                 raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
@@ -1170,7 +1201,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                         "the tab stayed open")
         if not data and not recorded_invoice:
             raise _stop("The browser's own copy of the invoice's PDF could not be read, so "
-                        "nothing was taken.", "the browser's answer could not be read")
+                        "nothing was taken.", "the answer the browser had could not be read")
         if not data:
             raise _stop("The invoice's address did not give a PDF, so nothing was taken.",
                         "the address held no pdf")
@@ -1178,7 +1209,8 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         armed[0] = False
         for source, name, fn in ((page, "download", on_download), (page.context, "page", on_page),
                                  (page.context, "response", on_response),
-                                 (page.context, "request", on_request)):
+                                 (page.context, "request", on_request),
+                                 (page.context, "requestfinished", on_finished)):
             try:
                 source.remove_listener(name, fn)
             except Exception:

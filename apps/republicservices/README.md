@@ -27,7 +27,11 @@ recording hid, and will be pinned once a run on an account shows it. That
 the digits in the file name are the invoice number is read from the
 recording's shape too, and the first Pilot confirms it. It makes no
 difference whether your browser downloads PDFs or shows them in its own
-PDF viewer. The viewer's frames inside the tab are not where the tab went,
+PDF viewer, with one exception: when the file name does not carry the
+invoice number and only Republic's own payment service names the invoice
+and the address, PaperPull takes the PDF only from the browser's own copy,
+and stops if the browser's download setting keeps that copy out of reach.
+The viewer's frames inside the tab are not where the tab went,
 so only the tab's own address is weighed. The tab is closed
 again, and a download the browser starts with it is canceled. The file the
 browser wrote for it in PaperPull's own download folder is deleted, whether

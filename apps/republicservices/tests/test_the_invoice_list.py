@@ -630,8 +630,13 @@ def payment_press(monkeypatch):
         popup = Popup()
         popup.url = url
 
-        def make(data, *, status=200, frame_page=None, parent=None, raw=None):
+        def make(data, *, status=200, frame_page=None, parent=None, raw=None, stall=False,
+                 during=None):
             def body():
+                if stall:
+                    raise AssertionError("a body that never finishes was read")
+                if during is not None:
+                    during()
                 if isinstance(data, Exception):
                     raise data
                 return raw if raw is not None else json.dumps({"data": data}).encode()
@@ -639,6 +644,7 @@ def payment_press(monkeypatch):
                 url=api, status=status,
                 request=SimpleNamespace(method="GET", is_navigation_request=lambda: False),
                 headers={}, body=body)
+            r.finish = stall is False
             if frameless:
                 type(r).frame = property(lambda self: (_ for _ in ()).throw(RuntimeError("none")))
             else:
@@ -647,7 +653,10 @@ def payment_press(monkeypatch):
 
         def click(*args, **kwargs):
             for item in extra:
-                listeners[page.context, "response"](make(**item))
+                r = make(**item)
+                listeners[page.context, "response"](r)
+                if r.finish:
+                    listeners[page.context, "requestfinished"](r.request)
             if answer is not None:
                 if frameless:
                     r = SimpleNamespace(
@@ -663,9 +672,10 @@ def payment_press(monkeypatch):
                     r = Frameless(**r.__dict__)
                     listeners[page.context, "response"](r)
                 else:
-                    listeners[page.context, "response"](make(
-                        answer, parent=object() if inner else None,
-                        frame_page=popup if popup_inner else None))
+                    r = make(answer, parent=object() if inner else None,
+                             frame_page=popup if popup_inner else None)
+                    listeners[page.context, "response"](r)
+                    listeners[page.context, "requestfinished"](r.request)
             if own is not None:
                 listeners[page.context, "response"](SimpleNamespace(
                     url=url, status=200, headers={},
@@ -751,7 +761,7 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
         "file_name_ends_pdf": True,
         "file_name_has_invoice_number": False,
         "payment_response_matches": False,
-        "payment_answer": {"seen": 0, "ok_status": 0, "readable": 0, "data": 0,
+        "payment_answer": {"seen": 0, "ok_status": 0, "unread": 0, "readable": 0, "data": 0,
                            "invoice_matches": 0, "address_matches": 0,
                            "address_matches_without_query": 0},
         "payment_requests_seen": {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0},
@@ -789,7 +799,7 @@ def test_failure_facts_say_how_far_the_payment_answer_got_and_hold_no_address(
         press(url, {"invoiceNumber": ONE, "url": url.split("?")[0] + "?other=1"}, inner=True)
     facts = stopped.value.facts
     assert facts["payment_answer"] == {
-        "seen": 1, "ok_status": 1, "readable": 1, "data": 1, "invoice_matches": 1,
+        "seen": 1, "ok_status": 1, "unread": 0, "readable": 1, "data": 1, "invoice_matches": 1,
         "address_matches": 0, "address_matches_without_query": 1}
     assert facts["payment_requests_seen"] == {"tab": 0, "inner_frame": 1, "elsewhere": 0,
                                               "unknown": 0}
@@ -816,7 +826,7 @@ def test_an_address_only_the_payment_answer_vouched_for_is_never_asked_by_the_ap
     press, client, _ = payment_press
     with pytest.raises(site.pressing.Stop) as stopped:
         press(UNFAMILIAR_PDF, GOOD_ANSWER, inner=True)
-    assert stopped.value.reason == "the browser's answer could not be read"
+    assert stopped.value.reason == "the answer the browser had could not be read"
     assert client.asked == []
 
 
@@ -858,20 +868,68 @@ def test_a_non_200_answer_and_malformed_answers_vouch_for_nothing(payment_press)
     assert client.asked == []
 
 
-def test_a_second_answer_that_never_finishes_is_not_waited_for(payment_press):
-    press, _, pdf = payment_press
-    # The matching answer is heard first. The stalled one's body would raise
-    # if it were read at all.
-    class Stalled(Exception):
-        pass
-    answer = GOOD_ANSWER
-    got = press(UNFAMILIAR_PDF, answer, inner=True, own=pdf)
+def test_a_stalled_first_answer_is_skipped_and_a_matching_one_vouches(payment_press):
+    press, client, pdf = payment_press
+    got = press(UNFAMILIAR_PDF, GOOD_ANSWER, inner=True, own=pdf,
+                extra=[{"data": GOOD_ANSWER, "stall": True}])
     assert got == pdf
+    assert client.asked == []
+
+
+def test_a_stalled_only_answer_is_unread_and_vouches_for_nothing(payment_press):
+    press, client, _ = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF, extra=[{"data": GOOD_ANSWER, "stall": True}])
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.facts["payment_answer"]["unread"] == 1
+    assert stopped.value.facts["payment_answer"]["readable"] == 0
+    assert stopped.value.facts["payment_response_matches"] is False
+    assert client.asked == []
+
+
+def test_counts_come_from_one_snapshot_when_an_answer_arrives_during_a_read():
     answers = []
 
-    def stalled():
-        raise Stalled()
-    good = SimpleNamespace(status=200, body=lambda: json.dumps({"data": answer}).encode())
-    slow = SimpleNamespace(status=200, body=stalled)
-    check = site._payment_check([good, slow], UNFAMILIAR_PDF, ONE.replace("-", ""))
-    assert check["vouched"] is True and check["seen"] == 2 and check["ok_status"] == 1
+    def body_of(data, during=None):
+        def body():
+            if during:
+                during()
+            return json.dumps({"data": data}).encode()
+        return body
+    late = SimpleNamespace(status=200, body=body_of(GOOD_ANSWER))
+    first = SimpleNamespace(status=200, body=body_of(
+        {"invoiceNumber": TWO, "url": UNFAMILIAR_PDF}, lambda: answers.append(late)))
+    answers.append(first)
+    got = site._payment_check(answers, UNFAMILIAR_PDF, ONE.replace("-", ""))
+    assert len(answers) == 2
+    assert got["seen"] == 1 and got["ok_status"] == 1 and got["vouched"] is False
+
+
+def test_unfinished_answers_are_never_read_by_the_check():
+    def never():
+        raise AssertionError("read")
+    stalled = SimpleNamespace(status=200, body=never)
+    got = site._payment_check([stalled], UNFAMILIAR_PDF, "1", lambda r: False)
+    assert got["unread"] == 1 and got["vouched"] is False
+
+
+def test_an_answer_from_an_unrelated_tab_is_counted_elsewhere_and_never_vouches(payment_press):
+    press, client, _ = payment_press
+    other = SimpleNamespace(opener=lambda: None)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF, extra=[{"data": GOOD_ANSWER, "frame_page": other}])
+    facts = stopped.value.facts
+    assert facts["payment_requests_seen"]["elsewhere"] == 1
+    assert facts["payment_answer"]["seen"] == 0
+    assert facts["payment_response_matches"] is False
+
+
+def test_every_reason_this_fix_adds_is_written_to_the_failure_file(payment_press, tmp_path):
+    press, _, _ = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF, GOOD_ANSWER, inner=True)
+    stop = stopped.value
+    out = app_mod.failure.write_failure(tmp_path, "run", stop.step, stop.reason, extra=stop.facts)
+    written = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert written["reason"] == "the answer the browser had could not be read"
+    assert written["step"] != "unnamed step"
