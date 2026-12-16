@@ -9,6 +9,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-16
+
+AOK becomes an app that reads the Postfach, ready for its first try on a
+real account. comdirect, PayPal and Republic Services say more when a run
+stops, and a new guide covers setting up a password manager in one account's
+sign-in window. A Windows copy installed with the installer before 0.78.0 takes this
+version once by hand, with `PaperPull-0.79.0-setup.exe` from the release
+page, and one on 0.78.0 updates from the panel.
+
 ### Added
 
 - **AOK, the Postfach (#303, thanks @OberstK).** The first shell is now an
