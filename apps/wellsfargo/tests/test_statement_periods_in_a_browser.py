@@ -83,17 +83,20 @@ function option(name, disabled) {
     el.appendChild(b); }
   el.setAttribute('role', 'option'); el.dataset.name = name;
   if (v !== 'wrapper') el.textContent = name;
+  if (v === 'nestedbad' && name === '2029') { const s = document.createElement('span');
+    s.setAttribute('role', 'button'); s.setAttribute('aria-label', 'Make a payment'); el.appendChild(s); }
   if (v === 'labelledby' && name === '2029') el.setAttribute('aria-labelledby', 'bad');
   if (disabled) el.setAttribute('aria-disabled', 'true');
   return el;
 }
 function fill(list) {
   list.innerHTML = '';
+  if (CFG.variant === 'slow' || CFG.variant === 'late') setTimeout(() => { window.slowDone = true; }, 50);
   const names = CFG.variant === 'recent_only' ? [CFG.order[0]] : CFG.order;
   names.forEach((n, i) => {
     const add = () => list.appendChild(option(n, CFG.disabled === n));
-    if (CFG.variant === 'slow' && i > 0) setTimeout(add, 700);
-    else if (CFG.variant === 'late' && i > 1) setTimeout(add, 750); else add(); });
+    if (CFG.variant === 'slow' && i > 0 && !window.slowDone) setTimeout(add, 700);
+    else if (CFG.variant === 'late' && i > 1 && !window.slowDone) setTimeout(add, 750); else add(); });
 }
 function build() {
   const v = CFG.variant;
@@ -116,16 +119,22 @@ function build() {
   (form ? document.getElementById('pform') : host).appendChild(box);
   if (form) host.appendChild(document.getElementById('pform'));
   const open = o => { box.setAttribute('aria-expanded', o ? 'true' : 'false');
-    list.style.display = o ? 'block' : 'none'; if (o) fill(list); };
+    list.style.display = o ? 'block' : 'none'; if (o) fill(list);
+    if (o && CFG.variant === 'delayed') setTimeout(() => fetch('/edocs/archive-redirect/x').catch(() => {}), 400); };
   const choose = async (name) => {
     open(false);
+    if (CFG.variant === 'jsnav' && name === '2029') {
+      location.assign('/edocs/documents/statement/other'); return; }
     if (CFG.variant === 'opens' && name === '2029') {
       window.open('/edocs/archive-redirect/2029'); return; }
     document.getElementById('spin').style.display = 'block';
     const path = name === CFG.order[0] ? 'default' : name;
     window.listPosts.push(name);
-    await fetch('/edocs/documents/statement/list/account/a1/period/' + path + '?F=J',
+    if (!(CFG.variant === 'nopost' && name === CFG.order[0])) {
+      const r = await fetch('/edocs/documents/statement/list/account/a1/period/' + path + '?F=J',
                 {method: 'POST', body: '{}'});
+      if (CFG.variant === 'http503' && name === '2030') { window.failed = true; }
+    }
     await new Promise(r => setTimeout(r, 150));
     current = name; shown(); rows();
     document.getElementById('spin').style.display = 'none';
@@ -287,12 +296,8 @@ def test_a_row_that_is_not_in_its_period_any_more_stops_before_its_record_change
     doc = _record(app, "2029-06-30")
     # The year no longer lists it. Recent statements still lists another.
     pg.evaluate("CFG.rows['2029'] = []")
-    before = json.dumps(app.discovery.data[doc.key], sort_keys=True)
-    with pytest.raises(pressing.Stop) as stopped:
-        app.download_one(pg, doc, "gone.pdf")
-    assert stopped.value.list_unread
-    assert json.dumps(app.discovery.data[doc.key], sort_keys=True) == before
-    assert app.progress.get(doc.key) is None
+    app.download_one(pg, doc, "gone.pdf")      # a capture failure, as on main, no stop
+    assert (app.progress.get(doc.key) or {}).get("state") != "Completed"
     assert fake.downloads == []
 
 
@@ -302,27 +307,20 @@ def test_a_slow_list_of_periods_is_waited_for_and_never_taken_for_the_whole(open
     assert sorted(d.period for d in docs) == ["2029", "2029", "2030", RECENT]
 
 
-def test_a_list_that_shows_only_recent_statements_is_not_a_whole_history(open_site):
+def test_a_list_that_shows_only_recent_statements_keeps_the_visible_statements(open_site):
     fake = Fake("recent_only")
     pg = open_site(fake)
-    with pytest.raises(pressing.Stop) as stopped:
-        site.collect_download_docs(pg)
-    assert stopped.value.list_unread and fake.submitted == [] and fake.offhost == []
+    docs = site.collect_download_docs(pg)
+    assert [(d.date_text, d.period) for d in docs] == [("2031-09-30", RECENT)]
+    assert fake.submitted == [] and fake.offhost == []
 
 
-def test_a_filter_that_has_not_drawn_yet_is_waited_for_not_taken_for_no_filter(open_site):
-    pg = open_site(Fake(appear=900))
-    pg.evaluate("document.getElementById('spin').style.display = 'block'; "
-                "setTimeout(() => { document.getElementById('spin').style.display = 'none'; }, 1100)")
-    box = site._period_picker(pg)
-    assert box is not None and site._period_shown(box) == RECENT
-
-
-def test_a_page_with_no_filter_settles_before_it_is_said_to_have_none(open_site):
+def test_a_page_with_no_filter_is_read_as_main_reads_it(open_site):
     pg = open_site(Fake())
     pg.evaluate("document.getElementById('host').remove(); "
                 "document.querySelector('[name=\"select.account.text\"]').remove()")
-    assert site._period_picker(pg) is None
+    assert site._find_picker(pg) is None
+    assert [d.date_text for d in site.collect_download_docs(pg)] == ["2031-09-30"]
 
 
 # -- what must stop the run ----------------------------------------------------
@@ -330,9 +328,10 @@ def test_a_page_with_no_filter_settles_before_it_is_said_to_have_none(open_site)
 def test_a_list_of_another_filter_is_never_taken_for_the_periods(open_site):
     fake = Fake("foreign")
     pg = open_site(fake)
-    with pytest.raises(pressing.Stop):
-        site.collect_download_docs(pg)
+    docs = site.collect_download_docs(pg)
+    assert [d.date_text for d in docs] == ["2031-09-30"]
     assert pg.evaluate("window.foreignPresses") == 0 and fake.posts == []
+    assert site.unproven_periods(docs)[2] >= 1
 
 
 def test_a_list_the_picker_controls_is_its_own(open_site):
@@ -341,21 +340,46 @@ def test_a_list_the_picker_controls_is_its_own(open_site):
     assert len(docs) == 4
 
 
-@pytest.mark.parametrize("variant", ["labelledby", "submit", "offhost", "redirect", "opener_form", "wrapper",
-                                     "opens"])
-def test_a_period_control_that_names_another_action_sends_or_leaves_nothing(open_site, variant):
+@pytest.mark.parametrize("variant", ["labelledby", "submit", "offhost", "redirect", "opener_form",
+                                     "wrapper", "nestedbad"])
+def test_a_period_control_that_names_another_action_is_not_pressed_and_the_first_view_is_kept(
+        open_site, variant):
+    fake = Fake(variant)
+    pg = open_site(fake)
+    docs = site.collect_download_docs(pg)
+    assert [(d.date_text, d.period) for d in docs] == [("2031-09-30", RECENT)]
+    assert site.unproven_periods(docs)[2] >= 1
+    assert fake.submitted == [], "a form was sent"
+    assert fake.offhost == [], "a request left Wells Fargo: %s" % fake.offhost
+    assert len(pg.context.pages) == 1
+    assert urlsplit(pg.url).path == "/edocs/documents"
+    assert "2029" not in pg.evaluate("window.listPosts")
+
+
+@pytest.mark.parametrize("variant", ["opens", "jsnav"])
+def test_a_press_that_leaves_the_page_stops_the_run_and_keeps_what_was_found(open_site, variant):
     fake = Fake(variant)
     pg = open_site(fake)
     with pytest.raises(pressing.Stop) as stopped:
         site.collect_download_docs(pg)
     assert stopped.value.list_unread
-    assert fake.submitted == [], "a form was sent"
-    if variant != "opens":
-        assert fake.offhost == [], "a request left Wells Fargo: %s" % fake.offhost
-    assert len(pg.context.pages) == 1, "a page the press opened was left open"
-    assert urlsplit(pg.url).hostname == "connect.secure.wellsfargo.com"
+    assert "2031-09-30" in {d.date_text for d in stopped.value.partial}
+    assert fake.submitted == [] and len(pg.context.pages) == 1
     assert urlsplit(pg.url).path == "/edocs/documents"
-    assert "2029" not in pg.evaluate("window.listPosts")
+
+
+def test_a_redirect_the_opener_starts_late_never_leaves_wells_fargo(open_site):
+    fake = Fake("delayed")
+    pg = open_site(fake)
+    docs = site.collect_download_docs(pg)
+    assert len(docs) == 4 and fake.offhost == []
+
+
+def test_a_tab_the_person_opens_is_not_closed(open_site):
+    pg = open_site(Fake())
+    other = pg.context.new_page()
+    docs = site.collect_download_docs(pg)
+    assert len(docs) == 4 and other in pg.context.pages and not other.is_closed()
 
 
 @pytest.mark.parametrize("which", ["opener", "2029"])
@@ -381,9 +405,9 @@ def test_a_corrected_statement_of_the_same_date_is_not_hidden_by_the_original(op
     rows = {RECENT: [("orig", "Statement 07/31/2030 (123K, PDF)")], "2031": [],
             "2030": [("fixed", "Statement 07/31/2030 (124K, PDF)")], "2029": []}
     pg = open_site(Fake(rows=rows))
-    with pytest.raises(pressing.Stop) as stopped:
-        site.collect_download_docs(pg)
-    assert stopped.value.list_unread
+    docs = site.collect_download_docs(pg)
+    assert [d.date_text for d in docs] == ["2030-07-31"]       # the first is kept
+    assert site.unproven_periods(docs)[2] >= 1
 
 
 def test_one_statement_shown_in_two_periods_is_one_document(open_site):
@@ -397,7 +421,7 @@ def test_one_statement_shown_in_two_periods_is_one_document(open_site):
 # -- the log keeps what the person owns private -----------------------------------
 
 def test_a_period_that_moves_after_its_row_is_found_logs_no_date(open_site, tmp_path, monkeypatch, caplog):
-    pg = open_site(Fake(start="2030"))
+    pg = open_site(Fake())
     find = site._control_for
 
     def find_then_move(*args, **kwargs):
@@ -426,38 +450,37 @@ def test_a_menu_that_draws_a_later_period_after_the_first_two_is_waited_for(open
     pg = open_site(Fake("late"))
     docs = site.collect_download_docs(pg)
     assert sorted({d.period for d in docs}) == ["2029", "2030", RECENT]
-    assert getattr(docs, "unproven_empty", 0) == 0
+    assert site.unproven_periods(docs) == (0, 0, 0)
 
 
-def test_a_period_that_shows_up_when_the_menu_is_opened_again_is_visited(open_site, monkeypatch):
-    pg = open_site(Fake())
-    real = site._period_options
-    opened = []
-
-    def options(page, box):
-        got = real(page, box)
-        opened.append(list(got[1]))
-        if len(opened) == 1:                 # a year the first reading missed
-            got = (got[0], [n for n in got[1] if n != "2029"])
-        return got
-
-    monkeypatch.setattr(site, "_period_options", options)
-    docs = site.collect_download_docs(pg)
-    assert "2029" in {d.period for d in docs}
-
-
-def test_a_year_that_failed_to_load_is_not_an_empty_year(open_site):
+def test_a_year_that_failed_to_load_is_not_an_empty_year_and_the_rest_is_kept(open_site):
     fake = Fake(rows={**ROWS, "2030": []},
                 messages={"2030": "We could not load your statements. Please try again."})
     pg = open_site(fake)
     docs = site.collect_download_docs(pg)
-    assert site.unproven_periods(docs) == (0, 1)
+    assert site.unproven_periods(docs) == (0, 1, 0)
     assert sorted(d.date_text for d in docs) == ["2029-06-30", "2029-12-31", "2031-09-30"]
 
 
 def test_a_year_with_no_statements_that_says_so_is_an_empty_year(open_site):
     pg = open_site(Fake())
-    assert getattr(site.collect_download_docs(pg), "unproven_empty", 0) == 0
+    assert site.unproven_periods(site.collect_download_docs(pg)) == (0, 0, 0)
+
+
+def test_a_conditional_sentence_is_not_proof_a_year_is_empty(open_site):
+    fake = Fake(messages={"2031": "If no statements are available, try another year."})
+    docs = site.collect_download_docs(open_site(fake))
+    assert site.unproven_periods(docs)[0] + site.unproven_periods(docs)[1] == 1
+
+
+def test_a_document_elsewhere_on_the_page_does_not_make_an_empty_year_read(open_site):
+    fake = Fake(messages={"2031": "Zero rows were returned"})
+    pg = open_site(fake)
+    pg.evaluate("document.body.insertAdjacentHTML('beforeend', "
+                "'<a role=\"link\" href=\"/edocs/documents/download/z9.pdf\">"
+                "Tax form 12/31/2028 (22K, PDF)</a>')")
+    docs = site.collect_download_docs(pg)
+    assert site.unproven_periods(docs)[0] == 1
 
 
 def test_get_new_downloads_what_it_found_then_says_a_period_showed_nothing(
@@ -465,24 +488,35 @@ def test_get_new_downloads_what_it_found_then_says_a_period_showed_nothing(
     """A period with no row and words nobody has seen before may be one that
     did not load, or an ordinary empty year. Neither keeps the other periods'
     statements from being taken."""
-    fake = Fake(messages={"2031": "Zero rows were returned for Dana's Visa 4444"})
+    fake = Fake(messages={"2031": "Zero rows were returned for Custom Cash Visa 4444"})
     pg = open_site(fake)
     app = _app(tmp_path, pg)
     monkeypatch.setattr(app, "page", lambda: pg)
-    with pytest.raises(SystemExit) as left:
+    from paperpull_core import listing
+    with pytest.raises(listing.ListNotRead):
         app.cmd_run("get-new")
-    assert left.value.code == 0
     done = [r for r in app.progress.data.values() if r.get("state") == "Completed"]
     assert len(done) == 4 and sorted(fake.downloads) == ["r1", "t29", "y29", "y30"]
     said = capsys.readouterr().out
-    assert "1 statement period showed no statements and nothing on the page said it has none" in said
-    assert "is not known to be" in said
+    assert "1 statement period showed no statements and nothing on the page said they have none" in said
+    assert "not known to be whole" in said
     note = json.loads(app.paths.last_listing.read_text(encoding="utf-8"))
     assert note.get("complete") is not True
     files = sorted(app.paths.diagnostics.glob("*.json"))
     assert files, "no failure file"
     written = files[-1].read_text(encoding="utf-8")
-    assert "periods_showed_nothing" in written and "Dana" not in written and "4444" not in written
+    assert "periods_showed_nothing" in written
+    for private in ("Custom", "Cash", "4444", "Visa"):
+        assert private not in written, private
+
+
+def test_the_failure_file_keeps_no_words_but_the_short_list(open_site):
+    kept = site._SAFE_WORDS
+    assert "no" in kept and "results" in kept
+    pg = open_site(Fake(messages={"2031": "No results. Custom Cash"}))
+    docs = site.collect_download_docs(pg)
+    said = getattr(docs, "evidence")[0]["kept"]
+    assert "no" in said and "results" in said and "custom" not in said and "cash" not in said
 
 
 def test_an_ordinary_run_with_an_empty_year_that_says_so_is_complete(open_site, tmp_path, monkeypatch):
@@ -494,17 +528,20 @@ def test_an_ordinary_run_with_an_empty_year_that_says_so_is_complete(open_site, 
     assert note.get("complete") is True
 
 
-def test_pilot_and_discover_also_leave_a_list_not_known_whole(open_site, tmp_path, monkeypatch):
+def test_discover_leaves_a_list_not_known_whole_and_says_nothing_was_downloaded(
+        open_site, tmp_path, monkeypatch, capsys):
     pg = open_site(Fake(messages={"2031": "Nothing"}))
     app = _app(tmp_path, pg)
     monkeypatch.setattr(app, "page", lambda: pg)
     assert app.cmd_discover(quiet=True) >= 0
-    assert app._listing_cut_short and app._period_counts == (1, 0)
-    with pytest.raises(SystemExit):
+    assert app._listing_cut_short and app._period_counts == (1, 0, 0)
+    from paperpull_core import listing
+    with pytest.raises(listing.ListNotRead):
         app._stop_if_cut_short()
 
 
-def test_a_record_with_a_period_and_no_picker_on_the_page_stops_unchanged(open_site, tmp_path):
+def test_a_record_with_a_period_and_no_picker_on_the_page_is_tried_in_the_view_it_has(
+        open_site, tmp_path):
     fake = Fake()
     pg = open_site(fake)
     app = _app(tmp_path, pg)
@@ -515,11 +552,8 @@ def test_a_record_with_a_period_and_no_picker_on_the_page_stops_unchanged(open_s
                 "document.getElementById('rows').innerHTML = "
                 "'<a role=\"link\" href=\"/edocs/documents/download/y29.pdf\">"
                 "Statement 06/30/2029 (123K, PDF)</a>'")
-    before = json.dumps(app.discovery.data[doc.key], sort_keys=True)
-    with pytest.raises(pressing.Stop):
-        app.download_one(pg, doc, "x.pdf")
-    assert json.dumps(app.discovery.data[doc.key], sort_keys=True) == before
-    assert app.progress.get(doc.key) is None and fake.downloads == []
+    app.download_one(pg, doc, "x.pdf")
+    assert app.progress.get(doc.key)["state"] == "Completed" and fake.downloads == ["y29"]
 
 
 def test_a_record_from_before_periods_is_found_in_recent_statements(open_site, tmp_path):
@@ -532,13 +566,41 @@ def test_a_record_from_before_periods_is_found_in_recent_statements(open_site, t
     app.download_one(pg, doc, "old.pdf")
     assert app.progress.get(doc.key)["state"] == "Completed"
     assert fake.downloads == ["r1"]
-    # In neither the calendar year nor Recent statements it is missing.
+    # In neither the calendar year nor Recent statements it is a capture failure.
     gone = _record(app, "2029-06-30")
     gone.listed_in = ""
     pg.evaluate("CFG.rows['2029'] = []; CFG.rows['Recent statements'] = []")
-    with pytest.raises(pressing.Stop):
-        app.download_one(pg, gone, "gone.pdf")
-    assert app.progress.get(gone.key) is None
+    app.download_one(pg, gone, "gone.pdf")
+    assert (app.progress.get(gone.key) or {}).get("state") != "Completed"
+
+
+def test_a_record_whose_year_is_not_offered_falls_back_to_recent(open_site, tmp_path):
+    fake = Fake()
+    pg = open_site(fake)
+    app = _app(tmp_path, pg)
+    _discover(app, pg)
+    doc = _record(app, "2031-09-30")
+    doc.listed_in = ""
+    pg.evaluate("CFG.order = CFG.order.filter(n => n !== '2031'); CFG.start = '2030'; "
+                "window.slowStart()")
+    app.download_one(pg, doc, "old.pdf")
+    assert app.progress.get(doc.key)["state"] == "Completed" and fake.downloads == ["r1"]
+
+
+@pytest.mark.parametrize("layout", ["noPicker", "recent_only", "nopost", "http503", "foreign"])
+def test_every_layout_saves_the_files_main_would_save(open_site, tmp_path, layout):
+    """The page opens on Recent statements, which main reads and downloads.
+    However the picker or a period behaves, that document is still taken."""
+    fake = Fake("plain" if layout == "noPicker" else layout)
+    pg = open_site(fake)
+    if layout == "noPicker":
+        pg.evaluate("document.getElementById('host').remove(); "
+                    "document.querySelector('[name=\"select.account.text\"]').remove()")
+    app = _app(tmp_path, pg)
+    _discover(app, pg)
+    doc = _record(app, "2031-09-30")
+    app.download_one(pg, doc, "r1.pdf")
+    assert app.progress.get(doc.key)["state"] == "Completed" and "r1" in fake.downloads
 
 
 def test_a_failed_capture_logs_neither_the_label_nor_the_date(open_site, tmp_path, monkeypatch, caplog):

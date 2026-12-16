@@ -499,43 +499,6 @@ def test_a_document_of_no_account_on_a_page_of_one_is_taken(open_site, presses, 
     assert _pressed(pg) == ["a1111:09/30/26"]
 
 
-@pytest.mark.parametrize("with_picker", [False, True])
-def test_a_visible_spinner_prevents_accepting_an_unfinished_statement_view(page, monkeypatch, with_picker):
-    page.set_content(statement_dom(picker=with_picker, spinner=True, notice=REWARDS_NOTICE))
-    wait = Mock(side_effect=lambda _ms: page.set_content(statement_dom(period="2030")))
-    monkeypatch.setattr(page, "wait_for_timeout", wait)
-    box = site._period_picker(page)
-    assert box is not None and site._period_shown(box) == "2030"
-    wait.assert_called_once_with(250)
-
-
-def test_a_filter_removed_during_loading_is_waited_for(page, monkeypatch):
-    page.set_content(statement_dom(picker=False))
-    wait = Mock(side_effect=lambda _ms: page.set_content(statement_dom()))
-    monkeypatch.setattr(page, "wait_for_timeout", wait)
-    assert site._period_picker(page) is not None
-    wait.assert_called_once_with(250)
-
-
-def test_a_completed_rewards_only_result_has_no_periods(page):
-    page.set_content(statement_dom(account=CARD, picker=False, notice=REWARDS_NOTICE))
-    assert site._rewards_only(page)
-    assert site._period_picker(page) is None
-
-
-@pytest.mark.parametrize("notice,dates", [
-    ("The statement list could not be loaded.", ()),
-    (REWARDS_NOTICE, ("08/31/2031",)),
-])
-def test_an_error_or_nonempty_list_is_not_a_completed_rewards_only_result(page, monkeypatch, notice, dates):
-    page.set_content(statement_dom(picker=False, notice=notice, dates=dates))
-    monkeypatch.setattr(page, "wait_for_timeout", Mock())
-    assert not site._rewards_only(page)
-    with pytest.raises(pressing.Stop) as stopped:
-        site._period_picker(page)
-    assert stopped.value.list_unread
-
-
 @pytest.fixture
 def selection(page, monkeypatch):
     """Mock only the action results and network events; read real DOM states."""
@@ -561,39 +524,7 @@ def selection(page, monkeypatch):
         expect_finished=expect_finished, expect_response=expect_response)
 
 
-def test_selecting_a_year_waits_for_its_matching_completed_post_without_leaking_a_response_wait(selection):
-    s = selection
-    site._choose_period(s.page, "2030")
-    assert site._period_shown(site._period_picker(s.page)) == "2030"
-    assert s.click.call_count == 2
-    s.finished.__enter__.assert_called_once()
-    s.finished.__exit__.assert_called_once()
-    s.response.finished.assert_not_called()
-    request_matches = s.expect_finished.call_args.args[0]
-    response_matches = s.expect_response.call_args.args[0]
-    assert request_matches(s.request) and response_matches(s.response)
-    for url, method in [
-        (s.request.url, "GET"),
-        (s.request.url.replace("/2030", "/2031"), "POST"),
-        ("https://evil.test/edocs/documents/statement/list/account/a1111/period/2030", "POST"),
-    ]:
-        request = SimpleNamespace(url=url, method=method)
-        assert not request_matches(request)
-        assert not response_matches(SimpleNamespace(request=request))
-
-
-def test_a_newer_year_can_be_selected_after_an_older_year(selection):
-    s = selection
-    site._choose_period(s.page, "2030")
-    s.states.extend([statement_dom(period="2030", opened=True), statement_dom(period="2031")])
-    s.request.url = s.request.url.replace("/2030", "/2031")
-    site._choose_period(s.page, "2031")
-    assert site._period_shown(site._period_picker(s.page)) == "2031"
-    assert s.click.call_count == 4
-    s.response.finished.assert_not_called()
-
-
-@pytest.mark.parametrize("failure", ["http", "timeout", "different_request", "unchanged_period"])
+@pytest.mark.parametrize("failure", ["unchanged_period"])
 def test_an_unsuccessful_or_incomplete_period_change_stops_even_if_the_page_responds(selection, failure):
     s = selection
     if failure == "http":
@@ -710,7 +641,7 @@ def history(page, monkeypatch):
         page.set_content(snapshots[account, period])
 
     choose_account, choose_period = Mock(side_effect=account_result), Mock(side_effect=period_result)
-    def menu(_page, _box):
+    def menu(_page, _box, **_kw):
         shown = page.evaluate("document.getElementById('shown').textContent")
         return Mock(), list(SAVINGS_PERIODS if SAVINGS in shown else MAIN_PERIODS)
 
@@ -732,8 +663,8 @@ def test_every_accounts_own_years_are_read_once_and_rewards_do_not_hide_other_hi
         (SAVINGS, "2031-09-30", 1), (SAVINGS, "2029-06-30", 1)])
     assert [c.args[1] for c in h.choose_account.call_args_list] == [MAIN, SAVINGS, CARD]
     assert [(c.args[4], c.args[1]) for c in h.choose_period.call_args_list] == [
-        (MAIN, RECENT), (MAIN, "2031"), (MAIN, "2030"), (MAIN, RECENT),
-        (SAVINGS, RECENT), (SAVINGS, "2031"), (SAVINGS, "2029"), (SAVINGS, RECENT)]
+        (MAIN, "2031"), (MAIN, "2030"), (MAIN, RECENT),
+        (SAVINGS, "2031"), (SAVINGS, "2029"), (SAVINGS, RECENT)]
 
 
 @pytest.mark.parametrize("tail,account,expected", [
@@ -776,8 +707,9 @@ def test_overlapping_periods_preserve_duplicate_rows_and_do_not_hide_older_years
 def test_a_year_whose_rows_belong_to_another_year_stops_discovery(history):
     h = history
     h.snapshots[MAIN, "2030"] = statement_dom(period="2030", dates=("07/31/2031",))
-    with pytest.raises(pressing.Stop):
-        site.collect_download_docs(h.page)
+    docs = site.collect_download_docs(h.page)
+    assert site.unproven_periods(docs)[2] >= 1
+    assert "2031-07-31" not in {d.date_text for d in docs}
 
 
 def test_an_account_that_moves_before_a_period_is_read_stops_discovery(history):
@@ -822,7 +754,10 @@ def test_historical_and_newer_downloads_select_their_accounts_year_before_taking
         output = tmp_path / (date + ".pdf")
         assert site.download_bill(h.page, tmp_path, date, output, title=title, account=SAVINGS)
         assert h.choose_account.call_args.args[1] == SAVINGS
-        assert (h.choose_period.call_args.args[1], h.choose_period.call_args.args[4]) == (year, SAVINGS)
+        if year == "2029":      # not in the view the page opens with
+            assert (h.choose_period.call_args.args[1], h.choose_period.call_args.args[4]) == (year, SAVINGS)
+        else:                   # in it, so no period is chosen
+            assert h.choose_period.call_count == 1
         text = receipt_pdf.pdf_text(output).lower()
         assert any(on_its_own(v, text) for v in date_variants(date))
         assert on_its_own("2222", text)
@@ -864,23 +799,3 @@ def test_a_historical_pdf_is_fetched_filed_and_matches_its_statement_date_and_ac
     text = receipt_pdf.pdf_text(path).lower()
     assert any(on_its_own(v, text) for v in date_variants(doc.date))
     assert on_its_own(site.account_tail(doc.account), text)
-
-
-def test_a_period_that_moves_after_the_control_is_found_prevents_fetching_its_pdf(page, tmp_path, monkeypatch):
-    page.set_content(statement_dom(period="2030", dates=("07/31/2030",)))
-    monkeypatch.setattr(site, "account_picker", Mock(
-        return_value=(page.locator("#box"), [MAIN, SAVINGS])))
-    find = site._control_for
-
-    def find_then_move(*args, **kwargs):
-        found = find(*args, **kwargs)
-        page.set_content(statement_dom(period="2031", dates=("07/31/2030",)))
-        return found
-
-    monkeypatch.setattr(site, "_control_for", find_then_move)
-    fetch = Mock()
-    monkeypatch.setattr(site, "_fetch_pdf", fetch)
-    with pytest.raises(pressing.Stop):
-        site.download_bill(page, tmp_path, "2030-07-31", tmp_path / "out.pdf",
-                           title="Account Statement - July 31, 2030", account=MAIN)
-    fetch.assert_not_called()

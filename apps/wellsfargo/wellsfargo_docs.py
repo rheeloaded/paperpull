@@ -54,7 +54,7 @@ from paperpull_core import browser as browser_launcher
 import wellsfargo_site as site
 from paperpull_core.models import State
 from paperpull_core.keys import account_component as _account_component
-from paperpull_core.words import Fixed, shape, shape_tree, words_for, write_shaped
+from paperpull_core.words import Fixed, shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -511,7 +511,15 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         self.check_session(page)
-        docs = site.collect_download_docs(page, only=self._only_accounts())
+        try:
+            docs = site.collect_download_docs(page, only=self._only_accounts())
+        except pressing.Stop as stop:
+            # What was found before the stop is kept.
+            self._listed = []
+            for r in getattr(stop, "partial", ()):
+                self._record_rawdoc(r, site.BILLING_URL)
+            self.discovery.save()
+            raise
         self._listed = []
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
@@ -532,7 +540,7 @@ class App:
         # be one that did not load. Everything found is kept and downloaded,
         # the list is not called whole, and the run says so at its end.
         self._period_counts = site.unproven_periods(docs)
-        self._period_evidence = list(getattr(docs, "period_evidence", []))
+        self._period_evidence = list(getattr(docs, "evidence", []))
         self._listing_cut_short = any(self._period_counts)
         if not self._listing_cut_short:
             listing.read_whole(self)
@@ -786,29 +794,32 @@ class App:
     # -- modes -------------------------------------------------------------
 
     def _stop_if_cut_short(self) -> None:
-        """A run that found statement periods showing nothing, with nothing
-        saying they have none or with a sign of an error, has downloaded what
-        it found, and now says so and leaves as a run that stopped, so it does
-        not read as a complete one."""
+        """A run that found statement periods it could not read, or that
+        showed nothing with nothing saying they have none, has used what it
+        found, and now says so and leaves as a list not read to its end, so
+        it does not read as a complete run and the panel offers Get new."""
         if not self._listing_cut_short:
             return
-        empty, failed = self._period_counts
+        empty, failed, unread = self._period_counts
+        mode = self.stats.get("mode")
         print()
-        if empty:
-            print("%d statement period%s showed no statements and nothing on the page said "
-                  "%s none." % (empty, "" if empty == 1 else "s",
-                                "it has" if empty == 1 else "they have"))
-        if failed:
-            print("%d statement period%s failed to load." % (failed, "" if failed == 1 else "s"))
-        print("Everything found was saved and downloaded, but the list is not known to be")
-        print("whole, so this run is not called complete. Run Get new again later.")
-        words = words_for('Wells Fargo', site)
-        self.write_failure("read the statement periods", "a statement period showed nothing",
+        for count, words in ((empty, "showed no statements and nothing on the page said "
+                                     "they have none"),
+                             (failed, "failed to load"),
+                             (unread, "could not be read")):
+            if count:
+                print("%d statement period%s %s." % (count, "" if count == 1 else "s", words))
+        if mode in ("discover", "dry-run"):
+            print("Nothing was downloaded by this run. The list is not known to be whole.")
+        elif mode == "pilot":
+            print("The documents this test chose were downloaded. The list is not known to be whole.")
+        else:
+            print("Everything found was downloaded. The list is not known to be whole.")
+        self.write_failure("read the statement periods", "a statement period was not read whole",
                            extra={"periods_showed_nothing": empty, "periods_failed_to_load": failed,
-                                  "empty_states": [{"alert": e["alert"], "words": e["words"],
-                                                    "said": shape(e["text"], words)}
-                                                   for e in self._period_evidence]})
-        raise SystemExit(0)
+                                  "periods_not_read": unread,
+                                  "messages": list(self._period_evidence)})
+        raise listing.say_unread(self)
 
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"

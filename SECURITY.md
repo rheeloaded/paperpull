@@ -79,15 +79,20 @@ The `.gitignore` already blocks all of the following. Do not override it.
     isolated PDF context.
     Wells Fargo presses, besides its document controls, only the statement
     time-period picker and the Recent statements or year option of the list
-    it owns. A control that would send a form, or whose link leaves
-    Wells Fargo's own hosts, is refused, and every request the page makes
-    while one is pressed, each redirect hop among them, is held until it is
-    known to stay on those hosts, except the images, styles, fonts, media
-    and scripts a page loads from other hosts as it always does. A control
-    that is or holds a link to a page, or a press that opens another page,
-    stops the run. The checks read a control just before the
-    press, and a page script that swapped the control between that read and
-    the press is not something they can see.
+    it owns, and only after every control inside it has passed the same name
+    guards. A control that would send a form, or is or holds a link to a
+    page, is not pressed. While a period is pressed, and while the picker is
+    opened until its options are read, the page may not navigate, may not
+    request anything off Wells Fargo's own hosts except the images, styles,
+    fonts, media and scripts a page loads from other hosts as it always does,
+    each redirect hop included, and a page that press opens is closed, and
+    no other tab is. A press that does any of that stops the run, keeping
+    what was read. Whatever else about a period cannot be read leaves that
+    period unread and the list not called whole, and the page's opening view
+    is read and downloaded as before. The checks read a control just before
+    the press, and a page script that swapped it in between is not something
+    they can see. Service workers and sockets the page opened before the
+    press are outside this guard.
     Hanseatic Bank presses only the Postbox history control and a uniquely
     matched document link. Its downloads must be blobs from its banking
     origin. Any verification is completed by the person in the browser.
