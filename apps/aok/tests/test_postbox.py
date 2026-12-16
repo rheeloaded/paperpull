@@ -1586,7 +1586,7 @@ def test_an_outright_unread_mark_is_unread_even_next_to_an_old_read_time(marks):
 
 def test_the_readme_says_what_a_pilot_does():
     text = " ".join((APP / "README.md").read_text(encoding="utf-8").split())
-    assert "until five are saved or the list ends" in text
+    assert "aims to save the five newest" in text and "It can save fewer" in text
 
 
 # -- the eighth review ----------------------------------------------------------------------
@@ -1724,4 +1724,53 @@ def test_a_message_whose_only_attachment_has_its_own_address_is_that_and_not_non
 
 def test_the_readme_says_a_pilot_stops_after_ten_tries():
     text = " ".join((APP / "README.md").read_text(encoding="utf-8").split())
-    assert "stopping after ten tries" in text
+    assert "stops after ten tries" in text
+
+
+# -- the ninth review -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("extra", [
+    {"download": {"method": "GET", "endpoint": "/files/signed"}}, {"endpoint": "/files/signed"},
+    {"file": {"downloadURI": "/files/signed"}}])
+def test_an_attachment_that_describes_its_own_download_is_left(extra):
+    page = Page(answers=[served_list(entry(1, attachments=[dict(attachment(1), **extra), attachment(2)]))])
+    assert [d["id"] for d in site.list_documents(page)] == [A[2]]
+    assert site.shape_facts()["attachments_with_own_address"] == 1
+
+
+@pytest.mark.parametrize("extra", [{"securityClassification": "CONFIDENTIAL"}, {"download": {}},
+                                   {"downloadable": "yes"}])
+def test_a_key_that_only_holds_such_letters_is_no_address(extra):
+    item = dict(attachment(1), **extra)
+    assert len(site.list_documents(Page(answers=[served_list(entry(1, attachments=[item]))]))) == 1
+
+
+@pytest.mark.parametrize("html", [
+    "<p>" + "Brief " * 5000 + "</p><section><p>Bitte geben Sie Ihre TAN ein</p>"
+    "<p><label>Bestätigungsnummer <input type='number'></label></p></section>",
+    "<p>" + "Brief " * 5000 + "</p><p>Bitte geben Sie Ihre TAN ein</p><input type='text'>",
+])
+def test_a_code_prompt_after_a_long_inbox_is_still_a_challenge(html):
+    assert _real_page_says(html)
+
+
+@pytest.mark.parametrize("field", [
+    '<input type="text" placeholder="Nachrichten suchen">',
+    '<label>Suche <input type="text"></label>', '<input type="text" name="filter">',
+    '<input type="text" placeholder="Notiz">'])
+def test_a_message_about_a_tan_beside_a_text_field_is_no_challenge(field):
+    assert _real_page_says("<main><div>" + field + "</div></main><ul><li>Informationen zu Ihrer TAN</li></ul>") is None
+
+
+def test_a_late_list_call_still_leaves_the_shape_of_the_one_that_came():
+    first = served_list(entry(1, attachments=[attachment(1)]))
+    page = Page(answers=[first])
+    real = page.reload
+
+    def reload(**kw):
+        real(**kw)
+        _fire(page, "request", Started())
+    page.reload = reload
+    stops(page, "list_not_known_whole")
+    facts = site.shape_facts()
+    assert facts["list_calls_pending"] == 1 and facts["list_body_shape"]["key_content"] == "list"

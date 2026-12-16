@@ -306,8 +306,11 @@ def looks_signed_out(page) -> bool:
 
 
 # A code being asked for in a field of the page: a visible input that says it
-# takes a one-time code, or the words of one (as whole words) in or beside a
-# visible text, number or telephone field. Nothing of the page is read out.
+# takes a one-time code, the words of one (as whole words) in or beside a
+# visible text, number or telephone field, or anywhere on the page a sentence
+# that asks for one while such a field shows. A search box is no such field,
+# and a message's own subject about a TAN asks for nothing. Nothing of the
+# page is read out.
 _CODE_JS = r"""() => {
   const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
     && getComputedStyle(el).visibility !== 'hidden';
@@ -317,15 +320,28 @@ _CODE_JS = r"""() => {
       .split(/\s+/).includes('one-time-code'))) return 'one-time-code field';
   const word = /(^|[^\p{L}\p{N}])(tan|sms-code|sicherheitscode|bestätigungscode|einmalcode)(?![\p{L}\p{N}])/iu;
   const fields = inputs.filter(i => ['text', 'number', 'tel'].includes(
-      (i.getAttribute('type') || 'text').toLowerCase()) && !i.closest('[role="search"], search'));
+      (i.getAttribute('type') || 'text').toLowerCase()) && !i.closest('[role="search"], search'))
+    .filter(i => !/(^|[^\p{L}])(such|search|filter)/iu.test(
+      [i.placeholder, i.getAttribute('aria-label'), i.name, i.id,
+       (i.labels && i.labels[0] ? i.labels[0].innerText : '')].join(' '))
+      || word.test([i.placeholder, i.getAttribute('aria-label')].join(' ')));
   if (!fields.length) return '';
   const named = i => [i.placeholder, i.getAttribute('aria-label'), i.title,
     (i.labels && i.labels[0] ? i.labels[0].innerText : ''),
     (i.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => {
       const el = document.getElementById(id); return el ? el.textContent : ''; }).join(' ')
   ].join(' ');
-  const text = (document.body.innerText || '').slice(0, 20000);
-  if (word.test(text) || fields.some(i => word.test(named(i)))) return 'code word and a field';
+  const near = i => (i.parentElement && i.parentElement.parentElement
+    && i.parentElement.parentElement !== document.body && i.parentElement.parentElement !== document.documentElement
+    ? i.parentElement.parentElement.innerText || '' : '').slice(0, 600);
+  const code = '(tan|sms-code|code|sicherheitscode|bestätigungscode|einmalcode)';
+  const asks = new RegExp('(^|[^\\p{L}\\p{N}])' + code + '(?![\\p{L}\\p{N}])[^.!?\\n]{0,40}(eingeben|ein)(?![\\p{L}\\p{N}])'
+    + '|(geben|gib)[^.!?\\n]{0,60}[^\\p{L}\\p{N}]' + code + '(?![\\p{L}\\p{N}])', 'iu');
+  const text = document.body.innerText || '';
+  // A number or telephone field is seldom anything else, so beside one the words alone are enough.
+  const digits = fields.some(i => ['number', 'tel'].includes((i.getAttribute('type') || '').toLowerCase()));
+  if (asks.test(text) || (digits && word.test(text)) || fields.some(i => word.test(named(i)) || word.test(near(i))))
+    return 'code word and a field';
   return '';
 }"""
 
@@ -957,7 +973,14 @@ def _subject(entry: dict) -> str:
 
 
 _ADDRESS_WORDS = ("url", "href", "link")
-_ADDRESS_TEXT_WORDS = ("uri", "path", "location", "download")
+_ADDRESS_TEXT_WORDS = ("uri", "path", "location", "download", "endpoint")
+
+
+def _names_an_address(key) -> bool:
+    """Whether a part of the key ends with one of the words, as downloadUri
+    and filePath do and securityClassification does not."""
+    parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", str(key))
+    return any(part.lower().endswith(_ADDRESS_TEXT_WORDS) for part in parts)
 
 
 def _looks_like_address(key) -> bool:
@@ -965,15 +988,15 @@ def _looks_like_address(key) -> bool:
 
 
 def _has_own_address(node, depth: int = 0) -> bool:
-    """Whether an attachment holds, at any depth, a key with url, href or link
-    in its name and a value that is not empty. A null, an empty string and an
+    """Whether an attachment holds, at any depth, a key that names an address
+    and a value that is not empty, a text or what describes one. A null, an empty string and an
     empty object are no address."""
     if depth > 6:
         return True
     if isinstance(node, dict):
         for key, value in node.items():
-            if any(w in str(key).lower() for w in _ADDRESS_TEXT_WORDS) and (
-                    isinstance(value, str) and value.strip()):
+            if _names_an_address(key) and (value.strip() if isinstance(value, str)
+                                           else isinstance(value, (dict, list)) and value):
                 return True
             if _looks_like_address(key):
                 if value is None or (isinstance(value, (str, list, dict)) and not (
@@ -1228,17 +1251,24 @@ def _reload(page, guard, before: str) -> list:
             # What is known so far is kept before the stop: the list calls
             # still waiting and the shape of what has answered.
             _facts["list_calls_pending"] = list_calls_pending(page)
-            _facts["list_answers"] = len(heard)
-            for number, answer in enumerate([h for h in heard if _finished(page, h)][:3]):
-                try:
-                    _remember_body(intake.json_of(answer), _SHAPE_NAMES[number])
-                except Exception:
-                    pass
+            _remember_finished(page, heard)
             raise _stop("The AOK postbox did not settle after it was loaded again.",
                         "network_not_idle") from None
     guard.confirm(before)
+    if list_calls_pending(page):
+        _remember_finished(page, heard)
     _no_list_pending(page)
     return list(heard)
+
+
+def _remember_finished(page, heard) -> None:
+    """The shape of the list answers that came whole, kept before a stop."""
+    _facts["list_answers"] = len(heard)
+    for number, answer in enumerate([h for h in heard if _finished(page, h)][:3]):
+        try:
+            _remember_body(intake.json_of(answer), _SHAPE_NAMES[number])
+        except Exception:
+            pass
 
 
 def _no_list_pending(page) -> None:
