@@ -28,6 +28,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   would you run Diagnose on the open Postfach and send the Diagnose files
   here, then a Pilot? Thank you.
 
+- **ottonova, a German private health insurer.** Downloads every settlement
+  (Leistungsabrechnung), correction and cancellation, named with its date and
+  number, and writes an index naming the invoice each one answers. Read from
+  what the web app is answered as it opens its own pages; nothing is clicked,
+  and the page's own writes under the profile are cut off.
+  Thanks @tylerverry.
+
 - **A guide to setting up a password manager in one account's sign-in
   window (#342).** Set up a password manager, under an account's More menu
   and in Settings, Sign-in browser, names the provider and account and says
