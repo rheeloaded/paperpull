@@ -496,7 +496,9 @@ class App:
                                         "listed_in": doc.listed_in}, save=False)
         return 0
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, alone: bool = False) -> int:
+        # `alone` is a Discover on its own, which says at its end what was not
+        # read. A run that downloads says it after its downloads.
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -564,6 +566,8 @@ class App:
                 print(f"  Date range: {dates[0]} .. {dates[-1]}")
             if self.stats["skipped_out_of_scope"]:
                 print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
+        if alone:
+            self._stop_if_cut_short()
         return n_new
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
@@ -640,7 +644,7 @@ class App:
                 self.stats["failed"] += 1
             self._delay()
 
-    def download_one(self, page, doc: Document, filename: str, again: bool = False):
+    def download_one(self, page, doc: Document, filename: str):
         """Save one document. The site layer fetches the row's PDF link from
         inside the page when there is one, and otherwise clicks the row's
         own control and catches what arrives."""
@@ -667,20 +671,14 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         trace: list = []
+        signed_out = saved = False
         try:
             saved = site.download_bill(page, self._dl_dir, doc.date, out_path,
                                        title=doc.title, trace=trace, rows=doc.rows,
                                        account=doc.account, only=only,
                                        period=getattr(doc, "listed_in", ""))
         except site.SessionEnded:
-            # Signed out while a page was opened again. The run says so as it does
-            # for any other sign-out, and stops there when nobody is at a prompt,
-            # with nothing recorded for the document. After a new sign-in the same
-            # document is tried once more, so it is never passed over.
-            self.check_session(page)
-            if again:
-                raise
-            return self.download_one(page, doc, filename, again=True)
+            signed_out = True
         except site.PickerMoved:
             # Nothing was taken. The document waits for the next run, and the
             # run stops, since a picker that moved by itself makes every next
@@ -689,6 +687,16 @@ class App:
             self._write_row(doc, "Capture failed", State.FAILED.value)
             self.stats["failed"] += 1
             raise
+        if signed_out:
+            # Signed out while a page was opened again. The run ends here with
+            # nothing recorded for the document. It does not wait for a new
+            # sign-in and go on, since that may be another person's, and the
+            # next run lists first.
+            self.progress.save(backup=True)
+            print("\n!! Wells Fargo appears to have signed you out.")
+            print("Please sign in again in the open browser window, then run the same command "
+                  "again to take the rest.")
+            raise SystemExit(0)
         # A capture that failed must not leave a convincing empty file behind.
         # A ZIP the capture took stays, for the branch below that opens it.
         if out_path.exists() and not (saved and receipt_pdf.is_zip(out_path)) and (
@@ -1264,8 +1272,7 @@ def main(argv=None):
             app.cmd_login()
         elif args.discover:
             app.stats["mode"] = "discover"
-            app.cmd_discover()
-            app._stop_if_cut_short()
+            app.cmd_discover(alone=True)
         elif args.pilot:
             app.cmd_pilot()
         elif args.all:

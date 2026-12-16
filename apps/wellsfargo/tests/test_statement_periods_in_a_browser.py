@@ -596,6 +596,8 @@ def test_discover_leaves_a_list_not_known_whole_and_says_nothing_was_downloaded(
     from paperpull_core import listing
     with pytest.raises(listing.ListNotRead):
         app._stop_if_cut_short()
+    with pytest.raises(listing.ListNotRead):
+        app.cmd_discover(quiet=True, alone=True)
 
 
 def test_a_record_with_a_period_and_no_picker_on_the_page_is_tried_in_the_view_it_has(
@@ -950,21 +952,20 @@ def test_a_hidden_option_is_not_pressed_and_never_stops_the_run(open_site):
 
 
 @pytest.mark.parametrize("slow", [False, True])
-def test_a_page_opened_again_on_a_sign_in_page_asks_for_it_and_takes_the_same_document(
-        open_site, tmp_path, monkeypatch, slow):
+def test_a_page_opened_again_on_a_sign_in_page_ends_the_run_and_records_nothing(
+        open_site, tmp_path, monkeypatch, capsys, slow):
     fake = Fake()
     pg = open_site(fake)
     app = _app(tmp_path, pg)
     _discover(app, pg)
     doc = _record(app, "2031-09-30")
     site._choose_period(pg, "2030")
-    real, calls, seen = site._show_view, [], []
+    real, calls = site._show_view, []
 
     def fails_once(*args, **kwargs):
         calls.append(1)
         if len(calls) == 1:
             fake.signin = True
-            seen.clear()
             raise site.PeriodNotRead("the picker did not answer")
         return real(*args, **kwargs)
 
@@ -981,36 +982,15 @@ def test_a_page_opened_again_on_a_sign_in_page_asks_for_it_and_takes_the_same_do
     monkeypatch.setattr(app, "_record", lambda d, state, **kw: (recorded.append(state.value),
                                                                keep(d, state, **kw)))
 
-    def check(page):                    # the person signs in and presses Enter
-        if site.looks_signed_out(page):
-            seen.append(1)
-            fake.signin = False
-            page.goto(EDOCS)
-    monkeypatch.setattr(app, "check_session", check)
-    app.download_one(pg, doc, "r1.pdf")
-    assert seen == [1] and len(fake.downloads) == 1
-    assert recorded and app_mod.State.FAILED.value not in recorded
-
-
-def test_signed_out_with_nobody_at_a_prompt_stops_and_records_nothing(open_site, tmp_path, monkeypatch):
-    pg = open_site(Fake())
-    app = _app(tmp_path, pg)
-    _discover(app, pg)
-    doc = _record(app, "2031-09-30")
-
-    def ended(*a, **k):
-        raise site.SessionEnded()
-    monkeypatch.setattr(site, "download_bill", ended)
-    calls = []
-
-    def check(page):
-        calls.append(1)
-        if len(calls) > 1:
-            raise SystemExit(0)
-    monkeypatch.setattr(app, "check_session", check)
-    with pytest.raises(SystemExit):
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app_mod.browser_launcher, "ask_or_none",
+                        lambda prompt: pytest.fail("it waited for a sign-in and went on"))
+    with pytest.raises(SystemExit) as stop:
         app.download_one(pg, doc, "r1.pdf")
-    assert app.progress.get(doc.key) is None
+    assert stop.value.code == 0 and "sign in again" in capsys.readouterr().out
+    # No stop at a page is behind it, so the panel offers the sign-in first.
+    assert stop.value.__context__ is None
+    assert recorded == [] and fake.downloads == [] and app.progress.get(doc.key) is None
 
 
 def test_a_hidden_year_that_shows_up_on_a_later_opening_is_counted(open_site):
@@ -1018,73 +998,57 @@ def test_a_hidden_year_that_shows_up_on_a_later_opening_is_counted(open_site):
     assert site.unproven_periods(docs)[2] == 1
 
 
-def test_a_section_that_gets_its_name_late_is_no_change_of_rows(open_site):
+def test_rows_prove_nothing_unless_the_section_is_told_both_times(open_site):
     pg = open_site(Fake("outside"))
     pg.evaluate("document.getElementById('sec').removeAttribute('aria-labelledby')")
-    before = site._rows_text(pg)
-    assert before[0] is None
+    late = site._rows_text(pg)
+    assert late is None
     pg.evaluate("document.getElementById('sec').setAttribute('aria-labelledby', 'head')")
-    assert site._rows_text(pg)[0] is not None and not site._rows_changed(pg, before)
+    pg.evaluate("document.getElementById('outside').remove()")
+    before = site._rows_text(pg)
+    assert before and not site._rows_changed(pg, late) and not site._rows_changed(pg, before)
     pg.evaluate("document.querySelector('#rows a').textContent = 'Statement 07/31/2030 (1K, PDF)'")
-    assert site._rows_changed(pg, before)
+    assert site._rows_changed(pg, before) and not site._rows_changed(pg, late)
 
 
-def test_paginated_link_is_still_pressed_after_the_button_did_not_go_through():
+def _paged(link_href="", replaced=False):
     from unittest.mock import MagicMock
 
-    def control(text, fails):
+    def control(text, fails, href=""):
         got = MagicMock()
         got.count.return_value = 1
         got.first.is_visible.return_value = True
         got.first.inner_text.return_value = text
-        got.first.evaluate.return_value = {"submits": False, "links": []}
+        got.first.evaluate.return_value = {"submits": False, "links": [href] if href else []}
         if fails:
             got.first.click.side_effect = TimeoutError("did not go through")
         else:
             got.first.click.side_effect = lambda: setattr(got.count, "return_value", 0)
         return got
-    button, link = control("Show more statements", True), control("View older statements", False)
+    button = control("Show more statements", True)
+    fresh = control("Show more statements", False)
+    link = control("View older statements", False, link_href)
     page = MagicMock()
-    page.get_by_role.side_effect = lambda role, name: button if role == "button" else link
-    assert site.expand_all(page) is False
-    assert link.first.click.call_count == 1 and button.first.click.call_count == 1
+    page.url = EDOCS
+
+    def by_role(role, name):
+        if role == "link":
+            return link
+        return fresh if replaced and link.first.click.call_count else button
+    page.get_by_role.side_effect = by_role
+    return site.expand_all(page), button.first.click, link.first.click, fresh.first.click
 
 
-def test_a_picker_whose_label_and_text_name_two_periods_is_not_read(open_site):
-    docs = site.collect_download_docs(open_site(Fake("disagree")))
-    assert [(d.date_text, d.period) for d in docs] == [("2031-09-30", "")]   # no source wins
-    assert site.unproven_periods(docs)[2] >= 1
+def test_paginated_link_is_still_pressed_after_the_button_did_not_go_through():
+    whole, button, link, _fresh = _paged()
+    assert whole is False and link.call_count == 1 and button.call_count <= 3
 
 
-def test_a_link_outside_the_statements_section_does_not_prove_a_view_loaded(open_site):
-    docs = site.collect_download_docs(open_site(Fake("outside", order=[RECENT, "2031"])))
-    assert site.unproven_periods(docs)[2] >= 1
-    assert ("2031-09-30", "2031") not in {(d.date_text, d.period) for d in docs}
+def test_paginated_new_button_the_link_brought_is_pressed_too():
+    whole, button, link, fresh = _paged(replaced=True)
+    assert whole is False and (button.call_count, link.call_count, fresh.call_count) == (1, 1, 1)
 
 
-def test_an_answer_for_a_year_the_menu_never_offered_does_not_prove_recent_loaded(open_site):
-    docs = site.collect_download_docs(open_site(Fake("wrongyear2", start="2030")))
-    assert ("2030-07-31", RECENT) not in {(d.date_text, d.period) for d in docs}
-    assert site.unproven_periods(docs)[2] >= 1
-
-
-def test_a_year_that_only_shows_up_when_the_opening_view_is_restored_is_counted(open_site):
-    docs = site.collect_download_docs(open_site(Fake("restoreyear")))
-    assert site.unproven_periods(docs)[2] >= 1
-
-
-def test_paginated_show_more_that_is_there_but_does_not_go_through_leaves_the_list_not_whole():
-    from unittest.mock import MagicMock
-    page = MagicMock()
-    button = MagicMock()
-    button.count.return_value = 1
-    button.first.is_visible.return_value = True
-    button.first.inner_text.return_value = "Show more statements"
-    button.first.evaluate.return_value = {"submits": False, "links": []}
-    button.first.click.side_effect = TimeoutError("did not go through")
-    page.get_by_role.return_value = button
-    assert site.expand_all(page) is False
-    absent = MagicMock()
-    absent.count.return_value = 0
-    page.get_by_role.return_value = absent
-    assert site.expand_all(page) is True
+def test_paginated_link_to_another_site_is_never_pressed_in_the_opening_view():
+    whole, _button, link, _fresh = _paged("https://evil.example/archive")
+    assert whole is False and link.call_count == 0

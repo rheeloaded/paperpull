@@ -1660,24 +1660,23 @@ def _period_options(page, box, quiet: int = 2):
 
 
 def _rows_text(page):
-    """The document rows of the statements section, None when it cannot be
-    told, and those of the whole page, each one's words and address."""
-    def rows(inside):
-        controls = _controls_named(inside, BILL_CONTROL_RE)
-        return tuple((" ".join((controls.nth(i).inner_text(timeout=_READ_MS) or "").split()),
-                      controls.nth(i).get_attribute("href", timeout=_READ_MS) or "")
-                     for i in range(controls.count()))
+    """The document rows of the statements section, each one's words and
+    address, or None when the section cannot be told."""
     section = _section(page)
-    return (rows(section) if section is not None else None), rows(page)
+    if section is None:
+        return None
+    controls = _controls_named(section, BILL_CONTROL_RE)
+    return tuple((" ".join((controls.nth(i).inner_text(timeout=_READ_MS) or "").split()),
+                  controls.nth(i).get_attribute("href", timeout=_READ_MS) or "")
+                 for i in range(controls.count()))
 
 
 def _rows_changed(page, before) -> bool:
-    """Whether the document rows are others than they were, the same part of
-    the page compared both times. Nothing else on the page counts."""
+    """Whether the document rows of the statements section are others than
+    they were. Where the section could not be told both times this proves
+    nothing, and only the period's own answer does."""
     now = _rows_text(page)
-    if now[0] is not None and before[0] is not None:
-        return now[0] != before[0]
-    return now[1] != before[1]
+    return now is not None and before is not None and now != before
 
 
 def _close_quietly(page) -> None:
@@ -1798,22 +1797,21 @@ def scroll_full_page(page, rounds: int = 8, delay_ms: int = 600) -> None:
 
 def _paging_ok(page, el, strict: bool) -> bool:
     """Whether a pagination control may be pressed. One that would send a form
-    is never. In a period's view, as a period press is, a link also has to
-    stay on Wells Fargo's own hosts. The opening view is checked no further,
-    as it always was."""
+    is never, nor is a link that leaves Wells Fargo's own hosts. One that
+    cannot be read is pressed in the opening view, as it always was, and not
+    in a period's view."""
     try:
         seen = el.evaluate(_PRESS_JS, timeout=_READ_MS) or {}
     except Exception:
         return not strict
     if seen.get("submits"):
         return False
-    if strict:
-        from paperpull_core.urls import join as join_url
-        for link in seen.get("links") or ():
-            link = str(link or "").strip()
-            if link and not link.startswith("#") and not link.lower().startswith("javascript") \
-                    and not is_safe_url(join_url(page.url, link)):
-                return False
+    from paperpull_core.urls import join as join_url
+    for link in seen.get("links") or ():
+        link = str(link or "").strip()
+        if link and not link.startswith("#") and not link.lower().startswith("javascript") \
+                and not is_safe_url(join_url(page.url, link)):
+            return False
     return True
 
 
@@ -1827,7 +1825,7 @@ def expand_all(page, strict: bool = False) -> None:
     pat = re.compile(r"^\s*(show|load|view|see)\s+(more|all|older)(\s+(bills?|statements?|documents?))?\s*$|"
                      r"^\s*(older|previous)\s+(bills?|statements?)\s*$", re.I)
     whole = True
-    dead = set()                        # a role whose control did not go through
+    dead, failures = set(), 0           # a role whose control did not go through
     for _ in range(30):
         clicked = False
         for role in ("button", "link"):
@@ -1853,13 +1851,16 @@ def expand_all(page, strict: bool = False) -> None:
                             loc.first.click()
                             page.wait_for_timeout(1500)
                         clicked = True
+                        if failures < 3:
+                            dead.clear()        # more came, perhaps with a new control
                         break
             except Exception:
                 if pressing_it:
-                    # A Show more that was there did not go through. It is not
-                    # tried again, and another control still is.
+                    # A Show more that was there did not go through. Another
+                    # control is tried, and this one again only after more came.
                     whole = False
                     dead.add(role)
+                    failures += 1
                 continue
         if not clicked:
             break
