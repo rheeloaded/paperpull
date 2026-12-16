@@ -525,6 +525,7 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
+        site.not_whole_if_unproven(docs)
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 
@@ -697,7 +698,7 @@ class App:
                 print(f"  !! {opened.reason}. Marked for manual review.")
                 return
             out_path = opened.pdf
-            log.info("Opened the ZIP for %s", doc.title)
+            log.info("Opened a ZIP of a document")
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
         self._record(doc, State.PDF_SAVED)

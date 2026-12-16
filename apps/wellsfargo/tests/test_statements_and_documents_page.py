@@ -710,15 +710,18 @@ def history(page, monkeypatch):
         page.set_content(snapshots[account, period])
 
     choose_account, choose_period = Mock(side_effect=account_result), Mock(side_effect=period_result)
-    menu_values = [(Mock(), list(MAIN_PERIODS)), (Mock(), list(SAVINGS_PERIODS))]
-    options = Mock(side_effect=menu_values)
+    def menu(_page, _box):
+        shown = page.evaluate("document.getElementById('shown').textContent")
+        return Mock(), list(SAVINGS_PERIODS if SAVINGS in shown else MAIN_PERIODS)
+
+    options = Mock(side_effect=menu)
     monkeypatch.setattr(site, "account_picker", picker)
     monkeypatch.setattr(site, "choose_account", choose_account)
     monkeypatch.setattr(site, "_choose_period", choose_period)
     monkeypatch.setattr(site, "_period_options", options)
     return SimpleNamespace(
         page=page, box=box, snapshots=snapshots, picker=picker, options=options,
-        menu_values=menu_values, choose_account=choose_account, choose_period=choose_period)
+        menu=menu, choose_account=choose_account, choose_period=choose_period)
 
 
 def test_every_accounts_own_years_are_read_once_and_rewards_do_not_hide_other_history(history):
@@ -797,7 +800,7 @@ def test_discovering_years_preserves_saved_history_and_is_idempotent(history, tm
     app.progress.update(saved.key, saved.to_dict())
     before = dict(app.progress.data)
     assert app.cmd_discover(quiet=True) == 4
-    h.options.side_effect = h.menu_values
+    h.options.side_effect = h.menu
     h.page.set_content(h.snapshots[MAIN, RECENT])
     assert app.cmd_discover(quiet=True) == 0
     assert len(app.discovery.data) == 5

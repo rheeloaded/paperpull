@@ -82,7 +82,10 @@ The `.gitignore` already blocks all of the following. Do not override it.
     it owns. A control that would send a form, or whose link leaves
     Wells Fargo's own hosts, is refused, and every request the page makes
     while one is pressed, each redirect hop among them, is held until it is
-    known to stay on those hosts. The checks read a control just before the
+    known to stay on those hosts, except the images, styles, fonts, media
+    and scripts a page loads from other hosts as it always does. A control
+    that is or holds a link to a page, or a press that opens another page,
+    stops the run. The checks read a control just before the
     press, and a page script that swapped the control between that read and
     the press is not something they can see.
     Hanseatic Bank presses only the Postbox history control and a uniquely
