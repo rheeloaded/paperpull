@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+- **Republic Services listens for the payment service's answer in more places, and says how far it got when it stops (#286, thanks @crazyhorse90210).**
+  The run stopped at the first invoice's PDF at an address the app could not
+  match to the invoice. The payment service had answered, but the answer did
+  not count as vouching for the tab. An answer asked for by a frame inside
+  the invoices page or its tab now counts too. It still vouches only when it
+  names the invoice's digits and the tab's exact address. If the run still
+  stops there, the failure file now holds counts of how far each answer got
+  (seen, a 200, readable, with data, same invoice, same address, same address
+  without its query) and where it was asked from. It holds no address, no
+  invoice number and no page text.
+
 ## [0.78.0] - 2026-12-15
 
 Windows builds are signed again, now with PaperPull's new code signing

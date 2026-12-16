@@ -625,7 +625,7 @@ def payment_press(monkeypatch):
     page.context.request = client
     monkeypatch.setattr(site, "_KEPT", {})
 
-    def press(url, answer=None, *, api=PAYMENT_API):
+    def press(url, answer=None, *, api=PAYMENT_API, inner=False):
         popup = Popup()
         popup.url = url
 
@@ -634,7 +634,8 @@ def payment_press(monkeypatch):
                 response = SimpleNamespace(
                     url=api, status=200,
                     request=SimpleNamespace(method="GET", is_navigation_request=lambda: False),
-                    frame=SimpleNamespace(page=page, parent_frame=None), headers={},
+                    frame=SimpleNamespace(page=page, parent_frame=object() if inner else None),
+                    headers={},
                     body=lambda: json.dumps({"data": answer}).encode(),
                 )
                 listeners[page.context, "response"](response)
@@ -717,7 +718,57 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
         "file_name_ends_pdf": True,
         "file_name_has_invoice_number": False,
         "payment_response_matches": False,
+        "payment_answer": {"seen": 0, "ok_status": 0, "readable": 0, "data": 0,
+                           "invoice_matches": 0, "address_matches": 0,
+                           "address_matches_without_query": 0},
+        "payment_requests_seen": {"tab": 0, "inner_frame": 0, "elsewhere": 0},
     }
     for private in (url, HOST, BUCKET, "Example_Invoices_0320.pdf", ONE, ONE.replace("-", "")):
         assert private not in contents
     assert client.asked == []
+
+
+def test_payment_answer_asked_by_a_frame_inside_the_page_still_vouches(payment_press):
+    press, client, pdf = payment_press
+    url = UNFAMILIAR_PDF
+    assert press(url, {"invoiceNumber": ONE.replace("-", ""), "url": url}, inner=True) == pdf
+    assert [u for u, _ in client.asked] == [url]
+
+
+def test_a_frame_answer_for_another_invoice_or_address_vouches_for_nothing(payment_press):
+    press, client, _ = payment_press
+    url = UNFAMILIAR_PDF
+    for answer in ({"invoiceNumber": TWO, "url": url},
+                   {"invoiceNumber": ONE, "url": url + "&x=1"}):
+        with pytest.raises(site.pressing.Stop) as stopped:
+            press(url, answer, inner=True)
+        assert stopped.value.facts["payment_response_matches"] is False
+    assert client.asked == []
+
+
+def test_failure_facts_say_how_far_the_payment_answer_got_and_hold_no_address(
+        payment_press, tmp_path):
+    press, _, _ = payment_press
+    url = UNFAMILIAR_PDF
+    # The right invoice, an address that differs only in its query.
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": ONE, "url": url.split("?")[0] + "?other=1"}, inner=True)
+    facts = stopped.value.facts
+    assert facts["payment_answer"] == {
+        "seen": 1, "ok_status": 1, "readable": 1, "data": 1, "invoice_matches": 1,
+        "address_matches": 0, "address_matches_without_query": 1}
+    assert facts["payment_requests_seen"] == {"tab": 0, "inner_frame": 1, "elsewhere": 0}
+    out = app_mod.failure.write_failure(tmp_path, "run", "save the invoice",
+                                        stopped.value.reason, extra=facts)
+    contents = Path(out).read_text(encoding="utf-8")
+    for private in (url, HOST, BUCKET, ONE, ONE.replace("-", ""), "other=1"):
+        assert private not in contents
+
+
+def test_no_payment_answer_is_counted_as_none_heard(payment_press):
+    press, _, _ = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF)
+    assert stopped.value.facts["payment_answer"]["seen"] == 0
+    assert stopped.value.facts["payment_requests_seen"] == {
+        "tab": 0, "inner_frame": 0, "elsewhere": 0}

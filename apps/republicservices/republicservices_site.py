@@ -34,6 +34,12 @@ RECORDED
     the invoice number, and the tab's address failed the recorded shape.
     An answer heard for the press can now identify another safe S3 PDF
     address by naming both the pressed invoice and the exact tab address.
+  * SEEN ON A TESTER'S FAILURE FILES (0.77.0). A Resume run saw the same
+    GET answered 200 with data.invoiceNumber and data.url, yet the run's own
+    listener did not count it as vouching, and a Pilot again saw no request.
+    Why is not shown. An answer from a frame inside the page or its tab is
+    now counted (a guess, the page held one iframe), and a failure file
+    says how far each answer got (_payment_check) and where it came from.
   * The 13 digits are as many as the invoice number's own. That they ARE
     the invoice number without its dash is INFERRED, not shown, since the
     recording masks digits. This app reads them so (PDF_PATH_RE), and an
@@ -836,24 +842,47 @@ def _payment_pdf_response(response) -> bool:
     return "@" not in parts.netloc and bool(PAYMENT_PDF_PATH_RE.fullmatch(parts.path))
 
 
-def _payment_vouches(answers: list, url: str, digits: str) -> bool:
+def _payment_check(answers: list, url: str, digits: str) -> dict:
+    """How far each payment answer got toward vouching for `url`, as counts
+    only (#286): the answer, a 200, JSON, an object of the right shape, the
+    invoice's digits, the tab's exact address, and the same address once
+    its query is left off. "vouched" is True when one answer got all the
+    way."""
+    got = {"seen": len(answers), "ok_status": 0, "readable": 0, "data": 0,
+           "invoice_matches": 0, "address_matches": 0, "address_matches_without_query": 0,
+           "vouched": False}
     for response in answers:
         if _status(response) != 200:
             continue
+        got["ok_status"] += 1
         try:
             answer = intake.json_of(response)
         except Exception:
             continue
+        got["readable"] += 1
         data = answer.get("data") if isinstance(answer, dict) else None
         if not isinstance(data, dict):
             continue
+        got["data"] += 1
         invoice = data.get("invoiceNumber")
-        if isinstance(invoice, str) and _digits(invoice) == digits and data.get("url") == url:
-            return True
-    return False
+        said = data.get("url")
+        invoice_ok = isinstance(invoice, str) and _digits(invoice) == digits
+        address_ok = isinstance(said, str) and said == url
+        got["invoice_matches"] += invoice_ok
+        got["address_matches"] += address_ok
+        if isinstance(said, str) and said.split("?", 1)[0] == url.split("?", 1)[0]:
+            got["address_matches_without_query"] += 1
+        if invoice_ok and address_ok:
+            got["vouched"] = True
+    return got
 
 
-def _pdf_address_facts(url: str, digits: str, vouched: bool) -> dict:
+def _payment_vouches(answers: list, url: str, digits: str) -> bool:
+    return _payment_check(answers, url, digits)["vouched"]
+
+
+def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[dict] = None,
+                       heard: Optional[dict] = None) -> dict:
     parts = _url_parts(url)
     path = parts.path if parts else ""
     name = path.rsplit("/", 1)[-1]
@@ -865,6 +894,8 @@ def _pdf_address_facts(url: str, digits: str, vouched: bool) -> dict:
         "file_name_ends_pdf": name.endswith(".pdf"),
         "file_name_has_invoice_number": digits in _digits(name),
         "payment_response_matches": vouched,
+        "payment_answer": {k: v for k, v in (payment or {}).items() if k != "vouched"},
+        "payment_requests_seen": dict(heard or {}),
     }
 
 
@@ -966,6 +997,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     addresses: list = []
     heard: list = []
     payment_answers: list = []
+    payment_heard = {"tab": 0, "inner_frame": 0, "elsewhere": 0}
     downloads: list = []
     # Navigations of frames inside the tab, the PDF viewer's own among them
     # (#286). They are not where the tab went, so they are counted for the
@@ -1004,8 +1036,13 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                 if _payment_pdf_response(response):
                     frame = response.frame
                     origin = frame.page
-                    if not _inner(frame) and (origin is page or ours(origin)):
+                    # A frame inside the page or its tab may ask as well (#286). Only
+                    # the answer's own invoice and address vouch for anything.
+                    if origin is page or ours(origin):
                         payment_answers.append(response)
+                        payment_heard["inner_frame" if _inner(frame) else "tab"] += 1
+                    else:
+                        payment_heard["elsewhere"] += 1
             except Exception:
                 pass
             return
@@ -1102,11 +1139,12 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             raise _stop("The invoice's tab is another invoice's PDF address, so nothing was "
                         "taken.", "the tab names another invoice")
         if not recorded_invoice:
-            vouched = _payment_vouches(payment_answers, url, digits)
+            payment = _payment_check(payment_answers, url, digits)
+            vouched = payment["vouched"]
             if not (vouched and _vouched_pdf_url(url)):
                 raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
                             "nothing was taken.", "the tab is not at a known pdf address",
-                            _pdf_address_facts(url, digits, vouched))
+                            _pdf_address_facts(url, digits, vouched, payment, payment_heard))
         try:
             if not is_safe_url(page.url or ""):
                 raise _stop("The invoices' tab left Republic Services after the press, so "
