@@ -1117,7 +1117,7 @@ def test_a_second_tab_while_the_address_is_asked_again_discards_the_pdf(payment_
 
 @pytest.mark.parametrize("spelled,matches", [
     (ONE, True), (ONE.replace("-", ""), True), (ONE + "-R", False),
-    (ONE.replace("-", "") + "R", False), (" " + ONE, False)])
+    (ONE.replace("-", "") + "R", False), (" " + ONE + " ", True)])
 def test_the_payment_answers_invoice_is_the_number_or_its_digits_and_nothing_else(
         payment_press, spelled, matches):
     press, client, pdf = payment_press
@@ -1158,6 +1158,22 @@ def test_the_billing_tab_on_the_sign_in_page_during_the_wait_is_signed_out(payme
     with pytest.raises(site.SessionExpired):
         press(UNFAMILIAR_PDF, GOOD_ANSWER, own=pdf, later=8000, hooks=[(7000, sign_out)])
     assert client.asked == []
+
+
+def test_a_slow_pdf_is_still_taken_when_asking_again_is_refused(payment_press):
+    press, client, pdf = payment_press
+    client.answers = [(403, b"expired")]
+    assert press(pdf_url(), own=pdf, own_finishes=9000) == pdf
+    assert len(client.asked) == 1
+
+
+def test_a_pdf_that_never_finishes_is_given_up_when_asking_again_is_refused(payment_press):
+    press, client, pdf = payment_press
+    client.answers = [(403, b"expired")]
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(pdf_url(), own=pdf, own_finishes=False)
+    assert stopped.value.reason == "the address held no pdf"
+    assert len(client.asked) == 1
 
 
 def test_a_payment_answer_after_its_one_deadline_does_not_count(payment_press):

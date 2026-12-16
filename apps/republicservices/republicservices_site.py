@@ -882,10 +882,11 @@ def _payment_check(answers: list, url: str, digits: str, finished=None, number: 
         got["data"] += 1
         invoice = data.get("invoiceNumber")
         said = data.get("url")
-        # The number as the page shows it, or its digits alone. Any other
+        # The number as the page shows it, or its digits alone, with any
+        # space around it left off. Any other
         # spelling with the same digits ("-R", say) is another document.
         forms = {digits, number} if number else {digits}
-        invoice_ok = isinstance(invoice, str) and invoice in forms
+        invoice_ok = isinstance(invoice, str) and invoice.strip() in forms
         if isinstance(invoice, str) and not invoice_ok and _digits(invoice) == digits:
             got["invoice_same_number_other_form"] += 1
         address_ok = isinstance(said, str) and said == url
@@ -904,6 +905,7 @@ def _payment_vouches(answers: list, url: str, digits: str) -> bool:
 
 PAYMENT_FINISH_WAIT_MS = 10000
 PDF_FINISH_WAIT_MS = 5000
+PDF_LATE_WAIT_MS = 15000
 
 
 def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[dict] = None,
@@ -944,7 +946,8 @@ def _ask_again(page, url: str, vouched: bool = False):
                          timeout=60000)
 
 
-def _pdf_bytes(page, url: str, heard: list, finished=None, vouched: bool = False) -> bytes:
+def _pdf_bytes(page, url: str, heard: list, finished=None, vouched: bool = False,
+               ask: bool = True) -> bytes:
     """The PDF at `url`: the body of the tab's own answer when Playwright
     can read it, else that exact address asked once more with no redirect
     followed (_ask_again), only for an address of the recorded shape or one
@@ -952,7 +955,8 @@ def _pdf_bytes(page, url: str, heard: list, finished=None, vouched: bool = False
     sets only after the answer named this invoice and exactly this address).
     The address is the very one the person's browser already opened in the
     tab, and only a body that starts as a PDF is kept (delivery validates the
-    file). Never the file of a download. b"" when none gives a PDF."""
+    file). Nothing is asked when `ask` is off. Never the file of a download.
+    b"" when none gives a PDF."""
     for r in heard:
         if _status(r) != 200:
             continue
@@ -972,7 +976,7 @@ def _pdf_bytes(page, url: str, heard: list, finished=None, vouched: bool = False
             body = b""
         if body[:5] == b"%PDF-":
             return body
-    if not (invoice_of_pdf_url(url) or (vouched and _vouched_pdf_url(url))):
+    if not ask or not (invoice_of_pdf_url(url) or (vouched and _vouched_pdf_url(url))):
         return b""
     try:
         resp = _ask_again(page, url, vouched)
@@ -1269,14 +1273,20 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                 page.wait_for_timeout(POLL_MS)
                 waited_more += POLL_MS
         payment_closed[0] = True
-        # The tab's own PDF answer is read only once it has finished, for a
-        # slow one the same bounded wait on either kind of address.
-        own = [r for r in list(heard) if (r.url or "") == url]
-        waited_more = 0
-        while (waited_more < PDF_FINISH_WAIT_MS
-               and not all(payment_finished(r) for r in own)):
-            page.wait_for_timeout(POLL_MS)
-            waited_more += POLL_MS
+        def own_answers() -> list:
+            return [r for r in list(heard) if (r.url or "") == url]
+
+        def wait_for_own(most: int) -> None:
+            """The tab's own PDF answer is read only once it has finished.
+            One the browser took as a download never does, so it is not
+            waited for."""
+            waited_more = 0
+            while (waited_more < most and not downloads
+                   and not all(payment_finished(r) for r in own_answers())):
+                page.wait_for_timeout(POLL_MS)
+                waited_more += POLL_MS
+
+        wait_for_own(PDF_FINISH_WAIT_MS)
         again, _ = judge()
         if again != url:
             raise _stop("The invoice's tab went to more than one address, so nothing was "
@@ -1298,8 +1308,12 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                                                     elsewhere=payment_heard["elsewhere"]
                                                     + held_payment),
                                                control))
-        data = _pdf_bytes(page, url, [r for r in list(heard) if (r.url or "") == url],
-                          payment_finished, vouched)
+        data = _pdf_bytes(page, url, own_answers(), payment_finished, vouched)
+        if not data and not downloads and not all(payment_finished(r) for r in own_answers()):
+            # Asking again gave nothing, as when the address has run out, while
+            # the tab is still taking the first answer. That one is given longer.
+            wait_for_own(PDF_LATE_WAIT_MS)
+            data = _pdf_bytes(page, url, own_answers(), payment_finished, ask=False)
         # Whatever changed while the body was read or the address asked again.
         after, _ = judge()
         if after != url:
