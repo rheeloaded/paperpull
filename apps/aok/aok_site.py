@@ -1168,12 +1168,14 @@ class _Guard:
         # The one navigation is that address exactly, whatever order they come in.
         self.expected = expected
         self._session, self._main = None, ""
+        self._waiting = False       # the one load was let out and is not answered
 
     def _answered(self, event) -> None:
         """One document the tab was answered with, held by the browser until
         this lets it go on or aborts it."""
         ask, params = "Fetch.continueRequest", {"requestId": event["requestId"]}
         if event.get("frameId") == self._main:
+            self._waiting = False
             if event.get("responseErrorReason"):
                 if not self.stopped:        # not one this guard aborted itself
                     self.stopped.append("reload_refused")
@@ -1228,6 +1230,7 @@ class _Guard:
             route.abort()
             return
         # The browser asks for it itself. _answered holds what comes back.
+        self._waiting = True
         route.fallback()
 
     def __enter__(self):
@@ -1244,6 +1247,13 @@ class _Guard:
         return self
 
     def __exit__(self, *exc):
+        try:
+            if self._waiting and self._session is not None:
+                # A load still unanswered is ended while it is held, so a late
+                # redirect is never followed once the guard is gone.
+                self._session.send("Page.stopLoading")
+        except Exception:
+            pass
         try:
             self.page.unroute("**/*", self._route)
         except Exception:

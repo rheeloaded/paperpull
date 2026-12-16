@@ -656,7 +656,10 @@ def made_up_provider(monkeypatch):
         def do_GET(self):
             if self.path == "/postfach/inbox":
                 asked["gets"] += 1
-                if mode["inbox"] == "redirect":
+                if mode["inbox"] == "slow":
+                    import time
+                    time.sleep(2)
+                if mode["inbox"] in ("redirect", "slow"):
                     self.send_response(302)
                     self.send_header("Location", target)
                     self.end_headers()
@@ -1893,4 +1896,24 @@ def test_a_redirect_is_named_and_the_page_is_asked_once(made_up_provider):
         _reload_in_a_browser(base, "/postfach/inbox", check)
     finally:
         site._Guard.__enter__ = real
+    assert asked["gets"] == 2 and asked["other"] == 0
+
+
+def test_a_redirect_that_comes_after_the_run_gave_up_is_never_followed(made_up_provider):
+    base, mode, asked = made_up_provider
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.goto(base + "/postfach/inbox")
+            mode["inbox"] = "slow"
+            with site._Guard(page, page.url):
+                with pytest.raises(Exception):
+                    page.reload(timeout=500)
+            page.wait_for_timeout(3500)
+            assert page.url.startswith(base)
+        finally:
+            browser.close()
     assert asked["gets"] == 2 and asked["other"] == 0
