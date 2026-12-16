@@ -62,15 +62,27 @@ How it stops rather than guess:
   there is more, stops the list as `list_not_known_whole` or
   `further_page_shown`, and nothing is recorded.
 - **Unread.** Opening a message at AOK may mark it read, and asking for its
-  detail may too. A message is asked for only when its list entry shows a
-  read time. An entry with none waits until you open it at AOK, is
+  detail may too. A message is asked for only when its list entry carries a read mark
+  the app knows by name (`readAt`, `read`, `isRead` or `unread`, `isUnread`)
+  and every such mark says read. Any other key, `canRead` say, proves nothing. An entry with none waits until you open it at AOK, is
   counted, and is neither done nor failed. A list that carries no read mark
   at all stops, as `read_state_unknown`, since read is then not proven.
 - **One list.** A Postfach that makes more than one list call, the inbox
   and the sent items say, stops the list as `several_lists`. A page that
   makes none stops as `list_not_heard`.
 - **A page that moved.** A tab that is not the Postfach, shows a dialog, or
-  does not end where it began when loaded again stops the run.
+  does not end where it began when loaded again stops the run. While the list
+  is read, the tab's own page loads are held to plain GETs on `meine.aok.de`
+  or `api.aok.de`, with no redirect followed, and a form that would be sent
+  again is never loaded again. Only the app's own requests are held to those
+  two hosts. What AOK's own page does inside itself, its frames, background
+  calls and later timers, is the page's own traffic, the same as without
+  PaperPull, and is not controlled.
+- **A list this app does not know yet.** The list is called whole only when
+  every key of its answer, and of its paging object, is one the app knows.
+  Any other key stops the list as `list_keys_unknown`. That is expected on a
+  first run, since the real format is not seen yet. Send the failure file it
+  wrote, which says what the list looked like in counts and types only.
 - **A refusal.** A 401 or 403 stops the run and says to sign in again. A
   redirect is never followed. A 429 stops the run. An answer that is a page
   or not a whole PDF stops it.

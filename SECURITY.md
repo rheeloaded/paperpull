@@ -141,10 +141,17 @@ The `.gitignore` already blocks all of the following. Do not override it.
     sign-in redirect leaves for anywhere else is not used.
     AOK presses nothing. It loads the person's own Postfach tab again, at
     the address it is on and only when that address is a Postfach page on
-    `meine.aok.de`, and stops if the tab does not end where it began. It
-    listens to the one list call that page makes on `api.aok.de` and takes
-    the list only when that answer says it is whole. It asks `api.aok.de`
-    with the window's cookies, for the detail of an entry shown as read
+    `meine.aok.de`. While the list is read it holds that tab's own page
+    navigations to plain GETs on `meine.aok.de` or `api.aok.de` with no
+    redirect, and takes nothing once the tab is anywhere but where it began.
+    What the page does inside itself, its frames, background calls and later
+    timers, is the page's own traffic, as it is without PaperPull, and is
+    not controlled. The app's own requests are what it keeps to the two
+    hosts. It listens to the one list call that page makes on
+    `api.aok.de` and takes the list only when that answer says it is whole,
+    which needs every key of the answer and of its paging object to be one
+    it knows. It asks `api.aok.de` with the window's cookies, for the detail
+    of an entry whose list entry carries a read mark it knows and says read
     and for each PDF, only at an address it builds itself from a UUID,
     `https` on `api.aok.de` exactly with no user, port or query, following
     no redirect. An entry not shown as read is never asked for, since AOK

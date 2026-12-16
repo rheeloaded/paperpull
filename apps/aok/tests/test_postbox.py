@@ -219,8 +219,8 @@ def test_a_list_is_whole_only_when_it_says_so(paging):
 @pytest.mark.parametrize("body, guard", [
     ({"content": [entry(1, attachments=[])]}, "list_not_known_whole"),
     ([entry(1, attachments=[])], "list_not_known_whole"),
-    ({"content": [entry(1, attachments=[])], "totalElements": 5}, "list_total_differs"),
-    ({"content": [entry(1, attachments=[])], "count": 1}, "list_not_known_whole"),
+    ({"content": [entry(1, attachments=[])], "totalElements": 5}, "list_total_wrong"),
+    ({"content": [entry(1, attachments=[])], "count": 1}, "list_keys_unknown"),
     ({"content": [entry(1, attachments=[])], "hasNext": False}, "list_not_known_whole"),
     ({"content": [entry(1, attachments=[])], "last": True}, "list_not_known_whole"),
     ({"content": [entry(1, attachments=[])], "totalElements": 1, "nextCursor": "abc"},
@@ -269,7 +269,7 @@ def test_two_documents_with_one_id_stop_the_list():
 
 
 def test_a_list_nobody_heard_stops_and_so_do_two_different_ones():
-    stops(Page(answers=[]), "list_not_heard")
+    stops(Page(answers=[]), "list_not_found")
     other = Resp("https://api.aok.de/in-and-outbox/postbox-entries?size=5",
                  listing(entry(2, attachments=[])))
     stops(Page(answers=[served_list(), other]), "several_lists")
@@ -286,7 +286,7 @@ def test_calls_that_are_not_the_list_are_not_heard():
                          Resp("https://evil.test/in-and-outbox/postbox-entries", {}),
                          Resp("https://api.aok.de/in-and-outbox/postbox-entries/" + E[1], {}),
                          Resp(LIST_URL, listing(), method="POST")])
-    stops(page, "list_not_heard")
+    stops(page, "list_not_found")
 
 
 @pytest.mark.parametrize("answer, guard", [
@@ -404,9 +404,9 @@ def test_a_whole_pdf_is_asked_for_once_and_saved(tmp_path):
     (Resp("x", b"", 401), "download_refused"),
     (Resp("x", b"", 403), "download_refused"),
     (Resp("x", b"", 429), "download_rate_limit"),
-    (Resp("x", b"<html>", 200, "text/html"), "download_was_a_page"),
-    (Resp("x", b"{}", 200, "application/json"), "download_not_a_pdf"),
-    (Resp("x", b"not a pdf", 200, "application/pdf"), "download_not_a_pdf"),
+    (Resp("x", b"<html>", 200, "text/html"), "download_was_page"),
+    (Resp("x", b"{}", 200, "application/json"), "download_not_pdf"),
+    (Resp("x", b"not a pdf", 200, "application/pdf"), "download_not_pdf"),
 ])
 def test_an_answer_that_is_not_the_document_stops_the_run(tmp_path, answer, guard):
     page = _serve(tmp_path, answer)
@@ -495,7 +495,7 @@ def test_a_run_saves_through_delivery_as_it_is_signed(tmp_path, monkeypatch):
 def test_a_list_call_is_the_first_page_only_when_its_query_is_explained(query):
     body = dict(listing(entry(1, attachments=[]), total=1), last=True)
     url = "https://api.aok.de/in-and-outbox/postbox-entries?" + query
-    stops(Page(answers=[Resp(url, body)]), "list_query_not_understood")
+    stops(Page(answers=[Resp(url, body)]), "list_query_unknown")
 
 
 @pytest.mark.parametrize("query", ["", "size=50", "size=50&page=0&sort=createdAt", "offset=0"])
@@ -744,10 +744,11 @@ def test_a_load_that_would_send_a_form_again_is_never_made(made_up_provider):
     ({"readAt": "2026-03-03T08:00:00Z", "unread": True}, False),
     ({"readAt": "2026-03-03T08:00:00Z", "isUnread": True}, False),
     ({"readAt": "2026-03-03T08:00:00Z", "isUnread": False}, True),
-    ({"readAt": "2026-03-03T08:00:00Z", "unseen": True}, False),
-    ({"readAt": "2026-03-03T08:00:00Z", "isNew": True}, False),
-    ({"readAt": "2026-03-03T08:00:00Z", "readStatus": "UNREAD"}, False),
-    ({"readAt": "2026-03-03T08:00:00Z", "readState": 2}, False),
+    # A key that is not one of the few the app knows proves nothing.
+    ({"readAt": "2026-03-03T08:00:00Z", "canRead": False}, True),
+    ({"readAt": "2026-03-03T08:00:00Z", "readStatus": "UNREAD"}, True),
+    ({"readAt": None, "canRead": True}, False),
+    ({"readAt": 5}, False),
     ({"readAt": "2026-03-03T08:00:00Z", "readOnly": True}, True),
     ({"isRead": True, "unread": "no"}, False),
 ])
@@ -782,7 +783,7 @@ def test_a_count_that_still_disagrees_after_the_detail_stops_the_list():
     got = dict(entry(1, attachments=[]), attachmentCount=2)
     page = Page(answers=[Resp(LIST_URL, listing(got))], served={
         site.API_BASE + "/postbox-entries/" + E[1]: detail_of(1, attachment(1), attachmentCount=2)})
-    stops(page, "attachment_count_differs")
+    stops(page, "attachment_count_wrong")
 
 
 def test_an_unread_entry_that_states_a_count_is_never_asked_about():
@@ -851,3 +852,118 @@ def test_a_stopped_list_writes_the_lists_shape_as_counts_and_types_only(tmp_path
     assert extra["list_entry_counts"]["entries"] == 2 and extra["list_entry_counts"]["read_at"] == 2
     assert extra["list_entry_types"]["read_at"] == "str"
     assert "weird" not in json.dumps(written[0]).lower() and "token" not in json.dumps(written[0])
+
+
+def test_a_permission_flag_is_no_mark_and_asks_for_no_detail():
+    page = Page(answers=[served_list(entry(1, attachments=[attachment(1)]),
+                                     {"id": E[2], "createdAt": "2026-03-01", "canRead": True})])
+    assert [d["id"] for d in site.list_documents(page)] == [A[1]]
+    assert page.context.request.gets == []
+
+
+@pytest.mark.parametrize("body", [
+    {"content": [], "totalElements": 0, "cursor": "opaque"},
+    {"content": [], "totalElements": 0, "meta": {"cursor": "opaque"}},
+    {"content": [], "totalElements": 0, "meta": {"deep": {"a": 1}}},
+    {"content": [], "totalElements": 0, "somethingNew": 1},
+])
+def test_a_list_with_a_key_the_app_does_not_know_is_never_called_whole(body):
+    page = Page(answers=[Resp(LIST_URL, body)])
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "list_keys_unknown"
+    assert "expected on a first run" in str(stop.value) and "failure file" in str(stop.value)
+
+
+def test_the_lists_own_count_and_the_details_must_both_hold_of_the_final_attachments():
+    got = dict(entry(1, attachments=[]), attachmentCount=2)
+    # The detail omits the count and lists one, which the list's claim denies.
+    page = Page(answers=[Resp(LIST_URL, listing(got))], served={
+        site.API_BASE + "/postbox-entries/" + E[1]: detail_of(1, attachment(1))})
+    stops(page, "attachment_count_wrong")
+
+
+@pytest.mark.parametrize("kind", ["application/x-download", "application/force-download",
+                                  "application/x-pdf-download", "weird/type", "application/pdf; x=1"])
+def test_a_generic_or_unknown_type_is_asked_for_not_skipped(kind, tmp_path):
+    page = Page(answers=[served_list(entry(1, attachments=[attachment(1, kind=kind)]))],
+                served={site.API_BASE + "/attachments/" + A[1]:
+                        Resp("x", PDF, kind="application/x-download")})
+    assert [d["id"] for d in site.list_documents(page)] == [A[1]]
+    assert _download(page, tmp_path) is True
+
+
+@pytest.mark.parametrize("kind", ["image/jpeg", "text/plain", "application/zip",
+                                  "application/vnd.ms-excel", "application/msword"])
+def test_only_a_type_that_is_positively_something_else_is_left(kind):
+    page = Page(answers=[served_list(entry(1, attachments=[attachment(1, kind=kind)]))])
+    assert site.list_documents(page) == []
+    assert site.postbox_facts(page)["other_attachments"] == 1
+
+
+# -- every guard name this app can raise reaches the files that are shared ----------------
+
+def _guard_names():
+    """Every guard word in the source of this app, found from the code and
+    never listed by hand, so a guard added later is tried too."""
+    import ast
+    names = set()
+    for module in ("aok_site.py", "aok_docs.py"):
+        tree = ast.parse((APP / module).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg == "guard" and isinstance(kw.value, ast.Constant):
+                        names.add(kw.value.value)
+                func = getattr(node.func, "id", "") or getattr(node.func, "attr", "")
+                if func == "_stop" and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
+                    names.add(node.args[1].value)
+                if func == "append" and node.args and isinstance(node.args[0], ast.Constant) \
+                        and isinstance(node.args[0].value, str) and node.args[0].value.startswith("reload_"):
+                    names.add(node.args[0].value)
+    return sorted(n for n in names if isinstance(n, str) and n)
+
+
+def test_the_guard_names_are_found():
+    names = _guard_names()
+    assert len(names) > 40 and {"list_keys_unknown", "reload_redirected", "download_refused"} <= set(names)
+
+
+@pytest.mark.parametrize("name", _guard_names())
+def test_a_guard_name_reaches_the_failure_file_and_diagnose_whole(name, tmp_path, monkeypatch):
+    app = _app(tmp_path, "--diagnose")
+    error = site.ListStopped("x", guard=name)
+    # The failure file the run writes when a list stops.
+    with pytest.raises(BaseException):
+        app._stop_listing(error)
+    failures = list((tmp_path / "out").rglob("failure-*.json"))
+    assert failures and '"%s": true' % name in failures[0].read_text(encoding="utf-8"), name
+    # Diagnose, over a page whose list stops at this guard.
+    monkeypatch.setattr(site, "collect_documents", lambda *a, **k: (_ for _ in ()).throw(error))
+    page = Page()
+    monkeypatch.setattr(app_mod.App, "page", lambda self: page)
+    app2 = _app(tmp_path, "--diagnose")
+    app2.cmd_diagnose()
+    written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(encoding="utf-8")
+    assert '"%s": true' % name in written, name
+
+
+@pytest.mark.parametrize("name", _guard_names())
+def test_a_guard_name_that_stops_diagnose_reaches_its_file_and_its_survey(name, tmp_path, monkeypatch):
+    def stops_here(self):
+        raise site.ListStopped("x", guard=name)
+    monkeypatch.setattr(app_mod.App, "page", stops_here)
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Example", "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"), "min_pdf_bytes": 100,
+        "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5}), encoding="utf-8")
+    try:
+        app_mod.main(["--config", str(cfg), "--diagnose"])
+    except BaseException:
+        pass
+    folder = tmp_path / "out" / "Diagnostics"
+    for stem in ("diagnose-documents", "survey-diagnose"):
+        files = sorted(folder.glob(stem + "*.json"))
+        assert files, stem
+        assert '"%s": true' % name in files[0].read_text(encoding="utf-8"), (stem, name)
