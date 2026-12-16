@@ -874,6 +874,16 @@ def _what_the_menu_showed(page, button, way: dict) -> None:
         way["documents_controls_shown"] = after["documents"]
 
 
+class SessionEnded(pressing.Stop):
+    """The tab was sent to sign in again, or to a timeout page, when a page was
+    opened again for a document. Nothing is recorded for the document."""
+
+    def __init__(self):
+        super().__init__("open the statements page", "the session ended", [
+            "Wells Fargo signed the browser out, so nothing more was taken.",
+            pressing.AGAIN])
+
+
 class _SignedOut(Exception):
     """The tab was sent to sign in again while a cover over the link
     passed. goto_documents says so as it always did, with nothing pressed."""
@@ -1377,8 +1387,15 @@ def _labels(el, nested: bool = False) -> list:
     return [" ".join(str(part or "").split()) for part in (own + inside if nested else own)]
 
 
+def _period_in(label: str):
+    found = re.findall(r"Recent statements|(?:19|20)[0-9]{2}", label, re.I)
+    return found[0].lower() if len(found) == 1 else None
+
+
 def _period_shown(box) -> str:
     labels = _labels(box)
+    if len({p for p in map(_period_in, labels[:3]) if p}) > 1:
+        raise _not_read("the statement time period picker names two periods")
     name = labels[0] or labels[1] or labels[2]
     match = _PERIOD_PICKER_RE.fullmatch(name)
     if box.get_attribute("role", timeout=_READ_MS) != "combobox" or \
@@ -1595,6 +1612,12 @@ def _period_listbox(page, box):
     return found[0] if found else None
 
 
+class _Names(list):
+    """The periods a menu offers that can be pressed. `hidden` is how many
+    more options it holds that have no box to press."""
+    hidden = 0
+
+
 def _period_options(page, box, quiet: int = 2):
     """Open only the verified filter and read every option of the list it
     owns. The options are taken once the list has stayed as it was for
@@ -1614,11 +1637,14 @@ def _period_options(page, box, quiet: int = 2):
             listbox = listbox or _period_listbox(page, box)
             names = None
             if listbox is not None and listbox.is_visible() and not page.locator(_SPINNER).count():
-                options = listbox.locator("[role=option]")
-                names = [_period_option(options.nth(i)) for i in range(options.count())]
+                everything = listbox.locator("[role=option]").count()
+                options = listbox.locator("[role=option]:visible")
+                names = _Names(_period_option(options.nth(i)) for i in range(options.count()))
+                names.hidden = everything - len(names)      # never pressed, counted unread
                 sizes = {options.nth(i).get_attribute("aria-setsize", timeout=_READ_MS)
                          for i in range(len(names))} - {None}
-                if len(set(names)) != len(names) or (sizes and sizes != {str(len(names))}):
+                if len(set(names)) != len(names) or (
+                        sizes and sizes != {str(len(names) + names.hidden)}):
                     names = None
                 stated = bool(sizes)
             same = same + 1 if names and names == last else 0
@@ -1636,7 +1662,8 @@ def _period_options(page, box, quiet: int = 2):
 def _rows_text(page):
     """The document rows of the page, each one's words and address, to tell a
     view that changed from one that did not. Nothing else on the page counts."""
-    controls = _bill_controls(page)
+    section = _section(page)
+    controls = _controls_named(section if section is not None else page, BILL_CONTROL_RE)
     return tuple((" ".join((controls.nth(i).inner_text(timeout=_READ_MS) or "").split()),
                   controls.nth(i).get_attribute("href", timeout=_READ_MS) or "")
                  for i in range(controls.count()))
@@ -1691,7 +1718,7 @@ def _choose_period(page, wanted: str, account_box=None, labels=(), account: str 
         if "/edocs/documents/statement/list/" not in url:
             return False
         if wanted == _RECENT:
-            return not any(path.endswith("/period/" + n) for n in names if n != _RECENT)
+            return not re.search(r"/period/(?:19|20)[0-9]{2}$", path)
         return path.endswith("/period/" + wanted)
 
     def begun(request) -> None:
@@ -1792,9 +1819,11 @@ def expand_all(page, strict: bool = False) -> None:
     for _ in range(30):
         clicked = False
         for role in ("button", "link"):
+            pressing_it = False
             try:
                 loc = page.get_by_role(role, name=pat)
                 if loc.count() > 0 and loc.first.is_visible():
+                    pressing_it = True
                     label = loc.first.inner_text(timeout=1000) or ""
                     if is_safe_control(label):
                         if not _paging_ok(page, loc.first, strict):
@@ -1812,6 +1841,9 @@ def expand_all(page, strict: bool = False) -> None:
                         clicked = True
                         break
             except Exception:
+                if pressing_it:
+                    whole = False       # a Show more that was there did not go through
+                    break
                 continue
         if not clicked:
             break
@@ -2410,11 +2442,16 @@ def unproven_periods(docs) -> tuple:
 
 
 def _is_hard(exc) -> bool:
-    """A stop that ends the run. A period control that is turned off, or one
-    that cannot be read, only leaves that period unread."""
-    if isinstance(exc, pressing.Covered) and not exc.after_a_press:
-        return False                # nothing was pressed, so only that period is unread
-    return not isinstance(exc, (PeriodNotRead, pressing.TurnedOff)) and isinstance(exc, pressing.Stop)
+    """A stop that ends the run. Whatever stopped before anything was pressed
+    (a control turned off, covered, unread or unreadable) only leaves that
+    period unread. A stop after a press stays, and so do the three that must:
+    the tab leaving Wells Fargo, a sign-in page, a press that did something
+    other than change the period."""
+    if isinstance(exc, (PickerMoved, PeriodUnsafe)):
+        return True
+    if isinstance(exc, pressing.TurnedOff):
+        return False                # nothing was pressed
+    return isinstance(exc, pressing.Stop) and bool(exc.after_a_press)
 
 
 def _playwright_error():
@@ -2476,6 +2513,7 @@ def _read_extras(page, docs, box, labels, label: str, shown: str) -> None:
             return
         _opts, names = _period_options(page, picker, quiet=_QUIET_READS)
         _close_picker(page, picker)
+        _tick(docs, "not_read", getattr(names, "hidden", 0))
     except soft as exc:
         _soft(docs, exc)
         _close_quietly(page)
@@ -2486,7 +2524,8 @@ def _read_extras(page, docs, box, labels, label: str, shown: str) -> None:
         looked = []
 
         def read() -> None:
-            expand_all(page, strict=True)
+            if expand_all(page, strict=True) is False:
+                raise _not_read("a Show more in the period's view did not go through")
             scroll_full_page(page)
             looked.append(_survey(page))
             showed = _unproven(page, box, labels, expected)
@@ -2511,7 +2550,9 @@ def _read_extras(page, docs, box, labels, label: str, shown: str) -> None:
     try:
         now = _find_picker(page)
         if shown and now is not None and _period_shown(now) != shown:
-            _show_view(page, shown, box, labels, expected)
+            for n in _show_view(page, shown, box, labels, expected) or ():
+                if n not in names:
+                    _tick(docs, "not_read")      # a year that only showed up now, left unread
     except soft as exc:
         _soft(docs, exc)
     _check_site(page)
@@ -3064,7 +3105,16 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
                     page.reload(wait_until="domcontentloaded")
                 except Exception:
                     break
+                # Where the tab landed is read first. Another site stops the run,
+                # a sign-in or timeout page is the session's end. The redirect
+                # itself is not prevented.
+                if not is_safe_url(page.url or ""):
+                    raise _unsafe("the tab left Wells Fargo when the page was opened again")
+                if looks_signed_out(page):
+                    raise SessionEnded()
                 if not goto_documents(page):
+                    if looks_signed_out(page):
+                        raise SessionEnded()
                     break
                 shown, box, labels = _account_shown(page, account, iso_date, trace)
                 if not shown:

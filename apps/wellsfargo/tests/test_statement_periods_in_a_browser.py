@@ -110,6 +110,7 @@ function option(name, disabled) {
     s.setAttribute('role', 'button'); s.setAttribute('aria-label', 'Make a payment'); el.appendChild(s); }
   if (v === 'labelledby' && name === '2029') el.setAttribute('aria-labelledby', 'bad');
   if (disabled) el.setAttribute('aria-disabled', 'true');
+  if (v === 'hiddenopt' && name === '2030') el.style.display = 'none';
   return el;
 }
 function fill(list) {
@@ -117,7 +118,8 @@ function fill(list) {
   if (CFG.variant === 'slow' || CFG.variant === 'late') setTimeout(() => { window.slowDone = true; }, 50);
   window.opens = (window.opens || 0) + 1;
   const names = CFG.variant === 'recent_only' ? [CFG.order[0]] :
-    (CFG.variant === 'grows' && window.opens <= 1) ? CFG.order.filter(n => n !== '2029') : CFG.order;
+    (CFG.variant === 'grows' && window.opens <= 1) ? CFG.order.filter(n => n !== '2029') :
+    (CFG.variant === 'restoreyear' && window.opens >= 5) ? [...CFG.order, '2028'] : CFG.order;
   names.forEach((n, i) => {
     const add = () => list.appendChild(option(n, CFG.disabled === n));
     if (CFG.variant === 'slow' && i > 0 && !window.slowDone) setTimeout(add, 700);
@@ -131,6 +133,10 @@ function build() {
   if (v === 'opener_form') box.type = 'submit';
   box.setAttribute('role', 'combobox'); box.id = ['noid', 'extlabel', 'othername'].includes(v) ? 'period-filter' : 'dropdown-time.period'; box.tabIndex = 0;
   if (v === 'extlabel') box.setAttribute('aria-labelledby', 'plab');
+  if (v === 'disagree') box.setAttribute('aria-label', 'For time period 2030');
+  if (v === 'outside') { const a = document.createElement('a'); a.id = 'outside';
+    a.setAttribute('role', 'link'); a.href = '/edocs/documents/download/o.pdf';
+    a.textContent = 'Tax form 12/31/2020 (1K, PDF)'; document.body.appendChild(a); }
   if (v === 'covered') { const c = document.createElement('div'); c.id = 'cover';
     c.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;z-index:99;background:#fff';
     document.body.appendChild(c); }
@@ -165,9 +171,10 @@ function build() {
     if (CFG.variant === 'opens' && name === '2029') {
       window.open('/edocs/archive-redirect/2029'); return; }
     const path = name === CFG.order[0] ? 'default' : name;
-    if (CFG.variant === 'wrongyear' && name === CFG.order[0]) { current = name; shown();
-      await fetch('/edocs/documents/statement/list/account/a1/period/2030?F=J', {method: 'POST', body: '{}'}); return; }
-    if (CFG.variant === 'slowlist' || CFG.variant === 'caption') { current = name; shown();
+    if ((CFG.variant === 'wrongyear' || CFG.variant === 'wrongyear2') && name === CFG.order[0]) { current = name; shown();
+      await fetch('/edocs/documents/statement/list/account/a1/period/' + (CFG.variant === 'wrongyear' ? '2030' : '2020') + '?F=J', {method: 'POST', body: '{}'}); return; }
+    if (CFG.variant === 'slowlist' || CFG.variant === 'caption' || CFG.variant === 'outside') { current = name; shown();
+      const o = document.getElementById('outside'); if (o) o.textContent = 'Tax form 12/31/2020 (1K, PDF) ' + name;
       document.getElementById('cap').textContent = 'Loading ' + name;
       await new Promise(r => setTimeout(r, 9000)); return; }
     document.getElementById('spin').style.display = 'block';
@@ -209,6 +216,7 @@ class Fake:
         self.cfg = {"variant": variant, "messages": messages or {}, "rows": rows if rows is not None else ROWS,
                     "order": order or ORDER, "more": more or {}, "disabled": disabled, "appear": appear, "start": start}
         self.submitted, self.offhost, self.posts, self.downloads = [], [], [], []
+        self.signin = False
 
     def handle(self, route):
         req = route.request
@@ -227,6 +235,9 @@ class Fake:
             if self.cfg["variant"] == "http503" and path.endswith("/period/2030"):
                 return route.fulfill(status=503, content_type="application/json", body='"no"')
             return route.fulfill(status=200, content_type="application/json", body='"ok"')
+        if path == "/edocs/documents" and self.signin:
+            return route.fulfill(content_type="text/html",
+                                 body="<input type='password'><p>Sign on</p>")
         if path == "/edocs/documents":
             return route.fulfill(content_type="text/html",
                                  body=PAGE.replace("__CFG__", json.dumps(self.cfg)))
@@ -926,3 +937,75 @@ def test_paginated_year_whose_request_redirects_late_never_leaves_wells_fargo(op
     assert fake.offhost == [] and "2030-03-31" in {d.date_text for d in docs}
 
 
+
+
+# -- the review of 5233ba6f ---------------------------------------------------------
+
+def test_a_hidden_option_is_not_pressed_and_never_stops_the_run(open_site):
+    docs = site.collect_download_docs(open_site(Fake("hiddenopt")))
+    assert sorted({d.period for d in docs}) == ["2029", RECENT]
+    assert site.unproven_periods(docs)[2] == 1
+
+
+def test_a_page_opened_again_on_a_sign_in_page_ends_the_session_and_records_nothing(
+        open_site, tmp_path, monkeypatch):
+    fake = Fake()
+    pg = open_site(fake)
+    app = _app(tmp_path, pg)
+    _discover(app, pg)
+    doc = _record(app, "2031-09-30")
+    site._choose_period(pg, "2030")
+    real, calls, seen = site._show_view, [], []
+
+    def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            fake.signin = True
+            seen.clear()
+            raise site.PeriodNotRead("the picker did not answer")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(site, "_show_view", fails_once)
+    monkeypatch.setattr(app, "check_session", lambda page: seen.append(1))
+    app.download_one(pg, doc, "r1.pdf")
+    assert seen == [1] and app.progress.get(doc.key) is None and fake.downloads == []
+
+
+def test_a_picker_whose_label_and_text_name_two_periods_is_not_read(open_site):
+    docs = site.collect_download_docs(open_site(Fake("disagree")))
+    assert [(d.date_text, d.period) for d in docs] == [("2031-09-30", "")]   # no source wins
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_a_link_outside_the_statements_section_does_not_prove_a_view_loaded(open_site):
+    docs = site.collect_download_docs(open_site(Fake("outside", order=[RECENT, "2031"])))
+    assert site.unproven_periods(docs)[2] >= 1
+    assert ("2031-09-30", "2031") not in {(d.date_text, d.period) for d in docs}
+
+
+def test_an_answer_for_a_year_the_menu_never_offered_does_not_prove_recent_loaded(open_site):
+    docs = site.collect_download_docs(open_site(Fake("wrongyear2", start="2030")))
+    assert ("2030-07-31", RECENT) not in {(d.date_text, d.period) for d in docs}
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_a_year_that_only_shows_up_when_the_opening_view_is_restored_is_counted(open_site):
+    docs = site.collect_download_docs(open_site(Fake("restoreyear")))
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_paginated_show_more_that_is_there_but_does_not_go_through_leaves_the_list_not_whole():
+    from unittest.mock import MagicMock
+    page = MagicMock()
+    button = MagicMock()
+    button.count.return_value = 1
+    button.first.is_visible.return_value = True
+    button.first.inner_text.return_value = "Show more statements"
+    button.first.evaluate.return_value = {"submits": False, "links": []}
+    button.first.click.side_effect = TimeoutError("did not go through")
+    page.get_by_role.return_value = button
+    assert site.expand_all(page) is False
+    absent = MagicMock()
+    absent.count.return_value = 0
+    page.get_by_role.return_value = absent
+    assert site.expand_all(page) is True

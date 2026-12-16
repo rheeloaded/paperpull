@@ -672,6 +672,12 @@ class App:
                                        title=doc.title, trace=trace, rows=doc.rows,
                                        account=doc.account, only=only,
                                        period=getattr(doc, "listed_in", ""))
+        except site.SessionEnded:
+            # Signed out while a page was opened again. Nothing is recorded for the
+            # document, the run says so as it does for any other sign-out, and the
+            # document waits for the next run.
+            self.check_session(page)
+            return
         except site.PickerMoved:
             # Nothing was taken. The document waits for the next run, and the
             # run stops, since a picker that moved by itself makes every next
