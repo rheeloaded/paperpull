@@ -428,8 +428,8 @@ def test_the_launchers_shared_port_warning_is_shown_whatever_the_row_says(panel)
         window.asked[0][1].onDone(); }""")
     said = panel.evaluate("document.getElementById('pm-conflict').textContent")
     assert said == ("Another account is set to sign in on the same port, so a password manager installed here would "
-                    "reach it too. Give one of these accounts its own port first (the panel's note on the account says "
-                    "which), then open this window again."), said
+                    "reach it too. Give each account that shares this port its own port first (the panel's note on the "
+                    "account says how), then open this window again."), said
     assert panel.evaluate("!document.getElementById('pm-conflict').hidden")
     # A known conflict, not a guess, so the steps are not offered, and ticking cannot bring them back.
     assert not _state(panel)["steps"]
@@ -532,3 +532,22 @@ def test_a_failed_launch_is_shown_even_when_a_conflict_hides_the_steps(panel):
         conflict: !document.getElementById('pm-conflict').hidden}))()""")
     assert not got["steps"] and got["conflict"] and got["shown"], got
     assert got["said"].startswith("The sign-in window did not open.") and "could not open a browser" in got["said"], got
+
+
+def test_three_accounts_on_one_port_each_get_the_warning_and_no_steps(panel):
+    _capture_start(panel)
+    panel.evaluate("""() => { ROWS.push(Object.assign({}, ROWS[1], {account: 'third', owner: 'Pat'}));
+        window.said = []; }""")
+    for i in range(3):
+        panel.evaluate("(i) => { const d = document.getElementById('dlg-pm'); if (d.open) d.close(); openPasswordManager(ROWS[i]); }", i)
+        _accept(panel)
+        panel.click("#pm-signin")
+        panel.evaluate("""(i) => { RUN.code = '0'; RUN.outcome = {opened: true};
+            RUN.lines = ['!! 2 other configs beside this one name port 9300 too.']; window.asked[i][1].onDone(); }""", i)
+    for i in range(3):
+        panel.evaluate("(i) => { const d = document.getElementById('dlg-pm'); if (d.open) d.close(); openPasswordManager(ROWS[i]); }", i)
+        _accept(panel)
+        got = panel.evaluate("""(() => ({text: document.getElementById('pm-conflict').textContent,
+            shown: !document.getElementById('pm-conflict').hidden, steps: !document.getElementById('pm-steps').hidden}))()""")
+        assert got["shown"] and not got["steps"], (i, got)
+        assert "Give each account that shares this port its own port first" in got["text"], got

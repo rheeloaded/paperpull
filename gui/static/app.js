@@ -368,7 +368,6 @@ async function loadAccounts() {
   try { d = await getJSON('/api/accounts'); }
   catch (e) { ROWS = ROWS || []; notice('Could not read the accounts (' + e.message + '). Reload the page to try again.', 'warn'); return; }
   ROWS = d.accounts || [];
-  PM_CONFLICTS.clear();
   // Without the status reader no row can say how current it is, and saying
   // so beats every account looking new.
   if (d.status_available === false) {
@@ -2988,10 +2987,10 @@ window.addEventListener('resize', () => {
 // A conflict the launcher found hides the steps, since it is known and not a guess.
 let PM_CONFLICT = false;
 // Accounts whose launch showed the shared-port warning, by app and account, for as long as this page is open.
-// Cleared when the accounts are read again, or when a later launch of the account shows no such warning.
+// Cleared only when a later launch of the account finishes with no such warning, never by reading the accounts.
 const PM_CONFLICTS = new Set();
 const PM_CONFLICT_SAY = 'Another account is set to sign in on the same port, so a password manager installed here would reach it too. ' +
-  "Give one of these accounts its own port first (the panel's note on the account says which), then open this window again.";
+  "Give each account that shares this port its own port first (the panel's note on the account says how), then open this window again.";
 function pmShow() { $('pm-steps').hidden = PM_CONFLICT || !$('pm-accept').checked; }
 let PM_ROW = null, PM_SHOWING = 0;
 function openPasswordManager(r) {

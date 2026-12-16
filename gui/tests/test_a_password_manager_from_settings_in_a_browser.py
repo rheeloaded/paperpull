@@ -160,11 +160,36 @@ def test_a_short_desktop_menu_never_goes_past_the_viewport(browser, base, lookal
     tab.close()
 
 
-def test_remembered_conflicts_are_dropped_when_the_accounts_are_read_again(browser, base, lookalikes):
+def test_a_conflict_survives_the_account_refresh_that_ends_a_launch(browser, base, lookalikes):
+    """The normal sequence: press the button, let the launch finish (which reads the accounts again),
+    then close and reopen the guide."""
     tab, errors = _page(browser, base)
-    tab.evaluate("() => PM_CONFLICTS.add(keyOf(ROWS[0]))")
-    assert tab.evaluate("PM_CONFLICTS.size") == 1
-    tab.evaluate("async () => { await loadAccounts(); }")
-    assert tab.evaluate("PM_CONFLICTS.size") == 0
+    tab.evaluate("""() => {
+        window.opened = [];
+        window.EventSource = class {
+            constructor(url) { this.url = url; this.on = {}; window.opened.push(this); }
+            addEventListener(n, f) { this.on[n] = f; }
+            close() {}
+            fire(n, data) { this.on[n]({data}); }
+        };
+        window.reads = 0;
+        const real = loadAccounts;
+        loadAccounts = async () => { window.reads += 1; return real(); };
+        window.first = keyOf(ROWS[0]);
+        openPasswordManager(ROWS[0]);
+        const c = document.getElementById('pm-accept'); c.checked = true; c.dispatchEvent(new Event('change', {bubbles: true}));
+    }""")
+    tab.click("#pm-signin")
+    tab.evaluate("""() => { const es = opened[0];
+        es.onmessage({data: '!! Another config beside this one names port 9471 too.'});
+        es.onmessage({data: 'Opened a sign-in browser.'});
+        es.fire('done', '0'); }""")
+    tab.wait_for_function("() => window.reads > 0")
+    tab.wait_for_function("() => (ROWS || []).length > 1 && RUN.state === 'done'")
+    tab.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(rowByKey(window.first)); }")
+    got = tab.evaluate("""(() => { const c = document.getElementById('pm-accept'); c.checked = true;
+        c.dispatchEvent(new Event('change', {bubbles: true}));
+        return {conflict: !document.getElementById('pm-conflict').hidden, steps: !document.getElementById('pm-steps').hidden}; })()""")
+    assert got == {"conflict": True, "steps": False}, got
     assert not errors, errors
     tab.close()
