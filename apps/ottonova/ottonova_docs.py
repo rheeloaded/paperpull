@@ -520,10 +520,16 @@ class App:
         owner = _owner(saved) or _owner(known)
         if owner and isinstance(known, dict) and _owner(known) != owner:
             # Listed under one person and saved for another. The record goes to
-            # the one the file is of, without the claims of the other.
+            # the one the file is of, and every word of it comes from what was
+            # saved, so no date, kind or claim of the other is left in it.
+            told = saved if isinstance(saved, dict) else {}
+            blank = Document().to_dict()
             self.discovery.update(doc.key, {
+                **{k: told.get(k, v) for k, v in blank.items()},
+                "category": doc.category, "document_id": doc.document_id,
                 "profile_id": owner, "claims": [],
                 "href": site.document_url(owner, doc.document_id)}, save=False)
+            known = self.discovery.get(doc.key)
         if owner and doc.profile_id != owner:
             # The old key is another profile's. This one has its own key, its
             # claims and its file.
@@ -538,7 +544,10 @@ class App:
         self._confirmed.add(doc.key)
         if known is not None:
             # A claim can be answered or restated later than it was first seen.
-            self.discovery.update(doc.key, {"claims": doc.claims}, save=False)
+            # A date or a kind it never had is filled in, and none is replaced.
+            self.discovery.update(doc.key, {"claims": doc.claims, **{
+                k: getattr(doc, k) for k in ("title", "date", "kind_words", "summary")
+                if not known.get(k)}}, save=False)
             return 0
         rec = doc.to_dict()
         rec["state"] = State.DISCOVERED.value

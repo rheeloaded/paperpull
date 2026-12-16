@@ -619,15 +619,15 @@ def _is_plain(query: str) -> bool:
 
 def _names_more(records, views) -> bool:
     """Whether an answer to a filtered request names a record the list taken
-    does not hold, or cannot be read to tell."""
-    held = {r.get("id") for r in records if isinstance(r, dict)}
+    does not hold, says there is more than it brought, or cannot be read to tell."""
+    held = {str(r.get("id")) for r in records if isinstance(r, dict)}
     for view in views:
         try:
             body = intake.json_of(view)
         except Exception:
             return True
-        if not isinstance(body, list) or any(
-                not isinstance(r, dict) or r.get("id") not in held for r in body):
+        if not isinstance(body, list) or not _whole(getattr(view, "headers", None), len(body)) or any(
+                not isinstance(r, dict) or str(r.get("id")) not in held for r in body):
             return True
     return False
 

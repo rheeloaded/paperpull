@@ -1124,9 +1124,11 @@ def test_the_saved_file_says_whose_the_old_key_is(tmp_path, order, blank):
     app._list_problems = {}
     old = app_mod.Document(category="Statement", document_id=ident(1))
     saved = {**old.to_dict(), "profile_id": "" if blank else PROFILE, "state": "downloaded",
+             "date": "2026-01-02", "kind_words": "Service settlement", "pdf_filename": "mine.pdf",
              "href": site.document_url(PROFILE, ident(1))}
     app.progress.update(old.key, saved, save=False)
     app.discovery.update(old.key, {**old.to_dict(), "profile_id": OTHER, "claims": ["theirs"],
+                                   "date": "2020-09-09", "kind_words": "Cancellation",
                                    "state": "discovered"}, save=False)
     for who in order:
         _record(app, profile_id=who)
@@ -1135,6 +1137,11 @@ def test_the_saved_file_says_whose_the_old_key_is(tmp_path, order, blank):
     mine = {r["profile_id"]: k for k, r in app.discovery.data.items()}
     assert mine[PROFILE] == old.key and mine[OTHER] != old.key
     assert app.progress.get(mine[OTHER]) is None
+    app.write_settlement_index()
+    sheet = (app.paths.root / app_mod.storage.SETTLEMENT_INDEX_NAME).read_text(encoding="utf-8-sig")
+    row = next(line for line in sheet.splitlines() if "mine.pdf" in line)
+    assert "2026-01-02" in row and "Service settlement" in row
+    assert "2020-09-09" not in sheet and "Cancellation" not in sheet
 
 
 def test_a_filtered_view_that_holds_more_than_the_list_is_a_problem():
@@ -1143,6 +1150,16 @@ def test_a_filtered_view_that_holds_more_than_the_list_is_a_problem():
     assert more["problems"].get("pages")
     same = site.read_listing(Page(lists() + [Response(view, [doc(1)])]))
     assert not same["problems"].get("pages")
+    said = Response(view, [doc(1)])
+    said.headers = {**dict(said.headers or {}), "x-total-count": "2"}
+    assert site.read_listing(Page(lists() + [said]))["problems"].get("pages")
+
+
+def test_an_id_of_another_shape_never_stops_the_other_profiles():
+    odd = {**doc(21), "id": {"a": 1}}
+    answers = lists() + [listed(OTHER, "documents", [odd]), listed(OTHER, "claims", [])]
+    found = site.collect_documents(Page(answers), report={})
+    assert PROFILE in {d["profile_id"] for d in found}
 
 
 def test_an_empty_retry_without_headers_never_replaces_records():
