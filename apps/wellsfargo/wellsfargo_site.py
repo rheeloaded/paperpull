@@ -1660,13 +1660,24 @@ def _period_options(page, box, quiet: int = 2):
 
 
 def _rows_text(page):
-    """The document rows of the page, each one's words and address, to tell a
-    view that changed from one that did not. Nothing else on the page counts."""
+    """The document rows of the statements section, None when it cannot be
+    told, and those of the whole page, each one's words and address."""
+    def rows(inside):
+        controls = _controls_named(inside, BILL_CONTROL_RE)
+        return tuple((" ".join((controls.nth(i).inner_text(timeout=_READ_MS) or "").split()),
+                      controls.nth(i).get_attribute("href", timeout=_READ_MS) or "")
+                     for i in range(controls.count()))
     section = _section(page)
-    controls = _controls_named(section if section is not None else page, BILL_CONTROL_RE)
-    return tuple((" ".join((controls.nth(i).inner_text(timeout=_READ_MS) or "").split()),
-                  controls.nth(i).get_attribute("href", timeout=_READ_MS) or "")
-                 for i in range(controls.count()))
+    return (rows(section) if section is not None else None), rows(page)
+
+
+def _rows_changed(page, before) -> bool:
+    """Whether the document rows are others than they were, the same part of
+    the page compared both times. Nothing else on the page counts."""
+    now = _rows_text(page)
+    if now[0] is not None and before[0] is not None:
+        return now[0] != before[0]
+    return now[1] != before[1]
 
 
 def _close_quietly(page) -> None:
@@ -1748,10 +1759,10 @@ def _choose_period(page, wanted: str, account_box=None, labels=(), account: str 
         if showed:
             raise _picker_moved(showed)
         for _ in range(max(1, _SHOW_MS // 250)):
-            if seen["bad"] or seen["ok"] or _rows_text(page) != before:
+            if seen["bad"] or seen["ok"] or _rows_changed(page, before):
                 break
             page.wait_for_timeout(250)
-        if seen["bad"] or not (seen["ok"] or _rows_text(page) != before):
+        if seen["bad"] or not (seen["ok"] or _rows_changed(page, before)):
             raise _not_read("the statement period list did not load")
         if then is not None:
             then()
@@ -1816,9 +1827,12 @@ def expand_all(page, strict: bool = False) -> None:
     pat = re.compile(r"^\s*(show|load|view|see)\s+(more|all|older)(\s+(bills?|statements?|documents?))?\s*$|"
                      r"^\s*(older|previous)\s+(bills?|statements?)\s*$", re.I)
     whole = True
+    dead = set()                        # a role whose control did not go through
     for _ in range(30):
         clicked = False
         for role in ("button", "link"):
+            if role in dead:
+                continue
             pressing_it = False
             try:
                 loc = page.get_by_role(role, name=pat)
@@ -1842,8 +1856,10 @@ def expand_all(page, strict: bool = False) -> None:
                         break
             except Exception:
                 if pressing_it:
-                    whole = False       # a Show more that was there did not go through
-                    break
+                    # A Show more that was there did not go through. It is not
+                    # tried again, and another control still is.
+                    whole = False
+                    dead.add(role)
                 continue
         if not clicked:
             break
@@ -2513,7 +2529,8 @@ def _read_extras(page, docs, box, labels, label: str, shown: str) -> None:
             return
         _opts, names = _period_options(page, picker, quiet=_QUIET_READS)
         _close_picker(page, picker)
-        _tick(docs, "not_read", getattr(names, "hidden", 0))
+        hidden = getattr(names, "hidden", 0)
+        _tick(docs, "not_read", hidden)
     except soft as exc:
         _soft(docs, exc)
         _close_quietly(page)
@@ -2538,6 +2555,8 @@ def _read_extras(page, docs, box, labels, label: str, shown: str) -> None:
             if offered is None:
                 raise _not_read("the statement time period picker disappeared")
             names.extend(n for n in offered if n not in names)     # years that showed up late
+            _tick(docs, "not_read", max(0, getattr(offered, "hidden", 0) - hidden))
+            hidden = max(hidden, getattr(offered, "hidden", 0))
             look = looked[-1]
             if period != _RECENT and any(seen.kind == "statement"
                                          and not seen.iso.startswith(period + "-") for seen in look):
@@ -2550,9 +2569,11 @@ def _read_extras(page, docs, box, labels, label: str, shown: str) -> None:
     try:
         now = _find_picker(page)
         if shown and now is not None and _period_shown(now) != shown:
-            for n in _show_view(page, shown, box, labels, expected) or ():
+            offered = _show_view(page, shown, box, labels, expected) or ()
+            for n in offered:
                 if n not in names:
                     _tick(docs, "not_read")      # a year that only showed up now, left unread
+            _tick(docs, "not_read", max(0, getattr(offered, "hidden", 0) - hidden))
     except soft as exc:
         _soft(docs, exc)
     _check_site(page)
@@ -3101,10 +3122,11 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
                 # Once, the Statements page is opened again the way the app opens
                 # it at the start, and the same view is tried again.
                 reloaded = True
+                loaded = True
                 try:
                     page.reload(wait_until="domcontentloaded")
                 except Exception:
-                    break
+                    loaded = False      # where it got to is still read
                 # Where the tab landed is read first. Another site stops the run,
                 # a sign-in or timeout page is the session's end. The redirect
                 # itself is not prevented.
@@ -3112,6 +3134,8 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
                     raise _unsafe("the tab left Wells Fargo when the page was opened again")
                 if looks_signed_out(page):
                     raise SessionEnded()
+                if not loaded:
+                    break
                 if not goto_documents(page):
                     if looks_signed_out(page):
                         raise SessionEnded()

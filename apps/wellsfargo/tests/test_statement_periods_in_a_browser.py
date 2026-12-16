@@ -124,6 +124,8 @@ function fill(list) {
     const add = () => list.appendChild(option(n, CFG.disabled === n));
     if (CFG.variant === 'slow' && i > 0 && !window.slowDone) setTimeout(add, 700);
     else if (CFG.variant === 'late' && i > 1 && !window.slowDone) setTimeout(add, 750); else add(); });
+  if (CFG.variant === 'hiddenlate' && window.opens >= 2) { const h = option('2027', false);
+    h.style.display = 'none'; list.appendChild(h); }
 }
 function build() {
   const v = CFG.variant;
@@ -947,8 +949,9 @@ def test_a_hidden_option_is_not_pressed_and_never_stops_the_run(open_site):
     assert site.unproven_periods(docs)[2] == 1
 
 
-def test_a_page_opened_again_on_a_sign_in_page_ends_the_session_and_records_nothing(
-        open_site, tmp_path, monkeypatch):
+@pytest.mark.parametrize("slow", [False, True])
+def test_a_page_opened_again_on_a_sign_in_page_asks_for_it_and_takes_the_same_document(
+        open_site, tmp_path, monkeypatch, slow):
     fake = Fake()
     pg = open_site(fake)
     app = _app(tmp_path, pg)
@@ -966,9 +969,85 @@ def test_a_page_opened_again_on_a_sign_in_page_ends_the_session_and_records_noth
         return real(*args, **kwargs)
 
     monkeypatch.setattr(site, "_show_view", fails_once)
-    monkeypatch.setattr(app, "check_session", lambda page: seen.append(1))
+    reload = pg.reload
+
+    def slowly(**kw):
+        reload(**kw)
+        raise TimeoutError("the page did not finish")
+    if slow:
+        monkeypatch.setattr(pg, "reload", slowly)
+    recorded = []
+    keep = app._record
+    monkeypatch.setattr(app, "_record", lambda d, state, **kw: (recorded.append(state.value),
+                                                               keep(d, state, **kw)))
+
+    def check(page):                    # the person signs in and presses Enter
+        if site.looks_signed_out(page):
+            seen.append(1)
+            fake.signin = False
+            page.goto(EDOCS)
+    monkeypatch.setattr(app, "check_session", check)
     app.download_one(pg, doc, "r1.pdf")
-    assert seen == [1] and app.progress.get(doc.key) is None and fake.downloads == []
+    assert seen == [1] and len(fake.downloads) == 1
+    assert recorded and app_mod.State.FAILED.value not in recorded
+
+
+def test_signed_out_with_nobody_at_a_prompt_stops_and_records_nothing(open_site, tmp_path, monkeypatch):
+    pg = open_site(Fake())
+    app = _app(tmp_path, pg)
+    _discover(app, pg)
+    doc = _record(app, "2031-09-30")
+
+    def ended(*a, **k):
+        raise site.SessionEnded()
+    monkeypatch.setattr(site, "download_bill", ended)
+    calls = []
+
+    def check(page):
+        calls.append(1)
+        if len(calls) > 1:
+            raise SystemExit(0)
+    monkeypatch.setattr(app, "check_session", check)
+    with pytest.raises(SystemExit):
+        app.download_one(pg, doc, "r1.pdf")
+    assert app.progress.get(doc.key) is None
+
+
+def test_a_hidden_year_that_shows_up_on_a_later_opening_is_counted(open_site):
+    docs = site.collect_download_docs(open_site(Fake("hiddenlate")))
+    assert site.unproven_periods(docs)[2] == 1
+
+
+def test_a_section_that_gets_its_name_late_is_no_change_of_rows(open_site):
+    pg = open_site(Fake("outside"))
+    pg.evaluate("document.getElementById('sec').removeAttribute('aria-labelledby')")
+    before = site._rows_text(pg)
+    assert before[0] is None
+    pg.evaluate("document.getElementById('sec').setAttribute('aria-labelledby', 'head')")
+    assert site._rows_text(pg)[0] is not None and not site._rows_changed(pg, before)
+    pg.evaluate("document.querySelector('#rows a').textContent = 'Statement 07/31/2030 (1K, PDF)'")
+    assert site._rows_changed(pg, before)
+
+
+def test_paginated_link_is_still_pressed_after_the_button_did_not_go_through():
+    from unittest.mock import MagicMock
+
+    def control(text, fails):
+        got = MagicMock()
+        got.count.return_value = 1
+        got.first.is_visible.return_value = True
+        got.first.inner_text.return_value = text
+        got.first.evaluate.return_value = {"submits": False, "links": []}
+        if fails:
+            got.first.click.side_effect = TimeoutError("did not go through")
+        else:
+            got.first.click.side_effect = lambda: setattr(got.count, "return_value", 0)
+        return got
+    button, link = control("Show more statements", True), control("View older statements", False)
+    page = MagicMock()
+    page.get_by_role.side_effect = lambda role, name: button if role == "button" else link
+    assert site.expand_all(page) is False
+    assert link.first.click.call_count == 1 and button.first.click.call_count == 1
 
 
 def test_a_picker_whose_label_and_text_name_two_periods_is_not_read(open_site):

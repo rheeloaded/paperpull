@@ -640,7 +640,7 @@ class App:
                 self.stats["failed"] += 1
             self._delay()
 
-    def download_one(self, page, doc: Document, filename: str):
+    def download_one(self, page, doc: Document, filename: str, again: bool = False):
         """Save one document. The site layer fetches the row's PDF link from
         inside the page when there is one, and otherwise clicks the row's
         own control and catches what arrives."""
@@ -673,11 +673,14 @@ class App:
                                        account=doc.account, only=only,
                                        period=getattr(doc, "listed_in", ""))
         except site.SessionEnded:
-            # Signed out while a page was opened again. Nothing is recorded for the
-            # document, the run says so as it does for any other sign-out, and the
-            # document waits for the next run.
+            # Signed out while a page was opened again. The run says so as it does
+            # for any other sign-out, and stops there when nobody is at a prompt,
+            # with nothing recorded for the document. After a new sign-in the same
+            # document is tried once more, so it is never passed over.
             self.check_session(page)
-            return
+            if again:
+                raise
+            return self.download_one(page, doc, filename, again=True)
         except site.PickerMoved:
             # Nothing was taken. The document waits for the next run, and the
             # run stops, since a picker that moved by itself makes every next
