@@ -625,20 +625,53 @@ def payment_press(monkeypatch):
     page.context.request = client
     monkeypatch.setattr(site, "_KEPT", {})
 
-    def press(url, answer=None, *, api=PAYMENT_API, inner=False):
+    def press(url, answer=None, *, api=PAYMENT_API, inner=False, own=None, extra=(),
+              popup_inner=False, frameless=False):
         popup = Popup()
         popup.url = url
 
+        def make(data, *, status=200, frame_page=None, parent=None, raw=None):
+            def body():
+                if isinstance(data, Exception):
+                    raise data
+                return raw if raw is not None else json.dumps({"data": data}).encode()
+            r = SimpleNamespace(
+                url=api, status=status,
+                request=SimpleNamespace(method="GET", is_navigation_request=lambda: False),
+                headers={}, body=body)
+            if frameless:
+                type(r).frame = property(lambda self: (_ for _ in ()).throw(RuntimeError("none")))
+            else:
+                r.frame = SimpleNamespace(page=frame_page or page, parent_frame=parent)
+            return r
+
         def click(*args, **kwargs):
+            for item in extra:
+                listeners[page.context, "response"](make(**item))
             if answer is not None:
-                response = SimpleNamespace(
-                    url=api, status=200,
-                    request=SimpleNamespace(method="GET", is_navigation_request=lambda: False),
-                    frame=SimpleNamespace(page=page, parent_frame=object() if inner else None),
-                    headers={},
-                    body=lambda: json.dumps({"data": answer}).encode(),
-                )
-                listeners[page.context, "response"](response)
+                if frameless:
+                    r = SimpleNamespace(
+                        url=api, status=200, headers={},
+                        request=SimpleNamespace(method="GET",
+                                                is_navigation_request=lambda: False),
+                        body=lambda: json.dumps({"data": answer}).encode())
+
+                    class Frameless(SimpleNamespace):
+                        @property
+                        def frame(self):
+                            raise RuntimeError("a service worker's answer has no frame")
+                    r = Frameless(**r.__dict__)
+                    listeners[page.context, "response"](r)
+                else:
+                    listeners[page.context, "response"](make(
+                        answer, parent=object() if inner else None,
+                        frame_page=popup if popup_inner else None))
+            if own is not None:
+                listeners[page.context, "response"](SimpleNamespace(
+                    url=url, status=200, headers={},
+                    request=SimpleNamespace(is_navigation_request=lambda: True),
+                    frame=SimpleNamespace(page=popup, parent_frame=None),
+                    body=lambda: own))
             listeners[page.context, "page"](popup)
 
         monkeypatch.setattr(site.pressing, "click", click)
@@ -654,8 +687,8 @@ def test_payment_service_can_name_a_pdf_without_the_invoice_in_its_name(payment_
     press, client, pdf = payment_press
     url = UNFAMILIAR_PDF
     assert not site.invoice_of_pdf_url(url)
-    assert press(url, {"invoiceNumber": ONE.replace("-", ""), "url": url}) == pdf
-    assert [(u, kw["max_redirects"]) for u, kw in client.asked] == [(url, 0)]
+    assert press(url, {"invoiceNumber": ONE.replace("-", ""), "url": url}, own=pdf) == pdf
+    assert client.asked == []
 
 
 def test_recorded_pdf_still_works_without_a_payment_answer(payment_press):
@@ -721,7 +754,7 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
         "payment_answer": {"seen": 0, "ok_status": 0, "readable": 0, "data": 0,
                            "invoice_matches": 0, "address_matches": 0,
                            "address_matches_without_query": 0},
-        "payment_requests_seen": {"tab": 0, "inner_frame": 0, "elsewhere": 0},
+        "payment_requests_seen": {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0},
     }
     for private in (url, HOST, BUCKET, "Example_Invoices_0320.pdf", ONE, ONE.replace("-", "")):
         assert private not in contents
@@ -731,8 +764,9 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
 def test_payment_answer_asked_by_a_frame_inside_the_page_still_vouches(payment_press):
     press, client, pdf = payment_press
     url = UNFAMILIAR_PDF
-    assert press(url, {"invoiceNumber": ONE.replace("-", ""), "url": url}, inner=True) == pdf
-    assert [u for u, _ in client.asked] == [url]
+    assert press(url, {"invoiceNumber": ONE.replace("-", ""), "url": url}, inner=True,
+                 own=pdf) == pdf
+    assert client.asked == []
 
 
 def test_a_frame_answer_for_another_invoice_or_address_vouches_for_nothing(payment_press):
@@ -757,7 +791,8 @@ def test_failure_facts_say_how_far_the_payment_answer_got_and_hold_no_address(
     assert facts["payment_answer"] == {
         "seen": 1, "ok_status": 1, "readable": 1, "data": 1, "invoice_matches": 1,
         "address_matches": 0, "address_matches_without_query": 1}
-    assert facts["payment_requests_seen"] == {"tab": 0, "inner_frame": 1, "elsewhere": 0}
+    assert facts["payment_requests_seen"] == {"tab": 0, "inner_frame": 1, "elsewhere": 0,
+                                              "unknown": 0}
     out = app_mod.failure.write_failure(tmp_path, "run", "save the invoice",
                                         stopped.value.reason, extra=facts)
     contents = Path(out).read_text(encoding="utf-8")
@@ -771,4 +806,72 @@ def test_no_payment_answer_is_counted_as_none_heard(payment_press):
         press(UNFAMILIAR_PDF)
     assert stopped.value.facts["payment_answer"]["seen"] == 0
     assert stopped.value.facts["payment_requests_seen"] == {
-        "tab": 0, "inner_frame": 0, "elsewhere": 0}
+        "tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0}
+
+
+GOOD_ANSWER = {"invoiceNumber": ONE.replace("-", ""), "url": UNFAMILIAR_PDF}
+
+
+def test_an_address_only_the_payment_answer_vouched_for_is_never_asked_by_the_app(payment_press):
+    press, client, _ = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF, GOOD_ANSWER, inner=True)
+    assert stopped.value.reason == "the browser's answer could not be read"
+    assert client.asked == []
+
+
+def test_a_recorded_address_is_still_asked_again_when_the_browsers_answer_is_unreadable(
+        payment_press):
+    press, client, pdf = payment_press
+    url = pdf_url()
+    assert press(url) == pdf
+    assert [u for u, _ in client.asked] == [url]
+
+
+def test_a_popup_frames_answer_counts(payment_press):
+    press, client, pdf = payment_press
+    assert press(UNFAMILIAR_PDF, GOOD_ANSWER, inner=True, popup_inner=True, own=pdf) == pdf
+    assert client.asked == []
+
+
+def test_a_service_workers_answer_is_counted_and_never_vouches(payment_press):
+    press, _, _ = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF, GOOD_ANSWER, frameless=True)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    facts = stopped.value.facts
+    assert facts["payment_requests_seen"] == {
+        "tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 1}
+    assert facts["payment_response_matches"] is False
+
+
+def test_a_non_200_answer_and_malformed_answers_vouch_for_nothing(payment_press):
+    press, client, _ = payment_press
+    for item in ({"data": GOOD_ANSWER, "status": 404},
+                 {"data": None, "raw": b"not json"},
+                 {"data": None, "raw": b"[1, 2]"},
+                 {"data": None, "raw": b'{"data": "x"}'},
+                 {"data": None, "raw": b'{"data": {"invoiceNumber": 5, "url": 7}}'}):
+        with pytest.raises(site.pressing.Stop) as stopped:
+            press(UNFAMILIAR_PDF, extra=[item])
+        assert stopped.value.facts["payment_response_matches"] is False
+    assert client.asked == []
+
+
+def test_a_second_answer_that_never_finishes_is_not_waited_for(payment_press):
+    press, _, pdf = payment_press
+    # The matching answer is heard first. The stalled one's body would raise
+    # if it were read at all.
+    class Stalled(Exception):
+        pass
+    answer = GOOD_ANSWER
+    got = press(UNFAMILIAR_PDF, answer, inner=True, own=pdf)
+    assert got == pdf
+    answers = []
+
+    def stalled():
+        raise Stalled()
+    good = SimpleNamespace(status=200, body=lambda: json.dumps({"data": answer}).encode())
+    slow = SimpleNamespace(status=200, body=stalled)
+    check = site._payment_check([good, slow], UNFAMILIAR_PDF, ONE.replace("-", ""))
+    assert check["vouched"] is True and check["seen"] == 2 and check["ok_status"] == 1

@@ -17,7 +17,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   names the invoice's digits and the tab's exact address. If the run still
   stops there, the failure file now holds counts of how far each answer got
   (seen, a 200, readable, with data, same invoice, same address, same address
-  without its query) and where it was asked from. It holds no address, no
+  without its query) and where it was asked from (a frame, the tab, elsewhere, or unknown). The address the app asks again is now only ever one of the recorded shape: a PDF only the payment service vouched for is read from the browser's own answer or the run stops. It holds no address, no
   invoice number and no page text.
 
 ## [0.78.0] - 2026-12-15

@@ -873,7 +873,9 @@ def _payment_check(answers: list, url: str, digits: str) -> dict:
         if isinstance(said, str) and said.split("?", 1)[0] == url.split("?", 1)[0]:
             got["address_matches_without_query"] += 1
         if invoice_ok and address_ok:
+            # Return at the first match: a later answer's body may never finish.
             got["vouched"] = True
+            return got
     return got
 
 
@@ -902,8 +904,7 @@ def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[d
 def _exactly(want: str):
     # The caller has already matched this exact address to the invoice.
     def guard(url) -> bool:
-        return isinstance(url, str) and url == want and (
-            bool(invoice_of_pdf_url(url)) or _vouched_pdf_url(url))
+        return isinstance(url, str) and url == want and bool(invoice_of_pdf_url(url))
     return guard
 
 
@@ -916,8 +917,10 @@ def _ask_again(page, url: str):
 def _pdf_bytes(page, url: str, heard: list) -> bytes:
     """The PDF at `url`: the body of the tab's own answer when Playwright
     can read it, else that exact address asked once more with no redirect
-    followed (_ask_again). Never the file of a download. b"" when neither
-    gives a PDF."""
+    followed (_ask_again), but only for an address of the recorded shape. An
+    address only the payment answer vouched for is never asked by this app,
+    since its bucket may be another customer's: the browser's own answer or
+    nothing. Never the file of a download. b"" when none gives a PDF."""
     for r in heard:
         if _status(r) != 200:
             continue
@@ -929,6 +932,8 @@ def _pdf_bytes(page, url: str, heard: list) -> bytes:
             body = b""
         if body[:5] == b"%PDF-":
             return body
+    if not invoice_of_pdf_url(url):
+        return b""
     try:
         resp = _ask_again(page, url)
     except Exception as e:
@@ -997,7 +1002,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     addresses: list = []
     heard: list = []
     payment_answers: list = []
-    payment_heard = {"tab": 0, "inner_frame": 0, "elsewhere": 0}
+    payment_heard = {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0}
     downloads: list = []
     # Navigations of frames inside the tab, the PDF viewer's own among them
     # (#286). They are not where the tab went, so they are counted for the
@@ -1034,8 +1039,13 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         if not navigation:
             try:
                 if _payment_pdf_response(response):
-                    frame = response.frame
-                    origin = frame.page
+                    try:
+                        frame = response.frame
+                        origin = frame.page
+                    except Exception:
+                        # A service worker's answer has no frame. Counted, never vouching.
+                        payment_heard["unknown"] += 1
+                        return
                     # A frame inside the page or its tab may ask as well (#286). Only
                     # the answer's own invoice and address vouch for anything.
                     if origin is page or ours(origin):
@@ -1158,6 +1168,9 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         if not _close_all(popups):
             raise _stop("The invoice's tab could not be closed, so nothing was taken.",
                         "the tab stayed open")
+        if not data and not recorded_invoice:
+            raise _stop("The browser's own copy of the invoice's PDF could not be read, so "
+                        "nothing was taken.", "the browser's answer could not be read")
         if not data:
             raise _stop("The invoice's address did not give a PDF, so nothing was taken.",
                         "the address held no pdf")
