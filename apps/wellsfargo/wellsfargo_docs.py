@@ -692,7 +692,6 @@ class App:
             # nothing recorded for the document. It does not wait for a new
             # sign-in and go on, since that may be another person's, and the
             # next run lists first.
-            self.progress.save(backup=True)
             print("\n!! Wells Fargo appears to have signed you out.")
             print("Please sign in again in the open browser window first.")
             # A run that lists again, never Resume, which would look for the
