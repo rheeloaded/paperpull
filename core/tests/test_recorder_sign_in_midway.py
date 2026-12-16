@@ -55,6 +55,16 @@ PAGES = {
     "/inner": "<button id=ask onclick=\"document.body.insertAdjacentHTML('beforeend',"
               "'<input id=pin type=password>')\">Ask</button><button id=go onclick=\""
               "document.getElementById('pin').remove();send('/api/session')\">Go</button>",
+    # A code whose field is told by its label alone, and a password the
+    # browser fills in, sent from a form in an open shadow root.
+    "/label": "<label>TAN eingeben <input id=pin type=text></label><button id=go onclick=\""
+              "this.previousSibling.remove();send('/api/session')\">Go</button>",
+    "/shadow": "<my-form></my-form><script>const r = document.querySelector('my-form')"
+               ".attachShadow({mode: 'open'}); r.innerHTML = '<input type=password value=x>"
+               "<button id=go>Go</button>'; r.getElementById('go').onclick = () => {"
+               "r.querySelector('input').remove(); send('/api/session'); };</script>",
+    "/popup": FORM + "<button id=go onclick=\"opener.send('/api/session');window.close()\">"
+              "Go</button>",
     "/framed": "<iframe src=/welcome></iframe>",
     # The first step of a sign-in, with no password field yet.
     "/login": "<button id=go onclick=\"send('/api/session')\">Next</button>",
@@ -225,6 +235,65 @@ def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
     assert rec.report()["requests"] == [] and rec._sent == {}
 
 
+@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick"])
+def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, path):
+    page, rec = _start(context)
+    page.goto(HOST + path)
+    page.evaluate("""() => { const at = document.querySelector('my-form');
+      ((at && at.shadowRoot) || document).querySelector('#go').click(); }""")
+    page.wait_for_timeout(500)
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
+def test_what_a_sign_in_tab_hands_to_its_opener_is_not_read(context, bodies_read):
+    page, rec = _start(context)
+    with page.expect_popup() as opened:
+        page.evaluate("window.open('/popup')")
+    opened.value.wait_for_selector("#go")
+    with page.expect_response("**/api/**"):
+        opened.value.evaluate("document.querySelector('#go').click()")
+    page.wait_for_timeout(300)
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
+def test_a_code_in_an_address_is_not_described(context):
+    page, rec = _start(context)
+    page.evaluate("fetch('/api/token?code=%s')" % CANARY)
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    assert not {"query", "query_keys"} & set(report["requests"][0])
+
+
+def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
+    page, rec = _start(context)
+    page.evaluate("""() => document.body.insertAdjacentHTML('beforeend',
+      '<label>One-time payment <input></label><input name=pincode><input placeholder=Search>'
+      + '<input name=promo_code aria-label="Promotion code">')""")
+    _press(page, page, "#list")
+    report = rec.stop()
+    assert "post_keys" in report["requests"][0] and not report["dropped"].get("sign_in_seen")
+
+
+def test_the_apps_own_watch_reads_nothing_while_record_runs(context, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from paperpull_core import api_census
+    page = context.new_page()
+    page.goto(HOST + "/docs")
+    seen = api_census.Requests(page)
+    seen.start()
+
+    def person(p, stop_file, say):
+        _press(page, page, "#list")
+    monkeypatch.setattr(recorder, "_wait_for_stop", person)
+    recorder.record_session(page, SimpleNamespace(is_safe_url=lambda u: True), tmp_path,
+                            "Testco", say=lambda *a: None)
+    assert [e["shape"] for e in seen.report()["seen"]] == ["not read"]
+    _press(page, page, "#list")
+    assert isinstance(seen.report()["seen"][1]["shape"], dict)
+
+
 def test_a_code_sent_at_its_last_digit_is_not_read(context, bodies_read):
     page, rec = _start(context)
     page.goto(HOST + "/code")
@@ -237,7 +306,7 @@ def test_a_code_sent_at_its_last_digit_is_not_read(context, bodies_read):
 
 
 @pytest.mark.parametrize("path, first", [("/codes", None), ("/file", "#file")])
-def test_a_typed_secret_holds_until_another_document_is_there(context, bodies_read, path, first):
+def test_a_typed_secret_holds_past_a_navigation_that_brings_no_document(context, bodies_read, path, first):
     page, rec = _start(context)
     page.goto(HOST + path)
     page.fill("#pin", "123456")
@@ -277,14 +346,16 @@ def test_many_answers_in_a_row_are_all_still_described(context, bodies_read):
     assert len(report["requests"]) == 40 and "sign_in_request" not in report["dropped"]
 
 
-def test_the_next_document_after_a_typed_password_is_read_again(context, bodies_read):
+def test_nothing_is_read_after_a_sign_in_and_the_recording_says_so(context, bodies_read):
     page, rec = _start(context)
     page.goto(HOST + "/quick")
-    page.fill("#pin", CANARY)
     _press(page, page)
     page.goto(HOST + "/docs")
     _press(page, page, "#list")
-    assert "post_keys" in rec.stop()["requests"][1] and len(bodies_read) == 1
+    report = rec.stop()
+    assert [e["shape"] for e in report["requests"]] == [recorder.NOT_READ] * 2
+    assert report["dropped"]["sign_in_seen"] == 1 and bodies_read == []
+    assert "Sign in first, then record again" in rec.summary()
 
 
 def test_a_window_a_provider_keeps_and_never_draws_costs_nothing(context, bodies_read):

@@ -49,6 +49,7 @@ import re
 
 from .characters import whole_json
 from .failure import _count, _enum
+from .urls import sign_in_address
 from .words import Fixed, shape
 
 # What a body is, as a word.
@@ -144,6 +145,16 @@ def shape_of(value, depth: int = 0):
     return type(value).__name__
 
 
+_paused = False
+
+
+def pause(on: bool) -> None:
+    """Read no answer while `on`. Record watches the same page, and a person
+    may sign in again in the middle of it."""
+    global _paused
+    _paused = bool(on)
+
+
 class Requests:
     """Every call the provider answered, as shapes and counts.
 
@@ -227,7 +238,11 @@ class Requests:
         if size:
             entry["bytes"] = _count(size)
 
-        if kind == "json" and self.counts["bodies_read"] < MAX_BODIES:
+        if kind == "json" and (_paused or sign_in_address(url)):
+            # A sign-in's or a token's answer, or any while Record runs, in
+            # which the session may end and a person sign in again (#350).
+            entry["shape"] = "not read"
+        elif kind == "json" and self.counts["bodies_read"] < MAX_BODIES:
             if size > MAX_BODY_BYTES:
                 self.counts["too_large"] += 1
                 entry["shape"] = Fixed("not read, %d bytes" % _count(size))

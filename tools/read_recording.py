@@ -324,7 +324,11 @@ def notes(report: dict) -> list:
                        "and was thrown away. One or two is a page's own "
                        "scripts. A lot of them is worth asking about."
                        % _plural(dropped["malformed"], "event"))
-        if dropped.get("sign_in_request"):
+        if dropped.get("sign_in_seen"):
+            out.append("A field for a password or a code showed while this "
+                       "ran, and no request was read after it. Ask for a "
+                       "recording begun after the sign-in.")
+        elif dropped.get("sign_in_request"):
             out.append("%s came from a sign-in page or went to a sign-in or "
                        "token address. What they sent and what came back was "
                        "not read. If the list is among them, ask for a "

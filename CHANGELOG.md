@@ -14,13 +14,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **Record leaves a sign-in alone when the session ends while it runs
   (#350).** Record never starts on a page with a password field, but one
   already running read the names of the fields a new sign-in sent. It never
-  wrote down a value. It now checks the page as each request is sent, and
-  leaves the request and its answer unread when the page shows a field for a
-  password or a one-time code, once such a field was entered there, when the
-  page or the request is at a sign-in or token address, and when that cannot
-  be checked.
-  The recording says how many it left unread. A page that keeps a password
-  field for something else loses the names in its requests too.
+  wrote down a value. Now, as soon as a tab shows a field for a password or a
+  code, no request and no answer is read for the rest of the recording, and
+  it says to sign in first and record again. A request to a sign-in or token
+  address, one sent from such an address and one that cannot be checked are
+  left unread too, and counted. An app's own watch over the page's answers
+  reads none while Record runs, and never a sign-in's.
 
 ## [0.79.0] - 2026-12-16
 

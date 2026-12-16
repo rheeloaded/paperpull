@@ -81,11 +81,13 @@ import re
 import time
 from typing import Callable, Optional
 
+from . import api_census
 from .api_census import kind_of as _kind_of, query_keys as _query_keys
 from .browser import can_ask
 from .characters import whole_json
 from .failure import SAFE_TAGS as _SAFE_TAGS
 from .failure import _count
+from .urls import sign_in_address
 from .words import (Fixed, shape, shape_label, shape_name, shape_query, shape_tree,
                     shape_url, words_for)
 
@@ -524,26 +526,66 @@ _CAPTURE_JS = r"""
            structure: structure });
   }, true);
 
-  // That the person is in a field for a password or a code, said before
-  // anything is typed, since a code may be sent at its last digit and its
-  // field be gone. No key and nothing typed is seen. This is not a step.
+  // That this document shows a field for a password or a code, told by the
+  // field's type and its own names and labels, once and before it can be
+  // sent. No key and nothing typed or filled in is seen. It is not a step.
   let told = false;
-  const entered = (el) => {
-    if (told || !el || !el.getAttribute) return;
-    const named = ["autocomplete", "name", "id"].map(
-      k => (el.getAttribute(k) || "").toLowerCase()).join(" ");
-    if ((el.getAttribute("type") || "").toLowerCase() === "password" ||
-        /passw|passcode|one.?time|(^|[^a-z])(otp(code)?|mfa|2fa|pin|tan)([^a-z]|$)/.test(named)) {
-      told = true;
-      send({ action: "secret" });
+  const CODE = new RegExp("passw|kennwort|passcode|(one.?time|einmal).?(code|pass|pin)|" +
+    "(verification|security|authentication|confirmation|sicherheits|best.{1,2}tigungs).?code|" +
+    "(^|[^a-z])(otp(code)?|totp|mfa|2fa|pin|tan)([^a-z]|$)");
+  const asks = (el) => {
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    if (type === "password") return true;
+    if (["text", "tel", "number"].indexOf(type) < 0) return false;
+    const said = ["autocomplete", "name", "id", "placeholder", "aria-label"].map(
+      k => el.getAttribute(k) || "");
+    for (const l of el.labels || []) said.push((l.textContent || "").slice(0, 200));
+    for (const id of (el.getAttribute("aria-labelledby") || "").split(/\s+/)) {
+      const l = id && el.getRootNode().getElementById && el.getRootNode().getElementById(id);
+      if (l) said.push((l.textContent || "").slice(0, 200));
     }
+    return CODE.test(said.join(" ").toLowerCase());
   };
-  document.addEventListener("focusin", (ev) => {
-    entered((ev.composedPath && ev.composedPath()[0]) || ev.target);
-  }, true);
-  // A document that is new, which ends what was typed in the one before.
-  if (window.top === window) send({ action: "document" });
-  entered(document.activeElement);
+  // The fields of a shadow root, which has no getElementsByTagName.
+  const within = (root) => {
+    const found = [], walk = document.createTreeWalker(root, 1);
+    while (walk.nextNode())
+      if (walk.currentNode.localName === "input") found.push(walk.currentNode);
+    return found;
+  };
+  const look = (root) => {
+    if (told) return;
+    try {
+      const all = root.getElementsByTagName ? root.getElementsByTagName("input") : within(root);
+      for (const el of all) {
+        if (!el.getClientRects().length || getComputedStyle(el).visibility === "hidden" ||
+            !asks(el)) continue;
+        told = true;
+        send({ action: "sign_in" });
+        return;
+      }
+    } catch (e) {}
+  };
+  // Where the person is, in each open shadow root on the way there too.
+  const lookAlong = (ev) => {
+    look(document);
+    for (const n of (ev.composedPath ? ev.composedPath() : []))
+      if (n.nodeType === 11) look(n);
+  };
+  window.addEventListener("focusin", lookAlong, true);
+  window.addEventListener("click", lookAlong, true);
+  window.addEventListener("submit", lookAlong, true);
+  let waiting = false;
+  const soon = () => {
+    if (told || waiting) return;
+    waiting = true;
+    setTimeout(() => { waiting = false; look(document); }, 50);
+  };
+  try {
+    new MutationObserver(soon).observe(document, { subtree: true, childList: true,
+      attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open"] });
+  } catch (e) {}
+  look(document);
 
   document.addEventListener("submit", (ev) => {
     const el = ev.target;
@@ -666,35 +708,11 @@ def clean_structure(raw) -> Optional[dict]:
 PASSWORD_FIELD = "input[type='password']"
 DRAWN_PASSWORD_FIELD = "input[type='password']:visible"
 
-# The words in an address that make it a sign-in's or a token's (#350). Only
-# the path and what follows a # are read, never the host, since a bank may
-# keep its signed-in pages on a host called login.
-_SIGN_IN_WORDS = frozenset((
-    "login", "logon", "signin", "signon", "oauth", "oauth2", "token", "tokens",
-    "password", "passwords", "passwd", "passcode", "otp", "mfa", "2fa", "passkey",
-    "passkeys", "webauthn", "credential", "credentials", "authenticate",
-    "authentication", "authorize", "anmelden", "anmeldung", "einloggen"))
-_SIGN_IN_PAIRS = frozenset((("log", "in"), ("log", "on"), ("sign", "in"), ("sign", "on")))
 NOT_READ = "not read, a sign-in"
 # A field for a one-time code, as a page that says so marks it.
 _CODE_FIELD = "input[autocomplete~='one-time-code' i]:visible"
 # How many requests may be waiting for their answer at once.
 _MOST_UNANSWERED = 1000
-
-
-def sign_in_address(url) -> bool:
-    """Whether an address is one of a sign-in or of a token, by its words. An
-    address that cannot be read is taken for one."""
-    from urllib.parse import unquote, urlsplit
-    try:
-        parts = urlsplit(str(url or ""))
-        path = unquote(parts.path) + "/" + unquote(parts.fragment).split("?")[0]
-    except ValueError:
-        return True
-    whole = [w.lower() for w in re.split(r"[^A-Za-z0-9]+", path) if w]
-    bits = [w.lower() for w in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", path)]
-    return (not _SIGN_IN_WORDS.isdisjoint(whole) or not _SIGN_IN_WORDS.isdisjoint(bits)
-            or any(pair in _SIGN_IN_PAIRS for pair in zip(bits, bits[1:])))
 
 
 class Recorder:
@@ -733,8 +751,10 @@ class Recorder:
         # Each request sent and not answered yet, with whether the page that
         # sent it was at a sign-in. None until that is known.
         self._sent: dict = {}
-        # Tabs in whose document a field for a password or a code was entered.
-        self._typed_secret: list = []
+        # Whether a tab showed a field for a password or a code since this
+        # began. From then on no request and no answer is read, in any tab,
+        # since what a sign-in gives may be handed from one to another.
+        self._sign_in_seen = False
         self._started = False
         self._stopping = False
         self._stopped = False
@@ -867,7 +887,6 @@ class Recorder:
             pass
         self._stopped = True
         self._sent.clear()
-        self._typed_secret.clear()
         return self.report()
 
     # -- what comes back from the page ------------------------------------
@@ -895,11 +914,8 @@ class Recorder:
                 opened = src_page is not None and src_page is not self.page
             except Exception:
                 src_page, where = None, ""
-            action = record.get("action") if isinstance(record, dict) else None
-            if action in ("secret", "document"):
-                self._typed_secret = [p for p in self._typed_secret if p is not src_page]
-                if action == "secret":
-                    self._typed_secret.append(src_page)
+            if isinstance(record, dict) and record.get("action") == "sign_in":
+                self._sign_in_seen = True
                 return
             self._record_event(record, where, opened)
         except Exception:
@@ -1095,8 +1111,13 @@ class Recorder:
         if step is not None:
             step["effect"]["navigated"] = True
             step["effect"]["landed_on"] = shape_url(
-                frame.url or "", self.words, query=not self._include_html)[:200]
+                frame.url or "", self.words, query=not self._include_html and self._may_keep_query(frame.url))[:200]
         self._install()
+
+    def _may_keep_query(self, url) -> bool:
+        """Whether the query of an address a tab went to may be described. A
+        sign-in's way back carries its code there."""
+        return not (self._sign_in_seen or sign_in_address(url))
 
     def _opened_tab_navigated(self, frame) -> None:
         try:
@@ -1108,7 +1129,7 @@ class Recorder:
         if not opened or step is None or not url or url == "about:blank":
             return
         step["effect"]["opened_tab_landed_on"] = shape_url(
-            url, self.words, query=not self._include_html)[:200]
+            url, self.words, query=not self._include_html and self._may_keep_query(url))[:200]
 
     def _on_new_tab(self, page) -> None:
         step = self._current()
@@ -1261,17 +1282,11 @@ class Recorder:
             kind = str(request.resource_type or "")
             if self._stopping or (kind not in _PAGE_CALLS and kind != "document"):
                 return
-            if len(self._sent) >= _MOST_UNANSWERED:
+            if self._sign_in_seen or len(self._sent) >= _MOST_UNANSWERED:
                 return                # not noted, so never read
             # Held with the request itself, so its id is not another's.
             held = self._sent[id(request)] = [request, None]
-            hidden = self._at_sign_in(request, kind)
-            # A redirect may carry on what the request before it sent.
-            before = getattr(request, "redirected_from", None)
-            if before is not None:
-                sent = self._sent.pop(id(before), None)
-                hidden = hidden or sent is None or sent[1] is not False
-            held[1] = hidden
+            held[1] = self._at_sign_in(request, kind)
         except Exception:
             pass                      # not known, so never read
 
@@ -1279,22 +1294,30 @@ class Recorder:
         self._sent.pop(id(request), None)
 
     def _at_sign_in(self, request, kind: str) -> bool:
-        """Whether the page that sent a request is at a sign-in. One that
-        cannot be checked is taken for one. The app's looks_signed_out is
-        not asked, since some wait for the page or read all of it."""
+        """Whether a request is a sign-in's or a token's, or its page is at a
+        sign-in. One that cannot be checked is taken for one. The app's
+        looks_signed_out is not asked, since some wait for the page or read
+        all of it."""
         try:
+            # A redirect may carry on what the request before it sent.
+            hop, form = request, False
+            while hop is not None:
+                if sign_in_address(hop.url):
+                    return True
+                form = form or str(hop.method or "").upper() != "GET"
+                hop = getattr(hop, "redirected_from", None)
             frame = request.frame
-            # What is known here without asking the browser comes first.
-            if any(p is frame.page for p in self._typed_secret) or sign_in_address(request.url):
-                return True
             if sign_in_address(frame.page.url) or sign_in_address(frame.url):
                 return True
             if kind == "document":
                 # The page is going, so it is not asked. What a form sends is
                 # never read, and neither is the JSON it is answered with.
-                return str(request.method or "").upper() != "GET"
+                return form
             while frame is not None:
-                if frame.locator("%s, %s" % (self._password_field, _CODE_FIELD)).count() > 0:
+                fields = "%s, %s" % (self._password_field, _CODE_FIELD)
+                if frame.locator(fields).count() > 0:
+                    if frame.locator("%s, %s" % (DRAWN_PASSWORD_FIELD, _CODE_FIELD)).count() > 0:
+                        self._sign_in_seen = True
                     return True
                 frame = frame.parent_frame
             return False
@@ -1303,15 +1326,15 @@ class Recorder:
 
     def _is_sign_in(self, request, held) -> bool:
         """Whether a request and its answer are left unread. One that was
-        not noted as it was sent is."""
-        if held is None:
+        not noted as it was sent is, and so is each once a sign-in showed."""
+        if held is None or self._sign_in_seen:
             return True
         for _ in range(50):
             if held[1] is not None:
                 break
             # The answer came while the page was still being asked.
             request.frame.page.wait_for_timeout(20)
-        return held[1] is not False
+        return self._sign_in_seen or held[1] is not False
 
     def _on_response(self, response) -> None:
         """Record response metadata and JSON shapes, never HTML bodies. A
@@ -1324,10 +1347,7 @@ class Recorder:
             return
         held = None
         try:
-            key = id(response.request)
-            # One answered with a redirect is asked about by the next request.
-            held = self._sent.get(key) if 300 <= response.status < 400 \
-                else self._sent.pop(key, None)
+            held = self._sent.pop(id(response.request), None)
         except Exception:
             pass
         try:
@@ -1353,26 +1373,6 @@ class Recorder:
                 key = Fixed("request_limit")
                 self.dropped[key] = self.dropped.get(key, 0) + 1
                 return
-            step = self._current()
-            entry = {
-                "step": step["i"] if step else None,
-                "url": shape_url(url, self.words, query=False)[:200],
-                "status": _count(response.status),
-                "type": response_type,
-            }
-            if off_host:
-                entry["on_the_providers_own_site"] = False
-            if html or off_host:
-                # Another host's parameters are named, never their values,
-                # since the host is the provider's only by its name.
-                keys = self._param_names(url) if off_host else _query_keys(url)
-                if keys:
-                    entry["query_keys"] = keys
-            else:
-                query = shape_query(url, self.words)
-                if query:
-                    entry["query"] = query[:240]
-            batched = False
             unread = not html and self._is_sign_in(response.request, held)
             if self._stopping:
                 return
@@ -1383,6 +1383,28 @@ class Recorder:
             if unread and not form:
                 key = Fixed("sign_in_request")
                 self.dropped[key] = self.dropped.get(key, 0) + 1
+            step = self._current()
+            entry = {
+                "step": step["i"] if step else None,
+                "url": shape_url(url, self.words, query=False)[:200],
+                "status": _count(response.status),
+                "type": response_type,
+            }
+            if off_host:
+                entry["on_the_providers_own_site"] = False
+            if (unread and not form) or (html and not self._may_keep_query(url)):
+                pass                  # its address may carry a code or a token
+            elif html or off_host:
+                # Another host's parameters are named, never their values,
+                # since the host is the provider's only by its name.
+                keys = self._param_names(url) if off_host else _query_keys(url)
+                if keys:
+                    entry["query_keys"] = keys
+            else:
+                query = shape_query(url, self.words)
+                if query:
+                    entry["query"] = query[:240]
+            batched = False
             try:
                 method = str(response.request.method or "").upper()
                 entry["method"] = method if method in _METHODS else "other"
@@ -1542,13 +1564,16 @@ class Recorder:
             if first is not None and isinstance(s.get("at"), int):
                 out["seconds_in"] = max(0, (s["at"] - first) // 1000)
             steps.append(out)
+        dropped = dict(self.dropped)
+        if self._sign_in_seen:
+            dropped[Fixed("sign_in_seen")] = 1
         return shape_tree({
             "kind": "paperpull-recording",
             "provider": self.provider,
             "recorded_at": Fixed(time.strftime("%Y-%m-%dT%H:%M:%S")),
             "steps": steps,
             "requests": self.requests,
-            "dropped": self.dropped,
+            "dropped": dropped,
             "note": Fixed(
                 "Typed values are never captured, only that a field was "
                 "typed into. No cookies, headers or storage are read. "
@@ -1574,7 +1599,10 @@ class Recorder:
             summary += ", %d of them to another host the provider's page called" % elsewhere
         if self.dropped.get("request_limit"):
             summary += ". The request limit was reached, so some answers were not recorded"
-        if self.dropped.get("sign_in_request"):
+        if self._sign_in_seen:
+            summary += (". A sign-in showed while this ran, and nothing the pages sent or "
+                        "were sent was read after it. Sign in first, then record again")
+        elif self.dropped.get("sign_in_request"):
             summary += ". %d request(s) of a sign-in were not read" % self.dropped["sign_in_request"]
         if self.dropped.get("unreadable_response"):
             summary += ". %d answer(s) could not be recorded" % self.dropped["unreadable_response"]
@@ -1921,6 +1949,8 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
             " written as its shape anyway, unless it is also an ordinary"
             " word, like Bill or May. Look for one when you read the file.")
         say("")
+    # An app's own watch over the page's answers reads none of them meanwhile.
+    api_census.pause(True)
     rec.start()
     stop_file = Path(diagnostics_dir) / ".stop-recording"
     try:
@@ -1933,6 +1963,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
         say("\nStopped.")
     finally:
         report = rec.stop()
+        api_census.pause(False)
         try:
             stop_file.unlink()
         except OSError:
