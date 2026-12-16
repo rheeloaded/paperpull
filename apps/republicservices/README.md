@@ -27,7 +27,12 @@ recording hid, and will be pinned once a run on an account shows it. That
 the digits in the file name are the invoice number is read from the
 recording's shape too, and the first Pilot confirms it. It makes no
 difference whether your browser downloads PDFs or shows them in its own
-PDF viewer. The viewer's frames inside the tab are not where the tab went,
+PDF viewer. When the file name does not carry the invoice number and
+Republic's own payment service names both the invoice and that exact
+address, PaperPull takes the PDF from the browser's copy, or when the
+browser holds none it can read, asks that one address once more without
+following a redirect and keeps only a body that starts as a PDF (the
+saved file is checked again when it is delivered). The viewer's frames inside the tab are not where the tab went,
 so only the tab's own address is weighed. The tab is closed
 again, and a download the browser starts with it is canceled. The file the
 browser wrote for it in PaperPull's own download folder is deleted, whether
@@ -105,7 +110,14 @@ container and start, change or stop service. The one control PaperPull
 ever presses is an invoice's own link, whose words must be exactly that
 invoice's number. Nothing is typed, chosen or submitted. Pages are read
 only on `republicservices.com`, and a PDF is taken only from an Amazon S3
-address of the recorded shape that names its invoice. Login
+address of the recorded shape that names its invoice. One exception: when
+the file name does not carry the invoice number, an address is taken only if
+Republic's own payment service, answering that press, names both that
+invoice (as shown on the page, or its digits alone) and that exact address,
+and the tab opened by the press went there. That service is trusted for the
+address: PaperPull cannot tell by itself that the storage belongs to
+Republic Services. The one request PaperPull then makes to that address
+follows no redirect and carries none of your Republic Services cookies. Login
 opens the site in a tab of its own only when no tab of yours is on it, and
 Diagnose reads the page you left open and follows nothing.
 

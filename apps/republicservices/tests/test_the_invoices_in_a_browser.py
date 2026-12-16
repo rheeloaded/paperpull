@@ -33,7 +33,7 @@ def pdf_url(number):
             "&X-Amz-Signature=0a1b2c&x-id=GetObject" % (BUCKET_HOST, number.replace("-", "")))
 
 
-def page_html(rows=ROWS, extra="", hidden_rows=(), opens=None, header=True):
+def page_html(rows=ROWS, extra="", hidden_rows=(), opens=None, header=True, payment=False):
     """`opens` maps an invoice number to the address its link opens, its
     own PDF address by default."""
     opens = opens or {}
@@ -61,10 +61,21 @@ def page_html(rows=ROWS, extra="", hidden_rows=(), opens=None, header=True):
           const root = this.attachShadow({mode: 'open'});
           root.innerHTML = %s;
           root.querySelectorAll('a[data-n]').forEach(a => a.addEventListener('click',
-            () => window.open(targets[a.dataset.n], '_blank')));
+            () => {
+              if (!%s) { window.open(targets[a.dataset.n], '_blank'); return; }
+              // The tab opens at once and goes to the address the payment
+              // service gives, as the live press did (#286).
+              const w = window.open('', '_blank');
+              const asked = fetch('/aa/payment/api/v1/accounts/12/invoices/34/pdf')
+                .then(r => r.json());
+              // "early": the tab goes to its address before the answer is in.
+              if (%s) { w.location = targets[a.dataset.n]; }
+              else { asked.then(d => { w.location = d.data.url; }); }
+            }));
         }
       });
-    """ % (__import__("json").dumps(targets), __import__("json").dumps(shadow))
+    """ % (__import__("json").dumps(targets), __import__("json").dumps(shadow),
+           "true" if payment else "false", "true" if payment == "early" else "false")
     return ("<!doctype html><html><body><main><rs-billing></rs-billing></main>"
             "<script>%s</script></body></html>" % script)
 
@@ -129,6 +140,15 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
             route.fulfill(status=200, content_type="text/html",
                           body="<script>location.replace(%s)</script>"
                           % __import__("json").dumps(to))
+        elif "/aa/payment/api/" in url:
+            # The payment service's answer, now, later (held until the test
+            # lets it go) or never.
+            state["asked"].append(url)
+            if state.get("payment") == "now":
+                route.fulfill(status=200, content_type="application/json",
+                              body=state["payment_body"])
+            else:
+                state["held"] = route
         elif url.startswith(PAGE):
             route.fulfill(status=200, content_type="text/html", body=state["html"])
         elif url.startswith("https://" + BUCKET_HOST + "/") and state.get("viewer"):
@@ -142,10 +162,16 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
                 % (PAGE, url.replace("&", "&amp;"))) if "frame=1" not in url else "<p>pdf</p>")
         elif url.startswith("https://" + BUCKET_HOST + "/"):
             state["asked"].append(url)
-            digits = url.split("/")[-1].split("_")[1]
+            name = url.split("?")[0].split("/")[-1]
+            digits = (name.split("_")[1] if name.count("_") >= 2 and name.split("_")[1].isdigit()
+                      else "0412001234568")
             number = digits[:4] + "-" + digits[4:]
             headers = {"Content-Type": "application/pdf"}
-            if attachment:
+            if name.startswith("Example_Invoices") and state.get("shown"):
+                # Shown by the tab, not downloaded, so that the tab's own
+                # answer finishes and its body can be read.
+                headers = {"Content-Type": "text/plain"}
+            elif attachment:
                 headers["Content-Disposition"] = 'attachment; filename="%s"' % (
                     url.split("?")[0].split("/")[-1])
             route.fulfill(status=200, headers=headers,
@@ -157,7 +183,9 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
     class Answer:
         def __init__(self, url):
             state["asked"].append(url)
-            digits = url.split("?")[0].split("/")[-1].split("_")[1]
+            name = url.split("?")[0].split("/")[-1]
+            digits = (name.split("_")[1] if name.count("_") >= 2 and name.split("_")[1].isdigit()
+                      else "0412001234568")
             self.url, self.status = url, 200
             self.data = text_pdf(["Republic Services",
                                   "Invoice %s-%s" % (digits[:4], digits[4:])])
@@ -172,7 +200,8 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
     # The address asked once more is answered here too, since the browser's
     # own request context takes no route and nothing may reach a network.
     # test_the_invoice_list.py drives the real _ask_again with a stand-in.
-    def ask_again(page, url):
+    def ask_again(page, url, vouched=False):
+        state["vouched_ask"] = vouched
         return Answer(url)
     monkeypatch.setattr(site, "_ask_again", ask_again)
 
@@ -367,3 +396,125 @@ def test_diagnose_names_each_control_counted_as_one_for_more(tab):
                              '<a href="#">Learn more about AutoPay</a>'))
     report = site.survey(tab)
     assert report["pagers"] == 1 and report["pager_labels"] == ["Next page"]
+
+
+UNFAMILIAR = ("https://%s/pdfs/2026/March/f/Example_Invoices_0320.pdf?X-Amz-Signature=0a"
+              % BUCKET_HOST)
+
+
+def _payment_page(tab, mode, early=False):
+    import json
+    number = ROWS[1][0]
+    tab.state["payment"] = mode
+    tab.state["payment_body"] = json.dumps(
+        {"data": {"invoiceNumber": number.replace("-", ""), "url": UNFAMILIAR}})
+    tab.load(page_html(payment="early" if early else True, opens={number: UNFAMILIAR}))
+    return number
+
+
+def _release_after(tab, ms):
+    """Let the held payment answer go once the run has waited `ms`."""
+    real, spent = tab.wait_for_timeout, [0]
+
+    def waited(n):
+        real(n)
+        spent[0] += n
+        if tab.state.get("held") is not None and spent[0] >= ms:
+            held, tab.state["held"] = tab.state["held"], None
+            held.fulfill(status=200, content_type="application/json",
+                         body=tab.state["payment_body"])
+    tab.wait_for_timeout = waited
+
+
+def test_a_payment_answer_that_comes_late_still_takes_an_unfamiliar_address(tab, tmp_path):
+    tab.state["shown"] = True
+    number = _payment_page(tab, "held", early=True)
+    _release_after(tab, 3500)
+    data = site.take_invoice(tab, number, "2026-02-15", staged=True)
+    assert data[:5] == b"%PDF-"
+    _delivered(data, tmp_path, number)
+    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
+
+
+def test_a_payment_answer_that_never_comes_stops_and_closes_the_tab(tab, monkeypatch):
+    monkeypatch.setattr(site, "PAYMENT_FINISH_WAIT_MS", 1500)
+    number = _payment_page(tab, "held", early=True)
+    with pytest.raises(pressing.Stop) as stop:
+        site.take_invoice(tab, number, "2026-02-15", staged=True)
+    assert stop.value.reason == "the tab is not at a known pdf address"
+    assert stop.value.facts["payment_answer"]["seen"] == 0
+    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
+
+
+def _delivered(data, tmp_path, number):
+    """The bytes as delivery checks them: saved, opened as a PDF and carrying
+    this invoice's number."""
+    from paperpull_core import receipt_pdf
+    out = tmp_path / "invoice.pdf"
+    out.write_bytes(data)
+    result = receipt_pdf.validate_pdf(out, 200, expect_tokens=[number])
+    assert result.ok, result.reason
+    assert number.encode() in data
+
+
+def test_a_vouched_pdf_the_browser_downloads_is_asked_once_more_and_saved(tab, tmp_path):
+    # The tester's likely setup: application/pdf, so the tab's own answer is
+    # a download and never reports finished. The payment answer names the
+    # invoice and this exact address, so that one address is asked again.
+    number = _payment_page(tab, "now", early=True)
+    data = site.take_invoice(tab, number, "2026-02-15", staged=True)
+    assert data[:5] == b"%PDF-"
+    _delivered(data, tmp_path, number)
+    assert tab.state["vouched_ask"] is True
+    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
+
+
+def test_an_unvouched_unfamiliar_pdf_is_never_asked_again(tab):
+    import json
+    number = _payment_page(tab, "now", early=True)
+    tab.state["payment_body"] = json.dumps(
+        {"data": {"invoiceNumber": "0412001234569", "url": UNFAMILIAR}})
+    with pytest.raises(pressing.Stop):
+        site.take_invoice(tab, number, "2026-02-15", staged=True)
+    assert "vouched_ask" not in tab.state
+
+
+def test_the_request_context_sends_another_host_none_of_republics_cookies(browser):
+    """What context.request sends to another host, here a local server. The
+    app sets no extra headers on a context, and Playwright sends a context's
+    own extra headers with this request too (measured), so none are set."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append({k.lower(): v for k, v in self.headers.items()})
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    ctx = browser.new_context()
+    try:
+        ctx.add_cookies([{"name": "session", "value": "secret",
+                          "domain": "www.republicservices.com", "path": "/"}])
+        ctx.request.get("http://127.0.0.1:%d/x.pdf" % server.server_address[1], max_redirects=0)
+    finally:
+        ctx.close()
+        server.shutdown()
+    assert len(seen) == 1
+    assert "cookie" not in seen[0]
+    for name in ("authorization", "referer", "origin"):
+        assert name not in seen[0]
+    assert not [n for n in seen[0] if n.startswith("x-")]
+
+
+def test_the_invoices_own_link_is_a_plain_link_outside_any_form(tab):
+    tab.load()
+    link = tab.get_by_role("button", name=ROWS[1][0], exact=True)
+    assert site._control_facts(link) == {
+        "link": True, "button": False, "in_form": False, "submit_type": False}
