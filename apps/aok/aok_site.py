@@ -813,7 +813,7 @@ class _Guard:
             pass
         return False
 
-    def check(self, before: str) -> None:
+    def confirm(self, before: str) -> None:
         """A stop for anything the guard held, or a tab that is not where it
         began. Asked again before anything is accepted."""
         if self.stopped:
@@ -842,7 +842,7 @@ def _reload(page, guard, before: str) -> list:
         if not guard.stopped:
             raise _stop("The AOK postbox did not settle after it was loaded again.",
                         "network_not_idle") from None
-    guard.check(before)
+    guard.confirm(before)
     return list(heard)
 
 
@@ -923,7 +923,7 @@ def list_documents(page) -> List[dict]:
         documents = _read_list(page, guard, before)
         # Asked again before anything is accepted, the tab having been held
         # the whole while.
-        guard.check(before)
+        guard.confirm(before)
     _SHOWN_READ = {d["id"] for d in documents}
     return documents
 
