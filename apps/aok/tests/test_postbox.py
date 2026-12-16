@@ -1734,7 +1734,8 @@ def test_the_readme_says_a_pilot_stops_after_ten_tries():
     {"file": {"downloadURI": "/files/signed"}}, {"downloadaddress": "/files/signed"},
     {"fileAddress": "/in-and-outbox/files/signed"}, {"fileAddress": "files/signed"},
     {"source": "https://api.aok.de/files/signed"}, {"sources": ["/files/signed"]},
-    {"source": "attachments/%s?token=abc" % A[1]}])
+    {"source": "attachments/%s?token=abc" % A[1]},
+    {"fileAddress": "2026/123456"}])
 def test_an_attachment_that_describes_its_own_download_is_left(extra):
     page = Page(answers=[served_list(entry(1, attachments=[dict(attachment(1), **extra), attachment(2)]))])
     assert [d["id"] for d in site.list_documents(page)] == [A[2]]
@@ -1744,7 +1745,7 @@ def test_an_attachment_that_describes_its_own_download_is_left(extra):
 @pytest.mark.parametrize("extra", [{"securityClassification": "CONFIDENTIAL"}, {"download": {}},
                                    {"downloadable": "yes"},
                                    {"recipient": {"postalAddress": "Musterweg 1"}},
-                                   {"mediaType": "application/pdf; charset=x"}, {"day": "16/12/2026"}])
+                                   {"mediaType": "application/pdf; charset=x"}])
 def test_a_key_that_only_holds_such_letters_is_no_address(extra):
     item = dict(attachment(1), **extra)
     assert len(site.list_documents(Page(answers=[served_list(entry(1, attachments=[item]))]))) == 1
@@ -1763,6 +1764,8 @@ def test_a_key_that_only_holds_such_letters_is_no_address(extra):
     "<input type='text' maxlength='6'></label></p></form></main>",
     r"<h1>Wir haben Ihnen eine TAN per SMS geschickt</h1><main><form><p><label>Bestätigungsnummer "
     r"<input type='text' pattern='\d{3}[.\s\-]?\d{3}'></label></p></form></main>",
+    r"<h1>Wir haben Ihnen eine TAN per SMS geschickt</h1><main><form><p><label>Bestätigungsnummer "
+    r"<input type='text' pattern='\d{2}[.\s\-]?\d{4}'></label></p></form></main>",
 ])
 def test_a_code_prompt_after_a_long_inbox_is_still_a_challenge(html):
     assert _real_page_says(html)
@@ -1771,7 +1774,6 @@ def test_a_code_prompt_after_a_long_inbox_is_still_a_challenge(html):
 @pytest.mark.parametrize("field", [
     '<input type="text" placeholder="Nachrichten suchen">',
     '<label>Von <input type="text" maxlength="10"></label>',
-    r'<label>Von <input type="text" pattern="[0-9]{2}\.[0-9]{2}\.[0-9]{4}"></label>',
     '<label>Suche <input type="text"></label>', '<input type="text" name="filter">',
     '<input type="text" placeholder="Notiz">'])
 def test_a_message_about_a_tan_beside_a_text_field_is_no_challenge(field):
@@ -1836,3 +1838,4 @@ def test_a_refusal_is_told_before_a_partial_answer_when_both_came():
     body = listing(entry(1, attachments=[attachment(1)]))
     with pytest.raises(site.SessionExpired):
         site.list_documents(Page(answers=[Resp(LIST_URL, body, status=206), Resp(LIST_URL, {}, status=403)]))
+    assert site.shape_facts()["list_body_shape"]["key_content"] == "list"

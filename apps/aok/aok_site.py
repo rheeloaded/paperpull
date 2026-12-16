@@ -340,14 +340,12 @@ _CODE_JS = r"""() => {
   const asks = new RegExp('(^|[^\\p{L}\\p{N}])' + code + '(?![\\p{L}\\p{N}])[^.!?\\n]{0,40}(eingeben|ein)(?![\\p{L}\\p{N}])'
     + '|(geben|gib)[^.!?\\n]{0,60}[^\\p{L}\\p{N}]' + code + '(?![\\p{L}\\p{N}])', 'iu');
   const text = document.body.innerText || '';
-  // Beside a field shaped for a short code the words alone are enough. A pattern of two, two and
-  // four digits with a dot or a slash, or room for ten characters, is a date. In doubt it is a code, since a false
+  // Beside a field shaped for a short code the words alone are enough. In doubt it is a code, since a false
   // alarm only asks the person to look and a missed one can spoil the code being entered.
   const digits = fields.some(i => ['number', 'tel'].includes((i.getAttribute('type') || '').toLowerCase())
     || ['numeric', 'tel', 'decimal'].includes((i.getAttribute('inputmode') || '').toLowerCase())
     || (i.maxLength >= 4 && i.maxLength <= 8)
-    || (/^\^?(\[0-9\]|\\d)/.test(i.getAttribute('pattern') || '')
-        && !['{2}', '{4}', '.'].every(p => i.getAttribute('pattern').replace(/\//g, '.').includes(p))));
+    || /^\^?(\[0-9\]|\\d)/.test(i.getAttribute('pattern') || ''));
   if (asks.test(text) || (digits && word.test(text)) || fields.some(i => word.test(named(i)) || word.test(near(i))))
     return 'code word and a field';
   return '';
@@ -1001,16 +999,15 @@ def _names_an_address(key) -> bool:
 
 def _is_an_address(value, key="") -> bool:
     """Whether a text is an address whatever its key is called: it starts with
-    a slash or a scheme, or it holds a slash and no space and is neither a file
-    type, such as application/pdf or any plain pair under a key for types,
-    nor a date."""
+    a slash or a scheme, or it holds a slash and no space and is no file
+    type, such as application/pdf or any plain pair under a key for types."""
     text = value.strip()
     if re.match(r"/|[a-z][a-z0-9+.-]*://", text, re.I):
         return True
     if re.search(r"(type|mime)$", str(key), re.I) and re.fullmatch(r"[\w.+-]+/[\w.+-]+(;.*)?", text):
         return False
     return "/" in text and not re.search(r"\s", text) and not re.fullmatch(
-        r"(application|image|text|audio|video|multipart|message|font|model)/[\w.+-]+(;.*)?|[\d/]+",
+        r"(application|image|text|audio|video|multipart|message|font|model)/[\w.+-]+(;.*)?",
         text, re.I)
 
 
@@ -1457,6 +1454,8 @@ def _read_list(page, guard, before: str) -> List[dict]:
         raise _stop("The AOK Postfach made no list call this app knows.", "list_not_found")
     # A refusal is told first, whatever else answered, since signing in again is
     # what helps then. It always stops, so the order of the bodies is theirs.
+    if any(getattr(a, "status", 0) in (401, 403) for a in answers):
+        _remember_finished(page, answers)
     bodies = [_answer(a) for a in sorted(
         answers, key=lambda a: getattr(a, "status", 0) not in (401, 403))]
     # What the envelope looked like is kept before anything can stop on it.
