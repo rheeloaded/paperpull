@@ -9,6 +9,7 @@ Server does not offer it. The page is read in Playwright's own Chromium with
 two made-up rows, and every name is invented.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -559,5 +560,21 @@ def test_labels_that_differ_only_in_spacing_are_told_apart(panel):
                 Object.assign({}, base, {owner: 'Household\u00a0Account '}), Object.assign({}, base, {owner: 'House\u200bhold Account'})];
         document.getElementById('g-browsercard').hidden = false; openPmPicker();
         return [...document.getElementById('pmpick').options].map(o => o.text); }""")
-    assert len(set(got)) == 4, got
-    assert all(g.startswith("Fidelity, Household Account") for g in got), got
+    read = [" ".join(re.sub("[\u200b-\u200d\u2060\ufeff]", "", g).split()) for g in got]
+    assert len(set(read)) == 4, got
+    assert all(g.startswith("Fidelity, Household Account") for g in read), got
+
+
+def test_a_number_stays_with_its_account_when_the_list_is_read_in_another_order(panel):
+    got = panel.evaluate("""() => { const base = Object.assign({}, ROWS[0], {provider: 'Chase', account: 'primary', owner: 'Dana'});
+        const one = Object.assign({}, base, {app: 'Chase Statements'}), two = Object.assign({}, base, {app: 'Chase  Statements'});
+        const said = rows => { ROWS = rows; return [pmWho(one), pmWho(two)]; };
+        return [said([one, two]), said([two, one])]; }""")
+    assert got[0] == got[1], got
+    assert {g[-3:] for g in got[0]} == {"(1)", "(2)"}, got
+
+
+def test_a_name_is_shown_as_it_was_written(panel):
+    name = "Dana \U0001F469\u200d\U0001F467"
+    got = panel.evaluate("""(name) => { ROWS = [Object.assign({}, ROWS[0], {owner: name})]; return pmWho(ROWS[0]); }""", name)
+    assert name in got, got

@@ -2955,26 +2955,28 @@ async function bwGo() {
 // The panel stores nothing of it, no choice, no consent and nothing of a
 // vault, and changes no launch setting. Not on PaperPull Server.
 // Named as the Accounts list names an account, its provider, then whoever it is for and its store.
-// A label as the page shows it: zero-width characters gone, runs of space (a non-breaking one too) one space, none at the ends.
+// A label as it reads on the page, for comparing only: zero-width characters gone, runs of space (a non-breaking one too) one space.
 const pmNorm = t => String(t).replace(/[\u200b-\u200d\u2060\ufeff]/g, '').replace(/\s+/g, ' ').trim();
-function pmLabel(r) { const w = whoStoreOf(r); return pmNorm(r.provider + (w.length ? ', ' + w.join(' · ') : '')); }
+function pmLabel(r) { const w = whoStoreOf(r); return r.provider + (w.length ? ', ' + w.join(' · ') : ''); }
 // Two accounts that would read alike are told apart by the account's own name in brackets.
 // Built for every account at once: its own label, then with its account, then with its install folder, and
-// at last with its place among those still alike.
+// at last with a number among those still alike.
 function pmLabels(rows) {
-  const steps = [x => pmLabel(x), x => pmNorm(pmLabel(x) + ' [' + x.account + ']'), x => pmNorm(pmLabel(x) + ' [' + x.account + ', ' + x.app + ']')];
-  const alike = (labels, i) => labels.filter(l => l === labels[i]).length > 1;
+  const steps = [x => pmLabel(x), x => pmLabel(x) + ' [' + x.account + ']', x => pmLabel(x) + ' [' + x.account + ', ' + x.app + ']'];
+  const alike = (labels, i) => labels.filter(l => pmNorm(l) === pmNorm(labels[i])).length > 1;
   let labels = rows.map(steps[0]);
   for (const step of steps.slice(1)) labels = labels.map((l, i) => alike(labels, i) ? step(rows[i]) : l);
-  // A number is taken only if no other label, made or still to be, already reads that way.
-  const used = new Set(labels), seen = {};
-  return labels.map((l, i) => {
-    if (!alike(labels, i)) return l;
-    let n = seen[l] || 0, out;
-    do { n += 1; out = pmNorm(l + ' (' + n + ')'); } while (used.has(out));
-    seen[l] = n; used.add(out);
-    return out;
-  });
+  // Numbered by the accounts' own keys and not by their place in the list, which changes as the list is read
+  // again. A number is taken only if no other label, made or still to be, already reads that way.
+  const used = new Set(labels.map(pmNorm)), out = labels.slice(), key = i => keyOf(rows[i]);
+  const twins = labels.map((l, i) => i).filter(i => alike(labels, i)).sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+  for (const i of twins) {
+    let n = 1;
+    while (used.has(pmNorm(labels[i] + ' (' + n + ')'))) n += 1;
+    out[i] = labels[i] + ' (' + n + ')';
+    used.add(pmNorm(out[i]));
+  }
+  return out;
 }
 function pmWho(r) {
   const rows = ROWS || [];
