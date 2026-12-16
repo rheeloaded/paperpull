@@ -74,13 +74,16 @@ Nothing is clicked and no request is made by the app. While it drives the tab:
   Resume). The run stops outright only for a session that ended, a tab that
   left ottonova, or no complete profile at all;
 - after the first answers the app keeps listening until nothing new has come
-  for 3 seconds and no request for a list is still open (15 seconds at the
-  most), so a family member's list that loads late is heard, and an answer
-  later than that is not;
-- a document of a kind this app does not know is named only as the shared
-  word filter shows it, with its digits masked, on your screen and in the
-  failure or Diagnose file with a count. Attach that file to a new issue and
-  we will say whether the kind is a settlement. Do not paste the kind itself;
+  for 5 seconds and no request for a list is still open (15 seconds at the
+  most), so a family member's list that loads late is heard. A family member
+  the page starts loading after that is the documented limit. When more than
+  one person was seen on an earlier run and one did not show up, the run says
+  so and asks you to list again;
+- a document of a kind this app does not know is named on your screen only.
+  The failure and Diagnose files hold counts alone (how many kinds, how many
+  documents, whether a kind ends in .pdf), never the kind itself. If the kind
+  holds nothing personal, describe it in your own words in a new issue and we
+  will say whether it is a settlement;
 - the web app's own sign-in can send the first tab through ottonova's
   sign-in service and back to ottonova. That is the site's own sign-in and the
   app does not mind it. While the app waits for you to sign in or clear a

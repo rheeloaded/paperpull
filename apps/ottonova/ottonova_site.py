@@ -616,7 +616,7 @@ def _asks_for_a_part(query: str) -> bool:
 # new has come for the quiet time and no request for a list is still open, and
 # in any case at the most. A request still open then, or an answer later than
 # that, is not waited for, and the list is then not called whole.
-QUIET_MS = 3000
+QUIET_MS = 5000
 # What the last collect_documents found beside the settlements, for a caller
 # that asks nothing more of it (Diagnose).
 LAST_LISTING: Dict[str, object] = {}
@@ -661,9 +661,7 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
             if not found:
                 return
             name, profile, query = found
-            if query and not _asks_for_a_part(query):
-                return      # asked another way of the same list
-            if query:
+            if query and _asks_for_a_part(query):
                 parted[0] += 1
             pending[id(request)] = (profile, name)
             heard[0] += 1
@@ -691,8 +689,6 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
             if query and _asks_for_a_part(query):
                 parted[0] += 1
                 heard[0] += 1
-            elif query:
-                return      # asked another way of the same list
             elif response.status == 200:
                 answers[name].append((profile, response))
                 good.add((profile, name))
@@ -771,19 +767,26 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
         usable = True
         for name in ("documents", "claims"):
             mine = [r for p, r in answers[name] if p == profile]
-            bodies = [intake.json_of(r) for r in mine]
+            try:
+                bodies = [intake.json_of(r) for r in mine]
+            except Exception:
+                bodies = [None]
             if any(not isinstance(b, list) for b in bodies):
+                # This profile's answer could not be read, and only it is left.
                 count("other")
                 usable = False
                 break
-            if any(b != bodies[0] for b in bodies):
-                count("pages")
             for r, b in zip(mine, bodies):
                 # Every answer's own headers count, so a later answer without
                 # a sign of more pages does not clear an earlier one.
                 if not _whole(getattr(r, "headers", None), len(b)):
                     count("pages")
-            one[name] = bodies[-1]
+            # Of several answers the one with the most records is kept, and a
+            # shorter or empty retry never replaces it.
+            if any(b != bodies[0] for b in bodies):
+                count("pages")
+                count("doubt")
+            one[name] = max(bodies, key=len)
         if usable and not one["documents"] and one["claims"]:
             count("other")
             usable = False
@@ -809,22 +812,27 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
     listing = read_listing(page)
     problems = dict(listing["problems"])
     found = []
-    taken = set()
     types: Dict[str, int] = {}
+    read = []
     for profile in listing["profiles"]:
-        links = claim_links(profile["claims"], profile["documents"])
-        one = {}
-        mine = settlements(profile["documents"], one)
+        # A broken record only ever costs its own profile.
+        try:
+            links = claim_links(profile["claims"], profile["documents"])
+            one = {}
+            mine = settlements(profile["documents"], one)
+        except ListUnread:
+            problems["other"] = problems.get("other", 0) + 1
+            continue
+        read.append(profile)
         for name, n in (one.get("types") or {}).items():
             types[name] = types.get(name, 0) + n
         for doc in mine:
-            if doc["document_id"] in taken:
-                problems["doubt"] = problems.get("doubt", 0) + 1
-                continue
-            taken.add(doc["document_id"])
             doc["profile_id"] = profile["profile_id"]
             doc["claims"] = links.get(doc["document_id"], [])
             found.append(doc)
+    if not read:
+        raise ListUnread("no profile could be read", "other")
+    listing["profiles"] = read
     said = {"unrecognized": sum(types.values()), "types": types,
             "profiles": len(listing["profiles"]), "problems": problems}
     LAST_LISTING.clear()
@@ -833,7 +841,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
         report.update(said)
     if keep is not None:
         found = [d for d in found if keep(d["date"])]
-    return sorted(found, key=lambda d: (d["date"], d["document_id"]), reverse=True)
+    return sorted(found, key=lambda d: (d["date"], d["document_id"], d["profile_id"]), reverse=True)
 
 
 def on_a_document_page(url: str) -> bool:
@@ -886,7 +894,7 @@ def download_document(page, profile_id: str, document_id: str, out_path,
     url = document_url(profile_id, document_id)
     if not url:
         return False
-    wanted = f"/documents/{document_id}/aggregate-pdf"
+    wanted = f"/profiles/{profile_id}/documents/{document_id}/aggregate-pdf"
 
     def is_the_pdf(response) -> bool:
         return (response.status == 200 and response.request.method == "GET"

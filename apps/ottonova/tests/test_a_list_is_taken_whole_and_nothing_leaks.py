@@ -456,7 +456,7 @@ def test_an_unknown_kind_is_named_only_as_the_word_filter_shows_it(tmp_path, mon
     said = capsys.readouterr().out
     assert type(stopped.value).__name__ == "ListNotRead"      # never Resume, the panel offers Get new
     assert "1 document(s) of a kind this app does not know were left" in said
-    assert "2026-05-05" not in said and "9999-99-99" in said    # digits are masked
+    assert "2026-05-05" in said                                 # on the person's own screen only
     assert "Resume" not in said and "family member" not in said
     assert len(app.discovery.data) == 3                         # the known ones were taken
     note = json.loads(app.paths.last_listing.read_text(encoding="utf-8"))
@@ -664,29 +664,159 @@ def test_a_family_member_is_paired_with_their_own_claims_in_the_index():
 
 # -- one rule: what is complete is taken, the rest is said ------------------
 
-def test_a_document_known_under_another_profile_keeps_its_first_record(tmp_path):
+def _record(app, **kw):
+    one = {"document_id": ident(1), "date": "2026-01-02", "title": "x", "profile_id": PROFILE,
+           "kind_words": "Service settlement", "claims": [{"claim_id": ident(100), "status": "paid"}]}
+    one.update(kw)
+    return app._record_document(one)
+
+
+def test_one_id_under_two_profiles_is_two_records_each_with_its_own_claims(tmp_path):
     app = make_app(tmp_path, "--discover")
     app._list_problems = {}
-    first = {"document_id": ident(1), "date": "2026-01-02", "title": "x", "profile_id": PROFILE,
-             "kind_words": "Service settlement",
-             "claims": [{"claim_id": ident(100), "status": "paid"}]}
-    assert app._record_document(first) == 1
-    again = dict(first, profile_id=OTHER, claims=[{"claim_id": ident(101), "status": "paid"}])
-    assert app._record_document(again) == 0
-    kept = app.discovery.get(app_mod.Document(category="Statement", document_id=ident(1)).key)
-    assert kept["profile_id"] == PROFILE and kept["claims"][0]["claim_id"] == ident(100)
-    assert app._list_problems == {"doubt": 1}
+    assert _record(app) == 1
+    assert _record(app, profile_id=OTHER, claims=[{"claim_id": ident(101), "status": "paid"}]) == 1
+    recs = sorted(app.discovery.data.values(), key=lambda r: r["profile_id"])
+    assert [r["profile_id"] for r in recs] == [PROFILE, OTHER]
+    assert [r["claims"][0]["claim_id"] for r in recs] == [ident(100), ident(101)]
+    assert app._list_problems == {}
+    # and each one is found again as itself
+    assert _record(app) == 0 and _record(app, profile_id=OTHER) == 0 and len(app.discovery.data) == 2
 
 
-def test_one_id_under_two_profiles_in_one_listing_stays_with_the_first():
+def test_a_stored_record_without_a_profile_keeps_its_old_key_and_is_not_fetched_again(tmp_path):
+    app = make_app(tmp_path, "--discover")
+    old = app_mod.Document(category="Statement", document_id=ident(1), date="2026-01-02")
+    app.discovery.update(old.key, {**old.to_dict(), "profile_id": "", "state": "discovered"}, save=False)
+    assert old.key == f"Statement:{ident(1)}"
+    assert _record(app) == 0 and list(app.discovery.data) == [old.key]
+
+
+def test_the_same_id_under_two_profiles_stays_two_documents_in_one_listing():
     answers = [listed(PROFILE, "documents", [doc(1)]), listed(PROFILE, "claims", []),
                listed(OTHER, "documents", [doc(1)]),
                listed(OTHER, "claims", [{"id": ident(101), "status": "paid",
                                           "resolution_documents": [ident(1)]}])]
     report = {}
     found = site.collect_documents(Page(answers), report=report)
-    assert len(found) == 1 and found[0]["profile_id"] == PROFILE and found[0]["claims"] == []
-    assert report["problems"] == {"doubt": 1}
+    by = {d["profile_id"]: d for d in found}
+    assert len(found) == 2 and by[PROFILE]["claims"] == [] and by[OTHER]["claims"][0]["claim_id"] == ident(101)
+    assert not report["problems"]
+
+
+def test_a_pdf_is_taken_only_from_the_profile_being_opened(tmp_path):
+    other = f"{BASE}/api/customer/customer/profiles/{OTHER}/documents/{ident(1)}/aggregate-pdf"
+    page = Page([Response(other, body=b"%PDF-theirs")])
+    assert not site.download_document(page, PROFILE, ident(1), tmp_path / "a.pdf", timeout_ms=300)
+    assert not (tmp_path / "a.pdf").exists()
+
+
+def test_a_run_takes_only_what_this_runs_list_confirmed(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--discover")
+    both = [listed(PROFILE, "documents", [doc(1)]), listed(PROFILE, "claims", []),
+            listed(OTHER, "documents", [doc(2)]), listed(OTHER, "claims", [])]
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "page", lambda: Page(both))
+    app.cmd_discover()
+    assert len(app._select()) == 2
+    broken = both[:3] + [listed(OTHER, "claims", [], status=503)]
+    monkeypatch.setattr(app, "page", lambda: Page(broken))
+    app.cmd_discover()
+    assert [d.profile_id for d in app._select()] == [PROFILE]
+    assert len(app.discovery.data) == 2                      # the other waits, it is not forgotten
+
+
+def test_a_family_member_that_loads_after_four_seconds_is_heard():
+    late = [listed(OTHER, "documents", [doc(21)]), listed(OTHER, "claims", [])]
+    got = site.read_listing(Page(lists(), late=[(16, late[0]), (17, late[1])],
+                                 asks=[(16, late[0].request), (16, late[1].request)]))
+    assert [p["profile_id"] for p in got["profiles"]] == [PROFILE, OTHER]
+
+
+def test_a_request_with_an_unknown_query_still_names_its_profile():
+    ours = lists()
+    theirs = [Response(f"{BASE}/api/customer/customer/profiles/{OTHER}/documents?lang=de", [doc(21)]),
+              Response(f"{BASE}/api/claim/customer/profiles/{OTHER}/claims?lang=de", [])]
+    got = site.read_listing(Page(ours + theirs))
+    assert [p["profile_id"] for p in got["profiles"]] == [PROFILE, OTHER]
+
+
+def test_a_profile_not_there_this_time_but_seen_before_is_said(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, "--discover")
+    both = [listed(PROFILE, "documents", [doc(1)]), listed(PROFILE, "claims", []),
+            listed(OTHER, "documents", [doc(2)]), listed(OTHER, "claims", [])]
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "page", lambda: Page(both))
+    app.cmd_discover()
+    monkeypatch.setattr(app, "page", lambda: Page(both[:2]))
+    app.cmd_discover()
+    assert app._list_problems.get("late") == 1
+    with pytest.raises(SystemExit):
+        app._finish_listing()
+    assert "did not show up this time" in capsys.readouterr().out
+
+
+class Unreadable(Response):
+    def body(self):
+        raise RuntimeError("the body was lost")
+
+
+def test_a_body_that_is_lost_costs_only_its_own_profile():
+    lost = Unreadable(f"{BASE}/api/claim/customer/profiles/{OTHER}/claims", [])
+    answers = lists() + [listed(OTHER, "documents", [doc(21)]), lost]
+    got = site.read_listing(Page(answers))
+    assert [p["profile_id"] for p in got["profiles"]] == [PROFILE] and got["problems"].get("other") == 1
+
+
+def test_one_malformed_claim_costs_only_its_own_profile():
+    answers = lists() + [listed(OTHER, "documents", [doc(21)]), listed(OTHER, "claims", ["x"])]
+    found = site.collect_documents(Page(answers))
+    assert {d["profile_id"] for d in found} == {PROFILE}
+
+
+def test_a_shorter_retry_never_replaces_the_fullest_answer():
+    answers = [listed(PROFILE, "documents", [doc(1)], headers={"x-total-count": "1"}),
+               listed(PROFILE, "documents", [], headers={"x-total-count": "1"}),
+               listed(PROFILE, "claims", [])]
+    got = site.read_listing(Page(answers))
+    assert len(got["profiles"][0]["documents"]) == 1 and got["problems"].get("doubt")
+
+
+def test_the_sign_in_stop_keeps_the_guard_while_a_document_is_still_open(tmp_path):
+    app = make_app(tmp_path)
+    page = Stuck(DOCUMENT_PAGE)
+    site.block_writes(page)
+    app._work_page, app._cdp_mode, app._keep_tab = page, True, True
+    app.close()
+    assert page.routes and ("unroute", False) not in page.events
+
+
+def test_an_unknown_kind_leaves_only_counts_in_the_shared_file(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, "--discover")
+    odd = {**doc(7, kind="June May.pdf"), "name": "Leistungsabrechnung"}
+    monkeypatch.setattr(app, "page", lambda: Page(lists(DOCUMENTS + [odd])))
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    app.cmd_discover()
+    with pytest.raises(SystemExit):
+        app._finish_listing()
+    said = capsys.readouterr().out
+    assert "June May.pdf" in said and "in your own words" in said      # on the person's screen
+    kept = next(app.paths.diagnostics.glob("*fail*.json")).read_text(encoding="utf-8").lower()
+    assert "june" not in kept and "may" not in kept.replace("maybe", "")
+    assert app._kind_counts() == {"kinds": 1, "documents": 1, "named_as_pdf": 1}
+
+
+def test_the_end_message_names_the_file_only_when_this_run_wrote_one_for_the_list(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, "--discover")
+    odd = {**doc(7, kind="x.pdf"), "name": "Leistungsabrechnung"}
+    monkeypatch.setattr(app, "page", lambda: Page(lists(DOCUMENTS + [odd])))
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    app.cmd_discover()
+    app.stats["failure_files"] = 1                    # an earlier failure this run took the one file
+    with pytest.raises(SystemExit):
+        app._finish_listing()
+    said = capsys.readouterr().out
+    assert "attach the file" not in said and "Make the report" in said
 
 
 def test_a_request_for_a_page_still_open_keeps_the_wait_going_and_is_heard():

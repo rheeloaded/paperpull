@@ -53,7 +53,7 @@ from paperpull_core import browser as browser_launcher
 import ottonova_site as site
 from paperpull_core.models import State
 from paperpull_core.keys import account_component as _account_component
-from paperpull_core.words import shape_label, shape_tree, words_for, write_shaped
+from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, SETTLEMENT_INDEX_COLUMNS,
                      JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
@@ -136,7 +136,8 @@ LIST_NOTES = {
     "slow": "{n} request(s) for a list were still waiting after 15 seconds, so more may be missing.",
     "pages": "ottonova showed signs of more than one part of a list, or gave different answers, {n} time(s), so the list may be longer than what came.",
     "other": "{n} list(s) were not what this app expects and were not read.",
-    "doubt": "{n} document(s) were listed under two people. The first record was kept as it was.",
+    "doubt": "{n} list(s) were answered more than once and differently. The fullest answer was kept.",
+    "late": "{n} person(s) seen on an earlier run did not show up this time. A family member the page starts loading late is not waited for, so open the Documents page, wait until every person has loaded, and list again.",
 }
 
 
@@ -151,7 +152,7 @@ class Document:
     def __init__(self, title="", category="", summary="", date="", period="",
                  href="", row_index=-1, confidence="", account="",
                  date_text="", document_id="", order_number="",
-                 kind_words="", profile_id="", claims=None, **kw):
+                 kind_words="", profile_id="", claims=None, by_profile=False, **kw):
         self.title = title
         self.account = account
         self.category = category
@@ -163,6 +164,10 @@ class Document:
         self.order_number = order_number    # the settlement's own number
         self.kind_words = kind_words        # settlement, correction or cancellation
         self.profile_id = profile_id
+        # Set for the second profile an id is seen under, whose record then has
+        # its own key. The first keeps the key it always had, so what was
+        # downloaded before is not downloaded again.
+        self.by_profile = bool(by_profile)
         self.claims = claims or []
         # Sticky "was successfully downloaded at least once" marker. Once set,
         # the document is never re-downloaded even if you delete the PDF (e.g.
@@ -191,6 +196,8 @@ class Document:
         # sanitize_component turns a blank into a word, so a blank is left alone.
         acct = _account_component(sanitize_component(self.account)) if self.account else ""
         ident = self.document_id or f"{self.date}:{sanitize_component(self.title)[:60]}"
+        if self.by_profile and self.profile_id:
+            ident = f"{self.profile_id}:{ident}"
         return f"{self.category}:{acct + ':' if acct else ''}{ident}"
 
     def to_dict(self) -> dict:
@@ -318,7 +325,8 @@ class App:
                 if getattr(self, "_keep_tab", False):
                     # The person is to sign in in this very tab, so it is not
                     # closed, only taken off any document.
-                    site.leave_document(page)
+                    # Routes are lifted only after this says it left.
+                    guard_stays = not site.leave_document(page)
                 else:
                     if self._cdp_mode and tabs.is_own(page):
                         # A tab this run opened is closed with the guard still on.
@@ -495,12 +503,13 @@ class App:
                        href=site.document_url(d.get("profile_id", ""),
                                               d.get("document_id", "")))
         known = self.discovery.get(doc.key)
+        if known is not None and (known.get("profile_id") or "") not in ("", doc.profile_id):
+            # The same id under another profile is another record, with its own
+            # key, its own claims and its own file.
+            doc.by_profile = True
+            known = self.discovery.get(doc.key)
+        self._confirmed.add(doc.key)
         if known is not None:
-            if (known.get("profile_id") or "") != doc.profile_id:
-                # Known under another profile. The first record stays as it
-                # was, its claims too, and the doubt is counted.
-                self._list_problems["doubt"] = self._list_problems.get("doubt", 0) + 1
-                return 0
             # A claim can be answered or restated later than it was first seen.
             self.discovery.update(doc.key, {"claims": doc.claims}, save=False)
             return 0
@@ -523,12 +532,20 @@ class App:
             page, keep=scope.period_filter(self.args, self.config), config=self.config,
             report=seen))
         self._list_problems = dict(seen.get("problems") or {})
+        self._confirmed = set()
+        self._listed_this_run = True
         self.stats["unrecognized_types"] = seen.get("unrecognized", 0)
         self._unknown_kinds = dict(seen.get("types") or {})
         n_new = 0
         for d in raw:
             n_new += self._record_document(d)
         self.discovery.save()
+        ever = {v.get("profile_id") for v in self.discovery.data.values()
+                if isinstance(v, dict) and v.get("profile_id")}
+        now = {self.discovery.data[k].get("profile_id") for k in self._confirmed
+               if isinstance(self.discovery.data.get(k), dict)}
+        if len(ever) > 1 and ever - now:
+            self._list_problems["late"] = len(ever - now)
         if self._list_whole():
             listing.read_whole(self)
         # Otherwise the listing stays noted as one that did not end whole, and
@@ -541,20 +558,20 @@ class App:
         return n_new
 
     _list_problems: dict = {}
+    _confirmed: set = set()
+    _listed_this_run: bool = False
     _unknown_kinds: dict = {}
 
     def _list_whole(self) -> bool:
         return not self._list_problems and not self.stats.get("unrecognized_types")
 
-    def _masked_kinds(self) -> dict:
-        """The unknown kinds, each through the shared word filter with its
-        digits masked, with a count. Only these ever leave the app's memory."""
-        words = words_for('ottonova', site)
-        out = {}
-        for name, n in self._unknown_kinds.items():
-            masked = shape_label(name, words)
-            out[masked] = out.get(masked, 0) + n
-        return out
+    def _kind_counts(self) -> dict:
+        """What may leave the app about the unknown kinds, only counts. No
+        label of any kind is kept, since a kind is the site's own text."""
+        return {"kinds": len(self._unknown_kinds),
+                "documents": sum(self._unknown_kinds.values()),
+                "named_as_pdf": sum(1 for k in self._unknown_kinds
+                                    if str(k).lower().endswith(".pdf"))}
 
     def _finish_listing(self) -> None:
         """The last words of a run whose list was not read whole, before any
@@ -568,17 +585,23 @@ class App:
         print("\nThe list was not read whole, so it is not counted as read. What was whole was taken.")
         for why, count in sorted(self._list_problems.items()):
             print("  - " + LIST_NOTES.get(why, LIST_NOTES["other"]).format(n=count))
-        kinds = self._masked_kinds()
         if n:
             print(f"  - {n} document(s) of a kind this app does not know were left.")
-            print("    The kinds, with their digits masked: " + ", ".join(
-                f"{name} ({count})" for name, count in sorted(kinds.items())))
+            # Only on this screen. Nothing of the kind goes into a file.
+            print("    On your screen only: " + ", ".join(
+                f"{name} ({count})" for name, count in sorted(self._unknown_kinds.items())))
+            print("    If that holds nothing personal, describe it in your own words in a new issue.")
         if self._list_problems or n:
             print("  Open the Documents page in the browser window, wait until it has loaded, and run")
-            print("  Pilot or Run All again. If it happens again, attach the file below to a new issue.")
+            print("  Pilot or Run All again.")
+        before = self.stats.get("failure_files", 0)
         self.write_failure("read the list", "the documents page gave no whole list", extra={
-            "unknown_kinds": kinds, "unknown_kind_count": n,
+            "unknown_kinds": self._kind_counts(),
             "problems": dict(self._list_problems)})
+        if self.stats.get("failure_files", 0) > before:
+            print("  If it happens again, attach the file above to a new issue.")
+        else:
+            print("  If it happens again, use Get help, Make the report.")
         raise listing.say_unread(self)
 
     def write_settlement_index(self) -> None:
@@ -626,6 +649,10 @@ class App:
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
+        if self._listed_this_run:
+            # Only what this run's list confirmed. A record of a profile that
+            # was not read this time waits for a run that reads it.
+            docs = [d for d in docs if d.key in self._confirmed]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
@@ -1029,7 +1056,7 @@ class App:
                 self._unknown_kinds = dict(found.get("types") or {})
                 info["list"] = {"profiles": found.get("profiles", 0),
                                 "unrecognized": found.get("unrecognized", 0),
-                                "unknown_kinds": self._masked_kinds(),
+                                "unknown_kinds": self._kind_counts(),
                                 "problems": dict(found.get("problems") or {})}
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
