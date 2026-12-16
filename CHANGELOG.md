@@ -16,8 +16,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   recording of one opened message. You sign in and open the Postfach.
   Nothing is pressed. The app loads that tab again and listens to the list
   AOK's own page asks for on api.aok.de, and takes it only when the answer
-  says it is the whole list. A message shown as read is asked for at the
-  address the recording shows, and each PDF attachment at its own
+  says it is the whole list. No message is ever opened, so none is marked
+  read: a message shown as read whose list entry holds its attachments is
+  taken, and each PDF attachment is asked for at its own
   address, built from its id, checked exactly and asked for once with the
   window's cookies, following no redirect. A document is known by its
   attachment's id. A message not shown as read waits until you open it, and

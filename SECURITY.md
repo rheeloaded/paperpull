@@ -150,15 +150,18 @@ The `.gitignore` already blocks all of the following. Do not override it.
     hosts. It listens to the one list call that page makes on
     `api.aok.de` and takes the list only when that answer says it is whole,
     which needs every key of the answer and of its paging object to be one
-    it knows. It asks `api.aok.de` with the window's cookies, for the detail
-    of an entry whose list entry carries a read mark it knows and says read
-    and for each PDF, only at an address it builds itself from a UUID,
-    `https` on `api.aok.de` exactly with no user, port or query, following
-    no redirect. An entry not shown as read is never asked for, since AOK
-    may mark a message read when it is. The answer is kept only as a whole
-    PDF, never over a file already there, with the same limits on its size
-    as comdirect's. AOK's own pages are trusted, and whether `api.aok.de`
-    accepts the window's cookies is unverified.
+    it knows, and no list call that started to be left unanswered. It never
+    opens a message, since AOK may mark one read when it is. It asks
+    `api.aok.de` with the window's cookies for each PDF only, at an address
+    it builds itself from a UUID, `https` on `api.aok.de` exactly with no
+    user, port or query, following no redirect, and only while the tab still
+    shows the exact address the list was read at. The answer is kept only as
+    a whole PDF, never over a file already there, with the same limits on its
+    size as comdirect's. When no AOK tab of the person's is open, Login sends
+    the tab the run opened itself to Meine AOK's sign-in page. That is the
+    site's own navigation, made the same way by every app's Login, and
+    where its redirects lead is the site's own. AOK's own pages are trusted,
+    and whether `api.aok.de` accepts the window's cookies is unverified.
     Besides those,
     an app may press a control it finds by a selector or by words written
     in the app, such as a session dialog's "Continue session", an

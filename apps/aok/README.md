@@ -22,13 +22,16 @@ one, is welcome. See [Help test it](#help-test-it-no-programming-needed).
    that a message is `GET /in-and-outbox/postbox-entries/<id>` there and a
    PDF `GET /in-and-outbox/attachments/<id>`, so the list is looked for at
    `/in-and-outbox/postbox-entries`.
-3. **Nothing is pressed.** For each message shown as read, the app asks
-   `api.aok.de` for the message's attachments (unless the list already
-   holds them), and for each PDF it asks once for the attachment at its own
-   address, built from its id alone, with the signed-in window's cookies,
-   following no redirect. The answer is kept only when it is a whole PDF.
-   It is then checked as a PDF, and a file that is not one goes to Manual
-   Review.
+3. **Nothing is pressed, and no message is opened.** Only a message
+   shown as read, whose list entry holds its attachments and nothing says
+   there are more, is taken. A message whose list entry has no attachments,
+   or says there may be more, is left and counted as needing its own page,
+   which this version does not open. For each PDF the app asks once for the
+   attachment at its own address, built from its id alone, with the
+   signed-in window's cookies, following no redirect. The answer starts as
+   a PDF and is checked after saving: it is kept only when it starts and
+   ends like a PDF, and is then checked as a PDF, and a file that is not
+   one goes to Manual Review.
 4. A document saved once is never downloaded again, even if you delete the
    file. A document is known by its attachment's id.
 5. Where the files go. By default under the output folder, in
@@ -61,16 +64,20 @@ How it stops rather than guess:
   further page, or one page. An answer that says none of those, or says
   there is more, stops the list as `list_not_known_whole` or
   `further_page_shown`, and nothing is recorded.
-- **Unread.** Opening a message at AOK may mark it read, and asking for its
-  detail may too. A message is asked for only when its list entry carries a read mark
-  the app knows by name (`readAt`, `read`, `isRead` or `unread`, `isUnread`)
-  and every such mark says read, and no other key of the entry looks like a mark (a name with read, seen, new, status, state, viewed or opened in it, `canRead` or `readStatus` say). Such an entry is left alone, counted as unclear, and never asked about. An entry with none waits until you open it at AOK, is
-  counted, and is neither done nor failed. A list that carries no read mark
-  at all stops, as `read_state_unknown`, since read is then not proven.
-- **Paging in headers.** A `Link` header with a next page, or any paging header (total, page, cursor, range and the like) that does not prove the single page, stops the list. `X-Total-Pages: 1` is fine.
+- **Unread.** Opening a message at AOK may mark it read, so this version
+  never opens one. A message is taken only when its list entry carries a
+  read mark the app knows by name (`readAt` as a real, plausible date,
+  `read`, `isRead`, or `unread`, `isUnread`), every such mark says read, and
+  no other key anywhere in the entry looks like a mark (a name with read,
+  seen, new, status, state, viewed or opened in it, `canRead`,
+  `flags.unread` or `readStatus` say). Such an entry is left, counted as
+  unclear. An entry shown as unread waits until you open it at AOK. A value
+  the app does not read, `"Y"`, `"N"` or a date that is not one, stops the
+  list as `read_state_unknown`, as does a list with no read mark at all.
+- **Paging in headers.** A `Link` header with a next page, or any paging header (total, page, cursor, range, more, continuation, token and the like) that does not prove the single page, stops the list. `X-Total-Pages: 1` is fine. A page count proves one page only when it is exactly 1.
 - **One list.** A Postfach that makes more than one list call, the inbox
   and the sent items say, stops the list as `several_lists`. A page that
-  makes none stops as `list_not_heard`. The calls are counted again after the last message was asked about, so a second list that came meanwhile stops it too.
+  makes none stops as `list_not_heard`. A list call that started and has not answered after a short wait stops the list too, and the calls are counted again before anything is kept.
 - **A page that moved.** A tab that is not the Postfach, shows a dialog, or
   does not end where it began when loaded again stops the run. While the list
   is read, the tab's own page loads are held to plain GETs on `meine.aok.de`
@@ -88,8 +95,13 @@ How it stops rather than guess:
   redirect is never followed. A 429 stops the run. An answer that is a page
   or not a whole PDF stops it.
 - **No two alike.** Two entries or two attachments with one id stop the list.
-- **Only PDFs.** An attachment that is not a PDF by its content type is
-  left, and counted.
+- **A page that changed.** What was read is bound to the exact address the
+  tab showed, query included. Before each PDF the tab must still show it,
+  or the run stops.
+- **Only PDFs.** An attachment whose content type is positively something
+  else (an image, text, an archive, an Office or OpenDocument file by its
+  exact type) is left, and counted. Any other is asked for and kept only
+  when it is a whole PDF.
 
 **Not covered.** AOK's own pages and scripts are trusted not to act against
 you. Playwright holds the whole of an answer before the 100 MB limit is
@@ -97,8 +109,7 @@ checked, which keeps a larger one out of PaperPull, not out of Playwright's
 memory. A file another program writes at the same name while the document is
 asked for can be replaced, as with every app's saving. Whether `api.aok.de`
 accepts the window's cookies, or needs something only AOK's own page holds,
-is not known. Whether asking for a message's detail marks it read is not
-known.
+is not known.
 
 ## Help test it, no programming needed
 
@@ -115,14 +126,16 @@ known.
 3. Open the **Postfach** in that window, on the inbox, and leave it there.
    Open any message you want taken first, so it shows as read. If a run
    starts before you have opened the Postfach, it stops harmlessly and
-   records nothing. Open the Postfach and press **Get new documents**.
+   records nothing. **Do not press Get new documents yet.**
 4. In PaperPull, open **More**, then **Get help**, and press **Make the
-   report**. It writes `Diagnostics/diagnose-documents.json` and a
-   `survey-diagnose-*.json` beside it. It loads your Postfach tab once more
-   and listens to the page, and writes counts, yes or no and PaperPull's own
-   fixed words only, no text from your account.
-5. Then run **Try the newest few first**. Open each PDF it saved and check
-   it is the document you expect.
+   report** (Diagnose). It writes `Diagnostics/diagnose-documents.json` and
+   a `survey-diagnose-*.json` beside it. It loads your Postfach tab once
+   more and listens to the page, and writes counts, yes or no and
+   PaperPull's own fixed words only, no text from your account. On a
+   sign-in or code page it loads nothing.
+5. Then run **Try the newest few first** (Pilot). Open each PDF it saved
+   and check it is the document you expect. Only after that, press **Get
+   new documents**.
 6. Attach **only the Diagnose files and any `failure-*.json`** to
    [issue #303](https://github.com/rheeloaded/paperpull/issues/303). Never
    attach a PDF, the run's own output or summary, or anything else from the
@@ -135,7 +148,7 @@ What the first run will tell us:
   entries it holds, whether it says it is whole and how, and how many show
   as read (Diagnose);
 - how many attachments are PDFs (Diagnose);
-- whether `api.aok.de` answers the detail and the PDF with the window's
+- whether `api.aok.de` answers the PDF with the window's
   cookies, and if not, which check stopped the run (the failure file);
 - whether one sign-in shows family members' documents too, and whether the
   inbox is the only list.

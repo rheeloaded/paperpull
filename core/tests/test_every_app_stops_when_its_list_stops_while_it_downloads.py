@@ -361,6 +361,10 @@ LIST_STOPS = {
 # and why. Continue carries on from them once the person has done what the
 # stop asked, or they are one document's.
 NOT_A_LIST = {
+    ("aok", "DownloadStopped"):
+        "a refusal, a rate limit, a moved tab or an answer that is no PDF, while one "
+        "document is asked for at its own address. The list was read whole before and is "
+        "left as it was, and the run stops with that reason",
     ("nwnatural", "BillsRefused"):
         "bills refused one after another, each weighed against a list that still "
         "reads whole, which the person looks at before Continue",

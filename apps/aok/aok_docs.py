@@ -415,6 +415,9 @@ class App:
         except site.ListStopped as error:
             self._stop_listing(error)
         left = site.left_aside()
+        if left.get("own_page") and not quiet:
+            print(f"  {left['own_page']} document(s) are only on a message's own page, which "
+                  "this version does not open, so they are left.")
         if left["unread"]:
             log.info("rows shown as unread are left out of the list until they are opened")
         if left["unread"] and not quiet:
@@ -540,6 +543,12 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
+            except site.DownloadStopped as error:
+                # A refusal or a moved tab while the documents are taken. It
+                # stops the run with its own reason and leaves the listing as
+                # it was, whole or not, since the list was not what stopped.
+                raise pressing.Stop("download the document", error.guard, [str(error)],
+                                    facts=dict(site.shape_facts(), **{error.guard: True}))
             except site.ListStopped as error:
                 self._stop_listing(error)
             except Exception as e:
@@ -911,27 +920,33 @@ class App:
             # The page the person left open, as counts and yes or no only.
             # Nothing is followed or pressed (aok_site.survey).
             info["survey"] = site.survey(page)
-            try:
-                # The kinds and years a run asks for, from the same config and
-                # command line, so a report lists what a run lists
-                # (test_every_diagnose_lists_as_its_discover_does).
-                # Of the kinds the config wants, as Discover records them.
-                listed = site.collect_documents(
-                    page, keep=scope.period_filter(self.args, self.config),
-                    config=self.config)
-                # Named first, so the census of what the core reads can run
-                # the reader on a sign-in page.
-                listed = [d for d in listed if self._kind(d) is not None]
-                info["collected"] = len(listed)
-            except Exception as e:
-                # A count of none, and the error under a key of its own, so a
-                # report made on a sign-in page reads as one that collected
-                # nothing (test_diagnose_counts_what_it_collected).
+            if info["challenge"] or info["signed_out"]:
+                # A sign-in or a code asked for is recognized, so the page is
+                # never loaded again and nothing is collected: loading it may
+                # send another code and spoil the one being entered.
                 info["collected"] = 0
-                info["collect_error"] = type(e).__name__
-                if isinstance(e, site.ListStopped):
-                    # The guard that would stop a run here, its own word.
-                    info["collect_guard"] = {e.guard: True}
+                info["collect_skipped"] = True
+            else:
+                try:
+                    # The kinds and years a run asks for, from the same config
+                    # and command line, so a report lists what a run lists
+                    # (test_every_diagnose_lists_as_its_discover_does).
+                    listed = site.collect_documents(
+                        page, keep=scope.period_filter(self.args, self.config),
+                        config=self.config)
+                    # Named first, so the census of what the core reads can
+                    # run the reader on a sign-in page.
+                    listed = [d for d in listed if self._kind(d) is not None]
+                    info["collected"] = len(listed)
+                except Exception as e:
+                    # A count of none, and the error under a key of its own,
+                    # so a report made on a sign-in page reads as one that
+                    # collected nothing (test_diagnose_counts_what_it_collected).
+                    info["collected"] = 0
+                    info["collect_error"] = type(e).__name__
+                    if isinstance(e, site.ListStopped):
+                        # The guard that would stop a run here, its own word.
+                        info["collect_guard"] = {e.guard: True}
             try:
                 # Numbers and yes or no only, about the open page and what the
                 # read of the list just above found, so a second round sees
