@@ -1739,7 +1739,8 @@ def test_an_attachment_that_describes_its_own_download_is_left(extra):
 
 
 @pytest.mark.parametrize("extra", [{"securityClassification": "CONFIDENTIAL"}, {"download": {}},
-                                   {"downloadable": "yes"}])
+                                   {"downloadable": "yes"},
+                                   {"recipient": {"postalAddress": "Musterweg 1"}}])
 def test_a_key_that_only_holds_such_letters_is_no_address(extra):
     item = dict(attachment(1), **extra)
     assert len(site.list_documents(Page(answers=[served_list(entry(1, attachments=[item]))]))) == 1
@@ -1751,6 +1752,9 @@ def test_a_key_that_only_holds_such_letters_is_no_address(extra):
     "<p>" + "Brief " * 5000 + "</p><p>Bitte geben Sie Ihre TAN ein</p><input type='text'>",
     "<h1>Wir haben Ihnen eine TAN per SMS geschickt</h1><main><form><p><label>Bestätigungsnummer "
     "<input type='text' inputmode='numeric'></label></p></form></main>",
+    "<h1>Wir haben Ihnen eine TAN per SMS geschickt</h1><main><form><p>"
+    + "<input type='text' pattern='[0-9]' maxlength='1'>" * 6 + "</p></form></main>",
+    "<main><form><p>" + "<input type='text' maxlength='1'>" * 6 + "</p></form></main>",
 ])
 def test_a_code_prompt_after_a_long_inbox_is_still_a_challenge(html):
     assert _real_page_says(html)
@@ -1758,6 +1762,7 @@ def test_a_code_prompt_after_a_long_inbox_is_still_a_challenge(html):
 
 @pytest.mark.parametrize("field", [
     '<input type="text" placeholder="Nachrichten suchen">',
+    '<label>Von <input type="text" maxlength="10"></label>',
     '<label>Suche <input type="text"></label>', '<input type="text" name="filter">',
     '<input type="text" placeholder="Notiz">'])
 def test_a_message_about_a_tan_beside_a_text_field_is_no_challenge(field):
@@ -1789,3 +1794,15 @@ def test_a_refused_list_answer_is_named_by_its_status_when_a_retry_still_waits()
     stops(page, "list_not_known_whole")
     facts = site.shape_facts()
     assert facts["list_calls_pending"] == 1 and facts["list_status"] == 403
+
+
+def test_the_first_refusal_is_kept_and_a_partial_answer_keeps_its_shape():
+    part = Resp(LIST_URL, listing(entry(1, attachments=[attachment(1)])), status=206)
+    site._facts.clear()
+    page = Page()
+    site._remember_finished(page, [Resp(LIST_URL, {}, status=403), Resp(LIST_URL, {}, status=503)])
+    assert site.shape_facts()["list_status"] == 403
+    site._facts.clear()
+    site._remember_finished(page, [part])
+    facts = site.shape_facts()
+    assert facts["list_status"] == 206 and facts["list_body_shape"]["key_content"] == "list"

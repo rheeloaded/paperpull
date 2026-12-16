@@ -326,6 +326,8 @@ _CODE_JS = r"""() => {
        (i.labels && i.labels[0] ? i.labels[0].innerText : '')].join(' '))
       || word.test([i.placeholder, i.getAttribute('aria-label')].join(' ')));
   if (!fields.length) return '';
+  // One box for each digit is how a code is asked for, whatever the words say.
+  if (fields.filter(i => i.maxLength === 1).length >= 4) return 'one box for each digit';
   const named = i => [i.placeholder, i.getAttribute('aria-label'), i.title,
     (i.labels && i.labels[0] ? i.labels[0].innerText : ''),
     (i.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => {
@@ -341,7 +343,7 @@ _CODE_JS = r"""() => {
   // A number or telephone field is seldom anything else, so beside one the words alone are enough.
   const digits = fields.some(i => ['number', 'tel'].includes((i.getAttribute('type') || '').toLowerCase())
     || ['numeric', 'tel', 'decimal'].includes((i.getAttribute('inputmode') || '').toLowerCase())
-    || (i.maxLength >= 4 && i.maxLength <= 10));
+    || /^\^?(\[0-9\]|\\d)/.test(i.getAttribute('pattern') || ''));
   if (asks.test(text) || (digits && word.test(text)) || fields.some(i => word.test(named(i)) || word.test(near(i))))
     return 'code word and a field';
   return '';
@@ -975,14 +977,16 @@ def _subject(entry: dict) -> str:
 
 
 _ADDRESS_WORDS = ("url", "href", "link")
-_ADDRESS_TEXT_WORDS = ("uri", "path", "location", "download", "endpoint", "address")
+_ADDRESS_TEXT_WORDS = ("uri", "path", "location", "download", "endpoint")
 
 
 def _names_an_address(key) -> bool:
     """Whether a part of the key ends with one of the words, as downloadUri
     and filePath do and securityClassification does not."""
     parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", str(key))
-    return any(part.lower().endswith(_ADDRESS_TEXT_WORDS) for part in parts)
+    whole = str(key).lower()
+    return (any(part.lower().endswith(_ADDRESS_TEXT_WORDS) for part in parts)
+            or ("download" in whole and "address" in whole))
 
 
 def _looks_like_address(key) -> bool:
@@ -1268,9 +1272,10 @@ def _remember_finished(page, heard) -> None:
     _facts["list_answers"] = len(heard)
     for number, answer in enumerate([h for h in heard if _finished(page, h)][:3]):
         try:
-            # One that was refused says so by its status, and no later one hides it.
+            # The first one refused says so by its status, and no later one hides it.
             if answer.status != 200:
-                _facts["list_status"] = answer.status
+                _facts.setdefault("list_status", answer.status)
+            if answer.status >= 300:
                 continue
             _remember_body(intake.json_of(answer), _SHAPE_NAMES[number])
         except Exception:
