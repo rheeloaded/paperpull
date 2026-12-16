@@ -297,7 +297,7 @@ class App:
     def _stop_listing(self, error: site.ListStopped) -> None:
         # The guard, the app's own word for the check that stopped it.
         self.write_failure("read the documents list", "the list stopped partway",
-                           extra={error.guard: True})
+                           extra=dict(site.shape_facts(), **{error.guard: True}))
         listing.read_again_stopped(self, str(error))
 
     # -- commands ----------------------------------------------------------
@@ -443,6 +443,18 @@ class App:
         limit = limit if limit is not None else self.args.max_docs
         # A limit of none or less is no limit.
         return docs[:limit] if limit and limit > 0 else docs
+
+    def _eligible(self, docs: List[Document]) -> List[Document]:
+        """Of these, the documents the list read in this run shows as read.
+        A saved one that is unread, gone or not clear now is left, counted,
+        and never takes a Pilot's place."""
+        shown = site.shown_read()
+        if shown is None:
+            return []
+        kept = [d for d in docs if (d.document_id or "").lower() in shown]
+        if len(kept) < len(docs):
+            self.stats["left_unread"] = self.stats.get("left_unread", 0) + len(docs) - len(kept)
+        return kept
 
     def _leave_by_hand(self, doc: Document) -> None:
         """A document whose title reads like an account action, left for the
@@ -676,7 +688,8 @@ class App:
         # Documents already saved are passed before the count is taken, so
         # one AOK replaced under an older one's title and date is
         # reached.
-        docs = [d for d in self._select(limit=0) if not self._already_done(d)][:limit]
+        docs = [d for d in self._eligible(self._select(limit=0))
+                if not self._already_done(d)][:limit]
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
@@ -695,8 +708,8 @@ class App:
             unlisted = now.count(State.NO_LONGER_LISTED.value)
             failed = now.count(State.FAILED.value)
             room = min(limit - (len(docs) - unlisted - failed), cap - (len(docs) - unlisted))
-            more = [d for d in self._select(limit=0) if not self._already_done(d)
-                    and d.key not in taken][:max(0, room)]
+            more = [d for d in self._eligible(self._select(limit=0))
+                    if not self._already_done(d) and d.key not in taken][:max(0, room)]
             if not more:
                 break
             self.process(more)
