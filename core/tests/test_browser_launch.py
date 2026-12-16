@@ -106,6 +106,22 @@ def test_the_port_and_url_reach_the_browser(monkeypatch, tmp_path, no_waiting):
     assert seen["args"][-2:] == ["--", "https://bank.example/signin"]
 
 
+def test_the_launch_keeps_extensions_and_its_other_flags(monkeypatch, tmp_path, no_waiting):
+    """A password manager an account's person installs in its own window
+    (#342) needs the sign-in launch to leave extensions on, and the launch
+    is otherwise as it was."""
+    monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
+    seen = {}
+    monkeypatch.setattr(browser.subprocess, "Popen",
+                        lambda cmd, **_k: (seen.setdefault("args", cmd), _EndedProcess())[1])
+    browser._launch("edge.exe", browser.EDGE, tmp_path / "p", "9231", "https://bank.example/signin")
+    assert seen["args"] == ["edge.exe", "--user-data-dir=%s" % (tmp_path / "p").resolve(),
+                            "--remote-debugging-port=9231", "--no-first-run",
+                            "--no-default-browser-check", "--", "https://bank.example/signin"]
+    names = {a.split("=")[0] for a in seen["args"]}
+    assert not names & {"--disable-extensions", "--load-extension", "--disable-extensions-except"}
+
+
 # -- the address is never read as a switch ---------------------------------------
 #
 # The address is the last thing on the browser's command line, and Chromium

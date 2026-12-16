@@ -9,6 +9,23 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **A guide to setting up a password manager in one account's sign-in
+  window (#342).** Set up a password manager, under an account's More menu
+  and in Settings, Sign-in browser, names the provider and account and says
+  plainly what the risk is. It warns that a manager in a window or browser
+  profile two accounts share reaches both, and that PaperPull cannot check
+  that here. Its steps appear only after you accept the risk for that
+  account, and they include confirming the account before and after you
+  sign in, and an Open sign-in window button that opens the same window
+  as Get help does, with nothing started after it. It asks again each time
+  it opens and stores nothing about your consent or any password manager
+  in your settings, logs or history exports. Opening the window is
+  recorded in the run history like any other sign-in. It names no
+  particular manager and is not on PaperPull Server. The README now
+  describes the risk specifically, in place of calling it low.
+
 ## [0.78.0] - 2026-12-15
 
 Windows builds are signed again, now with PaperPull's new code signing
