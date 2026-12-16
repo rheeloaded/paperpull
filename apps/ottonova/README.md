@@ -62,20 +62,25 @@ Nothing is clicked and no request is made by the app. While it drives the tab:
   them is not, and a tab sent to any other site, by its first address or by a
   redirect on the way, is never read. The run stops as a signed-out session
   and keeps nothing the page was answered before it left;
-- a list is taken only when it is whole: the site's answer does not say there
-  is a next page or more records than it holds, no part of a list is asked
-  for separately, and no two answers to one list differ. After the first
-  answers the app keeps listening until nothing new has come for 3 seconds
-  (15 seconds at the most), so a family member's list that loads late is
-  heard, and an answer later than that is not. Each profile's documents are
-  paired with its own claims, and a profile with only one of the two lists
-  stops the run. Otherwise nothing is recorded and the run says in plain
-  words what happened;
-- a document from the insurer of a kind this app does not know is never
-  skipped quietly. The settlements it does know are taken, the list is not
-  counted as read whole, and the run ends by naming the unknown kinds and how
-  many documents of each were left, on your own screen only (the failure file
-  holds a count). Tell us a kind in an issue if it is a settlement;
+- every profile whose documents and claims both arrived is read and
+  downloaded, each profile's documents paired only with its own claims.
+  Anything else, a profile with only one of its two lists, an error answer,
+  a request still open after the wait, a sign of more pages (a next link, a
+  total that differs, a page count above one, a request for another part, two
+  differing answers), a document seen under two profiles, or a document of a
+  kind this app does not know, never stops what is complete. It means the
+  list is not counted as read whole, and the run ends by saying which of these
+  happened and that a run that lists again is needed (Get new documents, never
+  Resume). The run stops outright only for a session that ended, a tab that
+  left ottonova, or no complete profile at all;
+- after the first answers the app keeps listening until nothing new has come
+  for 3 seconds and no request for a list is still open (15 seconds at the
+  most), so a family member's list that loads late is heard, and an answer
+  later than that is not;
+- a document of a kind this app does not know is named only as the shared
+  word filter shows it, with its digits masked, on your screen and in the
+  failure or Diagnose file with a count. Attach that file to a new issue and
+  we will say whether the kind is a settlement. Do not paste the kind itself;
 - the web app's own sign-in can send the first tab through ottonova's
   sign-in service and back to ottonova. That is the site's own sign-in and the
   app does not mind it. While the app waits for you to sign in or clear a

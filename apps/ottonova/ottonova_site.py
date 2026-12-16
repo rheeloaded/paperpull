@@ -477,7 +477,7 @@ def settlements(documents: List[dict], report: Optional[dict] = None) -> List[di
             if not known:
                 continue
         elif not known:
-            if kind in OUT_OF_SCOPE_TYPES:
+            if isinstance(kind, str) and kind in OUT_OF_SCOPE_TYPES:
                 continue
             left = True
         else:
@@ -613,48 +613,101 @@ def _asks_for_a_part(query: str) -> bool:
 
 # How long the page is listened to after the answers it needs, for the ones
 # that come late, a dependent's list or a further page. It stops once nothing
-# new has come for the quiet time, and in any case at the most. An answer
-# later than that is not heard, and the list is then taken as it stood.
+# new has come for the quiet time and no request for a list is still open, and
+# in any case at the most. A request still open then, or an answer later than
+# that, is not waited for, and the list is then not called whole.
 QUIET_MS = 3000
+# What the last collect_documents found beside the settlements, for a caller
+# that asks nothing more of it (Diagnose).
+LAST_LISTING: Dict[str, object] = {}
 MOST_MS = 15000
+
+
+def _list_of(url: str):
+    """(name, profile, query) for the address of a documents or claims list,
+    or None."""
+    parts = urlsplit(url or "")
+    for name, pattern in (("documents", _DOCUMENTS_PATH), ("claims", _CLAIMS_PATH)):
+        match = pattern.search(parts.path)
+        if match:
+            return name, match.group(1), parts.query
+    return None
 
 
 def read_listing(page, timeout_ms: int = 45000) -> dict:
     """Open the documents page and keep what it was answered. Returns
-    {"profiles": [{profile_id, documents, claims}, ...]}, a documents list and
-    a claims list for each profile the page asked about, each address naming
-    its own profile. Nothing is returned for a list that may be partial or
-    mixed, or after the tab left the site. Any further request for a part of a
-    list, or a second answer that differs from the first, makes the list not
-    whole, since the parts are not combined here."""
+    {"profiles": [{profile_id, documents, claims}, ...], "problems": {...}}.
+
+    Every profile whose documents and claims both arrived is returned, each
+    address naming its own profile. Anything else, a profile with one list, a
+    failed answer, a request still open, a sign of more pages, is counted in
+    `problems` and never stops what is complete. Only a tab that left the
+    site, a session that ended, or no complete profile at all raises."""
     answers: Dict[str, list] = {"documents": [], "claims": []}
     refused = []
-    parted = []
+    problems: Dict[str, int] = {}
+    good = set()            # (profile, list) that answered 200 without a query
+    failed = set()          # (profile, list) that failed and has not answered since
+    pending: Dict[int, tuple] = {}
+    parted = [0]
     heard = [0]
+
+    def asked(request):
+        try:
+            url = request.url
+            if not is_safe_url(url) or request.method != "GET":
+                return
+            found = _list_of(url)
+            if not found:
+                return
+            name, profile, query = found
+            if query and not _asks_for_a_part(query):
+                return      # asked another way of the same list
+            if query:
+                parted[0] += 1
+            pending[id(request)] = (profile, name)
+            heard[0] += 1
+        except Exception:
+            pass
+
+    def lost(request):
+        try:
+            mine = pending.pop(id(request), None)
+            if mine and mine not in good:
+                failed.add(mine)
+        except Exception:
+            pass
 
     def watch(response):
         try:
             url = response.url
-            parts = urlsplit(url)
             if not is_safe_url(url) or response.request.method != "GET":
                 return
-            for name, pattern in (("documents", _DOCUMENTS_PATH), ("claims", _CLAIMS_PATH)):
-                match = pattern.search(parts.path)
-                if match:
-                    if parts.query and _asks_for_a_part(parts.query):
-                        parted.append(name)
-                        heard[0] += 1
-                    elif parts.query:
-                        return      # asked another way of the same list
-                    elif response.status == 200:
-                        answers[name].append((match.group(1), response))
-                        heard[0] += 1
-                    else:
-                        refused.append(response.status)
+            found = _list_of(url)
+            if not found:
+                return
+            name, profile, query = found
+            pending.pop(id(response.request), None)
+            if query and _asks_for_a_part(query):
+                parted[0] += 1
+                heard[0] += 1
+            elif query:
+                return      # asked another way of the same list
+            elif response.status == 200:
+                answers[name].append((profile, response))
+                good.add((profile, name))
+                failed.discard((profile, name))
+                heard[0] += 1
+            else:
+                refused.append(response.status)
+                if (profile, name) not in good:
+                    failed.add((profile, name))
         except Exception:
             pass
 
     with Strays(page) as strays:
+        page.on("request", asked)
+        page.on("requestfailed", lost)
         page.on("response", watch)
         try:
             page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
@@ -662,7 +715,7 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
             last = heard[0]
             while waited < timeout_ms and not strays.left():
                 paired = bool(answers["documents"] and answers["claims"])
-                if paired and (quiet >= QUIET_MS or since >= MOST_MS):
+                if paired and (since >= MOST_MS or (quiet >= QUIET_MS and not pending)):
                     break
                 page.wait_for_timeout(250)
                 waited += 250
@@ -676,50 +729,87 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
             if not strays.left():
                 raise
         finally:
-            page.remove_listener("response", watch)
+            for event, fn in (("response", watch), ("requestfailed", lost), ("request", asked)):
+                try:
+                    page.remove_listener(event, fn)
+                except Exception:
+                    pass
         if strays.left():
             # Nothing it was answered is kept, and the page is not read.
             raise SessionExpired("the tab was sent to another site")
-    if not (answers["documents"] and answers["claims"]):
+    if not (answers["documents"] or answers["claims"]):
         # A session that has ended is sent off the documents page.
         here = urlsplit(page.url or "").path
         if (looks_signed_out(page) or not here.startswith("/web-app/document")
                 or 401 in refused or 403 in refused):
             raise SessionExpired("signed out")
-        raise ListUnread("the documents page did not answer with both lists", "slow")
-    if parted:
-        raise ListUnread("the page asked for another part of a list", "pages")
+        if not failed:
+            raise ListUnread("the documents page answered with neither list", "slow")
+    if 401 in refused or 403 in refused:
+        if not (answers["documents"] and answers["claims"]):
+            raise SessionExpired("signed out")
+
+    def count(why, n=1):
+        problems[why] = problems.get(why, 0) + n
+
     ids = {name: {p for p, _ in answers[name]} for name in answers}
-    if ids["documents"] != ids["claims"]:
-        raise ListUnread("a profile had one of its two lists and not the other", "profiles")
+    complete = ids["documents"] & ids["claims"]
+    unpaired = (ids["documents"] | ids["claims"]) - complete
+    if unpaired:
+        count("profiles", len(unpaired))
+    broken = {p for p, _ in failed}
+    if broken:
+        count("failed", len(broken))
+        complete -= broken
+    if pending:
+        count("slow", len(pending))
+    if parted[0]:
+        count("pages", parted[0])
     profiles = []
-    for profile in sorted(ids["documents"]):
+    for profile in sorted(complete):
         one = {"profile_id": profile}
+        usable = True
         for name in ("documents", "claims"):
             mine = [r for p, r in answers[name] if p == profile]
             bodies = [intake.json_of(r) for r in mine]
             if any(not isinstance(b, list) for b in bodies):
-                raise ListUnread("a list was answered with something other than a list")
+                count("other")
+                usable = False
+                break
             if any(b != bodies[0] for b in bodies):
-                raise ListUnread("a list was answered twice, differently", "pages")
-            if not _whole(getattr(mine[-1], "headers", None), len(bodies[0])):
-                raise ListUnread("the site says there is more of a list than it answered", "pages")
-            one[name] = bodies[0]
-        if not one["documents"] and one["claims"]:
-            raise ListUnread("claims were listed for a profile with no documents")
-        profiles.append(one)
+                count("pages")
+            for r, b in zip(mine, bodies):
+                # Every answer's own headers count, so a later answer without
+                # a sign of more pages does not clear an earlier one.
+                if not _whole(getattr(r, "headers", None), len(b)):
+                    count("pages")
+            one[name] = bodies[-1]
+        if usable and not one["documents"] and one["claims"]:
+            count("other")
+            usable = False
+        if usable:
+            profiles.append(one)
     if not any(p["documents"] for p in profiles):
-        raise ListUnread("both lists were empty", "empty")
-    return {"profiles": profiles}
+        if not problems:
+            raise ListUnread("both lists were empty", "empty")
+        order = ("profiles", "failed", "slow", "pages", "other")
+        why = next(k for k in order if k in problems)
+        raise ListUnread("no profile gave a whole pair of lists",
+                         {"profiles": "profiles", "failed": "slow", "slow": "slow",
+                          "pages": "pages", "other": "other"}[why])
+    return {"profiles": profiles, "problems": problems}
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None,
                       report: Optional[dict] = None) -> List[dict]:
     """Every settlement the site lists, newest first, with its claims. `keep`
     takes a date and says whether the run wants it. With several profiles
-    each one's documents are paired with its own claims."""
+    each one's documents are paired with its own claims only, and a document
+    id seen under two profiles stays with the first and is counted as a doubt."""
     listing = read_listing(page)
+    problems = dict(listing["problems"])
     found = []
+    taken = set()
     types: Dict[str, int] = {}
     for profile in listing["profiles"]:
         links = claim_links(profile["claims"], profile["documents"])
@@ -728,15 +818,19 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
         for name, n in (one.get("types") or {}).items():
             types[name] = types.get(name, 0) + n
         for doc in mine:
+            if doc["document_id"] in taken:
+                problems["doubt"] = problems.get("doubt", 0) + 1
+                continue
+            taken.add(doc["document_id"])
             doc["profile_id"] = profile["profile_id"]
             doc["claims"] = links.get(doc["document_id"], [])
-        found += mine
-    if len({d["document_id"] for d in found}) != len(found):
-        raise ListUnread("one document was listed under two profiles")
+            found.append(doc)
+    said = {"unrecognized": sum(types.values()), "types": types,
+            "profiles": len(listing["profiles"]), "problems": problems}
+    LAST_LISTING.clear()
+    LAST_LISTING.update(said)
     if report is not None:
-        report["unrecognized"] = sum(types.values())
-        report["types"] = types
-        report["profiles"] = len(listing["profiles"])
+        report.update(said)
     if keep is not None:
         found = [d for d in found if keep(d["date"])]
     return sorted(found, key=lambda d: (d["date"], d["document_id"]), reverse=True)
@@ -752,15 +846,27 @@ def on_a_document_page(url: str) -> bool:
     return bool(is_safe_url(url) and _DOCUMENT_PAGE.match(path + "/"))
 
 
-def leave_document(page) -> None:
+def leave_document(page, blank: bool = False) -> bool:
     """Send a tab that shows one document to the documents list, with the
     guard still on, so the document's page is not left open to send a read
-    mark once the guard is off."""
-    try:
-        if on_a_document_page(page.url or ""):
-            page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
-    except Exception as e:
-        log.info("a document page could not be left: %s", type(e).__name__)
+    mark once the guard is off. With `blank`, a tab that would not leave is
+    sent to a blank page. True when the tab no longer shows a document."""
+    def still_there() -> bool:
+        try:
+            return on_a_document_page(page.url or "")
+        except Exception:
+            return True
+
+    if not still_there():
+        return True
+    for where in ((URLS["documents"], "about:blank") if blank else (URLS["documents"],)):
+        try:
+            page.goto(where, wait_until="domcontentloaded", timeout=30000)
+        except Exception as e:
+            log.info("a document page could not be left: %s", type(e).__name__)
+        if not still_there():
+            return True
+    return False
 
 
 # -- one document ----------------------------------------------------------

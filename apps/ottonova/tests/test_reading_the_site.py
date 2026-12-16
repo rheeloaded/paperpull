@@ -80,7 +80,7 @@ class Response:
         self.url, self.status = url, status
         self._body = body if payload is None else json.dumps(payload).encode()
         self.headers = headers or {}
-        self.request = SimpleNamespace(method=method)
+        self.request = Request(url, main=False, method=method)
 
     def body(self):
         return self._body
@@ -104,10 +104,11 @@ class Page:
 
     main_frame = "main"
 
-    def __init__(self, responses, lands=None, hops=(), late=()):
+    def __init__(self, responses, lands=None, hops=(), late=(), asks=(), failures=()):
         self.responses, self.lands, self.url = responses, lands, "about:blank"
         self.hops, self.late, self.waits = hops, list(late), 0
-        self.watchers = {"response": [], "request": []}
+        self.asks, self.failures = list(asks), list(failures)
+        self.watchers = {"response": [], "request": [], "requestfailed": []}
         self.went, self.routes, self.read, self.read_at = [], [], [], []
 
     def on(self, event, fn):
@@ -126,15 +127,29 @@ class Page:
                 fn(Request(hop))
         self.url = self.lands or url
         for response in self.responses:
+            for fn in list(self.watchers["request"]):
+                fn(response.request)
             for fn in list(self.watchers["response"]):
                 fn(response)
 
     def wait_for_timeout(self, _ms):
         """Time passes, and answers the page was still waiting for arrive."""
         self.waits += 1
+        for when, request in list(self.asks):
+            if when == self.waits:
+                self.asks.remove((when, request))
+                for fn in list(self.watchers["request"]):
+                    fn(request)
+        for when, request in list(self.failures):
+            if when == self.waits:
+                self.failures.remove((when, request))
+                for fn in list(self.watchers["requestfailed"]):
+                    fn(request)
         for when, response in list(self.late):
             if when == self.waits:
                 self.late.remove((when, response))
+                for fn in list(self.watchers["request"]):
+                    fn(response.request)
                 for fn in list(self.watchers["response"]):
                     fn(response)
 

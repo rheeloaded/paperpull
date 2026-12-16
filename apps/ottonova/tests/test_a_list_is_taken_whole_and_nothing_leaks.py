@@ -64,8 +64,6 @@ def test_an_off_site_page_is_not_read_for_a_challenge_or_a_password():
     assert page.read == []
 
 
-# -- an incomplete or mixed list -------------------------------------------
-
 @pytest.mark.parametrize("headers", [
     {"link": '<https://www.ottonova.de/api/x?page=2>; rel="next"'},
     {"Link": '<https://www.ottonova.de/api/x?page=2>; rel=next, <y>; rel="last"'},
@@ -75,11 +73,11 @@ def test_an_off_site_page_is_not_read_for_a_challenge_or_a_password():
     {"x-has-more": "true"},
 ])
 @pytest.mark.parametrize("which", ["documents", "claims"])
-def test_a_list_that_says_there_is_more_is_no_list(headers, which):
+def test_a_list_that_says_there_is_more_is_taken_and_not_called_whole(headers, which):
     answers = lists()
     answers[0 if which == "documents" else 1].headers = headers
-    with pytest.raises(site.ListUnread):
-        site.read_listing(Page(answers), timeout_ms=500)
+    got = site.read_listing(Page(answers))
+    assert got["problems"].get("pages") and len(got["profiles"]) == 1
 
 
 def test_headers_that_say_it_is_whole_pass():
@@ -96,10 +94,11 @@ def test_documents_and_claims_for_different_profiles_are_refused():
         site.read_listing(Page(answers), timeout_ms=500)
 
 
-def test_two_profiles_answering_one_list_are_refused():
+def test_a_profile_with_one_of_its_lists_is_left_and_the_complete_one_is_taken():
     answers = lists() + [listed(OTHER, "documents", DOCUMENTS)]
-    with pytest.raises(site.ListUnread):
-        site.read_listing(Page(answers), timeout_ms=500)
+    got = site.read_listing(Page(answers))
+    assert [p["profile_id"] for p in got["profiles"]] == [PROFILE]
+    assert got["problems"] == {"profiles": 1}
 
 
 @pytest.mark.parametrize("gone", ["type", "category"])
@@ -378,8 +377,8 @@ def test_a_second_request_for_a_page_of_a_list_makes_it_not_whole():
     for query in ("?page=2", "?offset=50", "?cursor=abc", "?limit=10&skip=10"):
         answers = lists() + [Response(f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents{query}",
                                       [doc(9)])]
-        with pytest.raises(site.ListUnread):
-            site.read_listing(Page(answers), timeout_ms=500)
+        got = site.read_listing(Page(answers))
+        assert got["problems"].get("pages") and len(got["profiles"]) == 1
 
 
 def test_a_query_that_asks_for_no_part_of_a_list_is_let_be():
@@ -390,8 +389,8 @@ def test_a_query_that_asks_for_no_part_of_a_list_is_let_be():
 
 def test_a_second_answer_that_differs_makes_it_not_whole():
     answers = lists() + [lists([doc(1)])[0]]
-    with pytest.raises(site.ListUnread):
-        site.read_listing(Page(answers), timeout_ms=500)
+    got = site.read_listing(Page(answers))
+    assert got["problems"].get("pages")
 
 
 def test_a_second_answer_that_is_the_same_is_one_list():
@@ -418,11 +417,9 @@ def test_a_second_answer_that_is_the_same_is_one_list():
 ])
 def test_a_page_count_is_compared_and_not_just_seen(headers, whole):
     answers = with_headers(lists(), **headers)
-    if whole:
-        assert site.read_listing(Page(answers))["profiles"][0]["profile_id"] == PROFILE
-    else:
-        with pytest.raises(site.ListUnread):
-            site.read_listing(Page(answers), timeout_ms=500)
+    got = site.read_listing(Page(answers))
+    assert (not got["problems"]) is whole
+    assert len(got["profiles"]) == 1
 
 
 def test_a_settlement_filed_under_a_new_type_is_left_and_named():
@@ -448,20 +445,26 @@ def test_a_kind_nobody_knows_is_counted_and_known_ones_are_not():
     assert report["unrecognized"] == 0
 
 
-def test_an_unknown_kind_is_named_to_the_person_and_the_list_is_not_whole(tmp_path, monkeypatch, capsys):
+def test_an_unknown_kind_is_named_only_as_the_word_filter_shows_it(tmp_path, monkeypatch, capsys):
     app = make_app(tmp_path, "--discover")
-    odd = {**doc(7, kind="invoice-reminder.pdf"), "name": "Leistungsabrechnung"}
+    odd = {**doc(7, kind="settlement-2026-05-05.pdf"), "name": "Leistungsabrechnung"}
     monkeypatch.setattr(app, "page", lambda: Page(lists(DOCUMENTS + [odd])))
     monkeypatch.setattr(app, "check_session", lambda page: None)
     app.cmd_discover()
-    app._say_unknown_kinds()
+    with pytest.raises(SystemExit) as stopped:
+        app._finish_listing()
     said = capsys.readouterr().out
+    assert type(stopped.value).__name__ == "ListNotRead"      # never Resume, the panel offers Get new
     assert "1 document(s) of a kind this app does not know were left" in said
-    assert "invoice-reminder.pdf (1)" in said
-    assert len(app.discovery.data) == 3                # the known ones were taken
+    assert "2026-05-05" not in said and "9999-99-99" in said    # digits are masked
+    assert "Resume" not in said and "family member" not in said
+    assert len(app.discovery.data) == 3                         # the known ones were taken
     note = json.loads(app.paths.last_listing.read_text(encoding="utf-8"))
     assert note.get("complete") is False
     assert app.stats["unrecognized_types"] == 1
+    failure = next(app.paths.diagnostics.glob("*fail*.json"))
+    kept = failure.read_text(encoding="utf-8")
+    assert "2026-05-05" not in kept
 
 
 def test_no_unknown_kind_leaves_the_list_whole(tmp_path, monkeypatch):
@@ -485,25 +488,24 @@ def test_a_dependents_list_that_comes_late_is_heard_and_paired_with_its_claims()
     assert found[0]["document_id"] == ident(21)
 
 
-def test_a_dependents_documents_with_no_claims_answer_are_not_a_list():
+def test_a_dependents_documents_with_no_claims_answer_are_left_and_the_main_profile_taken():
     late = [(4, listed(OTHER, "documents", [doc(21)]))]
-    with pytest.raises(site.ListUnread) as stopped:
-        site.read_listing(Page(lists(), late=late))
-    assert stopped.value.kind == "profiles"
+    got = site.read_listing(Page(lists(), late=late))
+    assert [p["profile_id"] for p in got["profiles"]] == [PROFILE]
+    assert got["problems"] == {"profiles": 1}
 
 
 def test_a_further_page_that_comes_late_makes_the_list_not_whole():
     next_page = Response(f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents?page=2",
                          [doc(9)])
-    with pytest.raises(site.ListUnread) as stopped:
-        site.read_listing(Page(lists(), late=[(5, next_page)]))
-    assert stopped.value.kind == "pages"
+    got = site.read_listing(Page(lists(), late=[(5, next_page)]))
+    assert got["problems"].get("pages")
 
 
 def test_a_different_answer_that_comes_late_makes_the_list_not_whole():
     again = lists([doc(1)])[0]
-    with pytest.raises(site.ListUnread):
-        site.read_listing(Page(lists(), late=[(8, again)]))
+    got = site.read_listing(Page(lists(), late=[(8, again)]))
+    assert got["problems"].get("pages")
 
 
 def test_an_answer_later_than_the_quiet_time_is_not_waited_for():
@@ -525,12 +527,12 @@ def test_only_empty_lists_say_the_account_may_have_no_documents_yet():
     assert stopped.value.kind == "empty"
 
 
-def test_a_slow_page_that_gave_one_list_is_slow(monkeypatch):
+def test_a_page_that_gave_one_list_only_has_no_complete_profile():
     page = Page(lists()[:1])
     page.url = f"{BASE}/web-app/document"
     with pytest.raises(site.ListUnread) as stopped:
         site.read_listing(page, timeout_ms=500)
-    assert stopped.value.kind == "slow"
+    assert stopped.value.kind == "profiles"
 
 
 @pytest.mark.parametrize("kind,words", [
@@ -658,3 +660,242 @@ def test_a_family_member_is_paired_with_their_own_claims_in_the_index():
     assert found[ident(2)]["claims"][0]["claim_id"] == ident(101)
     assert found[ident(2)]["profile_id"] == OTHER
     assert site.document_url(OTHER, ident(2)).endswith(f"{OTHER}/{ident(2)}")
+
+
+# -- one rule: what is complete is taken, the rest is said ------------------
+
+def test_a_document_known_under_another_profile_keeps_its_first_record(tmp_path):
+    app = make_app(tmp_path, "--discover")
+    app._list_problems = {}
+    first = {"document_id": ident(1), "date": "2026-01-02", "title": "x", "profile_id": PROFILE,
+             "kind_words": "Service settlement",
+             "claims": [{"claim_id": ident(100), "status": "paid"}]}
+    assert app._record_document(first) == 1
+    again = dict(first, profile_id=OTHER, claims=[{"claim_id": ident(101), "status": "paid"}])
+    assert app._record_document(again) == 0
+    kept = app.discovery.get(app_mod.Document(category="Statement", document_id=ident(1)).key)
+    assert kept["profile_id"] == PROFILE and kept["claims"][0]["claim_id"] == ident(100)
+    assert app._list_problems == {"doubt": 1}
+
+
+def test_one_id_under_two_profiles_in_one_listing_stays_with_the_first():
+    answers = [listed(PROFILE, "documents", [doc(1)]), listed(PROFILE, "claims", []),
+               listed(OTHER, "documents", [doc(1)]),
+               listed(OTHER, "claims", [{"id": ident(101), "status": "paid",
+                                          "resolution_documents": [ident(1)]}])]
+    report = {}
+    found = site.collect_documents(Page(answers), report=report)
+    assert len(found) == 1 and found[0]["profile_id"] == PROFILE and found[0]["claims"] == []
+    assert report["problems"] == {"doubt": 1}
+
+
+def test_a_request_for_a_page_still_open_keeps_the_wait_going_and_is_heard():
+    ask = Request(f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents?page=2", main=False)
+    got = site.read_listing(Page(lists(), asks=[(8, ask)]))      # asked at 2 s, never answered
+    assert got["problems"].get("pages") and got["problems"].get("slow") == 1
+
+
+def test_a_request_still_open_at_the_end_is_not_whole():
+    ask = Request(f"{BASE}/api/customer/customer/profiles/{OTHER}/documents", main=False)
+    page = Page(lists(), asks=[(2, ask)])
+    got = site.read_listing(page)
+    assert got["problems"] == {"slow": 1} and len(got["profiles"]) == 1
+    assert page.waits >= site.MOST_MS // 250
+
+
+def test_an_open_request_that_is_answered_in_time_is_taken():
+    reply = listed(OTHER, "documents", [doc(21)])
+    claims = listed(OTHER, "claims", [])
+    page = Page(lists(), late=[(10, reply), (11, claims)],
+                asks=[(2, reply.request), (2, claims.request)])
+    got = site.read_listing(page)
+    assert [p["profile_id"] for p in got["profiles"]] == [PROFILE, OTHER] and not got["problems"]
+
+
+def test_a_profile_whose_answers_failed_is_not_read_and_is_not_forgotten():
+    failures = [listed(OTHER, "documents", [], status=503), listed(OTHER, "claims", [], status=503)]
+    got = site.read_listing(Page(lists() + failures))
+    assert [p["profile_id"] for p in got["profiles"]] == [PROFILE]
+    assert got["problems"] == {"failed": 1}
+
+
+def test_a_failed_request_is_counted_as_one_that_did_not_read():
+    gone = Request(f"{BASE}/api/claim/customer/profiles/{OTHER}/claims", main=False)
+    docs = listed(OTHER, "documents", [doc(21)])
+    got = site.read_listing(Page(lists() + [docs], failures=[(3, gone)], asks=[(1, gone)]))
+    assert got["problems"].get("failed") == 1 and len(got["profiles"]) == 1
+
+
+def test_a_failure_followed_by_a_good_answer_reads_the_profile():
+    bad = [listed(OTHER, "documents", [], status=503)]
+    good = [listed(OTHER, "documents", [doc(21)]), listed(OTHER, "claims", [])]
+    got = site.read_listing(Page(lists() + bad + good))
+    assert [p["profile_id"] for p in got["profiles"]] == [PROFILE, OTHER] and not got["problems"]
+
+
+def test_a_retry_without_the_warning_does_not_clear_it():
+    first = lists()[0]
+    first.headers = {"x-total-pages": "2"}
+    retry = lists()[0]
+    got = site.read_listing(Page([first, retry, lists()[1]]))
+    assert got["problems"].get("pages")
+
+
+class Stuck(Closable):
+    """A tab that will not leave its document."""
+
+    def __init__(self, url, blank_works=False):
+        super().__init__(url)
+        self.blank_works = blank_works
+
+    def goto(self, url, **_):
+        self.events.append(("goto", bool(self.routes)))
+        if url == "about:blank" and self.blank_works:
+            self.url = url
+
+
+def test_a_tab_that_will_not_leave_its_document_goes_to_a_blank_page_before_the_guard_comes_off(tmp_path):
+    app = make_app(tmp_path)
+    page = Stuck(DOCUMENT_PAGE, blank_works=True)
+    site.block_writes(page)
+    app._work_page, app._cdp_mode = page, True
+    app.close()
+    assert [e[0] for e in page.events] == ["goto", "goto", "unroute"] and page.url == "about:blank"
+    assert page.events[1] == ("goto", True)
+
+
+def test_a_tab_that_will_not_leave_at_all_keeps_the_guard_on_and_says_so(tmp_path, capsys, caplog):
+    app = make_app(tmp_path)
+    page = Stuck(DOCUMENT_PAGE)
+    site.block_writes(page)
+    app._work_page, app._cdp_mode = page, True
+    app.close()
+    assert page.routes and ("unroute", False) not in page.events
+    assert "guard was left on" in capsys.readouterr().out
+
+
+def test_a_tab_the_run_opened_that_will_not_close_is_left_clean_not_live(tmp_path, monkeypatch):
+    app = make_app(tmp_path)
+    page = Stuck(DOCUMENT_PAGE, blank_works=True)
+    site.block_writes(page)
+    app._work_page, app._cdp_mode = page, True
+    monkeypatch.setattr(app_mod.tabs, "is_own", lambda tab: True)
+    monkeypatch.setattr(app_mod.closing_tabs, "close_tab", lambda tab: False)    # the only tab
+    app.close()
+    assert page.url == "about:blank" and not page.routes
+
+
+def test_a_wait_never_lifts_the_guard_with_a_document_open(tmp_path, monkeypatch):
+    app = make_app(tmp_path)
+    page = Stuck(DOCUMENT_PAGE)
+    site.block_writes(page)
+    seen = {}
+    monkeypatch.setattr(app_mod.browser_launcher, "ask_or_none",
+                        lambda prompt: seen.update(guard=bool(page.routes)) or "")
+    app._waiting_for_the_person(page, "x")
+    assert seen == {"guard": True}
+
+
+def test_an_expired_sign_in_leaves_the_tab_the_message_points_to(tmp_path, monkeypatch):
+    app = make_app(tmp_path)
+    page = Closable(f"{BASE}/auth-app/auth/login")
+    site.block_writes(page)
+    app._work_page, app._cdp_mode = page, True
+    app._keep_tab = True
+    closed = []
+    monkeypatch.setattr(app_mod.tabs, "is_own", lambda tab: True)
+    monkeypatch.setattr(app_mod.closing_tabs, "close_tab", lambda tab: closed.append(1))
+    app.close()
+    assert not closed
+
+
+def test_the_stop_for_an_expired_sign_in_keeps_the_tab(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--discover")
+    monkeypatch.setattr(site, "read_listing", lambda page: (_ for _ in ()).throw(site.SessionExpired("x")))
+    with pytest.raises(SystemExit):
+        app._read_site(lambda: site.read_listing(None))
+    assert app._keep_tab is True
+
+
+# -- the notes, before any return ------------------------------------------
+
+def test_a_pilot_with_only_unknown_kinds_still_says_so(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, "--pilot")
+    odd = {**doc(7, kind="benefits-letter.pdf"), "name": "Ihr Bescheid"}
+    monkeypatch.setattr(app, "page", lambda: Page(lists([odd, doc(6, category="from_customer")])))
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    with pytest.raises(SystemExit) as stopped:
+        app.cmd_pilot()
+    said = capsys.readouterr().out
+    assert type(stopped.value).__name__ == "ListNotRead"
+    assert "No documents in scope" in said and "of a kind this app does not know were left" in said
+
+
+def test_a_type_that_is_not_text_is_an_unknown_kind_not_an_error():
+    report = {}
+    found = site.settlements([{**doc(1), "type": {"code": "STATEMENT"}}, doc(2), {**doc(3), "type": ["x"]}],
+                             report)
+    assert [d["document_id"] for d in found] == [ident(2)] and report["unrecognized"] == 2
+
+
+def test_diagnose_reports_the_unknown_kinds_as_counts_and_masked_words(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--diagnose")
+    odd = {**doc(7, kind="settlement-2026-05-05.pdf"), "name": "x"}
+    page = Survey()
+    page.responses = lists(DOCUMENTS + [odd])
+    page.hops = ()
+    monkeypatch.setattr(app, "page", lambda: page)
+    app.cmd_diagnose()
+    out = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
+    assert out["list"]["unrecognized"] == 1
+    assert "2026-05-05" not in json.dumps(out)
+
+
+@pytest.mark.parametrize("kind", ["profiles", "pages", "empty", "slow", "other"])
+def test_no_message_suggests_choosing_a_family_member_or_resume(kind):
+    said = " ".join(app_mod.LIST_UNREAD[kind][0]).lower()
+    assert "family member" not in said and "resume" not in said
+
+
+def test_an_unread_list_stops_so_the_panel_offers_get_new_never_resume(tmp_path, capsys):
+    app = make_app(tmp_path, "--discover")
+    app._listing_before = None          # this run's listing was noted as begun
+    with pytest.raises(SystemExit) as stopped:
+        app._read_site(lambda: (_ for _ in ()).throw(site.ListUnread("x", "slow")))
+    assert type(stopped.value).__name__ == "ListNotRead"
+    assert "Resume" not in capsys.readouterr().out
+
+
+# -- the contributor's plain case, from the first read to the index --------
+
+def test_one_profile_with_both_lists_runs_from_start_to_finish_with_its_index(tmp_path, monkeypatch, capsys):
+    from paperpull_core.testkit import StrictDelivery
+    StrictDelivery().install(monkeypatch)
+    app = make_app(tmp_path, "--all")
+    pdfs = {n: Response(f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents/{ident(n)}/aggregate-pdf",
+                        body=b"%PDF-" + bytes([n])) for n in (1, 2, 3)}
+
+    class Tab(Page):
+        def goto(self, url, **kw):
+            self.went.append(url)
+            if url == site.URLS["documents"]:
+                self.responses = lists()
+            else:
+                self.responses = [pdfs[n] for n in (1, 2, 3) if ident(n) in url]
+            super().goto(url, **kw)
+
+    page = Tab([])
+    monkeypatch.setattr(app, "page", lambda: page)
+    monkeypatch.setattr(app, "check_session", lambda p: None)
+    monkeypatch.setattr(app_mod.pdf_reader, "page_texts",
+                        lambda path, pages=1: [f"Leistungsabrechnung 2026/00{path.name[-5]}"] if False
+                        else ["Leistungsabrechnung 2026/001"])
+    monkeypatch.setattr(app_mod.receipt_pdf, "validate_pdf",
+                        lambda *a: SimpleNamespace(ok=True, size_bytes=9, page_count=1))
+    app.cmd_run("all")
+    assert json.loads(app.paths.last_listing.read_text(encoding="utf-8")).get("complete") is True
+    done = [r for r in app.progress.data.values() if r.get("state") == "Completed"]
+    assert len(done) == 3
+    index = (app.paths.root / storage.SETTLEMENT_INDEX_NAME).read_text(encoding="utf-8")
+    assert ident(100) in index and index.count("\n") >= 4
+    assert "Service settlement" in index
