@@ -160,11 +160,14 @@ STOPS = {
         "statement in it"),
     ("wellsfargo", "_period_options", "click", "read the statement periods"): (1,
         "the time-period picker, opened to read every period an account's statements are "
-        "listed under, so a turned off picker would leave every statement of an older "
-        "period unread, and the list stops rather than be called whole"),
+        "listed under. A turned off picker raises out of this function and its caller "
+        "counts the older periods as not read and goes on, so the opening view is still "
+        "downloaded and the list is not called whole"),
     ("wellsfargo", "_choose_period", "click", "choose the statement period"): (1,
-        "a period in the picker, which reaches the statements listed under it, so a turned "
-        "off period would leave each of them, and the list stops rather than be called whole"),
+        "a period in the picker, which reaches the statements listed under it. A turned off "
+        "period raises out of this function and its caller counts that period as not read "
+        "and goes on, so the opening view is still downloaded and the list is not called "
+        "whole"),
     ("vanguard", "dismiss_timeout", "click", "continue the session"): (1,
         "keeps the session open for every document"),
     ("vanguard", "show_more", "click", "show more of the list"): (1,

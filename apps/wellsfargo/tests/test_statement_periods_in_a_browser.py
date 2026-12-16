@@ -55,15 +55,29 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>Statements</title>
 </div></main>
 <script>
 const CFG = __CFG__;
-window.listPosts = []; window.foreignPresses = 0;
+window.listPosts = []; window.foreignPresses = 0; window.moreDone = {}; window.childPresses = 0;
 let current = CFG.start;
 function rows() {
   const box = document.getElementById('rows'); box.innerHTML = '';
   (CFG.rows[current] || []).forEach(r => {
     const div = document.createElement('div'); const a = document.createElement('a');
-    a.setAttribute('role', 'link'); a.href = '/edocs/documents/download/' + r[0] + '.pdf';
+    a.setAttribute('role', 'link'); a.href = r[2] || ('/edocs/documents/download/' + r[0] + '.pdf');
     a.textContent = r[1]; div.appendChild(a); box.appendChild(div); });
-  if (!(CFG.rows[current] || []).length) {
+  const more = (CFG.more || {})[current];
+  if (more && !window.moreDone[current]) {
+    const b = document.createElement(more.kind === 'link' ? 'a' : 'button');
+    b.textContent = 'Show more statements';
+    if (more.kind === 'link') { b.setAttribute('role', 'link'); b.href = more.href || '/edocs/archive-redirect/z'; }
+    else b.type = more.kind === 'submit' ? 'submit' : 'button';
+    if (more.kind === 'submit') document.getElementById('pform').appendChild(b); else box.appendChild(b);
+    b.addEventListener('click', () => { if (more.kind === 'submit') return;
+      window.moreDone[current] = true; rows(); }); }
+  if (window.moreDone[current]) {
+    ((CFG.more || {})[current].rows || []).forEach(r => {
+      const div = document.createElement('div'); const a = document.createElement('a');
+      a.setAttribute('role', 'link'); a.href = '/edocs/documents/download/' + r[0] + '.pdf';
+      a.textContent = r[1]; div.appendChild(a); box.appendChild(div); }); }
+  if (!(CFG.rows[current] || []).length || (CFG.messages || {})[current]) {
     const m = document.createElement('p');
     m.textContent = (CFG.messages || {})[current] ??
       'There are no statements available for this period.';
@@ -104,10 +118,16 @@ function build() {
   const form = v === 'submit' || v === 'opener_form' || v === 'wrapper';
   const box = document.createElement(v === 'opener_form' ? 'button' : 'div');
   if (v === 'opener_form') box.type = 'submit';
-  box.setAttribute('role', 'combobox'); box.id = 'dropdown-time.period'; box.tabIndex = 0;
+  box.setAttribute('role', 'combobox'); box.id = v === 'noid' ? 'period-filter' : 'dropdown-time.period'; box.tabIndex = 0;
   box.setAttribute('aria-haspopup', 'listbox'); box.setAttribute('aria-expanded', 'false');
   if (CFG.disabled === 'opener') box.setAttribute('aria-disabled', 'true');
   const label = document.createElement('span'); label.id = 'pshown'; box.appendChild(label);
+  if (v === 'pickerchild') { box.style.position = 'relative';
+    const kid = document.createElement('button'); kid.type = 'button';
+    kid.setAttribute('aria-label', 'Paperless delivery');
+    kid.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;opacity:0.01';
+    kid.addEventListener('click', e => { window.childPresses++; e.stopPropagation(); });
+    box.appendChild(kid); }
   const list = document.createElement('ul'); list.setAttribute('role', 'listbox');
   list.style.display = 'none';
   if (v === 'foreign') {
@@ -127,8 +147,10 @@ function build() {
       location.assign('/edocs/documents/statement/other'); return; }
     if (CFG.variant === 'opens' && name === '2029') {
       window.open('/edocs/archive-redirect/2029'); return; }
-    document.getElementById('spin').style.display = 'block';
     const path = name === CFG.order[0] ? 'default' : name;
+    if (CFG.variant === 'slowlist') { current = name; shown();
+      await new Promise(r => setTimeout(r, 9000)); return; }
+    document.getElementById('spin').style.display = 'block';
     window.listPosts.push(name);
     if (!(CFG.variant === 'nopost' && name === CFG.order[0])) {
       const r = await fetch('/edocs/documents/statement/list/account/a1/period/' + path + '?F=J',
@@ -163,9 +185,9 @@ class Fake:
     """Wells Fargo's addresses, served from here."""
 
     def __init__(self, variant="plain", rows=None, disabled="", appear=0, start=RECENT,
-                 messages=None):
+                 messages=None, order=None, more=None):
         self.cfg = {"variant": variant, "messages": messages or {}, "rows": rows if rows is not None else ROWS,
-                    "order": ORDER, "disabled": disabled, "appear": appear, "start": start}
+                    "order": order or ORDER, "more": more or {}, "disabled": disabled, "appear": appear, "start": start}
         self.submitted, self.offhost, self.posts, self.downloads = [], [], [], []
 
     def handle(self, route):
@@ -182,6 +204,8 @@ class Fake:
             return route.fulfill(status=302, headers={"Location": "https://evil.example/archive"})
         if req.method == "POST":
             self.posts.append(path)
+            if self.cfg["variant"] == "http503" and path.endswith("/period/2030"):
+                return route.fulfill(status=503, content_type="application/json", body='"no"')
             return route.fulfill(status=200, content_type="application/json", body='"ok"')
         if path == "/edocs/documents":
             return route.fulfill(content_type="text/html",
@@ -225,8 +249,9 @@ def open_site(browser):
 
 
 @pytest.fixture(autouse=True)
-def quick(monkeypatch):
-    monkeypatch.setattr(site, "expand_all", lambda pg: None)
+def quick(monkeypatch, request):
+    if "paginat" not in request.node.name:         # those drive the real pagination
+        monkeypatch.setattr(site, "expand_all", lambda pg, strict=False: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda pg, *a, **k: None)
     monkeypatch.setattr(site, "dismiss_overlay", lambda pg: None)
     monkeypatch.setattr(site, "_SHOW_MS", 4000)
@@ -628,3 +653,159 @@ def test_continue_still_downloads_after_a_list_not_known_whole(open_site, tmp_pa
     with pytest.raises(listing.ListNotRead):
         app.cmd_resume()
     assert sorted(fake.downloads) == ["r1", "t29", "y29", "y30"]
+
+
+# -- the review of 8dd16fcd ---------------------------------------------------------
+
+STMT = "Statement 07/31/2030 (123K, PDF)"
+STMT_FIX = "Statement 07/31/2030 (124K, PDF)"
+
+
+@pytest.mark.parametrize("which", ["opener", "2029"])
+def test_a_turned_off_picker_or_year_never_keeps_the_opening_view_from_downloading(
+        open_site, tmp_path, monkeypatch, which):
+    fake = Fake(disabled=which)
+    pg = open_site(fake)
+    app = _app(tmp_path, pg)
+    monkeypatch.setattr(app, "page", lambda: pg)
+    from paperpull_core import listing
+    with pytest.raises(listing.ListNotRead):
+        app.cmd_run("get-new")
+    assert "r1" in fake.downloads
+    assert fake.posts == [] or which == "2029"
+
+
+def test_a_yearly_second_row_never_changes_the_count_of_a_recent_record(open_site, tmp_path):
+    rows = {RECENT: [("orig", STMT)], "2031": [], "2030": [("orig", STMT), ("fix", STMT_FIX)],
+            "2029": []}
+    fake = Fake(rows=rows)
+    pg = open_site(fake)
+    app = _app(tmp_path, pg)
+    docs = _discover(app, pg)
+    first = next(d for d in docs if d.date_text == "2030-07-31")
+    assert (first.period, first.rows) == (RECENT, 1)
+    assert site.unproven_periods(docs)[2] >= 1            # the doubt is counted
+    doc = _record(app, "2030-07-31")
+    app.download_one(pg, doc, "orig.pdf")
+    assert app.progress.get(doc.key)["state"] == "Completed" and fake.downloads == ["orig"]
+
+
+def test_a_record_is_matched_only_in_its_own_view_after_the_tab_was_left_on_a_year(
+        open_site, tmp_path):
+    rows = {RECENT: [("orig", STMT)], "2031": [],
+            "2030": [("fix", STMT_FIX), ("t30", "1099-INT 12/31/2030 (22K, PDF)")], "2029": []}
+    fake = Fake(rows=rows)
+    pg = open_site(fake)
+    app = _app(tmp_path, pg)
+    _discover(app, pg)
+    tax, statement = _record(app, "2030-12-31"), _record(app, "2030-07-31")
+    assert (tax.listed_in, statement.listed_in) == ("2030", RECENT)
+    app.download_one(pg, tax, "tax.pdf")                  # leaves the tab on 2030
+    assert _shown(pg) == "For time period 2030"
+    app.download_one(pg, statement, "orig.pdf")
+    assert app.progress.get(statement.key)["state"] == "Completed"
+    assert fake.downloads == ["t30", "orig"]              # not the correction of the year
+
+
+def test_a_list_that_has_not_loaded_is_not_taken_for_the_period_even_if_its_dates_fit(open_site):
+    fake = Fake("slowlist", order=[RECENT, "2031"])
+    pg = open_site(fake)
+    docs = site.collect_download_docs(pg)
+    assert [d.date_text for d in docs] == ["2031-09-30"]
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_a_view_that_loaded_through_the_period_list_answer_counts(open_site):
+    docs = site.collect_download_docs(open_site(Fake()))
+    assert site.unproven_periods(docs) == (0, 0, 0)
+
+
+def test_two_addresses_that_differ_in_more_than_their_signature_are_two_documents(open_site):
+    rows = {RECENT: [("s1", STMT, "/edocs/documents/view?statementId=1")], "2031": [],
+            "2030": [("s2", STMT, "/edocs/documents/view?statementId=2")], "2029": []}
+    docs = site.collect_download_docs(open_site(Fake(rows=rows)))
+    assert [d.date_text for d in docs] == ["2030-07-31"] and docs[0].period == RECENT
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_the_same_address_with_another_signature_is_one_document(open_site):
+    rows = {RECENT: [("s1", STMT, "/edocs/documents/view?statementId=1&X-Amz-Signature=aaa")],
+            "2031": [], "2030": [("s1", STMT, "/edocs/documents/view?statementId=1&X-Amz-Signature=bbb")],
+            "2029": []}
+    docs = site.collect_download_docs(open_site(Fake(rows=rows)))
+    assert [d.date_text for d in docs] == ["2030-07-31"]
+    assert site.unproven_periods(docs) == (0, 0, 0)
+
+
+def test_a_picker_found_by_its_name_is_used_when_its_id_changed(open_site):
+    docs = site.collect_download_docs(open_site(Fake("noid")))
+    assert sorted({d.period for d in docs}) == ["2029", "2030", RECENT]
+
+
+def test_an_error_beside_a_tax_link_is_a_failed_load(open_site):
+    fake = Fake(messages={"2029": "We could not load your statements. Please try again."})
+    docs = site.collect_download_docs(open_site(fake))
+    assert site.unproven_periods(docs) == (0, 1, 0)
+    assert "2029-12-31" in {d.date_text for d in docs}      # the tax form is kept
+
+
+def test_a_year_that_answers_503_is_not_read_and_the_rest_is(open_site):
+    fake = Fake("http503")
+    docs = site.collect_download_docs(open_site(fake))
+    assert any(p.endswith("/period/2030") for p in fake.posts)
+    assert "2030-07-31" not in {d.date_text for d in docs}
+    assert {"2031-09-30", "2029-06-30"} <= {d.date_text for d in docs}
+    assert site.unproven_periods(docs)[2] == 1
+
+
+def test_a_control_inside_the_picker_is_not_pressed(open_site):
+    pg = open_site(Fake("pickerchild"))
+    docs = site.collect_download_docs(pg)
+    assert pg.evaluate("window.childPresses") == 0
+    assert [d.date_text for d in docs] == ["2031-09-30"] and site.unproven_periods(docs)[2] >= 1
+
+
+EXTRA = ("y30b", "Statement 03/31/2030 (120K, PDF)")
+EXTRA_R = ("r0", "Statement 08/31/2031 (120K, PDF)")
+
+
+def test_paginated_views_are_read_through_the_real_show_more(open_site):
+    fake = Fake(more={"2030": {"kind": "button", "rows": [EXTRA]},
+                      RECENT: {"kind": "button", "rows": [EXTRA_R]}})
+    pg = open_site(fake)
+    docs = site.collect_download_docs(pg)
+    assert {"2030-03-31", "2031-08-31"} <= {d.date_text for d in docs}
+    assert site.unproven_periods(docs) == (0, 0, 0)
+
+
+def test_paginated_submit_button_in_a_year_is_not_pressed_and_the_year_is_not_read(open_site):
+    fake = Fake(more={"2030": {"kind": "submit", "rows": [EXTRA]}})
+    pg = open_site(fake)
+    docs = site.collect_download_docs(pg)
+    assert fake.submitted == []
+    assert "2030-07-31" not in {d.date_text for d in docs}
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_paginated_submit_button_in_the_opening_view_is_not_pressed(open_site):
+    fake = Fake(more={RECENT: {"kind": "submit", "rows": [EXTRA_R]}})
+    pg = open_site(fake)
+    docs = site.collect_download_docs(pg)
+    assert fake.submitted == [] and "2031-09-30" in {d.date_text for d in docs}
+
+
+def test_paginated_link_that_leaves_the_page_stops_the_run(open_site):
+    fake = Fake(more={"2030": {"kind": "link", "rows": [EXTRA]}})
+    pg = open_site(fake)
+    with pytest.raises(pressing.Stop) as stopped:
+        site.collect_download_docs(pg)
+    assert fake.offhost == [] and fake.submitted == []
+    assert "2031-09-30" in {d.date_text for d in stopped.value.partial}
+
+
+def test_paginated_link_off_wells_fargo_is_not_pressed_and_the_year_is_not_read(open_site):
+    fake = Fake(more={"2030": {"kind": "link", "href": "https://evil.example/x", "rows": [EXTRA]}})
+    pg = open_site(fake)
+    docs = site.collect_download_docs(pg)
+    assert fake.offhost == [] and "2030-07-31" not in {d.date_text for d in docs}
+    assert site.unproven_periods(docs)[2] >= 1 and urlsplit(pg.url).path == "/edocs/documents"

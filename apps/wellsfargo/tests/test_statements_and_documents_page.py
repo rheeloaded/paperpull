@@ -249,7 +249,7 @@ def page(open_site):
 def quick(monkeypatch):
     """Nothing to expand or scroll on these pages, and no overlay to put
     away."""
-    monkeypatch.setattr(site, "expand_all", lambda pg: None)
+    monkeypatch.setattr(site, "expand_all", lambda pg, strict=False: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda pg, *a, **k: None)
     monkeypatch.setattr(site, "dismiss_overlay", lambda pg: None)
     monkeypatch.setattr(site, "_SHOW_MS", 4000)
@@ -637,8 +637,10 @@ def history(page, monkeypatch):
         page.set_content(snapshots[account, RECENT])
         return True
 
-    def period_result(_page, period, _box, _labels, account):
+    def period_result(_page, period, _box, _labels, account, then=None):
         page.set_content(snapshots[account, period])
+        if then is not None:
+            then()
 
     choose_account, choose_period = Mock(side_effect=account_result), Mock(side_effect=period_result)
     def menu(_page, _box, **_kw):
@@ -700,8 +702,9 @@ def test_overlapping_periods_preserve_duplicate_rows_and_do_not_hide_older_years
         period="2031", dates=() if empty_year else ("08/31/2031", "08/31/2031"))
     docs = site.collect_download_docs(h.page)
     assert any(d.account == MAIN and d.date_text == "2030-07-31" for d in docs)
-    assert [d.rows for d in docs if d.account == MAIN and d.date_text == "2031-08-31"] == [
-        1 if empty_year else 2]
+    # The record belongs to the view it was found in (Recent statements, one row),
+    # whatever a year shows of the same date.
+    assert [d.rows for d in docs if d.account == MAIN and d.date_text == "2031-08-31"] == [1]
 
 
 def test_a_year_whose_rows_belong_to_another_year_stops_discovery(history):
