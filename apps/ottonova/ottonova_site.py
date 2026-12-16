@@ -76,7 +76,12 @@ class ListStopped(Exception):
 
 
 class ListUnread(ListStopped):
-    """The documents page did not give a whole list."""
+    """The documents page did not give a whole list. `kind` is one of a few
+    fixed words, so the run can say in plain words what happened."""
+
+    def __init__(self, reason: str = "", kind: str = "other"):
+        super().__init__(reason)
+        self.kind = kind
 
 
 def is_safe_url(url: str) -> bool:
@@ -435,42 +440,51 @@ def _day(created: str) -> str:
 
 # Types the site files under the insurer's documents that are not
 # settlements, seen on the contributor's account. Any other type is
-# unrecognized, and is counted rather than passed over unseen.
+# unrecognized: the settlements around it are still taken, and it is counted
+# and named, so the list is not called whole.
 OUT_OF_SCOPE_TYPES = frozenset({"endorsement.pdf", "promise.pdf"})
 
-# A name that says a document is a settlement whatever type it is filed under.
-_LOOKS_LIKE_A_SETTLEMENT = re.compile(
-    r"abrechnung|leistungs?\w*|settlement|erstattung|korrektur|storno|stornierung", re.I)
+
+def _said_type(kind) -> str:
+    """A document's type as a line on the person's own screen says it."""
+    if kind is None or kind == "":
+        return "(no type)"
+    if not isinstance(kind, str):
+        return "(not text)"
+    return "".join(c if c.isprintable() else "?" for c in kind)[:60]
 
 
 def settlements(documents: List[dict], report: Optional[dict] = None) -> List[dict]:
-    """The settlements among the documents the site listed. One that cannot
-    be told from its record, with no category or type, or with no id or no
-    date the app can read, refuses the whole list rather than be left out.
-    So does a document of a type this app does not know that its category or
-    its name says is a settlement. Documents of other types the app does not
-    know are skipped, and counted in `report["unrecognized"]`."""
+    """The settlements among the documents the site listed. A settlement with
+    no id or no date the app can read refuses the whole list, since it cannot
+    be told from another. A document of the insurer's of a type this app does
+    not know, one with no type or category, or a settlement type filed under
+    another category, is left out, counted in `report["unrecognized"]` and
+    named in `report["types"]`, a count for each type, so the run can say so
+    and the list is not called whole."""
     found = []
-    unrecognized = 0
+    types: Dict[str, int] = {}
     for doc in documents:
         if not isinstance(doc, dict):
             raise ListUnread("a listed document was not a record")
         category = doc.get("category")
-        if not isinstance(category, str) or not category:
-            raise ListUnread("a listed document had no category")
         kind = doc.get("type")
-        if category != "from_insurance":
-            if kind in SETTLEMENT_TYPES:
-                raise ListUnread("a settlement was filed under another category")
-            continue
-        if not isinstance(kind, str) or not kind:
-            raise ListUnread("a document from the insurer had no type")
-        if kind not in SETTLEMENT_TYPES:
+        known = isinstance(kind, str) and kind in SETTLEMENT_TYPES
+        if not isinstance(category, str) or not category:
+            left = True
+        elif category != "from_insurance":
+            left = known
+            if not known:
+                continue
+        elif not known:
             if kind in OUT_OF_SCOPE_TYPES:
                 continue
-            if _LOOKS_LIKE_A_SETTLEMENT.search(str(doc.get("name") or "")):
-                raise ListUnread("a document of an unknown type looks like a settlement")
-            unrecognized += 1
+            left = True
+        else:
+            left = False
+        if left:
+            name = _said_type(kind)
+            types[name] = types.get(name, 0) + 1
             continue
         ident = str(doc.get("id") or "")
         day = _day(doc.get("created"))
@@ -480,7 +494,8 @@ def settlements(documents: List[dict], report: Optional[dict] = None) -> List[di
                       "title": str(doc.get("name") or ""),
                       "kind_words": SETTLEMENT_TYPES[kind]})
     if report is not None:
-        report["unrecognized"] = unrecognized
+        report["unrecognized"] = sum(types.values())
+        report["types"] = types
     return found
 
 
@@ -517,6 +532,7 @@ def claim_links(claims: List[dict], documents: List[dict]) -> Dict[str, List[dic
 _NEXT_LINK = re.compile(r"""rel\s*=\s*["']?[^"',;]*\bnext\b""", re.I)
 _TOTALS = ("x-total-count", "x-total", "total-count", "x-total-items", "x-total-results")
 _PAGE_COUNTS = ("x-total-pages", "x-page-count")
+_CURRENT_PAGE = ("x-current-page", "x-page", "current-page")
 _MORE = ("x-next-page", "x-next-cursor", "x-next-token", "next-page-token",
          "x-has-more", "x-more")
 # A request for another part of a list says so in its query.
@@ -538,6 +554,12 @@ def _pagination_whole(value: str, count: int) -> bool:
     pages = [seen[k] for k in ("totalpages", "pagecount", "pages") if k in seen]
     if not pages or any(isinstance(p, bool) or p not in (0, 1) for p in pages):
         return False
+    if any(p == 0 and count for p in pages):
+        return False
+    for k in ("currentpage", "page", "pagenumber"):
+        if k in seen and (isinstance(seen[k], bool) or not isinstance(seen[k], int)
+                          or seen[k] > 1):
+            return False
     for k in ("hasnext", "hasmore", "next", "nextpage", "nextcursor"):
         if seen.get(k) not in (None, False, 0, "", "0", "false"):
             return False
@@ -563,9 +585,17 @@ def _whole(headers, count: int) -> bool:
     for name in _PAGE_COUNTS:
         if name in seen:
             try:
-                # One page, or none for an empty list, is the whole list.
-                if int(seen[name].strip()) not in (0, 1):
-                    return False
+                # One page is the whole list, and none only for an empty one.
+                pages = int(seen[name].strip())
+            except ValueError:
+                return False
+            if pages != 1 and not (pages == 0 and count == 0):
+                return False
+    for name in _CURRENT_PAGE:
+        if name in seen:
+            try:
+                if int(seen[name].strip()) > 1:
+                    return False        # an answer that is not the first page
             except ValueError:
                 return False
     if "x-pagination" in seen and not _pagination_whole(seen["x-pagination"], count):
@@ -581,15 +611,26 @@ def _asks_for_a_part(query: str) -> bool:
     return any(k.lower() in _PAGING for k, _ in parse_qsl(query, keep_blank_values=True))
 
 
+# How long the page is listened to after the answers it needs, for the ones
+# that come late, a dependent's list or a further page. It stops once nothing
+# new has come for the quiet time, and in any case at the most. An answer
+# later than that is not heard, and the list is then taken as it stood.
+QUIET_MS = 3000
+MOST_MS = 15000
+
+
 def read_listing(page, timeout_ms: int = 45000) -> dict:
     """Open the documents page and keep what it was answered. Returns
-    {profile_id, documents, claims}. Nothing is returned for a list that may
-    be partial or mixed, or after the tab left the site. Any further request
-    for a part of a list, or a second answer that differs from the first,
-    makes the list not whole, since the parts are not combined here."""
+    {"profiles": [{profile_id, documents, claims}, ...]}, a documents list and
+    a claims list for each profile the page asked about, each address naming
+    its own profile. Nothing is returned for a list that may be partial or
+    mixed, or after the tab left the site. Any further request for a part of a
+    list, or a second answer that differs from the first, makes the list not
+    whole, since the parts are not combined here."""
     answers: Dict[str, list] = {"documents": [], "claims": []}
     refused = []
     parted = []
+    heard = [0]
 
     def watch(response):
         try:
@@ -602,10 +643,12 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
                 if match:
                     if parts.query and _asks_for_a_part(parts.query):
                         parted.append(name)
+                        heard[0] += 1
                     elif parts.query:
                         return      # asked another way of the same list
                     elif response.status == 200:
                         answers[name].append((match.group(1), response))
+                        heard[0] += 1
                     else:
                         refused.append(response.status)
         except Exception:
@@ -615,11 +658,20 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
         page.on("response", watch)
         try:
             page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
-            waited = 0
-            while (not (answers["documents"] and answers["claims"]) and waited < timeout_ms
-                   and not strays.left()):
+            waited = quiet = since = 0
+            last = heard[0]
+            while waited < timeout_ms and not strays.left():
+                paired = bool(answers["documents"] and answers["claims"])
+                if paired and (quiet >= QUIET_MS or since >= MOST_MS):
+                    break
                 page.wait_for_timeout(250)
                 waited += 250
+                if paired:
+                    since += 250
+                if heard[0] != last:
+                    last, quiet = heard[0], 0
+                else:
+                    quiet += 250
         except Exception:
             if not strays.left():
                 raise
@@ -634,39 +686,81 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
         if (looks_signed_out(page) or not here.startswith("/web-app/document")
                 or 401 in refused or 403 in refused):
             raise SessionExpired("signed out")
-        raise ListUnread("the documents page did not answer with both lists")
+        raise ListUnread("the documents page did not answer with both lists", "slow")
     if parted:
-        raise ListUnread("the page asked for another part of a list")
-    profiles = {name: {p for p, _ in answers[name]} for name in answers}
-    if len(profiles["documents"]) != 1 or profiles["documents"] != profiles["claims"]:
-        raise ListUnread("the lists were answered for more than one profile")
-    lists = {}
-    for name in answers:
-        bodies = [intake.json_of(r) for _p, r in answers[name]]
-        if any(not isinstance(b, list) for b in bodies) or any(b != bodies[0] for b in bodies):
-            raise ListUnread("a list was answered with something other than one list")
-        if not _whole(getattr(answers[name][-1][1], "headers", None), len(bodies[0])):
-            raise ListUnread("the site says there is more of a list than it answered")
-        lists[name] = bodies[0]
-    if not lists["documents"]:
-        raise ListUnread("the documents page answered with something other than a list")
-    return {"profile_id": next(iter(profiles["documents"])),
-            "documents": lists["documents"], "claims": lists["claims"]}
+        raise ListUnread("the page asked for another part of a list", "pages")
+    ids = {name: {p for p, _ in answers[name]} for name in answers}
+    if ids["documents"] != ids["claims"]:
+        raise ListUnread("a profile had one of its two lists and not the other", "profiles")
+    profiles = []
+    for profile in sorted(ids["documents"]):
+        one = {"profile_id": profile}
+        for name in ("documents", "claims"):
+            mine = [r for p, r in answers[name] if p == profile]
+            bodies = [intake.json_of(r) for r in mine]
+            if any(not isinstance(b, list) for b in bodies):
+                raise ListUnread("a list was answered with something other than a list")
+            if any(b != bodies[0] for b in bodies):
+                raise ListUnread("a list was answered twice, differently", "pages")
+            if not _whole(getattr(mine[-1], "headers", None), len(bodies[0])):
+                raise ListUnread("the site says there is more of a list than it answered", "pages")
+            one[name] = bodies[0]
+        if not one["documents"] and one["claims"]:
+            raise ListUnread("claims were listed for a profile with no documents")
+        profiles.append(one)
+    if not any(p["documents"] for p in profiles):
+        raise ListUnread("both lists were empty", "empty")
+    return {"profiles": profiles}
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None,
                       report: Optional[dict] = None) -> List[dict]:
     """Every settlement the site lists, newest first, with its claims. `keep`
-    takes a date and says whether the run wants it."""
+    takes a date and says whether the run wants it. With several profiles
+    each one's documents are paired with its own claims."""
     listing = read_listing(page)
-    links = claim_links(listing["claims"], listing["documents"])
-    found = settlements(listing["documents"], report)
-    for doc in found:
-        doc["profile_id"] = listing["profile_id"]
-        doc["claims"] = links.get(doc["document_id"], [])
+    found = []
+    types: Dict[str, int] = {}
+    for profile in listing["profiles"]:
+        links = claim_links(profile["claims"], profile["documents"])
+        one = {}
+        mine = settlements(profile["documents"], one)
+        for name, n in (one.get("types") or {}).items():
+            types[name] = types.get(name, 0) + n
+        for doc in mine:
+            doc["profile_id"] = profile["profile_id"]
+            doc["claims"] = links.get(doc["document_id"], [])
+        found += mine
+    if len({d["document_id"] for d in found}) != len(found):
+        raise ListUnread("one document was listed under two profiles")
+    if report is not None:
+        report["unrecognized"] = sum(types.values())
+        report["types"] = types
+        report["profiles"] = len(listing["profiles"])
     if keep is not None:
         found = [d for d in found if keep(d["date"])]
     return sorted(found, key=lambda d: (d["date"], d["document_id"]), reverse=True)
+
+
+def on_a_document_page(url: str) -> bool:
+    """Whether the address is one document's page, where the web app can
+    mark that document read."""
+    try:
+        path = urlsplit(url or "").path.rstrip("/")
+    except ValueError:
+        return False
+    return bool(is_safe_url(url) and _DOCUMENT_PAGE.match(path + "/"))
+
+
+def leave_document(page) -> None:
+    """Send a tab that shows one document to the documents list, with the
+    guard still on, so the document's page is not left open to send a read
+    mark once the guard is off."""
+    try:
+        if on_a_document_page(page.url or ""):
+            page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
+    except Exception as e:
+        log.info("a document page could not be left: %s", type(e).__name__)
 
 
 # -- one document ----------------------------------------------------------

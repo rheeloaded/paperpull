@@ -23,6 +23,7 @@ See ottonova_site.py for how the site is read.
 """
 from __future__ import annotations
 
+from paperpull_core import closing_tabs
 from paperpull_core import failure
 from paperpull_core import listing
 from paperpull_core import renaming
@@ -95,6 +96,38 @@ def ask(prompt: str) -> str:
 
 
 PLAIN = "Service settlement"
+
+# What a list that was not whole says to the person, by kind, and the fixed
+# words the failure file holds for it.
+LIST_UNREAD = {
+    "profiles": (
+        ["ottonova showed the documents of one person without the claims that go",
+         "with them, or the other way round, so this app cannot tell whose list is",
+         "whose. Open the Documents page in the browser window, choose one family",
+         "member, wait until it has loaded, and run this again."],
+        "a profile had one of its two lists"),
+    "pages": (
+        ["ottonova gave your documents in more than one part, or gave two",
+         "different answers, and this app reads only a list that came whole. Wait",
+         "until the Documents page has finished loading, reload it once, and run",
+         "this again. If it stops again, attach the failure file to a new issue."],
+        "the list came in parts"),
+    "empty": (
+        ["ottonova listed no documents and no claims. This account may have no",
+         "documents yet. If you expect some, open the Documents page in the browser",
+         "window to check that it shows them, then run this again."],
+        "both lists were empty"),
+    "slow": (
+        ["ottonova did not answer with both lists in time. Check that the",
+         "Documents page in the browser window has loaded and shows your documents,",
+         "then run the same command again."],
+        "the lists did not arrive in time"),
+    "other": (
+        ["The list could not be read, because what ottonova sent was not what this",
+         "app expects. Run it again once. If it stops again, attach the failure",
+         "file to a new issue."],
+        "the documents page gave no whole list"),
+}
 
 
 def name_tail(words: str) -> str:
@@ -268,11 +301,25 @@ class App:
         return self._work_page
 
     def close(self):
+        page = self._work_page
         try:
-            # Drop the write block first, or a request still in flight when
+            if page is not None and not page.is_closed():
+                if self._cdp_mode and tabs.is_own(page):
+                    # A tab this run opened is closed with the guard still on,
+                    # so a document page it holds cannot send a read mark
+                    # after the guard is gone.
+                    closing_tabs.close_tab(page)
+                else:
+                    # The person's own tab is left on the documents list, never
+                    # on a document, before the guard comes off.
+                    site.leave_document(page)
+        except Exception:
+            pass
+        try:
+            # Drop the write block, or a request still in flight when
             # Playwright stops is reported as an error.
-            if self._work_page is not None:
-                self._work_page.unroute_all(behavior="ignoreErrors")
+            if page is not None and not page.is_closed():
+                page.unroute_all(behavior="ignoreErrors")
         except Exception:
             pass
         try:
@@ -305,7 +352,7 @@ class App:
             print("I will NOT attempt to bypass any security check.")
             if self._waiting_for_the_person(
                     page, "Press Enter once the page looks normal (or Ctrl+C to quit)... ") is None:
-                print("Then press Resume here to carry on from where this stopped.")
+                print("Then run the same command again.")
                 raise SystemExit(0)
         if site.looks_signed_out(page):
             self.progress.save(backup=True)
@@ -313,7 +360,7 @@ class App:
             print("Please sign in again in the open browser window.")
             if self._waiting_for_the_person(
                     page, "Press Enter after you are signed in... ") is None:
-                print("Then press Resume here to carry on from where this stopped.")
+                print("Then run the same command again.")
                 raise SystemExit(0)
 
     def _waiting_for_the_person(self, page, prompt: str):
@@ -322,6 +369,9 @@ class App:
         sign-in is a write the page sends, and it is back on before anything
         else is opened, whether the wait ends by an answer, no console or
         Ctrl+C."""
+        # A document's page is left first, with the guard still on, so no
+        # document is open underneath to send a read mark.
+        site.leave_document(page)
         site.lift_writes(page)
         try:
             return browser_launcher.ask_or_none(prompt)
@@ -345,9 +395,18 @@ class App:
         answering with its list."""
         print("Checking the connection to your ottonova browser...\n")
         page = self.page()
-        listing_ = self._read_site(lambda: site.read_listing(page))
-        print(f"Signed in. The site lists {len(listing_['documents'])} documents, "
-              f"{len(site.settlements(listing_['documents']))} of them settlements.")
+
+        counts = {"documents": 0, "settlements": 0}
+
+        def read():
+            lists = site.read_listing(page)
+            for one in lists["profiles"]:
+                counts["documents"] += len(one["documents"])
+                counts["settlements"] += len(site.settlements(one["documents"]))
+
+        self._read_site(read)
+        print(f"Signed in. The site lists {counts['documents']} documents, "
+              f"{counts['settlements']} of them settlements.")
         self.close()
 
     def _read_site(self, read):
@@ -360,9 +419,13 @@ class App:
             print("   --open-browser), sign in yourself, and run again.")
             self.stats["session_expired"] = 1
             raise SystemExit(2)
-        except site.ListUnread:
-            print("!! The list could not be read. Nothing was taken from it.")
-            self.write_failure("read the list", "the documents page gave no whole list")
+        except site.ListUnread as e:
+            said, why = LIST_UNREAD.get(e.kind, LIST_UNREAD["other"])
+            print("!! " + said[0])
+            for line in said[1:]:
+                print("   " + line)
+            print("   Nothing was taken from it.")
+            self.write_failure("read the list", why)
             self.stats["failed"] += 1
             raise SystemExit(1)
 
@@ -407,7 +470,10 @@ class App:
 
     def cmd_discover(self, quiet: bool = False) -> int:
         # A listing that stops on the way, however it stops, is noted as one
-        # that stopped, for Resume (paperpull_core.listing).
+        # that stopped, for Resume (paperpull_core.listing). The shared census
+        # holds that note to be the first thing a listing does, so a sign-in
+        # that was never made leaves it, and the words at the sign-in prompt
+        # say to run the same command again, never Resume.
         listing.started(self)
         page = self.page()
         self.check_session(page)
@@ -420,16 +486,31 @@ class App:
             n_new += self._record_document(d)
         self.discovery.save()
         self.stats["unrecognized_types"] = seen.get("unrecognized", 0)
-        listing.read_whole(self)
+        self._unknown_kinds = dict(seen.get("types") or {})
+        if not self.stats["unrecognized_types"]:
+            listing.read_whole(self)
+        # Otherwise the listing stays noted as one that did not end whole,
+        # since a document of a kind this app does not know may be a settlement.
         self.stats["discovered"] = len(self.discovery.data)
         if not quiet:
             dates = sorted(d["date"] for d in raw)
             span = f", {dates[0]} to {dates[-1]}" if dates else ""
             print(f"{len(raw)} settlements on the site{span}, {n_new} not seen before.")
-            if seen.get("unrecognized"):
-                print(f"{seen['unrecognized']} document(s) of a kind this app does not "
-                      "know were left alone. If one is a settlement, report it.")
         return n_new
+
+    def _say_unknown_kinds(self) -> None:
+        """The last words of a run that left documents of a kind this app does
+        not know. The kinds are named, on the person's own screen only, so they
+        can say which are not settlements."""
+        n = self.stats.get("unrecognized_types", 0)
+        if not n:
+            return
+        kinds = ", ".join(f"{name} ({count})" for name, count in
+                          sorted(getattr(self, "_unknown_kinds", {}).items()))
+        print(f"\n{n} document(s) of a kind this app does not know were left, so the")
+        print("list was not counted as read whole. The kinds are: " + kinds + ".")
+        print("If any of them is a settlement, tell us its kind in a new issue on GitHub,")
+        print("and the others are out of scope. The settlements that were known were taken.")
 
     def write_settlement_index(self) -> None:
         """One row for each settlement and claim it answers."""
@@ -678,6 +759,7 @@ class App:
         self.process(docs, dry_run=self.args.dry_run)
         self.write_settlement_index()
         self._pilot_report(docs)
+        self._say_unknown_kinds()
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -715,6 +797,7 @@ class App:
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self.write_settlement_index()
+        self._say_unknown_kinds()
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -1001,6 +1084,7 @@ def main(argv=None):
         elif args.discover:
             app.stats["mode"] = "discover"
             app.cmd_discover()
+            app._say_unknown_kinds()
         elif args.pilot:
             app.cmd_pilot()
         elif args.all:
@@ -1042,7 +1126,7 @@ def main(argv=None):
     # A run that saved nothing must not look like a clean run.
     if app.stats.get("session_expired"):
         return 2
-    if app.stats.get("failed") or app.stats.get("manual_review"):
+    if app.stats.get("failed") or app.stats.get("manual_review") or app.stats.get("unrecognized_types"):
         return 1
     return 0
 

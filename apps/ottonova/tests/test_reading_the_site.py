@@ -104,9 +104,9 @@ class Page:
 
     main_frame = "main"
 
-    def __init__(self, responses, lands=None, hops=()):
+    def __init__(self, responses, lands=None, hops=(), late=()):
         self.responses, self.lands, self.url = responses, lands, "about:blank"
-        self.hops = hops
+        self.hops, self.late, self.waits = hops, list(late), 0
         self.watchers = {"response": [], "request": []}
         self.went, self.routes, self.read, self.read_at = [], [], [], []
 
@@ -130,7 +130,13 @@ class Page:
                 fn(response)
 
     def wait_for_timeout(self, _ms):
-        pass
+        """Time passes, and answers the page was still waiting for arrive."""
+        self.waits += 1
+        for when, response in list(self.late):
+            if when == self.waits:
+                self.late.remove((when, response))
+                for fn in list(self.watchers["response"]):
+                    fn(response)
 
     def locator(self, _selector):
         self.read.append(_selector)

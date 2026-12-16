@@ -63,9 +63,25 @@ Nothing is clicked and no request is made by the app. While it drives the tab:
   redirect on the way, is never read. The run stops as a signed-out session
   and keeps nothing the page was answered before it left;
 - a list is taken only when it is whole: the site's answer does not say there
-  is a next page or more records than it holds, the documents and the claims
-  are for the same profile, and every document from the insurer says what
-  kind it is. Otherwise nothing is recorded and the run stops.
+  is a next page or more records than it holds, no part of a list is asked
+  for separately, and no two answers to one list differ. After the first
+  answers the app keeps listening until nothing new has come for 3 seconds
+  (15 seconds at the most), so a family member's list that loads late is
+  heard, and an answer later than that is not. Each profile's documents are
+  paired with its own claims, and a profile with only one of the two lists
+  stops the run. Otherwise nothing is recorded and the run says in plain
+  words what happened;
+- a document from the insurer of a kind this app does not know is never
+  skipped quietly. The settlements it does know are taken, the list is not
+  counted as read whole, and the run ends by naming the unknown kinds and how
+  many documents of each were left, on your own screen only (the failure file
+  holds a count). Tell us a kind in an issue if it is a settlement;
+- the web app's own sign-in can send the first tab through ottonova's
+  sign-in service and back to ottonova. That is the site's own sign-in and the
+  app does not mind it. While the app waits for you to sign in or clear a
+  check, its guard is off so your own sign-in works, and a document page is
+  left for the documents list first. When a run ends, a tab it opened is
+  closed and your own tab is left on the documents list.
 
 What Diagnose and the pilot print, and what the panel's log holds, is counts,
 yes-or-no answers and fixed words. No heading, title, name, id or folder of
