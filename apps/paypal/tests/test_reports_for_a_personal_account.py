@@ -1013,15 +1013,14 @@ def test_an_empty_read_behind_the_error_page_carries_its_counts_and_never_a_word
     assert got.value.facts == {
         "reports_page": "read", "rows": 2, "whole": True, "ready": 0,
         "not_ready": 1, "other_type": 1, "unread_type": 0, "unread_status": 0,
-        "unread_period": 0, "unread_same_day": 0}
+        "unread_period": 0, "unread_same_day": 0, "has_more": False}
 
 
 @pytest.mark.parametrize("read, kind", [
     (site.ReportsUnread("/reports/accountStatements", seen=3), "list never arrived"),
     (site.SentElsewhere("/smarthelp/home"), "sent elsewhere"),
     (site.SessionExpired("the PayPal business statements page did not open"), "did not open"),
-    (site.PlaywrightError("closed"), "list never arrived"),
-])
+    ])
 def test_why_the_reports_page_gave_nothing_is_kept_beside_the_error_page(
         reports, error_page, read, kind):
     reports.read = read
@@ -1166,3 +1165,82 @@ def test_a_list_that_is_not_whole_is_said_to_be_only_the_first_part(
         app.cmd_discover()
     said = " ".join(capsys.readouterr().out.split())
     assert "only the first part" in said and "said more follow" in said
+
+
+# -- review of the second fix: counts, hasMore and a browser error (#284) -----
+
+def test_a_list_that_does_not_say_whether_more_follow_is_only_said_to_be_possibly_incomplete(
+        reports, error_page, tmp_path, monkeypatch, capsys):
+    view = site.Reports(None)
+    view.take([(200, [{"reports": [PENDING]}])])          # no hasMore at all
+    reports.read = site.listing_of(view)
+    app = _run_on(tmp_path, monkeypatch, "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "may be incomplete" in said and "more follow" not in said
+
+
+def test_a_mixed_list_keeps_every_count_in_the_discover_failure_file(
+        tmp_path, monkeypatch, capsys):
+    found = site.listing_of(_view(PENDING, CSV, ODD))
+    found.on_request = True
+    sent = _selectors_emitted(monkeypatch)
+    app = _app(tmp_path, monkeypatch, found)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    facts = sent["extra"]["postmortem"]
+    assert (facts["rows"], facts["not_ready"], facts["other_type"],
+            facts["unread_status"]) == (3, 1, 1, 1)
+    assert len(facts["unread"]) == 1 and "zorvex" not in json.dumps(facts).lower()
+
+
+def _diag(tmp_path, monkeypatch, read):
+    monkeypatch.setattr(site, "business_statements",
+                        lambda page, landed="", page_forward=True: read)
+    monkeypatch.setattr(site, "error_page", lambda page: ERROR_AT)
+    app = _app(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(paypal_docs.App, "page", lambda self: _DiagPage())
+    monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
+    monkeypatch.setattr(site, "survey", lambda page: {})
+
+    def absent(page):
+        raise site.ListAbsent("none")
+    monkeypatch.setattr(site, "_listed", absent)
+    monkeypatch.setattr(site, "expand_all", lambda page: None)
+    monkeypatch.setattr(site, "scroll_full_page", lambda page: None)
+    monkeypatch.setattr(site, "collect_documents", lambda page: [])
+    app.cmd_diagnose()
+    return json.loads(next((tmp_path / "out").rglob("diagnose-documents.json")).read_text("utf-8"))
+
+
+def test_diagnose_through_the_error_page_fallback_keeps_what_the_reports_page_held(
+        tmp_path, monkeypatch):
+    out = _diag(tmp_path, monkeypatch, site.listing_of(_view(PENDING, CSV)))
+    facts = out["error_page_reports"]
+    assert facts["reports_page"] == "read" and facts["rows"] == 2
+    assert facts["not_ready"] == 1 and facts["other_type"] == 1
+    assert "error" not in out
+
+
+def test_diagnose_says_more_follow_only_when_paypal_said_so(tmp_path, monkeypatch):
+    view = site.Reports(None)
+    view.take([(200, [{"reports": [READY]}])])             # hasMore missing
+    listing = site.listing_of(view)
+    listing.on_request = True
+    out = _diag(tmp_path, monkeypatch, listing)
+    assert out["reports_more_follow"] is False and out["reports_incomplete"] is True
+    listing = site.listing_of(_view(READY, more=True))
+    listing.on_request = True
+    (tmp_path / "again").mkdir()
+    out = _diag(tmp_path / "again", monkeypatch, listing)
+    assert out["reports_more_follow"] is True
+
+
+def test_a_browser_error_reading_the_reports_page_is_kept_as_one(monkeypatch):
+    def boom(page, landed="", page_forward=True):
+        raise site.PlaywrightError("closed")
+    monkeypatch.setattr(site, "business_statements", boom)
+    with pytest.raises(site.PageUnavailable) as got:
+        site.reports_behind_error_page(_Page(_html(403)), ERROR_AT, site.ListAbsent("x"))
+    assert got.value.facts["reports_page"] == "browser error"

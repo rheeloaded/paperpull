@@ -701,8 +701,9 @@ def reports_behind_error_page(page, where: str, err: Exception, page_forward: bo
     try:
         got = _from_reports_page(page, err, page_forward)
     except ReportsUnread as e:
-        raise PageUnavailable(where, {"reports_page": "list never arrived",
-                                      "answers_seen": e.seen}) from None
+        raise PageUnavailable(where, {
+            "reports_page": "browser error" if getattr(e, "browser", False)
+            else "list never arrived", "answers_seen": e.seen}) from None
     except SentElsewhere:
         raise PageUnavailable(where, {"reports_page": "sent elsewhere"}) from None
     except SessionExpired:
@@ -726,7 +727,10 @@ def reports_facts(found: "Listing") -> dict:
     """What a reports page's list held, as counts and words of this app's
     own for a failure file, never a word, a day or an id of the page's."""
     facts = {"reports_page": "read", "rows": sum(found.counts.values()),
-             "whole": found.whole}
+             "whole": found.whole,
+             # Only PayPal's own hasMore of true says more follow. A list
+             # that is not whole without it is merely not known to be.
+             "has_more": getattr(found.view, "more", None) is True}
     for name, count in found.counts.items():
         facts[name.replace(" ", "_")] = count
     return facts
@@ -743,7 +747,9 @@ def _from_reports_page(page, absent: Optional[Exception] = None, page_forward: b
     try:
         got = business_statements(page, page_forward=page_forward)
     except PlaywrightError:
-        raise ReportsUnread(page_named(page.url or "")) from None
+        failed = ReportsUnread(page_named(page.url or ""))
+        failed.browser = True
+        raise failed from None
     got.on_request = True
     return got
 

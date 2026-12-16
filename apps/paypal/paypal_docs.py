@@ -559,11 +559,14 @@ class App:
         print("   as ..., so nothing from your account is repeated.")
         facts = getattr(e, "facts", None) or {}
         if facts.get("reports_page") == "read":
-            held = "held" if facts.get("whole", True) else "held at first, and said more follow,"
-            print(f"   This app also read PayPal's reports page, which {held} {facts.get('rows', 0)}")
+            whole = facts.get("whole", True)
+            print(f"   This app also read PayPal's reports page, which held {facts.get('rows', 0)}")
             print("   report(s), and none was a ready PDF statement it could take.")
-            if not facts.get("whole", True):
-                print("   This app could not page to the rest, so that is only the first part.")
+            if not whole and facts.get("has_more"):
+                print("   PayPal said more follow that this app could not page to, so")
+                print("   that is only the first part.")
+            elif not whole:
+                print("   PayPal did not say the list ended, so that count may be incomplete.")
         elif facts:
             print("   This app also tried PayPal's reports page, and it gave no list")
             print("   of statements to take.")
@@ -695,8 +698,8 @@ class App:
             if docs.unread:
                 self.stats["failed"] += len(docs.unread)
                 self.write_failure("read the statements list", "a row could not be read",
-                                   postmortem={"rows": sum(docs.counts.values()),
-                                               "unread": docs.unread[:20]})
+                                   postmortem=dict(site.reports_facts(docs),
+                                                   unread=docs.unread[:20]))
             else:
                 self.write_failure("read the statements list", "the list was not read whole")
             self._stop_if_cut_short()
@@ -1548,12 +1551,19 @@ class App:
                     info["row_counts"][name] = page.locator(sel).count()
                 except Exception as e:
                     info["row_counts"][name] = f"ERR {e}"
-            found_docs = site.collect_download_docs(page, page_forward=False) if found else []
+            try:
+                found_docs = site.collect_download_docs(page, page_forward=False) if found else []
+            except site.PageUnavailable as stop:
+                # The error page with a reports page behind it that gave
+                # nothing to take. What that page held is kept as counts.
+                found_docs = []
+                info[Fixed("error_page_reports")] = dict(stop.facts)
             # Diagnose presses nothing, so a reports page's later pages are
             # not paged to, and only whether PayPal says more follow is kept.
             info[Fixed("reports_page_used")] = bool(getattr(found_docs, "on_request", False))
             if info[Fixed("reports_page_used")]:
-                info[Fixed("reports_more_follow")] = not found_docs.whole
+                info[Fixed("reports_more_follow")] = getattr(found_docs.view, "more", None) is True
+                info[Fixed("reports_incomplete")] = not found_docs.whole
                 info[Fixed("reports_counts")] = {
                     k.replace(" ", "_"): v for k, v in found_docs.counts.items()}
             info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
