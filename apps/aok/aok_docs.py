@@ -875,7 +875,7 @@ class App:
             # Two Postfach tabs open. The file and the survey are still
             # written, naming the guard, and nothing is read.
             page = None
-            stopped = pressing.Stop("find the Postfach tab", error.guard, [str(error)],
+            stopped = pressing.Stop("find the postbox tab", error.guard, [str(error)],
                                     facts={error.guard: True})
         try:
             if stopped is not None:
@@ -884,7 +884,7 @@ class App:
                 # A sign-in or a code asked again shows as one, and nothing
                 # more is read of the page, its words least of all (review
                 # of 04075345).
-                raise pressing.Stop("read the Postfach", "dialog_shown",
+                raise pressing.Stop("read the postbox", "dialog_shown",
                                     ["AOK shows a dialog. Answer or close it yourself."],
                                     facts={"dialog_shown": True})
             info["on_site"] = site.is_safe_url(page.url or "")

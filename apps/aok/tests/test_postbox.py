@@ -442,3 +442,21 @@ def test_a_stopped_list_writes_a_failure_file_naming_the_guard_and_no_word_of_th
     assert "list_not_known_whole" in written
     assert "Geheimer" not in written and E[1] not in written
     assert "Geheimer" not in capsys.readouterr().out
+
+
+def test_a_run_saves_through_delivery_as_it_is_signed(tmp_path, monkeypatch):
+    from paperpull_core import testkit
+    strict = testkit.StrictDelivery().install(monkeypatch)
+    page = Page(answers=[served_list(entry(1, attachments=[attachment(1)], subject="Mitgliedsbescheinigung"))],
+                served={site.API_BASE + "/attachments/" + A[1]: Resp("x", PDF, kind="application/pdf")})
+    monkeypatch.setattr(app_mod.App, "page", lambda self: page)
+    monkeypatch.setattr(app_mod.App, "_on_its_site", lambda self: page)
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Example", "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"), "min_pdf_bytes": 100,
+        "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5}), encoding="utf-8")
+    assert app_mod.main(["--config", str(cfg), "--all", "--yes"]) == 0
+    assert [call.name for call in strict.calls] == ["place"]
+    assert strict.calls[0].arguments["data"] == PDF
+    assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
