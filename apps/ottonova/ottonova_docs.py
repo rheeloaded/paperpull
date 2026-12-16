@@ -141,13 +141,14 @@ class Document:
         """The site's own id for the document, with the account when a record
         has one. Settlements share their name and often their day, and the
         number is only inside the PDF, so the id alone tells them apart. A
-        record with no id has no key, and is refused where it is made
-        (site.settlements)."""
-        if not self.document_id:
-            raise ValueError("an ottonova settlement with no id has no key")
+        listed settlement with no id is refused where the list is read
+        (site.settlements), so none reaches a key. A record made by hand
+        without one is keyed by its date and title, and is never counted
+        among others of the same."""
         # sanitize_component turns a blank into a word, so a blank is left alone.
         acct = _account_component(sanitize_component(self.account)) if self.account else ""
-        return f"{self.category}:{acct + ':' if acct else ''}{self.document_id}"
+        ident = self.document_id or f"{self.date}:{sanitize_component(self.title)[:60]}"
+        return f"{self.category}:{acct + ':' if acct else ''}{ident}"
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -414,25 +415,35 @@ class App:
 
     def write_settlement_index(self) -> None:
         """One row for each settlement and claim it answers."""
+        def text(value) -> str:
+            # A record is read as it was written, and a value that is not
+            # text is no value here.
+            return value if isinstance(value, str) else ""
+
         rows = []
         for key, rec in self.discovery.data.items():
-            saved = self.progress.get(key) or {}
-            number = (saved.get("order_number") or "").replace("-", "/")
-            for claim in rec.get("claims") or [{}]:
+            if not isinstance(rec, dict):
+                continue
+            saved = self.progress.get(key)
+            saved = saved if isinstance(saved, dict) else {}
+            number = text(saved.get("order_number")).replace("-", "/")
+            claims = rec.get("claims")
+            claims = [c for c in claims if isinstance(c, dict)] if isinstance(claims, list) else []
+            for claim in claims or [{}]:
                 rows.append({
                     "Settlement Number": number,
-                    "Settlement Date": rec.get("date", ""),
-                    "Settlement Kind": rec.get("kind_words", ""),
-                    "Settlement File": saved.get("pdf_filename", ""),
-                    "Claim ID": claim.get("claim_id", ""),
-                    "Claim Status": claim.get("status", ""),
+                    "Settlement Date": text(rec.get("date")),
+                    "Settlement Kind": text(rec.get("kind_words")),
+                    "Settlement File": text(saved.get("pdf_filename")),
+                    "Claim ID": text(claim.get("claim_id")),
+                    "Claim Status": text(claim.get("status")),
                     "Invoice Amount EUR": euros(claim.get("invoice_amount")),
                     "Refund Amount EUR": euros(claim.get("refund_amount")),
                     "Payout Amount EUR": euros(claim.get("disbursement_amount")),
-                    "Invoice Title": claim.get("invoice_title", ""),
-                    "Invoice Uploaded": claim.get("invoice_uploaded", ""),
-                    "Invoice Document ID": claim.get("invoice_document_id", ""),
-                    "Settlement Document ID": rec.get("document_id", ""),
+                    "Invoice Title": text(claim.get("invoice_title")),
+                    "Invoice Uploaded": text(claim.get("invoice_uploaded")),
+                    "Invoice Document ID": text(claim.get("invoice_document_id")),
+                    "Settlement Document ID": text(rec.get("document_id")),
                 })
         rows.sort(key=lambda r: (r["Settlement Date"], r["Settlement Number"]), reverse=True)
         if not rows:

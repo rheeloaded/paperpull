@@ -137,9 +137,7 @@ def test_a_refused_list_writes_nothing_to_discovery(tmp_path, monkeypatch):
 
 # -- the key ---------------------------------------------------------------
 
-def test_a_settlement_with_no_id_has_no_key_and_is_refused_earlier():
-    with pytest.raises(ValueError):
-        app_mod.Document(category="Statement", date="2026-01-02").key
+def test_a_listed_settlement_with_no_id_is_refused_before_any_key():
     with pytest.raises(site.ListUnread):
         site.settlements([{**doc(1), "id": ""}])
 
