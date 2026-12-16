@@ -966,7 +966,7 @@ function startRun(r, action, opts) {
     shell: Boolean(r.shell),
     scope: s, again, lines: [], result: null, saved: null, code: null, refused: '', found: null, step: 0, total: 0,
     connected: false, now: '', failure: false, startedAt: new Date(), endedAt: null, outcome: null, savedIn: '', then: opts.then || null,
-    queue: Boolean(opts.queue), onDone: opts.onDone || null, sink: opts.sink ? $(opts.sink) : null, stopped: false});
+    queue: Boolean(opts.queue), onDone: opts.onDone || null, sink: opts.sink ? $(opts.sink) : null, watch: opts.watch !== false, stopped: false});
   if (RUN.sink) { if (!opts.append) RUN.sink.textContent = ''; RUN.sink.hidden = false; }
   const q = new URLSearchParams({ app, account, action });
   if (s.year) q.set('year', s.year); else { if (s.start) q.set('start', s.start); if (s.end) q.set('end', s.end); }
@@ -1119,7 +1119,7 @@ function endedInWords(run) {
 // next run of it would clear anything said sooner.
 function tellRunEnded() {
   const o = RUN.outcome || {};
-  if (VIEW === 'run' || RUN.sink || (RUN.action === 'login' && o.clean)) return;
+  if (VIEW === 'run' || RUN.sink || RUN.watch === false || (RUN.action === 'login' && o.clean)) return;
   if (RUN.queue && QUEUE) {
     if (QUEUE.finished) notice('The round is done.', 'ok', 'See how each one went');
     else if (QUEUE.held) notice('Paused at ' + QUEUE.items[QUEUE.i].provider + '. The rest wait for you.', 'warn', 'See what it needs');
@@ -1229,7 +1229,9 @@ function signinThen(run) {
 // the person in that dialog, not one in a round, which has its own Try it
 // again, and not a restore or a report, each of which opens its own dialog.
 function signinNext(run) {
-  if (SERVER || inSample() || run.sink || run.action !== 'login' || !(run.outcome || {}).opened) return null;
+  // watch: false is a sign-in that only opens the window, with no wait and no run after it (Get help's, the
+  // password manager guide's), whatever else it is given.
+  if (SERVER || inSample() || run.sink || run.watch === false || run.action !== 'login' || !(run.outcome || {}).opened) return null;
   // A round paused at this account goes on from there. One paused elsewhere
   // waits for the person, and one that is over has no say in this sign-in.
   const it = QUEUE && QUEUE.held && !QUEUE.finished ? QUEUE.items[QUEUE.i] : null;
@@ -3317,14 +3319,21 @@ const DO = {
       // An open that ends after the guide was closed or shown for another account says nothing here.
       if (showing !== PM_SHOWING || !$('dlg-pm').open) return;
       const o = RUN.outcome || {};
-      const reused = (RUN.lines || []).some(l => /already listening on port/i.test(l));
-      $('pm-signsay').textContent = o.opened && reused
-        ? 'A browser was already open for this sign-in, so the page opened in it. It may belong to another ' +
-          'account. Check its tabs and the account it shows before you install anything.'
-        : o.opened ? 'The sign-in window opened.'
-        : [o.title || 'The sign-in window did not open', o.say].filter(Boolean).join('. ');
+      // What the launcher prints when it joins a browser already on the port, and when it got the page open there.
+      const lines = RUN.lines || [];
+      const reused = lines.some(l => /already listening on port/i.test(l));
+      const tab = lines.some(l => /sign-in page is open in a new tab there/i.test(l));
+      // The panel's own short reason, without a pointer to details this dialog does not show.
+      const reason = [o.title, o.say].filter(Boolean).join('. ').split(/(?<=\.)\s+/)
+        .filter(x => x && !/technical details|\bbelow\b|\babove\b|no sign-in window opened/i.test(x)).join(' ');
+      $('pm-signsay').textContent = !o.opened ? ('The sign-in window did not open.' + (reason ? ' ' + reason : ''))
+        : reused && tab ? 'A browser was already open for this sign-in, so the page opened in it. It may belong to ' +
+          'another account. Check its tabs and the account it shows before you install anything.'
+        : reused ? 'A browser was already open for this sign-in, and PaperPull could not open the page in it. Look ' +
+          "in that browser for this account's sign-in page, or close it and try again."
+        : 'The sign-in window opened.';
     };
-    if (startRun(PM_ROW, 'login', {stay: true, onDone: said})) {
+    if (startRun(PM_ROW, 'login', {stay: true, watch: false, onDone: said})) {
       $('pm-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },
@@ -3336,7 +3345,7 @@ const DO = {
         'your documents, then make the report.' : [o.title || 'The sign-in window did not open', o.say].filter(Boolean).join('. ');
       $('sp-log').hidden = Boolean(o.opened);
     };
-    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', onDone: said})) {
+    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', watch: false, onDone: said})) {
       $('sp-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },

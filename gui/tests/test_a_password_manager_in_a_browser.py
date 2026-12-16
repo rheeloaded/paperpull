@@ -304,7 +304,7 @@ def test_the_guide_opens_the_sign_in_window_without_a_watcher(panel):
     _accept(panel)
     panel.click("#pm-signin")
     # The same call as Get help's button, which sets no `then`, so nothing follows the window.
-    assert panel.evaluate("window.asked") == [["Fidelity\nsecond", "login", ["onDone", "stay"], None, False]]
+    assert panel.evaluate("window.asked") == [["Fidelity\nsecond", "login", ["onDone", "stay", "watch"], None, False]]
     assert "Opening the sign-in window" in panel.evaluate("document.getElementById('pm-signsay').textContent")
 
 
@@ -371,7 +371,36 @@ def test_a_reused_browser_is_warned_of_and_not_called_a_new_window(panel):
     _accept(panel)
     panel.click("#pm-signin")
     panel.evaluate("""() => { RUN.outcome = {opened: true};
-        RUN.lines = ['A browser is already listening on port 9300 (/usr/bin/python3 Chrome).']; window.asked[0][1].onDone(); }""")
+        RUN.lines = ['A browser is already listening on port 9300 (/usr/bin/python3 Chrome).',
+                     'The sign-in page is open in a new tab there.']; window.asked[0][1].onDone(); }""")
     said = panel.evaluate("document.getElementById('pm-signsay').textContent")
-    assert "already open for this sign-in" in said and "may belong to another account" in said, said
+    assert "already open for this sign-in, so the page opened in it" in said and "may belong to another account" in said, said
     assert "The sign-in window opened." not in said and "python" not in said and "/usr" not in said, said
+
+
+def test_a_reused_browser_where_no_tab_opened_says_so(panel):
+    _capture_start(panel)
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    panel.click("#pm-signin")
+    panel.evaluate("""() => { RUN.outcome = {opened: true};
+        RUN.lines = ['A browser is already listening on port 9300 (Chrome).']; window.asked[0][1].onDone(); }""")
+    said = panel.evaluate("document.getElementById('pm-signsay').textContent")
+    assert said == ("A browser was already open for this sign-in, and PaperPull could not open the page in it. "
+                    "Look in that browser for this account's sign-in page, or close it and try again."), said
+
+
+def test_a_launch_that_failed_says_so_plainly_and_points_to_nothing_unseen(panel):
+    _capture_start(panel)
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    panel.click("#pm-signin")
+    panel.evaluate("""() => { RUN.outcome = {opened: false, title: 'No sign-in window opened',
+        say: 'PaperPull could not open a browser for Chase. The technical details below say why. Nothing was lost.'};
+        RUN.lines = []; window.asked[0][1].onDone(); }""")
+    said = panel.evaluate("document.getElementById('pm-signsay').textContent")
+    assert said.startswith("The sign-in window did not open."), said
+    assert "technical details" not in said and "below" not in said, said
+    assert "PaperPull could not open a browser for Chase." in said and "Nothing was lost." in said, said
+    # A window that did not open is not called a reused browser either.
+    assert "already open" not in said, said
