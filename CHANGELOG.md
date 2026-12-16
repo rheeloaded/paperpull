@@ -31,8 +31,8 @@ page, and one on 0.78.0 updates from the panel.
   address, built from its id, checked exactly and asked for once with the
   window's cookies, following no redirect. An attachment whose entry
   carries an address of its own is left and counted. A document is known by
-  its attachment's id. A message not shown as read waits until you open it, and
-  a list that does not say it is whole, or that carries no read mark, stops
+  its attachment's id. A message not shown as read waits until you open it, one
+  whose marks disagree is left and counted, and a list that does not say it is whole, or that carries no read mark, stops
   with a failure file that names the check. Untested, and the recording
   does not show the list call, so a first run is a guess at it. @OberstK,
   would you run Diagnose on the open Postfach and send the Diagnose files
@@ -59,7 +59,7 @@ page, and one on 0.78.0 updates from the panel.
   `tools/windows_sign.py sign` stopped with a JSON error when the signing PC
   answered a status check while the status file was being written. It now
   asks again after the usual wait, and stops with a plain line after five
-  unreadable answers in a row or when its two hours are up.
+  unreadable answers in a row or when its time is up.
 
 - **comdirect says what it knows when no document list shows (#259, thanks
   @OberstK).** On 0.77.0 a run begun with a notice on the page and no
@@ -82,7 +82,7 @@ page, and one on 0.78.0 updates from the panel.
   day or number from the page. A list that holds reports this app cannot
   read is no longer put down to the error page. Get new stops on the report
   it could not read and says what kind of value it was, and Login still
-  stops and writes its file. Diagnose counts those reports too. Nothing more is taken or pressed than before. Please run
+  stops and writes its file when no report is a statement it can use. Diagnose counts those reports too. Nothing more is taken or pressed than before. Please run
   Get new again on the next version and attach the file if it stops.
 
 - **Republic Services waits for a late payment answer and says how far it got when it stops (#286, thanks @crazyhorse90210).**
@@ -95,13 +95,12 @@ page, and one on 0.78.0 updates from the panel.
   address, still signed in. The PDF is read from the browser's answer once
   it has finished. When the browser holds none it can read, the app asks
   that one address once more, follows no redirect and keeps only a body
-  that starts as a PDF. Only tabs this press opened can supply the address
-  or the answer, the answer must name the invoice as the page shows it or
+  that starts as a PDF. Only a tab this press opened can supply the
+  address, the answer must name the invoice as the page shows it or
   by its digits alone, and the press is weighed once more after the PDF is
   read. If the address still cannot be matched to the invoice, the
   failure file holds counts of how far each answer got and where it was
-  asked from. If the PDF could not be read, it says why. It holds no
-  address, invoice number or page text.
+  asked from, and no address, invoice number or page text.
 
 ## [0.78.0] - 2026-12-15
 
