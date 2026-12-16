@@ -389,13 +389,16 @@ class SentElsewhere(RuntimeError):
     the run stops and names the page. `where` is its address as
     page_named() gives it, and `business` says it is a business account's.
     `reports` says the business statements page was tried as well and did
-    not open."""
+    not open. `stayed` says the load of it failed and the tab never moved,
+    which only the failure file's word for it goes by."""
 
-    def __init__(self, where: str, business: bool = False, reports: bool = False):
+    def __init__(self, where: str, business: bool = False, reports: bool = False,
+                 stayed: bool = False):
         super().__init__("PayPal opened %s instead of the statements page" % where)
         self.where = where
         self.business = business
         self.reports = reports
+        self.stayed = stayed
 
 
 # One part of an address that is a plain word, "businessmanage" or
@@ -704,8 +707,9 @@ def reports_behind_error_page(page, where: str, err: Exception, page_forward: bo
         raise PageUnavailable(where, {
             "reports_page": "browser error" if getattr(e, "browser", False)
             else "list never arrived", "answers_seen": e.seen}) from None
-    except SentElsewhere:
-        raise PageUnavailable(where, {"reports_page": "sent elsewhere"}) from None
+    except SentElsewhere as e:
+        raise PageUnavailable(where, {
+            "reports_page": "did not open" if e.stayed else "sent elsewhere"}) from None
     except SessionExpired:
         raise PageUnavailable(where, {"reports_page": "did not open"}) from None
     except PlaywrightError:
@@ -1557,17 +1561,14 @@ def why_unlisted(page, view: Reports, landed: str = "") -> Exception:
         return SessionExpired("PayPal showed a security check")
     if on_reports(page):
         return ReportsUnread(page_named(page.url or ""), seen=view.seen)
-    if view.stayed and not landed:
-        # The load failed and the tab never moved, so nothing was sent
-        # anywhere.
-        return SessionExpired("the PayPal business statements page did not open")
     url = page.url or ""
     if not is_safe_url(url) and landed:
         # The page did not open at all, and the tab shows the browser's
         # own error. Where PayPal had sent it is what can be said.
         url = landed
     if is_safe_url(url):
-        return SentElsewhere(page_named(url), business=is_business_page(url), reports=True)
+        return SentElsewhere(page_named(url), business=is_business_page(url), reports=True,
+                             stayed=view.stayed)
     return SessionExpired("the PayPal business statements page did not open")
 
 

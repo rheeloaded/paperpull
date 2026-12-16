@@ -1359,3 +1359,32 @@ def test_get_new_says_more_follow_when_paypal_said_so(tmp_path, monkeypatch, cap
         app.cmd_discover()
     said = " ".join(capsys.readouterr().out.split())
     assert "PayPal said more of the list follows" in said
+
+
+def test_a_reports_load_that_times_out_during_a_download_leaves_the_record_alone(
+        tmp_path, monkeypatch):
+    """The unmoved tab is only a word in the failure file. Taking it for an
+    ended session rewrote the document's record and told the person to sign
+    in again (review of #284)."""
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: "")
+    monkeypatch.setattr(site, "REPORTS_WAIT_MS", 500, raising=False)
+    app = _app(tmp_path, monkeypatch, None)
+    recorded = []
+    monkeypatch.setattr(app, "_record", lambda *a, **k: recorded.append(a))
+    monkeypatch.setattr(app, "_business_view", site.open_reports)
+    with pytest.raises(site.SentElsewhere) as got:
+        app._take_business(_StaysPut(), object(), object(), tmp_path / "s.pdf")
+    assert got.value.stayed and recorded == []
+
+
+def test_diagnose_after_unreadable_reports_asks_for_no_monthly_list_again(
+        tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(site, "collect_documents", lambda page: asked.append("list") or [])
+    listing = site.listing_of(_view(ODD))
+    assert not listing and listing.unread
+    listing.on_request = True
+    out = _diag(tmp_path, monkeypatch, listing)
+    assert out["reports_page_used"] is True and out["rows_collected"] == 0
+    assert asked == []

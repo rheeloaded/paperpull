@@ -566,7 +566,8 @@ class App:
                 print("   PayPal said more follow that this app could not page to, so")
                 print("   that is only the first part.")
             elif not whole:
-                print("   PayPal did not say the list ended, so that count may be incomplete.")
+                print("   This app could not tell that the whole list came, so that count")
+                print("   may be incomplete.")
         elif facts:
             print("   This app also tried PayPal's reports page, and it gave no list")
             print("   of statements to take.")
@@ -631,8 +632,8 @@ class App:
                 print("  PayPal said more of the list follows, and this app could not page")
                 print("    to it with the list's own next-page control.")
             else:
-                print("  PayPal did not say the list ended, so what it held may be")
-                print("    incomplete.")
+                print("  This app could not tell that the whole list came, so what it held")
+                print("    may be incomplete.")
         if found.on_request:
             print("  PayPal makes these statements on request on its reports page,")
             print("    paypal.com/reports/accountStatements. A month not listed there has")
@@ -1580,7 +1581,10 @@ class App:
             info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
                                              "account": site.redact(b.account)}
                                             for b in found_docs[:40]]
-            docs = [] if stopped else site.collect_documents(page)
+            # A list that came from the reports page has no monthly list
+            # behind it, so that one is not asked for again either.
+            docs = ([] if stopped or info[Fixed("reports_page_used")]
+                    else site.collect_documents(page))
             info["rows_collected"] = len(docs)
             info["samples"] = []
             for d in docs[:12]:
