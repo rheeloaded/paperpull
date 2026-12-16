@@ -11,6 +11,23 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **AOK, the Postfach (#303, thanks @OberstK).** The first shell is now an
+  app that lists the Postfach and downloads its PDFs, built from @OberstK's
+  recording of one opened message. You sign in and open the Postfach.
+  Nothing is pressed. The app loads that tab again and listens to the list
+  AOK's own page asks for on api.aok.de, and takes it only when the answer
+  says it is the whole list. No message is ever opened, so none is marked
+  read: a message shown as read whose list entry holds its attachments is
+  taken, and each PDF attachment is asked for at its own
+  address, built from its id, checked exactly and asked for once with the
+  window's cookies, following no redirect. A document is known by its
+  attachment's id. A message not shown as read waits until you open it, and
+  a list that does not say it is whole, or that carries no read mark, stops
+  with a failure file that names the check. Untested, and the recording
+  does not show the list call, so a first run is a guess at it. @OberstK,
+  would you run Diagnose on the open Postfach and send the Diagnose files
+  here, then a Pilot? Thank you.
+
 - **A guide to setting up a password manager in one account's sign-in
   window (#342).** Set up a password manager, under an account's More menu
   and in Settings, Sign-in browser, names the provider and account and says
