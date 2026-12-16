@@ -54,7 +54,7 @@ from paperpull_core import browser as browser_launcher
 import wellsfargo_site as site
 from paperpull_core.models import State
 from paperpull_core.keys import account_component as _account_component
-from paperpull_core.words import Fixed, shape_tree, words_for, write_shaped
+from paperpull_core.words import Fixed, shape, shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -210,6 +210,9 @@ class App:
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
 
+        self._listing_cut_short = False
+        self._period_counts = (0, 0)
+        self._period_evidence = []
         self._pw = None
         self._browser = None
         self._context = None
@@ -525,8 +528,14 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        site.not_whole_if_unproven(docs)
-        listing.read_whole(self)
+        # A period that showed nothing, with nothing saying it has none, may
+        # be one that did not load. Everything found is kept and downloaded,
+        # the list is not called whole, and the run says so at its end.
+        self._period_counts = site.unproven_periods(docs)
+        self._period_evidence = list(getattr(docs, "period_evidence", []))
+        self._listing_cut_short = any(self._period_counts)
+        if not self._listing_cut_short:
+            listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:
@@ -776,6 +785,31 @@ class App:
 
     # -- modes -------------------------------------------------------------
 
+    def _stop_if_cut_short(self) -> None:
+        """A run that found statement periods showing nothing, with nothing
+        saying they have none or with a sign of an error, has downloaded what
+        it found, and now says so and leaves as a run that stopped, so it does
+        not read as a complete one."""
+        if not self._listing_cut_short:
+            return
+        empty, failed = self._period_counts
+        print()
+        if empty:
+            print("%d statement period%s showed no statements and nothing on the page said "
+                  "%s none." % (empty, "" if empty == 1 else "s",
+                                "it has" if empty == 1 else "they have"))
+        if failed:
+            print("%d statement period%s failed to load." % (failed, "" if failed == 1 else "s"))
+        print("Everything found was saved and downloaded, but the list is not known to be")
+        print("whole, so this run is not called complete. Run Get new again later.")
+        words = words_for('Wells Fargo', site)
+        self.write_failure("read the statement periods", "a statement period showed nothing",
+                           extra={"periods_showed_nothing": empty, "periods_failed_to_load": failed,
+                                  "empty_states": [{"alert": e["alert"], "words": e["words"],
+                                                    "said": shape(e["text"], words)}
+                                                   for e in self._period_evidence]})
+        raise SystemExit(0)
+
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
@@ -783,10 +817,12 @@ class App:
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
+            self._stop_if_cut_short()
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        self._stop_if_cut_short()
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -830,6 +866,7 @@ class App:
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        self._stop_if_cut_short()
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -1208,6 +1245,7 @@ def main(argv=None):
         elif args.discover:
             app.stats["mode"] = "discover"
             app.cmd_discover()
+            app._stop_if_cut_short()
         elif args.pilot:
             app.cmd_pilot()
         elif args.all:

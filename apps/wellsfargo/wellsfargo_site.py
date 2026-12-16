@@ -2245,31 +2245,29 @@ _LOAD_FAILED_RE = re.compile(
     r"could\s*n[o']?t|unable|error|try\s+again|went\s+wrong|unavailable|not\s+available\s+right", re.I)
 
 
-def not_whole_if_unproven(docs) -> None:
-    """Stop, after what was read is kept, when a statement period showed no
-    statement and nothing on the page said it has none, since such a period
-    may be one that did not load. The list is then not called whole, and
-    the next look reads it again."""
-    if getattr(docs, "unproven_empty", 0):
-        raise pressing.Stop("read the statement periods", "a statement period showed nothing", [
-            "A Wells Fargo statement period showed no statements and nothing on the page "
-            "said it has none, so the list was not read whole. What was read is kept.",
-            "Look at Statements & Documents in the browser, then check what's there again "
-            "later."], list_unread=True)
-
-
-def _says_no_statements(page) -> bool:
-    """Whether the statements section says, in words that say nothing of an
-    error, that it has no statements to show. A period with no row and no
-    such words may be one that failed to load, which is not an empty one."""
+def _section_evidence(page) -> dict:
+    """What the statements section shows of a period with no statement, as
+    counts and yes or no, and the words themselves for the caller to put
+    through the word filter before they go anywhere."""
+    empty = {"alert": False, "words": 0, "text": "", "none": False, "error": False}
     try:
         section = page.get_by_role("region", name=STATEMENTS_SECTION_RE)
         if section.count() != 1:
-            return False
+            return empty
         said = " ".join(section.inner_text(timeout=_READ_MS).split())
+        alert = bool(section.locator("[role=alert]:visible").count())
     except Exception:
-        return False
-    return bool(_NO_STATEMENTS_RE.search(said)) and not _LOAD_FAILED_RE.search(said)
+        return empty
+    return {"alert": alert, "words": len(said.split()), "text": said[:240],
+            "none": bool(_NO_STATEMENTS_RE.search(said)),
+            "error": bool(_LOAD_FAILED_RE.search(said))}
+
+
+def unproven_periods(docs) -> tuple:
+    """(periods that showed no statement with nothing saying they have none,
+    periods that showed a sign of an error). Neither is a reason not to
+    download what was found, and a list with either is not known to be whole."""
+    return (int(getattr(docs, "unproven_empty", 0)), int(getattr(docs, "failed_periods", 0)))
 
 
 def _read_account(page, docs: _Found, box, labels, label: str) -> None:
@@ -2342,9 +2340,14 @@ def _read_period(page, docs, box, labels, label, expected, period) -> None:
         current = _period_picker(page)
         if current is None or _period_shown(current) != period:
             raise _period_error("the statement period changed while its list was read")
-        if not look and not look.unread and not look.unsure and not look.held \
-                and not _says_no_statements(page):
-            docs.unproven_empty = getattr(docs, "unproven_empty", 0) + 1
+        if not look and not look.unread and not look.unsure and not look.held:
+            seen = _section_evidence(page)
+            if seen["alert"] or seen["error"]:
+                docs.failed_periods = getattr(docs, "failed_periods", 0) + 1
+            elif not seen["none"]:
+                docs.unproven_empty = getattr(docs, "unproven_empty", 0) + 1
+            if not seen["none"] or seen["alert"] or seen["error"]:
+                docs.period_evidence = (getattr(docs, "period_evidence", []) + [seen])[:5]
     _add_documents(docs, look, label, period)
 
 
@@ -2391,9 +2394,10 @@ def _say_what_was_left(docs: _Found) -> None:
     if docs.unsure:
         log.info("%d document controls read two ways disagree on their date or kind, and are left for a person",
                  docs.unsure)
-    if getattr(docs, "unproven_empty", 0):
+    empty, failed = unproven_periods(docs)
+    if empty or failed:
         log.info("%d statement periods showed no statement and nothing said they have none, "
-                 "so the list is not called whole", docs.unproven_empty)
+                 "%d showed a sign of an error, so the list is not called whole", empty, failed)
     shared = sum(1 for d in docs if d.rows > 1)
     if shared:
         log.info("%d documents share their date and kind with another row, none of them is guessed at",

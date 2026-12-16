@@ -451,7 +451,7 @@ def test_a_year_that_failed_to_load_is_not_an_empty_year(open_site):
                 messages={"2030": "We could not load your statements. Please try again."})
     pg = open_site(fake)
     docs = site.collect_download_docs(pg)
-    assert getattr(docs, "unproven_empty", 0) == 1
+    assert site.unproven_periods(docs) == (0, 1)
     assert sorted(d.date_text for d in docs) == ["2029-06-30", "2029-12-31", "2031-09-30"]
 
 
@@ -460,16 +460,48 @@ def test_a_year_with_no_statements_that_says_so_is_an_empty_year(open_site):
     assert getattr(site.collect_download_docs(pg), "unproven_empty", 0) == 0
 
 
-def test_a_list_with_an_unproven_empty_period_is_not_called_whole(open_site, tmp_path, monkeypatch):
-    pg = open_site(Fake(messages={"2031": ""}))
+def test_get_new_downloads_what_it_found_then_says_a_period_showed_nothing(
+        open_site, tmp_path, monkeypatch, capsys):
+    """A period with no row and words nobody has seen before may be one that
+    did not load, or an ordinary empty year. Neither keeps the other periods'
+    statements from being taken."""
+    fake = Fake(messages={"2031": "Zero rows were returned for Dana's Visa 4444"})
+    pg = open_site(fake)
     app = _app(tmp_path, pg)
     monkeypatch.setattr(app, "page", lambda: pg)
-    with pytest.raises(pressing.Stop) as stopped:
-        app.cmd_discover(quiet=True)
-    assert stopped.value.list_unread
+    with pytest.raises(SystemExit) as left:
+        app.cmd_run("get-new")
+    assert left.value.code == 0
+    done = [r for r in app.progress.data.values() if r.get("state") == "Completed"]
+    assert len(done) == 4 and sorted(fake.downloads) == ["r1", "t29", "y29", "y30"]
+    said = capsys.readouterr().out
+    assert "1 statement period showed no statements and nothing on the page said it has none" in said
+    assert "is not known to be" in said
     note = json.loads(app.paths.last_listing.read_text(encoding="utf-8"))
     assert note.get("complete") is not True
-    assert len(app.discovery.data) == 4
+    files = sorted(app.paths.diagnostics.glob("*.json"))
+    assert files, "no failure file"
+    written = files[-1].read_text(encoding="utf-8")
+    assert "periods_showed_nothing" in written and "Dana" not in written and "4444" not in written
+
+
+def test_an_ordinary_run_with_an_empty_year_that_says_so_is_complete(open_site, tmp_path, monkeypatch):
+    pg = open_site(Fake())
+    app = _app(tmp_path, pg)
+    monkeypatch.setattr(app, "page", lambda: pg)
+    app.cmd_run("get-new")
+    note = json.loads(app.paths.last_listing.read_text(encoding="utf-8"))
+    assert note.get("complete") is True
+
+
+def test_pilot_and_discover_also_leave_a_list_not_known_whole(open_site, tmp_path, monkeypatch):
+    pg = open_site(Fake(messages={"2031": "Nothing"}))
+    app = _app(tmp_path, pg)
+    monkeypatch.setattr(app, "page", lambda: pg)
+    assert app.cmd_discover(quiet=True) >= 0
+    assert app._listing_cut_short and app._period_counts == (1, 0)
+    with pytest.raises(SystemExit):
+        app._stop_if_cut_short()
 
 
 def test_a_record_with_a_period_and_no_picker_on_the_page_stops_unchanged(open_site, tmp_path):
@@ -522,3 +554,15 @@ def test_a_failed_capture_logs_neither_the_label_nor_the_date(open_site, tmp_pat
     assert any("produced no PDF" in r.getMessage() for r in caplog.records), caplog.text
     for private in ("07/31", "2030-07-31", "July", "123K"):
         assert private not in caplog.text, private
+
+
+def test_continue_still_downloads_after_a_list_not_known_whole(open_site, tmp_path, monkeypatch):
+    fake = Fake(messages={"2031": "Nothing"})
+    pg = open_site(fake)
+    app = _app(tmp_path, pg)
+    monkeypatch.setattr(app, "page", lambda: pg)
+    app.cmd_discover(quiet=True)
+    from paperpull_core import listing
+    with pytest.raises(listing.ListNotRead):
+        app.cmd_resume()
+    assert sorted(fake.downloads) == ["r1", "t29", "y29", "y30"]
