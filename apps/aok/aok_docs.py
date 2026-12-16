@@ -415,6 +415,9 @@ class App:
         except site.ListStopped as error:
             self._stop_listing(error)
         left = site.left_aside()
+        if left.get("own_address") and not quiet:
+            print(f"  {left['own_address']} document(s) come with an address of their own, "
+                  "which this version does not use, so they are left.")
         if left.get("own_page") and not quiet:
             print(f"  {left['own_page']} document(s) are only on a message's own page, which "
                   "this version does not open, so they are left.")

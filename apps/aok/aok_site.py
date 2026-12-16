@@ -316,15 +316,16 @@ _CODE_JS = r"""() => {
   if (inputs.some(i => (i.getAttribute('autocomplete') || '').toLowerCase()
       .split(/\s+/).includes('one-time-code'))) return 'one-time-code field';
   const word = /(^|[^\p{L}\p{N}])(tan|sms-code|sicherheitscode|bestätigungscode|einmalcode)(?![\p{L}\p{N}])/iu;
-  for (const i of inputs) {
-    const type = (i.getAttribute('type') || 'text').toLowerCase();
-    if (!['text', 'number', 'tel'].includes(type)) continue;
-    const near = [i.placeholder, i.getAttribute('aria-label'),
-      (i.labels && i.labels[0] ? i.labels[0].innerText : ''),
-      (i.parentElement && i.parentElement.parentElement
-        ? i.parentElement.parentElement.innerText : '').slice(0, 300)].join(' ');
-    if (word.test(near)) return 'code word beside a field';
-  }
+  const fields = inputs.filter(i => ['text', 'number', 'tel'].includes(
+      (i.getAttribute('type') || 'text').toLowerCase()) && !i.closest('[role="search"], search'));
+  if (!fields.length) return '';
+  const named = i => [i.placeholder, i.getAttribute('aria-label'), i.title,
+    (i.labels && i.labels[0] ? i.labels[0].innerText : ''),
+    (i.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => {
+      const el = document.getElementById(id); return el ? el.textContent : ''; }).join(' ')
+  ].join(' ');
+  const text = (document.body.innerText || '').slice(0, 20000);
+  if (word.test(text) || fields.some(i => word.test(named(i)))) return 'code word and a field';
   return '';
 }"""
 
@@ -434,7 +435,7 @@ _SHOWN_READ: Optional[set] = None
 _BOUND: Optional[tuple] = None
 _read_at = {"list_url": ""}
 # How many listed entries the last read left aside, by why. Counts only.
-_left = {"unread": 0, "unclear": 0, "own_page": 0}
+_left = {"unread": 0, "unclear": 0, "own_page": 0, "own_address": 0}
 
 
 def reset() -> None:
@@ -444,7 +445,7 @@ def reset() -> None:
     _SHOWN_READ = _BOUND = None
     _read_at["list_url"] = ""
     _facts.clear()
-    _left.update(unread=0, unclear=0, own_page=0)
+    _left.update(unread=0, unclear=0, own_page=0, own_address=0)
     _HEARD.clear()
 
 
@@ -516,7 +517,7 @@ def watch_requests(page) -> list:
         return _HEARD[key][1]
     out: list = []
     started: list = []
-    finished: list = []
+    finished: dict = {}
 
     def heard(response):
         try:
@@ -535,8 +536,10 @@ def watch_requests(page) -> list:
         except Exception:
             pass
     def done(request):
-        finished.append(request)
-        del finished[:-40]
+        # Kept for list calls alone, by the request, so other traffic never
+        # pushes one out.
+        if any(r is request for r in started):
+            finished[id(request)] = request
     try:
         page.on("response", heard)
         page.on("request", began)
@@ -554,8 +557,7 @@ def list_calls_pending(page) -> int:
     held = _HEARD.get(id(page))
     if not held or held[0] is not page:
         return 0
-    done = {id(r) for r in held[3]}
-    return sum(1 for request in held[2] if id(request) not in done)
+    return sum(1 for request in held[2] if id(request) not in held[3])
 
 
 def _finished(page, response) -> bool:
@@ -570,7 +572,7 @@ def _finished(page, response) -> bool:
         return True
     if not any(r is request for r in held[2]):
         return True
-    return any(r is request for r in held[3])
+    return id(request) in held[3]
 
 
 def _answer(response):
@@ -765,9 +767,10 @@ def _links_check(links) -> None:
     elif isinstance(links, list):
         for item in links:
             if isinstance(item, dict) and isinstance(item.get("rel"), str):
-                found.append((item["rel"], item.get("href", item.get("url", True))))
+                # A relation named in a list is read whatever its href says.
+                found.append((item["rel"], True))
             elif isinstance(item, dict) and isinstance(item.get("rel"), list):
-                found.extend((str(r), item.get("href", True)) for r in item["rel"])
+                found.extend((str(r), True) for r in item["rel"])
             else:
                 # A link with no relation named is not understood.
                 found.append(("unknown", True))
@@ -954,6 +957,7 @@ def _subject(entry: dict) -> str:
 
 
 _ADDRESS_WORDS = ("url", "href", "link")
+_ADDRESS_TEXT_WORDS = ("uri", "path", "location", "download")
 
 
 def _looks_like_address(key) -> bool:
@@ -968,6 +972,9 @@ def _has_own_address(node, depth: int = 0) -> bool:
         return True
     if isinstance(node, dict):
         for key, value in node.items():
+            if any(w in str(key).lower() for w in _ADDRESS_TEXT_WORDS) and (
+                    isinstance(value, str) and value.strip()):
+                return True
             if _looks_like_address(key):
                 if value is None or (isinstance(value, (str, list, dict)) and not (
                         value.strip() if isinstance(value, str) else value)):
@@ -1015,21 +1022,21 @@ def _inline_complete(entry: dict, held: int) -> str:
     name at any depth, hasMoreAttachments among them, means the entry is
     left."""
     complete = "yes"
-    stack = [(entry, 0)]
+    stack = [(entry, 0, False)]
     while stack:
-        node, depth = stack.pop()
+        node, depth, inside = stack.pop()
         if depth > 6:
             return "no"
         if isinstance(node, list):
-            stack.extend((item, depth + 1) for item in node)
+            stack.extend((item, depth + 1, inside) for item in node)
             continue
         if not isinstance(node, dict):
             continue
         for key, value in node.items():
-            if depth > 0 and _looks_like_address(key):
+            if inside and _looks_like_address(key):
                 # An address inside the attachments, which _attachments counts
                 # and leaves, is not a claim about how many there are.
-                stack.append((value, depth + 1))
+                stack.append((value, depth + 1, inside or (depth == 0 and key == "attachments")))
                 continue
             if "attachment" in str(key).lower() and not (depth == 0 and key == "attachments"):
                 if key == "attachmentCount":
@@ -1050,7 +1057,7 @@ def _inline_complete(entry: dict, held: int) -> str:
                     _facts["entries_with_other_attachment_keys"] = (
                         _facts.get("entries_with_other_attachment_keys", 0) + 1)
                     complete = "no"
-            stack.append((value, depth + 1))
+            stack.append((value, depth + 1, inside or (depth == 0 and key == "attachments")))
     return complete
 
 
@@ -1095,14 +1102,14 @@ class _Guard:
     a body stops it, and the request is aborted, never sent on. Nothing the
     page does inside its page, its own calls, is touched."""
 
-    def __init__(self, page):
+    def __init__(self, page, expected=None):
         self.page, self.stopped = page, []
         # How many navigations of the tab's own page were asked for. The
         # reload is the one, and any later is aborted before it is sent.
         self.navigations = 0
         # The address of the tab when it was asked to reload, set by _reload.
         # The one navigation is that address exactly, whatever order they come in.
-        self.expected = None
+        self.expected = expected
 
     def _route(self, route):
         request = route.request
@@ -1114,8 +1121,9 @@ class _Guard:
             # fallback, not continue_, so a route the context holds still answers
             route.fallback()
             return
-        if self.expected is not None and urldefrag(request.url or "")[0] != urldefrag(
+        if self.expected is None or urldefrag(request.url or "")[0] != urldefrag(
                 self.expected)[0]:
+            # While no address is expected, every navigation of the tab is held.
             # Not the address the reload was asked for, a sign-in page the
             # page's own timer sent the tab to say. It takes no place.
             self.stopped.append("postbox_moved")
@@ -1204,7 +1212,7 @@ def _reload(page, guard, before: str) -> list:
     heard = watch_requests(page)
     del heard[:]
     del _HEARD[id(page)][2][:]
-    del _HEARD[id(page)][3][:]
+    _HEARD[id(page)][3].clear()
     try:
         page.reload(wait_until="domcontentloaded", timeout=30000)
         page.wait_for_load_state("networkidle", timeout=IDLE_MS)
@@ -1221,9 +1229,9 @@ def _reload(page, guard, before: str) -> list:
             # still waiting and the shape of what has answered.
             _facts["list_calls_pending"] = list_calls_pending(page)
             _facts["list_answers"] = len(heard)
-            if heard and _finished(page, heard[-1]):
+            for number, answer in enumerate([h for h in heard if _finished(page, h)][:3]):
                 try:
-                    _remember_body(intake.json_of(heard[-1]))
+                    _remember_body(intake.json_of(answer), _SHAPE_NAMES[number])
                 except Exception:
                     pass
             raise _stop("The AOK postbox did not settle after it was loaded again.",
@@ -1245,8 +1253,8 @@ def _no_list_pending(page) -> None:
 
 _KNOWN_BODY = (ITEM_KEYS + TOTAL_KEYS + MORE_KEYS + LAST_KEYS + PAGES_KEYS + INDEX_KEYS
                + PAGING_BOXES + ("first", "links", "_links"))
-_KNOWN_ENTRY = ("id", "entryType", "createdAt", "readAt", "read", "isRead", "attachments",
-                "subject", "title")
+_KNOWN_ENTRY = ("id", "entryType", "createdAt", "readAt", "read", "isRead", "unread",
+                "isUnread", "attachments", "subject", "title")
 
 
 def _snake(name: str) -> str:
@@ -1263,7 +1271,10 @@ def _type_of(value) -> str:
 _NAMED = _KNOWN_BODY + HARMLESS_KEYS
 
 
-def _remember_body(body) -> None:
+_SHAPE_NAMES = ("list_body_shape", "list_body_shape_second", "list_body_shape_third")
+
+
+def _remember_body(body, name: str = "list_body_shape") -> None:
     """What the answer's envelope looked like, as types and counts, before
     anything can stop on it. A key is kept by name only when this file's own
     list names it, one level down as well. Every other key is only counted,
@@ -1292,7 +1303,7 @@ def _remember_body(body) -> None:
         shape.update(other)
     elif isinstance(body, list):
         shape["items"] = len(body)
-    _facts["list_body_shape"] = dict(list(shape.items())[:40])
+    _facts[name] = dict(list(shape.items())[:40])
 
 
 def _remember_shape(body, entries) -> None:
@@ -1310,18 +1321,26 @@ def _remember_shape(body, entries) -> None:
             if have:
                 counts[_snake(key)] = len(have)
                 types[_snake(key)] = _type_of(have[0])
-    _facts["list_entry_counts"] = dict(list(counts.items())[:20])
-    _facts["list_entry_types"] = dict(list(types.items())[:20])
+                if key in READ_TIME_KEYS + READ_FLAG_KEYS + UNREAD_FLAG_KEYS:
+                    # Each known mark: how many entries carry it, by the type of
+                    # its value. Never the value.
+                    for value in have:
+                        name = "%s_%s" % (_snake(key), _type_of(value))
+                        counts[name] = counts.get(name, 0) + 1
+    _facts["list_entry_counts"] = dict(list(counts.items())[:50])
+    _facts["list_entry_types"] = dict(list(types.items())[:50])
 
 
 def shape_facts() -> dict:
     """The list's shape as the last read saw it, for a failure file."""
     return {k: v for k, v in _facts.items()
-            if k in ("list_answers", "list_body_shape", "list_entry_counts",
+            if k in ("list_answers", "list_body_shape", "list_body_shape_second", "list_body_shape_third",
+                     "list_entry_counts",
                      "list_entry_types", "query_params", "query_unexplained", "entries",
                      "unread_mark_unclear", "list_values_not_understood", "list_status",
                      "list_calls_pending", "entries_need_own_page", "read_values_unknown",
                      "entries_with_other_attachment_keys", "attachments_with_own_address",
+                     "entries_only_own_address",
                      "list_headers_unexplained", "claims_not_understood",
                      "attachments_untyped", "attachments_unnamed", "dates_from_entry",
                      "entries_without_subject")}
@@ -1339,7 +1358,7 @@ def list_documents(page) -> List[dict]:
     global _SHOWN_READ, _BOUND
     _SHOWN_READ = _BOUND = None
     _facts.clear()
-    _left.update(unread=0, unclear=0, own_page=0)
+    _left.update(unread=0, unclear=0, own_page=0, own_address=0)
     if not is_safe_url(page.url or "") or looks_signed_out(page):
         raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_signed_in")
     if not is_postbox(page):
@@ -1348,7 +1367,7 @@ def list_documents(page) -> List[dict]:
         raise _stop("AOK shows a dialog over the Postfach. Answer or close it yourself, "
                     "then run again.", "dialog_shown")
     before = page.url or ""
-    with _Guard(page) as guard:
+    with _Guard(page, before) as guard:
         documents = _read_list(page, guard, before)
         # Asked again before anything is accepted, the tab having been held
         # the whole while.
@@ -1434,7 +1453,11 @@ def _read_list(page, guard, before: str) -> List[dict]:
             _facts["entries_without_subject"] = _facts.get("entries_without_subject", 0) + 1
         entry_day = _day(entry.get("createdAt"))
         listed = _attachments(entry)
-        if not listed:
+        if not listed and own and own == len(entry["attachments"]):
+            # Every attachment of it was left for its own address, which is not
+            # the same as having none.
+            _facts["entries_only_own_address"] = _facts.get("entries_only_own_address", 0) + 1
+        elif not listed:
             # A message with no file is no document, and counted.
             _facts["without_attachments"] = _facts.get("without_attachments", 0) + 1
         for ident, name, kind, day in listed:
@@ -1458,7 +1481,7 @@ def _read_list(page, guard, before: str) -> List[dict]:
             title = subject or re.sub(r"\.pdf$", "", name, flags=re.I).strip() or "Document"
             documents.append({"title": title, "date": date, "category": "", "account": "",
                               "id": ident})
-    _left.update(own_page=own_page)
+    _left.update(own_page=own_page, own_address=_facts.get("attachments_with_own_address", 0))
     _facts.update(pdf_attachments=pdfs, other_attachments=others, entries_need_own_page=own_page)
     # The listener has heard the tab the whole while, so a second list, or one
     # still asked for, is found now, before anything is kept.

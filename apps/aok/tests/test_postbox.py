@@ -186,7 +186,7 @@ def test_a_read_entry_with_its_attachments_gives_each_pdf_as_a_document_and_noth
         (A[1], "2026-03-02", "1234_abc"), (A[3], "2026-04-05", "1234_abc")]
     # No message is ever opened, not even one shown as read without its attachments.
     assert page.context.request.gets == []
-    assert site.left_aside() == {"unread": 1, "unclear": 0, "own_page": 1}
+    assert site.left_aside() == {"unread": 1, "unclear": 0, "own_page": 1, "own_address": 0}
     assert site.postbox_facts(page)["entries_need_own_page"] == 1
     assert page.asked == [("reload", "domcontentloaded")]
 
@@ -1587,3 +1587,141 @@ def test_an_outright_unread_mark_is_unread_even_next_to_an_old_read_time(marks):
 def test_the_readme_says_what_a_pilot_does():
     text = " ".join((APP / "README.md").read_text(encoding="utf-8").split())
     assert "until five are saved or the list ends" in text
+
+
+# -- the eighth review ----------------------------------------------------------------------
+
+def test_while_no_address_is_expected_every_navigation_of_the_tab_is_held():
+    page = Page()
+    page.main_frame = object()
+    guard = site._Guard(page)
+    sign_in = _Route("https://meine.aok.de/anmelden", page.main_frame)
+    guard._route(sign_in)
+    assert sign_in.done == ["abort"] and guard.stopped == ["postbox_moved"]
+    assert site._Guard(page, PAGE_URL).expected == PAGE_URL
+
+
+def test_the_list_read_installs_its_guard_with_the_address_already_set(monkeypatch):
+    seen = []
+    real = site._Guard
+
+    class Spy(real):
+        def __enter__(self):
+            seen.append(self.expected)
+            return super().__enter__()
+    monkeypatch.setattr(site, "_Guard", Spy)
+    site.list_documents(Page(answers=[served_list(entry(1, attachments=[attachment(1)]))]))
+    assert seen == [PAGE_URL]
+
+
+@pytest.mark.parametrize("html", [
+    '<span id="l" style="display:none">TAN eingeben</span><input type="number" aria-labelledby="l">',
+    '<h1>TAN eingeben</h1><div><div><div><p>weit weg</p></div></div></div><input type="text">',
+    '<p>Bitte den Sicherheitscode nennen</p><input type="tel">',
+])
+def test_a_code_prompt_named_by_aria_or_anywhere_on_the_page_is_a_challenge(html):
+    assert _real_page_says(html)
+
+
+@pytest.mark.parametrize("html", [
+    '<p>TAN eingeben</p><input type="search">',
+    '<p>TAN eingeben</p><div role="search"><input type="text"></div>',
+])
+def test_a_search_box_alone_is_no_code_field(html):
+    assert _real_page_says(html) is None
+
+
+@pytest.mark.parametrize("extra", [{"downloadUri": "https://x/y"}, {"location": "/z"},
+                                   {"filePath": "a/b"}, {"download": "yes"}])
+def test_more_address_words_with_a_text_value_mean_an_address_of_its_own(extra):
+    item = dict(attachment(1), **extra)
+    page = Page(answers=[served_list(entry(1, attachments=[item, attachment(2)]))])
+    assert [d["id"] for d in site.list_documents(page)] == [A[2]]
+    assert site.shape_facts()["attachments_with_own_address"] == 1
+
+
+@pytest.mark.parametrize("extra", [{"downloadUri": None}, {"path": 5}, {"location": ""}])
+def test_those_words_without_a_text_value_are_no_address(extra):
+    item = dict(attachment(1), **extra)
+    assert len(site.list_documents(Page(answers=[served_list(entry(1, attachments=[item]))]))) == 1
+
+
+@pytest.mark.parametrize("links", [
+    [{"rel": "next", "href": None, "cursor": "abc"}], [{"rel": "prev", "href": None}],
+    [{"rel": "next"}], [{"rel": ["next"], "href": ""}],
+])
+def test_a_link_entry_whose_relation_is_not_self_or_first_is_never_whole(links):
+    body = listing(entry(1, attachments=[attachment(1)]), totalElements=1, links=links)
+    with pytest.raises(site.ListStopped):
+        site.list_documents(Page(answers=[Resp(LIST_URL, body)]))
+
+
+def test_message_level_attachment_links_leave_the_entry():
+    got = dict(entry(1, attachments=[attachment(1)]), meta={"attachmentLinks": {"next": "x"}})
+    assert site.list_documents(Page(answers=[Resp(LIST_URL, listing(got))])) == []
+    assert site.shape_facts()["entries_need_own_page"] == 1
+
+
+def test_finished_state_is_kept_per_list_request_so_other_traffic_cannot_push_it_out():
+    first = served_list(entry(1, attachments=[attachment(1)]))
+    first.request = Started(first.url)
+    page = Page(answers=[first])
+    real = page.reload
+
+    def reload(**kw):
+        _fire(page, "request", first.request)
+        real(**kw)
+        _fire(page, "requestfinished", first.request)
+        for _ in range(80):
+            _fire(page, "requestfinished", Started("https://meine.aok.de/static/x.js"))
+    page.reload = reload
+    assert len(site.list_documents(page)) == 1
+
+
+def test_the_timeout_handler_records_the_shape_of_every_finished_list_answer():
+    one = served_list(entry(1, attachments=[attachment(1)]))
+    two = Resp(LIST_URL + "&b=1", {"items": [], "total": 0})
+    stalled = Started(LIST_URL + "&c=1")
+    one.request, two.request = Started(one.url), Started(two.url)
+    page = Page(answers=[one, two], idle=False)
+    real = page.reload
+
+    def reload(**kw):
+        for r in (one.request, two.request, stalled):
+            _fire(page, "request", r)
+        real(**kw)
+        _fire(page, "requestfinished", one.request)
+        _fire(page, "requestfinished", two.request)
+    page.reload = reload
+    stops(page, "network_not_idle")
+    facts = site.shape_facts()
+    assert facts["list_body_shape"]["key_content"] == "list"
+    assert facts["list_body_shape_second"]["key_items"] == "list"
+
+
+@pytest.mark.parametrize("key", ["isUnread", "unread", "isRead", "read", "readAt"])
+def test_each_known_mark_key_is_recorded_by_name_and_type_never_by_value(key):
+    body = {"id": E[1], "createdAt": "2026-03-01", key: "N", "attachments": []}
+    stops(Page(answers=[Resp(LIST_URL, listing(body))]), "read_state_unknown")
+    facts = site.shape_facts()
+    snake = site._snake(key)
+    assert facts["list_entry_counts"][snake] == 1 and facts["list_entry_types"][snake] == "str"
+    assert facts["list_entry_counts"][snake + "_str"] == 1
+    assert '"N"' not in json.dumps(facts)
+
+
+def test_a_message_whose_only_attachment_has_its_own_address_is_that_and_not_none(tmp_path, monkeypatch, capsys):
+    app = _app(tmp_path, "--discover")
+    item = dict(attachment(1), downloadUrl="https://x/y")
+    page = Page(answers=[served_list(entry(1, attachments=[item]))])
+    monkeypatch.setattr(app, "page", lambda: page)
+    app.cmd_discover()
+    facts = site.shape_facts()
+    assert facts["entries_only_own_address"] == 1 and "without_attachments" not in site.postbox_facts(page)
+    out = capsys.readouterr().out
+    assert out.count("come with an address of their own") == 1
+
+
+def test_the_readme_says_a_pilot_stops_after_ten_tries():
+    text = " ".join((APP / "README.md").read_text(encoding="utf-8").split())
+    assert "stopping after ten tries" in text

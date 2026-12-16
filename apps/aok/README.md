@@ -133,7 +133,7 @@ is not known.
    more and listens to the page, and writes counts, yes or no and
    PaperPull's own fixed words only, no text from your account. On a
    sign-in or code page it loads nothing.
-5. Then run **Try the newest few first** (Pilot, which tries the newest ones until five are saved or the list ends, passing over one that fails or is gone). Open each PDF it saved
+5. Then run **Try the newest few first** (Pilot, which tries the newest ones until five are saved or the list ends, passing over one that fails or is gone, and stopping after ten tries). Open each PDF it saved
    and check it is the document you expect. Only after that, press **Get
    new documents**.
 6. Attach **only the Diagnose files and any `failure-*.json`** to
