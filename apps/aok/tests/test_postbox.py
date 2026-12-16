@@ -1731,7 +1731,7 @@ def test_the_readme_says_a_pilot_stops_after_ten_tries():
 
 @pytest.mark.parametrize("extra", [
     {"download": {"method": "GET", "endpoint": "/files/signed"}}, {"endpoint": "/files/signed"},
-    {"file": {"downloadURI": "/files/signed"}}])
+    {"file": {"downloadURI": "/files/signed"}}, {"downloadaddress": "/files/signed"}])
 def test_an_attachment_that_describes_its_own_download_is_left(extra):
     page = Page(answers=[served_list(entry(1, attachments=[dict(attachment(1), **extra), attachment(2)]))])
     assert [d["id"] for d in site.list_documents(page)] == [A[2]]
@@ -1749,6 +1749,8 @@ def test_a_key_that_only_holds_such_letters_is_no_address(extra):
     "<p>" + "Brief " * 5000 + "</p><section><p>Bitte geben Sie Ihre TAN ein</p>"
     "<p><label>Bestätigungsnummer <input type='number'></label></p></section>",
     "<p>" + "Brief " * 5000 + "</p><p>Bitte geben Sie Ihre TAN ein</p><input type='text'>",
+    "<h1>Wir haben Ihnen eine TAN per SMS geschickt</h1><main><form><p><label>Bestätigungsnummer "
+    "<input type='text' inputmode='numeric'></label></p></form></main>",
 ])
 def test_a_code_prompt_after_a_long_inbox_is_still_a_challenge(html):
     assert _real_page_says(html)
@@ -1774,3 +1776,16 @@ def test_a_late_list_call_still_leaves_the_shape_of_the_one_that_came():
     stops(page, "list_not_known_whole")
     facts = site.shape_facts()
     assert facts["list_calls_pending"] == 1 and facts["list_body_shape"]["key_content"] == "list"
+
+
+def test_a_refused_list_answer_is_named_by_its_status_when_a_retry_still_waits():
+    page = Page(answers=[Resp(LIST_URL, {}, status=403)])
+    real = page.reload
+
+    def reload(**kw):
+        real(**kw)
+        _fire(page, "request", Started())
+    page.reload = reload
+    stops(page, "list_not_known_whole")
+    facts = site.shape_facts()
+    assert facts["list_calls_pending"] == 1 and facts["list_status"] == 403

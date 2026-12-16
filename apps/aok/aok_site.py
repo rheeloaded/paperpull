@@ -339,7 +339,9 @@ _CODE_JS = r"""() => {
     + '|(geben|gib)[^.!?\\n]{0,60}[^\\p{L}\\p{N}]' + code + '(?![\\p{L}\\p{N}])', 'iu');
   const text = document.body.innerText || '';
   // A number or telephone field is seldom anything else, so beside one the words alone are enough.
-  const digits = fields.some(i => ['number', 'tel'].includes((i.getAttribute('type') || '').toLowerCase()));
+  const digits = fields.some(i => ['number', 'tel'].includes((i.getAttribute('type') || '').toLowerCase())
+    || ['numeric', 'tel', 'decimal'].includes((i.getAttribute('inputmode') || '').toLowerCase())
+    || (i.maxLength >= 4 && i.maxLength <= 10));
   if (asks.test(text) || (digits && word.test(text)) || fields.some(i => word.test(named(i)) || word.test(near(i))))
     return 'code word and a field';
   return '';
@@ -973,7 +975,7 @@ def _subject(entry: dict) -> str:
 
 
 _ADDRESS_WORDS = ("url", "href", "link")
-_ADDRESS_TEXT_WORDS = ("uri", "path", "location", "download", "endpoint")
+_ADDRESS_TEXT_WORDS = ("uri", "path", "location", "download", "endpoint", "address")
 
 
 def _names_an_address(key) -> bool:
@@ -1266,6 +1268,10 @@ def _remember_finished(page, heard) -> None:
     _facts["list_answers"] = len(heard)
     for number, answer in enumerate([h for h in heard if _finished(page, h)][:3]):
         try:
+            # One that was refused says so by its status, and no later one hides it.
+            if answer.status != 200:
+                _facts["list_status"] = answer.status
+                continue
             _remember_body(intake.json_of(answer), _SHAPE_NAMES[number])
         except Exception:
             pass
