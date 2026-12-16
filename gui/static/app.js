@@ -368,6 +368,7 @@ async function loadAccounts() {
   try { d = await getJSON('/api/accounts'); }
   catch (e) { ROWS = ROWS || []; notice('Could not read the accounts (' + e.message + '). Reload the page to try again.', 'warn'); return; }
   ROWS = d.accounts || [];
+  PM_CONFLICTS.clear();
   // Without the status reader no row can say how current it is, and saying
   // so beats every account looking new.
   if (d.status_available === false) {
@@ -2986,6 +2987,11 @@ window.addEventListener('resize', () => {
 });
 // A conflict the launcher found hides the steps, since it is known and not a guess.
 let PM_CONFLICT = false;
+// Accounts whose launch showed the shared-port warning, by app and account, for as long as this page is open.
+// Cleared when the accounts are read again, or when a later launch of the account shows no such warning.
+const PM_CONFLICTS = new Set();
+const PM_CONFLICT_SAY = 'Another account is set to sign in on the same port, so a password manager installed here would reach it too. ' +
+  "Give one of these accounts its own port first (the panel's note on the account says which), then open this window again.";
 function pmShow() { $('pm-steps').hidden = PM_CONFLICT || !$('pm-accept').checked; }
 let PM_ROW = null, PM_SHOWING = 0;
 function openPasswordManager(r) {
@@ -2996,8 +3002,9 @@ function openPasswordManager(r) {
   // loading never saves to this account and an open that ends later is not told under another's name.
   PM_ROW = r;
   PM_SHOWING += 1;
-  PM_CONFLICT = false;
-  $('pm-conflict').hidden = true;
+  PM_CONFLICT = PM_CONFLICTS.has(keyOf(r));
+  $('pm-conflict').hidden = !PM_CONFLICT;
+  $('pm-conflict').textContent = PM_CONFLICT ? PM_CONFLICT_SAY : '';
   $('pm-signsay').textContent = '';
   // The panel's own note about a shared port, when it has one, is shown beside the warning. It hides nothing.
   $('pm-shared-say').hidden = !r.shared_port;
@@ -3340,25 +3347,26 @@ const DO = {
   // it reused a browser already on the port, a plain warning about that.
   'pm-signin': () => {
     if (SERVER || !PM_ROW) return;
-    const showing = PM_SHOWING;
+    const showing = PM_SHOWING, key = keyOf(PM_ROW);
     const said = () => {
+      const lines = RUN.lines || [];
+      // The launcher's own warning that other configs name this port, whatever the row last said. Kept for the
+      // account, so reopening the guide shows it, until a later launch prints none. A lost stream proves nothing.
+      const shared = lines.some(l => l.trim().startsWith('!!') && l.indexOf('beside this one') >= 0);
+      if (shared) PM_CONFLICTS.add(key); else if (RUN.code !== 'lost') PM_CONFLICTS.delete(key);
       // An open that ends after the guide was closed or shown for another account says nothing here.
       if (showing !== PM_SHOWING || !$('dlg-pm').open) return;
       const o = RUN.outcome || {};
       // What the launcher prints when it joins a browser already on the port, and when it got the page open there.
-      const lines = RUN.lines || [];
       const reused = lines.some(l => /already listening on port/i.test(l));
       const tab = lines.some(l => /sign-in page is open in a new tab there/i.test(l));
       // The panel's own short reason, without a pointer to details this dialog does not show.
       const reason = [o.title, o.say].filter(Boolean).join('. ').split(/\.\s+/).map(x => x.replace(/\.$/, ''))
         .filter(x => x && !/technical details|\bbelow\b|\babove\b|no sign-in window opened/i.test(x))
         .map(x => x + '.').join(' ');
-      // The launcher's own warning that other configs name this port, whatever the row last said.
-      const shared = lines.some(l => l.trim().startsWith('!!') && l.indexOf('beside this one') >= 0);
       if (shared) {
         PM_CONFLICT = true;
-        $('pm-conflict').textContent = 'Another account is set to sign in on the same port, so a password manager installed here ' +
-          "would reach it too. Give this account its own port first (the panel's note on the account says how), then open this window again.";
+        $('pm-conflict').textContent = PM_CONFLICT_SAY;
         $('pm-conflict').hidden = false;
         pmShow();
       }

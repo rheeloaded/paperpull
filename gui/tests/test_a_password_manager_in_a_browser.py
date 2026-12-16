@@ -428,8 +428,8 @@ def test_the_launchers_shared_port_warning_is_shown_whatever_the_row_says(panel)
         window.asked[0][1].onDone(); }""")
     said = panel.evaluate("document.getElementById('pm-conflict').textContent")
     assert said == ("Another account is set to sign in on the same port, so a password manager installed here would "
-                    "reach it too. Give this account its own port first (the panel's note on the account says how), "
-                    "then open this window again."), said
+                    "reach it too. Give one of these accounts its own port first (the panel's note on the account says "
+                    "which), then open this window again."), said
     assert panel.evaluate("!document.getElementById('pm-conflict').hidden")
     # A known conflict, not a guess, so the steps are not offered, and ticking cannot bring them back.
     assert not _state(panel)["steps"]
@@ -487,3 +487,48 @@ def test_a_resize_that_closes_the_menu_returns_focus_to_its_button(panel):
     panel.set_viewport_size({"width": 700, "height": 500})
     panel.wait_for_function("() => document.querySelector('.menu') === null")
     assert panel.evaluate("document.activeElement.id") == "opener"
+
+
+def _launch_with(panel, lines, **outcome):
+    panel.click("#pm-signin") if panel.evaluate("document.getElementById('pm-steps').hidden === false") else \
+        panel.evaluate("() => document.querySelector('[data-do=pm-signin]').click()")
+    panel.evaluate("""([lines, outcome]) => { RUN.outcome = outcome; RUN.lines = lines; RUN.code = outcome.code || '0';
+        window.asked[window.asked.length - 1][1].onDone(); }""", [lines, outcome])
+
+
+def test_a_detected_conflict_is_remembered_for_the_account_until_a_clean_launch(panel):
+    _capture_start(panel)
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    _launch_with(panel, ["!! Another config beside this one names port 9300 too."], opened=True)
+    panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[0]); }")
+    assert panel.evaluate("!document.getElementById('pm-conflict').hidden")
+    _accept(panel)
+    assert not _state(panel)["steps"]
+    # Another account is not told of it.
+    panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[1]); }")
+    assert panel.evaluate("document.getElementById('pm-conflict').hidden")
+    # A later launch with no such line clears it.
+    panel.evaluate("() => { document.getElementById('dlg-pm').close(); PM_CONFLICTS.add(keyOf(ROWS[0])); openPasswordManager(ROWS[0]); "
+                   "PM_ROW = ROWS[0]; }")
+    panel.evaluate("() => document.querySelector('[data-do=pm-signin]').click()")
+    panel.evaluate("""() => { RUN.outcome = {opened: true}; RUN.lines = ['Opened a sign-in browser.']; RUN.code = '0';
+        window.asked[window.asked.length - 1][1].onDone(); }""")
+    panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[0]); }")
+    assert panel.evaluate("document.getElementById('pm-conflict').hidden")
+
+
+def test_a_failed_launch_is_shown_even_when_a_conflict_hides_the_steps(panel):
+    _capture_start(panel)
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    panel.click("#pm-signin")
+    panel.evaluate("""() => { RUN.code = '5'; RUN.outcome = {opened: false, title: 'No sign-in window opened',
+        say: 'PaperPull could not open a browser for Chase. The technical details below say why.'};
+        RUN.lines = ['!! Another config beside this one names port 9300 too.']; window.asked[0][1].onDone(); }""")
+    got = panel.evaluate("""(() => ({steps: !document.getElementById('pm-steps').hidden,
+        said: document.getElementById('pm-signsay').textContent,
+        shown: document.getElementById('pm-signsay').offsetParent !== null,
+        conflict: !document.getElementById('pm-conflict').hidden}))()""")
+    assert not got["steps"] and got["conflict"] and got["shown"], got
+    assert got["said"].startswith("The sign-in window did not open.") and "could not open a browser" in got["said"], got

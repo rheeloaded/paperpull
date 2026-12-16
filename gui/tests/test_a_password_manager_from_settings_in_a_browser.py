@@ -158,3 +158,13 @@ def test_a_short_desktop_menu_never_goes_past_the_viewport(browser, base, lookal
     assert got["scrolls"], got
     assert not errors, errors
     tab.close()
+
+
+def test_remembered_conflicts_are_dropped_when_the_accounts_are_read_again(browser, base, lookalikes):
+    tab, errors = _page(browser, base)
+    tab.evaluate("() => PM_CONFLICTS.add(keyOf(ROWS[0]))")
+    assert tab.evaluate("PM_CONFLICTS.size") == 1
+    tab.evaluate("async () => { await loadAccounts(); }")
+    assert tab.evaluate("PM_CONFLICTS.size") == 0
+    assert not errors, errors
+    tab.close()
