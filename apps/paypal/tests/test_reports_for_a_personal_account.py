@@ -1054,7 +1054,7 @@ def test_discover_with_reports_none_of_which_can_be_read_stops_on_them_and_says_
     assert "zorvex" not in json.dumps(body).lower()
 
 
-def test_discover_with_an_empty_reports_page_writes_the_counts_and_its_own_selectors(
+def test_discover_with_an_empty_reports_page_writes_the_counts(
         reports, error_page, tmp_path, monkeypatch, capsys):
     reports.read = site.listing_of(_view(PENDING, CSV))
     app = _run_on(tmp_path, monkeypatch, "--discover")
@@ -1067,7 +1067,6 @@ def test_discover_with_an_empty_reports_page_writes_the_counts_and_its_own_selec
     facts = body["extra"]["postmortem"]
     assert facts["reports_page"] == "read" and facts["rows"] == 2
     assert facts["not_ready"] == 1 and facts["other_type"] == 1 and facts["ready"] == 0
-    assert app._business is True
 
 
 def test_discover_with_a_reports_page_that_gave_no_list_says_so_in_the_file(
@@ -1080,3 +1079,90 @@ def test_discover_with_a_reports_page_that_gave_no_list_says_so_in_the_file(
     assert "gave no list of statements" in said
     facts = _file(tmp_path, "failure-discover-*.json")["extra"]["postmortem"]
     assert facts["reports_page"] == "list never arrived" and facts["answers_seen"] == 2
+
+
+# -- review of the first fix: Login, Diagnose, selectors, the console (#284) ---
+
+ODD = dict(READY, reportStatus="Zorvexquill")
+
+
+def _selectors_emitted(monkeypatch):
+    sent = {}
+
+    def record(*a, **k):
+        sent["selectors"] = k.get("selectors")
+        sent["extra"] = k.get("extra")
+        return None
+    monkeypatch.setattr(paypal_docs.failure, "write_failure", record)
+    return sent
+
+
+@pytest.mark.parametrize("rows", [(ODD,), (PENDING, CSV), (PENDING, ODD)])
+def test_login_never_succeeds_on_reports_none_of_which_it_can_take(
+        reports, error_page, tmp_path, monkeypatch, capsys, rows):
+    reports.read = site.listing_of(_view(*rows))
+    sent = _selectors_emitted(monkeypatch)
+    app = _run_on(tmp_path, monkeypatch, "--login")
+    app.cmd_login()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Success" not in said and "paperpull paypal pilot" not in said
+    assert "PayPal's statements page did not load" in said
+    facts = sent["extra"]["postmortem"]
+    assert facts["reports_page"] == "read" and facts["rows"] == len(rows)
+    assert "zorvex" not in json.dumps(facts).lower()
+
+
+def test_diagnose_counts_reports_it_could_not_read_and_none_of_their_words(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(site, "business_statements",
+                        lambda page, landed="", page_forward=True:
+                        site.listing_of(_view(ODD, PENDING, CSV)))
+    app = _app(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(paypal_docs.App, "page", lambda self: _DiagPage())
+    monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
+    monkeypatch.setattr(site, "survey", lambda page: {})
+    monkeypatch.setattr(site, "_listed", lambda page: [])
+    monkeypatch.setattr(site, "expand_all", lambda page: None)
+    monkeypatch.setattr(site, "scroll_full_page", lambda page: None)
+    monkeypatch.setattr(site, "collect_documents", lambda page: [])
+    app.cmd_diagnose()
+    text = next((tmp_path / "out").rglob("diagnose-documents.json")).read_text("utf-8")
+    counts = json.loads(text)["reports_counts"]
+    assert counts["ready"] == 0 and counts["unread_status"] == 1
+    assert counts["not_ready"] == 1 and counts["other_type"] == 1
+    assert "zorvex" not in text.lower()
+
+
+@pytest.mark.parametrize("on_reports, want", [
+    (True, site.BUSINESS_FALLBACK), (False, site.FALLBACK)])
+def test_discover_counts_the_selectors_of_the_page_the_tab_rests_on(
+        reports, error_page, tmp_path, monkeypatch, on_reports, want):
+    reports.read = site.listing_of(_view(PENDING))
+    monkeypatch.setattr(site, "on_reports", lambda page: on_reports)
+    sent = _selectors_emitted(monkeypatch)
+    app = _run_on(tmp_path, monkeypatch, "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert sent["selectors"] == want
+
+
+@pytest.mark.parametrize("on_reports, want", [
+    (True, site.BUSINESS_FALLBACK), (False, site.FALLBACK)])
+def test_login_counts_the_selectors_of_the_page_the_tab_rests_on(
+        reports, error_page, tmp_path, monkeypatch, on_reports, want):
+    reports.read = site.listing_of(_view(PENDING))
+    monkeypatch.setattr(site, "on_reports", lambda page: on_reports)
+    sent = _selectors_emitted(monkeypatch)
+    app = _run_on(tmp_path, monkeypatch, "--login")
+    app.cmd_login()
+    assert sent["selectors"] == want
+
+
+def test_a_list_that_is_not_whole_is_said_to_be_only_the_first_part(
+        reports, error_page, tmp_path, monkeypatch, capsys):
+    reports.read = site.listing_of(_view(PENDING, more=True))
+    app = _run_on(tmp_path, monkeypatch, "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "only the first part" in said and "said more follow" in said

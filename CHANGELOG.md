@@ -18,9 +18,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   how many were ready PDFs, not ready, another kind of file or unreadable,
   or that the page gave no list at all, and its own selectors, with no word,
   day or number from the page. A reports page whose reports this app cannot
-  read is no longer put down to the error page. The run stops on the report
-  it could not read, as it does for any other list, and says what kind of
-  value it was. Nothing more is taken or pressed than before. Please run
+  read is no longer put down to the error page. Get new stops on the report
+  it could not read and says what kind of value it was, and Login still
+  stops and writes its file. Diagnose counts those reports too. Nothing more is taken or pressed than before. Please run
   Get new again on the next version and attach the file if it stops.
 
 ## [0.78.0] - 2026-12-15

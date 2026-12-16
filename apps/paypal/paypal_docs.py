@@ -372,6 +372,7 @@ class App:
             print("Keep that browser window OPEN, then run:  paperpull paypal pilot")
         elif isinstance(self._unlisted, site.PageUnavailable):
             self._say_unavailable(self._unlisted)
+            self._rest_on_reports(page, self._unlisted)
             self.write_failure("open the statements page", "paypal showed its own error page",
                                command="login", postmortem=self._unlisted.facts or None)
         elif isinstance(self._unlisted, site.SessionExpired):
@@ -421,8 +422,13 @@ class App:
                 # as it does in Discover. Only statements it holds are a
                 # success, read without paging forward.
                 try:
-                    site.reports_behind_error_page(page, where, e, page_forward=False)
-                    return True
+                    got = site.reports_behind_error_page(page, where, e, page_forward=False)
+                    if len(got):
+                        return True
+                    # Reports this app could not read, and none it can take,
+                    # are not a connection that works, so Login stops as it
+                    # does for an empty reports page, with the counts.
+                    raise site.PageUnavailable(where, site.reports_facts(got))
                 except site.PageUnavailable as stop:
                     self._unlisted = stop
                     return False
@@ -553,8 +559,11 @@ class App:
         print("   as ..., so nothing from your account is repeated.")
         facts = getattr(e, "facts", None) or {}
         if facts.get("reports_page") == "read":
-            print(f"   This app also read PayPal's reports page, which held {facts.get('rows', 0)}")
+            held = "held" if facts.get("whole", True) else "held at first, and said more follow,"
+            print(f"   This app also read PayPal's reports page, which {held} {facts.get('rows', 0)}")
             print("   report(s), and none was a ready PDF statement it could take.")
+            if not facts.get("whole", True):
+                print("   This app could not page to the rest, so that is only the first part.")
         elif facts:
             print("   This app also tried PayPal's reports page, and it gave no list")
             print("   of statements to take.")
@@ -565,6 +574,15 @@ class App:
         print("   by hand once in that browser window, and try again once they show.")
         print("   If PayPal shows the same error there too, attach the file this run")
         print("   writes in the Diagnostics folder to the PayPal issue on GitHub.")
+
+    def _rest_on_reports(self, page, stop) -> None:
+        """When the reports page was tried behind the error page and the tab
+        still rests on it, by the host and path on_reports checks, the
+        failure file counts that page's selectors, not the statements
+        page's, which matched nothing there. Otherwise they are left as
+        they were."""
+        if getattr(stop, "facts", None) and site.on_reports(page):
+            self._business = True
 
     def _say_reports_unread(self, e, stopping: bool = False) -> None:
         """A business account's statements page opened and its list never
@@ -642,11 +660,7 @@ class App:
             docs = self._read_statements(page)
         except site.PageUnavailable as e:
             self._say_unavailable(e, stopping=True)
-            if e.facts:
-                # The tab was left on the reports page, so that page's
-                # selectors are the ones the file counts, not the
-                # statements page's, which matched nothing there.
-                self._business = True
+            self._rest_on_reports(page, e)
             self.write_failure("open the statements page", "paypal showed its own error page",
                                postmortem=e.facts or None)
             raise SystemExit(0)
@@ -1540,6 +1554,8 @@ class App:
             info[Fixed("reports_page_used")] = bool(getattr(found_docs, "on_request", False))
             if info[Fixed("reports_page_used")]:
                 info[Fixed("reports_more_follow")] = not found_docs.whole
+                info[Fixed("reports_counts")] = {
+                    k.replace(" ", "_"): v for k, v in found_docs.counts.items()}
             info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
                                              "account": site.redact(b.account)}
                                             for b in found_docs[:40]]
