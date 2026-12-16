@@ -1,0 +1,425 @@
+"""Santander Bank's Statements & Documents table, in a real offline Chromium,
+with invented statements and PDFs, and the facts that must not drift once an
+archive exists.
+
+The page is served at https://rolb.santanderbank.com/OnlineBanking/ by a
+route, so nothing leaves the machine. Each PDF carries its statement ID in
+its metadata, so a test can say which row's document was saved."""
+import base64
+import io
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import Error, sync_playwright
+from pypdf import PdfWriter
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: E402  binds this provider's AppSpec
+import santanderus_docs as docs  # noqa: E402
+import santanderus_site as site  # noqa: E402
+from paperpull_core import pressing  # noqa: E402
+
+APP = Path(__file__).resolve().parents[1]
+PORT = "9343"
+HOME = "https://rolb.santanderbank.com/OnlineBanking/#"
+
+ROWS = [("E-Statement", "900000003", "Nov 30, 2026"),
+        ("E-Statement", "900000002", "Oct 31, 2026"),
+        ("E-Statement", "900000001", "Sep 30, 2026")]
+
+
+def pdf_of(marker):
+    out = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.add_metadata({"/Subject": f"statement {marker}", "/Keywords": "x" * 3000})
+    writer.write(out)
+    return out.getvalue()
+
+
+def page_html(rows=ROWS, extra="", heads=("STATUS", "STATEMENT ID", "STATEMENT DATE")):
+    body = "".join(
+        f'<tr><td>{s}</td><td><a href="#" data-id="{i}">{i}</a></td><td>{d}</td></tr>'
+        for s, i, d in rows)
+    pdfs = {i: base64.b64encode(pdf_of(i)).decode() for _, i, _ in rows}
+    return f"""<!doctype html><html><head><meta charset="utf-8"><title>Online Banking</title></head><body>
+<nav><a href="#">Transfers</a><a href="#">Pay bills</a><a href="#">Statements &amp; Documents</a></nav>
+<main><table id="st"><thead><tr>{"".join(f"<th>{h}</th>" for h in heads)}</tr></thead>
+<tbody>{body}</tbody></table>{extra}</main>
+<script>
+window.PDFS = {json.dumps(pdfs)}; window.clicks = JSON.parse(sessionStorage.clicks || "[]");
+document.addEventListener('click', e => {{
+  const a = e.target.closest('a,button'); if (!a) return;
+  e.preventDefault(); window.clicks.push(a.dataset.id || a.textContent); sessionStorage.clicks = JSON.stringify(window.clicks);
+  const id = a.dataset.id; if (!id) return;
+  if (window.deliver) return window.deliver(id);
+  const bytes = Uint8Array.from(atob(window.PDFS[id]), c => c.charCodeAt(0));
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([bytes], {{type: 'application/pdf'}}));
+  link.download = 'statement.pdf'; window.save(link);
+}});
+window.save = link => {{ const f = document.createElement('iframe'); f.hidden = true;
+  document.body.append(f); HTMLAnchorElement.prototype.click.call(link); }};
+</script></body></html>""".replace("document.addEventListener('click', e => {",
+                                   "document.addEventListener('click', e => { if (!e.isTrusted) return;")
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(site, "SETTLE_MS", 200)
+    monkeypatch.setattr(site, "LIST_WAIT_MS", 1500)
+    monkeypatch.setattr(site, "OPEN_WAIT_MS", 2500)
+    monkeypatch.setattr(site, "DOWNLOAD_WAIT_MS", 4000)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as pw:
+        try:
+            # PP_CHANNEL=chromium runs them in the whole browser, whose PDF
+            # viewer shows a PDF where the headless one downloads it.
+            chromium = pw.chromium.launch(channel=os.environ.get("PP_CHANNEL"), args=[
+                "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"])
+        except Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+        try:
+            yield chromium
+        finally:
+            chromium.close()
+
+
+@pytest.fixture
+def opened(browser):
+    contexts = []
+
+    def open_page(html=None, at=None):
+        context = browser.new_context(accept_downloads=True)
+        contexts.append(context)
+        context.given = []
+        page = context.new_page()
+
+        def answer(route):
+            url = route.request.url
+            if url.startswith(("https://elsewhere.invalid/", "https://apiint.santanderbank.com/")):
+                route.fulfill(status=200, body=pdf_of(url.rsplit("/", 1)[-1]), headers={
+                    "Content-Type": "application/pdf",
+                    "Content-Disposition": 'attachment; filename="s.pdf"'})
+            elif "/once/" in url:
+                # A PDF given once, and as the real one only to the request
+                # its page makes, a form's POST or one with a spent token.
+                want = "POST" if "/post/" in url else "GET"
+                first = url not in context.given
+                context.given.append(url)
+                if first and route.request.method == want:
+                    route.fulfill(content_type="application/pdf", body=pdf_of(url.rsplit("/", 1)[-1]))
+                else:
+                    route.fulfill(status=403, content_type="text/html", body="no")
+            elif "/pdf/" in url:
+                route.fulfill(content_type="application/pdf", body=pdf_of(url.rsplit("/", 1)[-1]))
+            else:
+                # `at` gives a page of its own to an address that holds a word.
+                own = next((h for word, h in (at or {}).items() if word in url), None)
+                route.fulfill(content_type="text/html; charset=utf-8",
+                              body=own or html or page_html())
+
+        context.route("**/*", answer)
+        page.goto(HOME)
+        return page
+
+    yield open_page
+    for context in contexts:
+        context.close()
+
+
+# -- the list ----------------------------------------------------------------
+
+def test_every_row_is_listed(opened):
+    page = opened()
+    assert site.collect_documents(page) == [
+        {"title": "E-Statement", "date": "2026-11-30", "document_id": "900000003", "listed_account": ""},
+        {"title": "E-Statement", "date": "2026-10-31", "document_id": "900000002", "listed_account": ""},
+        {"title": "E-Statement", "date": "2026-09-30", "document_id": "900000001", "listed_account": ""}]
+    assert site.shows_statements(page)
+    assert page.evaluate("window.clicks") == []
+
+
+def test_a_period_filter_keeps_only_its_dates(opened):
+    got = site.collect_documents(opened(), keep=lambda d: d < "2026-10-15")
+    assert [d["document_id"] for d in got] == ["900000001"]
+
+
+def test_rows_that_arrive_late_are_waited_for(opened, monkeypatch):
+    monkeypatch.setattr(site, "LIST_WAIT_MS", 6000)
+    page = opened()
+    page.evaluate("""() => { const b = document.querySelector('tbody'), h = b.innerHTML;
+      b.innerHTML = ''; setTimeout(() => { b.innerHTML = h; }, 900); }""")
+    assert len(site.collect_documents(page)) == 3
+
+
+def test_a_page_without_the_table_says_what_to_open(opened):
+    page = opened("<main><h1>Accounts</h1></main>")
+    assert not site.shows_statements(page)
+    with pytest.raises(site.ListStopped, match="Statements & Documents"):
+        site.collect_documents(page)
+
+
+def test_an_empty_table_stops(opened):
+    with pytest.raises(site.ListStopped, match="no statements"):
+        site.collect_documents(opened(page_html(rows=[])))
+
+
+def test_a_sign_in_page_stops_as_signed_out(opened):
+    page = opened(page_html(extra='<input type="password">'))
+    with pytest.raises(site.SessionExpired):
+        site.collect_documents(page)
+
+
+@pytest.mark.parametrize("rows, said", [
+    ([("E-Statement", "900000003", "the 30th")], "date"),
+    ([("E-Statement", "12-AB", "Nov 30, 2026")], "statement ID"),
+    ([ROWS[0], ROWS[0]], "twice"),
+])
+def test_a_row_that_does_not_read_stops_the_list(opened, rows, said):
+    with pytest.raises(site.ListStopped, match=said):
+        site.collect_documents(opened(page_html(rows=rows)))
+
+
+@pytest.mark.parametrize("extra", [
+    "<button>Show more</button>", "<button>Load more statements (12)</button>",
+    "<a href='#'>Older statements</a>",
+    "<ul class='pagination'><li><a href='#'>1</a></li><li><a href='#'>2</a></li></ul>",
+    "<nav class='pagination'><button aria-label='Next page'>&gt;</button></nav>",
+    "<p>Showing 1 to 3 of 25 entries</p>",
+])
+def test_a_list_with_more_behind_it_is_not_called_whole(opened, extra):
+    with pytest.raises(site.ListStopped, match="not read whole"):
+        site.collect_documents(opened(page_html(extra=extra)))
+
+
+@pytest.mark.parametrize("extra", [
+    "<a href='#'>Learn more</a>", "<p>Showing 1 to 3 of 3 entries</p>",
+    "<ul class='pagination'><li><a href='#'>1</a></li></ul>",
+    "<nav class='pagination'><button disabled>Next</button></nav>",
+])
+def test_an_ordinary_page_is_whole(opened, extra):
+    assert len(site.collect_documents(opened(page_html(extra=extra)))) == 3
+
+
+ICONS = {
+    "alt": '<img alt="E-Statement" src="data:,">',
+    "aria-label": '<i role="img" aria-label="E-Statement"></i>',
+    "title": '<span class="icon" title="E-Statement"></span>',
+    "style": '<style>.es::before{content:"E-Statement"}</style><i class="es"></i>',
+    "shadow": '<x-tag><template shadowrootmode="open"><b>E-Statement</b></template></x-tag>',
+}
+
+
+@pytest.mark.parametrize("cell", ICONS.values(), ids=ICONS)
+def test_a_status_shown_as_an_icon_is_read_by_its_label(opened, cell):
+    page = opened(page_html(rows=[(cell, i, d) for _, i, d in ROWS]))
+    assert [d["title"] for d in site.collect_documents(page)] == ["E-Statement"] * 3
+
+
+def test_a_status_that_says_nothing_is_described_without_a_value(opened):
+    page = opened(page_html(rows=[('<i class="icon-secret"></i>', i, d) for _, i, d in ROWS]))
+    assert site.collect_documents(page)[0]["title"] == "(no status)"
+    table = site.table_shape(page)["tables"][0]
+    assert table["status_unread"] == 3 and table["status_cell"] == ["i class"]
+
+
+# -- one PDF -----------------------------------------------------------------
+
+def take(page, out, doc_id="900000002", date="2026-10-31", title="E-Statement"):
+    return site.download_document(page, title, date, out, document_id=doc_id)
+
+
+def test_the_rows_own_link_gives_the_rows_own_pdf(opened, tmp_path):
+    page, out = opened(), tmp_path / "s.pdf"
+    assert take(page, out)
+    assert b"statement 900000002" in out.read_bytes()
+    assert page.evaluate("window.clicks") == ["900000002"]
+
+
+@pytest.mark.parametrize("host, kept", [("apiint.santanderbank.com", True),
+                                        ("elsewhere.invalid", False)])
+def test_a_download_is_kept_only_from_santander(opened, tmp_path, host, kept):
+    page, out = opened(), tmp_path / "s.pdf"
+    page.evaluate("h => { window.deliver = id => { location.href = `https://${h}/f/${id}`; }; }", host)
+    if kept:
+        assert take(page, out) and b"900000002" in out.read_bytes()
+    else:
+        with pytest.raises(pressing.NoAnswer):
+            take(page, out)
+        assert not out.exists()
+
+
+@pytest.mark.parametrize("js, fact", [
+    ("() => { window.deliver = () => {}; }", {"downloads": 0, "new_tabs": 0, "dialogs": 0}),
+    ("() => { window.deliver = () => document.body.insertAdjacentHTML('beforeend',"
+     " '<div role=dialog>Choose a format</div>'); }",
+     {"downloads": 0, "new_tabs": 0, "dialogs": 1}),
+    ("() => { window.deliver = () => { window.open('about:blank'); }; }",
+     {"downloads": 0, "new_tabs": 1, "dialogs": 0}),
+])
+def test_a_press_with_no_download_stops_and_says_what_came(opened, tmp_path, js, fact):
+    page, out = opened(), tmp_path / "s.pdf"
+    page.evaluate(js)
+    with pytest.raises(pressing.NoAnswer) as stop:
+        take(page, out)
+    assert {k: stop.value.facts[k] for k in fact} == fact
+    assert not out.exists() and page.evaluate("window.clicks") == ["900000002"]
+
+
+def test_a_statement_no_longer_listed_presses_nothing(opened, tmp_path):
+    page = opened()
+    for doc_id, date in (("900000009", "2026-10-31"), ("900000002", "2026-11-30")):
+        with pytest.raises(site.ListStopped, match="no longer"):
+            take(page, tmp_path / "s.pdf", doc_id, date)
+    assert page.evaluate("window.clicks") == []
+
+
+def test_a_turned_off_link_is_left(opened, tmp_path, monkeypatch):
+    monkeypatch.setattr(pressing, "PRESS_MS", 800)
+    page = opened()
+    page.evaluate("document.querySelector('[data-id=\"900000002\"]').setAttribute('aria-disabled', 'true')")
+    assert take(page, tmp_path / "s.pdf") is False
+    assert page.evaluate("window.clicks") == []
+
+
+# -- the guard ---------------------------------------------------------------
+
+@pytest.mark.parametrize("label", [
+    "Pay", "Make a payment", "Transfer", "Send money with Zelle", "Autopay", "Request payoff",
+    "Payoff statement", "Pay extra principal", "Refinance", "Edit profile", "Go paperless",
+    "Enroll in E-Statements", "Cancel", "Submit", "Log out", "Order a paper statement",
+    "Dispute a charge", "Balance transfer", "", "900000002", "Something new",
+])
+def test_the_guard_refuses(label):
+    assert not site.is_safe_control(label)
+
+
+@pytest.mark.parametrize("label", ["E-Statement", "eStatement", "Statement", "Credit Card Statement",
+                                   "Tax Form 1098", "Escrow Analysis", "1099-INT"])
+def test_the_guard_passes_a_documents_status(label):
+    assert site.is_safe_control(label) and not site.leaves_alone(label)
+
+
+@pytest.mark.parametrize("label, ok", [("900000002", True), (" 900000002 ", True), ("900000003", False),
+                                       ("Pay 900000002", False), ("", False)])
+def test_only_the_statements_own_id_is_its_link(label, ok):
+    assert site.is_statement_link(label, "900000002") is ok
+
+
+@pytest.mark.parametrize("url, ok", [
+    ("https://rolb.santanderbank.com/OnlineBanking/#", True),
+    ("https://apiint.santanderbank.com/x", True),
+    ("http://rolb.santanderbank.com/", False),
+    ("https://rolb.santanderbank.com.elsewhere.invalid/", False),
+    ("https://meine.openbank.de/", False),
+])
+def test_only_santanders_own_hosts_are_safe(url, ok):
+    assert site.is_safe_url(url) is ok
+
+
+@pytest.mark.parametrize("url, ok", [
+    ("blob:https://rolb.santanderbank.com/1-2", True), ("blob:https://elsewhere.invalid/1", False),
+    ("data:application/pdf;base64,AA", True), ("data:text/html,x", False), (None, False),
+])
+def test_where_a_download_may_come_from(url, ok):
+    assert site.from_santander(url) is ok
+
+
+# -- whole runs --------------------------------------------------------------
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"owner": "Dana Example", "output_dir": str(tmp_path / "out"),
+                               "profile_dir": str(tmp_path / "profile"),
+                               "delay_min_seconds": 0, "delay_max_seconds": 0}), encoding="utf-8")
+
+    def go(page, *args, pages=None):
+        conf = json.loads(cfg.read_text(encoding="utf-8"))
+        conf["statement_pages"] = pages or [site.which_list(page) or "mortgage"]
+        cfg.write_text(json.dumps(conf), encoding="utf-8")
+
+        def its_page(self):
+            self._work_page = page
+            return page
+        monkeypatch.setattr(docs.App, "page", its_page)
+        return docs.main([*args, "--config", str(cfg)])
+    go.out = tmp_path / "out"
+    return go
+
+
+def test_a_run_saves_each_once_and_a_second_run_saves_none(opened, run, capsys):
+    page = opened()
+    assert run(page, "--all") == 0
+    saved = sorted(p.name for p in (run.out / "Statements").iterdir())
+    assert saved == [f"{d} Santander Bank Statement.pdf"
+                     for d in ("2026-09-30", "2026-10-31", "2026-11-30")]
+    assert run(page, "--all") == 0
+    assert "Already downloaded" in capsys.readouterr().out
+    assert len(page.evaluate("window.clicks")) == 3
+
+
+def test_an_unknown_status_is_left_by_hand_and_the_rest_are_saved(opened, run, capsys):
+    page = opened(page_html(rows=[("Payment Notice", "900000004", "Dec 1, 2026"), *ROWS]))
+    assert run(page, "--all") == 0
+    assert "Left alone" in capsys.readouterr().out
+    assert len(list((run.out / "Statements").iterdir())) == 3
+    assert "900000004" not in page.evaluate("window.clicks")
+
+
+def test_statements_listed_before_their_status_was_read_are_taken_once(opened, run, capsys):
+    blank = opened(page_html(rows=[("<i></i>", i, d) for _, i, d in ROWS]))
+    assert run(blank, "--pilot", "--max-docs", "1") == 0
+    assert "3 of them have a STATUS" in capsys.readouterr().out
+    page = opened(page_html(rows=[(ICONS["alt"], i, d) for _, i, d in ROWS]))
+    assert run(page, "--pilot", "--max-docs", "1") == 0
+    assert page.evaluate("window.clicks") == ["900000003"]
+    assert run(page, "--all") == 0
+    assert len(list((run.out / "Statements").iterdir())) == 3
+    assert len(json.loads((run.out / "discovery.json").read_text(encoding="utf-8"))) == 3
+
+
+def test_discover_presses_nothing(opened, run, capsys):
+    page = opened()
+    assert run(page, "--discover") == 0
+    assert "Mortgage: 3 document(s)" in capsys.readouterr().out
+    assert page.evaluate("window.clicks") == []
+
+
+def test_diagnose_writes_no_id_or_date(opened, run):
+    assert run(opened(), "--diagnose") == 0
+    text = "".join(p.read_text(encoding="utf-8") for p in (run.out / "Diagnostics").glob("*.json"))
+    assert '"dates_read": 3' in text
+    assert not re.search(r"90000000\d", text) and "Dana" not in text
+
+
+# -- facts that must not drift -----------------------------------------------
+
+def test_the_example_config_names_this_apps_own_port():
+    cfg = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
+    assert cfg["cdp_url"] == f"http://127.0.0.1:{PORT}"
+    assert f"port {PORT}" in (APP / "login.bat").read_text(encoding="utf-8")
+
+
+def test_file_names_and_folders_are_unchanged(tmp_path):
+    storage.set_filename_owner("")
+    assert storage.build_pdf_filename("2026-01-02", "Statement", "") == \
+        "2026-01-02 Santander Bank Statement.pdf"
+    paths = storage.Paths(tmp_path)
+    assert paths.document_index_csv.name == "Santander Bank Document Index.csv"
+    paths.ensure()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == [
+        "Backups", "Diagnostics", "Logs", "Manual Review", "Statements"]
+    for key in storage.SPEC.routes:
+        assert paths.folder_for(key).is_dir()

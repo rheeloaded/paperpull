@@ -47,7 +47,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     American Family, Apple Card, AT&T, Bank of America, Best Buy, Bilt, Chase, Chase Business,
     Coinbase, Costco, Discover, Discover Bank, Dominion, eBay, E*TRADE, Fairfax Water, First
     Horizon, Golden 1, Hanseatic Bank, Interactive Brokers, Kaiser Permanente, M&T, Meijer, Mercury, Nelnet, Newrez,
-    PayPal, PG&E, RedCard, Santander, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
+    PayPal, PG&E, RedCard, Santander, Santander Bank, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
     Sparkasse Pforzheim Calw, Spectrum, Starlink,
     State Farm, T-Mobile, TreasuryDirect, U.S. Bank, Vanguard, Venmo and
     Wells Fargo) decide which of the page's controls may be
@@ -80,6 +80,13 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Hanseatic Bank presses only the Postbox history control and a uniquely
     matched document link. Its downloads must be blobs from its banking
     origin. Any verification is completed by the person in the browser.
+    Santander Bank presses only a mortgage statement's own link, whose
+    whole words must be exactly its statement ID, a bank statement's own
+    PDF icon, and the list's next and previous page arrows. The PDF icon
+    opens a new tab at Santander's own hosts. That tab's request is
+    canceled, its address is asked for once from the statements page, with
+    no redirect followed, and the tab is closed. A PDF from any other host
+    is refused.
     Republic Services presses only an invoice's own link, whose whole
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of

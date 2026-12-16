@@ -1,0 +1,436 @@
+"""Santander Bank's checking and savings statements, twenty a page with two
+icons a row, in a real offline Chromium. Invented statements only."""
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_santanderus import (browser, opened, page_html, pdf_of, quick, run,  # noqa: E402,F401
+                              site)
+from paperpull_core import pressing  # noqa: E402
+
+HEADS = ("STATUS", "DOCUMENTS", "ACCOUNT", "DATE SENT", "ACTIONS")
+ACCOUNT = "SIMPLY RIGHT CHECKING - *4821"
+
+PDF_ICONS = {
+    "label": ('<a href="#" aria-label="Download PDF" class="pdf">&#9660;</a>',
+              '<a href="#" aria-label="Download TXT" class="txt">&#9660;</a>'),
+    "alt": ('<a href="#" class="pdf"><img alt="PDF" width="9" height="9"></a>',
+            '<a href="#" class="txt"><img alt="TXT" width="9" height="9"></a>'),
+    "class": ('<i class="pdf fa fa-file-pdf-o" style="display:inline-block;width:9px;height:9px"></i>',
+              '<i class="txt fa fa-file-text-o" style="display:inline-block;width:9px;height:9px"></i>'),
+    "file": ('<img class="a" src="/img/icon-pdf.svg" width="9" height="9">',
+             '<img class="b" src="/img/icon-txt.svg" width="9" height="9">'),
+}
+ARROWS = {
+    "label": ('<a href="#" data-turn="-1" aria-label="Previous page">&lsaquo;</a>',
+              '<a href="#" data-turn="1" aria-label="Next page">&rsaquo;</a>'),
+    "sign": ('<a href="#" data-turn="-1">&lt;</a>', '<a href="#" data-turn="1">&gt;</a>'),
+    "class": ('<a href="#" data-turn="-1"><i class="icon-chevron-left"> </i></a>',
+              '<a href="#" data-turn="1"><i class="icon-chevron-right"> </i></a>'),
+}
+
+
+def statements(n):
+    return [("DD Combined Statement", ACCOUNT, f"{12 - k % 12:02d}/01/{2026 - k // 12}")
+            for k in range(n)]
+
+
+def clicks(page):
+    """Every press of a tab, kept as a run loads its page again."""
+    return page.evaluate("JSON.parse(sessionStorage.clicks || '[]')")
+
+
+def bank_html(rows=None, icons="label", arrows="label", at_end="off", extra=""):
+    rows = statements(45) if rows is None else rows
+    return """<!doctype html><title>Documents</title>
+<x-decoy><template shadowrootmode="open"><a href="#">x</a><img></template></x-decoy>
+<nav><a href="#">Pay bills</a><a href="#" aria-label="Next offer">&gt;</a></nav>
+<h1>Documents</h1>%s
+<table><thead><tr>%s</tr></thead><tbody></tbody></table><div class="foot">%s <b></b> %s
+<a href="#" aria-label="Last page">&raquo;</a></div><footer><a href="#">Contact</a></footer>
+<script>
+const ROWS = %s, ICONS = %s, END = "%s"; let at = 0; window.clicks = JSON.parse(sessionStorage.clicks || "[]"); window.turns = 0;
+const draw = () => {
+  document.querySelector('tbody').innerHTML = ROWS.slice(at * 20, at * 20 + 20).map((r, i) =>
+    `<tr data-n="${at * 20 + i}"><td><i aria-label="${r[0]} status off"></i></td>` +
+    `<td><a href="#">${r[0]}<span>Document PDF</span></a></td><td>${r[1]}</td><td>${r[2]}</td>` +
+    `<td>${ICONS[0]}${ICONS[1]}</td></tr>`).join('');
+  const last = Math.max(0, Math.ceil(ROWS.length / 20) - 1);
+  for (const a of document.querySelectorAll('[data-turn]')) {
+    const stop = at === (a.dataset.turn > 0 ? last : 0);
+    a.className = stop && END === 'off' ? 'disabled' : '';
+    a.style.display = stop && END === 'gone' ? 'none' : '';
+  }
+};
+draw();
+document.addEventListener('click', e => {
+  e.preventDefault();
+  const turn = e.target.closest('[data-turn]');
+  if (turn) {
+    if (turn.classList.contains('disabled')) return;
+    window.turns++; const to = at + +turn.dataset.turn;
+    if (to >= 0 && to * 20 < ROWS.length) { document.querySelector('tbody').innerHTML = '';
+      setTimeout(() => { at = to; draw(); }, 150); }
+    return;
+  }
+  const tr = e.target.closest('tr[data-n]');
+  const hit = e.target.closest('td:last-child > *');
+  window.clicks.push(tr && hit ? tr.dataset.n : e.target.textContent);
+  sessionStorage.clicks = JSON.stringify(window.clicks);
+  if (tr && hit === hit.parentElement.firstElementChild && window.deliver)
+    return window.deliver(tr.dataset.n);
+  if (tr && hit === hit.parentElement.firstElementChild)
+    location.href = `https://apiint.santanderbank.com/f/${tr.dataset.n}`;
+});
+</script>""" % (extra, "".join(f"<th>{h}</th>" for h in HEADS), *ARROWS[arrows],
+                json.dumps(rows), json.dumps(PDF_ICONS[icons]), at_end)
+
+
+@pytest.mark.parametrize("arrows", ARROWS)
+@pytest.mark.parametrize("at_end", ["off", "gone", "on"])
+def test_every_page_is_read(opened, arrows, at_end):
+    page = opened(bank_html(arrows=arrows, at_end=at_end))
+    if at_end == "on" :
+        # An arrow that never says it leads nowhere cannot be told at the
+        # first page, whose rows are a full twenty, so the run stops.
+        with pytest.raises(site.ListStopped, match="did not turn"):
+            site.collect_documents(page)
+        return
+    docs = site.collect_documents(page)
+    assert len(docs) == 45 and len({d["date"] for d in docs}) == 45
+    assert docs[0] == {"title": "DD Combined Statement", "date": "2026-12-01",
+                       "document_id": "", "listed_account": ACCOUNT}
+    assert page.evaluate("window.clicks") == []
+
+
+@pytest.mark.parametrize("n, turns", [(7, 0), (20, 0), (21, 2)])
+def test_the_size_of_a_list(opened, n, turns):
+    page = opened(bank_html(statements(n)))
+    assert len(site.collect_documents(page)) == n
+    assert page.evaluate("window.turns") == turns
+
+
+def test_a_full_page_with_an_unknown_arrow_is_not_called_whole(opened):
+    page = opened(bank_html())
+    page.evaluate("document.querySelectorAll('[data-turn]').forEach(a => {"
+                  " a.removeAttribute('aria-label'); a.textContent = 'o'; })")
+    with pytest.raises(site.ListStopped, match="not read whole"):
+        site.collect_documents(page)
+
+
+def test_a_filter_not_at_all_stops(opened):
+    pick = "<select><option>All</option><option %s>Current Month</option></select>"
+    with pytest.raises(site.ListStopped, match="filter"):
+        site.collect_documents(opened(bank_html(extra=pick % "selected")))
+    assert len(site.collect_documents(opened(bank_html(statements(3), extra=pick % "")))) == 3
+
+
+@pytest.mark.parametrize("icons", PDF_ICONS)
+def test_the_pdf_icon_of_the_right_row_on_the_right_page(opened, tmp_path, icons):
+    page = opened(bank_html(icons=icons))
+    docs = site.collect_documents(page)
+    for n in (0, 41, 22):
+        out = tmp_path / f"{n}.pdf"
+        assert site.download_document(page, docs[n]["title"], docs[n]["date"], out,
+                                      listed_account=ACCOUNT)
+        assert b"statement %d" % n in out.read_bytes()
+    assert page.evaluate("window.clicks") == ["0", "41", "22"]
+
+
+WAYS = {
+    "an address in a new tab": "n => { window.open('/pdf/' + n, '_blank'); }",
+    "one that gives it once": "n => { window.open('/OnlineBanking/once/' + n, '_blank'); }",
+    "a tab its page cannot reach": "n => { window.open('/once/' + n, '_blank', 'noopener'); }",
+    "a named tab": "n => { window.open('/pdf/' + n, 'statement'); }",
+    "a tab opened first": "n => { const w = window.open('', '_blank');"
+                          " setTimeout(() => { w.location = '/once/' + n; }, 700); }",
+    "a form": "n => { const f = document.createElement('form'); f.method = 'post';"
+        " f.target = '_blank'; f.action = '/once/post/' + n; f.innerHTML = '<input name=a value=b>';"
+        " document.body.append(f); HTMLFormElement.prototype.submit.call(f); }",
+}
+
+
+def open_tabs(page):
+    """Every tab by the browser's own list. Playwright does not show one
+    whose first request was canceled, which is how one was left open."""
+    session = page.context.browser.new_browser_cdp_session()
+    try:
+        return sorted(t["targetId"] for t in session.send("Target.getTargets")["targetInfos"]
+                      if t["type"] == "page")
+    finally:
+        session.detach()
+
+
+def test_a_tab_of_the_persons_is_never_closed(opened, tmp_path):
+    """One open before the press, and one the person opens meanwhile."""
+    page = opened(bank_html(statements(2)))
+    old = page.context.new_page()
+    tabs = site._NewTabs(page)
+    theirs = page.context.new_page()
+    theirs.goto("https://rolb.santanderbank.com/OnlineBanking/#theirs")
+    tabs.sweep(page)
+    assert not old.is_closed() and not theirs.is_closed()
+    assert len(open_tabs(page)) >= 3
+
+
+def test_a_page_is_loaded_in_front(opened, monkeypatch):
+    page, shown = opened(bank_html(statements(2))), []
+    monkeypatch.setattr(page, "bring_to_front", lambda: shown.append(page.url))
+    site.open_list(page, "bank")
+    assert shown == []          # it shows already, so nothing moves
+    site.open_list(page, "bank", again=True)
+    assert len(shown) == 1
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_pdf_that_opens_in_a_new_tab_is_taken_and_the_tab_closed(opened, tmp_path, way, monkeypatch):
+    monkeypatch.setattr(site, "DOWNLOAD_WAIT_MS", 9000)
+    page = opened(bank_html(statements(3)))
+    page.evaluate("f => { window.deliver = eval(f); }", WAYS[way])
+    docs = site.collect_documents(page)
+    before = open_tabs(page)
+    for n in (0, 2, 1):
+        out = tmp_path / f"{n}.pdf"
+        assert site.download_document(page, docs[n]["title"], docs[n]["date"], out,
+                                      listed_account=ACCOUNT)
+        assert b"statement %d" % n in out.read_bytes()
+        assert page.context.pages == [page] and open_tabs(page) == before
+    assert page.evaluate("window.clicks") == ["0", "2", "1"]
+
+
+def test_a_tab_that_gives_no_pdf_is_asked_once_and_says_what_came(opened, tmp_path):
+    page = opened(bank_html(statements(2)))
+    page.evaluate("() => { window.deliver = n => { window.open('/once/post/' + n); }; }")
+    with pytest.raises(pressing.NoAnswer) as stop:
+        site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
+                               listed_account=ACCOUNT)
+    assert "answered 403" in stop.value.lines[0] and stop.value.facts["status"] == 403
+    assert len(page.context.given) == 1
+
+
+@pytest.mark.parametrize("status, kept", [(200, True), (302, False), (403, False)])
+def test_a_tab_on_santanders_other_host_is_asked_for_once(opened, tmp_path, monkeypatch, status, kept):
+    """The list's page may not read that host, so the browser's own request
+    context asks it, held to Santander's hosts with no redirect followed."""
+    asked = []
+
+    class Answer:
+        headers = {"content-type": "application/pdf"}
+
+        def body(self):
+            return pdf_of("0")
+
+    def get(client, url, guard, *, hops, timeout):
+        asked.append((url, hops, guard("https://vendor.invalid/")))
+        answer = Answer()
+        answer.status = status
+        return answer
+
+    monkeypatch.setattr(site.redirects, "get", get)
+    page = opened(bank_html(statements(2)))
+    address = "https://apiint.santanderbank.com/v/0"
+    page.evaluate("u => { window.deliver = () => { window.open(u); }; }", address)
+    out = tmp_path / "s.pdf"
+    if kept:
+        assert site.download_document(page, "DD Combined Statement", "2026-12-01", out,
+                                      listed_account=ACCOUNT)
+        assert b"statement 0" in out.read_bytes()
+    else:
+        with pytest.raises(pressing.NoAnswer):
+            site.download_document(page, "DD Combined Statement", "2026-12-01", out,
+                                   listed_account=ACCOUNT)
+        assert not out.exists()
+    assert asked == [(address, 0, False)]
+
+
+def test_a_tab_of_another_site_is_refused_and_named(opened, tmp_path):
+    page = opened(bank_html(statements(2)))
+    page.evaluate("() => { window.deliver = n => { window.open('https://vendor.invalid/v/' + n); }; }")
+    with pytest.raises(pressing.NoAnswer) as stop:
+        site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
+                               listed_account=ACCOUNT)
+    assert "vendor.invalid" in stop.value.lines[0]
+    assert not (tmp_path / "s.pdf").exists()
+
+
+COVER = ("const d = document.createElement('div'); d.setAttribute('role', 'status');"
+         " d.textContent = 'In progress...'; d.className = 'cover';"
+         " d.style = 'position:fixed;inset:0;background:#fffa'; document.body.append(d);")
+
+
+def test_a_press_waits_for_the_page_to_finish_its_work(opened, tmp_path):
+    """Santander lays "In progress..." over everything while it works."""
+    page = opened(bank_html())
+    page.evaluate("() => { const cover = () => { %s setTimeout(() => d.remove(), 1200); }; cover();"
+                  " new MutationObserver(() => { if (!document.querySelector('.cover')) cover(); })"
+                  " .observe(document.querySelector('tbody'), {childList: true}); }" % COVER)
+    docs = site.collect_documents(page)
+    assert len(docs) == 45
+    out = tmp_path / "s.pdf"
+    assert site.download_document(page, docs[41]["title"], docs[41]["date"], out,
+                                  listed_account=ACCOUNT)
+    assert page.evaluate("window.clicks") == ["41"]
+
+
+def test_a_run_loads_the_list_anew_so_a_menu_left_open_is_gone(opened, run):
+    page = opened(bank_html(statements(3)))
+    page.evaluate("() => { %s }" % COVER)
+    assert run(page, "--all") == 0
+    assert clicks(page) == ["0", "1", "2"]
+
+
+def test_a_cover_that_stays_stops_with_nothing_pressed(opened, tmp_path, monkeypatch):
+    monkeypatch.setattr(site, "LOADING_MS", 800)
+    html = bank_html(statements(3)) + "<script>(() => { %s })()</script>" % COVER
+    page = opened(html)
+    with pytest.raises(pressing.Covered):
+        site.download_document(page, "DD Combined Statement", "2026-11-01", tmp_path / "s.pdf",
+                               listed_account=ACCOUNT)
+    assert page.evaluate("window.clicks") == []
+
+
+def test_icons_that_do_not_say_which_stop_before_any_press(opened):
+    page = opened(bank_html(statements(3)))
+    page.evaluate("document.querySelectorAll('td:last-child a').forEach(a => {"
+                  " a.removeAttribute('aria-label'); a.className = 'x'; a.textContent = '*'; })")
+    with pytest.raises(site.ListStopped, match="one PDF control"):
+        site.collect_documents(page)
+    assert page.evaluate("window.clicks") == []
+
+
+@pytest.mark.parametrize("marks, ok", [
+    ("PDF", True), ("Download PDF", True), ("icon-pdf.svg", True), ("fa fa-file-pdf-o", True),
+    ("TXT", False), ("PDF or TXT", False), ("Delete PDF", False), ("", False), ("Download", False)])
+def test_what_is_a_pdf_control(marks, ok):
+    assert site.is_pdf_control(marks) is ok
+
+
+@pytest.mark.parametrize("marks, way, ok", [
+    ("Next", "next", True), ("Next page", "next", True), (">", "next", True),
+    ("icon-chevron-right", "next", True), ("Previous", "prev", True), ("‹", "prev", True),
+    ("Next payment", "next", False), ("Last page", "next", False), (">>", "next", False),
+    ("Next month", "next", False), ("Previous", "next", False), ("Copyright", "next", False)])
+def test_what_turns_a_page(marks, way, ok):
+    assert site.is_page_turn(marks, way) is ok
+
+
+def test_a_run_takes_only_the_list_that_shows(opened, run, capsys):
+    """Both lists in one history, each read with its own page open."""
+    mortgage = opened(page_html())
+    assert run(mortgage, "--pilot", "--max-docs", "1") == 0
+    bank = opened(bank_html(statements(3)))
+    assert run(bank, "--all") == 0
+    assert bank.evaluate("window.clicks") == ["0", "1", "2"]
+    assert run(mortgage, "--all") == 0
+    assert len(mortgage.evaluate("window.clicks")) == 3
+    records = json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
+    assert sorted(r["account"] for r in records.values()) == \
+        ["Checking and Savings"] * 3 + ["Mortgage"] * 3
+    assert len({r["pdf_filename"] for r in records.values()}) == 6
+
+
+def test_another_notice_is_left_by_hand(opened, run, capsys):
+    bank = opened(bank_html([("Change in Terms", ACCOUNT, "12/02/2026"), *statements(2)]))
+    assert run(bank, "--all") == 0
+    assert "Left alone" in capsys.readouterr().out
+    assert bank.evaluate("window.clicks") == ["1", "2"]
+
+
+def test_a_mortgage_documents_key_holds_no_account(opened, run):
+    """The first version wrote keys of this shape, so none may change."""
+    assert run(opened(page_html()), "--discover") == 0
+    data = json.loads((run.out / "discovery.json").read_text(encoding="utf-8"))
+    assert "2026-11-30:E-Statement:Unnamed:900000003" in data
+
+
+BOTH = ["mortgage", "bank"]
+HOME = "<h1>Accounts</h1>"
+
+
+def both(opened, **at):
+    return opened(HOME, at={"/mortgages/statements/loans-tax-forms": page_html(),
+                            "/statements-and-documents/statements": bank_html(statements(22)), **at})
+
+
+def test_one_run_opens_both_pages_and_saves_everything(opened, run, capsys):
+    page = both(opened)
+    assert run(page, "--all", pages=BOTH) == 0
+    said = capsys.readouterr().out
+    assert "Mortgage: 3 document(s)" in said and "Checking and Savings: 22 document(s)" in said
+    assert len(list((run.out / "Statements").iterdir())) == 25
+    assert run(page, "--all", pages=BOTH) == 0
+    assert "new-this-run" not in capsys.readouterr().out
+
+
+def test_a_resume_opens_the_page_each_document_is_on(opened, run):
+    page = both(opened)
+    assert run(page, "--discover", pages=BOTH) == 0
+    page.goto("https://rolb.santanderbank.com/OnlineBanking/#")
+    assert run(page, "--resume", "--start-date", "2026-11-01", pages=BOTH) == 0
+    assert len(list((run.out / "Statements").iterdir())) == 3
+
+
+def test_only_reads_one_page(opened, run, capsys):
+    page = both(opened)
+    assert run(page, "--discover", "--only", "bank", pages=BOTH) == 0
+    assert "Mortgage:" not in capsys.readouterr().out
+    assert page.url.endswith("/statements-and-documents/statements")
+
+
+def test_a_page_with_no_list_stops_and_says_which_setting(opened, run, capsys):
+    page = both(opened, **{"/mortgages/statements/loans-tax-forms": HOME})
+    with pytest.raises(SystemExit):
+        run(page, "--all", pages=BOTH)
+    assert "statement_pages" in capsys.readouterr().out
+
+
+def test_a_page_that_asks_to_sign_in_stops(opened, run, capsys):
+    page = both(opened, **{"/statements-and-documents/statements": "<input type=password>"})
+    with pytest.raises(SystemExit):
+        run(page, "--all", pages=BOTH)
+    assert "sign-in page" in capsys.readouterr().out
+
+
+def test_diagnose_describes_the_icons_and_arrows_without_the_account(opened, run):
+    assert run(opened(bank_html()), "--diagnose") == 0
+    text = "".join(p.read_text(encoding="utf-8") for p in (run.out / "Diagnostics").glob("*.json"))
+    assert '"rows_with_one_pdf": 20' in text and "below_the_list" in text
+    assert "4821" not in text and not re.search(r"SIMPLY", text, re.I)
+
+
+def test_a_documents_folder_by_account_in_lowercase(opened, run, tmp_path, monkeypatch):
+    """The layout its first owner chose, kept working through a Move."""
+    page = opened(page_html())
+    assert run(page, "--pilot", "--max-docs", "1") == 0
+    cfg = tmp_path / "config.json"
+    conf = json.loads(cfg.read_text(encoding="utf-8"))
+    conf.update(documents_dir=str(tmp_path / "docs" / "santander"), kind_folders=False,
+                filename_pattern="{account}/{kind}/{year}/{date:yyyy-mm-dd}-santander-{account}",
+                account_aliases={"Mortgage": "mortgage", "Checking and Savings": "checking-savings"},
+                kind_aliases={"Statement": "statements", "Tax Document": "tax-forms",
+                              "Other Document": "other-documents"})
+    cfg.write_text(json.dumps(conf), encoding="utf-8")
+    assert run(opened(bank_html(statements(2))), "--all") == 0
+    assert run(page, "--rename", "--apply") == 0
+    monkeypatch.setenv("PAPERPULL_MOVE_DOCUMENTS", "1")
+    assert run(page, "--rename", "--apply") == 0
+    root = tmp_path / "docs" / "santander"
+    assert sorted(str(p.relative_to(root)) for p in root.rglob("*.pdf")) == [
+        "checking-savings/statements/2026/2026-11-01-santander-checking-savings.pdf",
+        "checking-savings/statements/2026/2026-12-01-santander-checking-savings.pdf",
+        "mortgage/statements/2026/2026-11-30-santander-mortgage.pdf"]
+    monkeypatch.delenv("PAPERPULL_MOVE_DOCUMENTS")
+    assert run(page, "--pilot", "--max-docs", "1") == 0
+    assert page.evaluate("window.clicks") == ["900000003"]
+    # Its files deleted, only --redownload brings one back, under the new name.
+    for pdf in root.rglob("*.pdf"):
+        pdf.unlink()
+    assert run(page, "--pilot", "--max-docs", "1", "--redownload") == 0
+    monkeypatch.setenv("PAPERPULL_MOVE_DOCUMENTS", "1")
+    assert run(page, "--rename", "--apply") == 0
+    assert [str(p.relative_to(root)) for p in root.rglob("*.pdf")] == [
+        "mortgage/statements/2026/2026-11-30-santander-mortgage.pdf"]
