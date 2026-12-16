@@ -1557,7 +1557,7 @@ def why_unlisted(page, view: Reports, landed: str = "") -> Exception:
         return SessionExpired("PayPal showed a security check")
     if on_reports(page):
         return ReportsUnread(page_named(page.url or ""), seen=view.seen)
-    if view.stayed:
+    if view.stayed and not landed:
         # The load failed and the tab never moved, so nothing was sent
         # anywhere.
         return SessionExpired("the PayPal business statements page did not open")
