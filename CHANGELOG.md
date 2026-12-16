@@ -14,12 +14,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   match to the invoice, though the payment service had answered. An answer
   asked for by a frame inside the invoices page or its tab now counts, and
   the run waits up to ten seconds for one that comes late. It still vouches
-  only when it names the invoice's digits and the tab's exact address. After
+  only when it names the invoice and the tab's exact address. After
   any wait the press is weighed again: one tab, at most one download, one
   address, still signed in. The PDF is read from the browser's answer once
   it has finished. When the browser holds none it can read, the app asks
-  that one address once more, follows no redirect and keeps only a whole
-  PDF. If the run still stops, the failure file holds counts of how far each
+  that one address once more, follows no redirect and keeps only a body
+  that starts as a PDF. Only tabs this press opened can supply the address
+  or the answer, the answer must name the invoice as the page shows it or
+  by its digits alone, and the press is weighed once more after the PDF is
+  read. If the run still stops, the failure file holds counts of how far each
   answer got and where it was asked from, and no address, invoice number or
   page text.
 

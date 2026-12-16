@@ -626,7 +626,7 @@ def payment_press(monkeypatch):
     monkeypatch.setattr(site, "_KEPT", {})
 
     def press(url, answer=None, *, api=PAYMENT_API, inner=False, own=None, extra=(),
-              popup_inner=False, frameless=False, own_finishes=True, later=None, hooks=()):
+              popup_inner=False, frameless=False, own_finishes=True, later=None, hooks=(), own_headers=None):
         popup = Popup()
         popup.url = url
 
@@ -700,11 +700,15 @@ def payment_press(monkeypatch):
             if own is not None:
                 request = SimpleNamespace(is_navigation_request=lambda: True)
                 listeners[page.context, "response"](SimpleNamespace(
-                    url=url, status=200, headers={}, request=request,
+                    url=url, status=200, headers=own_headers or {}, request=request,
                     frame=SimpleNamespace(page=popup, parent_frame=None),
                     body=lambda: own))
-                if own_finishes:
+                if own_finishes is True:
                     listeners[page.context, "requestfinished"](request)
+                elif own_finishes is not False:
+                    # Finishes once the run has waited this many milliseconds.
+                    pending.append((own_finishes, lambda _p: listeners[
+                        page.context, "requestfinished"](request)))
             listeners[page.context, "page"](popup)
 
         monkeypatch.setattr(site.pressing, "click", click)
@@ -787,9 +791,11 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
         "file_name_has_invoice_number": False,
         "payment_response_matches": False,
         "payment_answer": {"seen": 0, "ok_status": 0, "unread": 0, "readable": 0, "data": 0,
-                           "invoice_matches": 0, "address_matches": 0,
+                           "invoice_matches": 0, "invoice_same_number_other_form": 0,
+                           "address_matches": 0,
                            "address_matches_without_query": 0},
         "payment_requests_seen": {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0},
+        "control": {},
     }
     for private in (url, HOST, BUCKET, "Example_Invoices_0320.pdf", ONE, ONE.replace("-", "")):
         assert private not in contents
@@ -825,7 +831,7 @@ def test_failure_facts_say_how_far_the_payment_answer_got_and_hold_no_address(
     facts = stopped.value.facts
     assert facts["payment_answer"] == {
         "seen": 1, "ok_status": 1, "unread": 0, "readable": 1, "data": 1, "invoice_matches": 1,
-        "address_matches": 0, "address_matches_without_query": 1}
+        "invoice_same_number_other_form": 0, "address_matches": 0, "address_matches_without_query": 1}
     assert facts["payment_requests_seen"] == {"tab": 0, "inner_frame": 1, "elsewhere": 0,
                                               "unknown": 0}
     out = app_mod.failure.write_failure(tmp_path, "run", "save the invoice",
@@ -1076,3 +1082,104 @@ def test_every_count_agrees_when_two_answers_match_an_address_the_guard_rejects(
     got = stopped.value.facts["payment_answer"]
     assert got["seen"] == got["ok_status"] == got["readable"] == got["data"] == 2
     assert got["invoice_matches"] == got["address_matches"] == 2
+
+
+def _old_tab():
+    """A tab the billing page opened some time ago, never this press's."""
+    return SimpleNamespace(opener=lambda: _old_tab.page, url=UNFAMILIAR_PDF)
+
+
+def test_an_older_tab_of_the_page_cannot_supply_the_proof(payment_press):
+    press, client, pdf = payment_press
+    _old_tab.page = press.page
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF, None, own=pdf,
+              extra=[{"data": GOOD_ANSWER, "frame_page": _old_tab()}])
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.facts["payment_answer"]["seen"] == 0
+    assert client.asked == []
+
+
+def test_a_second_tab_while_the_address_is_asked_again_discards_the_pdf(payment_press):
+    press, client, pdf = payment_press
+    real_get = client.get
+
+    def get(url, **kw):
+        press.listeners[press.page.context, "page"](SimpleNamespace(
+            opener=lambda: press.page, is_closed=lambda: False, close=lambda: None,
+            on=lambda *a: None, url=url))
+        return real_get(url, **kw)
+    client.get = get
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(pdf_url())
+    assert stopped.value.reason == "the press did not open one tab"
+
+
+@pytest.mark.parametrize("spelled,matches", [
+    (ONE, True), (ONE.replace("-", ""), True), (ONE + "-R", False),
+    (ONE.replace("-", "") + "R", False), (" " + ONE, False)])
+def test_the_payment_answers_invoice_is_the_number_or_its_digits_and_nothing_else(
+        payment_press, spelled, matches):
+    press, client, pdf = payment_press
+    answer = {"invoiceNumber": spelled, "url": UNFAMILIAR_PDF}
+    if matches:
+        assert press(UNFAMILIAR_PDF, answer, inner=True) == pdf
+    else:
+        with pytest.raises(site.pressing.Stop) as stopped:
+            press(UNFAMILIAR_PDF, answer, inner=True)
+        assert stopped.value.facts["payment_response_matches"] is False
+        got = stopped.value.facts["payment_answer"]
+        assert got["invoice_matches"] == 0
+        assert got["invoice_same_number_other_form"] == 1
+        assert client.asked == []
+
+
+def test_an_unfinished_answer_declaring_too_much_ends_the_attempt_with_no_request(
+        payment_press):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop):
+        press(UNFAMILIAR_PDF, GOOD_ANSWER, own=pdf, own_finishes=False,
+              own_headers={"content-length": str(10 ** 10)})
+    assert client.asked == []
+
+
+def test_a_slow_pdf_at_a_recorded_address_is_waited_for_before_asking_again(payment_press):
+    press, client, pdf = payment_press
+    url = pdf_url()
+    assert press(url, own=pdf, own_finishes=2000) == pdf
+    assert client.asked == []
+
+
+def test_the_billing_tab_on_the_sign_in_page_during_the_wait_is_signed_out(payment_press):
+    press, client, pdf = payment_press
+
+    def sign_out(popup):
+        press.page.url = "https://www.republicservices.com/login?x=1"
+    with pytest.raises(site.SessionExpired):
+        press(UNFAMILIAR_PDF, GOOD_ANSWER, own=pdf, later=8000, hooks=[(7000, sign_out)])
+    assert client.asked == []
+
+
+def test_a_payment_answer_after_its_one_deadline_does_not_count(payment_press):
+    press, client, pdf = payment_press
+    # The payment wait ends ten seconds after the settle, and a PDF answer
+    # that never finishes keeps the run waiting longer. An answer in that
+    # extra time came too late.
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF, GOOD_ANSWER, own=pdf, own_finishes=False, later=13000)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert client.asked == []
+
+
+@pytest.mark.parametrize("read,want", [
+    (["A", "", False], {"link": True, "button": False, "in_form": False, "submit_type": False}),
+    (["BUTTON", "", True], {"link": False, "button": True, "in_form": True, "submit_type": True}),
+    (["BUTTON", "button", True], {"link": False, "button": True, "in_form": True,
+                                  "submit_type": False}),
+    (["INPUT", "submit", False], {"link": False, "button": False, "in_form": False,
+                                  "submit_type": True}),
+])
+def test_the_kind_of_control_pressed_is_counted_for_a_failure_file(read, want):
+    link = SimpleNamespace(evaluate=lambda js: read)
+    assert site._control_facts(link) == want
+    assert site._control_facts(SimpleNamespace()) == {}

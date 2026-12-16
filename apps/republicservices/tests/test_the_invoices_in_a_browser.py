@@ -163,7 +163,8 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
         elif url.startswith("https://" + BUCKET_HOST + "/"):
             state["asked"].append(url)
             name = url.split("?")[0].split("/")[-1]
-            digits = name.split("_")[1] if name.count("_") >= 2 else "0412001234568"
+            digits = (name.split("_")[1] if name.count("_") >= 2 and name.split("_")[1].isdigit()
+                      else "0412001234568")
             number = digits[:4] + "-" + digits[4:]
             headers = {"Content-Type": "application/pdf"}
             if name.startswith("Example_Invoices") and state.get("shown"):
@@ -183,7 +184,8 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
         def __init__(self, url):
             state["asked"].append(url)
             name = url.split("?")[0].split("/")[-1]
-            digits = name.split("_")[1] if name.count("_") >= 2 else "0412001234568"
+            digits = (name.split("_")[1] if name.count("_") >= 2 and name.split("_")[1].isdigit()
+                      else "0412001234568")
             self.url, self.status = url, 200
             self.data = text_pdf(["Republic Services",
                                   "Invoice %s-%s" % (digits[:4], digits[4:])])
@@ -424,12 +426,13 @@ def _release_after(tab, ms):
     tab.wait_for_timeout = waited
 
 
-def test_a_payment_answer_that_comes_late_still_takes_an_unfamiliar_address(tab):
+def test_a_payment_answer_that_comes_late_still_takes_an_unfamiliar_address(tab, tmp_path):
     tab.state["shown"] = True
     number = _payment_page(tab, "held", early=True)
     _release_after(tab, 3500)
     data = site.take_invoice(tab, number, "2026-02-15", staged=True)
     assert data[:5] == b"%PDF-"
+    _delivered(data, tmp_path, number)
     assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
 
 
@@ -443,13 +446,25 @@ def test_a_payment_answer_that_never_comes_stops_and_closes_the_tab(tab, monkeyp
     assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
 
 
-def test_a_vouched_pdf_the_browser_downloads_is_asked_once_more_and_saved(tab):
+def _delivered(data, tmp_path, number):
+    """The bytes as delivery checks them: saved, opened as a PDF and carrying
+    this invoice's number."""
+    from paperpull_core import receipt_pdf
+    out = tmp_path / "invoice.pdf"
+    out.write_bytes(data)
+    result = receipt_pdf.validate_pdf(out, 200, expect_tokens=[number])
+    assert result.ok, result.reason
+    assert number.encode() in data
+
+
+def test_a_vouched_pdf_the_browser_downloads_is_asked_once_more_and_saved(tab, tmp_path):
     # The tester's likely setup: application/pdf, so the tab's own answer is
     # a download and never reports finished. The payment answer names the
     # invoice and this exact address, so that one address is asked again.
     number = _payment_page(tab, "now", early=True)
     data = site.take_invoice(tab, number, "2026-02-15", staged=True)
     assert data[:5] == b"%PDF-"
+    _delivered(data, tmp_path, number)
     assert tab.state["vouched_ask"] is True
     assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
 
@@ -496,3 +511,10 @@ def test_the_request_context_sends_another_host_none_of_republics_cookies(browse
     for name in ("authorization", "referer", "origin"):
         assert name not in seen[0]
     assert not [n for n in seen[0] if n.startswith("x-")]
+
+
+def test_the_invoices_own_link_is_a_plain_link_outside_any_form(tab):
+    tab.load()
+    link = tab.get_by_role("button", name=ROWS[1][0], exact=True)
+    assert site._control_facts(link) == {
+        "link": True, "button": False, "in_form": False, "submit_type": False}
