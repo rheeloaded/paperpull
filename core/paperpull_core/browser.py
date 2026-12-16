@@ -539,7 +539,11 @@ def profile_note(name: str) -> str:
         "this tool cannot see your usual history, extensions or saved logins.\n"
         "\n"
         "It also means you are NOT signed in here yet. Sign in as you would on\n"
-        "a new computer, and leave the window open." % name
+        "a new computer, and leave the window open.\n"
+        "\n"
+        "To use a password manager in this window, see Set up a password manager\n"
+        "under the account's More menu in the panel, and read its risk first."
+        % name
     )
 
 

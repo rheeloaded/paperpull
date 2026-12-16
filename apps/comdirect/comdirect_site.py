@@ -93,10 +93,12 @@ URLS = {
 class ListStopped(RuntimeError):
     """The complete PostBox list could not be read safely."""
 
-    def __init__(self, message: str, *, guard: str = "guard_not_named"):
+    def __init__(self, message: str, *, guard: str = "guard_not_named", facts=None):
         super().__init__(message)
         # A diagnostic key supplied by the app at the point where it stops.
         self.guard = guard
+        # Counts of what the page shows, no words, for the failure file.
+        self.facts = dict(facts or {})
 
 
 class SessionExpired(ListStopped):
@@ -902,6 +904,43 @@ def _counts_whole(text: str, shown: int, *loose) -> bool:
     return True
 
 
+def _rows_shown(page) -> bool:
+    """Whether the page shows a document row, which says nothing of what it
+    holds. A page that cannot say is taken to show one, and so is a tab that
+    is not on comdirect's site before and after the count, or that moved
+    during it, so no claim is made of a page this app did not read."""
+    try:
+        before = page.url or ""
+        if not is_safe_url(before):
+            return True
+        count = page.locator(ROWS + ":visible").count()
+        after = page.url or ""
+        if after != before or not is_safe_url(after):
+            return True
+        return count > 0
+    except Exception:
+        return True
+
+
+# What a stop says when no document list shows and a dialog does. The page
+# may be the PostBox with a notice over it, an empty PostBox, or another
+# page of comdirect's, and the address of the PostBox is not something the
+# recording settles, so nothing here says which (#259).
+NO_LIST_WORDS = ("No document list is showing, and a notice is on the page. Answer or close "
+                 "the notice yourself, and open the PostBox if it is not open. Then run again.")
+
+
+def dialog_block(page):
+    """What a dialog on the page stops, as (guard, words, counts), or None
+    when no dialog is shown. With no document row showing it names that, and
+    says what is known and no more, in place of blaming the dialog."""
+    if not dialog_shown(page):
+        return None
+    if not _rows_shown(page):
+        return ("no_list_with_notice", NO_LIST_WORDS, shape_facts(page))
+    return ("dialog_shown", "comdirect shows a dialog. Answer or close it yourself.", {})
+
+
 def is_postbox(page) -> bool:
     """A signed-in tab on kunde.comdirect.de that shows document rows."""
     try:
@@ -911,6 +950,37 @@ def is_postbox(page) -> bool:
         return False
 
 
+# What a page shows of the PostBox's shape, as counts only and no word of it
+# (#259). They say what a page shows where no document row does. The page's
+# own address, read in the same evaluation, must be comdirect's.
+_SHAPE_JS = r"""(parts) => {
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    && getComputedStyle(el).visibility !== 'hidden';
+  const n = sel => Array.from(document.querySelectorAll(sel)).filter(shown).length;
+  return {href: location.href, tables_shown: n('table'), table_rows_shown: n('tr'),
+          row_links_shown: n(parts.link), row_menus_shown: n(parts.menu),
+          dialogs_shown: n('[role="dialog"], [role="alertdialog"], dialog[open]')};
+}"""
+
+
+def shape_facts(page) -> dict:
+    """Counts of the parts of a PostBox row that the page shows, and nothing
+    else of it. Empty when the page cannot say, and when the tab is not on
+    comdirect's site before the count, after it, or in the page the count
+    was made in, or moved during it, so no count of another site is kept."""
+    try:
+        before = page.url or ""
+        if not is_safe_url(before):
+            return {}
+        got = page.evaluate(_SHAPE_JS, {"link": TITLE_LINK, "menu": ROW_MENU})
+        after = page.url or ""
+        if after != before or not is_safe_url(after) or not is_safe_url(str(got.get("href"))):
+            return {}
+        return {str(k): int(v) for k, v in got.items() if k != "href"}
+    except Exception:
+        return {}
+
+
 def list_documents(page) -> List[dict]:
     """Every row of the PostBox, or a stop that names its guard. The list
     is read whole or not at all."""
@@ -918,6 +988,12 @@ def list_documents(page) -> List[dict]:
         raise ListStopped("Open the PostBox in the signed-in comdirect window.",
                           guard="postbox_not_signed_in")
     seen = _settled_rows(page)
+    if seen.get("dialog") and not _rows_shown(page):
+        # A dialog where no document row shows. That is a notice over the
+        # PostBox, an empty one, or another page, and the stop says only
+        # what is known.
+        raise ListStopped(NO_LIST_WORDS, guard="no_list_with_notice",
+                          facts=shape_facts(page))
     if seen.get("dialog"):
         # Nothing in it is read. A sign-in or a code asked again shows as one.
         raise ListStopped("comdirect shows a dialog over the PostBox. Answer or close it "
@@ -925,7 +1001,7 @@ def list_documents(page) -> List[dict]:
     rows = seen["rows"]
     if not rows:
         raise ListStopped("No comdirect PostBox rows were found on the open page.",
-                          guard="no_visible_rows")
+                          guard="no_visible_rows", facts=shape_facts(page))
     if seen["hidden"]:
         # A document row the page does not show may be one the list holds
         # and the person cannot see, so the list is not read without it.
