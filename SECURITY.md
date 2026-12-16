@@ -235,7 +235,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
   sign-in window, another program on your machine could see a password as it
   is filled in, and might use other logins while the vault is unlocked. The
   panel's guide (Set up a password manager, under More) explains that and
-  records nothing about it. It cannot confirm that two accounts do not share a
+  records nothing about your consent or any manager. It cannot confirm that two accounts do not share a
   window or profile, and a manager installed in a shared one reaches both, so
   it says to check the window and the signed-in account instead. The extension stays in the old browser's window if
   you later switch the account's sign-in browser, so remove it there first. Keep the profile folder

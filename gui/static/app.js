@@ -815,12 +815,13 @@ function fitMenu(btn) {
   const m = btn.parentNode.querySelector('.menu');
   if (!m || getComputedStyle(m).position === 'fixed') return;
   const b = btn.getBoundingClientRect();
-  const below = window.innerHeight - b.bottom - 12, above = b.top - 12;
+  const below = Math.max(0, window.innerHeight - b.bottom - 12), above = Math.max(0, b.top - 12);
   m.style.overflowY = 'auto';
+  // Whichever side has more room, never taller than that room.
   if (m.scrollHeight > below && above > below) {
-    m.style.top = 'auto'; m.style.bottom = 'calc(100% + 4px)'; m.style.maxHeight = Math.max(120, above) + 'px';
+    m.style.top = 'auto'; m.style.bottom = 'calc(100% + 4px)'; m.style.maxHeight = above + 'px';
   } else {
-    m.style.maxHeight = Math.max(120, below) + 'px';
+    m.style.maxHeight = below + 'px';
   }
 }
 function openMenu(btn) {
@@ -2960,13 +2961,16 @@ function pmWho(r) {
     : pmLabel(r) + ' [' + r.account + ', ' + r.app + ']';
 }
 function pmShow() { $('pm-steps').hidden = !$('pm-accept').checked; }
+let PM_ROW = null, PM_SHOWING = 0;
 function openPasswordManager(r) {
   if (SERVER || !r) return;
   // A new showing, and so a new account, starts without the risk accepted.
   $('pm-accept').checked = false;
-  DLG_ROW = r;
+  // The guide keeps its own row and a count of its showings, so a Sign-in browser dialog that is still
+  // loading never saves to this account and an open that ends later is not told under another's name.
+  PM_ROW = r;
+  PM_SHOWING += 1;
   $('pm-signsay').textContent = '';
-  $('pm-log').hidden = true;
   // The panel's own note about a shared port, when it has one, is shown beside the warning. It hides nothing.
   $('pm-shared-say').hidden = !r.shared_port;
   $('pm-shared-say').textContent = r.shared_port ? r.shared_port.say : '';
@@ -3304,15 +3308,23 @@ const DO = {
   // sign-in came to when it ends, with the app's words below when no window
   // opened.
   // The same sign-in window as Get help's, opened with no watcher and no Get new documents after it.
+  // Nothing the launcher prints is shown here, only the outcome's own words and, when the launcher says
+  // it reused a browser already on the port, a plain warning about that.
   'pm-signin': () => {
-    if (SERVER || !DLG_ROW) return;
+    if (SERVER || !PM_ROW) return;
+    const showing = PM_SHOWING;
     const said = () => {
+      // An open that ends after the guide was closed or shown for another account says nothing here.
+      if (showing !== PM_SHOWING || !$('dlg-pm').open) return;
       const o = RUN.outcome || {};
-      $('pm-signsay').textContent = o.opened ? 'The sign-in window opened.'
+      const reused = (RUN.lines || []).some(l => /already listening on port/i.test(l));
+      $('pm-signsay').textContent = o.opened && reused
+        ? 'A browser was already open for this sign-in, so the page opened in it. It may belong to another ' +
+          'account. Check its tabs and the account it shows before you install anything.'
+        : o.opened ? 'The sign-in window opened.'
         : [o.title || 'The sign-in window did not open', o.say].filter(Boolean).join('. ');
-      $('pm-log').hidden = Boolean(o.opened);
     };
-    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'pm-log', onDone: said})) {
+    if (startRun(PM_ROW, 'login', {stay: true, onDone: said})) {
       $('pm-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },

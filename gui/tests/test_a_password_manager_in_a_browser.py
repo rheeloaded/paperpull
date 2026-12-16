@@ -304,7 +304,7 @@ def test_the_guide_opens_the_sign_in_window_without_a_watcher(panel):
     _accept(panel)
     panel.click("#pm-signin")
     # The same call as Get help's button, which sets no `then`, so nothing follows the window.
-    assert panel.evaluate("window.asked") == [["Fidelity\nsecond", "login", ["onDone", "sink", "stay"], "pm-log", False]]
+    assert panel.evaluate("window.asked") == [["Fidelity\nsecond", "login", ["onDone", "stay"], None, False]]
     assert "Opening the sign-in window" in panel.evaluate("document.getElementById('pm-signsay').textContent")
 
 
@@ -320,3 +320,58 @@ def test_the_sign_in_button_does_nothing_on_server(server_panel):
         DLG_ROW = ROWS[0]; }""")
     server_panel.evaluate("() => document.querySelector('[data-do=pm-signin]').click()")
     assert server_panel.evaluate("window.asked") == []
+
+
+def _capture_start(panel):
+    panel.evaluate("""() => { window.asked = [];
+        startRun = (r, action, opts) => { window.asked.push([keyOf(r), opts]); return true; }; }""")
+
+
+def test_the_guide_shows_no_launcher_output(panel):
+    assert panel.evaluate("document.getElementById('pm-log')") is None
+    _capture_start(panel)
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    panel.click("#pm-signin")
+    assert panel.evaluate("window.asked[0][1].sink") is None
+
+
+def test_the_guide_does_not_borrow_the_shared_dialog_row(panel):
+    """A Sign-in browser dialog still loading for A must save to A, not to the account the guide shows."""
+    panel.evaluate("""() => { window.posted = [];
+        getJSON = () => new Promise(res => { window.finish = res; });
+        postJSON = (url, body) => { window.posted.push([url, body.account]); return Promise.resolve({browser: 'edge', follows: true, close_first: []}); };
+        window.pending = openBrowserDlg(ROWS[0]);
+        openPasswordManager(ROWS[1]);
+        window.finish({browser: 'edge', choices: [{value: 'edge', name: 'Edge', installed: true}],
+                       account: {follows: true, has_config: true, unsettled: false, browser: 'edge'}}); }""")
+    panel.evaluate("async () => { await window.pending; await bwGo(); }")
+    assert panel.evaluate("window.posted") == [["/api/browser/account", "primary"]]
+
+
+def test_an_open_that_ends_for_another_showing_is_dropped(panel):
+    _capture_start(panel)
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    panel.click("#pm-signin")
+    panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[1]); }")
+    before = panel.evaluate("document.getElementById('pm-signsay').textContent")
+    panel.evaluate("() => { RUN.outcome = {opened: true}; RUN.lines = []; window.asked[0][1].onDone(); }")
+    assert panel.evaluate("document.getElementById('pm-signsay').textContent") == before == ""
+    # The one the guide shows now is told its own.
+    _accept(panel)
+    panel.click("#pm-signin")
+    panel.evaluate("() => { RUN.outcome = {opened: true}; RUN.lines = []; window.asked[1][1].onDone(); }")
+    assert panel.evaluate("document.getElementById('pm-signsay').textContent") == "The sign-in window opened."
+
+
+def test_a_reused_browser_is_warned_of_and_not_called_a_new_window(panel):
+    _capture_start(panel)
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    panel.click("#pm-signin")
+    panel.evaluate("""() => { RUN.outcome = {opened: true};
+        RUN.lines = ['A browser is already listening on port 9300 (/usr/bin/python3 Chrome).']; window.asked[0][1].onDone(); }""")
+    said = panel.evaluate("document.getElementById('pm-signsay').textContent")
+    assert "already open for this sign-in" in said and "may belong to another account" in said, said
+    assert "The sign-in window opened." not in said and "python" not in said and "/usr" not in said, said

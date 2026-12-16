@@ -141,3 +141,20 @@ def test_the_more_menu_stays_reachable_in_a_small_window(browser, base, lookalik
     assert got["scrolls"] == "auto", got
     assert not errors, errors
     tab.close()
+
+
+def test_a_short_desktop_menu_never_goes_past_the_viewport(browser, base, lookalikes):
+    tab, errors = _page(browser, base, {"width": 1000, "height": 220})
+    got = tab.evaluate("""(() => {
+        const b = document.createElement('button'); b.dataset.key = keyOf(ROWS[0]); b.setAttribute('aria-expanded', 'false');
+        const w = document.createElement('span'); w.className = 'menu-wrap';
+        w.style.cssText = 'position: fixed; top: 90px; left: 400px;'; b.style.cssText = 'height: 40px; width: 40px';
+        w.appendChild(b); document.body.appendChild(w); openMenu(b);
+        const m = document.querySelector('.menu'), r = m.getBoundingClientRect();
+        return {top: r.top, bottom: r.bottom, vh: innerHeight, fixed: getComputedStyle(m).position === 'fixed',
+                scrolls: m.scrollHeight > m.clientHeight}; })()""")
+    assert not got["fixed"], got
+    assert got["top"] >= 0 and got["bottom"] <= got["vh"], got
+    assert got["scrolls"], got
+    assert not errors, errors
+    tab.close()

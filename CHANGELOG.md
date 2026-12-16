@@ -18,10 +18,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   profile two accounts share reaches both, and that PaperPull cannot check
   that here. Its steps appear only after you accept the risk for that
   account, and they include confirming the account before and after you
-  sign in. It asks again each time it opens, stores nothing in your
-  settings, logs or history exports, names no particular manager and is
-  not on PaperPull Server. The sign-in window opens as before. The README
-  now describes the risk specifically, in place of calling it low.
+  sign in, and an Open sign-in window button that opens the same window
+  as Get help does, with nothing started after it. It asks again each time
+  it opens and stores nothing about your consent or any password manager
+  in your settings, logs or history exports. Opening the window is
+  recorded in the run history like any other sign-in. It names no
+  particular manager and is not on PaperPull Server. The README now
+  describes the risk specifically, in place of calling it low.
 
 ## [0.78.0] - 2026-12-15
 
