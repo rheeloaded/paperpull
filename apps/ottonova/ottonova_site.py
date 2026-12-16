@@ -617,6 +617,21 @@ def _is_plain(query: str) -> bool:
                for k, _ in parse_qsl(query or "", keep_blank_values=True))
 
 
+def _names_more(records, views) -> bool:
+    """Whether an answer to a filtered request names a record the list taken
+    does not hold, or cannot be read to tell."""
+    held = {r.get("id") for r in records if isinstance(r, dict)}
+    for view in views:
+        try:
+            body = intake.json_of(view)
+        except Exception:
+            return True
+        if not isinstance(body, list) or any(
+                not isinstance(r, dict) or r.get("id") not in held for r in body):
+            return True
+    return False
+
+
 def _asks_for_a_part(query: str) -> bool:
     """Whether a query asks for a page, an offset or a cursor of a list."""
     return any(k.lower() in _PAGING for k, _ in parse_qsl(query, keep_blank_values=True))
@@ -803,19 +818,22 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
                 count("other")
                 usable = False
                 break
-            # An answer whose own headers say it is whole beats a partial one.
-            # Among equals the latest with the most records is kept.
-            marks = [(_whole(getattr(r, "headers", None), len(b)), len(b))
+            # An answer with records beats an empty one, which may be a retry
+            # that went wrong. Then one whose own headers say it is whole beats
+            # a partial one. Among equals the latest with the most records is kept.
+            marks = [(bool(b), _whole(getattr(r, "headers", None), len(b)), len(b))
                      for r, b in zip(mine, bodies)]
             best = 0
             for i, mark in enumerate(marks):
                 if mark >= marks[best]:
                     best = i
-            if not all(m[0] for m in marks):
+            if not all(m[1] for m in marks):
                 count("pages")      # a sign of more, in any answer, is not cleared by a later one
             if any(b != bodies[best] for b in bodies):
                 count("doubt")
             one[name] = bodies[best]
+            if _names_more(one[name], [r for p, r in others[name] if p == profile and r not in mine]):
+                count("pages")      # a view of the list holds what the list does not
         if usable and not one["documents"] and one["claims"]:
             count("other")
             usable = False

@@ -1113,3 +1113,40 @@ def test_any_error_in_one_persons_data_costs_only_that_person(claim):
     report = {}
     found = site.collect_documents(Page(answers), report=report)
     assert {d["profile_id"] for d in found} == {PROFILE} and report["problems"].get("other") == 1
+
+
+# -- after the seventh review --------------------------------------------------
+
+@pytest.mark.parametrize("order", [(PROFILE, OTHER), (OTHER, PROFILE)])
+@pytest.mark.parametrize("blank", [False, True])
+def test_the_saved_file_says_whose_the_old_key_is(tmp_path, order, blank):
+    app = make_app(tmp_path, "--discover")
+    app._list_problems = {}
+    old = app_mod.Document(category="Statement", document_id=ident(1))
+    saved = {**old.to_dict(), "profile_id": "" if blank else PROFILE, "state": "downloaded",
+             "href": site.document_url(PROFILE, ident(1))}
+    app.progress.update(old.key, saved, save=False)
+    app.discovery.update(old.key, {**old.to_dict(), "profile_id": OTHER, "claims": ["theirs"],
+                                   "state": "discovered"}, save=False)
+    for who in order:
+        _record(app, profile_id=who)
+        assert app.discovery.get(old.key)["profile_id"] == PROFILE
+        assert "theirs" not in app.discovery.get(old.key)["claims"]
+    mine = {r["profile_id"]: k for k, r in app.discovery.data.items()}
+    assert mine[PROFILE] == old.key and mine[OTHER] != old.key
+    assert app.progress.get(mine[OTHER]) is None
+
+
+def test_a_filtered_view_that_holds_more_than_the_list_is_a_problem():
+    view = f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents?type=STATEMENT"
+    more = site.read_listing(Page(lists() + [Response(view, [doc(55)])]))
+    assert more["problems"].get("pages")
+    same = site.read_listing(Page(lists() + [Response(view, [doc(1)])]))
+    assert not same["problems"].get("pages")
+
+
+def test_an_empty_retry_without_headers_never_replaces_records():
+    short = listed(PROFILE, "documents", [doc(1), doc(2)], headers={"x-total-count": "3"})
+    got = site.read_listing(Page([short, listed(PROFILE, "documents", []), listed(PROFILE, "claims", [])]))
+    assert len(got["profiles"][0]["documents"]) == 2
+    assert got["problems"].get("pages") and got["problems"].get("doubt")

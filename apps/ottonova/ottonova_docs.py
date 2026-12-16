@@ -146,6 +146,17 @@ def name_tail(words: str) -> str:
     return (words or "").replace(PLAIN, "").strip().capitalize()
 
 
+def _owner(record) -> str:
+    """The profile a stored record is of, by its own field or by the address
+    of its document, or nothing when it names none."""
+    if not isinstance(record, dict):
+        return ""
+    if record.get("profile_id"):
+        return str(record["profile_id"])
+    parts = str(record.get("href") or "").rstrip("/").split("/")
+    return parts[-2] if len(parts) > 2 and parts[-1] == record.get("document_id") else ""
+
+
 class Document:
     """One ottonova settlement."""
 
@@ -504,20 +515,26 @@ class App:
                                               d.get("document_id", "")))
         known = self.discovery.get(doc.key)
         saved = self.progress.get(doc.key)
-        owners = {r.get("profile_id") for r in (known, saved)
-                  if isinstance(r, dict) and r.get("profile_id")}
-        if owners and doc.profile_id not in owners:
-            # The old key is another profile's, in discovery or in what was
-            # saved. This one has its own key, its claims and its file.
+        # What was saved says whose the old key is, before what was only listed,
+        # since the file is under it.
+        owner = _owner(saved) or _owner(known)
+        if owner and isinstance(known, dict) and _owner(known) != owner:
+            # Listed under one person and saved for another. The record goes to
+            # the one the file is of, without the claims of the other.
+            self.discovery.update(doc.key, {
+                "profile_id": owner, "claims": [],
+                "href": site.document_url(owner, doc.document_id)}, save=False)
+        if owner and doc.profile_id != owner:
+            # The old key is another profile's. This one has its own key, its
+            # claims and its file.
             doc.by_profile = True
             known = self.discovery.get(doc.key)
-        elif not owners and doc.profile_id:
-            # Nobody owns the old key yet, so the first to ask takes it, and it
-            # is written down at once so the second never matches it.
-            if isinstance(known, dict):
-                self.discovery.update(doc.key, {"profile_id": doc.profile_id}, save=False)
-            if isinstance(saved, dict):
-                self.progress.update(doc.key, {"profile_id": doc.profile_id}, save=False)
+        elif doc.profile_id:
+            # It is this one's, or nobody's yet and the first to ask takes it.
+            # It is written down at once so the second never matches it.
+            for store, record in ((self.discovery, known), (self.progress, saved)):
+                if isinstance(record, dict) and record.get("profile_id") != doc.profile_id:
+                    store.update(doc.key, {"profile_id": doc.profile_id}, save=False)
         self._confirmed.add(doc.key)
         if known is not None:
             # A claim can be answered or restated later than it was first seen.
