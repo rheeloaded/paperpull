@@ -340,10 +340,14 @@ _CODE_JS = r"""() => {
   const asks = new RegExp('(^|[^\\p{L}\\p{N}])' + code + '(?![\\p{L}\\p{N}])[^.!?\\n]{0,40}(eingeben|ein)(?![\\p{L}\\p{N}])'
     + '|(geben|gib)[^.!?\\n]{0,60}[^\\p{L}\\p{N}]' + code + '(?![\\p{L}\\p{N}])', 'iu');
   const text = document.body.innerText || '';
-  // A number or telephone field is seldom anything else, so beside one the words alone are enough.
+  // Beside a field shaped for a short code the words alone are enough. A pattern with a dot or a
+  // slash in it, or room for ten characters, is a date. In doubt it is a code, since a false
+  // alarm only asks the person to look and a missed one can spoil the code being entered.
   const digits = fields.some(i => ['number', 'tel'].includes((i.getAttribute('type') || '').toLowerCase())
     || ['numeric', 'tel', 'decimal'].includes((i.getAttribute('inputmode') || '').toLowerCase())
-    || /^\^?(\[0-9\]|\\d)/.test(i.getAttribute('pattern') || ''));
+    || (i.maxLength >= 4 && i.maxLength <= 8)
+    || (/^\^?(\[0-9\]|\\d)/.test(i.getAttribute('pattern') || '')
+        && !/[.\/]/.test(i.getAttribute('pattern'))));
   if (asks.test(text) || (digits && word.test(text)) || fields.some(i => word.test(named(i)) || word.test(near(i))))
     return 'code word and a field';
   return '';
@@ -607,6 +611,12 @@ def _answer(response):
         raise SessionExpired("AOK refused its list. Sign in again and open the Postfach.",
                              guard="list_refused")
     if status != 200 or "json" not in kind:
+        if 200 < _facts["list_status"] < 300:
+            # A part of the list is not taken, and its shape is kept for the report.
+            try:
+                _remember_body(intake.json_of(response))
+            except Exception:
+                pass
         raise _stop("AOK's list was not answered with a list.", "list_not_json")
     try:
         return intake.json_of(response)
@@ -989,18 +999,32 @@ def _names_an_address(key) -> bool:
             or ("download" in whole and "address" in whole))
 
 
+def _is_an_address(key, value) -> bool:
+    """Whether a text is an address whatever its key is called: it starts with
+    a slash or a scheme, or its key says address and it is a path and not the
+    lines of a postal one."""
+    text = value.strip()
+    return bool(re.match(r"/|[a-z][a-z0-9+.-]*://", text, re.I)
+                or ("address" in str(key).lower() and "/" in text and not re.search(r"\s", text)))
+
+
 def _looks_like_address(key) -> bool:
     return any(w in str(key).lower() for w in _ADDRESS_WORDS)
 
 
 def _has_own_address(node, depth: int = 0) -> bool:
     """Whether an attachment holds, at any depth, a key that names an address
-    and a value that is not empty, a text or what describes one. A null, an empty string and an
-    empty object are no address."""
+    and a value that is not empty, a text or what describes one, or a text
+    that is an address by itself. A null, an empty string and an empty object
+    are no address."""
     if depth > 6:
         return True
+    if isinstance(node, str):
+        return _is_an_address("", node)
     if isinstance(node, dict):
         for key, value in node.items():
+            if isinstance(value, str) and _is_an_address(key, value):
+                return True
             if _names_an_address(key) and (value.strip() if isinstance(value, str)
                                            else isinstance(value, (dict, list)) and value):
                 return True
@@ -1272,9 +1296,10 @@ def _remember_finished(page, heard) -> None:
     _facts["list_answers"] = len(heard)
     for number, answer in enumerate([h for h in heard if _finished(page, h)][:3]):
         try:
-            # The first one refused says so by its status, and no later one hides it.
-            if answer.status != 200:
-                _facts.setdefault("list_status", answer.status)
+            # The first one refused says so by its status, and no other one hides it.
+            if answer.status != 200 and _facts.get("list_status", 0) < 300 and (
+                    answer.status >= 300 or "list_status" not in _facts):
+                _facts["list_status"] = answer.status
             if answer.status >= 300:
                 continue
             _remember_body(intake.json_of(answer), _SHAPE_NAMES[number])
