@@ -9,6 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Record leaves a sign-in alone when the session ends while it runs
+  (#350).** Record never starts on a page with a password field, but one
+  already running read the names of the fields a new sign-in sent. It never
+  wrote down a value. It now checks the page as each request is sent, and
+  leaves the request and its answer unread when the page shows a password
+  field, is at a sign-in address or is signed out, when a password was just
+  typed there, when the request goes to a sign-in or token address, and when
+  the page cannot be checked. The recording says how many it left unread. A
+  provider's page that keeps a password field elsewhere loses the names in
+  those requests too.
+
 ## [0.79.0] - 2026-12-16
 
 AOK becomes an app that reads the Postfach, ready for its first try on a

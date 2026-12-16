@@ -520,8 +520,12 @@ _CAPTURE_JS = r"""
     }
     // A typed field. That it was typed into is the fact worth keeping.
     // What was typed is never read.
+    // Only whether the field is one for a password or a code, so that the
+    // request it ends in is never read.
+    const secret = type === "password" ||
+      /password|one-time-code/.test((el.getAttribute("autocomplete") || "").toLowerCase());
     send({ action: "fill", locator: loc, label: label, at: Date.now(),
-           structure: structure });
+           secret: secret, structure: structure });
   }, true);
 
   document.addEventListener("submit", (ev) => {
@@ -645,6 +649,32 @@ def clean_structure(raw) -> Optional[dict]:
 PASSWORD_FIELD = "input[type='password']"
 DRAWN_PASSWORD_FIELD = "input[type='password']:visible"
 
+# The words in an address that make it a sign-in's or a token's (#350). Only
+# the path and what follows a # are read, never the host, since a bank may
+# keep its signed-in pages on a host called login.
+_SIGN_IN_WORDS = frozenset((
+    "login", "logon", "signin", "signon", "oauth", "oauth2", "token", "tokens",
+    "password", "passwords", "passwd", "passcode", "otp", "mfa", "2fa", "passkey",
+    "passkeys", "webauthn", "credential", "credentials", "authenticate",
+    "authentication", "authorize", "anmelden", "anmeldung", "einloggen"))
+_SIGN_IN_PAIRS = frozenset((("log", "in"), ("log", "on"), ("sign", "in"), ("sign", "on")))
+NOT_READ = "not read, a sign-in"
+
+
+def sign_in_address(url) -> bool:
+    """Whether an address is one of a sign-in or of a token, by its words. An
+    address that cannot be read is taken for one."""
+    from urllib.parse import unquote, urlsplit
+    try:
+        parts = urlsplit(str(url or ""))
+        path = unquote(parts.path) + "/" + unquote(parts.fragment).split("?")[0]
+    except ValueError:
+        return True
+    whole = [w.lower() for w in re.split(r"[^A-Za-z0-9]+", path) if w]
+    bits = [w.lower() for w in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", path)]
+    return (not _SIGN_IN_WORDS.isdisjoint(whole) or not _SIGN_IN_WORDS.isdisjoint(bits)
+            or any(pair in _SIGN_IN_PAIRS for pair in zip(bits, bits[1:])))
+
 
 class Recorder:
     """One recording, on one page, of one person's path to a document."""
@@ -679,6 +709,11 @@ class Recorder:
         # Every tab being recorded, the one this started on and any the
         # provider opened from it.
         self._watched: list = []
+        # Each request sent and not answered yet, with whether the page that
+        # sent it was at a sign-in. None until that is known.
+        self._sent: dict = {}
+        # Tabs in which a password or a code was typed, until a new document.
+        self._typed_secret: list = []
         self._started = False
         self._stopped = False
 
@@ -728,6 +763,7 @@ class Recorder:
         self._arm()
         self._install()
         self.page.on("framenavigated", self._on_navigated)
+        self.page.on("request", self._on_request)
         self.page.on("response", self._on_response)
         self.page.on("download", self._on_download)
         self._watched.append(self.page)
@@ -769,6 +805,7 @@ class Recorder:
             return self.report()
         for watched in list(self._watched):
             for event, handler in (("framenavigated", self._on_navigated),
+                                   ("request", self._on_request),
                                    ("response", self._on_response),
                                    ("download", self._on_download)):
                 try:
@@ -818,7 +855,11 @@ class Recorder:
                 where = (src_page.url or "") if src_page is not None else ""
                 opened = src_page is not None and src_page is not self.page
             except Exception:
-                where = ""
+                src_page, where = None, ""
+            if isinstance(record, dict) and record.get("secret") is True:
+                typed_in = self.page if src_page is None else src_page
+                if typed_in not in self._typed_secret:
+                    self._typed_secret.append(typed_in)
             self._record_event(record, where, opened)
         except Exception:
             self.dropped["malformed"] = self.dropped.get("malformed", 0) + 1
@@ -1077,6 +1118,7 @@ class Recorder:
         # tab that starts a download as it loads and closes (Consorsbank,
         # #178) had its download handed out before anything listened.
         for event, handler in (("framenavigated", self._on_navigated),
+                               ("request", self._on_request),
                                ("response", self._on_response),
                                ("download", self._on_download)):
             try:
@@ -1170,6 +1212,75 @@ class Recorder:
             return []
         return sorted({shape(k, self.words)[:40] for k, _ in pairs[:100]})[:20]
 
+    # -- a sign-in in the middle of a recording (#350) ---------------------
+
+    def _on_request(self, request) -> None:
+        """Note, as a request is sent, whether its page is at a sign-in. By
+        the time the answer is here the sign-in form may be gone. What the
+        request carries is not asked for."""
+        try:
+            if str(request.method or "").upper() in ("GET", "HEAD", "OPTIONS"):
+                if request.is_navigation_request() and request.frame.parent_frame is None:
+                    self._forget_secret(request.frame.page)
+                return
+            if str(request.resource_type or "") not in ("xhr", "fetch", "document"):
+                return                # a beacon's, and asked about if answered
+            while len(self._sent) >= _MAX_REQUESTS:
+                self._sent.pop(next(iter(self._sent)))
+            # Held with the request itself, so its id is not another's.
+            self._sent[id(request)] = [request, None]
+            hidden = self._at_sign_in(request)
+            held = self._sent.get(id(request))
+            if held is not None:
+                held[1] = hidden
+            if request.is_navigation_request() and request.frame.parent_frame is None:
+                self._forget_secret(request.frame.page)
+        except Exception:
+            pass                      # still None, which is taken for a sign-in
+
+    def _forget_secret(self, page) -> None:
+        """A new document replaces the one a password was typed into."""
+        self._typed_secret = [p for p in self._typed_secret if p is not page]
+
+    def _at_sign_in(self, request) -> bool:
+        """Whether the page that sent a request is at a sign-in. One that
+        cannot be checked is taken for one."""
+        try:
+            frame = request.frame
+            page = frame.page
+            # What is known here without asking the browser comes first.
+            if any(p is page for p in self._typed_secret) \
+                    or sign_in_address(page.url) or sign_in_address(frame.url):
+                return True
+            if self._looks_signed_out is not None and self._looks_signed_out(page):
+                return True
+            while frame is not None:
+                if frame.locator(self._password_field).count() > 0:
+                    return True
+                frame = frame.parent_frame
+            return False
+        except Exception:
+            return True
+
+    def _is_sign_in(self, response) -> bool:
+        """Whether a request and its answer are left unread, since the
+        address is a sign-in's or a token's, or the page was at a sign-in as
+        it was sent."""
+        request = response.request
+        held = self._sent.pop(id(request), None)
+        if sign_in_address(response.url):
+            return True
+        if str(request.method or "").upper() in ("GET", "HEAD", "OPTIONS"):
+            return False
+        if held is None:
+            # Sent before this listened, so the page is asked now.
+            return self._at_sign_in(request)
+        if held[1] is None:
+            # The answer came while the page was still being asked. Asking
+            # the same again ends after the first asking has.
+            self._at_sign_in(request)
+        return held[1] is not False
+
     def _on_response(self, response) -> None:
         """Record response metadata and JSON shapes, never HTML bodies. A
         request to anywhere but the provider is counted and not described,
@@ -1220,17 +1331,23 @@ class Recorder:
                 if query:
                     entry["query"] = query[:240]
             batched = False
+            unread = self._is_sign_in(response)
+            if unread:
+                key = Fixed("sign_in_request")
+                self.dropped[key] = self.dropped.get(key, 0) + 1
             try:
                 method = str(response.request.method or "").upper()
                 entry["method"] = method if method in _METHODS else "other"
-                if not html:
+                if not html and not unread:
                     body = response.request.post_data or ""
                     if len(body) <= _MAX_BODY_BYTES:
                         batched = self._describe_body(body, entry)
             except Exception:
                 if html:
                     raise
-            if "json" in kind:
+            if unread:
+                entry["shape"] = Fixed(NOT_READ)
+            elif "json" in kind:
                 size = 0
                 try:
                     size = int(response.headers.get("content-length") or 0)
@@ -1409,6 +1526,8 @@ class Recorder:
             summary += ", %d of them to another host the provider's page called" % elsewhere
         if self.dropped.get("request_limit"):
             summary += ". The request limit was reached, so some answers were not recorded"
+        if self.dropped.get("sign_in_request"):
+            summary += ". %d request(s) of a sign-in were not read" % self.dropped["sign_in_request"]
         if self.dropped.get("unreadable_response"):
             summary += ". %d answer(s) could not be recorded" % self.dropped["unreadable_response"]
         return summary

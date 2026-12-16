@@ -31,8 +31,14 @@ def safe(url):
 
 
 class FakeFrame:
+    parent_frame = None
+
     def __init__(self, url=""):
         self.url = url
+        self.page = self
+
+    def locator(self, sel):
+        return type("L", (), {"count": lambda self: 0})()
 
 
 class FakePage:
@@ -77,7 +83,8 @@ class FakeResponse:
         self.headers = {"content-type": ctype}
         self.status = 200
         self._body = body
-        self.request = type("R", (), {"method": method, "post_data": post})()
+        self.request = type("R", (), {"method": method, "post_data": post,
+                                       "frame": FakeFrame("https://bank.example/accounts")})()
 
     def json(self):
         return self._body

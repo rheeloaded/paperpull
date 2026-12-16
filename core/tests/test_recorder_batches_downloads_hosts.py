@@ -41,8 +41,14 @@ def safe(url):
 
 
 class FakeFrame:
+    parent_frame = None
+
     def __init__(self, url="", boom=False):
         self._url, self._boom = url, boom
+        self.page = self
+
+    def locator(self, sel):
+        return type("L", (), {"count": lambda self: 0})()
 
     @property
     def url(self):
@@ -609,7 +615,7 @@ def test_the_new_fields_read_as_themselves_and_the_file_is_a_fixed_point():
 
 def test_the_recorder_still_subscribes_to_the_same_events():
     rec, page = recording()
-    assert set(page.handlers) == {"framenavigated", "response", "download", "page"}
+    assert set(page.handlers) == {"framenavigated", "request", "response", "download", "page"}
 
 
 # -- review repairs --------------------------------------------------------------
