@@ -59,6 +59,7 @@ DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 # core's Statement or Tax Document (storage.py's folders).
 KINDS = {
     "Mitteilung": "Message",
+    "Schreiben": "Message",
 }
 # The note on a document left for a download by hand (aok_site.leaves_alone).
 BY_HAND = "Left for a download by hand"
@@ -570,7 +571,7 @@ class App:
             # finds it listed (review of 04075345).
             self._mark_left_unread(doc)
             self.stats["left_unread"] = self.stats.get("left_unread", 0) + 1
-            print("  Shown as unread now, so it waits until you open it at AOK.")
+            print("  AOK does not show it as read now, so it waits until you open it at AOK.")
             return
         if not saved:
             self._record(doc, State.FAILED,

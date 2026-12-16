@@ -109,6 +109,12 @@ class Page:
     def on(self, name, handler):
         self.listeners.append((name, handler))
 
+    def route(self, pattern, handler):
+        pass
+
+    def unroute(self, pattern, handler=None):
+        pass
+
     def reload(self, **kw):
         self.asked.append(("reload", kw.get("wait_until")))
         for response in self.answers:
@@ -200,8 +206,10 @@ def test_a_period_filters_what_is_taken():
 
 
 @pytest.mark.parametrize("paging", [
-    {"totalElements": 1}, {"total": 1}, {"hasNext": False}, {"last": True},
-    {"totalPages": 1}, {"page": {"totalElements": 1}}, {"meta": {"pagination": 1, "hasMore": False}},
+    {"totalElements": 1}, {"total": 1}, {"hasNext": False, "number": 0},
+    {"last": True, "first": True},
+    {"totalPages": 1}, {"page": {"totalElements": 1}},
+    {"meta": {"pagination": 1, "hasMore": False, "page": 0}},
 ])
 def test_a_list_is_whole_only_when_it_says_so(paging):
     page = Page(answers=[Resp(LIST_URL, dict({"content": [entry(1, attachments=[attachment(1)])]}, **paging))])
@@ -212,6 +220,19 @@ def test_a_list_is_whole_only_when_it_says_so(paging):
     ({"content": [entry(1, attachments=[])]}, "list_not_known_whole"),
     ([entry(1, attachments=[])], "list_not_known_whole"),
     ({"content": [entry(1, attachments=[])], "totalElements": 5}, "list_total_differs"),
+    ({"content": [entry(1, attachments=[])], "count": 1}, "list_not_known_whole"),
+    ({"content": [entry(1, attachments=[])], "hasNext": False}, "list_not_known_whole"),
+    ({"content": [entry(1, attachments=[])], "last": True}, "list_not_known_whole"),
+    ({"content": [entry(1, attachments=[])], "totalElements": 1, "nextCursor": "abc"},
+     "further_page_shown"),
+    ({"content": [entry(1, attachments=[])], "totalElements": 1, "next": "/x?page=2"},
+     "further_page_shown"),
+    ({"content": [entry(1, attachments=[])], "totalElements": 1, "_links": {"next": {"href": "x"}}},
+     "further_page_shown"),
+    ({"content": [entry(1, attachments=[])], "last": True, "first": False, "number": 3},
+     "list_not_first_page"),
+    ({"content": [entry(1, attachments=[])], "totalElements": 1, "number": 2},
+     "list_not_first_page"),
     ({"content": [entry(1, attachments=[])], "hasNext": True}, "further_page_shown"),
     ({"content": [entry(1, attachments=[])], "last": False}, "further_page_shown"),
     ({"content": [entry(1, attachments=[])], "totalPages": 3}, "further_page_shown"),
@@ -460,3 +481,177 @@ def test_a_run_saves_through_delivery_as_it_is_signed(tmp_path, monkeypatch):
     assert [call.name for call in strict.calls] == ["place"]
     assert strict.calls[0].arguments["data"] == PDF
     assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
+
+
+def test_a_list_asked_for_past_its_first_entry_is_not_whole():
+    page = Page(answers=[Resp(LIST_URL + "&page=2", listing(entry(1, attachments=[])))])
+    stops(page, "list_not_first_page")
+
+
+@pytest.mark.parametrize("marks, read", [
+    ({"readAt": "2026-03-03T08:00:00Z", "isRead": False}, False),
+    ({"readAt": "2026-03-03T08:00:00Z", "read": False}, False),
+    ({"readAt": None, "isRead": True}, False),
+    ({"readAt": "2026-03-03T08:00:00Z", "isRead": True}, True),
+])
+def test_an_explicit_unread_flag_wins_over_a_read_time_and_conflicts_are_unread(marks, read):
+    body = dict(entry(1, attachments=[attachment(1)]), **marks)
+    page = Page(answers=[Resp(LIST_URL, listing(body))])
+    assert bool(site.list_documents(page)) is read
+    assert page.context.request.gets == []
+
+
+def test_an_unread_flag_stops_the_detail_call_for_an_entry_with_no_attachments_listed():
+    body = dict(entry(1), isRead=False)
+    page = Page(answers=[Resp(LIST_URL, listing(body))])
+    assert site.list_documents(page) == []
+    assert page.context.request.gets == []
+
+
+@pytest.mark.parametrize("kind", ["", "application/octet-stream"])
+def test_an_attachment_of_no_known_type_is_asked_for_and_kept_only_as_a_whole_pdf(kind, tmp_path):
+    page = Page(answers=[served_list(entry(1, attachments=[attachment(1, kind=kind)]))],
+                served={site.API_BASE + "/attachments/" + A[1]:
+                        Resp("x", PDF, kind=kind or "application/octet-stream")})
+    assert [d["id"] for d in site.list_documents(page)] == [A[1]]
+    assert _download(page, tmp_path) is True
+    bad = Page(answers=[served_list(entry(1, attachments=[attachment(1, kind=kind)]))],
+               served={site.API_BASE + "/attachments/" + A[1]:
+                       Resp("x", b"MZ not a pdf", kind="application/octet-stream")})
+    site.list_documents(bad)
+    other = tmp_path / "other"
+    other.mkdir()
+    assert _download(bad, other) is False
+    assert not (other / "x.pdf").exists()
+
+
+def test_an_attachment_that_names_another_type_is_left_and_counted():
+    page = Page(answers=[served_list(entry(1, attachments=[attachment(1, kind="image/png")]))])
+    assert site.list_documents(page) == []
+    assert site.postbox_facts(page)["other_attachments"] == 1
+
+
+def test_a_document_not_shown_as_read_by_the_current_list_is_never_asked_for(tmp_path):
+    first = Page(answers=[served_list(entry(1, attachments=[attachment(1)]))])
+    assert [d["id"] for d in site.list_documents(first)] == [A[1]]
+    # The same entry, unread now, in the next list of this run.
+    again = Page(answers=[served_list(entry(1, read=None, attachments=[attachment(1)]))],
+                 served={site.API_BASE + "/attachments/" + A[1]: Resp("x", PDF, kind="application/pdf")})
+    site.list_documents(again)
+    assert _download(again, tmp_path) == site.LEFT_UNREAD
+    assert again.context.request.gets == []
+
+
+def test_with_no_list_read_in_this_run_one_is_read_before_a_document_is_asked_for(tmp_path):
+    site._SHOWN_READ = None
+    page = Page(answers=[served_list(entry(1, attachments=[attachment(1)]))],
+                served={site.API_BASE + "/attachments/" + A[1]: Resp("x", PDF, kind="application/pdf")})
+    assert _download(page, tmp_path) is True
+    assert page.asked == [("reload", "domcontentloaded")]
+
+
+def _two_runs(tmp_path, monkeypatch, command):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Example", "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"), "min_pdf_bytes": 100,
+        "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5}), encoding="utf-8")
+    served = {site.API_BASE + "/attachments/" + A[1]: Resp("x", PDF, kind="application/pdf")}
+    # Run one only discovers a message that is read.
+    one = Page(answers=[served_list(entry(1, attachments=[attachment(1)], subject="Beitragsbescheinigung"))],
+               served=served)
+    monkeypatch.setattr(app_mod.App, "page", lambda self: one)
+    app_mod.main(["--config", str(cfg), "--discover"])
+    # Before run two it was marked unread at AOK.
+    two = Page(answers=[served_list(entry(1, read=None, attachments=[attachment(1)],
+                                          subject="Beitragsbescheinigung"))], served=served)
+    monkeypatch.setattr(app_mod.App, "page", lambda self: two)
+    monkeypatch.setattr(app_mod.App, "_on_its_site", lambda self: two)
+    site._SHOWN_READ = None
+    app_mod.main(["--config", str(cfg), command] + (["--yes"] if command == "--all" else []))
+    return two
+
+
+@pytest.mark.parametrize("command", ["--all", "--resume"])
+def test_a_saved_entry_the_fresh_list_does_not_show_as_read_is_left_across_two_runs(
+        tmp_path, monkeypatch, command, capsys):
+    two = _two_runs(tmp_path, monkeypatch, command)
+    assert two.context.request.gets == []
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+
+
+@pytest.mark.parametrize("subject", ["Schreiben", "Mitteilung", "Information zu Ihrer Versicherung"])
+def test_a_letter_is_reachable_under_message_and_not_filed_as_a_statement(tmp_path, subject):
+    app = _app(tmp_path, "--discover")
+    app.config["document_types"] = ["Message"]
+    kind = app._kind({"title": subject})
+    assert kind is not None and kind[1] == "Message"
+    app.config["document_types"] = ["Statement"]
+    assert app._kind({"title": subject}) is None
+
+
+# -- the Postfach load, held in a real browser ----------------------------------------
+
+def test_a_postfach_load_that_is_redirected_never_asks_the_other_address(monkeypatch):
+    """The tab's own address answers with a redirect to another host. The
+    other host is never asked, and the run says to sign in again."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+
+    asked = {"other": 0, "own": 0}
+
+    class Other(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked["other"] += 1
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Other)
+    target = "http://127.0.0.1:%d/elsewhere" % other.server_port
+
+    class Own(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked["own"] += 1
+            if self.path == "/postfach/inbox" and mode["redirect"]:
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<p>Postfach</p>")
+
+        def log_message(self, *a):
+            pass
+    mode = {"redirect": False}
+    own = ThreadingHTTPServer(("localhost", 0), Own)
+    base = "http://localhost:%d" % own.server_port
+    for server in (other, own):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    # The guard of this test allows the made-up provider alone, the way
+    # the app's allows its provider alone.
+    monkeypatch.setattr(site, "is_safe_url", lambda url: (url or "").startswith(base + "/"))
+    monkeypatch.setattr(site, "is_postbox", lambda page: True)
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page()
+            page.goto(base + "/postfach/inbox")
+            assert site._guarded_reload(page) == ""
+            mode["redirect"] = True
+            before = asked["other"]
+            assert site._guarded_reload(page) == "reload_redirected"
+            assert asked["other"] == before == 0
+            with pytest.raises(site.SessionExpired) as stop:
+                site._reload(page)
+            assert stop.value.guard == "reload_redirected"
+            assert asked["other"] == 0
+            browser.close()
+    finally:
+        for server in (other, own):
+            server.shutdown()

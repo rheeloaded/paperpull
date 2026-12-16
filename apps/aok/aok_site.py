@@ -63,12 +63,13 @@ membership, or grant someone access to the electronic patient record.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 from datetime import datetime
 from typing import List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from paperpull_core import delivery, intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
@@ -350,11 +351,21 @@ PDF_TYPES = ("application/pdf", "application/x-pdf")
 # What the app would take for each part of a list answer. Names, never
 # values, and the ones the recording's message shows or the usual pager's.
 ITEM_KEYS = ("items", "content", "entries", "postboxEntries", "data", "results")
-TOTAL_KEYS = ("total", "totalElements", "totalCount", "totalItems", "count")
+# "count" alone is the rows of this page, never a total, so it is not here.
+TOTAL_KEYS = ("total", "totalElements", "totalCount", "totalItems")
 MORE_KEYS = ("hasMore", "hasNext", "hasNextPage", "more")
 LAST_KEYS = ("last", "isLast", "lastPage")
 PAGES_KEYS = ("totalPages", "pageCount", "pages")
 PAGING_BOXES = ("meta", "pagination", "page", "paging")
+# Where a list says which page it is. Any of these not at the first page
+# means the entries given are not the whole list.
+INDEX_KEYS = ("page", "pageNumber", "number", "pageIndex", "currentPage")
+# Query parameters of a list call that start it past its first entry.
+OFFSET_PARAMS = ("page", "pagenumber", "offset", "skip", "cursor", "after", "start", "from",
+                 "pageindex", "next", "pagetoken")
+# What a content type says when it says nothing of what the file is.
+UNKNOWN_TYPES = ("", "application/octet-stream", "binary/octet-stream", "application/binary",
+                 "application/download", "application/force-download")
 SUBJECT_KEYS = ("subject", "title")
 
 # The most entries one list may hold, and the pause between two detail
@@ -366,6 +377,10 @@ IDLE_MS = 8000
 # Counts and yes or no about the last read, for Diagnose. Never a word of
 # the postbox.
 _facts: dict = {}
+# The attachment ids the last whole read of the list showed as read, or None
+# when none was read in this run or the last one stopped. A document is asked
+# for only while it is in it (download_document).
+_SHOWN_READ: Optional[set] = None
 # How many listed entries the last read left aside, by why. Counts only.
 _left = {"unread": 0}
 
@@ -485,9 +500,52 @@ def _is_number(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _whole(boxes, shown: int) -> str:
+def _truthy(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return bool(value)
+
+
+def _first_page(boxes) -> str:
+    """"yes" when the list says it is its first page, "no" when it says it
+    is not, and "" when it says nothing of it."""
+    said = ""
+    for box in boxes:
+        for key in INDEX_KEYS:
+            if key in box and _is_number(box[key]):
+                if box[key] != 0:
+                    return "no"
+                said = "yes"
+        if "first" in box and isinstance(box["first"], bool):
+            if not box["first"]:
+                return "no"
+            said = "yes"
+    return said
+
+
+def _whole(boxes, shown: int, url: str = "") -> str:
     """What in the answer says the entries given are all there are, or a
-    stop. Nothing else is taken for it."""
+    stop. A sign of a further page, a cursor or a next link, or a page that
+    is not the first, is never whole, and signs that disagree stop it."""
+    try:
+        query = urlsplit(url).query
+        pairs = [(k.lower(), v) for k, v in parse_qsl(query, keep_blank_values=True)]
+    except ValueError:
+        pairs = []
+    if any(k in OFFSET_PARAMS and v not in ("", "0") for k, v in pairs):
+        raise _stop("AOK's list was asked for past its first entry.", "list_not_first_page")
+    for box in boxes:
+        for key, value in box.items():
+            if "next" in str(key).lower() and _truthy(value):
+                raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
+        links = box.get("links") or box.get("_links")
+        if isinstance(links, (dict, list)) and "next" in json.dumps(links).lower():
+            raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
+    first = _first_page(boxes)
+    if first == "no":
+        raise _stop("AOK's list is not its first page.", "list_not_first_page")
     evidence = ""
     for box in boxes:
         for key in TOTAL_KEYS:
@@ -496,40 +554,45 @@ def _whole(boxes, shown: int) -> str:
                     raise _stop("AOK's list says it holds more than it gave.",
                                 "list_total_differs")
                 evidence = evidence or "total"
-        for key in MORE_KEYS:
-            if key in box and isinstance(box[key], bool):
-                if box[key]:
-                    raise _stop("AOK's list says it has a further page.",
-                                "further_page_shown")
-                evidence = evidence or "no_more"
-        for key in LAST_KEYS:
-            if key in box and isinstance(box[key], bool):
-                if not box[key]:
-                    raise _stop("AOK's list says it is not the last page.",
-                                "further_page_shown")
-                evidence = evidence or "last"
         for key in PAGES_KEYS:
             if key in box and _is_number(box[key]):
                 if box[key] > 1:
                     raise _stop("AOK's list says it has more than one page.",
                                 "further_page_shown")
                 evidence = evidence or "one_page"
+        for key in MORE_KEYS:
+            if key in box and isinstance(box[key], bool):
+                if box[key]:
+                    raise _stop("AOK's list says it has a further page.",
+                                "further_page_shown")
+                # No further page proves nothing unless this is the first.
+                if first == "yes":
+                    evidence = evidence or "no_more"
+        for key in LAST_KEYS:
+            if key in box and isinstance(box[key], bool):
+                if not box[key]:
+                    raise _stop("AOK's list says it is not the last page.",
+                                "further_page_shown")
+                if first == "yes":
+                    evidence = evidence or "last"
     if not evidence:
         raise _stop("AOK's list does not say it is the whole list.", "list_not_known_whole")
     return evidence
 
 
 def _read_mark(entry: dict):
-    """True when the entry shows it was read, False when it shows it was
-    not, or a stop when it shows nothing of it."""
-    if "readAt" in entry:
-        value = entry["readAt"]
-        if value is None or isinstance(value, str):
-            return bool((value or "").strip())
+    """True only when every mark the entry carries says it was read. An
+    explicit unread flag wins over a read time kept from before, and marks
+    that disagree count as unread. A stop when it carries none."""
+    marks = []
+    if "readAt" in entry and (entry["readAt"] is None or isinstance(entry["readAt"], str)):
+        marks.append(bool((entry["readAt"] or "").strip()))
     for key in ("read", "isRead"):
         if isinstance(entry.get(key), bool):
-            return entry[key]
-    raise _stop("AOK's list does not say which entries were read.", "read_state_unknown")
+            marks.append(entry[key])
+    if not marks:
+        raise _stop("AOK's list does not say which entries were read.", "read_state_unknown")
+    return all(marks)
 
 
 def _day(value) -> str:
@@ -603,19 +666,75 @@ def document_address(document_id: str) -> str:
     return API_BASE + "/attachments/" + document_id.lower()
 
 
+def _guarded_reload(page) -> str:
+    """Loads the open tab again at its own address, with the page's own
+    navigation held here. The first request is asked from outside the page
+    and a redirect in its answer is never followed, so no address but the
+    tab's own is asked of by this load, however the site answers. A redirect
+    to anywhere, AOK's sign-in among them, stops it. Returns "" when the load
+    went through, and otherwise the guard word."""
+    stopped = []
+
+    def guard(route):
+        request = route.request
+        try:
+            main = request.frame == page.main_frame and request.is_navigation_request()
+        except Exception:
+            main = True
+        if not main:
+            # fallback, not continue_, so a route the context holds still answers
+            route.fallback()
+            return
+        if not is_safe_url(request.url or ""):
+            stopped.append("reload_off_site")
+            route.abort()
+            return
+        try:
+            answer = route.fetch(max_redirects=0)
+        except Exception:
+            stopped.append("reload_unreachable")
+            route.abort()
+            return
+        if 300 <= answer.status < 400:
+            # Where it points is not read, since the tab's own address is
+            # never sent on and nothing is asked of wherever it was.
+            stopped.append("reload_redirected")
+            route.abort()
+            return
+        route.fulfill(response=answer)
+
+    try:
+        page.route("**/*", guard)
+    except Exception:
+        raise _stop("The AOK postbox could not be guarded.", "reload_unguarded") from None
+    try:
+        try:
+            page.reload(wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_load_state("networkidle", timeout=IDLE_MS)
+        except Exception:
+            if not stopped:
+                raise _stop("The AOK postbox did not settle after it was loaded again.",
+                            "network_not_idle") from None
+    finally:
+        try:
+            page.unroute("**/*", guard)
+        except Exception:
+            pass
+    return stopped[0] if stopped else ""
+
+
 def _reload(page) -> list:
     """The page's own list answers, heard while the open postbox tab is
-    loaded again at the address it is on. A tab that does not end where it
-    began, or whose requests never settle, stops the list."""
+    loaded again at the address it is on. A tab that is sent anywhere else,
+    does not end where it began, or whose requests never settle, stops the
+    list. A tab sent on, as an ended session is, says to sign in again."""
     heard = watch_requests(page)
     before = page.url or ""
     del heard[:]
-    try:
-        page.reload(wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_load_state("networkidle", timeout=IDLE_MS)
-    except Exception:
-        raise _stop("The AOK postbox did not settle after it was loaded again.",
-                    "network_not_idle") from None
+    went = _guarded_reload(page)
+    if went:
+        raise SessionExpired("AOK sent the Postfach somewhere else, perhaps its sign-in page. "
+                             "Sign in again, open the Postfach and run again.", guard=went)
     if (page.url or "") != before or not is_postbox(page):
         raise _stop("The AOK postbox moved away when it was loaded again.",
                     "postbox_moved") from None
@@ -625,6 +744,8 @@ def _reload(page) -> list:
 def list_documents(page) -> List[dict]:
     """Every document of the postbox, or a stop that names its guard. The
     list is read whole or not at all."""
+    global _SHOWN_READ
+    _SHOWN_READ = None
     _facts.clear()
     _left.update(unread=0)
     if not is_safe_url(page.url or "") or looks_signed_out(page):
@@ -652,7 +773,7 @@ def list_documents(page) -> List[dict]:
         raise _stop("AOK's list holds an entry with no id this app takes.", "entry_id_unrecognized")
     if len({i.lower() for i in ids}) != len(ids):
         raise _stop("Two AOK entries have the same id.", "entry_id_shared")
-    _facts["whole_by"] = {_whole(boxes, len(entries)): True} if has_boxes else {}
+    _facts["whole_by"] = {_whole(boxes, len(entries), answers[-1].url or ""): True} if has_boxes else {}
     if not has_boxes:
         raise _stop("AOK's list does not say it is the whole list.", "list_not_known_whole")
     marks = [_read_mark(e) for e in entries]
@@ -680,8 +801,15 @@ def list_documents(page) -> List[dict]:
                         "attachments_unrecognized")
         subject = _subject(found) or _subject(entry)
         entry_day = _day(found.get("createdAt")) or _day(entry.get("createdAt"))
-        for ident, name, kind, day in _attachments(found):
-            if kind not in PDF_TYPES:
+        listed = _attachments(found)
+        if not listed:
+            # A message with no file is no document, and counted.
+            _facts["without_attachments"] = _facts.get("without_attachments", 0) + 1
+        for ident, name, kind, day in listed:
+            if kind not in PDF_TYPES and kind not in UNKNOWN_TYPES:
+                # Only a type that names something else is left, and counted.
+                # A missing type or a bare octet-stream may be a PDF, so it
+                # is asked for and kept only when the answer is a whole one.
                 others += 1
                 continue
             pdfs += 1
@@ -695,6 +823,7 @@ def list_documents(page) -> List[dict]:
             documents.append({"title": title, "date": date, "category": "", "account": "",
                               "id": ident})
     _facts.update(detail_calls=details, pdf_attachments=pdfs, other_attachments=others)
+    _SHOWN_READ = {d["id"] for d in documents}
     return documents
 
 
@@ -720,10 +849,11 @@ def postbox_facts(page) -> dict:
             **dict(_facts)}
 
 
-# What download_document gives for a document the list no longer holds, or
-# one that looks unread now. This app asks for an attachment by its own id
-# and never lists again to do it, so neither is ever given. They are kept
-# because the orchestrator names them.
+# What download_document gives for a document the current list does not show
+# as read, whether it is unread now, gone, or not clear. It is left and
+# counted, never asked for. NOT_LISTED is kept because the orchestrator names
+# it, and is never given: an unread entry's attachments are not known, so
+# gone and unread cannot be told apart.
 LEFT_UNREAD = "left unread"
 NOT_LISTED = "not listed"
 
@@ -741,6 +871,13 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
     if not is_safe_url(page.url or "") or looks_signed_out(page):
         raise SessionExpired("Open the Postfach in the signed-in AOK window.",
                              guard="postbox_not_signed_in")
+    if _SHOWN_READ is None:
+        # No whole list was read in this run, a Resume say, so one is read
+        # now, and a saved entry is never asked for on an older list's word.
+        list_documents(page)
+    if document_id.lower() not in (_SHOWN_READ or ()):
+        _left["unread"] = _left.get("unread", 0) + 1
+        return LEFT_UNREAD
     # A file is never written over. The caller names a path no file has.
     if os.path.exists(path):
         raise _stop("A file is already where the document would be saved.", "file_already_there")
@@ -766,7 +903,8 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
         if kind in ("text/html", "application/xhtml+xml"):
             raise _stop("AOK answered the document with a page, perhaps its sign-in page.",
                         "download_was_a_page")
-        if kind not in PDF_TYPES:
+        untyped = kind in UNKNOWN_TYPES
+        if kind not in PDF_TYPES and not untyped:
             raise _stop("AOK's answer was not a PDF.", "download_not_a_pdf")
         try:
             data = intake.body(response)
@@ -774,6 +912,10 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
             raise _stop("The document was larger than PaperPull takes in.",
                         "download_too_large") from None
         if not data.startswith(b"%PDF"):
+            if untyped:
+                # Its type said nothing, and it is no PDF. This one alone.
+                log.info("an untyped attachment was not a PDF")
+                return False
             raise _stop("AOK's answer was not a PDF.", "download_not_a_pdf")
     except ListStopped:
         raise
