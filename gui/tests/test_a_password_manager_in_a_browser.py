@@ -426,8 +426,21 @@ def test_the_launchers_shared_port_warning_is_shown_whatever_the_row_says(panel)
     panel.evaluate("""() => { RUN.outcome = {opened: true};
         RUN.lines = ['!! Another config beside this one names port 9300 too.', 'Opened a sign-in browser.'];
         window.asked[0][1].onDone(); }""")
-    said = panel.evaluate("document.getElementById('pm-signsay').textContent")
-    assert said.startswith("The sign-in window opened.") and "Another account is set to sign in on the same port" in said, said
+    said = panel.evaluate("document.getElementById('pm-conflict').textContent")
+    assert said == ("Another account is set to sign in on the same port, so a password manager installed here would "
+                    "reach it too. Give this account its own port first (the panel's note on the account says how), "
+                    "then open this window again."), said
+    assert panel.evaluate("!document.getElementById('pm-conflict').hidden")
+    # A known conflict, not a guess, so the steps are not offered, and ticking cannot bring them back.
+    assert not _state(panel)["steps"]
+    _accept(panel, False)
+    _accept(panel)
+    assert not _state(panel)["steps"]
+    # The next showing starts clean.
+    panel.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(ROWS[1]); }")
+    assert panel.evaluate("document.getElementById('pm-conflict').hidden")
+    _accept(panel)
+    assert _state(panel)["steps"]
     assert ROW.get("shared_port") is None
 
 
@@ -454,3 +467,23 @@ def test_a_window_that_changes_size_closes_the_more_menu(panel):
     assert panel.evaluate("document.querySelector('.menu') !== null")
     panel.set_viewport_size({"width": 600, "height": 500})
     panel.wait_for_function("() => document.querySelector('.menu') === null")
+
+
+def test_a_position_number_never_repeats_another_label(panel):
+    got = panel.evaluate("""() => { const base = Object.assign({}, ROWS[0], {provider: 'Chase', owner: 'Household', account: 'primary'});
+        ROWS = [Object.assign({}, base, {app: 'Chase East'}), Object.assign({}, base, {app: 'Chase East'}),
+                Object.assign({}, base, {app: 'Chase West', owner: 'Household [primary, Chase East]'}),
+                Object.assign({}, base, {app: 'Chase West', owner: 'Household [primary, Chase East] (1)'})];
+        return ROWS.map(pmWho); }""")
+    assert len(set(got)) == 4, got
+
+
+def test_a_resize_that_closes_the_menu_returns_focus_to_its_button(panel):
+    panel.evaluate("""() => { const b = document.createElement('button'); b.dataset.do = 'menu'; b.id = 'opener';
+        b.dataset.key = keyOf(ROWS[0]); b.setAttribute('aria-expanded', 'false');
+        const w = document.createElement('span'); w.className = 'menu-wrap'; w.appendChild(b);
+        document.body.appendChild(w); openMenu(b); }""")
+    assert panel.evaluate("document.activeElement.closest('.menu') !== null")
+    panel.set_viewport_size({"width": 700, "height": 500})
+    panel.wait_for_function("() => document.querySelector('.menu') === null")
+    assert panel.evaluate("document.activeElement.id") == "opener"

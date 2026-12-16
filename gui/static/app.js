@@ -2961,8 +2961,15 @@ function pmLabels(rows) {
   const alike = (labels, i) => labels.filter(l => l === labels[i]).length > 1;
   let labels = rows.map(steps[0]);
   for (const step of steps.slice(1)) labels = labels.map((l, i) => alike(labels, i) ? step(rows[i]) : l);
-  const seen = {};
-  return labels.map((l, i) => { if (!alike(labels, i)) return l; seen[l] = (seen[l] || 0) + 1; return l + ' (' + seen[l] + ')'; });
+  // A number is taken only if no other label, made or still to be, already reads that way.
+  const used = new Set(labels), seen = {};
+  return labels.map((l, i) => {
+    if (!alike(labels, i)) return l;
+    let n = seen[l] || 0, out;
+    do { n += 1; out = l + ' (' + n + ')'; } while (used.has(out));
+    seen[l] = n; used.add(out);
+    return out;
+  });
 }
 function pmWho(r) {
   const rows = ROWS || [];
@@ -2971,8 +2978,15 @@ function pmWho(r) {
   return i < 0 ? pmLabel(r) : pmLabels(rows)[i];
 }
 // A menu placed by fitMenu is placed for this window, so a window that changes size closes it.
-window.addEventListener('resize', () => closeMenus());
-function pmShow() { $('pm-steps').hidden = !$('pm-accept').checked; }
+window.addEventListener('resize', () => {
+  const opener = document.querySelector('[data-do="menu"][aria-expanded="true"]');
+  const inside = Boolean(document.activeElement && document.activeElement.closest('.menu'));
+  closeMenus();
+  if (inside && opener) opener.focus();
+});
+// A conflict the launcher found hides the steps, since it is known and not a guess.
+let PM_CONFLICT = false;
+function pmShow() { $('pm-steps').hidden = PM_CONFLICT || !$('pm-accept').checked; }
 let PM_ROW = null, PM_SHOWING = 0;
 function openPasswordManager(r) {
   if (SERVER || !r) return;
@@ -2982,6 +2996,8 @@ function openPasswordManager(r) {
   // loading never saves to this account and an open that ends later is not told under another's name.
   PM_ROW = r;
   PM_SHOWING += 1;
+  PM_CONFLICT = false;
+  $('pm-conflict').hidden = true;
   $('pm-signsay').textContent = '';
   // The panel's own note about a shared port, when it has one, is shown beside the warning. It hides nothing.
   $('pm-shared-say').hidden = !r.shared_port;
@@ -3339,8 +3355,14 @@ const DO = {
         .map(x => x + '.').join(' ');
       // The launcher's own warning that other configs name this port, whatever the row last said.
       const shared = lines.some(l => l.trim().startsWith('!!') && l.indexOf('beside this one') >= 0);
-      const warn = shared ? ' Another account is set to sign in on the same port, so its window and this one may be ' +
-        'the same. Check the tabs and the account before you install anything.' : '';
+      if (shared) {
+        PM_CONFLICT = true;
+        $('pm-conflict').textContent = 'Another account is set to sign in on the same port, so a password manager installed here ' +
+          "would reach it too. Give this account its own port first (the panel's note on the account says how), then open this window again.";
+        $('pm-conflict').hidden = false;
+        pmShow();
+      }
+      const warn = '';
       if (RUN.code === 'lost') {
         $('pm-signsay').textContent = 'PaperPull lost contact with the sign-in window. Check whether a window opened before trying again.' + warn;
         return;
