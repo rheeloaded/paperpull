@@ -819,7 +819,7 @@ class App:
                 print("\nInterrupted. Progress is saved, run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Unhandled failure on %s", purchase.key)
+                log.error("Unhandled failure while processing a purchase (%s)", type(e).__name__)
                 self._record_state(purchase, State.FAILED, notes=f"Unhandled error, {e}")
                 self.stats["failed"] += 1
             # Nothing was asked of Apple for a purchase past the line (#55),
@@ -947,7 +947,7 @@ class App:
         except _AppleRefused as e:
             return self._apple_refused(page, purchase, rec, asked=e.asked)
         except Exception as e:
-            log.exception("PDF generation failed for %s", purchase.key)
+            log.error("Receipt PDF generation failed (%s)", type(e).__name__)
             self._record_state(purchase, State.FAILED,
                                notes=f"PDF generation failed, {e}")
             self.stats["failed"] += 1
@@ -1145,7 +1145,7 @@ class App:
             return False
         self.stats["failed"] += 1
         self.stats["no_receipt"] += 1
-        self.write_failure("fetch the receipt", "Apple refused the receipt")
+        self.write_failure("fetch the receipt", "apple refused the receipt")
         self.journal.result("could not save the document")
         print(f"  Apple would not give this receipt, on {len(runs)} of {needed} separate runs. "
               f"It is asked again next run, and after {needed} a record is made from "
@@ -1292,7 +1292,7 @@ class App:
             got = delivery.render(page, draw, out_path, expect=site.identity_for(purchase),
                                   journal=self.journal, strict=self._strict())
         except Exception as e:
-            log.exception("The purchase record failed for %s", purchase.key)
+            log.error("Rendering the purchase record failed (%s)", type(e).__name__)
             got = None
             why = f"the purchase record did not render, {e}"
         else:
@@ -1337,7 +1337,7 @@ class App:
                 receipt_pdf.print_page_to_pdf(retry_page, out_path)
                 result = receipt_pdf.validate_pdf(out_path, self.config["min_pdf_bytes"], tokens)
             except Exception as e:
-                log.warning("Retry failed, %s", e)
+                log.warning("Receipt reprint retry failed (%s)", type(e).__name__)
         if not result.ok:
             # Quarantine the questionable file, never mark it Completed.
             quarantine = unique_path(self.paths.manual_review, out_path.name,

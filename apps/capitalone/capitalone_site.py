@@ -275,7 +275,7 @@ def goto_documents(page) -> bool:
                 log.info("documents area reached at %s", page.url)
                 return True
         except Exception as e:
-            log.info("documents URL %s failed: %s", url, e)
+            log.info("opening the documents page failed (%s)", type(e).__name__)
     return on_documents_page(page)
 
 
@@ -294,14 +294,14 @@ def _retrying(page, call, attempts: int = 2):
     """call(), tried again after a pause when it raised. An answer refused
     for its size is not asked for again (intake.TooLarge)."""
     last = None
-    for i in range(attempts):
+    for _ in range(attempts):
         try:
             return call()
         except intake.TooLarge:
             raise
         except Exception as e:
             last = e
-            log.info("page fetch attempt %d failed: %s", i + 1, e)
+            log.info("page fetch failed (%s)", type(e).__name__)
             try:
                 page.wait_for_timeout(2000)
             except Exception:
@@ -649,7 +649,7 @@ def read_page_ui(page) -> Optional[dict]:
     try:
         return page.evaluate(_READ_UI_JS)
     except Exception as e:
-        log.info("page UI read failed: %s", e)
+        log.info("reading the page UI failed (%s)", type(e).__name__)
         return None
 
 

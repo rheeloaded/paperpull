@@ -314,6 +314,14 @@ function route() {
   }
 }
 window.addEventListener('hashchange', route);
+// Another tab chose other dates, so the notices on the accounts list follow
+// them. The account page is left alone, since its Get new sends the dates
+// shown there, and its notice follows those. No run is touched.
+window.addEventListener('storage', e => {
+  if (e.key !== 'scope' && e.key !== null) return;
+  SCOPE_KEPT = null;
+  if (VIEW === 'home') refreshOlderNotices();
+});
 function renderAll() {
   if (VIEW === 'home') renderHome();
   else if (VIEW === 'account') renderAccount();
@@ -393,8 +401,10 @@ function rowHTML(r) {
   // such row shares is left to the summary above them.
   let say = homeGroup(r) === 'new' ? '' : '<div class="say">' + esc(p.say) + '</div>';
   const port = r.shared_port ? '<div class="hint warn" style="margin-top:4px">' + esc(r.shared_port.short) + '</div>' : '';
+  const older = olderYearsUnread(r) ? olderNoticeHTML() : '';
   // One filled button on the page, the summary's, so a row's own is gray.
-  let act = actButton(r, p.act && Object.assign({}, p.act, {primary: false}));
+  // The plain Get new of a row always asks for the dates the person chose.
+  let act = actButton(r, p.act && Object.assign({}, p.act, {primary: false}), true);
   if (r.running || ours(r)) {
     if (ours(r)) {
       chip = '<span class="chip info">Running now</span>';
@@ -409,17 +419,55 @@ function rowHTML(r) {
   }
   return '<div class="acct" data-key="' + esc(keyOf(r)) + '">' + mono(r) +
     '<div class="who"><a href="' + accountHash(r) + '">' + esc(r.provider) + '</a><div class="sub">' + esc(subOf(r)) + '</div></div>' +
-    '<div class="what">' + chip + say + port + '</div>' +
+    '<div class="what">' + chip + say + port + older + '</div>' +
     '<div class="do">' + act + '<span class="menu-wrap"><button type="button" class="ib" data-do="menu" data-key="' +
     esc(keyOf(r)) + '" aria-haspopup="menu" aria-expanded="false" aria-label="More for ' + esc(r.provider) +
     (whoOf(r) ? ', ' + esc(whoOf(r)) : '') + '">' + DOTS + '</button></span></div></div>';
 }
-function actButton(r, act) {
+// Whether the years before the dates the person chose are known to be
+// unfinished: after a run that did not finish or did not read the list (the
+// row's stored outcome, which Mark as done does not change, so not only the
+// state it shows), when the listing note says the list was not read whole
+// (older_unread, which a later scoped run does not clear), or with a gap the
+// panel has not marked as one no run can fill (settled). Only the notice
+// uses it.
+function olderYearsUnfinished(r) {
+  return r.older_unread === true ||
+    ['closed', 'interrupted', 'failed', 'stopped', 'unlisted'].includes(r.last_outcome) ||
+    r.state === 'stopped' || (!r.settled && (r.state === 'gap' || (r.gaps || []).length > 0));
+}
+// The line shown where older years are known to be unfinished and the person
+// has chosen dates. This Get new reads only the chosen years. The line only
+// says so, and never changes what a run does.
+const OLDER_YEARS_SAID = 'Some years may not have been read in full. Choose All dates on the account\'s page to read them.';
+function olderYearsUnread(r) {
+  const s = scopeFromSaved();
+  // A first shell has no date picker, so there is nothing to choose there.
+  return !r.shell && Boolean(s.year || s.start || s.end) && olderYearsUnfinished(r);
+}
+function olderNoticeHTML() {
+  return '<div class="hint" data-older="1" style="margin-top:4px">' + esc(OLDER_YEARS_SAID) + '</div>';
+}
+// The notices of the rows on screen, added or taken away where they stand,
+// so a redraw does not take the keyboard focus or close an open menu.
+function refreshOlderNotices() {
+  document.querySelectorAll('#h-body .acct[data-key]').forEach(el => {
+    const r = rowByKey(el.dataset.key), what = el.querySelector('.what');
+    if (!r || !what) return;
+    const has = what.querySelector('[data-older]'), want = olderYearsUnread(r);
+    if (want && !has) what.insertAdjacentHTML('beforeend', olderNoticeHTML());
+    else if (!want && has) has.remove();
+  });
+}
+function actButton(r, act, saved) {
   if (!act) return '';
   const cls = 'btn ' + (act.primary ? 'btn-p' : 'btn-s') + ' starts';
   if (act.nav) return '<a class="btn ' + (act.primary ? 'btn-p' : 'btn-s') + '" href="' + accountHash(r) + '">' + esc(act.label) + '</a>';
   if (act.dialog) return '<button type="button" class="' + cls + '" data-do="restore" data-key="' + esc(keyOf(r)) + '">' + esc(act.label) + '</button>';
-  const scope = act.scope ? ' data-start="' + esc(act.scope.start) + '" data-end="' + esc(act.scope.end) + '"' : '';
+  let scope = act.scope ? ' data-start="' + esc(act.scope.start) + '" data-end="' + esc(act.scope.end) + '"' : '';
+  // Only a marker. The dates are read when it is pressed (DO.run), since
+  // another tab may have changed them since this page was drawn.
+  if (saved && !act.scope && act.run === 'all') scope = ' data-saved="1"';
   return '<button type="button" class="' + cls + '" data-do="run" data-action="' + act.run + '" data-key="' +
     esc(keyOf(r)) + '"' + scope + '>' + esc(act.label) + '</button>';
 }
@@ -443,8 +491,13 @@ function renderHome() {
       '. Nothing is ever downloaded twice, so getting new is always safe.</p></div>' +
       (targets.length > 1 ? '<button type="button" class="btn btn-p starts" data-do="queue">Get new for all ' +
         targets.length + ', one by one</button>' :
-        // With no dates, as a round runs each account. See startQueue.
-        actButton(targets[0], {label: 'Get new', run: continues(targets[0]) ? 'resume' : 'all', primary: true})) +
+        // A round runs each account with no dates (startQueue). This one
+        // follows its row and asks for the dates the person chose.
+        // Continue carries on the old list with its own dates, so it is
+        // not called Get new.
+        actButton(targets[0], {label: continues(targets[0]) ? 'Continue' : 'Get new',
+          run: continues(targets[0]) ? 'resume' : 'all', primary: true},
+          true)) +
       '</section>';
   } else if (n && !groups.needs.length && !groups.ok.length) {
     html += '<section class="card summary" aria-label="Summary">' +
@@ -513,9 +566,14 @@ function clearFind() {
 }
 
 // -- one account ------------------------------------------------------------------
+// What onScope last chose in this page when the browser refused to store it,
+// which then wins over the older choice storage holds. It is empty whenever
+// storage took the choice, and another tab's choice clears it (the storage
+// listener), so that one wins once it comes.
+let SCOPE_KEPT = null;
 function scopeSaved() {
   let s = {};
-  try { s = JSON.parse(store.get('scope') || '{}') || {}; } catch (e) { s = {}; }
+  try { s = SCOPE_KEPT || JSON.parse(store.get('scope') || 'null') || {}; } catch (e) { s = SCOPE_KEPT || {}; }
   const by = s.by || (s.year ? 'year' : (s.start || s.end) ? 'range' : 'all');
   return {by, year: s.year || '', start: s.start || '', end: s.end || ''};
 }
@@ -524,6 +582,15 @@ function scopeValues() {
   const year = $('year') ? $('year').value : '', start = $('start') ? $('start').value : '', end = $('end') ? $('end').value : '';
   if (by === 'year') return {year, start: '', end: ''};
   if (by === 'range') return {year: '', start, end};
+  return {year: '', start: '', end: ''};
+}
+// The dates the person last chose, for the plain Get new on the accounts
+// list, where the dates are not on screen to read. No other run takes them:
+// a Continue, a recovery, a gap's run and a retry keep their own.
+function scopeFromSaved() {
+  const s = scopeSaved();
+  if (s.by === 'year' && s.year) return {year: s.year, start: '', end: ''};
+  if (s.by === 'range' && (s.start || s.end)) return {year: '', start: s.start, end: s.end};
   return {year: '', start: '', end: ''};
 }
 function onScope() {
@@ -536,7 +603,13 @@ function onScope() {
   else if (by === 'range') text = (s.start || 'the beginning') + ' to ' + (s.end || 'today') + '. On sites with a year picker, that is faster than every year.';
   else text = 'Every year. Slower on sites with a year picker, but only a run over every year lets Accounts find gaps in the whole history.';
   $('scopehint').textContent = text;
-  store.set('scope', JSON.stringify({by, year: $('year').value, start: $('start').value, end: $('end').value}));
+  const chosen = {by, year: $('year').value, start: $('start').value, end: $('end').value}, written = JSON.stringify(chosen);
+  store.set('scope', written);
+  // Kept in memory only when the write was refused, which reading it back
+  // shows. Otherwise storage holds it, and another tab's later choice wins.
+  SCOPE_KEPT = store.get('scope') === written ? null : chosen;
+  const row = rowFor(ROUTE.app, ROUTE.account);
+  if ($('olderhint')) $('olderhint').hidden = !(row && olderYearsUnread(row));
 }
 function yearOptions(selected) {
   const now = new Date().getFullYear();
@@ -595,7 +668,8 @@ function renderAccount() {
     '<div class="dates"><label class="field" id="yearbox">Year<select id="year">' + yearOptions(saved.year) + '</select></label>' +
     '<span id="rangebox" class="dates" style="margin:0"><label class="field">From<input type="date" id="start" value="' + esc(saved.start) + '"></label>' +
     '<label class="field">To<input type="date" id="end" value="' + esc(saved.end) + '"></label></span></div>' +
-    '<p class="hint" id="scopehint" style="margin-top:8px"></p></fieldset>' +
+    '<p class="hint" id="scopehint" style="margin-top:8px"></p>' +
+    '<p class="hint" id="olderhint" style="margin-top:4px" hidden>' + esc(OLDER_YEARS_SAID) + '</p></fieldset>' +
     '<div class="row-actions" style="margin-top:18px"><button type="button" class="btn ' + (signFirst ? 'btn-s' : 'btn-p') + ' btn-lg starts" data-do="run" data-action="all" data-key="' +
     esc(keyOf(r)) + '">' + sv(P.download, 18, 2.2) + 'Get new documents</button>' +
     '<button type="button" class="link starts" data-do="run" data-action="pilot" data-key="' + esc(keyOf(r)) + '">Try the newest few first</button>' +
@@ -3054,7 +3128,8 @@ const DO = {
   'run': el => {
     const r = rowByKey(el.dataset.key);
     if (!r) return;
-    const scope = el.dataset.start || el.dataset.year
+    const scope = el.dataset.saved ? scopeFromSaved()
+      : el.dataset.start || el.dataset.year || el.dataset.end
       ? {year: el.dataset.year || '', start: el.dataset.start || '', end: el.dataset.end || ''} : null;
     // The sign-in on a finished run's page keeps the run that page offered
     // after it, for the sign-in's own page to offer next (signinThen).

@@ -10,6 +10,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 
@@ -159,3 +161,38 @@ def test_release_sh_labels_every_asset_and_adds_the_server_kit_and_downloads():
     assert '#$label"' in script, "each asset goes up with its label"
     assert '--notes-file "$(winpath "$WORK/notes.md")"' in script, \
         "the release is made from the notes with Downloads at their end"
+
+
+def test_a_suffixed_prerelease_ships_mac_and_server_only():
+    """Windows is signed for plain N.N.N versions alone, so a prerelease
+    such as 0.31.0-kroger.1 neither carries nor names a Windows file."""
+    v = "0.31.0-kroger.1"
+    assert not release_assets.windows_ships(v) and release_assets.windows_ships("0.31.0")
+    assert release_assets.release_files(v) == ["PaperPull-%s-arm64.dmg" % v, "PaperPull-%s-x86_64.dmg" % v,
+                                               release_assets.server_kit_name(v)]
+    section = release_assets.downloads_section(v)
+    assert "Windows" not in section and "- **Mac**" in section and "- **PaperPull Server**" in section
+    assert "- **Windows**" in release_assets.downloads_section("0.31.0")
+    assert release_assets.release_files("0.31.0")[:2] == ["PaperPull-0.31.0-setup.exe", "PaperPull-0.31.0.zip"]
+
+
+def test_a_suffixed_prereleases_own_downloads_section_may_not_name_windows():
+    v = "0.31.0-kroger.1"
+    mine = "Notes.\n\n## Downloads\n\n- **Mac**, x\n- **Server**, PaperPull-Server-%s.zip\n" % v
+    assert release_assets.with_downloads(mine, v) == mine
+    for line in ("- **Windows**, PaperPull-%s-setup.exe" % v, "- the zip, PaperPull-%s.zip" % v):
+        with pytest.raises(ValueError, match="ships no Windows files"):
+            release_assets.with_downloads(mine + line + "\n", v)
+    later = mine + "\n## Known issues\n\n- **Windows** users of 0.30 should update first.\n"
+    assert release_assets.with_downloads(later, v) == later, "only the Downloads section counts"
+    assert "- **Windows" in release_assets.with_downloads(mine.replace(v, "0.31.0") + "- **Windows**, x\n", "0.31.0")
+
+
+def test_only_the_downloads_heading_itself_starts_the_section():
+    v = "0.31.0-kroger.1"
+    notes = ("Notes. The files are under ## Downloads below.\n\n## Downloads\n\n- **Mac**, x\n"
+             "- **Windows**, PaperPull-%s-setup.exe\n" % v)
+    with pytest.raises(ValueError, match="ships no Windows files"):
+        release_assets.with_downloads(notes, v)
+    inline_only = "Notes. See ## Downloads, coming.\n"
+    assert release_assets.with_downloads(inline_only, "0.31.0").count("## Downloads\n") == 1

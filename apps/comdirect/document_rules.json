@@ -1,5 +1,5 @@
 {
-  "_comment": "Editable rules mapping comdirect document titles to filename summaries. Case-insensitive regexes matched against the title, checked in order: tax, then statement. Taken from DKB's rules, whose Postfach subjects (Kontoauszug, Abrechnung Kauf, Depotauszug, Ertragsabrechnung, Kosteninformation, Jahressteuerbescheinigung) a German bank's or broker's mailbox is likeliest to share. Repair once the app is built from a recording of a real documents page (#259). Finanzreport, comdirect's own name for its account statement, as Consorsbank's, not yet seen on the live site.",
+  "_comment": "Editable rules mapping comdirect document titles to filename summaries. Case-insensitive regexes matched against the title, checked in order: tax, then statement. Taken from DKB's rules, whose Postfach subjects (Kontoauszug, Abrechnung Kauf, Depotauszug, Ertragsabrechnung, Kosteninformation, Jahressteuerbescheinigung) a German bank's or broker's mailbox is likeliest to share. The tester's recording (#259) shows document titles only as their shape, so none of these is yet confirmed on the live PostBox. Finanzreport is comdirect's own name for its account statement. A title none of them matches is filed as Other Document.",
   "tax_rules": [
     {
       "pattern": "jahressteuerbescheinigung",

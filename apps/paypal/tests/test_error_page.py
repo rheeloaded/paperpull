@@ -84,6 +84,9 @@ class FakePayPal:
         self.pdf_fails = set()
         # A list fetch that fails outright, as a network error would.
         self.list_aborts = False
+        # The list answered in HTML, as a 403 did for the tester (#284).
+        self.list_html = False
+        self.reports_loads = 0
         self.routed, self.requested = [], []
         context.on("request", lambda r: self.requested.append(r.url))
         context.route("**/*", self._answer)
@@ -98,6 +101,10 @@ class FakePayPal:
         elif url == site.LIST_API and self.list_aborts:
             self.list_asked += 1
             route.abort()
+        elif url == site.LIST_API and self.list_html:
+            self.list_asked += 1
+            route.fulfill(status=self.list_status, content_type="text/html",
+                          body="<html><body>invented</body></html>")
         elif url == site.LIST_API:
             self.list_asked += 1
             route.fulfill(status=self.list_status, content_type="application/json",
@@ -111,6 +118,8 @@ class FakePayPal:
                 route.fulfill(status=503, content_type="text/html",
                               body="<html><body>invented</body></html>")
         else:
+            if url.startswith(site.REPORTS_PAGE):
+                self.reports_loads += 1
             route.abort()
 
     def nothing_got_past_the_router(self):
@@ -515,3 +524,19 @@ def test_a_business_settings_page_carrying_the_words_is_still_a_business_page(
     said = _said(capsys)
     assert "did not load" not in said and "Success" not in said
     assert app._business is True
+
+
+def test_an_absent_list_on_the_error_page_whose_reports_page_does_not_open_still_stops(
+        paypal, monkeypatch):
+    """The tester's 403 in HTML beside the German error page (#284). The
+    reports page is tried now, and here it does not open, so the run stops
+    on the error page as it did and never as nothing found."""
+    fake, _, page = paypal
+    fake.list_status, fake.list_html = 403, True
+    monkeypatch.setattr(site, "REPORTS_WAIT_MS", 500, raising=False)
+    monkeypatch.setattr(site, "REPORTS_SETTLE_MS", 100, raising=False)
+    with pytest.raises(site.PageUnavailable) as got:
+        site.collect_download_docs(page)
+    assert got.value.where == "/myaccount/statements/monthly"
+    assert fake.loads == 1 and fake.list_asked == 1 and fake.reports_loads == 1
+    assert fake.nothing_got_past_the_router()

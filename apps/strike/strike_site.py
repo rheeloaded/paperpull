@@ -484,17 +484,17 @@ def csv_problem(data: bytes, year: Optional[int] = None,
         return "it is not text"
     rows = list(csv.reader(io.StringIO(text)))
     if not rows or [c.strip() for c in rows[0]] != CSV_COLUMNS:
-        return "its header is not a Strike statement's"
+        return "its header is not that of a statement"
     when = CSV_COLUMNS.index("Date & Time (UTC)")
     for row in rows[1:]:
         if not any(c.strip() for c in row):
             continue
         if len(row) != len(CSV_COLUMNS):
-            return "a row is not as wide as the header"
+            return "a row has the wrong number of columns"
         try:
             day = datetime.strptime(row[when].strip(), _CSV_DATE_FORMAT)
         except ValueError:
-            return "a row's date cannot be read"
+            return "the date in a row cannot be read"
         if year is None:
             continue
         first, after = statement_span(year, month)
@@ -502,6 +502,36 @@ def csv_problem(data: bytes, year: Optional[int] = None,
             return ("a row is dated in another month" if month is not None
                     else "a row is dated in another year")
     return ""
+
+
+# What csv_problem's answers are called in a failure file, as one word each.
+_CSV_CHECKS = {
+    "it is not text": "text",
+    "its header is not that of a statement": "header",
+    "a row has the wrong number of columns": "width",
+    "the date in a row cannot be read": "date",
+    "a row is dated in another month": "span",
+    "a row is dated in another year": "span",
+    "nothing came back": "empty",
+}
+
+
+def csv_facts(data: bytes, why: str) -> dict:
+    """What a rejected statement CSV looked like, for a failure file, and
+    nothing a person could be identified by. Which check failed, as one of
+    our words, and how many cells its first record has. Nothing else of
+    the first record is told, not even which cells match a column of
+    Strike's, since a headerless export's first record is a transaction
+    and a cell of it may read like one. The header's own words are asked
+    of the tester, whose export it is (#305)."""
+    facts = {"check": _CSV_CHECKS.get(why, "other")}
+    try:
+        first = next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), None)
+    except (UnicodeDecodeError, csv.Error, AttributeError):
+        return facts
+    if first is not None:
+        facts["columns"] = len(first)
+    return facts
 
 
 # How far past each edge of its month (or year) a row's UTC time may fall.

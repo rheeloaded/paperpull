@@ -16,8 +16,110 @@ All notable changes to PaperPull are recorded here. Versioning follows
   number, and writes an index naming the invoice each one answers. Read from
   what the web app is answered as it opens its own pages; nothing is clicked,
   and the page's own writes under the profile are cut off.
+  Thanks @tylerverry.
+
+## [0.78.0] - 2026-12-15
+
+Windows builds are signed again, now with PaperPull's new code signing
+certificate, and the panel's update check accepts it. Windows copies
+installed with the installer take 0.78.0 once by hand, and from then on the
+panel's update check can install later versions again.
+Get new on the accounts list keeps the dates you chose.
+
+### Changed
+
+- **Windows builds are signed with the new certificate.** The installer, the
+  program and the Python it carries are signed by TNE Enterprises LLC with a
+  Certum code signing certificate and timestamped, and the panel's update
+  check accepts that certificate as well as the old one. A copy installed
+  with the installer before 0.78.0 checks an update against the old
+  certificate only, so download `PaperPull-0.78.0-setup.exe` from the
+  release page once and run it over the copy you have. From then on the
+  panel's update check can install later versions again. The zip is updated
+  by hand as before.
+  Copies from the Microsoft Store update through the Store as before. The
+  Windows installers and zips for 0.74.0 through 0.77.0 are on their release
+  pages now, signed the same way.
 
 ### Fixed
+
+- **Get new on the accounts list keeps the dates you chose (#330, thanks
+  @jpfieber).** With One year and 2026 chosen, the Get new button on the
+  accounts list still read every year back to 2015, because only the button
+  on the account's own page read the dates. The list's Get new, and the
+  summary's for one account, now always ask for the dates you last chose, as
+  they stand when you press it, after a stop or with a gap too. Continue, a
+  gap's own Look for them, a Get new for all and a retry after signing in
+  are as they were. Where some years are known to be unfinished and you
+  have chosen dates, the account says that some years may not have been read
+  in full and that choosing All dates on the account's page reads them, and
+  keeps saying it after a later run over those dates, until a run reads the
+  whole list. A summary that carries on a stopped run is now called Continue.
+
+## [0.77.0] - 2026-12-14
+
+comdirect reads its PostBox, built from a tester's recording, asking for
+each document at its own address and pressing nothing. When PayPal
+answers that an account has no monthly statements list and shows its own
+error page, PayPal reads the reports page, and failure files keep the
+reason an app gave for stopping. norisbank,
+Republic Services, Sparkasse Pforzheim Calw, Cloudflare and BW-Bank get
+fixes, most of them from failure files and pull requests testers sent in
+after 0.76.0.
+
+### Added
+
+- **comdirect, the PostBox (#259, thanks @OberstK).** The first shell is now an
+  app that lists the PostBox and downloads its PDFs, built from @OberstK's
+  recording. You sign in and open the PostBox. Nothing is pressed. Each row's
+  document address is read from the closed panel its own menu button labels,
+  only when the link's words say download and name no fee or price, checked exactly (https,
+  kunde.comdirect.de, the recorded path ending in the row's own id, the one
+  recorded parameter), and asked for once with the window's cookies,
+  following no redirect. The answer is kept only as a whole PDF, never over a
+  file already there. A document is known by its id, so one comdirect
+  replaces under the same title and date is downloaded again. A row that
+  looks unread, by its words, labels or a bold title, waits until you open
+  it. The list is taken only when the page shows a whole count or "Seite 1
+  von 1", and a PostBox that may hold more than it shows, or has a search or
+  filter set, stops the list with a failure file that names the check. Diagnose
+  writes counts and yes or no only, no words of the page. Untested, so a
+  first run with Diagnose on the open PostBox, then a Pilot, is welcome.
+
+### Fixed
+
+- **Failure files keep the reason an app gave for stopping (#305, #284, thanks @OberstK).**
+  A step or reason with a capital or an apostrophe in it was written as
+  "unnamed step", so reports from PayPal, Strike and others said nothing of
+  what stopped. Every app's fixed steps and reasons are now lowercase words,
+  and a test writes each one through the failure file and reads it back. When
+  Strike turns a statement CSV down, the file also says which check it failed
+  and how many columns its first line has, and nothing from a row or a header
+  cell.
+
+- **PayPal reads the reports page when the statements page shows PayPal's error page (#284, thanks @OberstK).**
+  A personal account that keeps its statements on the reports page can
+  answer the monthly list with a refusal and show PayPal's own error page at
+  the statements address. The run used to stop there without looking at the
+  reports page. It now reads that page first, and takes the statements ready
+  there. If the reports page does not open or holds no statement, the run
+  still stops on the error page as before, and Login says the same. Any other
+  refusal of the list on that page still stops at once.
+
+- **Republic Services reads PDFs confirmed by its payment service (#286, thanks @crazyhorse90210).**
+  The service can confirm an invoice whose S3 PDF file name leaves out the
+  invoice number. If the run still stops at an unfamiliar PDF address, the
+  failure file describes its shape and whether the service confirmed it.
+
+- **A form sent to a name the panel does not answer to gets its reason on Windows.**
+  The panel answered such a request as soon as its headers arrived and
+  closed the connection with the form still on the way, and Windows then
+  tore the connection down with the answer unread, so the page saw a broken
+  connection in place of the name it should have used. The panel now takes
+  in the form before it answers, up to 64 KiB and for at most five seconds.
+  A longer body is still refused without being read to its end. This was
+  also the occasional Windows failure of
+  `test_a_page_that_points_its_own_name_at_the_server_is_refused`.
 
 - **norisbank presses the row's icon-only document menu (#294, thanks @MelleD).**
   The button named "Dokumentaktion Menü" by its label alone, with no visible
@@ -83,7 +185,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   They no longer write a traceback either. An error can carry a file path, an
   address or words from the page. A test
   keeps the list of apps that still pass error text to their logs from
-  growing. Twenty more apps now name only the kind of an error in their logs
+  growing. Twenty-four more apps now name only the kind of an error in their logs
   too.
 
 - **Cloudflare no longer stops the whole run at an invoice of an unknown

@@ -1012,7 +1012,8 @@ class App:
         if why:
             note = f"The statement CSV was not saved, {why}; tried again next run"
             self._record(doc, State.FAILED, notes=note)
-            self.write_failure("save the statement csv", why)
+            self.write_failure("save the statement csv", why,
+                               extra=site.csv_facts(data, why))
             self.stats["failed"] += 1
             print(f"  !! The CSV was not saved: {why}. The PDF is kept, and the next")
             print("     run asks for the CSV alone.")
@@ -1044,7 +1045,8 @@ class App:
         if why:
             self._record(doc, State.FAILED, notes=f"The annual CSV was not saved, {why}")
             self._write_row(doc, "Capture failed", State.FAILED.value)
-            self.write_failure("save the annual transactions csv", why)
+            self.write_failure("save the annual transactions csv", why,
+                               extra=site.csv_facts(data, why))
             self.stats["failed"] += 1
             print(f"  !! Not saved: {why}. The next run tries it again.")
             return
@@ -1277,12 +1279,15 @@ class App:
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
-                      postmortem: dict = None) -> None:
+                      postmortem: dict = None, extra: dict = None) -> None:
         """What the page looked like when this went wrong, to a file. One
         per run."""
         if self.stats.get("failure_files"):
             return
-        extra = {"postmortem": postmortem} if postmortem else None
+        extra = dict(extra or {})
+        if postmortem:
+            extra["postmortem"] = postmortem
+        extra = extra or None
         try:
             if getattr(self, "_work_page", None) is not None:
                 self.journal.checkpoint("when the run gave up")

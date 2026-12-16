@@ -24,6 +24,7 @@ moved or copied, and the old way of running them keeps working alongside.
 from __future__ import annotations
 
 import ast
+import asyncio
 import base64
 import csv
 import io
@@ -667,11 +668,41 @@ class OwnAddressOnly:
             await send({"type": "websocket.close", "code": 1008})
             return
         said = _not_its_address(hosts[0] if len(hosts) == 1 else "", scope).encode("utf-8")
+        await _read_what_was_sent(receive)
         await send({"type": "http.response.start", "status": 400,
                     "headers": [(b"content-type", b"text/plain; charset=utf-8"),
                                 (b"content-length", str(len(said)).encode()),
                                 (b"cache-control", b"no-store")]})
         await send({"type": "http.response.body", "body": said})
+
+
+_REFUSED_BODY_READ = 64 * 1024
+_REFUSED_BODY_WAIT = 5.0
+
+
+async def _read_what_was_sent(receive) -> None:
+    """Take in the body of a request about to be refused, a form a page
+    posted for one, before the refusal is sent. Answered with its body
+    still on the way, the connection is closed under it, and Windows
+    meets the body arriving at a closed connection by tearing the
+    connection down, the refusal it had not yet read with it, so the page
+    was left with a broken connection where it was owed the reason.
+    Nothing in the body is kept or looked at. Only so much is taken in and
+    only for so long, so that a body larger than a form, or one that stops
+    coming, is left to the connection's closing rather than holding the
+    refusal back."""
+    taken = 0
+    try:
+        async with asyncio.timeout(_REFUSED_BODY_WAIT):
+            while taken < _REFUSED_BODY_READ:
+                message = await receive()
+                if message["type"] != "http.request":
+                    return
+                taken += len(message.get("body", b""))
+                if not message.get("more_body"):
+                    return
+    except TimeoutError:
+        return
 
 
 def _not_its_address(host: str, scope) -> str:
@@ -1709,7 +1740,8 @@ _NOTHING_TO_TAKE = ("Completed", "No Longer Listed")
 # account its menu holds with no usable id, and that run stops at its end, so
 # it would settle nothing anyway. Chase leaves out a statement its page saves
 # only through a menu, which it never presses. ING leaves a document its
-# Postbox marks unread alone when include_unread is false. The others pass
+# Postbox marks unread alone when include_unread is false, and comdirect every
+# PostBox row that looks unread, since asking for it may mark it read. The others pass
 # over a row they cannot date or open.
 # gui/tests/test_accounts.py finds these by a log line written out as one
 # string. An app can also pass over a document and say so some other way, or
@@ -1717,8 +1749,8 @@ _NOTHING_TO_TAKE = ("Completed", "No Longer Listed")
 # and PayPal with a report still being made, which is why _settled waits for
 # a second run on another day.
 _LISTS_LEAVE_OUT = frozenset({"aafmaa", "affirm", "ally", "amex", "amfam", "applecard",
-                              "att", "chase", "discoverbank", "dkb", "golden1", "ibkr",
-                              "ing", "sba", "statefarm", "tsp", "wellsfargo"})
+                              "att", "chase", "comdirect", "discoverbank", "dkb", "golden1",
+                              "ibkr", "ing", "sba", "statefarm", "tsp", "wellsfargo"})
 
 
 def _gap_keys(gaps) -> list:
@@ -1764,6 +1796,39 @@ def _noted(entry) -> set:
     """The gaps a whole run's log entry noted as left, none when it noted none."""
     left = entry.get("gaps_left")
     return {str(k) for k in left} if isinstance(left, list) else set()
+
+
+def _is_plain_file(path: Path) -> bool:
+    """Whether a path is a regular entry itself, never a link, so a link
+    never tells whether something it points at exists."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _older_unread(root: Path) -> bool:
+    """Whether the account's last-listing.json says its list was not read
+    whole, for the page's notice about older years and nothing else. It never
+    changes a run. The file is opened once, by the guarded reader, and read
+    as core's listing reads a note (listing.last, _before): a note that says
+    complete is False is a list not read whole, and a scoped listing that
+    stopped says what the note said before it. With no note at all, the old
+    mark a receipt app left is a list that stopped. A note that cannot be
+    read, or that says nothing, is False."""
+    try:
+        note = _read_json(root / "last-listing.json")
+        if isinstance(note, dict):
+            if note.get("scoped") is True and note.get("complete") is False \
+                    and note.get("before", "") in (True, False, None):
+                return note.get("before") is False
+            if isinstance(note.get("complete"), bool):
+                return note["complete"] is False
+        # A note that says nothing, or none: the mark an older version left
+        # while a list was being read is a list that stopped, as core reads it.
+        return _is_plain_file(root / ".discovery-unfinished")
+    except Exception:
+        return False
 
 
 def _settled(state: str, gaps, log: list) -> bool:
@@ -2185,6 +2250,9 @@ def _account_row(mod, cards: dict, name: str, meta: dict, provider: str, kind: s
         # A gap a whole, clean run could not fill, left out of "may have
         # something new" on the home page (#149).
         "settled": _settled(quiet["state"], open_gaps, log),
+        # The listing note says the list was not read whole. For the notice
+        # about older years only, never for what a run does.
+        "older_unread": _older_unread(root),
         "documents": (row or {}).get("documents") or 0,
         "newest": _jsonable((row or {}).get("newest")),
         # When the app last read the provider's whole list, from the note
@@ -2330,7 +2398,7 @@ def account_rows() -> list:
                     "gets": cards.get(slug, {}).get("documents", ""),
                     "group": cards.get(slug, {}).get("group", ""),
                     "shell": cards.get(slug, {}).get("shell") is True, "kind": kind,
-                    "state": "nostatus", "settled": False, "documents": 0, "newest": None,
+                    "state": "nostatus", "settled": False, "older_unread": False, "documents": 0, "newest": None,
                     "checked": None, "ran": None,
                     "age_days": None, "cadence_days": None, "cadence": "-", "gaps": [], "accepted_gaps": [],
                     "to_check": [],

@@ -1,13 +1,10 @@
-"""This first build of comdirect reads nothing and presses nothing.
+"""comdirect's sign-in, Login, Record and Diagnose, as the PostBox build has them.
 
-Discover, Pilot, Run All and Resume say it is not built yet, to Record
-instead, and stop as a run that stopped, never as a clean run that found
-nothing. Discover attaches to the browser as every app's does and asks it
-for no tab, and Resume, with nothing listed, never reaches it. Login names a
-sign-in page or a check and otherwise says it cannot tell, and never says a
-session is signed in. Diagnose reads the page the person left open and
-follows, presses and fetches nothing. The sign-in window says to record one
-trip, in the panel's words under the panel.
+Login names a sign-in page or a check, says connected only once the
+PostBox rows show, opens the sign-in page only in a tab it opened, and
+moves no tab of the person's. Diagnose reads the page the person left open
+and follows, presses and fetches nothing. The sign-in window says to open
+the PostBox. Every host but kunde.comdirect.de is off the site.
 
 No browser is started. The page is a stand-in that writes down everything
 asked of it, and every address and title in it is invented.
@@ -25,7 +22,6 @@ import comdirect_docs as app_mod
 import comdirect_site as site
 from paperpull_core import run_reporting
 from paperpull_core.recorder import Recorder
-from paperpull_core.run_reporting import PREFIX
 
 # What a page can be asked that does something rather than read.
 PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "set_checked", "fill", "type",
@@ -70,8 +66,9 @@ class Page:
     """A stand-in for a tab. `password` is how many password fields it has,
     `text` what its body says."""
 
-    def __init__(self, url, password=0, text="Overview", title="Banking"):
+    def __init__(self, url, password=0, text="Overview", title="Banking", rows=0):
         self.url, self.password, self.text, self._title = url, password, text, title
+        self.rows = rows
         self.asked = Asked()
 
     def __getattr__(self, name):
@@ -92,6 +89,8 @@ class Page:
             return Locator(self, selector, self.password)
         if selector == "body":
             return Locator(self, selector, 1, self.text)
+        if selector.startswith(site.ROWS):
+            return Locator(self, selector, self.rows)
         return Locator(self, selector, 1, "Postbox")
 
     def get_by_role(self, role, **k):
@@ -122,72 +121,8 @@ def _config(tmp_path):
 
 
 @pytest.fixture
-def no_browser(monkeypatch):
-    """Discover attaches to the browser as every app's does, and asks it for
-    no tab. The attach is counted, and asking for a tab fails the test."""
-    attached = []
-
-    def attach(self):
-        attached.append(self)
-
-    def no_tab(self):
-        raise AssertionError("a tab was asked for")
-    monkeypatch.setattr(app_mod.App, "browser", attach)
-    monkeypatch.setattr(app_mod.App, "page", no_tab)
-    return attached
-
-
-@pytest.fixture
 def in_a_terminal(monkeypatch):
     monkeypatch.delenv(run_reporting.MARK_ENV, raising=False)
-
-
-@pytest.mark.parametrize("command", ["--discover", "--pilot", "--all", "--resume", "--dry-run"])
-def test_a_run_says_it_is_not_built_and_stops(command, tmp_path, capsys, no_browser, in_a_terminal):
-    cfg = _config(tmp_path)
-    with pytest.raises(SystemExit) as stop:
-        app_mod.main([command, "--config", str(cfg)])
-    assert stop.value.code == 0
-    out = capsys.readouterr().out
-    said = " ".join(out.split())
-    if command == "--resume":
-        # Resume reads no list, and none was ever read, which the core says
-        # in its own words, pointing at Pilot.
-        assert "have been listed yet" in said and "Pilot" in said
-        assert not no_browser
-    else:
-        assert "comdirect is not built yet" in said
-        assert "then run record," in said and "issue #259" in said
-        assert len(no_browser) == 1
-    result = [line for line in out.splitlines() if line.startswith(PREFIX)]
-    assert result, out
-    payload = result[-1][len(PREFIX):]
-    # The panel's mark comes first when the panel started the run.
-    got = json.loads(payload if payload.startswith("{") else payload.split(" ", 1)[1])
-    assert got["stopped"] == 1 and got["new_files"] == 0, got
-    out_dir = tmp_path / "out"
-    assert not list(out_dir.rglob("*.pdf"))
-    discovery = out_dir / "discovery.json"
-    assert not discovery.exists() or json.loads(discovery.read_text(encoding="utf-8")) in ({}, [])
-
-
-def test_under_the_panel_a_run_names_the_panels_record_button(tmp_path, capsys, no_browser,
-                                                               monkeypatch):
-    monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
-    with pytest.raises(SystemExit):
-        app_mod.main(["--pilot", "--config", str(_config(tmp_path))])
-    said = " ".join(capsys.readouterr().out.split())
-    assert "then press Record steps (More, then Get help), and click" in said
-    assert "run record" not in said
-
-
-@pytest.mark.parametrize("command", ["--discover", "--pilot"])
-def test_a_listing_is_never_noted_whole(command, tmp_path, capsys, no_browser):
-    cfg = _config(tmp_path)
-    with pytest.raises(SystemExit):
-        app_mod.main([command, "--config", str(cfg)])
-    note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
-    assert note["complete"] is False
 
 
 def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, capsys, monkeypatch,
@@ -218,31 +153,6 @@ def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, capsys, m
     assert note["complete"] is False
 
 
-def test_the_site_refuses_a_list_and_a_document():
-    page = Page("https://www.comdirect.de/a")
-    with pytest.raises(site.NotBuilt):
-        site.collect_documents(page)
-    with pytest.raises(site.NotBuilt):
-        site.download_document(page, "Kontoauszug", "2026-03-31", Path("x.pdf"))
-    assert not page.asked
-
-
-def test_a_document_already_listed_stops_the_run_and_nothing_is_pressed(tmp_path, capsys, monkeypatch):
-    cfg = _config(tmp_path)
-    args = app_mod.build_parser().parse_args(["--pilot", "--config", str(cfg)])
-    app = app_mod.App(args)
-    page = Page("https://www.comdirect.de/a")
-    monkeypatch.setattr(app, "_on_its_site", lambda: page)
-    doc = app_mod.Document(title="Finanzreport", category="Statement", summary="Finanzreport",
-                           date="2026-03-31", account="Girokonto 1111")
-    with pytest.raises(SystemExit) as stop:
-        app.process([doc])
-    assert stop.value.code == 0
-    assert "comdirect is not built yet" in " ".join(capsys.readouterr().out.split())
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
-    assert not list((tmp_path / "out").rglob("*.pdf"))
-
-
 def _login(tmp_path, monkeypatch, page, own):
     cfg = _config(tmp_path)
     args = app_mod.build_parser().parse_args(["--login", "--config", str(cfg)])
@@ -254,20 +164,23 @@ def _login(tmp_path, monkeypatch, page, own):
 
 
 @pytest.mark.parametrize("page", [
-    Page("https://www.comdirect.de/a"),
-    Page("https://www.comdirect.de/", text="Willkommen"),
+    Page("https://kunde.comdirect.de/itx/a"),
+    Page("https://kunde.comdirect.de/", text="Willkommen"),
 ])
-def test_login_never_says_a_session_is_signed_in(page, tmp_path, capsys, monkeypatch):
+def test_login_says_connected_only_once_the_postbox_rows_show(page, tmp_path, capsys,
+                                                              monkeypatch):
     _login(tmp_path, monkeypatch, page, own=False)
-    said = " ".join(capsys.readouterr().out.split()).lower()
-    assert "cannot tell whether you are signed in" in said
-    assert "success" not in said and "you are signed in" not in said.replace(
-        "whether you are signed in", "")
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Open the PostBox in the comdirect browser" in said
+    assert "Connected to the comdirect PostBox" not in said
+    page.rows = 2
+    _login(tmp_path, monkeypatch, page, own=False)
+    assert "Connected to the comdirect PostBox" in capsys.readouterr().out
     assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
 
 
 @pytest.mark.parametrize("page", [
-    Page("https://www.comdirect.de/a", password=1),
+    Page("https://kunde.comdirect.de/itx/a", password=1, rows=2),
     Page("https://kunde.comdirect.de/lp/wt/login"),
 ])
 def test_login_names_a_sign_in_page(page, tmp_path, capsys, monkeypatch):
@@ -283,35 +196,36 @@ def test_login_opens_the_sign_in_page_only_in_a_tab_it_opened(tmp_path, capsys, 
 
 
 def test_login_never_moves_a_tab_of_the_persons(tmp_path, capsys, monkeypatch):
-    page = Page("https://www.elsewhere.test/")
-    _login(tmp_path, monkeypatch, page, own=False)
-    assert not page.asked.did("goto")
-    assert "no tab is on comdirect.de" in " ".join(capsys.readouterr().out.split())
+    for url in ("https://www.elsewhere.test/", "https://comdirect.de/"):
+        page = Page(url, rows=2)
+        _login(tmp_path, monkeypatch, page, own=False)
+        assert not page.asked.did("goto")
+        assert "no tab is on comdirect's site" in " ".join(capsys.readouterr().out.split())
 
 
 @pytest.mark.parametrize("text", ["Bitte TAN eingeben",
                                   "Enter the code we sent you"])
 def test_login_names_a_check(text, tmp_path, capsys, monkeypatch):
-    page = Page("https://www.comdirect.de/a", text=text)
+    page = Page("https://kunde.comdirect.de/itx/a", text=text)
     _login(tmp_path, monkeypatch, page, own=False)
     assert "Security challenge detected" in capsys.readouterr().out
 
 
 def test_an_ordinary_page_that_names_security_is_no_check():
     """A settings menu may name the second factor. Only a prompt counts."""
-    page = Page("https://www.comdirect.de/a",
+    page = Page("https://kunde.comdirect.de/itx/a",
                 text="Einstellungen Sicherheit Zwei-Faktor-Authentifizierung Postbox")
     assert site.detect_security_challenge(page) is None
 
 
 def test_a_password_field_or_an_unreadable_page_is_signed_out():
-    assert site.looks_signed_out(Page("https://www.comdirect.de/a", password=1))
-    assert not site.looks_signed_out(Page("https://www.comdirect.de/a"))
+    assert site.looks_signed_out(Page("https://kunde.comdirect.de/itx/a", password=1))
+    assert not site.looks_signed_out(Page("https://kunde.comdirect.de/itx/a"))
 
     class Broken(Page):
         def locator(self, selector):
             raise RuntimeError("gone")
-    assert site.looks_signed_out(Broken("https://www.comdirect.de/a"))
+    assert site.looks_signed_out(Broken("https://kunde.comdirect.de/itx/a"))
     assert site.looks_signed_out(Page(""))
 
     class Gone(Page):
@@ -330,8 +244,10 @@ def test_the_sign_in_address_is_signed_out_and_the_bank_is_not():
     The home page and a page of the bank's own are left alone."""
     assert site.looks_signed_out(Page("https://kunde.comdirect.de/lp/wt/login"))
     assert site.looks_signed_out(Page("https://KUNDE.comdirect.de/LP/WT/Login?a=1"))
-    assert not site.looks_signed_out(Page("https://www.comdirect.de/"))
+    assert not site.looks_signed_out(Page("https://kunde.comdirect.de/"))
     assert not site.looks_signed_out(Page("https://kunde.comdirect.de/itx/a"))
+    # Another of comdirect's hosts is off the site, so it is never signed in.
+    assert site.looks_signed_out(Page("https://comdirect.de/"))
 
 
 def test_record_will_not_start_on_the_sign_in_address_before_its_form_is_drawn():
@@ -352,8 +268,8 @@ def _app(tmp_path, *argv):
     return app_mod.App(args)
 
 
-def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_path, capsys,
-                                                                         monkeypatch):
+def test_the_sign_in_window_opens_the_request_address_and_says_to_open_the_postbox(
+        tmp_path, capsys, monkeypatch):
     opened = []
 
     def open_signin_browser(profile, port, url, prefer_real=False, mode="auto"):
@@ -366,8 +282,7 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_pat
     app.cmd_open_browser()
     assert opened == [("9337", "https://kunde.comdirect.de/lp/wt/login", True)]
     said = " ".join(capsys.readouterr().out.split())
-    assert "press Record steps (More, then Get help), and click your way to one document" in said
-    assert "pilot" not in said.lower() and "newest few" not in said
+    assert "Sign in, open the PostBox (Postfach, at the top right)" in said
 
 
 def test_a_sign_in_window_that_never_opened_says_so_to_the_panel(tmp_path, monkeypatch):
@@ -382,7 +297,7 @@ def test_a_recording_that_saved_nothing_says_so_to_the_panel(tmp_path, monkeypat
     import paperpull_core.recorder as recorder
     monkeypatch.setattr(recorder, "record_session", lambda *a, **k: None)
     app = _app(tmp_path, "--record")
-    monkeypatch.setattr(app_mod.App, "page", lambda self: Page("https://www.comdirect.de/a"))
+    monkeypatch.setattr(app_mod.App, "page", lambda self: Page("https://kunde.comdirect.de/itx/a"))
     with pytest.raises(SystemExit) as stop:
         app.cmd_record()
     assert stop.value.code == run_reporting.NOTHING_RECORDED
@@ -397,32 +312,31 @@ def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkey
     cfg.write_text(json.dumps(data), encoding="utf-8")
     args = app_mod.build_parser().parse_args(["--diagnose", "--config", str(cfg)])
     app = app_mod.App(args)
-    page = Page("https://www.comdirect.de/a", title="Bill Grant - Banking")
+    page = Page("https://kunde.comdirect.de/itx/a", title="Bill Grant - Banking")
     monkeypatch.setattr(app_mod.App, "page", lambda self: page)
     monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: {"pages": [site._page_summary(p)]})
     app.cmd_diagnose()
     written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(encoding="utf-8")
     assert "Bill" not in written and "Grant" not in written
     assert json.loads(written)["on_site"] is True
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
+    # The rows are read by a script that only reads, which the browser test
+    # of Diagnose holds to pressing nothing (test_postbox.py).
+    assert not [a for a in page.asked if (a[0] in PRESSES and a[0] != "evaluate")
+                or a[0] == "goto"], page.asked
 
 
 def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
-    page = Page("https://www.comdirect.de/a/b?accountId=12345#top")
+    page = Page("https://kunde.comdirect.de/a/b?accountId=12345#top")
     report = site.survey(page, dwell_ms=0)
     assert not [a for a in page.asked if a[0] in PRESSES or a[0] in ("goto", "on")], page.asked
     summary = report["pages"][0]
-    assert summary["on_site"] is True
-    assert "account" not in summary["url"] and "12345" not in summary["url"]
-    # The fragment too, which the redactor leaves and a page may route by.
-    assert summary["url"] == "https://www.comdirect.de/a/b"
-    assert {c["safe"] for c in summary["controls"]} == {True, False}
-    assert report["mapped"] is False
+    # Counts and yes or no only, no address, title or words of the page.
+    assert summary == {"on_site": True, "headings": 1, "links": 2, "buttons": 2, "tabs": 2,
+                       "menuitems": 2, "password_fields": 0}
+    assert report["mapped"] is True
 
 
 def test_the_survey_reads_nothing_off_a_page_of_another_site():
     page = Page("https://www.elsewhere.test/private", title="Someone's page")
     summary = site.survey(page, dwell_ms=0)["pages"][0]
-    assert summary["on_site"] is False
-    assert summary["title"] == "" and "controls" not in summary
-    assert "elsewhere" not in summary["url"]
+    assert summary == {"on_site": False}
