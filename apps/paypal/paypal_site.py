@@ -389,13 +389,16 @@ class SentElsewhere(RuntimeError):
     the run stops and names the page. `where` is its address as
     page_named() gives it, and `business` says it is a business account's.
     `reports` says the business statements page was tried as well and did
-    not open."""
+    not open. `stayed` says the load of it failed and the tab never moved,
+    which only the failure file's word for it goes by."""
 
-    def __init__(self, where: str, business: bool = False, reports: bool = False):
+    def __init__(self, where: str, business: bool = False, reports: bool = False,
+                 stayed: bool = False):
         super().__init__("PayPal opened %s instead of the statements page" % where)
         self.where = where
         self.business = business
         self.reports = reports
+        self.stayed = stayed
 
 
 # One part of an address that is a plain word, "businessmanage" or
@@ -460,12 +463,16 @@ def landed_elsewhere(page) -> str:
 class PageUnavailable(RuntimeError):
     """PayPal showed its own page saying the page cannot be loaded for now
     (#284). Not a sign-in page and not a security check. `where` is its
-    address as page_named() gives it, the shape of it only."""
+    address as page_named() gives it, the shape of it only. `facts` is what
+    the reports page said when it was tried behind this page, in words of
+    this app's own and counts, for a failure file (reports_behind_error_page),
+    and empty when it was not tried."""
 
-    def __init__(self, where: str):
+    def __init__(self, where: str, facts: Optional[dict] = None):
         super().__init__("PayPal showed its own error page at %s instead of the statements"
                          % where)
         self.where = where
+        self.facts = dict(facts or {})
 
 
 def error_page(page) -> str:
@@ -696,11 +703,43 @@ def reports_behind_error_page(page, where: str, err: Exception, page_forward: bo
         raise PageUnavailable(where) from None
     try:
         got = _from_reports_page(page, err, page_forward)
-    except (SessionExpired, ReportsUnread, SentElsewhere, PlaywrightError):
-        raise PageUnavailable(where) from None
+    except ReportsUnread as e:
+        raise PageUnavailable(where, {
+            "reports_page": "browser error" if getattr(e, "browser", False)
+            else "list could not be read" if e.seen else "list never arrived",
+            "answers_seen": e.seen}) from None
+    except SentElsewhere as e:
+        raise PageUnavailable(where, {
+            "reports_page": "did not open" if e.stayed else "sent elsewhere"}) from None
+    except SessionExpired:
+        raise PageUnavailable(where, {"reports_page": "did not open"}) from None
+    except PlaywrightError:
+        raise PageUnavailable(where, {"reports_page": "browser error"}) from None
+    got.behind_error_page = True
     if not got:
-        raise PageUnavailable(where) from None
+        if got.unread:
+            # Reports came and none was a statement this app could take,
+            # but some it could not read. That is not the error page's
+            # doing and not an empty list either, so the list is handed
+            # back for Discover to stop on a report it could not read,
+            # with each one's kind in the failure file. Nothing is
+            # recorded from it.
+            return got
+        raise PageUnavailable(where, reports_facts(got)) from None
     return got
+
+
+def reports_facts(found: "Listing") -> dict:
+    """What a reports page's list held, as counts and words of this app's
+    own for a failure file, never a word, a day or an id of the page's."""
+    facts = {"reports_page": "read", "rows": sum(found.counts.values()),
+             "whole": found.whole,
+             # Only PayPal's own hasMore of true says more follow. A list
+             # that is not whole without it is merely not known to be.
+             "has_more": getattr(found.view, "more", None) is True}
+    for name, count in found.counts.items():
+        facts[name.replace(" ", "_")] = count
+    return facts
 
 
 def _from_reports_page(page, absent: Optional[Exception] = None, page_forward: bool = True):
@@ -714,7 +753,9 @@ def _from_reports_page(page, absent: Optional[Exception] = None, page_forward: b
     try:
         got = business_statements(page, page_forward=page_forward)
     except PlaywrightError:
-        raise ReportsUnread(page_named(page.url or "")) from None
+        failed = ReportsUnread(page_named(page.url or ""))
+        failed.browser = True
+        raise failed from None
     got.on_request = True
     return got
 
@@ -1293,6 +1334,9 @@ class Reports:
         self.forward = 0
         # Set once the list this view holds has been paged to its end.
         self.verified = False
+        # The load of the reports address failed and the tab stayed on the
+        # page it was on, so it never went anywhere else.
+        self.stayed_at = None
 
     @property
     def listed(self) -> bool:
@@ -1377,11 +1421,13 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
     waits for it, and stops waiting at a sign-in page or a security check."""
     view = Reports(page)
     listening = _ListAnswers(page)
+    before = getattr(page, "url", "") or ""
     try:
         try:
             page.goto(REPORTS_PAGE, wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
             log.info("goto business statements failed: %s", type(e).__name__)
+            view.stayed_at = before
         _wait_for_list(page, listening, REPORTS_WAIT_MS if wait_ms is None else wait_ms)
     finally:
         listening.stop()
@@ -1523,7 +1569,8 @@ def why_unlisted(page, view: Reports, landed: str = "") -> Exception:
         # own error. Where PayPal had sent it is what can be said.
         url = landed
     if is_safe_url(url):
-        return SentElsewhere(page_named(url), business=is_business_page(url), reports=True)
+        return SentElsewhere(page_named(url), business=is_business_page(url), reports=True,
+                             stayed=view.stayed_at == (page.url or ""))
     return SessionExpired("the PayPal business statements page did not open")
 
 

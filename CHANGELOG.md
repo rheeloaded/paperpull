@@ -46,6 +46,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
   from the recording can be told from another page. Please run again with
   the PostBox open in the window and attach any new failure file.
 
+- **PayPal's failure file says what the reports page held when a run still stops on the error page (#284, thanks @OberstK).**
+  On 0.77.0 a personal account's run read the reports page and still stopped
+  with PayPal's error page as the reason, and the file could not say why no
+  statement was taken. The file now keeps the counts the reports page held,
+  how many were ready PDFs, not ready, another kind of file or unreadable,
+  or that the page gave no list at all, and its own selectors, with no word,
+  day or number from the page. A reports page whose reports this app cannot
+  read is no longer put down to the error page. Get new stops on the report
+  it could not read and says what kind of value it was, and Login still
+  stops and writes its file. Diagnose counts those reports too. Nothing more is taken or pressed than before. Please run
+  Get new again on the next version and attach the file if it stops.
+
 ## [0.78.0] - 2026-12-15
 
 Windows builds are signed again, now with PaperPull's new code signing
