@@ -212,7 +212,7 @@ def test_the_account_is_confirmed_before_and_after_signing_in(panel):
     _accept(panel)
     steps = panel.evaluate("[...document.querySelectorAll('#pm-steps li')].map(li => li.textContent.replace(/\\s+/g, ' ').trim())")
     first, last = steps[0], [x for x in steps if x.startswith("After signing in")]
-    assert first.startswith("Make sure you are signing in to the account named above."), first
+    assert first.startswith("Make sure you are signing in to the account named above"), first
     assert len(last) == 1, steps
     assert "check that the provider shows the account you meant, such as its name or account number, " \
         "before you run Get new documents" in last[0], last
@@ -246,13 +246,13 @@ def test_the_wording_is_a_guide_not_a_lock(panel):
     panel.evaluate("() => openPasswordManager(ROWS[0])")
     _accept(panel)
     text = " ".join(_state(panel)["stepsText"].split())
-    assert "Close this guide, go to this account and press Open sign-in window." in text, text
+    assert "Make sure you are signing in to the account named above, then press Open sign-in window here." in text, text
     assert "the extension stays in the old browser's window" in text, text
-    assert "If Get new documents starts on its own, let it finish. If the window closes, open it again from " \
-        "this account to carry on." in text, text
+    assert "Do not run Get new documents until you have checked, after signing in, that the provider shows the " \
+        "account you meant." in text, text
     assert "Check that the window shows this account's sign-in and no tabs from another account. If it does " \
         "not, stop here and close it." in text, text
-    assert text.index("press Open sign-in window") < text.index("Check that the window shows")
+    assert text.index("then press Open sign-in window") < text.index("Check that the window shows")
 
 
 def test_accounts_that_would_read_alike_get_their_account_in_brackets(panel):
@@ -294,3 +294,29 @@ def test_the_dialog_names_no_particular_manager():
     dialog = html[start:html.index("</dialog>", start)].lower()
     for name in ("bitwarden", "1password", "lastpass", "keepass", "dashlane", "http"):
         assert name not in dialog, name
+
+
+def test_the_guide_opens_the_sign_in_window_without_a_watcher(panel):
+    panel.evaluate("""() => { window.asked = [];
+        startRun = (r, action, opts) => { window.asked.push([keyOf(r), action, Object.keys(opts || {}).sort(), (opts || {}).sink,
+                                                            Boolean((opts || {}).then)]); return true; };
+        openPasswordManager(ROWS[1]); }""")
+    _accept(panel)
+    panel.click("#pm-signin")
+    # The same call as Get help's button, which sets no `then`, so nothing follows the window.
+    assert panel.evaluate("window.asked") == [["Fidelity\nsecond", "login", ["onDone", "sink", "stay"], "pm-log", False]]
+    assert "Opening the sign-in window" in panel.evaluate("document.getElementById('pm-signsay').textContent")
+
+
+def test_the_sign_in_button_is_with_the_steps(panel):
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    assert not panel.evaluate("document.getElementById('pm-signin').offsetParent")
+    _accept(panel)
+    assert panel.evaluate("document.getElementById('pm-signin').offsetParent !== null")
+
+
+def test_the_sign_in_button_does_nothing_on_server(server_panel):
+    server_panel.evaluate("""() => { window.asked = []; startRun = () => { window.asked.push(1); return true; };
+        DLG_ROW = ROWS[0]; }""")
+    server_panel.evaluate("() => document.querySelector('[data-do=pm-signin]').click()")
+    assert server_panel.evaluate("window.asked") == []

@@ -809,6 +809,20 @@ function menuItem(doIt, key, ico, title, line, disabled) {
     (disabled ? ' disabled' : '') + (doIt === 'run' ? ' data-action="verify"' : '') + '>' + sv(ico, 20) +
     '<span><b>' + esc(title) + '</b><span>' + esc(line) + '</span></span></button>';
 }
+// A menu taller than the room beside its button scrolls inside itself, opening upward when there is
+// more room above, so no action is ever off the screen. A phone's menu is fixed and sized by the CSS.
+function fitMenu(btn) {
+  const m = btn.parentNode.querySelector('.menu');
+  if (!m || getComputedStyle(m).position === 'fixed') return;
+  const b = btn.getBoundingClientRect();
+  const below = window.innerHeight - b.bottom - 12, above = b.top - 12;
+  m.style.overflowY = 'auto';
+  if (m.scrollHeight > below && above > below) {
+    m.style.top = 'auto'; m.style.bottom = 'calc(100% + 4px)'; m.style.maxHeight = Math.max(120, above) + 'px';
+  } else {
+    m.style.maxHeight = Math.max(120, below) + 'px';
+  }
+}
 function openMenu(btn) {
   const open = btn.getAttribute('aria-expanded') === 'true';
   closeMenus();
@@ -840,6 +854,7 @@ function openMenu(btn) {
   }
   html += '</div>';
   btn.insertAdjacentHTML('afterend', html);
+  fitMenu(btn);
   btn.setAttribute('aria-expanded', 'true');
   lockStarts();
   const first = btn.parentNode.querySelector('.mi:not(:disabled)');
@@ -2949,6 +2964,9 @@ function openPasswordManager(r) {
   if (SERVER || !r) return;
   // A new showing, and so a new account, starts without the risk accepted.
   $('pm-accept').checked = false;
+  DLG_ROW = r;
+  $('pm-signsay').textContent = '';
+  $('pm-log').hidden = true;
   // The panel's own note about a shared port, when it has one, is shown beside the warning. It hides nothing.
   $('pm-shared-say').hidden = !r.shared_port;
   $('pm-shared-say').textContent = r.shared_port ? r.shared_port.say : '';
@@ -3285,6 +3303,19 @@ const DO = {
   // The run's own page is behind the dialog, so the dialog says what the
   // sign-in came to when it ends, with the app's words below when no window
   // opened.
+  // The same sign-in window as Get help's, opened with no watcher and no Get new documents after it.
+  'pm-signin': () => {
+    if (SERVER || !DLG_ROW) return;
+    const said = () => {
+      const o = RUN.outcome || {};
+      $('pm-signsay').textContent = o.opened ? 'The sign-in window opened.'
+        : [o.title || 'The sign-in window did not open', o.say].filter(Boolean).join('. ');
+      $('pm-log').hidden = Boolean(o.opened);
+    };
+    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'pm-log', onDone: said})) {
+      $('pm-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
+    }
+  },
   'sp-signin': () => {
     if (SERVER) return;
     const said = () => {
