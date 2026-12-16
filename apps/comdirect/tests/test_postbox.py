@@ -1690,18 +1690,73 @@ START_PAGE = ('<!doctype html><title>Start</title><main><h1>Willkommen</h1>'
               '<button>Schliessen</button></div>')
 
 
-def test_a_start_page_with_a_dialog_says_it_is_not_the_postbox(open_page):
-    """The 0.77.0 tester's start page showed a notice and no document row, and
-    the list blamed the dialog (#259)."""
+EMPTY_WITH_NOTICE = page_html() .replace("</main>", '<div role="dialog" aria-label="Hinweis">'
+                                         '<p>Neu bei uns</p></div></main>')
+HIDDEN_TABLE_WITH_NOTICE = page_html(row("one")).replace(
+    '<div id="wrap">', '<div id="wrap" style="display:none">').replace(
+    "</main>", '<div role="dialog" aria-label="Hinweis"><p>Neu</p></div></main>')
+COUNTS = {"tables_shown": 0, "table_rows_shown": 0, "row_links_shown": 0,
+          "row_menus_shown": 0, "dialogs_shown": 1}
+
+
+@pytest.mark.parametrize("html", [START_PAGE, EMPTY_WITH_NOTICE, HIDDEN_TABLE_WITH_NOTICE])
+def test_no_list_with_a_notice_says_only_what_is_known(open_page, html):
+    """A start page, an empty PostBox and a notice hiding the table look the
+    same, so the stop does not say which page it is (#259)."""
+    page = open_page(Served(html))
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "no_list_with_notice"
+    assert str(stop.value) == site.NO_LIST_WORDS
+    assert "not the PostBox" not in str(stop.value) and "open the PostBox" in str(stop.value)
+    assert "Answer or close the notice" in str(stop.value) or "answer or close" in str(stop.value)
+    assert stop.value.facts["dialogs_shown"] == 1
+    assert "Neu bei uns" not in json.dumps(stop.value.facts)
+
+
+def test_the_start_page_counts_are_counts_of_nothing_in_a_list(open_page):
     page = open_page(Served(START_PAGE))
     with pytest.raises(site.ListStopped) as stop:
         site.list_documents(page)
-    assert stop.value.guard == "postbox_not_open"
-    assert "not the PostBox" in str(stop.value)
-    # Counts only, and no word of the page.
-    assert stop.value.facts == {"tables_shown": 0, "table_rows_shown": 0, "row_links_shown": 0,
-                                "row_menus_shown": 0, "dialogs_shown": 1}
-    assert "Neu bei uns" not in json.dumps(stop.value.facts)
+    assert stop.value.facts == COUNTS
+
+
+class Hop:
+    """A tab that is off comdirect's site from its Nth read of its address."""
+
+    def __init__(self, page, off_from):
+        self._page, self._reads, self._off = page, 0, off_from
+
+    @property
+    def url(self):
+        self._reads += 1
+        return "https://www.example.org/x" if self._reads >= self._off else self._page.url
+
+    def __getattr__(self, name):
+        return getattr(self._page, name)
+
+
+@pytest.mark.parametrize("off_from", [1, 2, 3, 4, 5])
+def test_a_tab_that_leaves_comdirect_gives_no_counts(open_page, off_from):
+    # Five reads of the address on the way, one for each check and each side of
+    # the two counts. A move at any of them keeps nothing of the destination.
+    page = Hop(open_page(Served(START_PAGE)), off_from)
+    got = site.dialog_block(page)
+    assert got is None or got[2] == {}, (off_from, got)
+    # Nothing is said of the page when it moved before the rows were counted.
+    assert got is None or got[0] == ("dialog_shown" if off_from <= 3 else "no_list_with_notice")
+
+
+def test_a_tab_that_stays_gives_the_counts(open_page):
+    got = site.dialog_block(Hop(open_page(Served(START_PAGE)), 99))
+    assert got == ("no_list_with_notice", site.NO_LIST_WORDS, COUNTS)
+
+
+def test_the_counts_made_off_the_site_are_not_kept(open_page):
+    page = open_page(Served(START_PAGE))
+    page.goto("https://www.example.org/x")
+    assert site.shape_facts(page) == {}
+    assert site._rows_shown(page) is True
 
 
 def test_a_page_with_no_rows_names_what_shape_it_shows(open_page):
@@ -1712,9 +1767,9 @@ def test_a_page_with_no_rows_names_what_shape_it_shows(open_page):
     assert stop.value.facts["tables_shown"] == 1 and stop.value.facts["table_rows_shown"] == 1
 
 
-def test_diagnose_stops_on_a_start_page_as_not_the_postbox_and_on_a_list_as_a_dialog(open_page):
+def test_diagnose_stops_with_no_list_and_a_notice_and_on_a_list_as_a_dialog(open_page):
     guard, words, facts = site.dialog_block(open_page(Served(START_PAGE)))
-    assert guard == "postbox_not_open" and "not the PostBox" in words
+    assert guard == "no_list_with_notice" and words == site.NO_LIST_WORDS
     assert facts["dialogs_shown"] == 1
     list_page = page_html(row("one"), after='<div role="dialog"><p>x</p></div>')
     assert site.dialog_block(open_page(Served(list_page)))[0] == "dialog_shown"
@@ -1728,7 +1783,7 @@ def test_a_dialog_over_a_real_list_still_stops_as_a_dialog(open_page):
 
 def test_the_shape_counts_reach_the_failure_file_as_written():
     from paperpull_core import failure, words
-    facts = {"postbox_not_open": True, "tables_shown": 0, "table_rows_shown": 2,
+    facts = {"no_list_with_notice": True, "tables_shown": 0, "table_rows_shown": 2,
              "row_links_shown": 0, "row_menus_shown": 0, "dialogs_shown": 1}
     assert words.shape_tree(failure._only_safe(facts), words.words_for("comdirect")) == facts
 
@@ -1920,3 +1975,42 @@ def test_a_menu_button_whose_label_says_unread_leaves_a_row_read(open_page):
     page = open_page(Served(page_html(html, row("two"))))
     assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport one",
                                                                   "Finanzreport two"]
+
+
+def _run_on(browser, html, tmp_path, monkeypatch, *args):
+    context = browser.new_context()
+    context.route("**/*", Served(html))
+    page = context.new_page()
+    page.goto(LIST_URL)
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    try:
+        comdirect_docs.main(["--config", str(_config(tmp_path)), *args])
+    finally:
+        context.close()
+
+
+def test_the_no_list_stop_reaches_the_discover_failure_file(browser, tmp_path, monkeypatch,
+                                                            asked):
+    with pytest.raises(run_reporting.ListNotRead):
+        _run_on(browser, START_PAGE, tmp_path, monkeypatch, "--discover")
+    files = list((tmp_path / "out").rglob("*failure*.json"))
+    assert len(files) == 1
+    text = files[0].read_text(encoding="utf-8")
+    extra = json.loads(text)["extra"]
+    assert extra == {"no_list_with_notice": True, **COUNTS}
+    assert "Neu bei uns" not in text and "Willkommen" not in text
+
+
+def test_the_no_list_stop_reaches_both_diagnose_files(browser, tmp_path, monkeypatch, asked):
+    monkeypatch.setattr(site, "detect_security_challenge",
+                        lambda p: pytest.fail("the page's words were read"))
+    _run_on(browser, START_PAGE, tmp_path, monkeypatch, "--diagnose")
+    out = tmp_path / "out"
+    detailed = json.loads(next(out.rglob("diagnose-documents.json")).read_text(encoding="utf-8"))
+    assert detailed["stopped"]["reason"] == "no_list_with_notice"
+    assert detailed["stopped"]["facts"] == {"no_list_with_notice": True, **COUNTS}
+    survey = next(out.rglob("survey-diagnose-*.json")).read_text(encoding="utf-8")
+    assert json.loads(survey)["extra"]["stopped"]["facts"] == {"no_list_with_notice": True,
+                                                              **COUNTS}
+    for text in (json.dumps(detailed), survey):
+        assert "Neu bei uns" not in text and "Willkommen" not in text
