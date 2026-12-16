@@ -9,16 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
-- **Republic Services listens for the payment service's answer in more places, and says how far it got when it stops (#286, thanks @crazyhorse90210).**
+- **Republic Services waits for a late payment answer and says how far it got when it stops (#286, thanks @crazyhorse90210).**
   The run stopped at the first invoice's PDF at an address the app could not
-  match to the invoice. The payment service had answered, but the answer did
-  not count as vouching for the tab. An answer asked for by a frame inside
-  the invoices page or its tab now counts too. It still vouches only when it
-  names the invoice's digits and the tab's exact address. If the run still
-  stops there, the failure file now holds counts of how far each answer got
-  (seen, a 200, readable, with data, same invoice, same address, same address
-  without its query) and where it was asked from (a frame, the tab, elsewhere, or unknown). The address the app asks again is now only ever one of the recorded shape: a PDF only the payment service vouched for is read from the browser's own answer or the run stops. It holds no address, no
-  invoice number and no page text.
+  match to the invoice, though the payment service had answered. An answer
+  asked for by a frame inside the invoices page or its tab now counts, and
+  the run waits up to ten seconds for one that comes late. It still vouches
+  only when it names the invoice's digits and the tab's exact address. After
+  any wait the press is weighed again: one tab, at most one download, one
+  address, still signed in. The PDF is read from the browser's answer once
+  it has finished. When the browser holds none it can read, the app asks
+  that one address once more, follows no redirect and keeps only a whole
+  PDF. If the run still stops, the failure file holds counts of how far each
+  answer got and where it was asked from, and no address, invoice number or
+  page text.
 
 ## [0.78.0] - 2026-12-15
 

@@ -847,12 +847,40 @@ def test_no_payment_answer_is_counted_as_none_heard(payment_press):
 GOOD_ANSWER = {"invoiceNumber": ONE.replace("-", ""), "url": UNFAMILIAR_PDF}
 
 
-def test_an_address_only_the_payment_answer_vouched_for_is_never_asked_by_the_app(payment_press):
+def test_a_vouched_address_the_browser_cannot_read_is_asked_once_and_saved(payment_press):
+    press, client, pdf = payment_press
+    got = press(UNFAMILIAR_PDF, GOOD_ANSWER, inner=True)
+    assert got == pdf
+    assert [(u, kw["max_redirects"]) for u, kw in client.asked] == [(UNFAMILIAR_PDF, 0)]
+
+
+def test_an_address_the_payment_answer_did_not_vouch_for_is_never_asked(payment_press):
     press, client, _ = payment_press
-    with pytest.raises(site.pressing.Stop) as stopped:
-        press(UNFAMILIAR_PDF, GOOD_ANSWER, inner=True)
-    assert stopped.value.reason == "the answer the browser had could not be read"
+    for answer in (None, {"invoiceNumber": TWO, "url": UNFAMILIAR_PDF},
+                   {"invoiceNumber": ONE, "url": UNFAMILIAR_PDF + "&x=1"}):
+        with pytest.raises(site.pressing.Stop):
+            press(UNFAMILIAR_PDF, answer, inner=True)
     assert client.asked == []
+
+
+def test_an_s3_shaped_address_alone_never_reaches_the_request():
+    # The guard and the byte reader both need the vouching passed in.
+    guard = site._exactly(UNFAMILIAR_PDF)
+    assert not guard(UNFAMILIAR_PDF)
+    assert site._exactly(UNFAMILIAR_PDF, True)(UNFAMILIAR_PDF)
+    assert not site._exactly(UNFAMILIAR_PDF, True)(UNFAMILIAR_PDF + "x")
+    assert site._pdf_bytes(_page_with(Client()), UNFAMILIAR_PDF, []) == b""
+
+
+def test_a_redirect_or_a_non_pdf_answer_from_a_vouched_address_gives_nothing(payment_press):
+    press, client, _ = payment_press
+    for answer in ((302, "https://example.test/elsewhere"), (200, b"<html>not a pdf</html>"),
+                   (403, b"")):
+        client.answers[:] = [answer]
+        with pytest.raises(site.pressing.Stop) as stopped:
+            press(UNFAMILIAR_PDF, GOOD_ANSWER, inner=True)
+        assert stopped.value.reason == "the answer the browser had could not be read"
+    assert len(client.asked) == 3 and all(kw["max_redirects"] == 0 for _, kw in client.asked)
 
 
 def test_a_recorded_address_is_still_asked_again_when_the_browsers_answer_is_unreadable(
@@ -950,7 +978,8 @@ def test_an_answer_from_an_unrelated_tab_is_counted_elsewhere_and_never_vouches(
 
 
 def test_every_reason_this_fix_adds_is_written_to_the_failure_file(payment_press, tmp_path):
-    press, _, _ = payment_press
+    press, client, _ = payment_press
+    client.answers[:] = [(404, b"")]
     with pytest.raises(site.pressing.Stop) as stopped:
         press(UNFAMILIAR_PDF, GOOD_ANSWER, inner=True)
     stop = stopped.value
@@ -1025,12 +1054,10 @@ def test_two_downloads_during_the_wait_stop_the_run(payment_press):
     assert client.asked == []
 
 
-def test_the_tabs_own_pdf_answer_that_never_finishes_is_not_read(payment_press):
+def test_the_tabs_own_pdf_answer_that_never_finishes_is_not_read_but_asked_again(payment_press):
     press, client, pdf = payment_press
-    with pytest.raises(site.pressing.Stop) as stopped:
-        press(UNFAMILIAR_PDF, GOOD_ANSWER, own=pdf, own_finishes=False)
-    assert stopped.value.reason == "the answer the browser had could not be read"
-    assert client.asked == []
+    assert press(UNFAMILIAR_PDF, GOOD_ANSWER, own=b"never read", own_finishes=False) == pdf
+    assert [u for u, _ in client.asked] == [UNFAMILIAR_PDF]
 
 
 def test_a_recorded_address_whose_answer_never_finishes_still_falls_back(payment_press):

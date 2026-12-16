@@ -166,7 +166,7 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
             digits = name.split("_")[1] if name.count("_") >= 2 else "0412001234568"
             number = digits[:4] + "-" + digits[4:]
             headers = {"Content-Type": "application/pdf"}
-            if name.startswith("Example_Invoices"):
+            if name.startswith("Example_Invoices") and state.get("shown"):
                 # Shown by the tab, not downloaded, so that the tab's own
                 # answer finishes and its body can be read.
                 headers = {"Content-Type": "text/plain"}
@@ -182,7 +182,8 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
     class Answer:
         def __init__(self, url):
             state["asked"].append(url)
-            digits = url.split("?")[0].split("/")[-1].split("_")[1]
+            name = url.split("?")[0].split("/")[-1]
+            digits = name.split("_")[1] if name.count("_") >= 2 else "0412001234568"
             self.url, self.status = url, 200
             self.data = text_pdf(["Republic Services",
                                   "Invoice %s-%s" % (digits[:4], digits[4:])])
@@ -197,7 +198,8 @@ def _wired(ctx, pg, monkeypatch, attachment=False):
     # The address asked once more is answered here too, since the browser's
     # own request context takes no route and nothing may reach a network.
     # test_the_invoice_list.py drives the real _ask_again with a stand-in.
-    def ask_again(page, url):
+    def ask_again(page, url, vouched=False):
+        state["vouched_ask"] = vouched
         return Answer(url)
     monkeypatch.setattr(site, "_ask_again", ask_again)
 
@@ -423,6 +425,7 @@ def _release_after(tab, ms):
 
 
 def test_a_payment_answer_that_comes_late_still_takes_an_unfamiliar_address(tab):
+    tab.state["shown"] = True
     number = _payment_page(tab, "held", early=True)
     _release_after(tab, 3500)
     data = site.take_invoice(tab, number, "2026-02-15", staged=True)
@@ -438,3 +441,58 @@ def test_a_payment_answer_that_never_comes_stops_and_closes_the_tab(tab, monkeyp
     assert stop.value.reason == "the tab is not at a known pdf address"
     assert stop.value.facts["payment_answer"]["seen"] == 0
     assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
+
+
+def test_a_vouched_pdf_the_browser_downloads_is_asked_once_more_and_saved(tab):
+    # The tester's likely setup: application/pdf, so the tab's own answer is
+    # a download and never reports finished. The payment answer names the
+    # invoice and this exact address, so that one address is asked again.
+    number = _payment_page(tab, "now", early=True)
+    data = site.take_invoice(tab, number, "2026-02-15", staged=True)
+    assert data[:5] == b"%PDF-"
+    assert tab.state["vouched_ask"] is True
+    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
+
+
+def test_an_unvouched_unfamiliar_pdf_is_never_asked_again(tab):
+    import json
+    number = _payment_page(tab, "now", early=True)
+    tab.state["payment_body"] = json.dumps(
+        {"data": {"invoiceNumber": "0412001234569", "url": UNFAMILIAR}})
+    with pytest.raises(pressing.Stop):
+        site.take_invoice(tab, number, "2026-02-15", staged=True)
+    assert "vouched_ask" not in tab.state
+
+
+def test_the_request_context_sends_another_host_none_of_republics_cookies(browser):
+    """What context.request sends to another host, here a local server. The
+    app sets no extra headers on a context, and Playwright sends a context's
+    own extra headers with this request too (measured), so none are set."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append({k.lower(): v for k, v in self.headers.items()})
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    ctx = browser.new_context()
+    try:
+        ctx.add_cookies([{"name": "session", "value": "secret",
+                          "domain": "www.republicservices.com", "path": "/"}])
+        ctx.request.get("http://127.0.0.1:%d/x.pdf" % server.server_address[1], max_redirects=0)
+    finally:
+        ctx.close()
+        server.shutdown()
+    assert len(seen) == 1
+    assert "cookie" not in seen[0]
+    for name in ("authorization", "referer", "origin"):
+        assert name not in seen[0]
+    assert not [n for n in seen[0] if n.startswith("x-")]

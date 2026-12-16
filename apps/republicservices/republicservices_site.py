@@ -40,6 +40,11 @@ RECORDED
     Why is not shown. An answer from a frame inside the page or its tab is
     now counted (a guess, the page held one iframe), and a failure file
     says how far each answer got (_payment_check) and where it came from.
+    An address only the payment answer vouched for is read from the
+    browser's own answer once its request has finished, else asked once
+    more, exactly that address, no redirect followed and only a whole PDF
+    kept (_exactly, _pdf_bytes). Playwright's context request sends the
+    context's cookies for that host only, none of Republic's.
   * The 13 digits are as many as the invoice number's own. That they ARE
     the invoice number without its dash is INFERRED, not shown, since the
     recording masks digits. This app reads them so (PDF_PATH_RE), and an
@@ -913,26 +918,34 @@ def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[d
     }
 
 
-def _exactly(want: str):
-    # The caller has already matched this exact address to the invoice.
+def _exactly(want: str, vouched: bool = False):
+    """Allows only `want`, the one address the caller has matched to the
+    invoice, and that only when it is of the recorded shape or, with
+    `vouched` (this press's payment answer named this invoice and exactly
+    this address), a safe S3 PDF address. An S3-shaped address alone never
+    gets here."""
     def guard(url) -> bool:
-        return isinstance(url, str) and url == want and bool(invoice_of_pdf_url(url))
+        return isinstance(url, str) and url == want and (
+            bool(invoice_of_pdf_url(url)) or (vouched and _vouched_pdf_url(url)))
     return guard
 
 
-def _ask_again(page, url: str):
+def _ask_again(page, url: str, vouched: bool = False):
     """That exact address asked once more through the browser's own
-    request context, with no redirect followed."""
-    return redirects.get(page.context.request, url, _exactly(url), hops=0, timeout=60000)
+    request context, with no redirect followed (hops=0)."""
+    return redirects.get(page.context.request, url, _exactly(url, vouched), hops=0,
+                         timeout=60000)
 
 
-def _pdf_bytes(page, url: str, heard: list, finished=None) -> bytes:
+def _pdf_bytes(page, url: str, heard: list, finished=None, vouched: bool = False) -> bytes:
     """The PDF at `url`: the body of the tab's own answer when Playwright
     can read it, else that exact address asked once more with no redirect
-    followed (_ask_again), but only for an address of the recorded shape. An
-    address only the payment answer vouched for is never asked by this app,
-    since its bucket may be another customer's: the browser's own answer or
-    nothing. Never the file of a download. b"" when none gives a PDF."""
+    followed (_ask_again), only for an address of the recorded shape or one
+    this press's payment answer vouched for (`vouched`, which the caller
+    sets only after the answer named this invoice and exactly this address).
+    The address is the very one the person's browser already opened in the
+    tab, and only a body that is a whole PDF is kept. Never the file of a
+    download. b"" when none gives a PDF."""
     for r in heard:
         if _status(r) != 200:
             continue
@@ -949,10 +962,10 @@ def _pdf_bytes(page, url: str, heard: list, finished=None) -> bytes:
             body = b""
         if body[:5] == b"%PDF-":
             return body
-    if not invoice_of_pdf_url(url):
+    if not (invoice_of_pdf_url(url) or (vouched and _vouched_pdf_url(url))):
         return b""
     try:
-        resp = _ask_again(page, url)
+        resp = _ask_again(page, url, vouched)
     except Exception as e:
         log.info("asking the invoice's address again failed (%s)", type(e).__name__)
         return b""
@@ -1195,6 +1208,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             return there, recorded
 
         url, recorded_invoice = judge()
+        vouched = False
         if not recorded_invoice:
             # The payment service may answer after the tab has settled.
             # Wait up to the bound, and stop at the first answer that vouches.
@@ -1216,19 +1230,21 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                 raise _stop("The invoice's tab went to more than one address, so nothing was "
                             "taken.", "the tab did not go to one address")
             payment = _payment_check(payment_answers, url, digits, payment_finished)
-            vouched = payment["vouched"]
-            if not (vouched and _vouched_pdf_url(url)):
+            vouched = payment["vouched"] and _vouched_pdf_url(url)
+            if not vouched:
                 raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
                             "nothing was taken.", "the tab is not at a known pdf address",
-                            _pdf_address_facts(url, digits, vouched, payment, payment_heard))
+                            _pdf_address_facts(url, digits, payment["vouched"], payment,
+                                               payment_heard))
         data = _pdf_bytes(page, url, [r for r in list(heard) if (r.url or "") == url],
-                          payment_finished)
+                          payment_finished, vouched)
         if not _close_all(popups):
             raise _stop("The invoice's tab could not be closed, so nothing was taken.",
                         "the tab stayed open")
         if not data and not recorded_invoice:
-            raise _stop("The browser's own copy of the invoice's PDF could not be read, so "
-                        "nothing was taken.", "the answer the browser had could not be read")
+            raise _stop("The invoice's PDF could not be read from the browser or asked for "
+                        "again, so nothing was taken.",
+                        "the answer the browser had could not be read")
         if not data:
             raise _stop("The invoice's address did not give a PDF, so nothing was taken.",
                         "the address held no pdf")
