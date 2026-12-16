@@ -2954,14 +2954,24 @@ async function bwGo() {
 // Named as the Accounts list names an account, its provider, then whoever it is for and its store.
 function pmLabel(r) { const w = whoStoreOf(r); return r.provider + (w.length ? ', ' + w.join(' · ') : ''); }
 // Two accounts that would read alike are told apart by the account's own name in brackets.
+// Built for every account at once: its own label, then with its account, then with its install folder, and
+// at last with its place among those still alike.
+function pmLabels(rows) {
+  const steps = [x => pmLabel(x), x => pmLabel(x) + ' [' + x.account + ']', x => pmLabel(x) + ' [' + x.account + ', ' + x.app + ']'];
+  const alike = (labels, i) => labels.filter(l => l === labels[i]).length > 1;
+  let labels = rows.map(steps[0]);
+  for (const step of steps.slice(1)) labels = labels.map((l, i) => alike(labels, i) ? step(rows[i]) : l);
+  const seen = {};
+  return labels.map((l, i) => { if (!alike(labels, i)) return l; seen[l] = (seen[l] || 0) + 1; return l + ' (' + seen[l] + ')'; });
+}
 function pmWho(r) {
   const rows = ROWS || [];
-  if (rows.filter(x => pmLabel(x) === pmLabel(r)).length < 2) return pmLabel(r);
-  const withId = x => pmLabel(x) + ' [' + x.account + ']';
-  // Still alike, as two installs of one provider are, so the install's folder is named too.
-  return rows.filter(x => withId(x) === withId(r)).length < 2 ? withId(r)
-    : pmLabel(r) + ' [' + r.account + ', ' + r.app + ']';
+  let i = rows.indexOf(r);
+  if (i < 0) i = rows.findIndex(x => keyOf(x) === keyOf(r));
+  return i < 0 ? pmLabel(r) : pmLabels(rows)[i];
 }
+// A menu placed by fitMenu is placed for this window, so a window that changes size closes it.
+window.addEventListener('resize', () => closeMenus());
 function pmShow() { $('pm-steps').hidden = !$('pm-accept').checked; }
 let PM_ROW = null, PM_SHOWING = 0;
 function openPasswordManager(r) {
@@ -3324,14 +3334,23 @@ const DO = {
       const reused = lines.some(l => /already listening on port/i.test(l));
       const tab = lines.some(l => /sign-in page is open in a new tab there/i.test(l));
       // The panel's own short reason, without a pointer to details this dialog does not show.
-      const reason = [o.title, o.say].filter(Boolean).join('. ').split(/(?<=\.)\s+/)
-        .filter(x => x && !/technical details|\bbelow\b|\babove\b|no sign-in window opened/i.test(x)).join(' ');
-      $('pm-signsay').textContent = !o.opened ? ('The sign-in window did not open.' + (reason ? ' ' + reason : ''))
+      const reason = [o.title, o.say].filter(Boolean).join('. ').split(/\.\s+/).map(x => x.replace(/\.$/, ''))
+        .filter(x => x && !/technical details|\bbelow\b|\babove\b|no sign-in window opened/i.test(x))
+        .map(x => x + '.').join(' ');
+      // The launcher's own warning that other configs name this port, whatever the row last said.
+      const shared = lines.some(l => l.trim().startsWith('!!') && l.indexOf('beside this one') >= 0);
+      const warn = shared ? ' Another account is set to sign in on the same port, so its window and this one may be ' +
+        'the same. Check the tabs and the account before you install anything.' : '';
+      if (RUN.code === 'lost') {
+        $('pm-signsay').textContent = 'PaperPull lost contact with the sign-in window. Check whether a window opened before trying again.' + warn;
+        return;
+      }
+      $('pm-signsay').textContent = (!o.opened ? ('The sign-in window did not open.' + (reason ? ' ' + reason : ''))
         : reused && tab ? 'A browser was already open for this sign-in, so the page opened in it. It may belong to ' +
           'another account. Check its tabs and the account it shows before you install anything.'
         : reused ? 'A browser was already open for this sign-in, and PaperPull could not open the page in it. Look ' +
           "in that browser for this account's sign-in page, or close it and try again."
-        : 'The sign-in window opened.';
+        : 'The sign-in window opened.') + warn;
     };
     if (startRun(PM_ROW, 'login', {stay: true, watch: false, onDone: said})) {
       $('pm-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';

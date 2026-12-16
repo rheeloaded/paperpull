@@ -247,7 +247,10 @@ def test_the_wording_is_a_guide_not_a_lock(panel):
     _accept(panel)
     text = " ".join(_state(panel)["stepsText"].split())
     assert "Make sure you are signing in to the account named above, then press Open sign-in window here." in text, text
-    assert "the extension stays in the old browser's window" in text, text
+    assert "Remove the extension from the browser window you installed it in before you change this account's " \
+        "sign-in browser. If you already changed it, open that browser's profile for this account to remove it, " \
+        "or ask for help." in text, text
+    assert "switch back" not in text, text
     assert "Do not run Get new documents until you have checked, after signing in, that the provider shows the " \
         "account you meant." in text, text
     assert "Check that the window shows this account's sign-in and no tabs from another account. If it does " \
@@ -404,3 +407,50 @@ def test_a_launch_that_failed_says_so_plainly_and_points_to_nothing_unseen(panel
     assert "PaperPull could not open a browser for Chase." in said and "Nothing was lost." in said, said
     # A window that did not open is not called a reused browser either.
     assert "already open" not in said, said
+
+
+def test_no_script_uses_a_regex_lookbehind():
+    """Older Safari and WebKit builds refuse the whole script on one, so none comes back."""
+    static = Path(__file__).resolve().parents[1] / "static"
+    found = [(p.name, n) for p in sorted(static.glob("*.js"))
+             for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+             if "(?<=" in line or "(?<!" in line]
+    assert found == [], found
+
+
+def test_the_launchers_shared_port_warning_is_shown_whatever_the_row_says(panel):
+    _capture_start(panel)
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    panel.click("#pm-signin")
+    panel.evaluate("""() => { RUN.outcome = {opened: true};
+        RUN.lines = ['!! Another config beside this one names port 9300 too.', 'Opened a sign-in browser.'];
+        window.asked[0][1].onDone(); }""")
+    said = panel.evaluate("document.getElementById('pm-signsay').textContent")
+    assert said.startswith("The sign-in window opened.") and "Another account is set to sign in on the same port" in said, said
+    assert ROW.get("shared_port") is None
+
+
+def test_a_stream_that_ends_before_done_says_contact_was_lost(panel):
+    _capture_start(panel)
+    panel.evaluate("() => openPasswordManager(ROWS[0])")
+    _accept(panel)
+    panel.click("#pm-signin")
+    panel.evaluate("() => { RUN.code = 'lost'; RUN.outcome = {opened: false, title: 'Lost touch with this run', say: 'x below'}; RUN.lines = []; window.asked[0][1].onDone(); }")
+    assert panel.evaluate("document.getElementById('pm-signsay').textContent") == \
+        "PaperPull lost contact with the sign-in window. Check whether a window opened before trying again."
+
+
+def test_labels_still_alike_get_a_position_number(panel):
+    got = panel.evaluate("""() => { const base = Object.assign({}, ROWS[0], {provider: 'Fidelity', owner: 'Sam', account: 'joint', app: 'Fidelity'});
+        ROWS = [Object.assign({}, base), Object.assign({}, base), Object.assign({}, base, {account: 'solo'})];
+        return ROWS.map(pmWho); }""")
+    assert got == ["Fidelity, Sam [joint, Fidelity] (1)", "Fidelity, Sam [joint, Fidelity] (2)", "Fidelity, Sam [solo]"], got
+    assert len(set(got)) == 3
+
+
+def test_a_window_that_changes_size_closes_the_more_menu(panel):
+    _menu(panel, 0)
+    assert panel.evaluate("document.querySelector('.menu') !== null")
+    panel.set_viewport_size({"width": 600, "height": 500})
+    panel.wait_for_function("() => document.querySelector('.menu') === null")
