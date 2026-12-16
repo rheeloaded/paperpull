@@ -1173,7 +1173,7 @@ class _Guard:
     def _answered(self, event) -> None:
         """One document the tab was answered with, held by the browser until
         this lets it go on or aborts it."""
-        ask, params = "Fetch.continueRequest", {"requestId": event["requestId"]}
+        held, redirected = {"requestId": event["requestId"]}, False
         if event.get("frameId") == self._main:
             self._waiting = False
             if event.get("responseErrorReason"):
@@ -1183,9 +1183,12 @@ class _Guard:
                 # Where it points is not read, since the tab is never sent on
                 # and nothing is asked of wherever it was.
                 self.stopped.append("reload_redirected")
-                ask, params["errorReason"] = "Fetch.failRequest", "Aborted"
+                redirected = True
         try:
-            self._session.send(ask, params)
+            if redirected:
+                self._session.send("Fetch.failRequest", {**held, "errorReason": "Aborted"})
+            else:
+                self._session.send("Fetch.continueRequest", held)
         except Exception:
             # Not let go, so the load never ends and the run stops on that.
             log.info("the held answer could not be let go")
