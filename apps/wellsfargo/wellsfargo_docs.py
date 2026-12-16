@@ -107,6 +107,10 @@ class Document:
         # of this date and kind. More than one cannot be told apart, and the
         # download refuses it even when it can only see one of them.
         self.rows = kw.get("rows", 1)
+        # The statement time period of the page discovery last found the
+        # document in. The download chooses it before looking for the row.
+        # It is not part of the key.
+        self.listed_in = kw.get("listed_in", "")
 
     @property
     def key(self) -> str:
@@ -473,7 +477,8 @@ class App:
             summary = f"{summary} - {account}"
         doc = Document(title=title, category=category, summary=summary,
                        date=date, confidence=confidence, source_url=source_url,
-                       rows=rows, account=account)
+                       rows=rows, account=account,
+                       listed_in=getattr(r, "period", "") or "")
         # What this listing listed, for drop_unaccounted.
         if isinstance(getattr(self, "_listed", None), list):
             self._listed.append(doc)
@@ -484,7 +489,8 @@ class App:
             return 1
         # refresh which page the doc's download link lives on, and how many
         # rows it was found in this time
-        self.discovery.update(doc.key, {"source_url": source_url, "rows": rows}, save=False)
+        self.discovery.update(doc.key, {"source_url": source_url, "rows": rows,
+                                        "listed_in": doc.listed_in}, save=False)
         return 0
 
     def cmd_discover(self, quiet: bool = False) -> int:
@@ -646,7 +652,8 @@ class App:
         try:
             saved = site.download_bill(page, self._dl_dir, doc.date, out_path,
                                        title=doc.title, trace=trace, rows=doc.rows,
-                                       account=doc.account, only=only)
+                                       account=doc.account, only=only,
+                                       period=getattr(doc, "listed_in", ""))
         except site.PickerMoved:
             # Nothing was taken. The document waits for the next run, and the
             # run stops, since a picker that moved by itself makes every next

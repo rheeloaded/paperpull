@@ -1306,6 +1306,8 @@ _PERIOD_PICKER = '[id="dropdown-time.period"]'
 _PERIOD_NAME_RE = re.compile(r"(Recent statements|(?:19|20)[0-9]{2})(?:\s*Selected)?", re.I)
 _PERIOD_PICKER_RE = re.compile(
     r"For\s+time\s+period\s+(Recent statements|(?:19|20)[0-9]{2})", re.I)
+_SPINNER = '[class*="WorkingOverlay__spinner"]:visible'
+_RECENT = "Recent statements"
 
 
 def _period_error(reason: str) -> pressing.Stop:
@@ -1320,17 +1322,31 @@ def _period_name(text: str) -> str:
     match = _PERIOD_NAME_RE.fullmatch(name) if _passes_control_guards(name) else None
     if not match:
         raise _period_error("the time period option is not a statement period")
-    return "Recent statements" if match[1].lower() == "recent statements" else match[1]
+    return _RECENT if match[1].lower() == "recent statements" else match[1]
+
+
+# Every name a control of the picker answers to: its own aria-label, the
+# text of what aria-labelledby points at, its visible text and its title.
+_LABELS_JS = """(el) => {
+  const named = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
+    .map(id => { const n = el.ownerDocument.getElementById(id); return n ? (n.textContent || '') : ''; })
+    .join(' ');
+  return [el.getAttribute('aria-label') || '', named, el.innerText || '',
+          el.getAttribute('title') || ''];
+}"""
+
+
+def _labels(el) -> list:
+    got = el.evaluate(_LABELS_JS, timeout=_READ_MS)
+    return [" ".join(str(part or "").split()) for part in got]
 
 
 def _period_shown(box) -> str:
-    labels = [box.get_attribute("aria-label", timeout=_READ_MS) or "",
-              box.inner_text(timeout=_READ_MS) or "",
-              box.get_attribute("title", timeout=_READ_MS) or ""]
-    name = " ".join((labels[0] or labels[1]).split())
+    labels = _labels(box)
+    name = labels[0] or labels[2]
     match = _PERIOD_PICKER_RE.fullmatch(name)
-    if box.get_attribute("role") != "combobox" or \
-            box.get_attribute("aria-expanded") != "false" or \
+    if box.get_attribute("role", timeout=_READ_MS) != "combobox" or \
+            box.get_attribute("aria-expanded", timeout=_READ_MS) != "false" or \
             any(_refused(label) for label in labels) or \
             not _passes_control_guards(name) or not match:
         raise _period_error("the statement time period picker could not be verified")
@@ -1338,12 +1354,124 @@ def _period_shown(box) -> str:
 
 
 def _period_option(entry) -> str:
-    labels = [entry.get_attribute("aria-label", timeout=_READ_MS) or "",
-              entry.inner_text(timeout=_READ_MS) or "",
-              entry.get_attribute("title", timeout=_READ_MS) or ""]
+    """The period an option names. Its aria-label, the words aria-labelledby
+    points at and its visible text must each pass both guards and every one
+    that is there must name the same period."""
+    labels = _labels(entry)
     if any(_refused(label) for label in labels):
         raise _period_error("the statement time period option names a forbidden action")
-    return _period_name(labels[0] or labels[1])
+    named = {_period_name(label) for label in labels[:3] if label}
+    if len(named) != 1:
+        raise _period_error("the statement time period option does not name one period")
+    return named.pop()
+
+
+# What one press of a period control may do. A button of a form that is not
+# typed a plain button, or an input that submits, sends the form. A link
+# goes to its address. Neither is read from the page's own words.
+_PRESS_JS = """(el) => {
+  const part = el.closest('button, input');
+  let submits = !!el.closest('[formaction]');
+  if (part) {
+    const type = (part.getAttribute('type') || '').toLowerCase();
+    if (part.tagName.toLowerCase() === 'input') {
+      submits = submits || ['submit', 'image', 'reset'].includes(type);
+    } else {
+      submits = submits || (type !== 'button' && !!part.form);
+    }
+  }
+  const link = el.closest('a[href], area[href]');
+  return {submits: submits, href: link ? link.href : null};
+}"""
+
+
+def _press_is_safe(el) -> None:
+    """Stop unless pressing `el` can neither submit a form nor lead off
+    Wells Fargo's own hosts. A control that cannot be read is refused."""
+    try:
+        seen = el.evaluate(_PRESS_JS, timeout=_READ_MS) or {}
+    except Exception as exc:
+        raise _period_error("a statement time period control could not be checked") from exc
+    if seen.get("submits"):
+        raise _period_error("a statement time period control would send a form")
+    if seen.get("href") is not None and not is_safe_url(str(seen["href"])):
+        raise _period_error("a statement time period control leads away from Wells Fargo")
+
+
+# What a page may still load from another host while a period is chosen,
+# since a press never needs them and they cannot send anything the page
+# was not already sending. Every other request must stay on Wells Fargo.
+_PASSIVE_LOADS = frozenset(("Image", "Stylesheet", "Font", "Media", "Script"))
+
+
+class _StaysOnHost:
+    """Holds every request the page makes while a period control is pressed,
+    redirect hops included, until it is known to stay on Wells Fargo's own
+    hosts, and refuses the rest before it is sent. Chromium's Fetch domain
+    pauses each hop of a redirect as a request of its own, which a Playwright
+    route does not (see receipt_pdf._RequestPolicy). A navigation that was
+    refused stops the run when the press is over."""
+
+    def __init__(self, page):
+        self.page = page
+        self.refused = []
+        self._cdp = None
+
+    def _paused(self, event: dict) -> None:
+        url = (event.get("request") or {}).get("url") or ""
+        kind = event.get("resourceType") or ""
+        try:
+            ok = kind in _PASSIVE_LOADS or url.startswith(("data:", "blob:")) or is_safe_url(url)
+        except Exception:
+            ok = False
+        if not ok:
+            self.refused.append(kind)
+        try:
+            if ok:
+                self._cdp.send("Fetch.continueRequest", {"requestId": event["requestId"]})
+            else:
+                self._cdp.send("Fetch.failRequest", {
+                    "requestId": event["requestId"],
+                    "errorReason": "Aborted" if kind == "Document" else "BlockedByClient"})
+        except Exception:
+            pass
+
+    def __enter__(self):
+        try:
+            self._cdp = self.page.context.new_cdp_session(self.page)
+            self._cdp.on("Fetch.requestPaused", self._paused)
+            self._cdp.send("Fetch.enable", {"patterns": [
+                {"urlPattern": "*", "requestStage": "Request"}]})
+        except Exception as exc:
+            self._detach()
+            raise _period_error("the page could not be kept on Wells Fargo") from exc
+        return self
+
+    def _detach(self) -> None:
+        cdp, self._cdp = self._cdp, None
+        for step in ("Fetch.disable",):
+            try:
+                cdp.send(step)
+            except Exception:
+                pass
+        try:
+            cdp.detach()
+        except Exception:
+            pass
+
+    def __exit__(self, kind, error, trace):
+        if self._cdp is not None:
+            self._detach()
+        if self.refused:
+            log.info("a statement time period press asked for %d addresses off Wells Fargo",
+                     len(self.refused))
+            # A page sends beacons and calls of its own to other hosts, which
+            # are held and counted and are no reason to stop. A page the press
+            # was taking somewhere else is.
+            if "Document" in self.refused:
+                raise _period_error("a statement time period press tried to leave Wells Fargo") \
+                    from error
+        return False
 
 
 def _rewards_only(page) -> bool:
@@ -1358,49 +1486,114 @@ def _rewards_only(page) -> bool:
     return message.count() == 1 and message.is_visible() and \
         documents.count() == 1 and documents.evaluate("el => el.childElementCount === 0") and \
         bool(re.fullmatch(
-            r"Go to the Wells Fargo Rewards(?:\u00ae)? website to review your rewards program summary\.",
+            r"Go to the Wells Fargo Rewards(?:®)? website to review your rewards program summary\.",
             " ".join(message.inner_text(timeout=_READ_MS).split()), re.I))
 
 
 def _period_picker(page):
     """The measured statement filter, or None on older pages without it.
-    Wells Fargo removes it while loading an account or a period."""
+    Wells Fargo removes it while loading an account or a period, so None is
+    only given for a completed rewards-only result, or once no spinner shows
+    and neither the filter nor the marker of the layout that has one is on
+    the page on two reads in a row."""
     from playwright.sync_api import Error as PlaywrightError
 
     try:
         box = page.locator(_PERIOD_PICKER)
-        if not box.count() and not page.locator('input[name="select.account.text"]').count():
-            return None
+        quiet = 0
         for _ in range(max(1, _SHOW_MS // 250)):
             count = box.count()
             if count > 1:
                 raise _period_error("more than one statement time period picker was found")
-            loading = page.locator('[class*="WorkingOverlay__spinner"]:visible').count()
-            if count == 0 and not loading and _rewards_only(page):
-                log.info("The selected entry offers only a rewards summary, not statement periods")
-                return None
+            loading = page.locator(_SPINNER).count()
             if count == 1 and box.is_visible() and not loading:
                 _period_shown(box)
                 return box
+            if count == 0 and not loading:
+                if _rewards_only(page):
+                    log.info("The selected entry offers only a rewards summary, not statement periods")
+                    return None
+                if not page.locator('input[name="select.account.text"]').count():
+                    quiet += 1
+                    if quiet >= 2:
+                        return None
+                else:
+                    quiet = 0
+            else:
+                quiet = 0
             page.wait_for_timeout(250)
     except PlaywrightError as exc:
         raise _period_error("the statement time period picker could not be read") from exc
     raise _period_error("the statement time period picker did not finish loading")
 
 
+def _same_element(a, b) -> bool:
+    return bool(a.evaluate("(x, y) => x === y", b.element_handle(timeout=_READ_MS),
+                           timeout=_READ_MS))
+
+
+def _period_listbox(page, box):
+    """The one listbox the statement picker owns, nested in it or named by its
+    aria-controls or aria-owns, or None while it is not drawn. Never a
+    listbox of the page that the picker does not own. More than one is an
+    error, since which one holds the periods cannot be told."""
+    found = []
+    ids = " ".join((box.get_attribute(name, timeout=_READ_MS) or "")
+                   for name in ("aria-controls", "aria-owns")).split()
+    places = [box.locator("[role=listbox]")]
+    for ident in dict.fromkeys(ids):
+        quoted = ident.replace("\\", "").replace('"', "")
+        places.append(page.locator('[id="%s"][role=listbox], [id="%s"] [role=listbox]'
+                                   % (quoted, quoted)))
+    for place in places:
+        for i in range(place.count()):
+            one = place.nth(i)
+            if not any(_same_element(one, seen) for seen in found):
+                found.append(one)
+    if len(found) > 1:
+        raise _period_error("more than one list belongs to the statement time period picker")
+    return found[0] if found else None
+
+
 def _period_options(page, box):
-    """Open only the verified filter and read every option, without
-    granting bare years permission to act as document controls."""
+    """Open only the verified filter and read every option of the list it
+    owns, without granting bare years permission to act as document
+    controls. The list is whole only once no spinner shows and three reads
+    of it, a quarter of a second apart, name the same periods, Recent
+    statements and the period the picker showed among them, and a size the
+    options state, if any, is the number there are."""
     from playwright.sync_api import Error as PlaywrightError
 
     try:
-        _period_shown(box)
-        pressing.click(page, box, css=_PERIOD_PICKER, what="the statement time period picker",
-                       words=_words(), step="read the statement periods")
-        options = _options(page, box)
-        options.first.wait_for(state="visible", timeout=_SHOW_MS)
-        names = [_period_option(options.nth(i)) for i in range(options.count())]
-        if not names or len(set(names)) != len(names):
+        shown = _period_shown(box)
+        _press_is_safe(box)
+        with _StaysOnHost(page):
+            pressing.click(page, box, css=_PERIOD_PICKER, what="the statement time period picker",
+                           words=_words(), step="read the statement periods")
+        listbox, last, same = None, None, 0
+        for _ in range(max(1, _SHOW_MS // 250)):
+            listbox = listbox or _period_listbox(page, box)
+            names = None
+            if listbox is not None and listbox.is_visible() and \
+                    not page.locator(_SPINNER).count():
+                options = listbox.locator("[role=option]")
+                names = [_period_option(options.nth(i)) for i in range(options.count())]
+                sizes = {options.nth(i).get_attribute("aria-setsize", timeout=_READ_MS)
+                         for i in range(len(names))} - {None}
+                # Recent statements alone is what a list shows first while
+                # it draws, so it is whole only when the options say so.
+                # A size they state has to be the number there are.
+                if len(set(names)) != len(names) or (sizes and sizes != {str(len(names))}) \
+                        or (len(names) < 2 and sizes != {"1"}):
+                    names = None
+            same = same + 1 if names and names == last else 0
+            last = names
+            if same >= 2:
+                break
+            page.wait_for_timeout(250)
+        else:
+            raise _period_error("the statement time period options are not shown to be whole")
+        if _RECENT not in names or shown not in names:
             raise _period_error("the statement time period options are empty or repeated")
         return options, names
     except PlaywrightError as exc:
@@ -1430,14 +1623,16 @@ def _choose_period(page, wanted: str, account_box=None, labels=(), account: str 
         entry = options.nth(names.index(wanted))
         if _period_option(entry) != wanted:
             raise _period_error("the statement time period option changed")
+        _press_is_safe(entry)
 
         def is_list(request) -> bool:
             path = urlsplit(request.url).path
             return is_safe_url(request.url) and request.method == "POST" and \
                 "/edocs/documents/statement/list/" in path and \
-                (wanted == "Recent statements" or path.endswith("/period/" + wanted))
+                (wanted == _RECENT or path.endswith("/period/" + wanted))
 
-        with (page.expect_request_finished(is_list, timeout=_SHOW_MS) as finished,
+        with (_StaysOnHost(page),
+              page.expect_request_finished(is_list, timeout=_SHOW_MS) as finished,
               page.expect_response(lambda response: is_list(response.request),
                                    timeout=_SHOW_MS) as answer):
             pressing.click(page, entry, css="[role=option]", what="a statement time period",
@@ -1504,6 +1699,13 @@ class RawDoc:
     # past the first cannot be told apart from it, so the download refuses
     # the document rather than guess which one it is.
     rows: int = 1
+    # The time period of the page this document was found in, verified when
+    # it was read, "" for a page with no time-period picker. It is where the
+    # download looks for the document, and it is no part of the document's key.
+    period: str = ""
+    # What ties the row to one document of the provider, kept for a second
+    # look at the same date and kind (see _add_documents), never recorded.
+    identity: frozenset = frozenset()
 
 
 class _Found(list):
@@ -2048,7 +2250,7 @@ def _read_account(page, docs: _Found, box, labels, label: str) -> None:
             current = _period_picker(page)
             if current is None or _period_shown(current) != period:
                 raise _period_error("the statement period changed while its list was read")
-        _add_documents(docs, look, label)
+        _add_documents(docs, look, label, period)
     if original:
         _choose_period(page, original, box, labels, expected)
         showed = _unproven(page, box, labels, expected)
@@ -2105,7 +2307,15 @@ def _say_what_was_left(docs: _Found) -> None:
                  shared)
 
 
-def _add_documents(docs: _Found, survey: _Survey, account: str) -> None:
+def _identity_of(controls) -> frozenset:
+    """What ties the controls of one date and kind to a document of the
+    provider: their own addresses, or else their own words, size included."""
+    links = frozenset(c.href for c in controls
+                      if c.href and not c.href.lower().startswith(("javascript", "#")))
+    return links or frozenset("name:" + c.name for c in controls)
+
+
+def _add_documents(docs: _Found, survey: _Survey, account: str, period: str = "") -> None:
     """One account's documents, from a look at its list, one for each date
     and kind, added to `docs` with what would not be read."""
     by_document: dict = {}
@@ -2119,15 +2329,30 @@ def _add_documents(docs: _Found, survey: _Survey, account: str) -> None:
         disp = _human_date(iso)
         kind_title = KIND_TITLES[kind]
         rows = len(_rows_of(controls + _held_as(survey, iso, kind)))
+        identity = _identity_of(controls)
         previous = existing.get((account, iso, kind))
         if previous is not None:
+            # The same document shows in two periods. A date and a kind are
+            # not enough to say so, since a corrected statement shares them
+            # with the original. One view may show more documents than the
+            # other, but the ones both show have to be the same.
+            if not (previous.identity <= identity or identity <= previous.identity):
+                raise _period_error("two different documents share one date in the periods")
+            previous.identity = previous.identity | identity
             previous.rows = max(previous.rows, rows)
             continue
         docs.append(RawDoc(title=f"{kind_title} - {disp}", account=account, date_text=iso,
                            href=first.href if PDF_HREF_RE.search(first.href or "") else "",
                            text=f"Wells Fargo {kind_title} {disp}", row_index=first.index,
-                           kind=kind, rows=rows))
+                           kind=kind, rows=rows, period=period, identity=identity))
 
+
+# The refusals that say the row was not on the page.
+_ABSENT = frozenset((
+    "no control of this date is this kind of document",
+    "the control was not the same when read again",
+    "a document control on the page could not be read",
+))
 
 # Why the download pressed nothing, in the only words that may say so.
 _REFUSALS = (
@@ -2147,7 +2372,11 @@ _REFUSALS = (
 
 def _refuse(trace: Optional[list], why: str, iso: str, survey=(), mine=()) -> None:
     """Write down why nothing was pressed, in fixed words and counts."""
-    log.info("pressed nothing for the document of %s, %s", iso, why)
+    # Never the document's date, which is the person's own. `iso` is kept
+    # for the callers that name it.
+    log.info("pressed nothing, %s (controls %d, unread %d, unsure %d)",
+             why if why in _REFUSALS else "unrecognized", len(survey),
+             int(getattr(survey, "unread", 0)), int(getattr(survey, "unsure", 0)))
     if trace is not None:
         trace.append({"note": "nothing was pressed",
                       "why": why if why in _REFUSALS else "unrecognized",
@@ -2443,7 +2672,7 @@ def _account_shown(page, account: str, iso: str, trace: Optional[list]):
 
 def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
                   trace: Optional[list] = None, rows: int = 1, account: str = "",
-                  only=()) -> bool:
+                  only=(), period: str = "") -> bool:
     """Save the document dated `iso_date` of the kind its `title` names,
     the title discovery wrote, of the account `account` discovery chose in
     the picker, "" for a page of one account. A PDF link on the row is
@@ -2462,34 +2691,43 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     account once its list is expanded, and again just before its link is
     fetched and before its control is pressed, or nothing is taken and the
     run stops, since a picker that moved by itself makes every next press
-    suspect (#221). A statement's year is chosen in the time-period picker
-    when present, and that year must still show at every account check
-    before the PDF is taken."""
+    suspect (#221). `period` is the time period discovery found the document
+    in, a statement's year when a record has none. It is chosen in the
+    time-period picker when there is one, and must still show at every
+    account check before the PDF is taken. When the document is not in it
+    any more, the run stops before anything is recorded for the document."""
     if only and account_tail(account) not in only:
         _refuse(trace, "the document account is not in the settings", iso_date)
         return False
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if not goto_documents(page):
-        log.info("could not open the documents page for %s", iso_date)
+        log.info("could not open the documents page")
         return False
     shown, box, labels = _account_shown(page, account, iso_date, trace)
     if not shown:
         return False
     _shows_still(page, box, labels, account, iso_date, trace)
-    period = ""
-    if kind_of_title(title) == "statement" and _period_picker(page) is not None:
-        period = iso_date[:4]
-        _choose_period(page, period, box, labels, account)
+    if _period_picker(page) is None:
+        period = ""
+    else:
+        period = period or (iso_date[:4] if kind_of_title(title) == "statement" else "")
+        if period:
+            _choose_period(page, period, box, labels, account)
     _shows_still(page, box, labels, account, iso_date, trace, period)
     expand_all(page)
     _shows_still(page, box, labels, account, iso_date, trace, period)
 
-    el, label = _control_for(page, iso_date, kind_of_title(title), trace, rows)
+    proof = trace if trace is not None else []
+    el, label = _control_for(page, iso_date, kind_of_title(title), proof, rows)
     if el is None:
+        # Chosen by its period, a document that is not there again cannot be
+        # told from one that moved, so nothing is recorded for it.
+        if period and proof and proof[-1].get("why") in _ABSENT:
+            raise _period_error("the statement is not in the period it was found in")
         return False
     if not is_safe_control(label):
-        log.info("refusing unsafe control %r for %s", label, iso_date)
+        log.info("refusing an unsafe control")
         return False
 
     try:

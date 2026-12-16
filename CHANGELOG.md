@@ -9,6 +9,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Wells Fargo reads older statements and no longer says "Nothing new" while
+  they remain (#326, thanks @GalmWing for the fix).** On a credit card
+  account the statements page shows Recent statements and hides older ones
+  behind its **For time period** list. Discovery now reads Recent statements
+  and every year the list offers, for each account, and a download chooses
+  the period its statement was found in. A period list that has not
+  finished drawing, a list that is not the picker's own, a control that
+  would send a form or leave Wells Fargo, two different documents of one
+  date, and a statement no longer in its period each stop the run instead
+  of marking the history complete.
+
 ## [0.78.0] - 2026-12-15
 
 Windows builds are signed again, now with PaperPull's new code signing

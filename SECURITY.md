@@ -77,6 +77,14 @@ The `.gitignore` already blocks all of the following. Do not override it.
     medical statement viewer. The medical PDF is kept only when it matches
     the selected statement date. Premium bills are rendered in the core's
     isolated PDF context.
+    Wells Fargo presses, besides its document controls, only the statement
+    time-period picker and the Recent statements or year option of the list
+    it owns. A control that would send a form, or whose link leaves
+    Wells Fargo's own hosts, is refused, and every request the page makes
+    while one is pressed, each redirect hop among them, is held until it is
+    known to stay on those hosts. The checks read a control just before the
+    press, and a page script that swapped the control between that read and
+    the press is not something they can see.
     Hanseatic Bank presses only the Postbox history control and a uniquely
     matched document link. Its downloads must be blobs from its banking
     origin. Any verification is completed by the person in the browser.
