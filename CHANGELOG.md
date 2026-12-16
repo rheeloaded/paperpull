@@ -34,6 +34,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
   asks again after the usual wait, and stops with a plain line only after
   five unreadable answers in a row.
 
+- **comdirect says what it knows when no document list shows (#259, thanks
+  @OberstK).** On 0.77.0 a run begun with a notice on the page and no
+  PostBox list told them a dialog was over the PostBox. It now says that no
+  document list is showing and a notice is on the page, asks them to answer
+  or close the notice and to open the PostBox if it is not open, and does
+  not claim to know which page it is. When a run finds no rows, its failure
+  file also keeps counts of the tables, table rows, document links and menu
+  buttons the page shows, with no text from the page and none if the tab is
+  not on comdirect's site, so a PostBox that is open but drawn differently
+  from the recording can be told from another page. Please run again with
+  the PostBox open in the window and attach any new failure file.
+
 ## [0.78.0] - 2026-12-15
 
 Windows builds are signed again, now with PaperPull's new code signing

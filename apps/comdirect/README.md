@@ -133,6 +133,11 @@ How the app holds to that:
   dialog. A dialog shown anywhere on the page, a sign-in or a code asked
   again say, stops the run, and Diagnose, before anything more of the
   page is read.
+  Where a dialog shows and no document row does, the run says that no
+  document list is showing and a notice is on the page, to answer or close
+  the notice and to open the PostBox if it is not open. It does not say
+  which page it is, and keeps only counts of the tables, rows, links and
+  menu buttons the page shows, and none if the tab is not on comdirect's site.
 - **A list still loading.** The list is read once the page's own
   requests are done, and a page whose requests never settle within five
   seconds stops it. Then reads half a second apart have found the same
