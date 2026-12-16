@@ -47,6 +47,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>Statements</title>
   <input type="hidden" name="select.account.text">
   <span id="spin" class="WorkingOverlay__spinner___x" style="display:none">Loading</span>
   <form id="pform" action="/edocs/documents/search" method="post"></form>
+  <span id="cap"></span><span id="plab"></span>
   <div id="host"></div>
   <div id="rows" class="StatementsAndDisclosures__statementsAndDisclosuresContainer___x"></div>
   <ul role="listbox" id="other" aria-label="Other filter"><li role="option"
@@ -59,6 +60,7 @@ window.listPosts = []; window.foreignPresses = 0; window.moreDone = {}; window.c
 let current = CFG.start;
 function rows() {
   const box = document.getElementById('rows'); box.innerHTML = '';
+  document.querySelectorAll('.morebtn').forEach(b => b.remove());
   (CFG.rows[current] || []).forEach(r => {
     const div = document.createElement('div'); const a = document.createElement('a');
     a.setAttribute('role', 'link'); a.href = r[2] || ('/edocs/documents/download/' + r[0] + '.pdf');
@@ -66,11 +68,12 @@ function rows() {
   const more = (CFG.more || {})[current];
   if (more && !window.moreDone[current]) {
     const b = document.createElement(more.kind === 'link' ? 'a' : 'button');
-    b.textContent = 'Show more statements';
+    b.textContent = 'Show more statements'; b.className = 'morebtn';
     if (more.kind === 'link') { b.setAttribute('role', 'link'); b.href = more.href || '/edocs/archive-redirect/z'; }
     else b.type = more.kind === 'submit' ? 'submit' : 'button';
     if (more.kind === 'submit') document.getElementById('pform').appendChild(b); else box.appendChild(b);
     b.addEventListener('click', () => { if (more.kind === 'submit') return;
+      if (more.delayed) setTimeout(() => fetch('https://evil.example/x', {mode: 'no-cors'}).catch(() => {}), 600);
       window.moreDone[current] = true; rows(); }); }
   if (window.moreDone[current]) {
     ((CFG.more || {})[current].rows || []).forEach(r => {
@@ -83,7 +86,13 @@ function rows() {
       'There are no statements available for this period.';
     box.appendChild(m); }
 }
-function shown() { document.getElementById('pshown').textContent = 'For time period ' + current; }
+function shown() {
+  const text = 'For time period ' + current;
+  if (CFG.variant === 'extlabel') { document.getElementById('pshown').textContent = current;
+    document.getElementById('plab').textContent = text; }
+  else if (CFG.variant === 'othername') { document.getElementById('pshown').textContent = current; }
+  else document.getElementById('pshown').textContent = text;
+}
 function option(name, disabled) {
   const v = CFG.variant;
   let el;
@@ -106,7 +115,9 @@ function option(name, disabled) {
 function fill(list) {
   list.innerHTML = '';
   if (CFG.variant === 'slow' || CFG.variant === 'late') setTimeout(() => { window.slowDone = true; }, 50);
-  const names = CFG.variant === 'recent_only' ? [CFG.order[0]] : CFG.order;
+  window.opens = (window.opens || 0) + 1;
+  const names = CFG.variant === 'recent_only' ? [CFG.order[0]] :
+    (CFG.variant === 'grows' && window.opens <= 1) ? CFG.order.filter(n => n !== '2029') : CFG.order;
   names.forEach((n, i) => {
     const add = () => list.appendChild(option(n, CFG.disabled === n));
     if (CFG.variant === 'slow' && i > 0 && !window.slowDone) setTimeout(add, 700);
@@ -118,13 +129,19 @@ function build() {
   const form = v === 'submit' || v === 'opener_form' || v === 'wrapper';
   const box = document.createElement(v === 'opener_form' ? 'button' : 'div');
   if (v === 'opener_form') box.type = 'submit';
-  box.setAttribute('role', 'combobox'); box.id = v === 'noid' ? 'period-filter' : 'dropdown-time.period'; box.tabIndex = 0;
+  box.setAttribute('role', 'combobox'); box.id = ['noid', 'extlabel', 'othername'].includes(v) ? 'period-filter' : 'dropdown-time.period'; box.tabIndex = 0;
+  if (v === 'extlabel') box.setAttribute('aria-labelledby', 'plab');
+  if (v === 'covered') { const c = document.createElement('div'); c.id = 'cover';
+    c.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;z-index:99;background:#fff';
+    document.body.appendChild(c); }
+  if (v === 'arrow') { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('width', '10'); s.setAttribute('height', '10'); box.appendChild(s); }
   box.setAttribute('aria-haspopup', 'listbox'); box.setAttribute('aria-expanded', 'false');
   if (CFG.disabled === 'opener') box.setAttribute('aria-disabled', 'true');
   const label = document.createElement('span'); label.id = 'pshown'; box.appendChild(label);
-  if (v === 'pickerchild') { box.style.position = 'relative';
+  if (v === 'pickerchild' || v === 'unnamedkid') { box.style.position = 'relative';
     const kid = document.createElement('button'); kid.type = 'button';
-    kid.setAttribute('aria-label', 'Paperless delivery');
+    if (v === 'pickerchild') kid.setAttribute('aria-label', 'Paperless delivery');
     kid.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;opacity:0.01';
     kid.addEventListener('click', e => { window.childPresses++; e.stopPropagation(); });
     box.appendChild(kid); }
@@ -140,7 +157,7 @@ function build() {
   if (form) host.appendChild(document.getElementById('pform'));
   const open = o => { box.setAttribute('aria-expanded', o ? 'true' : 'false');
     list.style.display = o ? 'block' : 'none'; if (o) fill(list);
-    if (o && CFG.variant === 'delayed') setTimeout(() => fetch('/edocs/archive-redirect/x').catch(() => {}), 400); };
+    if (o && CFG.variant === 'delayed') setTimeout(() => fetch('https://evil.example/x', {mode: 'no-cors'}).catch(() => {}), 400); };
   const choose = async (name) => {
     open(false);
     if (CFG.variant === 'jsnav' && name === '2029') {
@@ -148,7 +165,10 @@ function build() {
     if (CFG.variant === 'opens' && name === '2029') {
       window.open('/edocs/archive-redirect/2029'); return; }
     const path = name === CFG.order[0] ? 'default' : name;
-    if (CFG.variant === 'slowlist') { current = name; shown();
+    if (CFG.variant === 'wrongyear' && name === CFG.order[0]) { current = name; shown();
+      await fetch('/edocs/documents/statement/list/account/a1/period/2030?F=J', {method: 'POST', body: '{}'}); return; }
+    if (CFG.variant === 'slowlist' || CFG.variant === 'caption') { current = name; shown();
+      document.getElementById('cap').textContent = 'Loading ' + name;
       await new Promise(r => setTimeout(r, 9000)); return; }
     document.getElementById('spin').style.display = 'block';
     window.listPosts.push(name);
@@ -809,3 +829,100 @@ def test_paginated_link_off_wells_fargo_is_not_pressed_and_the_year_is_not_read(
     docs = site.collect_download_docs(pg)
     assert fake.offhost == [] and "2030-07-31" not in {d.date_text for d in docs}
     assert site.unproven_periods(docs)[2] >= 1 and urlsplit(pg.url).path == "/edocs/documents"
+
+
+# -- the review of f1a19c57 -----------------------------------------------------------
+
+def test_paginated_refused_show_more_in_the_opening_view_leaves_the_list_not_whole(open_site):
+    fake = Fake(more={RECENT: {"kind": "submit", "rows": [EXTRA_R]}})
+    pg = open_site(fake)
+    docs = site.collect_download_docs(pg)
+    assert fake.submitted == [] and "2031-09-30" in {d.date_text for d in docs}
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_a_covered_picker_is_not_read_and_never_stops_the_run(open_site):
+    pg = open_site(Fake("covered"))
+    docs = site.collect_download_docs(pg)
+    assert [d.date_text for d in docs] == ["2031-09-30"] and site.unproven_periods(docs)[2] >= 1
+
+
+def test_a_failed_return_to_the_opening_view_reloads_the_page_once(open_site, tmp_path, monkeypatch):
+    fake = Fake()
+    pg = open_site(fake)
+    app = _app(tmp_path, pg)
+    _discover(app, pg)
+    doc = _record(app, "2031-09-30")
+    site._choose_period(pg, "2030")                      # the tab is left on a year
+    real, calls = site._show_view, []
+
+    def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise site.PeriodNotRead("the picker did not answer")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(site, "_show_view", fails_once)
+    app.download_one(pg, doc, "r1.pdf")
+    assert app.progress.get(doc.key)["state"] == "Completed" and fake.downloads == ["r1"]
+
+
+def test_a_caption_that_changes_beside_old_rows_does_not_prove_the_view_loaded(open_site):
+    fake = Fake("caption", order=[RECENT, "2031"])
+    docs = site.collect_download_docs(open_site(fake))
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_another_years_answer_never_proves_recent_loaded(open_site):
+    fake = Fake("wrongyear", start="2030")
+    docs = site.collect_download_docs(open_site(fake))
+    assert ("2030-07-31", RECENT) not in {(d.date_text, d.period) for d in docs}
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_a_year_that_shows_up_when_the_menu_is_opened_again_is_surveyed(open_site):
+    docs = site.collect_download_docs(open_site(Fake("grows")))
+    assert "2029" in {d.period for d in docs}
+
+
+def test_a_picker_named_by_aria_labelledby_is_found(open_site):
+    docs = site.collect_download_docs(open_site(Fake("extlabel")))
+    assert sorted({d.period for d in docs}) == ["2029", "2030", RECENT]
+
+
+def test_a_list_of_years_with_another_name_is_not_read_and_not_taken_for_no_picker(open_site):
+    docs = site.collect_download_docs(open_site(Fake("othername")))
+    assert [d.date_text for d in docs] == ["2031-09-30"] and site.unproven_periods(docs)[2] >= 1
+
+
+def test_a_tax_link_does_not_prove_the_statements_of_a_year_loaded(open_site):
+    rows = {**ROWS, "2031": [("t31", "1099-INT 12/31/2031 (22K, PDF)")]}
+    docs = site.collect_download_docs(open_site(Fake(rows=rows, messages={"2031": "No results"})))
+    assert site.unproven_periods(docs)[0] == 1
+
+
+def test_a_blank_document_id_is_no_id(open_site):
+    rows = {RECENT: [("a", STMT, "/edocs/documents/view/a.pdf?docId=")], "2031": [],
+            "2030": [("b", STMT, "/edocs/documents/view/b.pdf?docId=")], "2029": []}
+    docs = site.collect_download_docs(open_site(Fake(rows=rows)))
+    assert site.unproven_periods(docs)[2] >= 1
+
+
+def test_an_unnamed_control_inside_the_picker_is_not_pressed(open_site):
+    pg = open_site(Fake("unnamedkid"))
+    docs = site.collect_download_docs(pg)
+    assert pg.evaluate("window.childPresses") == 0 and site.unproven_periods(docs)[2] >= 1
+
+
+def test_a_plain_arrow_icon_in_the_picker_is_fine(open_site):
+    docs = site.collect_download_docs(open_site(Fake("arrow")))
+    assert sorted({d.period for d in docs}) == ["2029", "2030", RECENT]
+
+
+def test_paginated_year_whose_request_redirects_late_never_leaves_wells_fargo(open_site):
+    fake = Fake(more={"2030": {"kind": "button", "delayed": True, "rows": [EXTRA]}})
+    pg = open_site(fake)
+    docs = site.collect_download_docs(pg)
+    assert fake.offhost == [] and "2030-03-31" in {d.date_text for d in docs}
+
+
