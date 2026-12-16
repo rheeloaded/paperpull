@@ -1733,7 +1733,8 @@ def test_the_readme_says_a_pilot_stops_after_ten_tries():
     {"download": {"method": "GET", "endpoint": "/files/signed"}}, {"endpoint": "/files/signed"},
     {"file": {"downloadURI": "/files/signed"}}, {"downloadaddress": "/files/signed"},
     {"fileAddress": "/in-and-outbox/files/signed"}, {"fileAddress": "files/signed"},
-    {"source": "https://api.aok.de/files/signed"}, {"sources": ["/files/signed"]}])
+    {"source": "https://api.aok.de/files/signed"}, {"sources": ["/files/signed"]},
+    {"source": "attachments/%s?token=abc" % A[1]}])
 def test_an_attachment_that_describes_its_own_download_is_left(extra):
     page = Page(answers=[served_list(entry(1, attachments=[dict(attachment(1), **extra), attachment(2)]))])
     assert [d["id"] for d in site.list_documents(page)] == [A[2]]
@@ -1742,7 +1743,8 @@ def test_an_attachment_that_describes_its_own_download_is_left(extra):
 
 @pytest.mark.parametrize("extra", [{"securityClassification": "CONFIDENTIAL"}, {"download": {}},
                                    {"downloadable": "yes"},
-                                   {"recipient": {"postalAddress": "Musterweg 1"}}])
+                                   {"recipient": {"postalAddress": "Musterweg 1"}},
+                                   {"mediaType": "application/pdf; charset=x"}, {"day": "16/12/2026"}])
 def test_a_key_that_only_holds_such_letters_is_no_address(extra):
     item = dict(attachment(1), **extra)
     assert len(site.list_documents(Page(answers=[served_list(entry(1, attachments=[item]))]))) == 1
@@ -1759,6 +1761,8 @@ def test_a_key_that_only_holds_such_letters_is_no_address(extra):
     "<main><form><p>" + "<input type='text' maxlength='1'>" * 6 + "</p></form></main>",
     "<h1>Wir haben Ihnen eine TAN per SMS geschickt</h1><main><form><p><label>Bestätigungsnummer "
     "<input type='text' maxlength='6'></label></p></form></main>",
+    r"<h1>Wir haben Ihnen eine TAN per SMS geschickt</h1><main><form><p><label>Bestätigungsnummer "
+    r"<input type='text' pattern='\d{3}[.\s\-]?\d{3}'></label></p></form></main>",
 ])
 def test_a_code_prompt_after_a_long_inbox_is_still_a_challenge(html):
     assert _real_page_says(html)
@@ -1826,3 +1830,9 @@ def test_a_settled_partial_answer_stops_and_keeps_its_shape():
     stops(Page(answers=[Resp(LIST_URL, body, status=206)]), "list_not_json")
     facts = site.shape_facts()
     assert facts["list_status"] == 206 and facts["list_body_shape"]["key_content"] == "list"
+
+
+def test_a_refusal_is_told_before_a_partial_answer_when_both_came():
+    body = listing(entry(1, attachments=[attachment(1)]))
+    with pytest.raises(site.SessionExpired):
+        site.list_documents(Page(answers=[Resp(LIST_URL, body, status=206), Resp(LIST_URL, {}, status=403)]))

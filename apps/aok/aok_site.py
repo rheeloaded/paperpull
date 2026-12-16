@@ -340,14 +340,14 @@ _CODE_JS = r"""() => {
   const asks = new RegExp('(^|[^\\p{L}\\p{N}])' + code + '(?![\\p{L}\\p{N}])[^.!?\\n]{0,40}(eingeben|ein)(?![\\p{L}\\p{N}])'
     + '|(geben|gib)[^.!?\\n]{0,60}[^\\p{L}\\p{N}]' + code + '(?![\\p{L}\\p{N}])', 'iu');
   const text = document.body.innerText || '';
-  // Beside a field shaped for a short code the words alone are enough. A pattern with a dot or a
-  // slash in it, or room for ten characters, is a date. In doubt it is a code, since a false
+  // Beside a field shaped for a short code the words alone are enough. A pattern of two, two and
+  // four digits with a dot or a slash, or room for ten characters, is a date. In doubt it is a code, since a false
   // alarm only asks the person to look and a missed one can spoil the code being entered.
   const digits = fields.some(i => ['number', 'tel'].includes((i.getAttribute('type') || '').toLowerCase())
     || ['numeric', 'tel', 'decimal'].includes((i.getAttribute('inputmode') || '').toLowerCase())
     || (i.maxLength >= 4 && i.maxLength <= 8)
     || (/^\^?(\[0-9\]|\\d)/.test(i.getAttribute('pattern') || '')
-        && !/[.\/]/.test(i.getAttribute('pattern'))));
+        && !['{2}', '{4}', '.'].every(p => i.getAttribute('pattern').replace(/\//g, '.').includes(p))));
   if (asks.test(text) || (digits && word.test(text)) || fields.some(i => word.test(named(i)) || word.test(near(i))))
     return 'code word and a field';
   return '';
@@ -999,13 +999,19 @@ def _names_an_address(key) -> bool:
             or ("download" in whole and "address" in whole))
 
 
-def _is_an_address(key, value) -> bool:
+def _is_an_address(value, key="") -> bool:
     """Whether a text is an address whatever its key is called: it starts with
-    a slash or a scheme, or its key says address and it is a path and not the
-    lines of a postal one."""
+    a slash or a scheme, or it holds a slash and no space and is neither a file
+    type, such as application/pdf or any plain pair under a key for types,
+    nor a date."""
     text = value.strip()
-    return bool(re.match(r"/|[a-z][a-z0-9+.-]*://", text, re.I)
-                or ("address" in str(key).lower() and "/" in text and not re.search(r"\s", text)))
+    if re.match(r"/|[a-z][a-z0-9+.-]*://", text, re.I):
+        return True
+    if re.search(r"(type|mime)$", str(key), re.I) and re.fullmatch(r"[\w.+-]+/[\w.+-]+(;.*)?", text):
+        return False
+    return "/" in text and not re.search(r"\s", text) and not re.fullmatch(
+        r"(application|image|text|audio|video|multipart|message|font|model)/[\w.+-]+(;.*)?|[\d/]+",
+        text, re.I)
 
 
 def _looks_like_address(key) -> bool:
@@ -1020,10 +1026,10 @@ def _has_own_address(node, depth: int = 0) -> bool:
     if depth > 6:
         return True
     if isinstance(node, str):
-        return _is_an_address("", node)
+        return _is_an_address(node)
     if isinstance(node, dict):
         for key, value in node.items():
-            if isinstance(value, str) and _is_an_address(key, value):
+            if isinstance(value, str) and _is_an_address(value, key):
                 return True
             if _names_an_address(key) and (value.strip() if isinstance(value, str)
                                            else isinstance(value, (dict, list)) and value):
@@ -1033,7 +1039,7 @@ def _has_own_address(node, depth: int = 0) -> bool:
                         value.strip() if isinstance(value, str) else value)):
                     continue
                 return True
-            if _has_own_address(value, depth + 1):
+            if not isinstance(value, str) and _has_own_address(value, depth + 1):
                 return True
     elif isinstance(node, list):
         return any(_has_own_address(v, depth + 1) for v in node)
@@ -1449,7 +1455,10 @@ def _read_list(page, guard, before: str) -> List[dict]:
     _read_at["list_url"] = answers[-1].url or "" if answers else ""
     if not answers:
         raise _stop("The AOK Postfach made no list call this app knows.", "list_not_found")
-    bodies = [_answer(a) for a in answers]
+    # A refusal is told first, whatever else answered, since signing in again is
+    # what helps then. It always stops, so the order of the bodies is theirs.
+    bodies = [_answer(a) for a in sorted(
+        answers, key=lambda a: getattr(a, "status", 0) not in (401, 403))]
     # What the envelope looked like is kept before anything can stop on it.
     _remember_body(bodies[-1])
     _facts["list_bodies_differ"] = any(b != bodies[0] for b in bodies)
