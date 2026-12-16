@@ -640,7 +640,8 @@ def test_a_wait_at_a_challenge_has_no_document_page_open_underneath(tmp_path, mo
         return ""
 
     monkeypatch.setattr(app_mod.browser_launcher, "ask_or_none", person)
-    app._waiting_for_the_person(page, "x")
+    with app._the_persons_turn(page):
+        app_mod.browser_launcher.ask_or_none("x")
     assert seen == {"url": site.URLS["documents"], "guard": False}
     assert page.events[0] == ("goto", True)       # left the document with the guard on
     assert page.routes                              # and back on after
@@ -922,7 +923,8 @@ def test_a_wait_never_lifts_the_guard_with_a_document_open(tmp_path, monkeypatch
     seen = {}
     monkeypatch.setattr(app_mod.browser_launcher, "ask_or_none",
                         lambda prompt: seen.update(guard=bool(page.routes)) or "")
-    app._waiting_for_the_person(page, "x")
+    with app._the_persons_turn(page):
+        app_mod.browser_launcher.ask_or_none("x")
     assert seen == {"guard": True}
 
 
@@ -1172,3 +1174,25 @@ def test_an_empty_retry_without_headers_never_replaces_records():
     got = site.read_listing(Page([short, listed(PROFILE, "documents", []), listed(PROFILE, "claims", [])]))
     assert len(got["profiles"][0]["documents"]) == 2
     assert got["problems"].get("pages") and got["problems"].get("doubt")
+
+
+# -- the conventions every app keeps -------------------------------------------
+
+def test_why_a_list_was_not_whole_can_be_read_in_a_shared_file():
+    from paperpull_core import words
+    names = app_mod._for_the_file({why: 1 for why in app_mod.LIST_NOTES})
+    assert len(names) == len(app_mod.LIST_NOTES)
+    own = words.words_for("ottonova", site)
+    assert [n for n in names if words.shape(n, own) != n] == []
+
+
+def test_a_discover_on_its_own_ends_with_what_was_not_read(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--discover")
+    ended = []
+    monkeypatch.setattr(app, "page", lambda: Page(lists()))
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_finish_listing", lambda: ended.append(1))
+    app.cmd_discover()
+    assert ended == []
+    app.cmd_discover(alone=True)
+    assert ended == [1]

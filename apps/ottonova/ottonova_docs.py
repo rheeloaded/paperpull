@@ -37,6 +37,7 @@ from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING
                                           after_sign_in, not_signed_in, report_run_result)
 
 import argparse
+import contextlib
 import csv
 import io
 import logging
@@ -160,6 +161,15 @@ def _owner(record) -> str:
         return str(record["profile_id"])
     parts = str(record.get("href") or "").rstrip("/").split("/")
     return parts[-2] if len(parts) > 2 and parts[-1] == record.get("document_id") else ""
+
+
+# These reasons have names a shared file's word filter would mask.
+_IN_THE_FILE = {"doubt": "answered_twice", "slow": "still_loading", "profiles": "one_list_only"}
+
+
+def _for_the_file(problems: dict) -> dict:
+    """Why a list was not whole, under names that come through a shared file."""
+    return {_IN_THE_FILE.get(why, why): n for why, n in problems.items()}
 
 
 class Document:
@@ -399,23 +409,26 @@ class App:
             print(f"\n!! {challenge}")
             print("Stopped. Please resolve it yourself in the browser window.")
             print("I will NOT attempt to bypass any security check.")
-            if self._waiting_for_the_person(
-                    page, "Press Enter once the page looks normal (or Ctrl+C to quit)... ") is None:
-                print("Then run the same command again.")
-                self._keep_tab = True
-                raise SystemExit(0)
+            with self._the_persons_turn(page):
+                if browser_launcher.ask_or_none(
+                        "Press Enter once the page looks normal (or Ctrl+C to quit)... ") is None:
+                    print("Then run the same command again.")
+                    self._keep_tab = True
+                    raise SystemExit(0)
         if site.looks_signed_out(page):
             self.progress.save(backup=True)
             print("\n!! ottonova appears to have signed you out.")
             print("Please sign in again in the open browser window.")
-            if self._waiting_for_the_person(
-                    page, "Press Enter after you are signed in... ") is None:
-                print("Then run the same command again.")
-                self._keep_tab = True
-                raise SystemExit(0)
+            with self._the_persons_turn(page):
+                if browser_launcher.ask_or_none(
+                        "Press Enter after you are signed in... ") is None:
+                    print("Then run the same command again.")
+                    self._keep_tab = True
+                    raise SystemExit(0)
 
-    def _waiting_for_the_person(self, page, prompt: str):
-        """Wait while the person does something in the tab themselves, sign in
+    @contextlib.contextmanager
+    def _the_persons_turn(self, page):
+        """The wait while the person does something in the tab themselves, sign in
         or pass a check. The write guard is off for that wait, since their own
         sign-in is a write the page sends, and it is back on before anything
         else is opened, whether the wait ends by an answer, no console or
@@ -428,7 +441,7 @@ class App:
         else:
             log.warning("a document page could not be left, so the guard stayed on during a wait")
         try:
-            return browser_launcher.ask_or_none(prompt)
+            yield
         finally:
             if left:
                 site.block_writes(page)
@@ -560,7 +573,9 @@ class App:
         self.discovery.update(doc.key, rec, save=False)
         return 1
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, alone: bool = False) -> int:
+        """List what is there. `alone` is a Discover on its own, which ends
+        with what was not read. A run that downloads says it at its end."""
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing). The shared census
         # holds that note to be the first thing a listing does, so a sign-in
@@ -597,6 +612,8 @@ class App:
             dates = sorted(d["date"] for d in raw)
             span = f", {dates[0]} to {dates[-1]}" if dates else ""
             print(f"{len(raw)} settlements on the site{span}, {n_new} not seen before.")
+        if alone:
+            self._finish_listing()
         return n_new
 
     _list_problems: dict = {}
@@ -639,7 +656,7 @@ class App:
         before = self.stats.get("failure_files", 0)
         self.write_failure("read the list", "the documents page gave no whole list", extra={
             "unknown_kinds": self._kind_counts(),
-            "problems": dict(self._list_problems)})
+            "not_whole": _for_the_file(self._list_problems)})
         if self.stats.get("failure_files", 0) > before:
             print("  If it happens again, attach the file above to a new issue.")
         else:
@@ -1099,7 +1116,7 @@ class App:
                 info["list"] = {"profiles": found.get("profiles", 0),
                                 "unrecognized": found.get("unrecognized", 0),
                                 "unknown_kinds": self._kind_counts(),
-                                "problems": dict(found.get("problems") or {})}
+                                "not_whole": _for_the_file(found.get("problems") or {})}
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
                 # report made on a sign-in page reads as one that collected
@@ -1231,8 +1248,7 @@ def main(argv=None):
             app.cmd_login()
         elif args.discover:
             app.stats["mode"] = "discover"
-            app.cmd_discover()
-            app._finish_listing()
+            app.cmd_discover(alone=True)
         elif args.pilot:
             app.cmd_pilot()
         elif args.all:
