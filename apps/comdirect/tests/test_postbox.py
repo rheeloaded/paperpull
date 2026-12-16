@@ -1712,6 +1712,15 @@ def test_a_page_with_no_rows_names_what_shape_it_shows(open_page):
     assert stop.value.facts["tables_shown"] == 1 and stop.value.facts["table_rows_shown"] == 1
 
 
+def test_diagnose_stops_on_a_start_page_as_not_the_postbox_and_on_a_list_as_a_dialog(open_page):
+    guard, words, facts = site.dialog_block(open_page(Served(START_PAGE)))
+    assert guard == "postbox_not_open" and "not the PostBox" in words
+    assert facts["dialogs_shown"] == 1
+    list_page = page_html(row("one"), after='<div role="dialog"><p>x</p></div>')
+    assert site.dialog_block(open_page(Served(list_page)))[0] == "dialog_shown"
+    assert site.dialog_block(open_page(Served(page_html(row("one"))))) is None
+
+
 def test_a_dialog_over_a_real_list_still_stops_as_a_dialog(open_page):
     page = open_page(Served(page_html(row("one"), after='<div role="dialog"><p>x</p></div>')))
     _stops(page, "dialog_shown")

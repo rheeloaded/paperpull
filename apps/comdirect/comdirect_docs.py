@@ -893,18 +893,15 @@ class App:
         try:
             if stopped is not None:
                 raise stopped
-            if site.dialog_shown(page) and not site._rows_shown(page):
+            blocked = site.dialog_block(page)
+            if blocked:
                 # A dialog on a page with no document row is not the PostBox.
-                raise pressing.Stop("read the postbox", "postbox_not_open",
-                                    ["The open comdirect page is not the PostBox."],
-                                    facts={"postbox_not_open": True, **site.shape_facts(page)})
-            if site.dialog_shown(page):
-                # A sign-in or a code asked again shows as one, and nothing
-                # more is read of the page, its words least of all (review
-                # of 04075345).
-                raise pressing.Stop("read the postbox", "dialog_shown",
-                                    ["comdirect shows a dialog. Answer or close it yourself."],
-                                    facts={"dialog_shown": True})
+                # Otherwise a sign-in or a code asked again shows as one, and
+                # nothing more is read of the page, its words least of all
+                # (review of 04075345).
+                guard, message, facts = blocked
+                raise pressing.Stop("read the postbox", guard, [message],
+                                    facts={guard: True, **facts})
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
             # The account holder's name is never written, even where its

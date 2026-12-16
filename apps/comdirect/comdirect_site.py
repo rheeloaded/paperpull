@@ -913,6 +913,18 @@ def _rows_shown(page) -> bool:
         return True
 
 
+def dialog_block(page):
+    """What a dialog on the page stops, as (guard, words, counts), or None
+    when no dialog is shown. With no document row on the page the page is
+    not the PostBox, which it says in place of blaming the dialog (#259)."""
+    if not dialog_shown(page):
+        return None
+    if not _rows_shown(page):
+        return ("postbox_not_open", "The open comdirect page is not the PostBox.",
+                shape_facts(page))
+    return ("dialog_shown", "comdirect shows a dialog. Answer or close it yourself.", {})
+
+
 def is_postbox(page) -> bool:
     """A signed-in tab on kunde.comdirect.de that shows document rows."""
     try:
