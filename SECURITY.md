@@ -149,6 +149,29 @@ The `.gitignore` already blocks all of the following. Do not override it.
     person's documents on its own host. Its sign-in may land on
     `www.comdirect.de` as well, the only other host it takes, and a page the
     sign-in redirect leaves for anywhere else is not used.
+    AOK presses nothing. It loads the person's own Postfach tab again, at
+    the address it is on and only when that address is a Postfach page on
+    `meine.aok.de`. While the list is read it holds that tab's own page
+    navigations to plain GETs on `meine.aok.de` or `api.aok.de` with no
+    redirect, and takes nothing once the tab is anywhere but where it began.
+    What the page does inside itself, its frames, background calls and later
+    timers, is the page's own traffic, as it is without PaperPull, and is
+    not controlled. The app's own requests are what it keeps to the two
+    hosts. It listens to the one list call that page makes on
+    `api.aok.de` and takes the list only when that answer says it is whole,
+    which needs every key of the answer and of its paging object to be one
+    it knows, and no list call that started to be left unanswered. It never
+    opens a message, since AOK may mark one read when it is. It asks
+    `api.aok.de` with the window's cookies for each PDF only, at an address
+    it builds itself from a UUID, `https` on `api.aok.de` exactly with no
+    user, port or query, following no redirect, and only while the tab still
+    shows the exact address the list was read at. The answer is kept only as
+    a whole PDF, never over a file already there, with the same limits on its
+    size as comdirect's. When no AOK tab of the person's is open, Login sends
+    the tab the run opened itself to Meine AOK's sign-in page. That is the
+    site's own navigation, made the same way by every app's Login, and
+    where its redirects lead is the site's own. AOK's own pages are trusted,
+    and whether `api.aok.de` accepts the window's cookies is unverified.
     Besides those,
     an app may press a control it finds by a selector or by words written
     in the app, such as a session dialog's "Continue session", an

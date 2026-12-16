@@ -147,10 +147,10 @@ def test_a_control_that_names_no_document_is_refused(name):
     assert not site.is_safe_control(name)
 
 
-def test_only_meine_aok_de_and_its_subdomains_are_allowed():
+def test_only_the_two_hosts_the_recording_shows_are_allowed_here():
     assert site.is_safe_url("https://meine.aok.de/")
     assert site.is_safe_url("https://meine.aok.de/postfach")
-    assert site.is_safe_url("https://login.meine.aok.de/")
+    assert not site.is_safe_url("https://login.meine.aok.de/")
     assert not site.is_safe_url("http://meine.aok.de/")      # not https
     # The regional AOKs' public pages, under aok.de but not Meine AOK
     assert not site.is_safe_url("https://www.aok.de/")
