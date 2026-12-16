@@ -574,8 +574,8 @@ class App:
         return 1
 
     def cmd_discover(self, quiet: bool = False, alone: bool = False) -> int:
-        """List what is there. `alone` is a Discover on its own, which ends
-        with what was not read. A run that downloads says it at its end."""
+        # `alone` is a Discover on its own, which ends with what was not read.
+        # A run that downloads says it at its end.
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing). The shared census
         # holds that note to be the first thing a listing does, so a sign-in
