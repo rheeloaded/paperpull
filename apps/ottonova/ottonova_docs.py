@@ -107,7 +107,7 @@ class Document:
 
     def __init__(self, title="", category="", summary="", date="", period="",
                  href="", row_index=-1, confidence="", account="",
-                 date_text="", document_id="", occurrence=0, order_number="",
+                 date_text="", document_id="", order_number="",
                  kind_words="", profile_id="", claims=None, **kw):
         self.title = title
         self.account = account
@@ -121,7 +121,6 @@ class Document:
         self.kind_words = kind_words        # settlement, correction or cancellation
         self.profile_id = profile_id
         self.claims = claims or []
-        self.occurrence = occurrence    # nth document with this title, date and account
         # Sticky "was successfully downloaded at least once" marker. Once set,
         # the document is never re-downloaded even if you delete the PDF (e.g.
         # after importing it into paperless-ngx).
@@ -141,13 +140,14 @@ class Document:
     def key(self) -> str:
         """The site's own id for the document, with the account when a record
         has one. Settlements share their name and often their day, and the
-        number is only inside the PDF. A record with no id is told apart by
-        its date, title and place among them."""
+        number is only inside the PDF, so the id alone tells them apart. A
+        record with no id has no key, and is refused where it is made
+        (site.settlements)."""
+        if not self.document_id:
+            raise ValueError("an ottonova settlement with no id has no key")
         # sanitize_component turns a blank into a word, so a blank is left alone.
         acct = _account_component(sanitize_component(self.account)) if self.account else ""
-        ident = self.document_id or (
-            f"{self.date}:{sanitize_component(self.title)[:60]}:{self.occurrence}")
-        return f"{self.category}:{acct + ':' if acct else ''}{ident}"
+        return f"{self.category}:{acct + ':' if acct else ''}{self.document_id}"
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -260,9 +260,10 @@ class App:
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
+        # The guard first, so not even the tab's first page is opened without it.
+        site.block_writes(self._work_page)
         if not site.is_safe_url(self._work_page.url or ""):
             site.open_sign_in(self._work_page)    # a tab of this run's own, still blank
-        site.block_writes(self._work_page)
         return self._work_page
 
     def close(self):
@@ -487,7 +488,7 @@ class App:
                 continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
-                print(f"  DRY RUN - would save: {filename}")
+                print("  DRY RUN - would save one file.")
                 continue
             # Which document the run is on, so a failure file says how far
             # it got and whether it ever reached a second one.
@@ -568,7 +569,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print("  Saved.")
 
     def _number_the_file(self, doc: Document, out_path: Path) -> Path:
         """Read the settlement's number off its first page and put it in the
@@ -650,32 +651,36 @@ class App:
         self._pilot_report(docs)
 
     def _pilot_report(self, docs: List[Document]):
+        """What the pilot did, in counts and fixed words. No title, id, file
+        name or folder is printed, since the panel's log can be attached to a
+        public issue. The saved files are in the account's own folder."""
         print("\n" + "=" * 70)
         print("PILOT RESULTS - inspect these before approving a full run")
         print("=" * 70)
         problems = []
-        for d in docs:
+        saved = 0
+        for n, d in enumerate(docs, 1):
             rec = self.progress.get(d.key) or {}
             state = rec.get("state", "?")
-            print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
-            print(f"    Title:  {rec.get('title', d.title)[:70]}")
-            print(f"    State:  {state}   [{rec.get('confidence', '')}]")
-            print(f"    PDF:    {rec.get('pdf_filename', '(none)')}"
-                  f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages)")
+            saved += 1 if state == State.COMPLETED.value else 0
+            print(f"\n  Document {n}: {rec.get('date', d.date)}  {rec.get('category', d.category)}")
+            print(f"    State:  {state}")
+            print(f"    PDF:    {rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages")
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
             if saved_copy.tried(self, d.key):
-                problems.append(f"{d.key}: {saved_copy.tried(self, d.key)}")
+                problems.append(f"document {n}: a copy saved before was kept")
             if state != State.COMPLETED.value:
-                problems.append(f"{d.key}: {state} - {rec.get('notes', '')}")
+                problems.append(f"document {n}: {state}")
         print("\n" + "-" * 70)
+        print(f"{saved} of {len(docs)} saved and checked.")
         if problems:
             print("Needs attention:")
             for p in problems:
                 print(f"  ! {p}")
         else:
             print("No problems detected in the pilot.")
-        print(f"\nFiles are in:\n  {self.paths.root}")
+        print("\nThe files are in this account's documents folder.")
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
@@ -697,7 +702,13 @@ class App:
         Nothing is asked of the provider here (#43, #49). A preview unless
         --apply is given."""
         self.stats["mode"] = "rename"
-        renaming.run_for(self, apply_changes=bool(getattr(self.args, "apply", False)))
+        applied = bool(getattr(self.args, "apply", False))
+        # The summary is learned from the saved file's number, so Rename reads
+        # it as it was written down when the file was saved.
+        renaming.run_for(self, apply_changes=applied, as_saved=("summary",))
+        if applied:
+            # The index names each settlement's file, and Rename changed it.
+            self.write_settlement_index()
 
     def cmd_verify(self):
         self.stats["mode"] = "verify"
@@ -713,7 +724,7 @@ class App:
             r = receipt_pdf.validate_pdf(Path(p), self.config["min_pdf_bytes"])
             if not r.ok:
                 bad += 1
-                print(f"  BAD {row.get('PDF Filename', '')}: {r.reason}")
+                print(f"  BAD a saved file: {r.reason}")
             else:
                 row["Verified At"] = now_iso()
         self.index_csv.rewrite(rows)
@@ -835,7 +846,7 @@ class App:
             info["error"] = type(e).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
-        print(f"Wrote {out}")
+        print("Wrote the detailed file to this account's Diagnostics folder.")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")

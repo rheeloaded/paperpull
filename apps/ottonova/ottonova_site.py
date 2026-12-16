@@ -16,9 +16,13 @@ SETTLEMENT_TYPES, the three the site's own "Billing statements" filter shows.
 A claim names the invoice it started from (initiating_document_id) and the
 settlements that answered it (resolution_documents).
 
-SAFETY. Read-only. No function here clicks, types, selects or submits. The
-page's own writes to anything under a profile, a read mark, a feedback answer,
-an upload, are cut off before they leave the browser (block_writes).
+SAFETY. Read-only. No function here clicks, types, selects or submits. Every
+write the page tries to send to ottonova, a read mark, a feedback answer, an
+upload, is cut off before it leaves the browser, bar the one renewal of the
+session the web app needs (block_writes). The guard is installed before the
+tab's first page is opened. A tab sent to another site, by a first address or
+by a redirect on the way, is never read, and nothing the page was answered
+before it left is kept.
 """
 from __future__ import annotations
 
@@ -74,8 +78,9 @@ class ListUnread(ListStopped):
 
 
 def is_safe_url(url: str) -> bool:
-    """True only for an https URL on one of this provider's own hosts."""
-    return _host_allows(url, ALLOWED_HOSTS)
+    """True only for an https URL on one of this provider's own hosts, exactly
+    as listed. A host under one of them is not ottonova's own."""
+    return _host_allows(url, ALLOWED_HOSTS, subdomains=False)
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +251,9 @@ def looks_signed_out(page) -> bool:
         return True
     if not url or any(m in url for m in LOGIN_URL_MARKERS):
         return True
+    if url != "about:blank" and not is_safe_url(url):
+        # A page of another site is never read, and is no signed-in page.
+        return True
     try:
         if page.locator("input[type='password']").count() > 0:
             return True
@@ -258,6 +266,11 @@ def detect_security_challenge(page) -> Optional[str]:
     """Names the code, CAPTCHA or throttling prompt on screen, or None.
     Visible text only, and never a reason to think a session is signed in
     when it finds nothing."""
+    try:
+        if page.url and page.url != "about:blank" and not is_safe_url(page.url):
+            return None     # a page of another site is not read
+    except Exception:
+        return None
     try:
         title = (page.title() or "").lower()
     except Exception:
@@ -291,27 +304,94 @@ def open_sign_in(page) -> bool:
 
 # -- keeping the page read-only --------------------------------------------
 
+# The one write the web app is let make, renewing the session it is already
+# signed in with. Anything else that is not a read is cut off, whatever its
+# address, so a read mark, a feedback answer or an upload cannot be sent by
+# an endpoint this app has never seen.
+_ALLOWED_WRITES = frozenset({("POST", "/api/auth/token/refresh")})
+
+
 def _is_write(method: str, url: str) -> bool:
-    """A request that changes something of the person's: anything but a read
-    to an address under a profile. Signing in and renewing the session have
-    no profile in their address and pass."""
-    path = urlsplit(url or "").path
-    return (method or "").upper() not in _READS and "/api/" in path and "/profiles/" in path
+    """A request to ottonova that changes something: anything but a read,
+    bar the session's own renewal."""
+    method = (method or "").upper()
+    if method in _READS:
+        return False
+    if not is_safe_url(url):
+        # Not ottonova's. Nothing of the person's account is in it.
+        return False
+    return (method, urlsplit(url or "").path.rstrip("/")) not in _ALLOWED_WRITES
 
 
-def _refuse_writes(route) -> None:
-    request = route.request
-    if _is_write(request.method, request.url):
-        log.info("Stopped a %s the page tried to send", request.method)
-        route.abort()
-    else:
-        route.continue_()
+def _is_page_move(request, page) -> bool:
+    """Whether the request moves the tab itself to another address, which no
+    other request does."""
+    try:
+        return bool(request.is_navigation_request()) and request.frame == page.main_frame
+    except Exception:
+        return False
+
+
+def _guard(page):
+    def handle(route):
+        request = route.request
+        if _is_write(request.method, request.url):
+            log.info("Stopped a write the page tried to send")
+            route.abort()
+        elif _is_page_move(request, page) and not is_safe_url(request.url):
+            # The first address of a move, never asked. A redirect on the
+            # way is not routed by the browser, so reading refuses a tab
+            # that went through one (Strays).
+            log.info("Stopped the page being sent to another site")
+            route.abort()
+        else:
+            route.fallback()
+    return handle
 
 
 def block_writes(page) -> None:
-    """Cut off the page's own writes while this app drives it. Opening a
-    document can make the page mark it read; it does not get to."""
-    page.route(re.compile(r"^https://(www|app)\.ottonova\.de/api/"), _refuse_writes)
+    """Cut off the page's own writes and its moves to other sites while this
+    app drives it. Opening a document can make the page mark it read; it does
+    not get to. Installed before the first page is opened."""
+    page.route("**/*", _guard(page))
+
+
+class Strays:
+    """Every address the tab was sent to on another site, a redirect's hop
+    included, while a read of the site lasted. The browser does not route a
+    redirect's hop, so this is where one is heard, and a read that heard one
+    keeps nothing it was answered."""
+
+    def __init__(self, page):
+        self._page = page
+        self.hops = 0
+
+    def _heard(self, request):
+        try:
+            if _is_page_move(request, self._page) and not is_safe_url(request.url):
+                self.hops += 1
+        except Exception:
+            self.hops += 1
+
+    def __enter__(self):
+        self._page.on("request", self._heard)
+        return self
+
+    def __exit__(self, *_):
+        try:
+            self._page.remove_listener("request", self._heard)
+        except Exception:
+            pass
+
+    def left(self) -> bool:
+        """True when the tab went to another site, on the way or where it
+        ended, asked without reading the page."""
+        if self.hops:
+            return True
+        try:
+            return not is_safe_url(self._page.url or "")
+        except Exception:
+            return True
 
 
 # -- the list --------------------------------------------------------------
@@ -342,13 +422,22 @@ def _day(created: str) -> str:
 
 
 def settlements(documents: List[dict]) -> List[dict]:
-    """The settlements among the documents the site listed. One with no id or
-    no date the app can read refuses the whole list rather than be left out."""
+    """The settlements among the documents the site listed. One that cannot
+    be told from its record, with no category or type, or with no id or no
+    date the app can read, refuses the whole list rather than be left out."""
     found = []
     for doc in documents:
         if not isinstance(doc, dict):
             raise ListUnread("a listed document was not a record")
-        if doc.get("category") != "from_insurance" or doc.get("type") not in SETTLEMENT_TYPES:
+        category = doc.get("category")
+        if not isinstance(category, str) or not category:
+            raise ListUnread("a listed document had no category")
+        if category != "from_insurance":
+            continue
+        kind = doc.get("type")
+        if not isinstance(kind, str) or not kind:
+            raise ListUnread("a document from the insurer had no type")
+        if kind not in SETTLEMENT_TYPES:
             continue
         ident = str(doc.get("id") or "")
         day = _day(doc.get("created"))
@@ -356,7 +445,7 @@ def settlements(documents: List[dict]) -> List[dict]:
             raise ListUnread("a settlement had no id or date the app could read")
         found.append({"document_id": ident, "date": day,
                       "title": str(doc.get("name") or ""),
-                      "kind_words": SETTLEMENT_TYPES[doc["type"]]})
+                      "kind_words": SETTLEMENT_TYPES[kind]})
     return found
 
 
@@ -367,7 +456,10 @@ def claim_links(claims: List[dict], documents: List[dict]) -> Dict[str, List[dic
     links: Dict[str, List[dict]] = {}
     for claim in claims:
         if not isinstance(claim, dict):
-            continue
+            raise ListUnread("a listed claim was not a record")
+        resolved = claim.get("resolution_documents")
+        if resolved is not None and not isinstance(resolved, list):
+            raise ListUnread("a claim's settlements were not a list")
         detail = claim.get("resolution_document_details") or {}
         invoice = by_id.get(str(claim.get("initiating_document_id") or ""), {})
         entry = {
@@ -380,15 +472,44 @@ def claim_links(claims: List[dict], documents: List[dict]) -> Dict[str, List[dic
             "invoice_title": str(invoice.get("name") or ""),
             "invoice_uploaded": _day(invoice.get("created")),
         }
-        for settlement in claim.get("resolution_documents") or []:
+        for settlement in resolved or []:
             links.setdefault(str(settlement), []).append(entry)
     return links
 
 
+# Answer headers that say there is more than the answer holds. A page of a
+# list names the next one, or a total to count what came against.
+_NEXT_LINK = re.compile(r"""rel\s*=\s*["']?[^"',;]*\bnext\b""", re.I)
+_TOTALS = ("x-total-count", "x-total", "total-count", "x-total-items", "x-total-results")
+_MORE = ("x-next-page", "x-next-cursor", "x-next-token", "next-page-token",
+         "x-has-more", "x-more", "x-pagination", "x-page-count", "x-total-pages")
+
+
+def _whole(headers, count: int) -> bool:
+    """True when nothing in an answer's headers says there is more to the
+    list than the `count` records it holds."""
+    seen = {str(k).lower(): str(v) for k, v in dict(headers or {}).items()}
+    if _NEXT_LINK.search(seen.get("link", "")):
+        return False
+    for name in _TOTALS:
+        if name in seen:
+            try:
+                if int(seen[name].strip()) != count:
+                    return False
+            except ValueError:
+                return False
+    for name in _MORE:
+        if seen.get(name, "").strip().lower() not in ("", "0", "false", "no"):
+            return False
+    return True
+
+
 def read_listing(page, timeout_ms: int = 45000) -> dict:
     """Open the documents page and keep what it was answered. Returns
-    {profile_id, documents, claims}."""
+    {profile_id, documents, claims}. Nothing is returned for a list that may
+    be partial or mixed, or after the tab left the site."""
     seen: Dict[str, object] = {}
+    profiles: Dict[str, set] = {"documents": set(), "claims": set()}
     refused = []
 
     def watch(response):
@@ -401,21 +522,29 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
                 match = pattern.search(parts.path)
                 if match:
                     if response.status == 200:
+                        profiles[name].add(match.group(1))
                         seen[name] = (match.group(1), response)
                     else:
                         refused.append(response.status)
         except Exception:
             pass
 
-    page.on("response", watch)
-    try:
-        page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
-        waited = 0
-        while len(seen) < 2 and waited < timeout_ms:
-            page.wait_for_timeout(250)
-            waited += 250
-    finally:
-        page.remove_listener("response", watch)
+    with Strays(page) as strays:
+        page.on("response", watch)
+        try:
+            page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
+            waited = 0
+            while len(seen) < 2 and waited < timeout_ms and not strays.left():
+                page.wait_for_timeout(250)
+                waited += 250
+        except Exception:
+            if not strays.left():
+                raise
+        finally:
+            page.remove_listener("response", watch)
+        if strays.left():
+            # Nothing it was answered is kept, and the page is not read.
+            raise SessionExpired("the tab was sent to another site")
     if len(seen) < 2:
         # A session that has ended is sent off the documents page.
         here = urlsplit(page.url or "").path
@@ -423,11 +552,18 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
                 or 401 in refused or 403 in refused):
             raise SessionExpired("signed out")
         raise ListUnread("the documents page did not answer with both lists")
+    if len(profiles["documents"]) != 1 or profiles["documents"] != profiles["claims"]:
+        raise ListUnread("the lists were answered for more than one profile")
     profile, documents = seen["documents"]
-    documents = intake.json_of(documents)
-    claims = intake.json_of(seen["claims"][1])
+    claims_answer = seen["claims"][1]
+    documents_answer = documents
+    documents = intake.json_of(documents_answer)
+    claims = intake.json_of(claims_answer)
     if not isinstance(documents, list) or not isinstance(claims, list) or not documents:
         raise ListUnread("the documents page answered with something other than a list")
+    if not (_whole(getattr(documents_answer, "headers", None), len(documents))
+            and _whole(getattr(claims_answer, "headers", None), len(claims))):
+        raise ListUnread("the site says there is more of a list than it answered")
     return {"profile_id": profile, "documents": documents, "claims": claims}
 
 
@@ -469,15 +605,21 @@ def download_document(page, profile_id: str, document_id: str, out_path,
                 and is_safe_url(response.url)
                 and urlsplit(response.url).path.endswith(wanted))
 
-    try:
-        with page.expect_response(is_the_pdf, timeout=timeout_ms) as answer:
-            page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        body = intake.body(answer.value)
-    except Exception as e:
-        if looks_signed_out(page):
-            raise SessionExpired("signed out")
-        log.info("no PDF for a document (%s)", type(e).__name__)
-        return False
+    with Strays(page) as strays:
+        try:
+            with page.expect_response(is_the_pdf, timeout=timeout_ms) as answer:
+                page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            body = None if strays.left() else intake.body(answer.value)
+        except Exception as e:
+            if strays.left():
+                raise SessionExpired("the tab was sent to another site") from None
+            if looks_signed_out(page):
+                raise SessionExpired("signed out")
+            log.info("no PDF for a document (%s)", type(e).__name__)
+            return False
+        if strays.left():
+            # What it was answered before the tab left is not taken.
+            raise SessionExpired("the tab was sent to another site")
     if not body.startswith(b"%PDF"):
         return False
     delivery.place(body, out_path)
@@ -486,34 +628,46 @@ def download_document(page, profile_id: str, document_id: str, out_path,
 
 # ---------------------------------------------------------------------------
 # Diagnose survey. Read-only and on the page the person left open. Nothing
-# is followed, pressed or downloaded, no screenshot is taken, and every word
-# goes through the redactor and then the word list that writes the file.
+# is followed, pressed or downloaded, no screenshot is taken. What it keeps
+# is counts, yes-or-no flags and fixed labels, and no word the page shows:
+# a heading or a control can be a family member's name, and a title, an id
+# or an address can name a document.
 # ---------------------------------------------------------------------------
+_DOCUMENT_PAGE = re.compile(r"/web-app/document/" + _ID + "/" + _ID + r"/?\Z")
+
+
+def _kind_of_page(url: str) -> str:
+    """Which page of the web app this is, in a fixed label."""
+    path = urlsplit(url or "").path.rstrip("/")
+    if _DOCUMENT_PAGE.match(path + "/"):
+        return "one document"
+    if path == "/web-app/document":
+        return "the documents list"
+    if path == "/web-app/timeline":
+        return "the timeline"
+    return "another page of the site"
+
+
 def _page_summary(page) -> dict:
-    out = {"url": "", "title": ""}
+    out = {"on_site": False, "page": "(not on ottonova's site)"}
     try:
         url = page.url or ""
         out["on_site"] = is_safe_url(url)
-        # The path only. A query string or a fragment can carry a session
-        # or an account's id.
-        out["url"] = (redact(re.split(r"[?#]", url, maxsplit=1)[0]) if out["on_site"]
-                      else "(not on www.ottonova.de)")
+        if out["on_site"]:
+            out["page"] = _kind_of_page(url)
     except Exception:
         out["on_site"] = False
     if not out["on_site"]:
         # Nothing is read off a page of another site.
         return out
     try:
-        out["title"] = redact(page.title() or "")
+        out["headings"] = len(page.locator("h1, h2, h3").all_inner_texts())
     except Exception:
-        pass
-    try:
-        heads = page.locator("h1, h2, h3").all_inner_texts()
-        out["headings"] = [redact(h.strip())[:80] for h in heads if h.strip()][:30]
-    except Exception:
-        out["headings"] = []
-    controls = []
+        out["headings"] = 0
+    controls = {}
+    safe = 0
     for role in ("link", "button", "tab", "menuitem"):
+        count = 0
         try:
             loc = page.get_by_role(role)
             for i in range(min(loc.count(), 80)):
@@ -529,11 +683,13 @@ def _page_summary(page) -> dict:
                         text = ""
                 if not text:
                     continue
-                controls.append({"role": role, "text": redact(text)[:60],
-                                 "safe": is_safe_control(text)})
+                count += 1
+                safe += 1 if is_safe_control(text) else 0
         except Exception:
             pass
+        controls[role] = count
     out["controls"] = controls
+    out["safe_controls"] = safe
     try:
         out["password_fields"] = page.locator("input[type='password']").count()
     except Exception:
@@ -543,7 +699,7 @@ def _page_summary(page) -> dict:
 
 def survey(page, dwell_ms: int = 2000) -> dict:
     """What the page the person left open looks like, without following,
-    pressing or downloading anything."""
+    pressing or downloading anything, as counts and fixed labels."""
     report = {"pages": [], "responses": [], "mapped": True}
     try:
         page.wait_for_timeout(dwell_ms)

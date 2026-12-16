@@ -52,9 +52,29 @@ you would open and keeps the answers the page itself receives:
 - the documents page, whose answers list every document and every claim;
 - one page per settlement, whose answer is its PDF.
 
-Nothing is clicked and no request is made by the app. While it drives the tab,
-anything the page tries to write under your profile (a read mark, a feedback
-rating, an upload) is cut off before it leaves the browser.
+Nothing is clicked and no request is made by the app. While it drives the tab:
+
+- every write the page tries to send to ottonova (a read mark, a feedback
+  rating, an upload) is cut off before it leaves the browser, bar the one
+  renewal of your session, and the cut-off is in place before the tab's first
+  page is opened;
+- only `www.ottonova.de` and `app.ottonova.de` are the site's. A host under
+  them is not, and a tab sent to any other site, by its first address or by a
+  redirect on the way, is never read. The run stops as a signed-out session
+  and keeps nothing the page was answered before it left;
+- a list is taken only when it is whole: the site's answer does not say there
+  is a next page or more records than it holds, the documents and the claims
+  are for the same profile, and every document from the insurer says what
+  kind it is. Otherwise nothing is recorded and the run stops.
+
+What Diagnose and the pilot print, and what the panel's log holds, is counts,
+yes-or-no answers and fixed words. No heading, title, name, id or folder of
+yours is written, since a family member's name can be on any page.
+
+One limit: this stops what the page sends through the browser's ordinary
+requests. A script on the page that used a socket it already had open, or a
+service worker, is outside it. The page is ottonova's own, the same one you
+use, so the app trusts its scripts as you do.
 
 ```bash
 python paperpull.py ottonova login

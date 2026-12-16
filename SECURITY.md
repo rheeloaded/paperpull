@@ -173,6 +173,12 @@ The `.gitignore` already blocks all of the following. Do not override it.
     NetBenefits and TSP, run by hand to help repair a provider, may follow up to six
     links whose whole text is a section name it knows, such as Statements or
     Documents, each through `is_safe_control()`.
+  - **ottonova cuts off the page's own writes, within the browser's
+    ordinary requests.** While it drives the tab, every write the page sends
+    to ottonova is aborted but the session's renewal, and a tab sent to
+    another site is never read. A script on ottonova's own page that used an
+    already open socket, or a service worker, is outside that, and the app
+    trusts that page's scripts as the person does when they use it.
   - **Every app has a host allowlist.** A stored or page-supplied URL that
     resolves to any other host is refused before the browser goes there.
     So is an address Python and a browser could read differently, one with

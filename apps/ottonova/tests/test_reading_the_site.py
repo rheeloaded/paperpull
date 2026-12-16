@@ -76,41 +76,69 @@ def test_a_claim_names_the_invoice_behind_a_settlement():
 
 
 class Response:
-    def __init__(self, url, payload=None, body=b"", status=200, method="GET"):
+    def __init__(self, url, payload=None, body=b"", status=200, method="GET", headers=None):
         self.url, self.status = url, status
         self._body = body if payload is None else json.dumps(payload).encode()
-        self.headers = {}
+        self.headers = headers or {}
         self.request = SimpleNamespace(method=method)
 
     def body(self):
         return self._body
 
 
+class Request:
+    """A request the tab made. `main` is a move of the tab itself."""
+
+    def __init__(self, url, main=True, method="GET"):
+        self.url, self.method, self.main = url, method, main
+        self.frame = "main" if main else "frame"
+
+    def is_navigation_request(self):
+        return True
+
+
 class Page:
-    """A tab that answers a navigation with the responses it was given."""
+    """A tab that answers a navigation with the responses it was given. `hops`
+    are the addresses its requests went through on the way, a redirect's
+    included, and `lands` where it ended."""
 
-    def __init__(self, responses, lands=None):
+    main_frame = "main"
+
+    def __init__(self, responses, lands=None, hops=()):
         self.responses, self.lands, self.url = responses, lands, "about:blank"
-        self.watchers, self.went = [], []
+        self.hops = hops
+        self.watchers = {"response": [], "request": []}
+        self.went, self.routes, self.read = [], [], []
 
-    def on(self, _event, fn):
-        self.watchers.append(fn)
+    def on(self, event, fn):
+        self.watchers[event].append(fn)
 
-    def remove_listener(self, _event, fn):
-        self.watchers.remove(fn)
+    def remove_listener(self, event, fn):
+        self.watchers[event].remove(fn)
+
+    def route(self, pattern, fn):
+        self.routes.append((pattern, fn))
 
     def goto(self, url, **_):
         self.went.append(url)
+        for hop in self.hops:
+            for fn in list(self.watchers["request"]):
+                fn(Request(hop))
         self.url = self.lands or url
         for response in self.responses:
-            for fn in list(self.watchers):
+            for fn in list(self.watchers["response"]):
                 fn(response)
 
     def wait_for_timeout(self, _ms):
         pass
 
     def locator(self, _selector):
+        self.read.append(_selector)
         return SimpleNamespace(count=lambda: 0)
+
+    def title(self):
+        self.read.append("title")
+        return ""
 
     @contextmanager
     def expect_response(self, wanted, timeout=None):
@@ -132,7 +160,7 @@ def test_the_list_is_read_from_what_the_page_was_answered():
     found = site.collect_documents(page)
     assert [d["date"] for d in found] == ["2026-03-04", "2026-02-03", "2026-01-02"]
     assert found[-1]["claims"][0]["claim_id"] == ident(100)
-    assert page.went == [site.URLS["documents"]] and not page.watchers
+    assert page.went == [site.URLS["documents"]] and not any(page.watchers.values())
 
 
 def test_a_page_sent_elsewhere_is_a_session_that_ended():
@@ -161,21 +189,72 @@ def test_an_answer_that_is_no_pdf_saves_nothing(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def routed(method, path, url=None, main=False):
+    """What the guard does with a request: "abort", "go" for one let through."""
+    done = []
+    page = Page([])
+    request = Request(url or BASE + path, main=main, method=method)
+    route = SimpleNamespace(request=request, abort=lambda *a: done.append("abort"),
+                            fallback=lambda: done.append("go"),
+                            continue_=lambda: done.append("go"))
+    site.block_writes(page)
+    pattern, handle = page.routes[0]
+    assert pattern == "**/*"
+    handle(route)
+    return done
+
+
 @pytest.mark.parametrize("method,path,blocked", [
     ("GET", f"/api/customer/customer/profiles/{PROFILE}/documents", False),
+    ("OPTIONS", f"/api/customer/customer/profiles/{PROFILE}/documents", False),
     ("PUT", f"/api/customer/customer/profiles/{PROFILE}/documents/x/read", True),
+    ("PATCH", f"/api/customer/documents/{ident(1)}/read", True),
+    ("PATCH", "/api/customer/documents/read-all", True),
     ("POST", f"/api/customer/customer/profiles/{PROFILE}/feedbacks", True),
     ("POST", f"/api/claim/customer/profiles/{PROFILE}/claims", True),
     ("DELETE", f"/api/customer/customer/profiles/{PROFILE}/documents/x", True),
+    ("POST", "/api/customer/anything/new", True),
+    ("POST", "/web-app/document", True),
     ("POST", "/api/auth/token/refresh", False),
+    ("POST", "/api/auth/token/refresh/", False),
+    ("POST", "/api/auth/token/refresh/other", True),
 ])
-def test_the_pages_writes_under_a_profile_are_cut_off(method, path, blocked):
-    done = []
-    route = SimpleNamespace(request=SimpleNamespace(method=method, url=BASE + path),
-                            abort=lambda: done.append("abort"),
-                            continue_=lambda: done.append("go"))
-    site._refuse_writes(route)
-    assert done == ["abort" if blocked else "go"]
+def test_the_pages_writes_to_ottonova_are_cut_off(method, path, blocked):
+    assert routed(method, path) == ["abort" if blocked else "go"]
+
+
+def test_a_write_to_the_apps_other_host_is_cut_off_too():
+    assert routed("PATCH", "", url="https://app.ottonova.de/api/customer/documents/x/read") == ["abort"]
+
+
+def test_the_cut_off_is_in_place_before_the_first_page_is_opened(tmp_path, monkeypatch):
+    """The tab is guarded, and only then sent to the site."""
+    order = []
+    page = Page([])
+    page.route = lambda *a: order.append("route")
+    page.goto = lambda *a, **k: order.append("goto")
+    config = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
+    config.update({"owner": "Dana Example", "output_dir": str(tmp_path / "out")})
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps(config), encoding="utf-8")
+    app = app_mod.App(app_mod.build_parser().parse_args(["--config", str(cfg), "--login"]))
+    app._context = SimpleNamespace(pages=[page], set_default_timeout=lambda *_: None)
+    app._cdp_mode = False
+    monkeypatch.setattr(app_mod.App, "requests", property(lambda self: None))
+    app.page()
+    assert order == ["route", "goto"]
+
+
+@pytest.mark.parametrize("url", [
+    "https://elsewhere.example/sign-in",
+    "https://www.ottonova.de.example/web-app",
+])
+def test_a_move_of_the_tab_to_another_site_is_never_asked(url):
+    assert routed("GET", "", url=url, main=True) == ["abort"]
+
+
+def test_another_sites_requests_the_page_itself_makes_are_left_alone():
+    assert routed("GET", "", url="https://fonts.example/a.woff") == ["go"]
 
 
 @pytest.mark.parametrize("text,number", [
@@ -205,6 +284,14 @@ def test_nothing_that_sends_or_changes_is_a_safe_control(name):
     ("http://www.ottonova.de/web-app/document", False),
     ("https://www.ottonova.de.example/", False),
     ("https://evil.test/www.ottonova.de", False),
+    ("https://app.ottonova.de/web-app/document", True),
+    ("https://other.www.ottonova.de/web-app/document", False),
+    ("https://www.www.ottonova.de/web-app/document", False),
+    ("https://x.app.ottonova.de/web-app/document", False),
+    ("https://ottonova.de/web-app/document", False),
+    ("https://evilwww.ottonova.de/web-app/document", False),
+    ("https://www.ottonova.de.evil.test/web-app/document", False),
+    ("https://notottonova.de/web-app/document", False),
 ])
 def test_only_ottonovas_hosts(url, ok):
     assert site.is_safe_url(url) is ok
