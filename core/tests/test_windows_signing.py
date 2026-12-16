@@ -839,11 +839,12 @@ def test_a_good_status_read_resets_the_count_of_unreadable_ones(tmp_path):
 
 
 def test_unreadable_answers_do_not_carry_a_wait_past_its_limit(tmp_path):
-    reads = windows_sign.WAIT_LIMIT // windows_sign.POLL
-    world = FakeWorld({"status": [{"state": "signing"}] * reads + [b""]})
+    reads = windows_sign.WAIT_LIMIT // windows_sign.POLL  # the last of them has less than a POLL left
+    world = FakeWorld({"status": [{"state": "signing"}] * (reads - 1) + [b"", ConnectionError("timed out")]})
     with pytest.raises(windows_sign.StillWaiting):
         _signing(world, tmp_path).wait_signed(WORDS, {"state": "signing"})
-    assert world.clock <= windows_sign.WAIT_LIMIT + windows_sign.POLL
+    assert world.calls == ["status"] * reads, "nothing is asked after the limit"
+    assert world.clock <= windows_sign.WAIT_LIMIT
 
 
 def test_a_status_answer_that_is_not_text_is_read_again(tmp_path):

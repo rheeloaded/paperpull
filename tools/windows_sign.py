@@ -1011,7 +1011,8 @@ class Signing:
             if isinstance(status, dict):
                 return status
             bad += 1
-            if self.w.now() - started > WAIT_LIMIT:
+            # Asking again after the limit could end in a failure, not a wait.
+            if self.w.now() + POLL - started > WAIT_LIMIT:
                 raise StillWaiting("the signing PC did not finish within two hours. Run this again to go on")
             if bad >= STATUS_BAD_READS:
                 raise Stop("the signing PC's status could not be read, %d times in a row" % bad)
