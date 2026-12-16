@@ -26,13 +26,15 @@ before it left is kept.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from paperpull_core import intake
+from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
@@ -356,6 +358,16 @@ def block_writes(page) -> None:
     page.route("**/*", _guard(page))
 
 
+def lift_writes(page) -> None:
+    """Take the guard off the tab, for the time the person signs in or passes
+    a check in it themselves, which is a write of their own. Put back with
+    block_writes before anything is opened again."""
+    try:
+        page.unroute_all(behavior="ignoreErrors")
+    except Exception:
+        pass
+
+
 class Strays:
     """Every address the tab was sent to on another site, a redirect's hop
     included, while a read of the site lasted. The browser does not route a
@@ -421,23 +433,44 @@ def _day(created: str) -> str:
     return when.date().isoformat()
 
 
-def settlements(documents: List[dict]) -> List[dict]:
+# Types the site files under the insurer's documents that are not
+# settlements, seen on the contributor's account. Any other type is
+# unrecognized, and is counted rather than passed over unseen.
+OUT_OF_SCOPE_TYPES = frozenset({"endorsement.pdf", "promise.pdf"})
+
+# A name that says a document is a settlement whatever type it is filed under.
+_LOOKS_LIKE_A_SETTLEMENT = re.compile(
+    r"abrechnung|leistungs?\w*|settlement|erstattung|korrektur|storno|stornierung", re.I)
+
+
+def settlements(documents: List[dict], report: Optional[dict] = None) -> List[dict]:
     """The settlements among the documents the site listed. One that cannot
     be told from its record, with no category or type, or with no id or no
-    date the app can read, refuses the whole list rather than be left out."""
+    date the app can read, refuses the whole list rather than be left out.
+    So does a document of a type this app does not know that its category or
+    its name says is a settlement. Documents of other types the app does not
+    know are skipped, and counted in `report["unrecognized"]`."""
     found = []
+    unrecognized = 0
     for doc in documents:
         if not isinstance(doc, dict):
             raise ListUnread("a listed document was not a record")
         category = doc.get("category")
         if not isinstance(category, str) or not category:
             raise ListUnread("a listed document had no category")
-        if category != "from_insurance":
-            continue
         kind = doc.get("type")
+        if category != "from_insurance":
+            if kind in SETTLEMENT_TYPES:
+                raise ListUnread("a settlement was filed under another category")
+            continue
         if not isinstance(kind, str) or not kind:
             raise ListUnread("a document from the insurer had no type")
         if kind not in SETTLEMENT_TYPES:
+            if kind in OUT_OF_SCOPE_TYPES:
+                continue
+            if _LOOKS_LIKE_A_SETTLEMENT.search(str(doc.get("name") or "")):
+                raise ListUnread("a document of an unknown type looks like a settlement")
+            unrecognized += 1
             continue
         ident = str(doc.get("id") or "")
         day = _day(doc.get("created"))
@@ -446,6 +479,8 @@ def settlements(documents: List[dict]) -> List[dict]:
         found.append({"document_id": ident, "date": day,
                       "title": str(doc.get("name") or ""),
                       "kind_words": SETTLEMENT_TYPES[kind]})
+    if report is not None:
+        report["unrecognized"] = unrecognized
     return found
 
 
@@ -481,8 +516,35 @@ def claim_links(claims: List[dict], documents: List[dict]) -> Dict[str, List[dic
 # list names the next one, or a total to count what came against.
 _NEXT_LINK = re.compile(r"""rel\s*=\s*["']?[^"',;]*\bnext\b""", re.I)
 _TOTALS = ("x-total-count", "x-total", "total-count", "x-total-items", "x-total-results")
+_PAGE_COUNTS = ("x-total-pages", "x-page-count")
 _MORE = ("x-next-page", "x-next-cursor", "x-next-token", "next-page-token",
-         "x-has-more", "x-more", "x-pagination", "x-page-count", "x-total-pages")
+         "x-has-more", "x-more")
+# A request for another part of a list says so in its query.
+_PAGING = frozenset({"page", "p", "pagenumber", "page_number", "offset", "cursor", "skip",
+                     "start", "after", "before", "from", "limit", "size", "page_size",
+                     "pagesize", "per_page", "perpage", "take", "next", "token"})
+
+
+def _pagination_whole(value: str, count: int) -> bool:
+    """Whether an X-Pagination header, JSON as sites write it, proves the
+    answer is the whole list. Anything it cannot read as that is not."""
+    try:
+        said = whole_json(json.loads(value))
+    except ValueError:
+        return False
+    if not isinstance(said, dict):
+        return False
+    seen = {str(k).lower().replace("_", "").replace("-", ""): v for k, v in said.items()}
+    pages = [seen[k] for k in ("totalpages", "pagecount", "pages") if k in seen]
+    if not pages or any(isinstance(p, bool) or p not in (0, 1) for p in pages):
+        return False
+    for k in ("hasnext", "hasmore", "next", "nextpage", "nextcursor"):
+        if seen.get(k) not in (None, False, 0, "", "0", "false"):
+            return False
+    for k in ("totalcount", "total", "totalitems", "totalresults"):
+        if k in seen and seen[k] != count:
+            return False
+    return True
 
 
 def _whole(headers, count: int) -> bool:
@@ -498,32 +560,52 @@ def _whole(headers, count: int) -> bool:
                     return False
             except ValueError:
                 return False
+    for name in _PAGE_COUNTS:
+        if name in seen:
+            try:
+                # One page, or none for an empty list, is the whole list.
+                if int(seen[name].strip()) not in (0, 1):
+                    return False
+            except ValueError:
+                return False
+    if "x-pagination" in seen and not _pagination_whole(seen["x-pagination"], count):
+        return False
     for name in _MORE:
         if seen.get(name, "").strip().lower() not in ("", "0", "false", "no"):
             return False
     return True
 
 
+def _asks_for_a_part(query: str) -> bool:
+    """Whether a query asks for a page, an offset or a cursor of a list."""
+    return any(k.lower() in _PAGING for k, _ in parse_qsl(query, keep_blank_values=True))
+
+
 def read_listing(page, timeout_ms: int = 45000) -> dict:
     """Open the documents page and keep what it was answered. Returns
     {profile_id, documents, claims}. Nothing is returned for a list that may
-    be partial or mixed, or after the tab left the site."""
-    seen: Dict[str, object] = {}
-    profiles: Dict[str, set] = {"documents": set(), "claims": set()}
+    be partial or mixed, or after the tab left the site. Any further request
+    for a part of a list, or a second answer that differs from the first,
+    makes the list not whole, since the parts are not combined here."""
+    answers: Dict[str, list] = {"documents": [], "claims": []}
     refused = []
+    parted = []
 
     def watch(response):
         try:
             url = response.url
             parts = urlsplit(url)
-            if not is_safe_url(url) or parts.query or response.request.method != "GET":
+            if not is_safe_url(url) or response.request.method != "GET":
                 return
             for name, pattern in (("documents", _DOCUMENTS_PATH), ("claims", _CLAIMS_PATH)):
                 match = pattern.search(parts.path)
                 if match:
-                    if response.status == 200:
-                        profiles[name].add(match.group(1))
-                        seen[name] = (match.group(1), response)
+                    if parts.query and _asks_for_a_part(parts.query):
+                        parted.append(name)
+                    elif parts.query:
+                        return      # asked another way of the same list
+                    elif response.status == 200:
+                        answers[name].append((match.group(1), response))
                     else:
                         refused.append(response.status)
         except Exception:
@@ -534,7 +616,8 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
         try:
             page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=30000)
             waited = 0
-            while len(seen) < 2 and waited < timeout_ms and not strays.left():
+            while (not (answers["documents"] and answers["claims"]) and waited < timeout_ms
+                   and not strays.left()):
                 page.wait_for_timeout(250)
                 waited += 250
         except Exception:
@@ -545,34 +628,39 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
         if strays.left():
             # Nothing it was answered is kept, and the page is not read.
             raise SessionExpired("the tab was sent to another site")
-    if len(seen) < 2:
+    if not (answers["documents"] and answers["claims"]):
         # A session that has ended is sent off the documents page.
         here = urlsplit(page.url or "").path
         if (looks_signed_out(page) or not here.startswith("/web-app/document")
                 or 401 in refused or 403 in refused):
             raise SessionExpired("signed out")
         raise ListUnread("the documents page did not answer with both lists")
+    if parted:
+        raise ListUnread("the page asked for another part of a list")
+    profiles = {name: {p for p, _ in answers[name]} for name in answers}
     if len(profiles["documents"]) != 1 or profiles["documents"] != profiles["claims"]:
         raise ListUnread("the lists were answered for more than one profile")
-    profile, documents = seen["documents"]
-    claims_answer = seen["claims"][1]
-    documents_answer = documents
-    documents = intake.json_of(documents_answer)
-    claims = intake.json_of(claims_answer)
-    if not isinstance(documents, list) or not isinstance(claims, list) or not documents:
+    lists = {}
+    for name in answers:
+        bodies = [intake.json_of(r) for _p, r in answers[name]]
+        if any(not isinstance(b, list) for b in bodies) or any(b != bodies[0] for b in bodies):
+            raise ListUnread("a list was answered with something other than one list")
+        if not _whole(getattr(answers[name][-1][1], "headers", None), len(bodies[0])):
+            raise ListUnread("the site says there is more of a list than it answered")
+        lists[name] = bodies[0]
+    if not lists["documents"]:
         raise ListUnread("the documents page answered with something other than a list")
-    if not (_whole(getattr(documents_answer, "headers", None), len(documents))
-            and _whole(getattr(claims_answer, "headers", None), len(claims))):
-        raise ListUnread("the site says there is more of a list than it answered")
-    return {"profile_id": profile, "documents": documents, "claims": claims}
+    return {"profile_id": next(iter(profiles["documents"])),
+            "documents": lists["documents"], "claims": lists["claims"]}
 
 
-def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
+def collect_documents(page, keep=None, config: Optional[dict] = None,
+                      report: Optional[dict] = None) -> List[dict]:
     """Every settlement the site lists, newest first, with its claims. `keep`
     takes a date and says whether the run wants it."""
     listing = read_listing(page)
     links = claim_links(listing["claims"], listing["documents"])
-    found = settlements(listing["documents"])
+    found = settlements(listing["documents"], report)
     for doc in found:
         doc["profile_id"] = listing["profile_id"]
         doc["claims"] = links.get(doc["document_id"], [])

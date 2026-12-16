@@ -303,18 +303,30 @@ class App:
             print(f"\n!! {challenge}")
             print("Stopped. Please resolve it yourself in the browser window.")
             print("I will NOT attempt to bypass any security check.")
-            if browser_launcher.ask_or_none(
-                    "Press Enter once the page looks normal (or Ctrl+C to quit)... ") is None:
+            if self._waiting_for_the_person(
+                    page, "Press Enter once the page looks normal (or Ctrl+C to quit)... ") is None:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
         if site.looks_signed_out(page):
             self.progress.save(backup=True)
             print("\n!! ottonova appears to have signed you out.")
             print("Please sign in again in the open browser window.")
-            if browser_launcher.ask_or_none(
-                    "Press Enter after you are signed in... ") is None:
+            if self._waiting_for_the_person(
+                    page, "Press Enter after you are signed in... ") is None:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
+
+    def _waiting_for_the_person(self, page, prompt: str):
+        """Wait while the person does something in the tab themselves, sign in
+        or pass a check. The write guard is off for that wait, since their own
+        sign-in is a write the page sends, and it is back on before anything
+        else is opened, whether the wait ends by an answer, no console or
+        Ctrl+C."""
+        site.lift_writes(page)
+        try:
+            return browser_launcher.ask_or_none(prompt)
+        finally:
+            site.block_writes(page)
 
     def cmd_open_browser(self):
         """Open a sign-in window on THIS config's own port and profile."""
@@ -399,18 +411,24 @@ class App:
         listing.started(self)
         page = self.page()
         self.check_session(page)
+        seen = {}
         raw = self._read_site(lambda: site.collect_documents(
-            page, keep=scope.period_filter(self.args, self.config), config=self.config))
+            page, keep=scope.period_filter(self.args, self.config), config=self.config,
+            report=seen))
         n_new = 0
         for d in raw:
             n_new += self._record_document(d)
         self.discovery.save()
+        self.stats["unrecognized_types"] = seen.get("unrecognized", 0)
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
         if not quiet:
             dates = sorted(d["date"] for d in raw)
             span = f", {dates[0]} to {dates[-1]}" if dates else ""
             print(f"{len(raw)} settlements on the site{span}, {n_new} not seen before.")
+            if seen.get("unrecognized"):
+                print(f"{seen['unrecognized']} document(s) of a kind this app does not "
+                      "know were left alone. If one is a settlement, report it.")
         return n_new
 
     def write_settlement_index(self) -> None:
@@ -499,7 +517,7 @@ class App:
                 continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
-                print("  DRY RUN - would save one file.")
+                print(f"  DRY RUN - would save: {filename}")
                 continue
             # Which document the run is on, so a failure file says how far
             # it got and whether it ever reached a second one.
@@ -580,7 +598,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print("  Saved.")
+        print(f"  Saved: {out_path.name}")
 
     def _number_the_file(self, doc: Document, out_path: Path) -> Path:
         """Read the settlement's number off its first page and put it in the
@@ -662,36 +680,32 @@ class App:
         self._pilot_report(docs)
 
     def _pilot_report(self, docs: List[Document]):
-        """What the pilot did, in counts and fixed words. No title, id, file
-        name or folder is printed, since the panel's log can be attached to a
-        public issue. The saved files are in the account's own folder."""
         print("\n" + "=" * 70)
         print("PILOT RESULTS - inspect these before approving a full run")
         print("=" * 70)
         problems = []
-        saved = 0
-        for n, d in enumerate(docs, 1):
+        for d in docs:
             rec = self.progress.get(d.key) or {}
             state = rec.get("state", "?")
-            saved += 1 if state == State.COMPLETED.value else 0
-            print(f"\n  Document {n}: {rec.get('date', d.date)}  {rec.get('category', d.category)}")
-            print(f"    State:  {state}")
-            print(f"    PDF:    {rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages")
+            print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
+            print(f"    Title:  {rec.get('title', d.title)[:70]}")
+            print(f"    State:  {state}   [{rec.get('confidence', '')}]")
+            print(f"    PDF:    {rec.get('pdf_filename', '(none)')}"
+                  f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages)")
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
             if saved_copy.tried(self, d.key):
-                problems.append(f"document {n}: a copy saved before was kept")
+                problems.append(f"{d.key}: {saved_copy.tried(self, d.key)}")
             if state != State.COMPLETED.value:
-                problems.append(f"document {n}: {state}")
+                problems.append(f"{d.key}: {state} - {rec.get('notes', '')}")
         print("\n" + "-" * 70)
-        print(f"{saved} of {len(docs)} saved and checked.")
         if problems:
             print("Needs attention:")
             for p in problems:
                 print(f"  ! {p}")
         else:
             print("No problems detected in the pilot.")
-        print("\nThe files are in this account's documents folder.")
+        print(f"\nFiles are in:\n  {self.paths.root}")
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
@@ -735,7 +749,7 @@ class App:
             r = receipt_pdf.validate_pdf(Path(p), self.config["min_pdf_bytes"])
             if not r.ok:
                 bad += 1
-                print(f"  BAD a saved file: {r.reason}")
+                print(f"  BAD {row.get('PDF Filename', '')}: {r.reason}")
             else:
                 row["Verified At"] = now_iso()
         self.index_csv.rewrite(rows)
@@ -765,6 +779,17 @@ class App:
                                     getattr(site, "FALLBACK", None))
         return self._journal
 
+    def _tab_to_read(self):
+        """The work tab, or None when it is not on ottonova's site. A page of
+        another site is never read for a report."""
+        page = getattr(self, "_work_page", None)
+        try:
+            if page is not None and not site.is_safe_url(page.url or ""):
+                return None
+        except Exception:
+            return None
+        return page
+
     def write_failure(self, step: str, reason: str, text: str = "",
                       postmortem: dict = None, extra: dict = None) -> None:
         """What the page looked like when this went wrong, to a file.
@@ -779,7 +804,7 @@ class App:
             extra["postmortem"] = postmortem
         extra = extra or None
         try:
-            if getattr(self, "_work_page", None) is not None:
+            if self._tab_to_read() is not None:
                 self.journal.checkpoint("when the run gave up")
         except Exception:
             pass
@@ -787,9 +812,9 @@ class App:
             self.paths.diagnostics,
             command=self.stats.get("mode") or "run",
             step=step, reason=reason,
-            page=getattr(self, "_work_page", None),
+            page=self._tab_to_read(),
             selectors=getattr(site, "FALLBACK", None),
-            journal=self._journal,
+            journal=self._journal if self._tab_to_read() is not None else None,
             requests=self._requests,
             provider='ottonova', text=text, extra=extra)
         if not path:
@@ -814,9 +839,9 @@ class App:
         press stopped it."""
         failure.write_survey(
             self.paths.diagnostics,
-            page=getattr(self, "_work_page", None),
+            page=self._tab_to_read(),
             selectors=getattr(site, "FALLBACK", None),
-            journal=self._journal,
+            journal=self._journal if self._tab_to_read() is not None else None,
             requests=self._requests,
             provider='ottonova',
             stopped=stopped or getattr(self, "_diagnose_stopped", None))

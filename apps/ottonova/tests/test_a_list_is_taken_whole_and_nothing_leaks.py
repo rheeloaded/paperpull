@@ -204,20 +204,49 @@ def test_diagnose_writes_and_prints_no_name(tmp_path, monkeypatch, capsys):
             assert word not in text, word
 
 
-def test_the_pilot_report_names_no_title_id_or_folder(tmp_path, capsys):
+def test_the_pilot_report_shows_the_persons_own_titles_and_files(tmp_path, capsys):
+    """On their own screen, as every app's does."""
     app = make_app(tmp_path, "--pilot")
     one = app_mod.Document(category="Statement", summary="Statement 2026-001",
-                           title="Leistungsabrechnung Bill", date="2026-01-02",
-                           document_id=ident(1), profile_id=PROFILE, notes="Bill May")
-    app.progress.update(one.key, dict(one.to_dict(), state="Failed",
-                                      pdf_filename="2026_01_02-Bill May.pdf"), save=False)
-    two = app_mod.Document(category="Statement", date="2026-01-03", document_id=ident(2))
-    app._pilot_report([one, two])
+                           title="Leistungsabrechnung", date="2026-01-02",
+                           document_id=ident(1), profile_id=PROFILE)
+    app.progress.update(one.key, dict(one.to_dict(), state="Completed",
+                                      pdf_filename="2026_01_02-Service settlement 2026-001.pdf"),
+                        save=False)
+    app._pilot_report([one])
     shown = capsys.readouterr().out
-    for word in ("Bill", "May", "Leistungsabrechnung", ident(1), ident(2), str(tmp_path),
-                 ".pdf", "Failed:"):
-        assert word not in shown, word
-    assert "0 of 2 saved" in shown and "document 1" in shown
+    assert "Leistungsabrechnung" in shown and "2026_01_02-Service settlement 2026-001.pdf" in shown
+
+
+def test_the_failure_file_and_survey_are_never_made_from_a_tab_off_the_site(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--diagnose")
+    off = Page([])
+    off.url = "https://elsewhere.example/sign-in"
+    app._work_page = off
+    got = {}
+    monkeypatch.setattr(app_mod.failure, "write_survey", lambda *a, **k: got.update(k))
+    app.write_survey()
+    assert got["page"] is None and got["journal"] is None
+    app._work_page = Survey()
+    app.write_survey()
+    assert got["page"] is not None
+
+
+def test_diagnose_after_a_stop_off_the_site_reads_nothing_of_that_tab(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--diagnose")
+    page = Page(lists(), hops=["https://elsewhere.example/hop"])
+    page.url = f"{BASE}/web-app/document"
+    app._work_page = page
+    monkeypatch.setattr(app, "page", lambda: page)
+    app.cmd_diagnose()
+    # The page was read while it was on the site, and never once its tab was
+    # sent off it, by the survey Diagnose asks the core for or any other read.
+    page.url = "https://elsewhere.example/sign-in"
+    before = len(page.read)
+    app.write_survey()
+    assert len(page.read) == before
+    out = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
+    assert out["collected"] == 0 and out["collect_error"] == "SessionExpired"
 
 
 # -- Rename ----------------------------------------------------------------
@@ -279,3 +308,143 @@ def test_the_settlement_index_follows_a_renamed_file(tmp_path):
     app.progress.update(one.key, {"pdf_filename": "new.pdf"}, save=False)
     app.write_settlement_index()
     assert "new.pdf" in index.read_text(encoding="utf-8")
+
+
+# -- the person's own sign-in ----------------------------------------------
+
+class Routed(Page):
+    """A tab that holds routes the way a browser does, so what a request
+    meets can be asked while a run waits."""
+
+    def unroute_all(self, behavior=None):
+        self.routes.clear()
+
+    def send(self, method, path):
+        """"sent" or "aborted", as the tab's routes decide."""
+        done = []
+        route = SimpleNamespace(request=Request(BASE + path, main=False, method=method),
+                                abort=lambda *a: done.append("aborted"),
+                                fallback=lambda: done.append("sent"),
+                                continue_=lambda: done.append("sent"))
+        if not self.routes:
+            return "sent"
+        self.routes[-1][1](route)
+        return done[0]
+
+
+def test_the_persons_own_sign_in_goes_through_and_the_guard_is_back_after(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, "--discover")
+    page = Routed([])
+    page.url = f"{BASE}/auth-app/auth/login"       # the session has ended
+    site.block_writes(page)
+    app._work_page = page
+    during = {}
+
+    def person_signs_in(prompt):
+        during["sign_in"] = page.send("POST", "/api/auth/login")
+        during["read_mark"] = page.send("PATCH", f"/api/customer/documents/{ident(1)}/read")
+        page.url = f"{BASE}/web-app/timeline"        # they are in
+        return ""
+
+    monkeypatch.setattr(app_mod.browser_launcher, "ask_or_none", person_signs_in)
+    app.check_session(page)
+    assert during["sign_in"] == "sent"       # the page's own sign-in is not stopped
+    assert page.send("POST", "/api/auth/login") == "aborted"       # and the guard is back
+    assert page.send("PATCH", f"/api/customer/documents/{ident(1)}/read") == "aborted"
+    assert page.send("GET", "/api/customer/customer/x") == "sent"
+    assert len(page.routes) == 1
+
+
+def test_the_guard_is_back_when_there_is_no_console_to_wait_at(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--discover")
+    page = Routed([])
+    page.url = f"{BASE}/auth-app/auth/login"
+    site.block_writes(page)
+    monkeypatch.setattr(app_mod.browser_launcher, "ask_or_none", lambda prompt: None)
+    with pytest.raises(SystemExit):
+        app.check_session(page)
+    assert page.send("PATCH", f"/api/customer/documents/{ident(1)}/read") == "aborted"
+
+
+# -- more of a list, and kinds the app does not know -----------------------
+
+def with_headers(answers, **headers):
+    answers[0].headers = headers
+    return answers
+
+
+def test_a_second_request_for_a_page_of_a_list_makes_it_not_whole():
+    for query in ("?page=2", "?offset=50", "?cursor=abc", "?limit=10&skip=10"):
+        answers = lists() + [Response(f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents{query}",
+                                      [doc(9)])]
+        with pytest.raises(site.ListUnread):
+            site.read_listing(Page(answers), timeout_ms=500)
+
+
+def test_a_query_that_asks_for_no_part_of_a_list_is_let_be():
+    answers = lists() + [Response(f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents?lang=de",
+                                  [doc(9)])]
+    assert site.read_listing(Page(answers))["profile_id"] == PROFILE
+
+
+def test_a_second_answer_that_differs_makes_it_not_whole():
+    answers = lists() + [lists([doc(1)])[0]]
+    with pytest.raises(site.ListUnread):
+        site.read_listing(Page(answers), timeout_ms=500)
+
+
+def test_a_second_answer_that_is_the_same_is_one_list():
+    answers = lists() + lists()
+    assert len(site.read_listing(Page(answers))["documents"]) == len(DOCUMENTS)
+
+
+@pytest.mark.parametrize("headers,whole", [
+    ({"x-total-pages": "1"}, True),
+    ({"X-Total-Pages": "1"}, True),
+    ({"x-total-pages": "0"}, True),
+    ({"x-total-pages": "2"}, False),
+    ({"x-page-count": "3"}, False),
+    ({"x-total-pages": "one"}, False),
+    ({"x-pagination": json.dumps({"total_pages": 1, "total": len(DOCUMENTS)})}, True),
+    ({"x-pagination": json.dumps({"total_pages": 1, "has_next": True})}, False),
+    ({"x-pagination": json.dumps({"total_pages": 2})}, False),
+    ({"x-pagination": "not json"}, False),
+])
+def test_a_page_count_is_compared_and_not_just_seen(headers, whole):
+    answers = with_headers(lists(), **headers)
+    if whole:
+        assert site.read_listing(Page(answers))["profile_id"] == PROFILE
+    else:
+        with pytest.raises(site.ListUnread):
+            site.read_listing(Page(answers), timeout_ms=500)
+
+
+def test_a_settlement_filed_under_a_new_type_refuses_the_list():
+    renamed = doc(1, kind="SETTLEMENT")
+    with pytest.raises(site.ListUnread):
+        site.settlements([renamed])
+
+
+def test_a_settlement_filed_under_another_category_refuses_the_list():
+    with pytest.raises(site.ListUnread):
+        site.settlements([doc(1, category="from_ottonova")])
+
+
+def test_a_kind_nobody_knows_is_counted_and_known_ones_are_not():
+    report = {}
+    odd = {**doc(7, kind="invoice-reminder.pdf"), "name": "Mahnung"}
+    found = site.settlements(DOCUMENTS + [odd, odd], report)
+    assert len(found) == 3 and report == {"unrecognized": 2}
+    report = {}
+    site.settlements(DOCUMENTS, report)
+    assert report == {"unrecognized": 0}
+
+
+def test_discover_says_how_many_documents_of_an_unknown_kind_it_left(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, "--discover")
+    odd = {**doc(7, kind="invoice-reminder.pdf"), "name": "Mahnung"}
+    monkeypatch.setattr(app, "page", lambda: Page(lists(DOCUMENTS + [odd])))
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    app.cmd_discover()
+    assert "1 document(s) of a kind this app does not know" in capsys.readouterr().out
+    assert app.stats["unrecognized_types"] == 1

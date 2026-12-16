@@ -108,7 +108,7 @@ class Page:
         self.responses, self.lands, self.url = responses, lands, "about:blank"
         self.hops = hops
         self.watchers = {"response": [], "request": []}
-        self.went, self.routes, self.read = [], [], []
+        self.went, self.routes, self.read, self.read_at = [], [], [], []
 
     def on(self, event, fn):
         self.watchers[event].append(fn)
@@ -134,10 +134,12 @@ class Page:
 
     def locator(self, _selector):
         self.read.append(_selector)
+        self.read_at.append(self.url)
         return SimpleNamespace(count=lambda: 0)
 
     def title(self):
         self.read.append("title")
+        self.read_at.append(self.url)
         return ""
 
     @contextmanager
