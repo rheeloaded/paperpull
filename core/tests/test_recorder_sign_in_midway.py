@@ -44,6 +44,17 @@ PAGES = {
               "document.getElementById('pin').remove();send('/api/session')\">Go</button>",
     "/file": FORM + "<button id=go onclick=\"document.getElementById('pin').remove();"
              "send('/api/session')\">Go</button><a id=file href=/nothing>File</a>",
+    # A form that goes as a form does, filled in by the browser.
+    "/login/form": "<form method=post action=/api/session><input type=hidden name=p value=%s>"
+                   "<button id=go>Go</button></form>" % CANARY,
+    "/pdf": "<form method=post action=/api/pdf><button id=go>Go</button></form>",
+    "/section": "<input id=pin autocomplete='section-a One-Time-Code'>"
+                "<button id=go onclick=\"fetch('/api/session')\">Go</button>",
+    # A frame that is there from the start and asks for the password later.
+    "/outer": "<iframe src=/inner></iframe>",
+    "/inner": "<button id=ask onclick=\"document.body.insertAdjacentHTML('beforeend',"
+              "'<input id=pin type=password>')\">Ask</button><button id=go onclick=\""
+              "document.getElementById('pin').remove();send('/api/session')\">Go</button>",
     "/framed": "<iframe src=/welcome></iframe>",
     # The first step of a sign-in, with no password field yet.
     "/login": "<button id=go onclick=\"send('/api/session')\">Next</button>",
@@ -54,7 +65,9 @@ PAGES = {
 
 def _route(route):
     path = urlsplit(route.request.url).path
-    if path == "/nothing":
+    if path == "/api/pdf":
+        route.fulfill(status=200, content_type="application/pdf", body=b"%PDF-1.4\n%%EOF\n")
+    elif path == "/nothing":
         # A download, so the document stays as it is.
         route.fulfill(status=200, content_type="application/octet-stream",
                       headers={"Content-Disposition": "attachment; filename=a.bin"}, body="a")
@@ -167,6 +180,51 @@ def test_what_a_sign_in_page_fetches_is_not_read(context, bodies_read):
     _unread(rec.stop(), "GET")
 
 
+def test_a_form_that_is_answered_with_json_is_not_read(context, bodies_read):
+    page, rec = _start(context)
+    page.goto(HOST + "/login/form")
+    _press(page, page)
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
+def test_a_form_that_brings_a_pdf_is_no_sign_in(context, bodies_read):
+    page, rec = _start(context, "/pdf")
+    _press(page, page)
+    report = rec.stop()
+    assert [e["type"] for e in report["requests"]] == ["pdf"] and bodies_read == []
+    assert "sign_in_request" not in report["dropped"]
+
+
+def test_a_code_field_marked_with_more_than_one_word_is_seen(context, bodies_read):
+    page, rec = _start(context)
+    page.goto(HOST + "/section")
+    _press(page, page)
+    _unread(rec.stop(), "GET")
+
+
+def test_a_password_asked_for_in_a_frame_already_open_is_not_read(context, bodies_read):
+    page, rec = _start(context, "/outer")
+    frame = page.frames[1]
+    frame.click("#ask")
+    frame.fill("#pin", CANARY)
+    _press(page, frame)
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
+def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
+    page, rec = _start(context)
+    rec._stopping = True
+    tab = context.new_page()
+    assert tab not in rec._watched
+    rec._stopping = False
+    rec.stop()
+    page.evaluate("send('/api/documents')")
+    page.wait_for_timeout(200)
+    assert rec.report()["requests"] == [] and rec._sent == {}
+
+
 def test_a_code_sent_at_its_last_digit_is_not_read(context, bodies_read):
     page, rec = _start(context)
     page.goto(HOST + "/code")
@@ -266,3 +324,62 @@ def test_the_apps_own_sign_in_check_is_not_asked_for_each_request(context, bodie
     ("https://a.test/authors/documents", False), ("", False)])
 def test_an_address_is_a_sign_ins_by_its_words(url, is_one):
     assert recorder.sign_in_address(url) is is_one
+
+
+def test_a_redirect_of_a_sign_in_is_not_read(bodies_read):
+    """Against a server on this machine, since a made-up answer may not be a
+    redirect. A 307 has the browser send the same body again."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    pw = pytest.importorskip("playwright.sync_api")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self._say(200, "text/html", "<script>%s</script>" % SEND)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            to = {"/oauth/token": "/api/session", "/api/old": "/api/new"}.get(self.path)
+            if to:
+                self._say(307, "text/plain", "", to)
+            else:
+                self._say(200, "application/json", '{"documents": []}')
+
+        def _say(self, status, kind, body, to=""):
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            if to:
+                self.send_header("Location", to)
+            self.end_headers()
+            self.wfile.write(body.encode())
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    here = "http://127.0.0.1:%d" % server.server_port
+    driver = browser = None
+    try:
+        try:
+            driver = pw.sync_playwright().start()
+            browser = driver.chromium.launch(headless=True)
+        except Exception as e:
+            pytest.skip("no browser to drive: %s" % e)
+        page = browser.new_page()
+        page.goto(here + "/docs")
+        rec = recorder.Recorder(page, is_safe_url=lambda u: (u or "").startswith(here))
+        rec.start()
+        for path in ("/oauth/token", "/api/old"):
+            page.evaluate("to => send(to).then(r => r.text())", path)
+            page.wait_for_timeout(300)
+        left, read = rec.stop()["requests"]
+        assert left["shape"] == recorder.NOT_READ and "post_keys" not in left
+        assert "post_keys" in read and len(bodies_read) == 1
+    finally:
+        if browser:
+            browser.close()
+        if driver:
+            driver.stop()
+        server.shutdown()
+        server.server_close()

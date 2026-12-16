@@ -677,7 +677,7 @@ _SIGN_IN_WORDS = frozenset((
 _SIGN_IN_PAIRS = frozenset((("log", "in"), ("log", "on"), ("sign", "in"), ("sign", "on")))
 NOT_READ = "not read, a sign-in"
 # A field for a one-time code, as a page that says so marks it.
-_CODE_FIELD = "input[autocomplete='one-time-code']:visible"
+_CODE_FIELD = "input[autocomplete~='one-time-code' i]:visible"
 # How many requests may be waiting for their answer at once.
 _MOST_UNANSWERED = 1000
 
@@ -736,6 +736,7 @@ class Recorder:
         # Tabs in whose document a field for a password or a code was entered.
         self._typed_secret: list = []
         self._started = False
+        self._stopping = False
         self._stopped = False
 
     # -- gating ------------------------------------------------------------
@@ -817,14 +818,27 @@ class Recorder:
     def _install(self) -> None:
         """The same script on the document that is already here, which an
         init script alone would not reach. It is idempotent."""
+        self._install_in(self.page)
+
+    def _install_in(self, page) -> None:
+        """In each frame the page already holds, since a sign-in may open in
+        one, and an init script reaches only the documents to come."""
         try:
-            self.page.evaluate(_CAPTURE_JS, self._binding)
+            frames = list(page.frames)
         except Exception:
-            pass
+            frames = [page]
+        for frame in frames:
+            try:
+                frame.evaluate(_CAPTURE_JS, self._binding)
+            except Exception:
+                pass
 
     def stop(self) -> dict:
         if self._stopped:
             return self.report()
+        # Each call below waits on the browser, and what happens meanwhile is
+        # handed out, so nothing new is taken up from here on.
+        self._stopping = True
         for watched in list(self._watched):
             for event, handler in (("framenavigated", self._on_navigated),
                                    ("request", self._on_request),
@@ -1137,7 +1151,7 @@ class Recorder:
         controls pressed, named the way a person reads them. Recording
         still refuses to START outside the provider's own site, and still
         refuses a page with a password field on it."""
-        if page is None or page in self._watched:
+        if page is None or page in self._watched or self._stopping:
             return
         self._watched.append(page)
         # The listeners first. Each call below waits on the browser, and
@@ -1163,10 +1177,7 @@ class Recorder:
                 "(%s)(%s);" % (_CAPTURE_JS.strip(), _json.dumps(self._binding)))
         except Exception:
             pass
-        try:
-            page.evaluate(_CAPTURE_JS, self._binding)
-        except Exception:
-            pass
+        self._install_in(page)
 
     def _on_download(self, download) -> None:
         """That a step set off a download, and the shape of the file's name.
@@ -1248,13 +1259,19 @@ class Recorder:
         request carries is not asked for."""
         try:
             kind = str(request.resource_type or "")
-            if kind not in _PAGE_CALLS and kind != "document":
+            if self._stopping or (kind not in _PAGE_CALLS and kind != "document"):
                 return
             if len(self._sent) >= _MOST_UNANSWERED:
                 return                # not noted, so never read
             # Held with the request itself, so its id is not another's.
             held = self._sent[id(request)] = [request, None]
-            held[1] = self._at_sign_in(request, kind)
+            hidden = self._at_sign_in(request, kind)
+            # A redirect may carry on what the request before it sent.
+            before = getattr(request, "redirected_from", None)
+            if before is not None:
+                sent = self._sent.pop(id(before), None)
+                hidden = hidden or sent is None or sent[1] is not False
+            held[1] = hidden
         except Exception:
             pass                      # not known, so never read
 
@@ -1270,10 +1287,12 @@ class Recorder:
             # What is known here without asking the browser comes first.
             if any(p is frame.page for p in self._typed_secret) or sign_in_address(request.url):
                 return True
-            if kind == "document":
-                return False          # a form's or a link's, whose body is never JSON
             if sign_in_address(frame.page.url) or sign_in_address(frame.url):
                 return True
+            if kind == "document":
+                # The page is going, so it is not asked. What a form sends is
+                # never read, and neither is the JSON it is answered with.
+                return str(request.method or "").upper() != "GET"
             while frame is not None:
                 if frame.locator("%s, %s" % (self._password_field, _CODE_FIELD)).count() > 0:
                     return True
@@ -1287,10 +1306,11 @@ class Recorder:
         not noted as it was sent is."""
         if held is None:
             return True
-        if held[1] is None:
-            # The answer came while the page was still being asked. Asking
-            # the same again ends after the first asking has.
-            self._at_sign_in(request, str(request.resource_type or ""))
+        for _ in range(50):
+            if held[1] is not None:
+                break
+            # The answer came while the page was still being asked.
+            request.frame.page.wait_for_timeout(20)
         return held[1] is not False
 
     def _on_response(self, response) -> None:
@@ -1300,9 +1320,14 @@ class Recorder:
         A provider whose API has a host of its own that the app does not list
         yet had every call of that API left out, the list, the messages and
         the PDFs, and kept only the page's own text tables (BBVA)."""
+        if self._stopping:
+            return
         held = None
         try:
-            held = self._sent.pop(id(response.request), None)
+            key = id(response.request)
+            # One answered with a redirect is asked about by the next request.
+            held = self._sent.get(key) if 300 <= response.status < 400 \
+                else self._sent.pop(key, None)
         except Exception:
             pass
         try:
@@ -1349,7 +1374,13 @@ class Recorder:
                     entry["query"] = query[:240]
             batched = False
             unread = not html and self._is_sign_in(response.request, held)
-            if unread:
+            if self._stopping:
+                return
+            # A form that brings a PDF has nothing here to leave out but its
+            # own body, so it is no sign-in to count.
+            form = unread and response_type == "pdf" \
+                and response.request.resource_type == "document"
+            if unread and not form:
                 key = Fixed("sign_in_request")
                 self.dropped[key] = self.dropped.get(key, 0) + 1
             try:
@@ -1362,7 +1393,7 @@ class Recorder:
             except Exception:
                 if html:
                     raise
-            if unread:
+            if unread and not form:
                 entry["shape"] = Fixed(NOT_READ)
             elif "json" in kind:
                 size = 0
