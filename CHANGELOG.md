@@ -9,7 +9,30 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **A guide to setting up a password manager in one account's sign-in
+  window (#342).** Set up a password manager, under an account's More menu
+  and in Settings, Sign-in browser, names the provider and account and says
+  plainly what the risk is. It warns that a manager in a window or browser
+  profile two accounts share reaches both, and that PaperPull cannot check
+  that here. Its steps appear only after you accept the risk for that
+  account, and they include confirming the account before and after you
+  sign in, and an Open sign-in window button that opens the same window
+  as Get help does, with nothing started after it. It asks again each time
+  it opens and stores nothing about your consent or any password manager
+  in your settings, logs or history exports. Opening the window is
+  recorded in the run history like any other sign-in. It names no
+  particular manager and is not on PaperPull Server. The README now
+  describes the risk specifically, in place of calling it low.
+
 ### Fixed
+
+- **The Windows signing tool waits through a status answer that is cut off.**
+  `tools/windows_sign.py sign` stopped with a JSON error when the signing PC
+  answered a status check while the status file was being written. It now
+  asks again after the usual wait, and stops with a plain line only after
+  five unreadable answers in a row.
 
 - **comdirect says what it knows when no document list shows (#259, thanks
   @OberstK).** On 0.77.0 a run begun with a notice on the page and no

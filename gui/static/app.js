@@ -110,8 +110,9 @@ const CADENCE = {'weekly': 'every week', '2x month': 'twice a month', 'monthly':
 function whoOf(r) { return r.owner || (r.account !== 'primary' ? r.account : ''); }
 // Under an account's name, whose it is, the store of a provider with a
 // store per country (amazon.de), and what it gets.
+function whoStoreOf(r) { return [whoOf(r), r.store].filter(Boolean); }
 function subOf(r) {
-  return [whoOf(r), r.store, r.gets || (r.kind === 'RECEIPT' ? 'Receipts' : 'Statements')].filter(Boolean).join(' · ');
+  return whoStoreOf(r).concat(r.gets || (r.kind === 'RECEIPT' ? 'Receipts' : 'Statements')).filter(Boolean).join(' · ');
 }
 // Each provider's symbol is its kind's, from its group in providers.json, so
 // the symbol says something true about the row. A provider with no card has
@@ -367,6 +368,7 @@ async function loadAccounts() {
   try { d = await getJSON('/api/accounts'); }
   catch (e) { ROWS = ROWS || []; notice('Could not read the accounts (' + e.message + '). Reload the page to try again.', 'warn'); return; }
   ROWS = d.accounts || [];
+  if (PM_ROW && $('dlg-pm').open) pmNote();
   // Without the status reader no row can say how current it is, and saying
   // so beats every account looking new.
   if (d.status_available === false) {
@@ -808,6 +810,21 @@ function menuItem(doIt, key, ico, title, line, disabled) {
     (disabled ? ' disabled' : '') + (doIt === 'run' ? ' data-action="verify"' : '') + '>' + sv(ico, 20) +
     '<span><b>' + esc(title) + '</b><span>' + esc(line) + '</span></span></button>';
 }
+// A menu taller than the room beside its button scrolls inside itself, opening upward when there is
+// more room above, so no action is ever off the screen. A phone's menu is fixed and sized by the CSS.
+function fitMenu(btn) {
+  const m = btn.parentNode.querySelector('.menu');
+  if (!m || getComputedStyle(m).position === 'fixed') return;
+  const b = btn.getBoundingClientRect();
+  const below = Math.max(0, window.innerHeight - b.bottom - 12), above = Math.max(0, b.top - 12);
+  m.style.overflowY = 'auto';
+  // Whichever side has more room, never taller than that room.
+  if (m.scrollHeight > below && above > below) {
+    m.style.top = 'auto'; m.style.bottom = 'calc(100% + 4px)'; m.style.maxHeight = above + 'px';
+  } else {
+    m.style.maxHeight = below + 'px';
+  }
+}
 function openMenu(btn) {
   const open = btn.getAttribute('aria-expanded') === 'true';
   closeMenus();
@@ -833,11 +850,13 @@ function openMenu(btn) {
         r.marked_done ? 'Put this account back on the list' : 'Take this account off the list for now') +
       menuItem('owner', k, P.pencil, 'Name on the account', 'Change the name PaperPull uses for this account') +
       (!SERVER ? menuItem('browser', k, P.lock, 'Sign-in browser', 'Choose the browser its sign-in window opens') : '') +
+      (!SERVER ? menuItem('password-manager', k, P.lock, 'Set up a password manager', 'Steps and risks for using one here') : '') +
       menuItem('person', k, P.person, 'Add another person', 'Their own sign-in window, folder and download history') +
       menuItem('remove', k, P.box, 'Remove from PaperPull', 'Moves its folder to Removed. Nothing is deleted');
   }
   html += '</div>';
   btn.insertAdjacentHTML('afterend', html);
+  fitMenu(btn);
   btn.setAttribute('aria-expanded', 'true');
   lockStarts();
   const first = btn.parentNode.querySelector('.mi:not(:disabled)');
@@ -948,7 +967,7 @@ function startRun(r, action, opts) {
     shell: Boolean(r.shell),
     scope: s, again, lines: [], result: null, saved: null, code: null, refused: '', found: null, step: 0, total: 0,
     connected: false, now: '', failure: false, startedAt: new Date(), endedAt: null, outcome: null, savedIn: '', then: opts.then || null,
-    queue: Boolean(opts.queue), onDone: opts.onDone || null, sink: opts.sink ? $(opts.sink) : null, stopped: false});
+    queue: Boolean(opts.queue), onDone: opts.onDone || null, sink: opts.sink ? $(opts.sink) : null, watch: opts.watch !== false, stopped: false});
   if (RUN.sink) { if (!opts.append) RUN.sink.textContent = ''; RUN.sink.hidden = false; }
   const q = new URLSearchParams({ app, account, action });
   if (s.year) q.set('year', s.year); else { if (s.start) q.set('start', s.start); if (s.end) q.set('end', s.end); }
@@ -1053,6 +1072,8 @@ function finishRun(code, refused, streamed) {
   if (RUN.refused && RUN.sink && !streamed) RUN.sink.textContent += RUN.refused + '\n';
   RUN.outcome = runOutcome();
   if (RUN.again && !RUN.outcome.clean && RUN.sink) RUN.sink.textContent += AGAIN_LEFT + '.\n';
+  // Any sign-in that ends tells the password manager guide whether its account still shares a port.
+  if (RUN.action === 'login') pmNoteLogin(RUN.app + '\n' + RUN.account, RUN.lines || [], RUN.code);
   const done = RUN.onDone;
   RUN.onDone = null;
   // A sign-in with no window, a recording with nothing in it, a support
@@ -1101,7 +1122,7 @@ function endedInWords(run) {
 // next run of it would clear anything said sooner.
 function tellRunEnded() {
   const o = RUN.outcome || {};
-  if (VIEW === 'run' || RUN.sink || (RUN.action === 'login' && o.clean)) return;
+  if (VIEW === 'run' || RUN.sink || RUN.watch === false || (RUN.action === 'login' && o.clean)) return;
   if (RUN.queue && QUEUE) {
     if (QUEUE.finished) notice('The round is done.', 'ok', 'See how each one went');
     else if (QUEUE.held) notice('Paused at ' + QUEUE.items[QUEUE.i].provider + '. The rest wait for you.', 'warn', 'See what it needs');
@@ -1211,7 +1232,9 @@ function signinThen(run) {
 // the person in that dialog, not one in a round, which has its own Try it
 // again, and not a restore or a report, each of which opens its own dialog.
 function signinNext(run) {
-  if (SERVER || inSample() || run.sink || run.action !== 'login' || !(run.outcome || {}).opened) return null;
+  // watch: false is a sign-in that only opens the window, with no wait and no run after it (Get help's, the
+  // password manager guide's), whatever else it is given.
+  if (SERVER || inSample() || run.sink || run.watch === false || run.action !== 'login' || !(run.outcome || {}).opened) return null;
   // A round paused at this account goes on from there. One paused elsewhere
   // waits for the person, and one that is over has no say in this sign-in.
   const it = QUEUE && QUEUE.held && !QUEUE.finished ? QUEUE.items[QUEUE.i] : null;
@@ -2847,6 +2870,7 @@ function renderSettings() {
   for (const el of document.querySelectorAll('input[name=theme]')) el.checked = el.value === theme;
   openDocuments();
   openBrowserChoice();
+  openPmPicker();
 }
 // The sign-in browser (#302). Settings chooses one for every account that
 // follows it, an account's More menu one for that account alone, and the
@@ -2925,6 +2949,119 @@ async function bwGo() {
   const name = ((BR && BR.choices.find(c => c.value === d.browser)) || {name: d.browser}).name;
   notice((d.follows ? r.provider + ' follows Settings and signs in with ' : r.provider + ' now signs in with ') + name + '.' +
     (d.close_first.length ? ' ' + d.close_first.join(' ') : ''), d.close_first.length ? 'warn' : 'ok');
+}
+// A password manager in one account's sign-in window (#342). Off unless the
+// person accepts the risk for that account, in each showing of the dialog.
+// The panel stores nothing of it, no choice, no consent and nothing of a
+// vault, and changes no launch setting. Not on PaperPull Server.
+// Named as the Accounts list names an account, its provider, then whoever it is for and its store.
+// A label as it reads on the page, for comparing only: zero-width characters gone, runs of space (a non-breaking one too) one space.
+const pmNorm = t => String(t).replace(/[\u200b-\u200d\u2060\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+function pmLabel(r) { const w = whoStoreOf(r); return r.provider + (w.length ? ', ' + w.join(' · ') : ''); }
+// Two accounts that would read alike are told apart by the account's own name in brackets.
+// Built for every account at once: its own label, then with its account, then with its install folder, and
+// at last with a number among those still alike.
+function pmLabels(rows) {
+  const steps = [x => pmLabel(x), x => pmLabel(x) + ' [' + x.account + ']', x => pmLabel(x) + ' [' + x.account + ', ' + x.app + ']'];
+  const alike = (labels, i) => labels.filter(l => pmNorm(l) === pmNorm(labels[i])).length > 1;
+  let labels = rows.map(steps[0]);
+  for (const step of steps.slice(1)) labels = labels.map((l, i) => alike(labels, i) ? step(rows[i]) : l);
+  // Numbered by the accounts' own keys and not by their place in the list, which changes as the list is read
+  // again. A number is taken only if no other label, made or still to be, already reads that way.
+  const used = new Set(labels.map(pmNorm)), out = labels.slice(), key = i => keyOf(rows[i]);
+  const twins = labels.map((l, i) => i).filter(i => alike(labels, i)).sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+  for (const i of twins) {
+    let n = 1;
+    while (used.has(pmNorm(labels[i] + ' (' + n + ')'))) n += 1;
+    out[i] = labels[i] + ' (' + n + ')';
+    used.add(pmNorm(out[i]));
+  }
+  return out;
+}
+function pmWho(r) {
+  const rows = ROWS || [];
+  let i = rows.indexOf(r);
+  if (i < 0) i = rows.findIndex(x => keyOf(x) === keyOf(r));
+  return i < 0 ? pmLabel(r) : pmLabels(rows)[i];
+}
+// A menu placed by fitMenu is placed for this window, so a window that changes size closes it.
+window.addEventListener('resize', () => {
+  const opener = document.querySelector('[data-do="menu"][aria-expanded="true"]');
+  const inside = Boolean(document.activeElement && document.activeElement.closest('.menu'));
+  closeMenus();
+  if (inside && opener) opener.focus();
+});
+// A conflict the launcher found hides the steps, since it is known and not a guess.
+let PM_CONFLICT = false;
+// Accounts whose launch showed the shared-port warning, by app and account, for as long as this page is open.
+// Cleared only when a later launch of the account finishes with no such warning, never by reading the accounts.
+const PM_CONFLICTS = new Set();
+const PM_CONFLICT_SAY = 'Another account is set to sign in on the same port, so a password manager installed here would reach it too. ' +
+  "Give each account that shares this port its own port first (the panel's note on the account says how), then open this window again.";
+function pmShow() { $('pm-steps').hidden = PM_CONFLICT || !$('pm-accept').checked; }
+// The shared-port line the launcher prints before it opens a window.
+const pmSharedLine = l => l.trim().startsWith('!!') && l.indexOf('beside this one') >= 0;
+// A login that finished for an account says whether its port is still shared, however it was started. A lost
+// stream proves nothing either way.
+// A conflict is cleared only by positive evidence: a clean exit and a line the launcher prints once it has opened
+// a window or joined one. A refusal, a stop, any other exit, or a lost stream leaves it as it was.
+const pmLaunchedLine = l => /not signed in (here|there) yet/i.test(l) || /already listening on port/i.test(l);
+function pmNoteLogin(key, lines, code) {
+  if (lines.some(pmSharedLine)) PM_CONFLICTS.add(key);
+  else if (String(code) === '0' && lines.some(pmLaunchedLine)) {
+    PM_CONFLICTS.delete(key);
+    // The note the guide opened with was read before this launch. Only that row's note is dropped, so what
+    // the accounts show when they are read again is shown, whatever it says.
+    if (PM_ROW && keyOf(PM_ROW) === key) PM_STALE = rowByKey(key) || PM_ROW;
+  }
+  if (PM_ROW && keyOf(PM_ROW) === key && $('dlg-pm').open) pmApply();
+}
+let PM_STALE = null;
+// The panel's own note about a shared port, read from the account as the list now has it.
+function pmNote() {
+  const row = PM_ROW && (rowByKey(keyOf(PM_ROW)) || PM_ROW);
+  const say = row && row.shared_port && row !== PM_STALE ? row.shared_port.say : '';
+  $('pm-shared-say').hidden = !say;
+  $('pm-shared-say').textContent = say;
+}
+// The guide as the remembered conflict for its account says it: the warning, and a button to check again in place of the steps.
+function pmApply() {
+  PM_CONFLICT = Boolean(PM_ROW) && PM_CONFLICTS.has(keyOf(PM_ROW));
+  $('pm-conflict').hidden = !PM_CONFLICT;
+  $('pm-conflict').textContent = PM_CONFLICT ? PM_CONFLICT_SAY : '';
+  $('pm-recheck').hidden = !PM_CONFLICT;
+  pmNote();
+  pmShow();
+}
+let PM_ROW = null, PM_SHOWING = 0;
+function openPasswordManager(r) {
+  if (SERVER || !r) return;
+  // A new showing, and so a new account, starts without the risk accepted.
+  $('pm-accept').checked = false;
+  // The guide keeps its own row and a count of its showings, so a Sign-in browser dialog that is still
+  // loading never saves to this account and an open that ends later is not told under another's name.
+  PM_ROW = r;
+  PM_SHOWING += 1;
+  PM_STALE = null;
+  pmApply();
+  $('pm-signsay').textContent = '';
+  pmShow();
+  const who = pmWho(r);
+  $('pm-title').textContent = 'Set up a password manager for ' + who;
+  $('pm-lead').textContent = 'PaperPull never installs a password manager. This guide explains the risk and the steps.';
+  $('pm-risk').textContent = 'If you add a password manager here, another program on this computer could see a ' +
+    'password as you fill it in the ' + who + ' window. While your vault is unlocked, that program might also ' +
+    'be able to use logins for other sites.';
+  $('dlg-pm').showModal();
+}
+function openPmPicker() {
+  const card = $('pmcard');
+  card.hidden = SERVER;
+  if (card.hidden) return;
+  const was = $('pmpick').value;
+  $('pmpick').innerHTML = (ROWS || []).map(r => '<option value="' + esc(keyOf(r)) + '"' +
+    (keyOf(r) === was ? ' selected' : '') + '>' + esc(pmWho(r)) + '</option>').join('');
+  card.querySelector('[data-do=pm-open]').disabled = !(ROWS || []).length;
 }
 // The documents folder (#102). One folder for every provider, each provider's
 // person given a folder of their own inside it, or one of their own set here,
@@ -3158,6 +3295,8 @@ const DO = {
   },
   'person': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openPerson(r); },
   'owner': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openOwner(r); },
+  'password-manager': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openPasswordManager(r); },
+  'pm-open': () => openPasswordManager(rowByKey($('pmpick').value)),
   'browser': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openBrowserDlg(r); },
   'mark-done': async el => {
     const r = rowByKey(el.dataset.key);
@@ -3239,6 +3378,43 @@ const DO = {
   // The run's own page is behind the dialog, so the dialog says what the
   // sign-in came to when it ends, with the app's words below when no window
   // opened.
+  // The same sign-in window as Get help's, opened with no watcher and no Get new documents after it.
+  // Nothing the launcher prints is shown here, only the outcome's own words and, when the launcher says
+  // it reused a browser already on the port, a plain warning about that.
+  'pm-signin': () => {
+    if (SERVER || !PM_ROW) return;
+    const showing = PM_SHOWING, key = keyOf(PM_ROW);
+    const said = () => {
+      const lines = RUN.lines || [];
+      // The launcher's own warning that other configs name this port, whatever the row last said. Kept for the
+      // account, so reopening the guide shows it, until a later launch prints none. A lost stream proves nothing.
+      pmNoteLogin(key, lines, RUN.code);
+      // An open that ends after the guide was closed or shown for another account says nothing here.
+      if (showing !== PM_SHOWING || !$('dlg-pm').open) return;
+      const o = RUN.outcome || {};
+      // What the launcher prints when it joins a browser already on the port, and when it got the page open there.
+      const reused = lines.some(l => /already listening on port/i.test(l));
+      const tab = lines.some(l => /sign-in page is open in a new tab there/i.test(l));
+      // The panel's own short reason, without a pointer to details this dialog does not show.
+      const reason = [o.title, o.say].filter(Boolean).join('. ').split(/\.\s+/).map(x => x.replace(/\.$/, ''))
+        .filter(x => x && !/technical details|\bbelow\b|\babove\b|no sign-in window opened/i.test(x))
+        .map(x => x + '.').join(' ');
+      const warn = '';
+      if (RUN.code === 'lost') {
+        $('pm-signsay').textContent = 'PaperPull lost contact with the sign-in window. Check whether a window opened before trying again.' + warn;
+        return;
+      }
+      $('pm-signsay').textContent = (!o.opened ? ('The sign-in window did not open.' + (reason ? ' ' + reason : ''))
+        : reused && tab ? 'A browser was already open for this sign-in, so the page opened in it. It may belong to ' +
+          'another account. Check its tabs and the account it shows before you install anything.'
+        : reused ? 'A browser was already open for this sign-in, and PaperPull could not open the page in it. Look ' +
+          "in that browser for this account's sign-in page, or close it and try again."
+        : 'The sign-in window opened.') + warn;
+    };
+    if (startRun(PM_ROW, 'login', {stay: true, watch: false, onDone: said})) {
+      $('pm-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
+    }
+  },
   'sp-signin': () => {
     if (SERVER) return;
     const said = () => {
@@ -3247,7 +3423,7 @@ const DO = {
         'your documents, then make the report.' : [o.title || 'The sign-in window did not open', o.say].filter(Boolean).join('. ');
       $('sp-log').hidden = Boolean(o.opened);
     };
-    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', onDone: said})) {
+    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', watch: false, onDone: said})) {
       $('sp-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },
@@ -3342,6 +3518,7 @@ document.addEventListener('change', e => {
   else if (t.name === 'theme') { store.set('theme', t.value); applyTheme(); }
   else if (t.id === 'dcpick') dcLoad();
   else if (t.id === 'brpick' && BR) brNote(t.value, BR.browser, $('brnote'));
+  else if (t.id === 'pm-accept') pmShow();
   else if (t.id === 'bw-pick') brNote(bwPicked(), t.dataset.was, $('bw-note'));
   else if (t.id === 'hxfile') planHistory();
   else if (t.id === 'nmapp') loadNaming();
