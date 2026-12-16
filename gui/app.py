@@ -1748,7 +1748,7 @@ _NOTHING_TO_TAKE = ("Completed", "No Longer Listed")
 # leave no trace at all, as Citi does with a requested statement not ready yet
 # and PayPal with a report still being made, which is why _settled waits for
 # a second run on another day.
-_LISTS_LEAVE_OUT = frozenset({"aafmaa", "affirm", "ally", "amex", "amfam", "applecard",
+_LISTS_LEAVE_OUT = frozenset({"aafmaa", "affirm", "ally", "amex", "amfam", "aok", "applecard",
                               "att", "chase", "comdirect", "discoverbank", "dkb", "golden1",
                               "ibkr", "ing", "sba", "statefarm", "tsp", "wellsfargo"})
 

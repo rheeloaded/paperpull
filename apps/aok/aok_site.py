@@ -1,108 +1,121 @@
-"""AOK's site, as far as this first shell knows it.
+"""AOK's postbox, read in the signed-in tab the person left open.
 
 When the site changes, repair this file only.
 
-STATUS, NOT BUILT (#303). This is the shell a tester signs in with and
-Records in. It opens Meine AOK, the online branch every regional AOK
-shares, in a browser profile of its own, the person signs in there
-themselves, and Record and Diagnose watch the tab they leave open. Which
-page is the postbox, whether it pages, how a letter, a certificate and a
-notice are told apart, whether one sign-in shows the documents of family
-members too, and how a document's PDF arrives are not known, and nothing
-here guesses at them. Discover and every download raise NotBuilt, which
-says to Record one trip to a document, since a recording is what the real
-app is written from (docs/testing-a-provider.md).
-
-What this shell does know is how to tell a sign-in page, by the usual words
-of a sign-in address or a password field. The request names only Meine
-AOK's address, meine.aok.de, whose root shows a sign-in or the person's
-overview alike and so says nothing by itself. It knows no shape of a
-signed-in page, so it never says a session is signed in. That waits for
-the recording.
+STATUS (#303). Built from one recording of a tester's own click on a
+document's file name in an opened message, and not yet run against the
+live site. What the recording shows, and what this file holds to:
+  - Meine AOK is on meine.aok.de. The postbox, the Postfach, is a page
+    there whose address ends in /inbox. The person opens it. This app opens
+    no page by its address and presses nothing to get there.
+  - The page's data is not on meine.aok.de. Its own calls go to
+    api.aok.de, under /in-and-outbox/. A message is
+    GET /in-and-outbox/postbox-entries/<uuid>, which answers JSON with
+    its id, its read time (readAt), its date (createdAt) and its
+    attachments, each with an id, a file name, a content type, a size and a
+    date. Clicking an attachment's file name made one more call,
+    GET /in-and-outbox/attachments/<uuid>, which answered a PDF, and the
+    page handed it on as a download. The attachment's own id, not the
+    message's, is in that address.
+  - So nothing is pressed. A document is an attachment, known by its
+    attachment id. Its address is built from that id alone, checked exactly
+    (document_address), and asked for once with the signed-in window's
+    cookies, following no redirect.
+What the recording does not show, and how each is handled:
+  - How the list is delivered. The recording starts at one opened message,
+    so the list call is not in it. This app reloads the postbox tab it was
+    given, which is the page's own address and nothing else, and listens
+    to what that page asks of GET /in-and-outbox/postbox-entries. That path
+    is a guess from the one the recording shows, and the list's shape is
+    read leniently and held to positive evidence (below). When no such
+    answer is heard, the list stops with a guard word that says so.
+  - Whether the list is whole. It is taken only when the answer itself says
+    so, a total that is exactly the entries given, a last page, or no
+    further page. An answer that says nothing of it stops the list.
+  - Whether a message is read. Only an entry whose list answer carries a
+    read time (readAt) that is filled is taken. An entry with it empty is
+    left for the person, counted, never asked for, since AOK may mark a
+    message read when its detail is asked for. A list that carries no read
+    mark at all stops the run, since read is then not proven.
+  - Where an entry's attachments are listed. When the list entry holds an
+    attachments list the ids are taken from it, and otherwise the entry's own
+    detail call, the one the recording shows, is asked for, only for an
+    entry shown as read.
+  - Whether api.aok.de takes the window's cookies. The recording shows the
+    page's own call, not what it carried. A refusal stops the run with the
+    guard download_refused, and Diagnose says how far a run got.
+  - Whether one sign-in shows family members' documents, and the names of the
+    entry's fields. Only id, readAt, createdAt, attachments, fileName,
+    contentType and a subject, when there is one, are read, and no
+    document is told by a person's name.
 
 SAFETY. A statutory health insurer's portal, where a press can send a sick
 note, submit a bill for a refund, apply for a benefit, a card or family
 insurance, change a tariff, the bank details or the address, cancel a
 membership, or grant someone access to the electronic patient record.
-  Strictly READ-ONLY, and in this shell nothing is pressed at all. No
-  function here clicks, types, selects, submits a form or confirms a
-  dialog. The one navigation is opening Meine AOK, in a tab this run
-  opened itself, when no tab of the person's is on its site. The guard
-  below is what Record marks each control a person pressed against, and
-  what the real build will hold every press to. Every host but
-  meine.aok.de and its subdomains is refused, so the regional AOKs' own
-  public sites, www.aok.de among them, are not acted on.
+  Strictly READ-ONLY. Nothing on AOK's pages is pressed, typed into,
+  selected or submitted. The navigations are opening Meine AOK in a tab
+  this run opened itself, when no tab of the person's is on its site, and
+  reloading the person's own postbox tab at its own address, which must
+  end where it began. The requests are GETs for an address built by this
+  file on api.aok.de exactly, never following a redirect. AOK's own
+  scripts are trusted not to act against the person (SECURITY.md).
 """
 from __future__ import annotations
 
 import logging
+import os
 import re
+from datetime import datetime
 from typing import List, Optional
+from urllib.parse import urlsplit
 
+from paperpull_core import delivery, intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.run_reporting import after_sign_in
+from paperpull_core.recorder import PASSWORD_FIELD
 from paperpull_core.urls import is_safe_url as _host_allows
 
 log = logging.getLogger("aok_docs.site")
 
-# Every host this app will read from. Anything else is refused. The
-# request names meine.aok.de (#303), so it and its subdomains are in, and
-# the rest of aok.de, the public pages of every regional AOK, is not.
-ALLOWED_HOSTS = ("meine.aok.de",)
+# The host of the pages, where the person signs in and the postbox is.
+PAGE_HOST = "meine.aok.de"
+# The host of the data, where the recording's message and PDF came from. It
+# is asked of by address only, and no tab of the person's is taken there.
+API_HOST = "api.aok.de"
+# Every host an address of this app may be on, exactly. The rest of aok.de,
+# the public pages of every regional AOK, is not.
+ALLOWED_HOSTS = (PAGE_HOST, API_HOST)
+API_BASE = "https://" + API_HOST + "/in-and-outbox"
 
-BASE = "https://meine.aok.de"
+BASE = "https://" + PAGE_HOST
 URLS = {
     "home": BASE + "/",
     # login.bat opens this, the address the request names (#303).
     "login": BASE + "/",
 }
 
-# Diagnose writes this down, so a survey file says it came from a shell.
-NOT_MAPPED = ("AOK is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose.")
+
+class ListStopped(RuntimeError):
+    """The complete postbox list could not be read safely."""
+
+    def __init__(self, message: str, *, guard: str = "guard_not_named"):
+        super().__init__(message)
+        # A diagnostic key supplied by the app at the point where it stops.
+        self.guard = guard
 
 
-def not_built_words() -> str:
-    """What Discover, Pilot, Run All and every download say instead of
-    guessing, in the words of where the run is. Plain words, no address,
-    nothing from a page."""
-    return (
-        "AOK is not built yet, so this run lists and downloads "
-        "nothing. This first build opens the site for you to sign in, and "
-        f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
-        "and click your way to one document the way you always do, then stop "
-        "the recording. The recording.json it writes in this provider's "
-        "Diagnostics folder is what the real app is built from. Read it "
-        "through, then attach it to issue #303 on GitHub. Every run but the "
-        "sign-in, Record and the support report stops until it is built.")
-
-
-# The words as a terminal reads them, for anything that wants them without
-# asking where the run is.
-NOT_BUILT = not_built_words()
-
-
-class NotBuilt(RuntimeError):
-    """Asked for a list or a document this first build cannot read."""
-
-    def __init__(self, what: str = ""):
-        super().__init__(not_built_words())
-        self.what = what
-
-
-class SessionExpired(RuntimeError):
-    """AOK answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+class SessionExpired(ListStopped):
+    """AOK shows its sign-in page."""
 
 
 def is_safe_url(url: str) -> bool:
-    """True only for an https URL on one of this provider's own hosts.
+    """True only for an https URL on meine.aok.de or api.aok.de exactly.
 
     The check itself lives in the core, so all of them answer the same way.
     This app keeps the hosts, which is the part that really is its own."""
-    return _host_allows(url, ALLOWED_HOSTS)
+    return _host_allows(url, ALLOWED_HOSTS, subdomains=False)
 
 
 # ---------------------------------------------------------------------------
@@ -271,10 +284,11 @@ def looks_signed_out(page) -> bool:
         # A page that cannot say where it is is treated as signed out, the
         # safe answer.
         return True
-    if not url or any(m in url for m in LOGIN_URL_MARKERS):
+    # A page off AOK's own hosts is never a signed-in postbox.
+    if not url or not is_safe_url(url) or any(m in url for m in LOGIN_URL_MARKERS):
         return True
     try:
-        if page.locator("input[type='password']").count() > 0:
+        if page.locator(PASSWORD_FIELD).count() > 0:
             return True
     except Exception:
         return True
@@ -319,72 +333,491 @@ def open_sign_in(page) -> bool:
         return False
 
 
-# -- what this first build cannot do yet ---------------------------------------
+# ---------------------------------------------------------------------------
+# The postbox, as the tester's recording shows it (#303).
+# ---------------------------------------------------------------------------
+# The postbox page, as the recording's survey shows it: one word of letters
+# and then /inbox. Nothing else is taken for it, so a page of the person's
+# data or settings on the same host is never read.
+POSTBOX_PATH_RE = re.compile(r"/[A-Za-z-]{1,40}/inbox/?")
+# An id the recording shows, a UUID, for a message and for an attachment.
+UUID_RE = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+# The path the page's list is guessed to come from, and the one message
+# path and the attachment path the recording shows.
+LIST_PATH = "/in-and-outbox/postbox-entries"
+PDF_TYPES = ("application/pdf", "application/x-pdf")
+
+# What the app would take for each part of a list answer. Names, never
+# values, and the ones the recording's message shows or the usual pager's.
+ITEM_KEYS = ("items", "content", "entries", "postboxEntries", "data", "results")
+TOTAL_KEYS = ("total", "totalElements", "totalCount", "totalItems", "count")
+MORE_KEYS = ("hasMore", "hasNext", "hasNextPage", "more")
+LAST_KEYS = ("last", "isLast", "lastPage")
+PAGES_KEYS = ("totalPages", "pageCount", "pages")
+PAGING_BOXES = ("meta", "pagination", "page", "paging")
+SUBJECT_KEYS = ("subject", "title")
+
+# The most entries one list may hold, and the pause between two detail
+# calls, so a long postbox is read gently.
+MAX_ENTRIES = 1000
+DETAIL_PAUSE_MS = 300
+IDLE_MS = 8000
+
+# Counts and yes or no about the last read, for Diagnose. Never a word of
+# the postbox.
+_facts: dict = {}
+# How many listed entries the last read left aside, by why. Counts only.
+_left = {"unread": 0}
+
+
+def left_aside() -> dict:
+    return dict(_left)
+
+
+def leaves_alone(title):
+    # Nothing is pressed for any document, so no title is left for the person.
+    return False
+
+
+def _stop(message: str, guard: str):
+    return ListStopped(message, guard=guard)
+
+
+def is_postbox(page) -> bool:
+    """A signed-in tab on meine.aok.de at the postbox's address."""
+    try:
+        parts = urlsplit(page.url or "")
+        return (is_safe_url(page.url or "") and parts.hostname == PAGE_HOST
+                and bool(POSTBOX_PATH_RE.fullmatch(parts.path))
+                and not looks_signed_out(page))
+    except Exception:
+        return False
+
+
+_DIALOG_JS = r"""() => Array.from(document.body.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d =>
+  !!(d.offsetWidth || d.offsetHeight || d.getClientRects().length)
+    && getComputedStyle(d).visibility !== 'hidden')"""
+
+
+def dialog_shown(page) -> bool:
+    """Whether a page of AOK's shows a dialog, and nothing more of it. A
+    page that cannot say is taken to show one."""
+    try:
+        return is_safe_url(page.url or "") and bool(page.evaluate(_DIALOG_JS))
+    except Exception:
+        return True
+
+
+# The list answers the page's own calls brought, by tab, heard from the
+# moment the run took the tab (watch_requests).
+_HEARD = {}
+
+
+def _is_list_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url or "")
+        return (parts.scheme == "https" and parts.hostname == API_HOST and parts.port is None
+                and not parts.username and parts.path.rstrip("/") == LIST_PATH)
+    except ValueError:
+        return False
+
+
+def watch_requests(page) -> list:
+    """The answers to the list calls the page makes, kept from now on.
+    Called when the run takes the tab, and again by each read of the list,
+    which adds nothing to a tab already heard."""
+    key = id(page)
+    if key in _HEARD and _HEARD[key][0] is page:
+        return _HEARD[key][1]
+    out: list = []
+
+    def heard(response):
+        try:
+            if (_is_list_url(response.url or "")
+                    and response.request.method.upper() == "GET"):
+                out.append(response)
+                del out[:-20]
+        except Exception:
+            pass
+    try:
+        page.on("response", heard)
+    except Exception:
+        pass
+    _HEARD[key] = (page, out)
+    return out
+
+
+def _answer(response):
+    """The JSON of one answer the page's own call got, or a stop."""
+    try:
+        status = response.status
+        kind = (response.headers.get("content-type") or "").lower()
+    except Exception:
+        raise _stop("AOK's list could not be read.", "list_unreadable") from None
+    if status in (401, 403):
+        raise SessionExpired("AOK refused its list. Sign in again and open the Postfach.",
+                             guard="list_refused")
+    if status != 200 or "json" not in kind:
+        raise _stop("AOK's list was not answered with a list.", "list_not_json")
+    try:
+        return intake.json_of(response)
+    except Exception:
+        raise _stop("AOK's list could not be read.", "list_unreadable") from None
+
+
+def _items_of(body):
+    """The entries of a list answer, and the part of it that may tell
+    whether it is whole, or a stop."""
+    if isinstance(body, list):
+        return body, [], False
+    if not isinstance(body, dict):
+        raise _stop("AOK's list has no shape this app reads.", "list_shape_unrecognized")
+    found = [k for k in ITEM_KEYS if isinstance(body.get(k), list)]
+    if len(found) != 1:
+        raise _stop("AOK's list has no one list of entries this app reads.",
+                    "list_shape_unrecognized")
+    boxes = [body] + [body[k] for k in PAGING_BOXES if isinstance(body.get(k), dict)]
+    return body[found[0]], boxes, True
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _whole(boxes, shown: int) -> str:
+    """What in the answer says the entries given are all there are, or a
+    stop. Nothing else is taken for it."""
+    evidence = ""
+    for box in boxes:
+        for key in TOTAL_KEYS:
+            if key in box and _is_number(box[key]):
+                if box[key] != shown:
+                    raise _stop("AOK's list says it holds more than it gave.",
+                                "list_total_differs")
+                evidence = evidence or "total"
+        for key in MORE_KEYS:
+            if key in box and isinstance(box[key], bool):
+                if box[key]:
+                    raise _stop("AOK's list says it has a further page.",
+                                "further_page_shown")
+                evidence = evidence or "no_more"
+        for key in LAST_KEYS:
+            if key in box and isinstance(box[key], bool):
+                if not box[key]:
+                    raise _stop("AOK's list says it is not the last page.",
+                                "further_page_shown")
+                evidence = evidence or "last"
+        for key in PAGES_KEYS:
+            if key in box and _is_number(box[key]):
+                if box[key] > 1:
+                    raise _stop("AOK's list says it has more than one page.",
+                                "further_page_shown")
+                evidence = evidence or "one_page"
+    if not evidence:
+        raise _stop("AOK's list does not say it is the whole list.", "list_not_known_whole")
+    return evidence
+
+
+def _read_mark(entry: dict):
+    """True when the entry shows it was read, False when it shows it was
+    not, or a stop when it shows nothing of it."""
+    if "readAt" in entry:
+        value = entry["readAt"]
+        if value is None or isinstance(value, str):
+            return bool((value or "").strip())
+    for key in ("read", "isRead"):
+        if isinstance(entry.get(key), bool):
+            return entry[key]
+    raise _stop("AOK's list does not say which entries were read.", "read_state_unknown")
+
+
+def _day(value) -> str:
+    """A date, YYYY-MM-DD, from the start of AOK's timestamp, or ''."""
+    try:
+        return datetime.strptime(str(value or "")[:10], "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        return ""
+
+
+def _subject(entry: dict) -> str:
+    for key in SUBJECT_KEYS:
+        if isinstance(entry.get(key), str) and entry[key].strip():
+            return re.sub(r"\s+", " ", entry[key]).strip()[:150]
+    return ""
+
+
+def _attachments(entry: dict) -> list:
+    """The attachments an entry holds as (id, name, kind, date), or a stop
+    when one has no id this app takes."""
+    out = []
+    for item in entry.get("attachments") or []:
+        ident = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(ident, str) or not UUID_RE.fullmatch(ident):
+            raise _stop("An AOK attachment has no id this app takes.", "attachment_id_unrecognized")
+        kind = str(item.get("contentType") or "").split(";", 1)[0].strip().lower()
+        name = item.get("fileName") if isinstance(item.get("fileName"), str) else ""
+        out.append((ident.lower(), name, kind, _day(item.get("createdAt"))))
+    return out
+
+
+def _api_get(page, url: str):
+    """The JSON an api.aok.de address answers, or a stop. Never follows a
+    redirect, never asks of another host, never carries a body."""
+    parts = urlsplit(url)
+    if not is_safe_url(url) or parts.hostname != API_HOST or parts.query or parts.fragment:
+        raise _stop("An address this app does not take was asked for.", "address_refused")
+    response = None
+    try:
+        response = page.context.request.get(url, max_redirects=0, timeout=60000)
+        status = response.status
+        kind = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if 300 <= status < 400:
+            raise _stop("AOK answered with a redirect, which is not followed.",
+                        "api_redirected")
+        if status in (401, 403):
+            raise SessionExpired("AOK refused the request. Sign in again and open the Postfach.",
+                                 guard="api_refused")
+        if status == 429:
+            raise _stop("AOK asked PaperPull to slow down. Run again later.", "api_rate_limit")
+        if status != 200 or "json" not in kind:
+            raise _stop("AOK did not answer with the entry.", "api_not_json")
+        return intake.json_of(response)
+    except ListStopped:
+        raise
+    except Exception:
+        raise _stop("AOK's entry could not be read.", "api_unreadable") from None
+    finally:
+        if response is not None:
+            try:
+                response.dispose()
+            except Exception:
+                pass
+
+
+def document_address(document_id: str) -> str:
+    """The address of one attachment's PDF, built from its id alone, or a
+    stop. https, api.aok.de exactly, the recorded path and a UUID."""
+    if not isinstance(document_id, str) or not UUID_RE.fullmatch(document_id):
+        raise _stop("An AOK document has no id this app takes.", "document_id_refused")
+    return API_BASE + "/attachments/" + document_id.lower()
+
+
+def _reload(page) -> list:
+    """The page's own list answers, heard while the open postbox tab is
+    loaded again at the address it is on. A tab that does not end where it
+    began, or whose requests never settle, stops the list."""
+    heard = watch_requests(page)
+    before = page.url or ""
+    del heard[:]
+    try:
+        page.reload(wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_load_state("networkidle", timeout=IDLE_MS)
+    except Exception:
+        raise _stop("The AOK postbox did not settle after it was loaded again.",
+                    "network_not_idle") from None
+    if (page.url or "") != before or not is_postbox(page):
+        raise _stop("The AOK postbox moved away when it was loaded again.",
+                    "postbox_moved") from None
+    return list(heard)
+
+
+def list_documents(page) -> List[dict]:
+    """Every document of the postbox, or a stop that names its guard. The
+    list is read whole or not at all."""
+    _facts.clear()
+    _left.update(unread=0)
+    if not is_safe_url(page.url or "") or looks_signed_out(page):
+        raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_signed_in")
+    if not is_postbox(page):
+        raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_open")
+    if dialog_shown(page):
+        raise _stop("AOK shows a dialog over the Postfach. Answer or close it yourself, "
+                    "then run again.", "dialog_shown")
+    answers = _reload(page)
+    _facts["list_answers"] = len(answers)
+    if not answers:
+        raise _stop("The AOK Postfach made no list call this app knows.", "list_not_heard")
+    if len({(r.url or "") for r in answers}) != 1:
+        raise _stop("The AOK Postfach made more than one list call.", "several_lists")
+    body = _answer(answers[-1])
+    entries, boxes, has_boxes = _items_of(body)
+    _facts.update(entries=len(entries), items_in_a_list=True, paging_boxes=len(boxes))
+    if len(entries) > MAX_ENTRIES:
+        raise _stop("The AOK Postfach holds more than this app reads.", "list_too_long")
+    if not all(isinstance(e, dict) for e in entries):
+        raise _stop("AOK's list holds an entry this app does not read.", "entry_unrecognized")
+    ids = [e.get("id") for e in entries]
+    if not all(isinstance(i, str) and UUID_RE.fullmatch(i) for i in ids):
+        raise _stop("AOK's list holds an entry with no id this app takes.", "entry_id_unrecognized")
+    if len({i.lower() for i in ids}) != len(ids):
+        raise _stop("Two AOK entries have the same id.", "entry_id_shared")
+    _facts["whole_by"] = {_whole(boxes, len(entries)): True} if has_boxes else {}
+    if not has_boxes:
+        raise _stop("AOK's list does not say it is the whole list.", "list_not_known_whole")
+    marks = [_read_mark(e) for e in entries]
+    _left["unread"] = marks.count(False)
+    _facts.update(read=marks.count(True), unread=marks.count(False))
+    documents, seen, details, pdfs, others = [], set(), 0, 0, 0
+    for entry, read in zip(entries, marks):
+        if not read:
+            continue
+        found = entry
+        if "attachments" not in entry:
+            try:
+                page.wait_for_timeout(DETAIL_PAUSE_MS)
+            except Exception:
+                raise _stop("The AOK postbox could not be read.", "list_unreadable") from None
+            found = _api_get(page, API_BASE + "/postbox-entries/" + entry["id"].lower())
+            details += 1
+            if not isinstance(found, dict) or not isinstance(found.get("attachments"), list):
+                raise _stop("An AOK entry's attachments could not be read.",
+                            "attachments_unrecognized")
+            if str(found.get("id") or "").lower() != entry["id"].lower():
+                raise _stop("An AOK entry answered for another id.", "entry_id_unrecognized")
+        elif not isinstance(entry["attachments"], list):
+            raise _stop("An AOK entry's attachments could not be read.",
+                        "attachments_unrecognized")
+        subject = _subject(found) or _subject(entry)
+        entry_day = _day(found.get("createdAt")) or _day(entry.get("createdAt"))
+        for ident, name, kind, day in _attachments(found):
+            if kind not in PDF_TYPES:
+                others += 1
+                continue
+            pdfs += 1
+            date = day or entry_day
+            if not date:
+                raise _stop("An AOK document has no date this app reads.", "unrecognized_date")
+            if ident in seen:
+                raise _stop("Two AOK documents have the same id.", "document_id_shared")
+            seen.add(ident)
+            title = subject or re.sub(r"\.pdf$", "", name, flags=re.I).strip() or "Document"
+            documents.append({"title": title, "date": date, "category": "", "account": "",
+                              "id": ident})
+    _facts.update(detail_calls=details, pdf_attachments=pdfs, other_attachments=others)
+    return documents
+
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """Every document the postbox lists. Not built, so this refuses rather
-    than read a page it does not know."""
-    raise NotBuilt("the list of documents")
+    rows = list_documents(page)
+    # The attachment's id, so a document is known by it, and two of one day
+    # and subject are told apart by their file names (unique_path's
+    # distinguisher).
+    return [{"title": row["title"], "date": row["date"], "category": row["category"],
+             "account": row["account"], "document_id": row["id"]}
+            for row in rows if keep is None or keep(row["date"])]
 
 
-def download_document(page, *args, **kwargs) -> bool:
-    """Save one document. Not built, so this refuses rather than press or
-    fetch anything."""
-    raise NotBuilt("a document's PDF")
+def postbox_facts(page) -> dict:
+    """Counts and yes or no about the open page and the last read of its
+    list, for Diagnose, so a second round can see where a run would stop
+    without a word of the postbox. Nothing is pressed, and nothing is read
+    of a page that is not AOK's."""
+    on_site = is_safe_url(page.url or "")
+    return {"postbox_open": bool(is_postbox(page)) if on_site else False,
+            "dialog_shown": bool(dialog_shown(page)) if on_site else False,
+            "list_calls_heard": len(watch_requests(page)) if on_site else 0,
+            **dict(_facts)}
+
+
+# What download_document gives for a document the list no longer holds, or
+# one that looks unread now. This app asks for an attachment by its own id
+# and never lists again to do it, so neither is ever given. They are kept
+# because the orchestrator names them.
+LEFT_UNREAD = "left unread"
+NOT_LISTED = "not listed"
+
+
+def download_document(page, title, date, path, *, occurrence=0, account="",
+                      document_id="") -> bool:
+    """The PDF of the attachment whose id is `document_id`, asked for at its
+    own address and saved at `path`. Nothing is pressed. False when this
+    document alone could not be had, and a stop for anything that is
+    not about this document alone."""
+    if not document_id:
+        raise _stop("No document id was recorded for this AOK document.",
+                    "document_id_not_recorded")
+    address = document_address(document_id)
+    if not is_safe_url(page.url or "") or looks_signed_out(page):
+        raise SessionExpired("Open the Postfach in the signed-in AOK window.",
+                             guard="postbox_not_signed_in")
+    # A file is never written over. The caller names a path no file has.
+    if os.path.exists(path):
+        raise _stop("A file is already where the document would be saved.", "file_already_there")
+    response = None
+    try:
+        response = page.context.request.get(address, max_redirects=0, timeout=60000)
+        status = response.status
+        kind = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if 300 <= status < 400:
+            raise _stop("AOK answered the document with a redirect, which is not followed.",
+                        "download_redirected")
+        if status in (401, 403):
+            raise _stop("AOK refused the document. Sign in again and open the Postfach.",
+                        "download_refused")
+        if status == 429:
+            # AOK asks for a pause, so no further document is asked.
+            raise _stop("AOK asked PaperPull to slow down. Run again later.",
+                        "download_rate_limit")
+        if status != 200:
+            # This document only, which the next run asks for again.
+            log.info("the document was answered with status %s", status)
+            return False
+        if kind in ("text/html", "application/xhtml+xml"):
+            raise _stop("AOK answered the document with a page, perhaps its sign-in page.",
+                        "download_was_a_page")
+        if kind not in PDF_TYPES:
+            raise _stop("AOK's answer was not a PDF.", "download_not_a_pdf")
+        try:
+            data = intake.body(response)
+        except intake.TooLarge:
+            raise _stop("The document was larger than PaperPull takes in.",
+                        "download_too_large") from None
+        if not data.startswith(b"%PDF"):
+            raise _stop("AOK's answer was not a PDF.", "download_not_a_pdf")
+    except ListStopped:
+        raise
+    except Exception as e:
+        log.info("the document could not be asked for (%s)", type(e).__name__)
+        return False
+    finally:
+        if response is not None:
+            try:
+                response.dispose()
+            except Exception:
+                pass
+    return delivery.place(data, path).ok
 
 
 # ---------------------------------------------------------------------------
 # Diagnose survey. Read-only and on the page the person left open. Nothing
-# is followed, pressed or downloaded, no screenshot is taken, and every word
-# goes through the redactor and then the word list that writes the file.
+# is followed, pressed or downloaded, no screenshot is taken, and nothing
+# of the page is written but counts and yes or no.
 # ---------------------------------------------------------------------------
 def _page_summary(page) -> dict:
-    out = {"url": "", "title": ""}
+    """The open page as counts and yes or no only. No address, title,
+    heading or control's words are read into it, shaped or not, so a name
+    on the page, the person's or another's, cannot reach a file a
+    tester sends."""
+    out = {}
     try:
-        url = page.url or ""
-        out["on_site"] = is_safe_url(url)
-        # The path only. A query string or a fragment can carry a session
-        # or an account's id.
-        out["url"] = (redact(re.split(r"[?#]", url, maxsplit=1)[0]) if out["on_site"]
-                      else "(not on meine.aok.de)")
+        out["on_site"] = is_safe_url(page.url or "")
     except Exception:
         out["on_site"] = False
     if not out["on_site"]:
         # Nothing is read off a page of another site.
         return out
     try:
-        out["title"] = redact(page.title() or "")
+        out["headings"] = page.locator("h1, h2, h3").count()
     except Exception:
         pass
-    try:
-        heads = page.locator("h1, h2, h3").all_inner_texts()
-        out["headings"] = [redact(h.strip())[:80] for h in heads if h.strip()][:30]
-    except Exception:
-        out["headings"] = []
-    controls = []
     for role in ("link", "button", "tab", "menuitem"):
         try:
-            loc = page.get_by_role(role)
-            for i in range(min(loc.count(), 80)):
-                el = loc.nth(i)
-                try:
-                    text = (el.inner_text(timeout=300) or "").strip()
-                except Exception:
-                    text = ""
-                if not text:
-                    try:
-                        text = (el.get_attribute("aria-label") or "").strip()
-                    except Exception:
-                        text = ""
-                if not text:
-                    continue
-                controls.append({"role": role, "text": redact(text)[:60],
-                                 "safe": is_safe_control(text)})
+            out[role + "s"] = page.get_by_role(role).count()
         except Exception:
             pass
-    out["controls"] = controls
     try:
-        out["password_fields"] = page.locator("input[type='password']").count()
+        out["password_fields"] = page.locator(PASSWORD_FIELD).count()
     except Exception:
         pass
     return out
@@ -393,7 +826,7 @@ def _page_summary(page) -> dict:
 def survey(page, dwell_ms: int = 2000) -> dict:
     """What the page the person left open looks like, without following,
     pressing or downloading anything."""
-    report = {"pages": [], "responses": [], "mapped": False}
+    report = {"pages": [], "responses": [], "mapped": True}
     try:
         page.wait_for_timeout(dwell_ms)
     except Exception:

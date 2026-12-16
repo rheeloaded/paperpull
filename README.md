@@ -75,8 +75,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Thirteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services and comdirect, are built and
+Fourteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect and AOK, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -87,12 +87,12 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#178](https://github.com/rheeloaded/paperpull/issues/178),
 [#208](https://github.com/rheeloaded/paperpull/issues/208),
 [#286](https://github.com/rheeloaded/paperpull/issues/286),
-[#259](https://github.com/rheeloaded/paperpull/issues/259), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA, CHECK24 and AOK are first shells waiting for a tester to Record a trip to a document
+[#259](https://github.com/rheeloaded/paperpull/issues/259),
+[#303](https://github.com/rheeloaded/paperpull/issues/303), Trade Republic and Raisin have no issue yet), and CIBC,
+MBNA and CHECK24 are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
-[#290](https://github.com/rheeloaded/paperpull/issues/290),
-[#303](https://github.com/rheeloaded/paperpull/issues/303)):
+[#290](https://github.com/rheeloaded/paperpull/issues/290)):
 
 <details>
 <summary>Every provider, with what it saves and how</summary>
@@ -112,7 +112,7 @@ MBNA, CHECK24 and AOK are first shells waiting for a tester to Record a trip to 
 | [`amexbanking`](apps/amexbanking) | American Express Banking (deposit accounts) | United States | Business Checking statements and 1099-INT tax forms | **Contributed by [@appchamp](https://github.com/appchamp), 61 documents saved on the contributor's own Business Checking account** ([#168](https://github.com/rheeloaded/paperpull/pull/168)). The list the Documents and Statements page asks for itself, heard as it answers, and each PDF asked for by its own id from inside the page, nothing clicked. One account a run, the one the page shows. Personal Checking and Savings are untested. American Express cards are the `amex` app |
 | [`att`](apps/att) | AT&T (Mobility, Fiber, Internet) | United States | Monthly bills | **Confirmed by [@watling777](https://github.com/watling777)** on two accounts, wireless and internet, with a full run on each ([#26](https://github.com/rheeloaded/paperpull/issues/26)) |
 | [`anthem`](apps/anthem) | Anthem BCBS (Elevance, 14 Blue states) | United States | EOBs, plan docs (all years), ID cards, letters | Health insurance (PHI); tRPC API, nothing clicked. Contributed by [@riordan](https://github.com/riordan) |
-| [`aok`](apps/aok) | AOK (Meine AOK, every regional AOK) | Germany | Letters, certificates and notices in the postbox | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/aok/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document. Requested in [#303](https://github.com/rheeloaded/paperpull/issues/303) |
+| [`aok`](apps/aok) | AOK (Meine AOK, every regional AOK) | Germany | Letters, certificates and notices in the postbox | **Untested, built from a tester's recording and not yet run on an account. Have one? [Help test it](apps/aok/README.md#help-test-it-no-programming-needed)** Reads the Postfach's own list call and asks for each PDF at its own address on api.aok.de, nothing pressed. A message that is not shown as read is never opened and waits for you, and a list that does not say it is whole stops the run. Requested in [#303](https://github.com/rheeloaded/paperpull/issues/303) |
 | [`apple`](apps/apple) | Apple (App Store and Apple Store) | United States, may work elsewhere | App Store receipts for subscriptions, in-app purchases and paid apps, and Apple Store order invoices | **Built and run on the maintainer's own account.** Report a Problem's own purchase search from inside the page for the whole family, paid purchases only, each saved from Apple's own receipt, and the Apple Store's order list and invoices, nothing clicked, real Edge/Chrome |
 | [`applecard`](apps/applecard) | Apple Card and Apple Savings | United States | Apple Card statements, Savings statements, tax forms | **Confirmed by [@watling777](https://github.com/watling777)**, whose Pilot and full run saved every statement and the 1099-INT forms. Requested in [#52](https://github.com/rheeloaded/paperpull/issues/52) |
 | [`bbva`](apps/bbva) | BBVA Germany | Germany | Account statements and other Postfach PDFs | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#218](https://github.com/rheeloaded/paperpull/pull/218)). The web Postfach through the portal's own client from inside the page, nothing clicked. An unread message is never opened, since asking for it may mark it read, so only a message or letter whose own list row says it is read is asked for, and an unread one is said as one to open first in the Postfach. Each message's attachments are read only when a run needs them. The contributed version's Pilot saved three PDFs, and the version changed before merging has not been run against the bank yet. Requested in [#209](https://github.com/rheeloaded/paperpull/issues/209) |
@@ -1063,8 +1063,8 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 ## Status & roadmap
 
 - ✅ All **one hundred twenty** apps pass their tests, the one hundred one that are
-  supported, the fifteen still waiting for a tester and the CIBC, MBNA,
-  CHECK24 and AOK shells, 60,984 of them
+  supported, the sixteen still waiting for a tester and the CIBC, MBNA
+  and CHECK24 shells, 60,984 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

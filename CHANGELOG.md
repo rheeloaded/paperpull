@@ -9,6 +9,24 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **AOK, the Postfach (#303, thanks @OberstK).** The first shell is now an
+  app that lists the Postfach and downloads its PDFs, built from @OberstK's
+  recording of one opened message. You sign in and open the Postfach.
+  Nothing is pressed. The app loads that tab again and listens to the list
+  AOK's own page asks for on api.aok.de, and takes it only when the answer
+  says it is the whole list. A message shown as read is asked for at the
+  address the recording shows, and each PDF attachment at its own
+  address, built from its id, checked exactly and asked for once with the
+  window's cookies, following no redirect. A document is known by its
+  attachment's id. A message not shown as read waits until you open it, and
+  a list that does not say it is whole, or that carries no read mark, stops
+  with a failure file that names the check. Untested, and the recording
+  does not show the list call, so a first run is a guess at it. @OberstK,
+  would you run Diagnose on the open Postfach and send the Diagnose files
+  here, then a Pilot? Thank you.
+
 ## [0.78.0] - 2026-12-15
 
 Windows builds are signed again, now with PaperPull's new code signing

@@ -139,6 +139,19 @@ The `.gitignore` already blocks all of the following. Do not override it.
     person's documents on its own host. Its sign-in may land on
     `www.comdirect.de` as well, the only other host it takes, and a page the
     sign-in redirect leaves for anywhere else is not used.
+    AOK presses nothing. It loads the person's own Postfach tab again, at
+    the address it is on and only when that address is a Postfach page on
+    `meine.aok.de`, and stops if the tab does not end where it began. It
+    listens to the one list call that page makes on `api.aok.de` and takes
+    the list only when that answer says it is whole. It asks `api.aok.de`
+    with the window's cookies, for the detail of an entry shown as read
+    and for each PDF, only at an address it builds itself from a UUID,
+    `https` on `api.aok.de` exactly with no user, port or query, following
+    no redirect. An entry not shown as read is never asked for, since AOK
+    may mark a message read when it is. The answer is kept only as a whole
+    PDF, never over a file already there, with the same limits on its size
+    as comdirect's. AOK's own pages are trusted, and whether `api.aok.de`
+    accepts the window's cookies is unverified.
     Besides those,
     an app may press a control it finds by a selector or by words written
     in the app, such as a session dialog's "Continue session", an
