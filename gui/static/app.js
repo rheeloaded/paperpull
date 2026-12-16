@@ -2955,12 +2955,14 @@ async function bwGo() {
 // The panel stores nothing of it, no choice, no consent and nothing of a
 // vault, and changes no launch setting. Not on PaperPull Server.
 // Named as the Accounts list names an account, its provider, then whoever it is for and its store.
-function pmLabel(r) { const w = whoStoreOf(r); return r.provider + (w.length ? ', ' + w.join(' · ') : ''); }
+// A label as the page shows it: zero-width characters gone, runs of space (a non-breaking one too) one space, none at the ends.
+const pmNorm = t => String(t).replace(/[\u200b-\u200d\u2060\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+function pmLabel(r) { const w = whoStoreOf(r); return pmNorm(r.provider + (w.length ? ', ' + w.join(' · ') : '')); }
 // Two accounts that would read alike are told apart by the account's own name in brackets.
 // Built for every account at once: its own label, then with its account, then with its install folder, and
 // at last with its place among those still alike.
 function pmLabels(rows) {
-  const steps = [x => pmLabel(x), x => pmLabel(x) + ' [' + x.account + ']', x => pmLabel(x) + ' [' + x.account + ', ' + x.app + ']'];
+  const steps = [x => pmLabel(x), x => pmNorm(pmLabel(x) + ' [' + x.account + ']'), x => pmNorm(pmLabel(x) + ' [' + x.account + ', ' + x.app + ']')];
   const alike = (labels, i) => labels.filter(l => l === labels[i]).length > 1;
   let labels = rows.map(steps[0]);
   for (const step of steps.slice(1)) labels = labels.map((l, i) => alike(labels, i) ? step(rows[i]) : l);
@@ -2969,7 +2971,7 @@ function pmLabels(rows) {
   return labels.map((l, i) => {
     if (!alike(labels, i)) return l;
     let n = seen[l] || 0, out;
-    do { n += 1; out = l + ' (' + n + ')'; } while (used.has(out));
+    do { n += 1; out = pmNorm(l + ' (' + n + ')'); } while (used.has(out));
     seen[l] = n; used.add(out);
     return out;
   });
@@ -3006,16 +3008,17 @@ function pmNoteLogin(key, lines, code) {
   if (lines.some(pmSharedLine)) PM_CONFLICTS.add(key);
   else if (String(code) === '0' && lines.some(pmLaunchedLine)) {
     PM_CONFLICTS.delete(key);
-    // The note the guide opened with was about the port as it stood then.
-    if (PM_ROW && keyOf(PM_ROW) === key) PM_NOTE_OFF = true;
+    // The note the guide opened with was read before this launch. Only that row's note is dropped, so what
+    // the accounts show when they are read again is shown, whatever it says.
+    if (PM_ROW && keyOf(PM_ROW) === key) PM_STALE = rowByKey(key) || PM_ROW;
   }
   if (PM_ROW && keyOf(PM_ROW) === key && $('dlg-pm').open) pmApply();
 }
-let PM_NOTE_OFF = false;
+let PM_STALE = null;
 // The panel's own note about a shared port, read from the account as the list now has it.
 function pmNote() {
   const row = PM_ROW && (rowByKey(keyOf(PM_ROW)) || PM_ROW);
-  const say = row && row.shared_port && !PM_NOTE_OFF ? row.shared_port.say : '';
+  const say = row && row.shared_port && row !== PM_STALE ? row.shared_port.say : '';
   $('pm-shared-say').hidden = !say;
   $('pm-shared-say').textContent = say;
 }
@@ -3037,7 +3040,7 @@ function openPasswordManager(r) {
   // loading never saves to this account and an open that ends later is not told under another's name.
   PM_ROW = r;
   PM_SHOWING += 1;
-  PM_NOTE_OFF = false;
+  PM_STALE = null;
   pmApply();
   $('pm-signsay').textContent = '';
   pmShow();

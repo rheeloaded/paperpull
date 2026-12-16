@@ -263,8 +263,8 @@ signed-in browsers can sit open at once without colliding. Those profiles
 are separate from your everyday browser on purpose, so each starts with no
 extensions and no saved logins. They are real browser profiles, though, so
 a password manager installed into one, from the browser's own extension
-store in that account's sign-in window, stays there for every later
-sign-in to that account. PaperPull never installs one for you. **Set up a
+store in that account's sign-in window, stays there for later sign-ins
+to that account in the same browser. PaperPull never installs one for you. **Set up a
 password manager**, under the account's **More** menu (or Settings,
 Sign-in browser), is a guide that explains the risk and the steps. Each
 account's profile is normally separate, but PaperPull cannot confirm that

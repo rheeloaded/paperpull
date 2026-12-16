@@ -317,3 +317,25 @@ def test_a_clean_recheck_with_the_dialog_open_leaves_no_stale_port_note(browser,
     assert tab.evaluate("document.getElementById('pm-shared-say').textContent") == ""
     assert not errors, errors
     tab.close()
+
+
+def test_a_conflict_in_the_freshly_read_rows_shows_its_note_after_a_clean_launch(browser, base, lookalikes):
+    """The note read before the launch goes. A note the refreshed rows carry shows, even when its words are the same."""
+    second = lookalikes / "config.second.json"
+    cfg = json.loads(second.read_text(encoding="utf-8"))
+    cfg["cdp_url"] = "http://127.0.0.1:9471"
+    second.write_text(json.dumps(cfg), encoding="utf-8")
+    tab, errors = _page(browser, base)
+    tab.evaluate(FAKE_STREAM)
+    key = tab.evaluate("keyOf(ROWS.find(r => r.account === 'primary'))")
+    _open_guide(tab, key)
+    before = tab.evaluate("document.getElementById('pm-shared-say').textContent")
+    assert before
+    tab.check("#pm-accept")
+    tab.click("#pm-signin")
+    # The launch is clean, but the port is still shared when the accounts are read again.
+    _finish(tab, [LAUNCHED])
+    assert tab.evaluate("!document.getElementById('pm-shared-say').hidden")
+    assert tab.evaluate("document.getElementById('pm-shared-say').textContent") == before
+    assert not errors, errors
+    tab.close()

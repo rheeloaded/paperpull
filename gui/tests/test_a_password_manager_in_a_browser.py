@@ -551,3 +551,13 @@ def test_three_accounts_on_one_port_each_get_the_warning_and_no_steps(panel):
             shown: !document.getElementById('pm-conflict').hidden, steps: !document.getElementById('pm-steps').hidden}))()""")
         assert got["shown"] and not got["steps"], (i, got)
         assert "Give each account that shares this port its own port first" in got["text"], got
+
+
+def test_labels_that_differ_only_in_spacing_are_told_apart(panel):
+    got = panel.evaluate("""() => { const base = Object.assign({}, ROWS[0], {provider: 'Fidelity', account: 'primary', app: 'Fidelity'});
+        ROWS = [Object.assign({}, base, {owner: 'Household Account'}), Object.assign({}, base, {owner: 'Household  Account'}),
+                Object.assign({}, base, {owner: 'Household\u00a0Account '}), Object.assign({}, base, {owner: 'House\u200bhold Account'})];
+        document.getElementById('g-browsercard').hidden = false; openPmPicker();
+        return [...document.getElementById('pmpick').options].map(o => o.text); }""")
+    assert len(set(got)) == 4, got
+    assert all(g.startswith("Fidelity, Household Account") for g in got), got
