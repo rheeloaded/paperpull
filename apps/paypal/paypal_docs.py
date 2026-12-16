@@ -563,8 +563,7 @@ class App:
             print(f"   This app also read PayPal's reports page, which held {facts.get('rows', 0)}")
             print("   report(s), and none was a ready PDF statement it could take.")
             if not whole and facts.get("has_more"):
-                print("   PayPal said more follow that this app could not page to, so")
-                print("   that is only the first part.")
+                print("   PayPal said more follow, so that is only the first part.")
             elif not whole:
                 print("   This app could not tell that the whole list came, so that count")
                 print("   may be incomplete.")
@@ -696,7 +695,9 @@ class App:
             # A list read in part, or holding a report this app could not
             # read, is never recorded, whichever page it came from, since a
             # run would then download what came and stop after.
-            self._business = True
+            # The failure file counts the reports page's own selectors only
+            # while the tab is on it.
+            self._business = site.on_reports(page)
             self._reports = docs.view
             self._listing_cut_short = True
             self._say_business_listing(docs)
@@ -1570,6 +1571,9 @@ class App:
                 info["error_page"] = True
                 info[Fixed("error_page_reports")] = {
                     k: (Fixed(v) if isinstance(v, str) else v) for k, v in stop.facts.items()}
+            if getattr(found_docs, "behind_error_page", False):
+                # The page may have shown the error only after the reload.
+                info["error_page"] = True
             # Diagnose presses nothing, so a reports page's later pages are
             # not paged to, and only whether PayPal says more follow is kept.
             info[Fixed("reports_page_used")] = bool(getattr(found_docs, "on_request", False))

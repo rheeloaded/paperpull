@@ -322,13 +322,18 @@ def test_a_refused_reports_row_leaves_only_this_apps_own_words_in_the_failure_fa
 
 # -- what the run says --------------------------------------------------------
 
+class _AtReports:
+    """A tab resting on the reports page, with nothing else to read."""
+    url = site.REPORTS_PAGE
+
+
 def _app(tmp_path, monkeypatch, found):
     cfg = json.loads((APP_DIR / "config.example.json").read_text(encoding="utf-8"))
     cfg.update({"owner": "Tester", "output_dir": str(tmp_path / "out"),
                 "delay_min_seconds": 0, "delay_max_seconds": 0})
     path = tmp_path / "config.json"
     path.write_text(json.dumps(cfg), encoding="utf-8")
-    monkeypatch.setattr(paypal_docs.App, "page", lambda self: object())
+    monkeypatch.setattr(paypal_docs.App, "page", lambda self: _AtReports())
     monkeypatch.setattr(paypal_docs.App, "_read_statements", lambda self, page: found)
     return paypal_docs.App(paypal_docs.build_parser().parse_args(["--config", str(path)]))
 
@@ -1017,7 +1022,7 @@ def test_an_empty_read_behind_the_error_page_carries_its_counts_and_never_a_word
 
 
 @pytest.mark.parametrize("read, kind", [
-    (site.ReportsUnread("/reports/accountStatements", seen=3), "list never arrived"),
+    (site.ReportsUnread("/reports/accountStatements", seen=3), "list could not be read"),
     (site.SentElsewhere("/smarthelp/home"), "sent elsewhere"),
     (site.SessionExpired("the PayPal business statements page did not open"), "did not open"),
     ])
@@ -1077,7 +1082,7 @@ def test_discover_with_a_reports_page_that_gave_no_list_says_so_in_the_file(
     said = " ".join(capsys.readouterr().out.split())
     assert "gave no list of statements" in said
     facts = _file(tmp_path, "failure-discover-*.json")["extra"]["postmortem"]
-    assert facts["reports_page"] == "list never arrived" and facts["answers_seen"] == 2
+    assert facts["reports_page"] == "list could not be read" and facts["answers_seen"] == 2
 
 
 # -- review of the first fix: Login, Diagnose, selectors, the console (#284) ---
@@ -1195,13 +1200,13 @@ def test_a_mixed_list_keeps_every_count_in_the_discover_failure_file(
     assert len(facts["unread"]) == 1 and "zorvex" not in json.dumps(facts).lower()
 
 
-def _diag(tmp_path, monkeypatch, read, asked=None):
+def _diag(tmp_path, monkeypatch, read, asked=None, shown=lambda page: ERROR_AT):
     def business(page, landed="", page_forward=True):
         if isinstance(read, Exception):
             raise read
         return read
     monkeypatch.setattr(site, "business_statements", business)
-    monkeypatch.setattr(site, "error_page", lambda page: ERROR_AT)
+    monkeypatch.setattr(site, "error_page", shown)
     app = _app(tmp_path, monkeypatch, None)
     monkeypatch.setattr(paypal_docs.App, "page", lambda self: _DiagPage())
     monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
@@ -1275,13 +1280,16 @@ def test_diagnose_after_the_error_page_asks_for_nothing_more_and_notes_the_page(
     monkeypatch.setattr(site, "_listed", absent)
     app.cmd_diagnose()
     out = json.loads(next((tmp_path / "out").rglob("diagnose-documents.json")).read_text("utf-8"))
-    assert asked == ["list"]            # the one list request, and no second
+    # One request once the page is being read. The survey before it, left out
+    # here, reads the list for itself, as it always has.
+    assert asked == ["list"]
     assert out["error_page"] is True and out["rows_collected"] == 0
     assert out["error_page_reports"]["reports_page"] == "read"
 
 
 @pytest.mark.parametrize("read, label", [
     (site.ReportsUnread("/reports/accountStatements"), "list never arrived"),
+    (site.ReportsUnread("/reports/accountStatements", seen=1), "list could not be read"),
     (site.SentElsewhere("/smarthelp/home"), "sent elsewhere"),
     (site.SessionExpired("x"), "did not open"),
     (site.PlaywrightError("closed"), "browser error"),
@@ -1387,3 +1395,39 @@ def test_diagnose_after_unreadable_reports_asks_for_no_monthly_list_again(
     out = _diag(tmp_path, monkeypatch, listing, asked)
     assert out["reports_page_used"] is True and out["rows_collected"] == 0
     assert asked == []
+
+
+def test_diagnose_notes_the_error_page_when_the_reports_behind_it_could_not_be_read(
+        tmp_path, monkeypatch):
+    """The error page came only after the reload, and the reports page gave a
+    list of which nothing could be read (review of #284)."""
+    looks = iter([""])                   # nothing at the first look
+    out = _diag(tmp_path, monkeypatch, site.listing_of(_view(ODD)),
+                shown=lambda page: next(looks, ERROR_AT))
+    assert out["error_page"] is True and out["reports_counts"]["unread_status"] == 1
+
+
+def test_a_reports_load_that_moves_the_tab_late_is_sent_elsewhere(monkeypatch):
+    tab = _StaysPut()
+
+    def late(page, listening, wait_ms):
+        tab.url = "https://www.paypal.com/smarthelp/home"
+    monkeypatch.setattr(site, "_wait_for_list", late)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: "")
+    with pytest.raises(site.PageUnavailable) as got:
+        site.reports_behind_error_page(tab, ERROR_AT, site.ListAbsent("x"))
+    assert got.value.facts["reports_page"] == "sent elsewhere"
+
+
+@pytest.mark.parametrize("on_it", [True, False])
+def test_an_unread_list_counts_the_selectors_of_the_page_the_tab_is_on(
+        tmp_path, monkeypatch, on_it):
+    found = site.listing_of(_view(ODD))
+    found.on_request = True
+    sent = _selectors_emitted(monkeypatch)
+    app = _app(tmp_path, monkeypatch, found)
+    monkeypatch.setattr(site, "on_reports", lambda page: on_it)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    assert (sent["selectors"] == site.FALLBACK) is not on_it

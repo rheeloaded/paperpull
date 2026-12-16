@@ -706,7 +706,8 @@ def reports_behind_error_page(page, where: str, err: Exception, page_forward: bo
     except ReportsUnread as e:
         raise PageUnavailable(where, {
             "reports_page": "browser error" if getattr(e, "browser", False)
-            else "list never arrived", "answers_seen": e.seen}) from None
+            else "list could not be read" if e.seen else "list never arrived",
+            "answers_seen": e.seen}) from None
     except SentElsewhere as e:
         raise PageUnavailable(where, {
             "reports_page": "did not open" if e.stayed else "sent elsewhere"}) from None
@@ -714,6 +715,7 @@ def reports_behind_error_page(page, where: str, err: Exception, page_forward: bo
         raise PageUnavailable(where, {"reports_page": "did not open"}) from None
     except PlaywrightError:
         raise PageUnavailable(where, {"reports_page": "browser error"}) from None
+    got.behind_error_page = True
     if not got:
         if got.unread:
             # Reports came and none was a statement this app could take,
@@ -1334,7 +1336,7 @@ class Reports:
         self.verified = False
         # The load of the reports address failed and the tab stayed on the
         # page it was on, so it never went anywhere else.
-        self.stayed = False
+        self.stayed_at = None
 
     @property
     def listed(self) -> bool:
@@ -1425,7 +1427,7 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
             page.goto(REPORTS_PAGE, wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
             log.info("goto business statements failed: %s", type(e).__name__)
-            view.stayed = (getattr(page, "url", "") or "") == before
+            view.stayed_at = before
         _wait_for_list(page, listening, REPORTS_WAIT_MS if wait_ms is None else wait_ms)
     finally:
         listening.stop()
@@ -1568,7 +1570,7 @@ def why_unlisted(page, view: Reports, landed: str = "") -> Exception:
         url = landed
     if is_safe_url(url):
         return SentElsewhere(page_named(url), business=is_business_page(url), reports=True,
-                             stayed=view.stayed)
+                             stayed=view.stayed_at == (page.url or ""))
     return SessionExpired("the PayPal business statements page did not open")
 
 
