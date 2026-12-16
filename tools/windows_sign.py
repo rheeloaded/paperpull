@@ -74,6 +74,7 @@ HANDOFF = '"' + AGENT_DIR + r'\handoff.cmd"'
 # Seconds between looks at a job's status. Each look reads status.json and
 # nothing else, so it can never raise a SimplySign prompt.
 POLL = 45
+STATUS_BAD_READS = 5  # unreadable status answers in a row that stop a wait
 WAIT_LIMIT = 2 * 60 * 60 + 10 * 60
 QUEUED_TOO_LONG = 3 * 60
 ZIP_TIME = (2020, 1, 1, 0, 0, 0)
@@ -993,7 +994,31 @@ class Signing:
             if stuck:
                 # Starting the task again does nothing while it runs.
                 self.call(["start"] + words, timeout=120)
-            status = json.loads(self.call(["status"] + words, timeout=120).decode("utf-8-sig"))
+            status = self.read_status(words, started)
+
+    def read_status(self, words: list, started: float) -> dict:
+        """One status answer. The signing PC's answer is sometimes cut off
+        while the signing task writes the file, so one that is not a JSON
+        object is read again after the usual wait, a few times in a row and
+        never past the wait's own limit."""
+        bad = 0
+        while True:
+            out = self.call(["status"] + words, timeout=120)
+            try:
+                status = json.loads(out.decode("utf-8-sig"))
+            except ValueError:  # JSONDecodeError and UnicodeDecodeError
+                status = None
+            if isinstance(status, dict):
+                return status
+            bad += 1
+            # Asking again after the limit could end in a failure, not a wait.
+            if self.w.now() + POLL - started > WAIT_LIMIT:
+                raise StillWaiting("the signing PC did not finish within two hours. Run this again to go on")
+            if bad >= STATUS_BAD_READS:
+                raise Stop("the signing PC's status could not be read, %d times in a row" % bad)
+            if bad == 1:
+                self.w.say("the signing PC's status could not be read, trying again")
+            self.w.sleep(POLL)
 
     def waiting(self, why: str, words: list) -> None:
         if not self.waiting_said:

@@ -336,6 +336,13 @@ __CSS__
           account's More menu to have it follow this choice again.</p>
         <ul class="small" id="brownlist" style="margin:0;padding-left:20px"></ul>
       </div>
+      <div id="pmcard" class="stack">
+        <h3 id="pm-settings">Password manager</h3>
+        <p class="hint">PaperPull never installs a password manager. A password manager is installed in one sign-in window at a
+          time. The guide explains the risk, including when two accounts share a window or profile.</p>
+        <label class="field" for="pmpick">Account<select id="pmpick"></select></label>
+        <div class="row-actions"><button class="btn btn-s" type="button" data-do="pm-open">Set up a password manager</button></div>
+      </div>
       <div id="brunsettled" class="stack" hidden>
         <p class="hint">The browser for these accounts is unsettled, since an earlier save stopped before it was
           done. Saving a choice here finishes an account that follows Settings. An account that was being given
@@ -550,6 +557,56 @@ __CSS__
     </div>
     <div class="dlg-foot"><button class="btn btn-s" value="cancel" formnovalidate>Cancel</button>
       <button class="btn btn-p" type="button" data-do="bw-go">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-pm" aria-labelledby="pm-title">
+  <form method="dialog">
+    <div class="dlg-head"><div class="icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+      <div><h2 id="pm-title">Set up a password manager</h2>
+        <p id="pm-lead"></p></div></div>
+    <div class="dlg-body">
+      <p class="callout warn" id="pm-shared">If two accounts share a sign-in window or browser profile, a password
+        manager installed here reaches both, and PaperPull may sign in to or file documents under the wrong
+        account. Give each account its own window first if you are not sure. PaperPull cannot check this here.</p>
+      <p class="hint" id="pm-shared-say" hidden></p>
+      <p class="callout warn" id="pm-conflict" role="alert" hidden></p>
+      <div id="pm-recheck" class="row-actions" hidden>
+        <button class="btn btn-s starts" type="button" id="pm-signin2" data-do="pm-signin">Open sign-in window</button>
+        <span class="hint">After giving each account its own port, press Open sign-in window to check again.</span>
+      </div>
+      <p id="pm-risk"></p>
+      <p>PaperPull never stores or types your passwords. Lock the manager as soon as you finish signing in.
+        Keep the sign-in window's profile folder private, since a manager adds its data to it.</p>
+      <label class="checkline"><input type="checkbox" id="pm-accept">I accept this risk for this account</label>
+      <p class="hint" id="pm-signsay" role="status"></p>
+      <div id="pm-steps" class="stack" hidden>
+        <h3>Steps</h3>
+        <div class="row-actions"><button class="btn btn-s starts" type="button" id="pm-signin" data-do="pm-signin">Open sign-in window</button></div>
+        <ol>
+          <li>Make sure you are signing in to the account named above, then press Open sign-in window here.</li>
+          <li>Check that the window shows this account's sign-in and no tabs from another account. If it does
+            not, stop here and close it.</li>
+          <li>In that window, open the browser's extension store.</li>
+          <li>Install your password manager's official extension, from the browser's own extension store.</li>
+          <li>Fill in a password only when you choose to.</li>
+          <li>Lock the manager after you sign in.</li>
+          <li>Keep the browser's sync off.</li>
+          <li>After signing in, check that the provider shows the account you meant, such as its name or account
+            number, before you run Get new documents. This does not show that the window is its own, which
+            PaperPull cannot check here.</li>
+          <li>Do not run Get new documents until you have checked, after signing in, that the provider shows the account you meant.</li>
+        </ol>
+        <h3>To undo</h3>
+        <p>In that window, open the extensions menu and remove the extension, then close the window.
+          Do this for each account you set up. Remove the extension from the browser window you installed it in
+          before you change this account's sign-in browser. If you already changed it, open that browser's profile
+          for this account to remove it, or ask for help.
+          A password you filled in stays known to the provider's
+          site, so change it there if you think it was seen.</p>
+      </div>
+    </div>
+    <div class="dlg-foot"><button class="btn btn-s" value="cancel" formnovalidate>Cancel</button></div>
   </form>
 </dialog>
 
