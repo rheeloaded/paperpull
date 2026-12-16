@@ -1328,6 +1328,9 @@ class Reports:
         self.forward = 0
         # Set once the list this view holds has been paged to its end.
         self.verified = False
+        # The load of the reports address failed and the tab stayed on the
+        # page it was on, so it never went anywhere else.
+        self.stayed = False
 
     @property
     def listed(self) -> bool:
@@ -1412,11 +1415,13 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
     waits for it, and stops waiting at a sign-in page or a security check."""
     view = Reports(page)
     listening = _ListAnswers(page)
+    before = getattr(page, "url", "") or ""
     try:
         try:
             page.goto(REPORTS_PAGE, wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
             log.info("goto business statements failed: %s", type(e).__name__)
+            view.stayed = (getattr(page, "url", "") or "") == before
         _wait_for_list(page, listening, REPORTS_WAIT_MS if wait_ms is None else wait_ms)
     finally:
         listening.stop()
@@ -1552,6 +1557,10 @@ def why_unlisted(page, view: Reports, landed: str = "") -> Exception:
         return SessionExpired("PayPal showed a security check")
     if on_reports(page):
         return ReportsUnread(page_named(page.url or ""), seen=view.seen)
+    if view.stayed:
+        # The load failed and the tab never moved, so nothing was sent
+        # anywhere.
+        return SessionExpired("the PayPal business statements page did not open")
     url = page.url or ""
     if not is_safe_url(url) and landed:
         # The page did not open at all, and the tab shows the browser's

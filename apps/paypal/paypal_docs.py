@@ -627,8 +627,12 @@ class App:
                 print(f"    That count includes {same} known only by the day PayPal made them,")
                 print("    the same day as another, so which is which could not be told.")
         if not found.whole:
-            print("  PayPal said more of the list follows, and this app could not page")
-            print("    to it with the list's own next-page control.")
+            if getattr(found.view, "more", None) is True:
+                print("  PayPal said more of the list follows, and this app could not page")
+                print("    to it with the list's own next-page control.")
+            else:
+                print("  PayPal did not say the list ended, so what it held may be")
+                print("    incomplete.")
         if found.on_request:
             print("  PayPal makes these statements on request on its reports page,")
             print("    paypal.com/reports/accountStatements. A month not listed there has")
@@ -646,8 +650,8 @@ class App:
             raise SystemExit(0)
 
     def _say_cut_short(self) -> None:
-        print("\nPayPal's list was not read to its end, since more statements follow that")
-        print("this app could not page to, or a report on it could not be read, so")
+        print("\nPayPal's list was not read to its end, since more statements may follow")
+        print("that this app could not page to, or a report on it could not be read, so")
         print("this run stops here rather than finish. Everything")
         print("it saved is kept. Run Diagnose and attach the file it writes to the")
         print("PayPal issue on GitHub.")
@@ -1551,13 +1555,20 @@ class App:
                     info["row_counts"][name] = page.locator(sel).count()
                 except Exception as e:
                     info["row_counts"][name] = f"ERR {e}"
+            stopped = False
             try:
                 found_docs = site.collect_download_docs(page, page_forward=False) if found else []
             except site.PageUnavailable as stop:
                 # The error page with a reports page behind it that gave
-                # nothing to take. What that page held is kept as counts.
+                # nothing to take. What that page held is kept as counts,
+                # and no further request is made, since the monthly list
+                # has just been refused. The page may have shown the error
+                # only after the reload, so it is noted again.
                 found_docs = []
-                info[Fixed("error_page_reports")] = dict(stop.facts)
+                stopped = True
+                info["error_page"] = True
+                info[Fixed("error_page_reports")] = {
+                    k: (Fixed(v) if isinstance(v, str) else v) for k, v in stop.facts.items()}
             # Diagnose presses nothing, so a reports page's later pages are
             # not paged to, and only whether PayPal says more follow is kept.
             info[Fixed("reports_page_used")] = bool(getattr(found_docs, "on_request", False))
@@ -1569,7 +1580,7 @@ class App:
             info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
                                              "account": site.redact(b.account)}
                                             for b in found_docs[:40]]
-            docs = site.collect_documents(page)
+            docs = [] if stopped else site.collect_documents(page)
             info["rows_collected"] = len(docs)
             info["samples"] = []
             for d in docs[:12]:

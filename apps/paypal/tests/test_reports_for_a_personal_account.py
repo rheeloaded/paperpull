@@ -1196,8 +1196,11 @@ def test_a_mixed_list_keeps_every_count_in_the_discover_failure_file(
 
 
 def _diag(tmp_path, monkeypatch, read):
-    monkeypatch.setattr(site, "business_statements",
-                        lambda page, landed="", page_forward=True: read)
+    def business(page, landed="", page_forward=True):
+        if isinstance(read, Exception):
+            raise read
+        return read
+    monkeypatch.setattr(site, "business_statements", business)
     monkeypatch.setattr(site, "error_page", lambda page: ERROR_AT)
     app = _app(tmp_path, monkeypatch, None)
     monkeypatch.setattr(paypal_docs.App, "page", lambda self: _DiagPage())
@@ -1244,3 +1247,115 @@ def test_a_browser_error_reading_the_reports_page_is_kept_as_one(monkeypatch):
     with pytest.raises(site.PageUnavailable) as got:
         site.reports_behind_error_page(_Page(_html(403)), ERROR_AT, site.ListAbsent("x"))
     assert got.value.facts["reports_page"] == "browser error"
+
+
+# -- review of the third fix: no second request, labels, wording (#284) --------
+
+def test_diagnose_after_the_error_page_asks_for_nothing_more_and_notes_the_page(
+        tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(site, "collect_documents",
+                        lambda page: asked.append("list") or [])
+    shown = iter([False, True])          # the error page appears only after the reload
+    read = site.listing_of(_view(PENDING))
+    monkeypatch.setattr(site, "business_statements",
+                        lambda page, landed="", page_forward=True: read)
+    app = _app(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(paypal_docs.App, "page", lambda self: _DiagPage())
+    monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
+    monkeypatch.setattr(site, "error_page",
+                        lambda page: ERROR_AT if next(shown, True) else "")
+    monkeypatch.setattr(site, "survey", lambda page: {})
+    monkeypatch.setattr(site, "expand_all", lambda page: None)
+    monkeypatch.setattr(site, "scroll_full_page", lambda page: None)
+
+    def absent(page):
+        asked.append("list")
+        raise site.ListAbsent("none")
+    monkeypatch.setattr(site, "_listed", absent)
+    app.cmd_diagnose()
+    out = json.loads(next((tmp_path / "out").rglob("diagnose-documents.json")).read_text("utf-8"))
+    assert asked == ["list"]            # the one list request, and no second
+    assert out["error_page"] is True and out["rows_collected"] == 0
+    assert out["error_page_reports"]["reports_page"] == "read"
+
+
+@pytest.mark.parametrize("read, label", [
+    (site.ReportsUnread("/reports/accountStatements"), "list never arrived"),
+    (site.SentElsewhere("/smarthelp/home"), "sent elsewhere"),
+    (site.SessionExpired("x"), "did not open"),
+    (site.PlaywrightError("closed"), "browser error"),
+    (site.listing_of(_view(PENDING)), "read"),
+])
+def test_every_label_of_the_reports_page_survives_the_diagnose_file(
+        tmp_path, monkeypatch, read, label):
+    out = _diag(tmp_path, monkeypatch, read)
+    assert out["error_page_reports"]["reports_page"] == label
+
+
+class _StaysPut:
+    """A tab whose load of the reports address times out and never moves."""
+    url = "https://www.paypal.com/myaccount/statements/monthly"
+
+    def goto(self, url, **_):
+        raise site.PlaywrightError("Timeout")
+
+    def wait_for_timeout(self, _ms):
+        pass
+
+    def on(self, *a):
+        pass
+
+    def remove_listener(self, *a):
+        pass
+
+
+def test_a_reports_load_that_times_out_with_the_tab_unmoved_is_not_sent_elsewhere(
+        monkeypatch):
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: "")
+    monkeypatch.setattr(site, "REPORTS_WAIT_MS", 500, raising=False)
+    monkeypatch.setattr(site, "REPORTS_SETTLE_MS", 100, raising=False)
+    with pytest.raises(site.PageUnavailable) as got:
+        site.reports_behind_error_page(_StaysPut(), ERROR_AT, site.ListAbsent("x"))
+    assert got.value.facts["reports_page"] == "did not open"
+
+
+def test_a_reports_load_that_moved_the_tab_elsewhere_is_still_sent_elsewhere(monkeypatch):
+    tab = _StaysPut()
+
+    def moved(url, **_):
+        tab.url = "https://www.paypal.com/smarthelp/home"
+        raise site.PlaywrightError("Timeout")
+    tab.goto = moved
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: "")
+    monkeypatch.setattr(site, "REPORTS_WAIT_MS", 500, raising=False)
+    monkeypatch.setattr(site, "REPORTS_SETTLE_MS", 100, raising=False)
+    with pytest.raises(site.PageUnavailable) as got:
+        site.reports_behind_error_page(tab, ERROR_AT, site.ListAbsent("x"))
+    assert got.value.facts["reports_page"] == "sent elsewhere"
+
+
+def test_get_new_with_only_unreadable_reports_and_no_hasmore_does_not_claim_more_follow(
+        tmp_path, monkeypatch, capsys):
+    view = site.Reports(None)
+    view.take([(200, [{"reports": [ODD]}])])               # no hasMore
+    found = site.listing_of(view)
+    found.on_request = True
+    app = _app(tmp_path, monkeypatch, found)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "may be incomplete" in said and "said more of the list follows" not in said
+    assert "more statements follow" not in said
+
+
+def test_get_new_says_more_follow_when_paypal_said_so(tmp_path, monkeypatch, capsys):
+    found = site.listing_of(_view(ODD, more=True))
+    found.on_request = True
+    app = _app(tmp_path, monkeypatch, found)
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "PayPal said more of the list follows" in said
