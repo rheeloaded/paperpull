@@ -373,7 +373,7 @@ class App:
         elif isinstance(self._unlisted, site.PageUnavailable):
             self._say_unavailable(self._unlisted)
             self.write_failure("open the statements page", "paypal showed its own error page",
-                               command="login")
+                               command="login", postmortem=self._unlisted.facts or None)
         elif isinstance(self._unlisted, site.SessionExpired):
             print("Connected, but PayPal answered the statements list as if you were")
             print("signed out. Sign in in the open browser window (keep it OPEN),")
@@ -551,6 +551,13 @@ class App:
         print("   for now. That is not a sign-in page or a security check.")
         print("   Parts of the address that could come from your account are shown")
         print("   as ..., so nothing from your account is repeated.")
+        facts = getattr(e, "facts", None) or {}
+        if facts.get("reports_page") == "read":
+            print(f"   This app also read PayPal's reports page, which held {facts.get('rows', 0)}")
+            print("   report(s), and none was a ready PDF statement it could take.")
+        elif facts:
+            print("   This app also tried PayPal's reports page, and it gave no list")
+            print("   of statements to take.")
         if stopping:
             print("   So the run stops here rather than load it again. Nothing was")
             print("   downloaded.")
@@ -635,7 +642,13 @@ class App:
             docs = self._read_statements(page)
         except site.PageUnavailable as e:
             self._say_unavailable(e, stopping=True)
-            self.write_failure("open the statements page", "paypal showed its own error page")
+            if e.facts:
+                # The tab was left on the reports page, so that page's
+                # selectors are the ones the file counts, not the
+                # statements page's, which matched nothing there.
+                self._business = True
+            self.write_failure("open the statements page", "paypal showed its own error page",
+                               postmortem=e.facts or None)
             raise SystemExit(0)
         except site.SentElsewhere as e:
             self._say_sent_elsewhere(e, stopping=True)

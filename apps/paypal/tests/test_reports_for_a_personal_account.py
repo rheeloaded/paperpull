@@ -996,3 +996,87 @@ def test_login_on_the_error_page_with_an_empty_reports_page_still_says_it_did_no
     said = " ".join(capsys.readouterr().out.split())
     assert "Success" not in said and "PayPal's statements page did not load" in said
     assert len(list((tmp_path / "out").rglob("failure-login-*.json"))) == 1
+
+
+# -- a reports page behind the error page that gave nothing to take (#284) -----
+
+def _file(tmp_path, stem):
+    [path] = list((tmp_path / "out").rglob(stem))
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_an_empty_read_behind_the_error_page_carries_its_counts_and_never_a_word_of_the_page(
+        reports, error_page):
+    reports.read = site.listing_of(_view(PENDING, CSV))
+    with pytest.raises(site.PageUnavailable) as got:
+        site.collect_download_docs(_Page(_html(403)))
+    assert got.value.facts == {
+        "reports_page": "read", "rows": 2, "whole": True, "ready": 0,
+        "not_ready": 1, "other_type": 1, "unread_type": 0, "unread_status": 0,
+        "unread_period": 0, "unread_same_day": 0}
+
+
+@pytest.mark.parametrize("read, kind", [
+    (site.ReportsUnread("/reports/accountStatements", seen=3), "list never arrived"),
+    (site.SentElsewhere("/smarthelp/home"), "sent elsewhere"),
+    (site.SessionExpired("the PayPal business statements page did not open"), "did not open"),
+    (site.PlaywrightError("closed"), "list never arrived"),
+])
+def test_why_the_reports_page_gave_nothing_is_kept_beside_the_error_page(
+        reports, error_page, read, kind):
+    reports.read = read
+    with pytest.raises(site.PageUnavailable) as got:
+        site.collect_download_docs(_Page(_html(403)))
+    assert got.value.facts["reports_page"] == kind
+
+
+def test_reports_none_of_which_this_app_can_read_are_not_put_down_to_the_error_page(
+        reports, error_page):
+    odd = dict(READY, reportStatus="Zorvexquill")
+    reports.read = site.listing_of(_view(odd))
+    docs = site.collect_download_docs(_Page(_html(403)))
+    assert list(docs) == [] and len(docs.unread) == 1 and docs.on_request
+    assert docs.counts[site.UNREAD_STATUS] == 1
+
+
+def test_discover_with_reports_none_of_which_can_be_read_stops_on_them_and_says_what_kind(
+        reports, error_page, tmp_path, monkeypatch, capsys):
+    odd = dict(READY, reportStatus="Zorvexquill")
+    reports.read = site.listing_of(_view(odd))
+    app = _run_on(tmp_path, monkeypatch, "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "did not load" not in said and "could not read" in said
+    assert app.discovery.data == {}
+    body = _file(tmp_path, "failure-discover-*.json")
+    assert body["reason"] == "a row could not be read"
+    assert "zorvex" not in json.dumps(body).lower()
+
+
+def test_discover_with_an_empty_reports_page_writes_the_counts_and_its_own_selectors(
+        reports, error_page, tmp_path, monkeypatch, capsys):
+    reports.read = site.listing_of(_view(PENDING, CSV))
+    app = _run_on(tmp_path, monkeypatch, "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "which held 2 report(s)" in said and "none was a ready PDF statement" in said
+    body = _file(tmp_path, "failure-discover-*.json")
+    assert body["reason"] == "paypal showed its own error page"
+    facts = body["extra"]["postmortem"]
+    assert facts["reports_page"] == "read" and facts["rows"] == 2
+    assert facts["not_ready"] == 1 and facts["other_type"] == 1 and facts["ready"] == 0
+    assert app._business is True
+
+
+def test_discover_with_a_reports_page_that_gave_no_list_says_so_in_the_file(
+        reports, error_page, tmp_path, monkeypatch, capsys):
+    reports.read = site.ReportsUnread("/reports/accountStatements", seen=2)
+    app = _run_on(tmp_path, monkeypatch, "--discover")
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "gave no list of statements" in said
+    facts = _file(tmp_path, "failure-discover-*.json")["extra"]["postmortem"]
+    assert facts["reports_page"] == "list never arrived" and facts["answers_seen"] == 2

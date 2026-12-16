@@ -460,12 +460,16 @@ def landed_elsewhere(page) -> str:
 class PageUnavailable(RuntimeError):
     """PayPal showed its own page saying the page cannot be loaded for now
     (#284). Not a sign-in page and not a security check. `where` is its
-    address as page_named() gives it, the shape of it only."""
+    address as page_named() gives it, the shape of it only. `facts` is what
+    the reports page said when it was tried behind this page, in words of
+    this app's own and counts, for a failure file (reports_behind_error_page),
+    and empty when it was not tried."""
 
-    def __init__(self, where: str):
+    def __init__(self, where: str, facts: Optional[dict] = None):
         super().__init__("PayPal showed its own error page at %s instead of the statements"
                          % where)
         self.where = where
+        self.facts = dict(facts or {})
 
 
 def error_page(page) -> str:
@@ -696,11 +700,36 @@ def reports_behind_error_page(page, where: str, err: Exception, page_forward: bo
         raise PageUnavailable(where) from None
     try:
         got = _from_reports_page(page, err, page_forward)
-    except (SessionExpired, ReportsUnread, SentElsewhere, PlaywrightError):
-        raise PageUnavailable(where) from None
+    except ReportsUnread as e:
+        raise PageUnavailable(where, {"reports_page": "list never arrived",
+                                      "answers_seen": e.seen}) from None
+    except SentElsewhere:
+        raise PageUnavailable(where, {"reports_page": "sent elsewhere"}) from None
+    except SessionExpired:
+        raise PageUnavailable(where, {"reports_page": "did not open"}) from None
+    except PlaywrightError:
+        raise PageUnavailable(where, {"reports_page": "browser error"}) from None
     if not got:
-        raise PageUnavailable(where) from None
+        if got.unread:
+            # Reports came and none was a statement this app could take,
+            # but some it could not read. That is not the error page's
+            # doing and not an empty list either, so the list is handed
+            # back for Discover to stop on a report it could not read,
+            # with each one's kind in the failure file. Nothing is
+            # recorded from it.
+            return got
+        raise PageUnavailable(where, reports_facts(got)) from None
     return got
+
+
+def reports_facts(found: "Listing") -> dict:
+    """What a reports page's list held, as counts and words of this app's
+    own for a failure file, never a word, a day or an id of the page's."""
+    facts = {"reports_page": "read", "rows": sum(found.counts.values()),
+             "whole": found.whole}
+    for name, count in found.counts.items():
+        facts[name.replace(" ", "_")] = count
+    return facts
 
 
 def _from_reports_page(page, absent: Optional[Exception] = None, page_forward: bool = True):
