@@ -11,14 +11,40 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
-- **Set up a password manager for one account's sign-in window (#342).**
-  Under an account's More menu, and from Settings, Sign-in browser, a new
-  Set up a password manager names the provider and account, says plainly
-  what the risk is, and shows its steps only after you accept the risk for
-  that account. It is off until then, asks again each time it opens, and
-  stores nothing in your settings, logs or history exports. It names no
-  particular manager and is not on PaperPull Server. The sign-in window
-  opens as before. The README now says the risk is real, in place of low.
+- **A guide to setting up a password manager in one account's sign-in
+  window (#342).** Set up a password manager, under an account's More menu
+  and in Settings, Sign-in browser, names the provider and account and says
+  plainly what the risk is. It warns that a manager in a window or browser
+  profile two accounts share reaches both, and that PaperPull cannot check
+  that here. Its steps appear only after you accept the risk for that
+  account, and they include confirming the account before and after you
+  sign in. It asks again each time it opens, stores nothing in your
+  settings, logs or history exports, names no particular manager and is
+  not on PaperPull Server. The sign-in window opens as before. The README
+  now describes the risk specifically, in place of calling it low.
+
+## [0.78.0] - 2026-12-15
+
+Windows builds are signed again, now with PaperPull's new code signing
+certificate, and the panel's update check accepts it. Windows copies
+installed with the installer take 0.78.0 once by hand, and from then on the
+panel's update check can install later versions again.
+Get new on the accounts list keeps the dates you chose.
+
+### Changed
+
+- **Windows builds are signed with the new certificate.** The installer, the
+  program and the Python it carries are signed by TNE Enterprises LLC with a
+  Certum code signing certificate and timestamped, and the panel's update
+  check accepts that certificate as well as the old one. A copy installed
+  with the installer before 0.78.0 checks an update against the old
+  certificate only, so download `PaperPull-0.78.0-setup.exe` from the
+  release page once and run it over the copy you have. From then on the
+  panel's update check can install later versions again. The zip is updated
+  by hand as before.
+  Copies from the Microsoft Store update through the Store as before. The
+  Windows installers and zips for 0.74.0 through 0.77.0 are on their release
+  pages now, signed the same way.
 
 ### Fixed
 

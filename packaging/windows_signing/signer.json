@@ -1,0 +1,10 @@
+{
+  "thumbprint": "A873151231CDFCC55DA88CFC05C0DEE0C66D4021",
+  "subject": "CN=TNE Enterprises LLC, O=TNE Enterprises LLC, L=Richmond, S=Virginia, C=US",
+  "issuer": "CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=PL",
+  "not_after": "2027-12-04",
+  "timestamp_url": "http://time.certum.pl",
+  "timestamp_subject_end": ", O=Asseco Data Systems S.A., C=PL",
+  "timestamp_root": "CN=Certum Trusted Network CA 2, OU=Certum Certification Authority, O=Unizeto Technologies S.A., C=PL",
+  "timestamp_root_spki_sha256": "6b3b57e9ec88d1bb3d01637ff33c7698b3c9758255e9f01ea9178f3e7f3b2b52"
+}
