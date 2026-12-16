@@ -1195,7 +1195,7 @@ def test_a_mixed_list_keeps_every_count_in_the_discover_failure_file(
     assert len(facts["unread"]) == 1 and "zorvex" not in json.dumps(facts).lower()
 
 
-def _diag(tmp_path, monkeypatch, read):
+def _diag(tmp_path, monkeypatch, read, asked=None):
     def business(page, landed="", page_forward=True):
         if isinstance(read, Exception):
             raise read
@@ -1212,7 +1212,7 @@ def _diag(tmp_path, monkeypatch, read):
     monkeypatch.setattr(site, "_listed", absent)
     monkeypatch.setattr(site, "expand_all", lambda page: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda page: None)
-    monkeypatch.setattr(site, "collect_documents", lambda page: [])
+    monkeypatch.setattr(site, "collect_documents", lambda page: (asked if asked is not None else []).append("again") or [])
     app.cmd_diagnose()
     return json.loads(next((tmp_path / "out").rglob("diagnose-documents.json")).read_text("utf-8"))
 
@@ -1381,10 +1381,9 @@ def test_a_reports_load_that_times_out_during_a_download_leaves_the_record_alone
 def test_diagnose_after_unreadable_reports_asks_for_no_monthly_list_again(
         tmp_path, monkeypatch):
     asked = []
-    monkeypatch.setattr(site, "collect_documents", lambda page: asked.append("list") or [])
     listing = site.listing_of(_view(ODD))
     assert not listing and listing.unread
     listing.on_request = True
-    out = _diag(tmp_path, monkeypatch, listing)
+    out = _diag(tmp_path, monkeypatch, listing, asked)
     assert out["reports_page_used"] is True and out["rows_collected"] == 0
     assert asked == []
