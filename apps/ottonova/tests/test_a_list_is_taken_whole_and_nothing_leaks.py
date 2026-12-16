@@ -390,7 +390,7 @@ def test_a_query_that_asks_for_no_part_of_a_list_is_let_be():
 def test_a_second_answer_that_differs_makes_it_not_whole():
     answers = lists() + [lists([doc(1)])[0]]
     got = site.read_listing(Page(answers))
-    assert got["problems"].get("pages")
+    assert got["problems"].get("doubt")
 
 
 def test_a_second_answer_that_is_the_same_is_one_list():
@@ -505,7 +505,7 @@ def test_a_further_page_that_comes_late_makes_the_list_not_whole():
 def test_a_different_answer_that_comes_late_makes_the_list_not_whole():
     again = lists([doc(1)])[0]
     got = site.read_listing(Page(lists(), late=[(8, again)]))
-    assert got["problems"].get("pages")
+    assert got["problems"].get("doubt")
 
 
 def test_an_answer_later_than_the_quiet_time_is_not_waited_for():
@@ -1029,3 +1029,87 @@ def test_one_profile_with_both_lists_runs_from_start_to_finish_with_its_index(tm
     index = (app.paths.root / storage.SETTLEMENT_INDEX_NAME).read_text(encoding="utf-8")
     assert ident(100) in index and index.count("\n") >= 4
     assert "Service settlement" in index
+
+
+# -- closing fixes after the sixth review ------------------------------------
+
+@pytest.mark.parametrize("order", [(PROFILE, OTHER), (OTHER, PROFILE)])
+@pytest.mark.parametrize("where", ["progress", "discovery"])
+def test_the_old_key_stays_with_the_profile_that_owns_it_in_either_order(tmp_path, order, where):
+    app = make_app(tmp_path, "--discover")
+    app._list_problems = {}
+    old = app_mod.Document(category="Statement", document_id=ident(1))
+    rec = {**old.to_dict(), "profile_id": PROFILE, "state": "discovered"}
+    (app.progress if where == "progress" else app.discovery).update(old.key, rec, save=False)
+    for who in order:
+        _record(app, profile_id=who)
+    mine = {r["profile_id"]: k for k, r in app.discovery.data.items()}
+    assert mine[PROFILE] == old.key and mine[OTHER] != old.key
+
+
+@pytest.mark.parametrize("order", [(PROFILE, OTHER), (OTHER, PROFILE)])
+def test_with_no_owner_the_first_takes_the_old_key_and_it_is_written_at_once(tmp_path, order):
+    app = make_app(tmp_path, "--discover")
+    app._list_problems = {}
+    old = app_mod.Document(category="Statement", document_id=ident(1))
+    app.discovery.update(old.key, {**old.to_dict(), "profile_id": "", "state": "discovered"}, save=False)
+    for who in order:
+        _record(app, profile_id=who)
+    assert app.discovery.get(old.key)["profile_id"] == order[0]
+    assert len(app.discovery.data) == 2
+
+
+def test_a_filtered_list_is_not_called_whole():
+    answers = [Response(f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents?type=STATEMENT", [doc(1)]),
+               Response(f"{BASE}/api/claim/customer/profiles/{PROFILE}/claims", [])]
+    got = site.read_listing(Page(answers))
+    assert got["problems"].get("pages")
+    plain = lists() + [Response(f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents?type=STATEMENT", [doc(1)])]
+    assert len(site.read_listing(Page(plain))["profiles"][0]["documents"]) == len(DOCUMENTS)
+
+
+def test_the_same_id_twice_in_one_profile_is_one_record_and_not_whole():
+    answers = [listed(PROFILE, "documents", [doc(1), doc(1)], headers={"x-total-count": "2"}),
+               listed(PROFILE, "claims", [])]
+    report = {}
+    found = site.collect_documents(Page(answers), report=report)
+    assert len(found) == 1 and report["problems"].get("doubt") == 1
+
+
+def test_a_whole_answer_beats_a_longer_partial_one_and_a_later_equal_one_wins():
+    partial = listed(PROFILE, "documents", [doc(1), doc(2), doc(3)], headers={"x-total-count": "9"})
+    whole = listed(PROFILE, "documents", [doc(1), doc(2)], headers={"x-total-count": "2"})
+    got = site.read_listing(Page([partial, whole, listed(PROFILE, "claims", [])]))
+    assert len(got["profiles"][0]["documents"]) == 2
+    first = listed(PROFILE, "claims", [{"id": ident(100), "status": "paid"}])
+    later = listed(PROFILE, "claims", [{"id": ident(100), "status": "paid", "resolution_documents": [ident(1)]}])
+    got = site.read_listing(Page([listed(PROFILE, "documents", [doc(1)]), first, later]))
+    assert got["profiles"][0]["claims"][0].get("resolution_documents") == [ident(1)]
+
+
+def test_a_person_missing_is_judged_before_the_date_filter(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--discover", "--year", "2026")
+    both = [listed(PROFILE, "documents", [doc(1)]), listed(PROFILE, "claims", []),
+            listed(OTHER, "documents", [doc(2, created="2020-01-02T10:00:00+00:00")]),
+            listed(OTHER, "claims", [])]
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "page", lambda: Page(both))
+    app.args.year = None
+    app.cmd_discover()                      # all dates, both people seen
+    app.args.year = 2026
+    app.cmd_discover()
+    assert len(app.discovery.data) == 2 and "late" not in app._list_problems
+    assert "left the policy for good" in app_mod.LIST_NOTES["late"]
+
+
+@pytest.mark.parametrize("claim", [
+    {"id": ident(101), "status": "paid", "resolution_documents": [ident(1)],
+     "resolution_document_details": ["x"]},
+    {"id": ident(101), "status": "paid", "resolution_documents": [ident(1)],
+     "resolution_document_details": [{"a": 1}]},
+])
+def test_any_error_in_one_persons_data_costs_only_that_person(claim):
+    answers = lists() + [listed(OTHER, "documents", [doc(21)]), listed(OTHER, "claims", [claim])]
+    report = {}
+    found = site.collect_documents(Page(answers), report=report)
+    assert {d["profile_id"] for d in found} == {PROFILE} and report["problems"].get("other") == 1

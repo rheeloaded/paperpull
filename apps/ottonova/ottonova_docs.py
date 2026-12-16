@@ -136,8 +136,8 @@ LIST_NOTES = {
     "slow": "{n} request(s) for a list were still waiting after 15 seconds, so more may be missing.",
     "pages": "ottonova showed signs of more than one part of a list, or gave different answers, {n} time(s), so the list may be longer than what came.",
     "other": "{n} list(s) were not what this app expects and were not read.",
-    "doubt": "{n} list(s) were answered more than once and differently. The fullest answer was kept.",
-    "late": "{n} person(s) seen on an earlier run did not show up this time. A family member the page starts loading late is not waited for, so open the Documents page, wait until every person has loaded, and list again.",
+    "doubt": "{n} list(s) were answered more than once and differently, or named one document twice. One record was kept.",
+    "late": "{n} person(s) seen on an earlier run did not show up this time. A family member the page starts loading late is not waited for, so open the Documents page, wait until every person has loaded, and list again. If that person has left the policy for good, ignore this note. Downloads are not affected.",
 }
 
 
@@ -503,11 +503,21 @@ class App:
                        href=site.document_url(d.get("profile_id", ""),
                                               d.get("document_id", "")))
         known = self.discovery.get(doc.key)
-        if known is not None and (known.get("profile_id") or "") not in ("", doc.profile_id):
-            # The same id under another profile is another record, with its own
-            # key, its own claims and its own file.
+        saved = self.progress.get(doc.key)
+        owners = {r.get("profile_id") for r in (known, saved)
+                  if isinstance(r, dict) and r.get("profile_id")}
+        if owners and doc.profile_id not in owners:
+            # The old key is another profile's, in discovery or in what was
+            # saved. This one has its own key, its claims and its file.
             doc.by_profile = True
             known = self.discovery.get(doc.key)
+        elif not owners and doc.profile_id:
+            # Nobody owns the old key yet, so the first to ask takes it, and it
+            # is written down at once so the second never matches it.
+            if isinstance(known, dict):
+                self.discovery.update(doc.key, {"profile_id": doc.profile_id}, save=False)
+            if isinstance(saved, dict):
+                self.progress.update(doc.key, {"profile_id": doc.profile_id}, save=False)
         self._confirmed.add(doc.key)
         if known is not None:
             # A claim can be answered or restated later than it was first seen.
@@ -542,8 +552,8 @@ class App:
         self.discovery.save()
         ever = {v.get("profile_id") for v in self.discovery.data.values()
                 if isinstance(v, dict) and v.get("profile_id")}
-        now = {self.discovery.data[k].get("profile_id") for k in self._confirmed
-               if isinstance(self.discovery.data.get(k), dict)}
+        # Against the people read this time, before any date filter.
+        now = set(seen.get("profile_ids") or [])
         if len(ever) > 1 and ever - now:
             self._list_problems["late"] = len(ever - now)
         if self._list_whole():

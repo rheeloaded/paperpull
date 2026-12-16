@@ -606,6 +606,17 @@ def _whole(headers, count: int) -> bool:
     return True
 
 
+# Query words that never filter or part a list. A list asked with any other
+# query may be a view of it, so it is not taken as the whole list.
+_HARMLESS_QUERY = ("lang", "locale", "language")
+
+
+def _is_plain(query: str) -> bool:
+    """Whether a list request's query is one known not to filter."""
+    return all(k.lower() in _HARMLESS_QUERY
+               for k, _ in parse_qsl(query or "", keep_blank_values=True))
+
+
 def _asks_for_a_part(query: str) -> bool:
     """Whether a query asks for a page, an offset or a cursor of a list."""
     return any(k.lower() in _PAGING for k, _ in parse_qsl(query, keep_blank_values=True))
@@ -644,6 +655,7 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
     `problems` and never stops what is complete. Only a tab that left the
     site, a session that ended, or no complete profile at all raises."""
     answers: Dict[str, list] = {"documents": [], "claims": []}
+    others: Dict[str, list] = {"documents": [], "claims": []}   # asked with a query that may filter
     refused = []
     problems: Dict[str, int] = {}
     good = set()            # (profile, list) that answered 200 without a query
@@ -689,6 +701,9 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
             if query and _asks_for_a_part(query):
                 parted[0] += 1
                 heard[0] += 1
+            elif response.status == 200 and not _is_plain(query):
+                others[name].append((profile, response))
+                heard[0] += 1
             elif response.status == 200:
                 answers[name].append((profile, response))
                 good.add((profile, name))
@@ -710,7 +725,8 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
             waited = quiet = since = 0
             last = heard[0]
             while waited < timeout_ms and not strays.left():
-                paired = bool(answers["documents"] and answers["claims"])
+                paired = bool((answers["documents"] or others["documents"])
+                              and (answers["claims"] or others["claims"]))
                 if paired and (since >= MOST_MS or (quiet >= QUIET_MS and not pending)):
                     break
                 page.wait_for_timeout(250)
@@ -733,6 +749,17 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
         if strays.left():
             # Nothing it was answered is kept, and the page is not read.
             raise SessionExpired("the tab was sent to another site")
+    # A list asked only with a query that may filter is used when no plain
+    # answer came for it, and is then a problem, so the list is not whole.
+    for name in answers:
+        have = {p for p, _ in answers[name]}
+        mine = {p for p, _ in others[name] if p not in have}
+        for p, r in others[name]:
+            if p in mine:
+                answers[name].append((p, r))
+        failed -= {(p, name) for p in mine}
+        if mine:
+            problems["pages"] = problems.get("pages", 0) + len(mine)
     if not (answers["documents"] or answers["claims"]):
         # A session that has ended is sent off the documents page.
         here = urlsplit(page.url or "").path
@@ -776,17 +803,19 @@ def read_listing(page, timeout_ms: int = 45000) -> dict:
                 count("other")
                 usable = False
                 break
-            for r, b in zip(mine, bodies):
-                # Every answer's own headers count, so a later answer without
-                # a sign of more pages does not clear an earlier one.
-                if not _whole(getattr(r, "headers", None), len(b)):
-                    count("pages")
-            # Of several answers the one with the most records is kept, and a
-            # shorter or empty retry never replaces it.
-            if any(b != bodies[0] for b in bodies):
-                count("pages")
+            # An answer whose own headers say it is whole beats a partial one.
+            # Among equals the latest with the most records is kept.
+            marks = [(_whole(getattr(r, "headers", None), len(b)), len(b))
+                     for r, b in zip(mine, bodies)]
+            best = 0
+            for i, mark in enumerate(marks):
+                if mark >= marks[best]:
+                    best = i
+            if not all(m[0] for m in marks):
+                count("pages")      # a sign of more, in any answer, is not cleared by a later one
+            if any(b != bodies[best] for b in bodies):
                 count("doubt")
-            one[name] = max(bodies, key=len)
+            one[name] = bodies[best]
         if usable and not one["documents"] and one["claims"]:
             count("other")
             usable = False
@@ -820,10 +849,20 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
             links = claim_links(profile["claims"], profile["documents"])
             one = {}
             mine = settlements(profile["documents"], one)
-        except ListUnread:
+        except Exception as e:
+            # Whatever is wrong in this person's own data costs this person only.
+            log.warning("a profile's lists could not be read (%s)", type(e).__name__)
             problems["other"] = problems.get("other", 0) + 1
             continue
         read.append(profile)
+        once, twice = set(), 0
+        for doc in list(mine):
+            if doc["document_id"] in once:
+                mine.remove(doc)        # one record, its claims are the id's own
+                twice += 1
+            once.add(doc["document_id"])
+        if twice:
+            problems["doubt"] = problems.get("doubt", 0) + twice
         for name, n in (one.get("types") or {}).items():
             types[name] = types.get(name, 0) + n
         for doc in mine:
@@ -834,7 +873,8 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
         raise ListUnread("no profile could be read", "other")
     listing["profiles"] = read
     said = {"unrecognized": sum(types.values()), "types": types,
-            "profiles": len(listing["profiles"]), "problems": problems}
+            "profiles": len(listing["profiles"]), "problems": problems,
+            "profile_ids": [p["profile_id"] for p in listing["profiles"]]}
     LAST_LISTING.clear()
     LAST_LISTING.update(said)
     if report is not None:
