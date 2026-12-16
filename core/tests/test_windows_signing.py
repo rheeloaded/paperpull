@@ -772,6 +772,8 @@ class FakeWorld(windows_sign.World):
         answer = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, bytes):
+            return 0, answer
         return (2 if "error" in answer else 0), json.dumps(answer).encode()
 
     def sleep(self, seconds):
@@ -807,6 +809,47 @@ def test_a_wait_that_runs_out_is_tried_once_more_then_is_not_a_failure(tmp_path)
     with pytest.raises(windows_sign.StillWaiting):
         _signing(world, tmp_path).wait_signed(WORDS, {"state": "queued", "task": "Running"})
     assert world.calls == ["status", "retry"]
+
+
+def test_a_cut_off_status_answer_is_read_again_and_the_wait_goes_on(tmp_path):
+    world = FakeWorld({"status": [b"", b'{"state": "sig', {"state": "signed"}]})
+    _signing(world, tmp_path).wait_signed(WORDS, {"state": "signing"})
+    assert world.calls == ["status"] * 3
+    assert world.said == ["the signing PC's status could not be read, trying again"]
+    assert world.clock == 3 * windows_sign.POLL
+
+
+def test_five_unreadable_status_answers_in_a_row_stop_without_the_answer(tmp_path):
+    secret = b'{"state": "sig SECRET-PATH C:\\\\Users\\\\pat'
+    world = FakeWorld({"status": [secret, b"[1]", b"", b"null", secret]})
+    with pytest.raises(windows_sign.Stop) as stop:
+        _signing(world, tmp_path).wait_signed(WORDS, {"state": "signing"})
+    assert world.calls == ["status"] * 5
+    assert str(stop.value) == "the signing PC's status could not be read, 5 times in a row"
+    assert "SECRET" not in str(stop.value) + " ".join(world.said)
+    assert world.said == ["the signing PC's status could not be read, trying again"]
+
+
+def test_a_good_status_read_resets_the_count_of_unreadable_ones(tmp_path):
+    bad = b'{"state": '
+    signing = {"state": "signing"}
+    world = FakeWorld({"status": [bad] * 4 + [signing] + [bad] * 4 + [{"state": "signed"}]})
+    _signing(world, tmp_path).wait_signed(WORDS, {"state": "signing"})
+    assert world.calls == ["status"] * 10
+
+
+def test_unreadable_answers_do_not_carry_a_wait_past_its_limit(tmp_path):
+    reads = windows_sign.WAIT_LIMIT // windows_sign.POLL
+    world = FakeWorld({"status": [{"state": "signing"}] * reads + [b""]})
+    with pytest.raises(windows_sign.StillWaiting):
+        _signing(world, tmp_path).wait_signed(WORDS, {"state": "signing"})
+    assert world.clock <= windows_sign.WAIT_LIMIT + windows_sign.POLL
+
+
+def test_a_status_answer_that_is_not_text_is_read_again(tmp_path):
+    world = FakeWorld({"status": [b"\xff\xfe\x00", {"state": "signed"}]})
+    _signing(world, tmp_path).wait_signed(WORDS, {"state": "signing"})
+    assert world.calls == ["status"] * 2
 
 
 def test_a_failed_job_stops_at_once(tmp_path):

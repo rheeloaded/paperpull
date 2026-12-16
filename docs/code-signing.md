@@ -158,19 +158,23 @@ PaperPull's publisher. That is the check working, not a fault, and there
 is no release in between that carries both, since Azure Artifact Signing
 is no longer available to sign one.
 
-So every Windows user of the installer or the zip installs the first
-release that accepts Certum by hand, once. Download
-`PaperPull-<version>-setup.exe` from its release page and run it. It installs over the old copy and keeps its settings, and from
-then on the panel updates itself again. The release notes say which
-release that is. The Windows files added later to 0.74.0 to 0.77.0 are
-signed by Certum too, but their own update check is the old one, so a copy
-of one of them is also moved by hand. Copies of the unsigned
-`windows-test` builds, and copies built locally, never update themselves,
-and are moved the same way.
+So a copy installed with `setup.exe` before 0.78.0 installs 0.78.0, the
+first release that accepts Certum, by hand, once. Download
+`PaperPull-0.78.0-setup.exe` from its release page and run it. It installs
+over the old copy and keeps its settings, and from then on the panel's
+update check can install later versions again. The Windows files added
+later to 0.74.0 to 0.77.0 are signed by Certum too, but their own update
+check is the old one, so a copy of one of them is moved by hand the same
+way. Copies of the unsigned `windows-test` builds, and copies built
+locally, never update themselves, and are moved the same way.
+
+The zip has no updater. It is updated by hand, as before, and nobody is
+asked to delete or replace their folder.
 
 The Microsoft Store edition is not affected. The Store signs and updates
-it, and it should not be moved to the installer, which would install a
-second copy beside it and leave the Store's in place.
+it, so a Store copy updates through the Store. It should not be moved to
+the installer, which would install a second copy beside it and leave the
+Store's in place.
 
 The maintainer's own certificate is accepted from Microsoft's Artifact
 Signing only, and TNE Enterprises LLC's from Microsoft's or exactly
