@@ -518,8 +518,8 @@ class App:
         except pressing.Stop as stop:
             # What was found before the stop is kept.
             self._listed = []
-            for r in getattr(stop, "partial", ()):
-                self._record_rawdoc(r, site.BILLING_URL)
+            for found in getattr(stop, "partial", ()):
+                self._record_rawdoc(found, site.BILLING_URL)
             self.discovery.save()
             raise
         self._listed = []
