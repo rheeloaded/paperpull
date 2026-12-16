@@ -471,3 +471,56 @@ def test_a_round_that_is_over_does_not_stop_a_later_sign_in_from_waiting(panel):
     panel.evaluate("() => { loginDone(); opened[0].fire('ended', 'signed_in'); }")
     assert panel.evaluate("() => rounds") == 0
     assert panel.evaluate("() => asked[0][0]") == "all"
+
+
+# -- a sign-in that only opens the window, through the real startRun ---------------------------
+
+def _real_login(panel, opts):
+    """Press a sign-in through the real startRun, answer its stream as a window that opened
+    and ended, and say what the page started after it."""
+    panel.evaluate("""(opts) => {
+        startRun = window.realStart;
+        VIEW = 'account';
+        const el = document.createElement('pre'); el.id = 'sink-for-test'; document.body.appendChild(el);
+        const o = Object.assign({stay: true, onDone: () => {}}, opts);
+        if (o.sink) o.sink = 'sink-for-test';
+        window.started = startRun(ROWS[0], 'login', o);
+        const es = opened[0];
+        es.onmessage({data: 'Opened a sign-in browser.'});
+        es.fire('done', '0');
+    }""", opts)
+    return panel.evaluate("() => ({started, urls: opened.map(e => e.url), wait: SIGNIN_WAIT !== null, "
+                          "opened: RUN.outcome.opened})")
+
+
+def test_a_plain_sign_in_through_the_real_path_does_wait_and_start_get_new(panel):
+    got = _real_login(panel, {})
+    assert got["started"] and got["opened"], got
+    assert got["wait"] and any(u.startswith("/api/sign-in/wait") for u in got["urls"]), got
+
+
+def test_the_guides_sign_in_starts_no_watcher_and_no_get_new(panel):
+    got = _real_login(panel, {"watch": False})
+    assert got["started"] and got["opened"], got
+    assert not got["wait"], got
+    assert got["urls"] == ["/api/run?app=Bank+Statements&account=primary&action=login"], got
+
+
+def test_get_helps_sign_in_starts_no_watcher_and_no_get_new(panel):
+    panel.evaluate("""() => { startRun = window.realStart; DLG_ROW = ROWS[0];
+        document.getElementById('sp-signsay').textContent = '';
+        document.querySelector('[data-do=sp-signin]').click();
+        const es = opened[0]; es.onmessage({data: 'Opened a sign-in browser.'}); es.fire('done', '0'); }""")
+    got = panel.evaluate("() => ({urls: opened.map(e => e.url), wait: SIGNIN_WAIT !== null, log: !document.getElementById('sp-log').hidden})")
+    assert got["urls"] == ["/api/run?app=Bank+Statements&account=primary&action=login"], got
+    assert not got["wait"], got
+
+
+def test_the_guides_own_button_starts_no_watcher_and_no_get_new(panel):
+    panel.evaluate("""() => { startRun = window.realStart; openPasswordManager(ROWS[0]);
+        document.querySelector('[data-do=pm-signin]').click();
+        const es = opened[0]; es.onmessage({data: 'Opened a sign-in browser.'}); es.fire('done', '0'); }""")
+    got = panel.evaluate("() => ({urls: opened.map(e => e.url), wait: SIGNIN_WAIT !== null, "
+                         "said: document.getElementById('pm-signsay').textContent})")
+    assert got["urls"] == ["/api/run?app=Bank+Statements&account=primary&action=login"], got
+    assert not got["wait"] and got["said"] == "The sign-in window opened.", got

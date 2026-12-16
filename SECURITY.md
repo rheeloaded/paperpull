@@ -84,7 +84,10 @@ The `.gitignore` already blocks all of the following. Do not override it.
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of
     the shape recorded for Republic Services' document storage (matched by
-    shape, not yet by its name) that names that same invoice number, and
+    shape, not yet by its name) that names that same invoice number, or at
+    an address Republic's own payment service, answering that press, names
+    together with that invoice and the tab went to (a trust placed in that
+    service, since the storage is matched by shape), and
     closes the tab and deletes the file of any download the press began.
     Best Buy presses only its year menu and a year in it. Discover Bank
     presses only the keep-alive button of Discover's inactivity dialog, a
@@ -253,6 +256,16 @@ The `.gitignore` already blocks all of the following. Do not override it.
   cannot start (`core/tests/test_every_browser_starts_in_its_sandbox.py`).
 - **You sign in, not the tool.** The tools attach to a browser *you* logged into
   (via Chrome DevTools Protocol). They never handle your password or 2FA.
+- **A password manager is your choice, per account.** PaperPull never installs
+  one and never stores or types a password. If you add one to an account's
+  sign-in window, another program on your machine could see a password as it
+  is filled in, and might use other logins while the vault is unlocked. The
+  panel's guide (Set up a password manager, under More) explains that and
+  records nothing about your consent or any manager. It cannot confirm that two accounts do not share a
+  window or profile, and a manager installed in a shared one reaches both, so
+  it says to check the window and the signed-in account instead. The extension stays in the old browser's window if
+  you later switch the account's sign-in browser, so remove it there first. Keep the profile folder
+  private, since the manager's data lives in it.
 - **Local only.** The browser's debugging port and the GUI both listen on
   `127.0.0.1` (localhost), nothing is exposed to your network. Note that while
   the signed-in browser is open, any program running **on your own machine**

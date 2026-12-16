@@ -28,6 +28,70 @@ All notable changes to PaperPull are recorded here. Versioning follows
   would you run Diagnose on the open Postfach and send the Diagnose files
   here, then a Pilot? Thank you.
 
+- **A guide to setting up a password manager in one account's sign-in
+  window (#342).** Set up a password manager, under an account's More menu
+  and in Settings, Sign-in browser, names the provider and account and says
+  plainly what the risk is. It warns that a manager in a window or browser
+  profile two accounts share reaches both, and that PaperPull cannot check
+  that here. Its steps appear only after you accept the risk for that
+  account, and they include confirming the account before and after you
+  sign in, and an Open sign-in window button that opens the same window
+  as Get help does, with nothing started after it. It asks again each time
+  it opens and stores nothing about your consent or any password manager
+  in your settings, logs or history exports. Opening the window is
+  recorded in the run history like any other sign-in. It names no
+  particular manager and is not on PaperPull Server. The README now
+  describes the risk specifically, in place of calling it low.
+
+### Fixed
+
+- **The Windows signing tool waits through a status answer that is cut off.**
+  `tools/windows_sign.py sign` stopped with a JSON error when the signing PC
+  answered a status check while the status file was being written. It now
+  asks again after the usual wait, and stops with a plain line only after
+  five unreadable answers in a row.
+
+- **comdirect says what it knows when no document list shows (#259, thanks
+  @OberstK).** On 0.77.0 a run begun with a notice on the page and no
+  PostBox list told them a dialog was over the PostBox. It now says that no
+  document list is showing and a notice is on the page, asks them to answer
+  or close the notice and to open the PostBox if it is not open, and does
+  not claim to know which page it is. When a run finds no rows, its failure
+  file also keeps counts of the tables, table rows, document links and menu
+  buttons the page shows, with no text from the page and none if the tab is
+  not on comdirect's site, so a PostBox that is open but drawn differently
+  from the recording can be told from another page. Please run again with
+  the PostBox open in the window and attach any new failure file.
+
+- **PayPal's failure file says what the reports page held when a run still stops on the error page (#284, thanks @OberstK).**
+  On 0.77.0 a personal account's run read the reports page and still stopped
+  with PayPal's error page as the reason, and the file could not say why no
+  statement was taken. The file now keeps the counts the reports page held,
+  how many were ready PDFs, not ready, another kind of file or unreadable,
+  or that the page gave no list at all, and its own selectors, with no word,
+  day or number from the page. A reports page whose reports this app cannot
+  read is no longer put down to the error page. Get new stops on the report
+  it could not read and says what kind of value it was, and Login still
+  stops and writes its file. Diagnose counts those reports too. Nothing more is taken or pressed than before. Please run
+  Get new again on the next version and attach the file if it stops.
+
+- **Republic Services waits for a late payment answer and says how far it got when it stops (#286, thanks @crazyhorse90210).**
+  The run stopped at the first invoice's PDF at an address the app could not
+  match to the invoice, though the payment service had answered. An answer
+  asked for by a frame inside the invoices page or its tab now counts, and
+  the run waits up to ten seconds for one that comes late. It still vouches
+  only when it names the invoice and the tab's exact address. After
+  any wait the press is weighed again: one tab, at most one download, one
+  address, still signed in. The PDF is read from the browser's answer once
+  it has finished. When the browser holds none it can read, the app asks
+  that one address once more, follows no redirect and keeps only a body
+  that starts as a PDF. Only tabs this press opened can supply the address
+  or the answer, the answer must name the invoice as the page shows it or
+  by its digits alone, and the press is weighed once more after the PDF is
+  read. If the run still stops, the failure file holds counts of how far each
+  answer got and where it was asked from, and no address, invoice number or
+  page text.
+
 ## [0.78.0] - 2026-12-15
 
 Windows builds are signed again, now with PaperPull's new code signing
