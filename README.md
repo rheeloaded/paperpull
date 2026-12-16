@@ -263,15 +263,27 @@ Each app gets its own profile and its own debugging port, so several
 signed-in browsers can sit open at once without colliding. Those profiles
 are separate from your everyday browser on purpose, so each starts with no
 extensions and no saved logins. They are real browser profiles, though, so
-a password manager installed into one, from the extension store in the
-sign-in window, stays there for every later sign-in to that provider.
-It is one profile per provider, so the extension goes in once for each
-provider you set up, not once for all of them. The risk is low. While the
-sign-in window is open, another program on the computer could reach it, so
-this matters only if malware already there is aimed at your password
-manager. If you'd rather leave nothing to chance, lock the password manager
-after you sign in, or let the browser save just that site's password
-instead.
+a password manager installed into one, from the browser's own extension
+store in that account's sign-in window, stays there for later sign-ins
+that use the same browser profile. PaperPull never installs one for you. **Set up a
+password manager**, under the account's **More** menu (or Settings,
+Sign-in browser), is a guide that explains the risk and the steps. Each
+account's profile is normally separate, but PaperPull cannot confirm that
+from the guide. If two accounts share a window or profile, a manager installed
+there reaches both, so the guide tells you to check the window shows only the
+account you mean, and the provider's page shows the right account after you
+sign in. The extension goes in once for
+each account you set up, and it can be removed again from that window's
+extensions menu. If you switch the account's sign-in browser later, the
+extension stays in the old browser's window, so remove it there first.
+The risk is real. While the sign-in window is
+open, another program on this computer could see a password as you fill it
+in, and while your vault is unlocked it might also be able to use logins
+for other sites. PaperPull never stores or types your passwords. Lock the
+manager as soon as you sign in, keep the browser's sync off, and keep the
+profile folder private, since the manager's data lives in it. On PaperPull
+Server there is no such setup; see [SERVER.md](SERVER.md#signing-in-on-the-server)
+for pasting a password.
 
 **Everything a provider knows lives in one file.** `provider_site.py` holds
 every selector, URL and download quirk for that site. The orchestrator around

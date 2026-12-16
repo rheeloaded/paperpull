@@ -372,8 +372,9 @@ class App:
             print("Keep that browser window OPEN, then run:  paperpull paypal pilot")
         elif isinstance(self._unlisted, site.PageUnavailable):
             self._say_unavailable(self._unlisted)
+            self._rest_on_reports(page, self._unlisted)
             self.write_failure("open the statements page", "paypal showed its own error page",
-                               command="login")
+                               command="login", postmortem=self._unlisted.facts or None)
         elif isinstance(self._unlisted, site.SessionExpired):
             print("Connected, but PayPal answered the statements list as if you were")
             print("signed out. Sign in in the open browser window (keep it OPEN),")
@@ -421,8 +422,13 @@ class App:
                 # as it does in Discover. Only statements it holds are a
                 # success, read without paging forward.
                 try:
-                    site.reports_behind_error_page(page, where, e, page_forward=False)
-                    return True
+                    got = site.reports_behind_error_page(page, where, e, page_forward=False)
+                    if len(got):
+                        return True
+                    # Reports this app could not read, and none it can take,
+                    # are not a connection that works, so Login stops as it
+                    # does for an empty reports page, with the counts.
+                    raise site.PageUnavailable(where, site.reports_facts(got))
                 except site.PageUnavailable as stop:
                     self._unlisted = stop
                     return False
@@ -551,6 +557,19 @@ class App:
         print("   for now. That is not a sign-in page or a security check.")
         print("   Parts of the address that could come from your account are shown")
         print("   as ..., so nothing from your account is repeated.")
+        facts = getattr(e, "facts", None) or {}
+        if facts.get("reports_page") == "read":
+            whole = facts.get("whole", True)
+            print(f"   This app also read PayPal's reports page, which held {facts.get('rows', 0)}")
+            print("   report(s), and none was a ready PDF statement it could take.")
+            if not whole and facts.get("has_more"):
+                print("   PayPal said more follow, so that is only the first part.")
+            elif not whole:
+                print("   This app could not tell that the whole list came, so that count")
+                print("   may be incomplete.")
+        elif facts:
+            print("   This app also tried PayPal's reports page, and it gave no list")
+            print("   of statements to take.")
         if stopping:
             print("   So the run stops here rather than load it again. Nothing was")
             print("   downloaded.")
@@ -558,6 +577,15 @@ class App:
         print("   by hand once in that browser window, and try again once they show.")
         print("   If PayPal shows the same error there too, attach the file this run")
         print("   writes in the Diagnostics folder to the PayPal issue on GitHub.")
+
+    def _rest_on_reports(self, page, stop) -> None:
+        """When the reports page was tried behind the error page and the tab
+        still rests on it, by the host and path on_reports checks, the
+        failure file counts that page's selectors, not the statements
+        page's, which matched nothing there. Otherwise they are left as
+        they were."""
+        if getattr(stop, "facts", None) and site.on_reports(page):
+            self._business = True
 
     def _say_reports_unread(self, e, stopping: bool = False) -> None:
         """A business account's statements page opened and its list never
@@ -599,8 +627,12 @@ class App:
                 print(f"    That count includes {same} known only by the day PayPal made them,")
                 print("    the same day as another, so which is which could not be told.")
         if not found.whole:
-            print("  PayPal said more of the list follows, and this app could not page")
-            print("    to it with the list's own next-page control.")
+            if getattr(found.view, "more", None) is True:
+                print("  PayPal said more of the list follows, and this app could not page")
+                print("    to it with the list's own next-page control.")
+            else:
+                print("  This app could not tell that the whole list came, so what it held")
+                print("    may be incomplete.")
         if found.on_request:
             print("  PayPal makes these statements on request on its reports page,")
             print("    paypal.com/reports/accountStatements. A month not listed there has")
@@ -618,8 +650,8 @@ class App:
             raise SystemExit(0)
 
     def _say_cut_short(self) -> None:
-        print("\nPayPal's list was not read to its end, since more statements follow that")
-        print("this app could not page to, or a report on it could not be read, so")
+        print("\nPayPal's list was not read to its end, since more statements may follow")
+        print("that this app could not page to, or a report on it could not be read, so")
         print("this run stops here rather than finish. Everything")
         print("it saved is kept. Run Diagnose and attach the file it writes to the")
         print("PayPal issue on GitHub.")
@@ -635,7 +667,9 @@ class App:
             docs = self._read_statements(page)
         except site.PageUnavailable as e:
             self._say_unavailable(e, stopping=True)
-            self.write_failure("open the statements page", "paypal showed its own error page")
+            self._rest_on_reports(page, e)
+            self.write_failure("open the statements page", "paypal showed its own error page",
+                               postmortem=e.facts or None)
             raise SystemExit(0)
         except site.SentElsewhere as e:
             self._say_sent_elsewhere(e, stopping=True)
@@ -661,15 +695,17 @@ class App:
             # A list read in part, or holding a report this app could not
             # read, is never recorded, whichever page it came from, since a
             # run would then download what came and stop after.
-            self._business = True
+            # The failure file counts the reports page's own selectors only
+            # while the tab is on it.
+            self._business = site.on_reports(page)
             self._reports = docs.view
             self._listing_cut_short = True
             self._say_business_listing(docs)
             if docs.unread:
                 self.stats["failed"] += len(docs.unread)
                 self.write_failure("read the statements list", "a row could not be read",
-                                   postmortem={"rows": sum(docs.counts.values()),
-                                               "unread": docs.unread[:20]})
+                                   postmortem=dict(site.reports_facts(docs),
+                                                   unread=docs.unread[:20]))
             else:
                 self.write_failure("read the statements list", "the list was not read whole")
             self._stop_if_cut_short()
@@ -1521,16 +1557,38 @@ class App:
                     info["row_counts"][name] = page.locator(sel).count()
                 except Exception as e:
                     info["row_counts"][name] = f"ERR {e}"
-            found_docs = site.collect_download_docs(page, page_forward=False) if found else []
+            stopped = False
+            try:
+                found_docs = site.collect_download_docs(page, page_forward=False) if found else []
+            except site.PageUnavailable as stop:
+                # The error page with a reports page behind it that gave
+                # nothing to take. What that page held is kept as counts,
+                # and no further request is made, since the monthly list
+                # has just been refused. The page may have shown the error
+                # only after the reload, so it is noted again.
+                found_docs = []
+                stopped = True
+                info["error_page"] = True
+                info[Fixed("error_page_reports")] = {
+                    k: (Fixed(v) if isinstance(v, str) else v) for k, v in stop.facts.items()}
+            if getattr(found_docs, "behind_error_page", False):
+                # The page may have shown the error only after the reload.
+                info["error_page"] = True
             # Diagnose presses nothing, so a reports page's later pages are
             # not paged to, and only whether PayPal says more follow is kept.
             info[Fixed("reports_page_used")] = bool(getattr(found_docs, "on_request", False))
             if info[Fixed("reports_page_used")]:
-                info[Fixed("reports_more_follow")] = not found_docs.whole
+                info[Fixed("reports_more_follow")] = getattr(found_docs.view, "more", None) is True
+                info[Fixed("reports_incomplete")] = not found_docs.whole
+                info[Fixed("reports_counts")] = {
+                    k.replace(" ", "_"): v for k, v in found_docs.counts.items()}
             info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
                                              "account": site.redact(b.account)}
                                             for b in found_docs[:40]]
-            docs = site.collect_documents(page)
+            # A list that came from the reports page has no monthly list
+            # behind it, so that one is not asked for again either.
+            docs = ([] if stopped or info[Fixed("reports_page_used")]
+                    else site.collect_documents(page))
             info["rows_collected"] = len(docs)
             info["samples"] = []
             for d in docs[:12]:
