@@ -477,6 +477,16 @@ class App:
               f"{counts['settlements']} of them settlements.")
         self.close()
 
+    def _say_unread_list(self, kind: str) -> None:
+        """Say why the list did not come, in fixed words for its kind."""
+        said, why = LIST_UNREAD.get(kind, LIST_UNREAD["other"])
+        print("!! " + said[0])
+        for line in said[1:]:
+            print("   " + line)
+        print("   Nothing was taken from it.")
+        self.write_failure("read the list", why)
+        self.stats["failed"] += 1
+
     def _read_site(self, read):
         """Run a read of the site, and stop as a run that stopped when the
         session is over or the list did not come."""
@@ -489,13 +499,7 @@ class App:
             self._keep_tab = True
             raise SystemExit(2)
         except site.ListUnread as e:
-            said, why = LIST_UNREAD.get(e.kind, LIST_UNREAD["other"])
-            print("!! " + said[0])
-            for line in said[1:]:
-                print("   " + line)
-            print("   Nothing was taken from it.")
-            self.write_failure("read the list", why)
-            self.stats["failed"] += 1
+            self._say_unread_list(e.kind)
             # A list that was not read is read again by a run that lists, never
             # by Resume, so the stop says so and the panel offers Get new.
             if hasattr(self, "_listing_before"):
