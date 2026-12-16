@@ -531,8 +531,8 @@ class App:
             told = saved if isinstance(saved, dict) else {}
             blank = Document().to_dict()
             self.discovery.update(doc.key, {
-                **{k: told.get(k, v) if k in _WORDS_OF_A_DOCUMENT else v for k, v in blank.items()},
-                "category": doc.category, "document_id": doc.document_id,
+                **{k: told.get(k, v) if k in _WORDS_OF_A_DOCUMENT else v
+                   for k, v in blank.items() if k not in ("category", "document_id")},
                 "profile_id": owner, "claims": [],
                 "href": site.document_url(owner, doc.document_id)}, save=False)
             known = self.discovery.get(doc.key)
