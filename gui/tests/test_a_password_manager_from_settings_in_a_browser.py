@@ -6,10 +6,14 @@ and the More menu by pressing its button, as a person does.
 """
 import json
 import socket
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 app_module = pytest.importorskip("app")
 uvicorn = pytest.importorskip("uvicorn")
@@ -160,36 +164,97 @@ def test_a_short_desktop_menu_never_goes_past_the_viewport(browser, base, lookal
     tab.close()
 
 
+FAKE_STREAM = """() => {
+    window.opened = [];
+    window.EventSource = class {
+        constructor(url) { this.url = url; this.on = {}; window.opened.push(this); }
+        addEventListener(n, f) { this.on[n] = f; }
+        close() {}
+        fire(n, data) { this.on[n]({data}); }
+    };
+}"""
+SHARED = "!! Another config beside this one names port 9471 too."
+
+
+def _finish(tab, lines):
+    """End the newest launch as the server would, and wait for the account refresh it causes to be
+    answered and drawn, not just asked for."""
+    tab.evaluate("() => { window.before = ROWS; }")
+    with tab.expect_response(lambda r: "/api/accounts" in r.url and r.request.method == "GET"):
+        tab.evaluate("""(lines) => { const es = opened[opened.length - 1];
+            for (const l of lines) es.onmessage({data: l}); es.fire('done', '0'); }""", lines)
+    tab.wait_for_function("() => ROWS !== window.before && RUN.state === 'done'")
+
+
+def _open_guide(tab, key):
+    tab.evaluate("(key) => { const d = document.getElementById('dlg-pm'); if (d.open) d.close(); openPasswordManager(rowByKey(key)); }", key)
+
+
+def _guide_state(tab):
+    return tab.evaluate("""(() => ({conflict: !document.getElementById('pm-conflict').hidden,
+        recheck: !document.getElementById('pm-recheck').hidden,
+        steps: !document.getElementById('pm-steps').hidden}))()""")
+
+
 def test_a_conflict_survives_the_account_refresh_that_ends_a_launch(browser, base, lookalikes):
     """The normal sequence: press the button, let the launch finish (which reads the accounts again),
     then close and reopen the guide."""
     tab, errors = _page(browser, base)
-    tab.evaluate("""() => {
-        window.opened = [];
-        window.EventSource = class {
-            constructor(url) { this.url = url; this.on = {}; window.opened.push(this); }
-            addEventListener(n, f) { this.on[n] = f; }
-            close() {}
-            fire(n, data) { this.on[n]({data}); }
-        };
-        window.reads = 0;
-        const real = loadAccounts;
-        loadAccounts = async () => { window.reads += 1; return real(); };
-        window.first = keyOf(ROWS[0]);
-        openPasswordManager(ROWS[0]);
-        const c = document.getElementById('pm-accept'); c.checked = true; c.dispatchEvent(new Event('change', {bubbles: true}));
-    }""")
+    tab.evaluate(FAKE_STREAM)
+    key = tab.evaluate("keyOf(ROWS[0])")
+    _open_guide(tab, key)
+    tab.check("#pm-accept")
     tab.click("#pm-signin")
-    tab.evaluate("""() => { const es = opened[0];
-        es.onmessage({data: '!! Another config beside this one names port 9471 too.'});
-        es.onmessage({data: 'Opened a sign-in browser.'});
-        es.fire('done', '0'); }""")
-    tab.wait_for_function("() => window.reads > 0")
-    tab.wait_for_function("() => (ROWS || []).length > 1 && RUN.state === 'done'")
-    tab.evaluate("() => { document.getElementById('dlg-pm').close(); openPasswordManager(rowByKey(window.first)); }")
-    got = tab.evaluate("""(() => { const c = document.getElementById('pm-accept'); c.checked = true;
-        c.dispatchEvent(new Event('change', {bubbles: true}));
-        return {conflict: !document.getElementById('pm-conflict').hidden, steps: !document.getElementById('pm-steps').hidden}; })()""")
-    assert got == {"conflict": True, "steps": False}, got
+    _finish(tab, [SHARED, "Opened a sign-in browser."])
+    _open_guide(tab, key)
+    tab.check("#pm-accept")
+    assert _guide_state(tab) == {"conflict": True, "recheck": True, "steps": False}
+    assert not errors, errors
+    tab.close()
+
+
+def test_the_visible_button_checks_again_and_a_clean_launch_clears_the_conflict(browser, base, lookalikes):
+    tab, errors = _page(browser, base)
+    tab.evaluate(FAKE_STREAM)
+    key = tab.evaluate("keyOf(ROWS[0])")
+    _open_guide(tab, key)
+    tab.check("#pm-accept")
+    tab.click("#pm-signin")
+    _finish(tab, [SHARED])
+    _open_guide(tab, key)
+    tab.check("#pm-accept")
+    assert _guide_state(tab) == {"conflict": True, "recheck": True, "steps": False}
+    # Still shared: pressing the visible button again keeps it.
+    tab.click("#pm-signin2")
+    assert tab.evaluate("opened.length") == 2 and tab.evaluate("opened[1].url").endswith("action=login")
+    _finish(tab, [SHARED])
+    assert _guide_state(tab)["conflict"] is True
+    # Ports given back their own: a clean launch clears it and the steps show once the box is ticked.
+    tab.click("#pm-signin2")
+    _finish(tab, ["Opened a sign-in browser."])
+    assert _guide_state(tab) == {"conflict": False, "recheck": False, "steps": True}
+    assert not errors, errors
+    tab.close()
+
+
+def test_a_clean_sign_in_from_elsewhere_clears_the_conflict_too(browser, base, lookalikes):
+    tab, errors = _page(browser, base)
+    tab.evaluate(FAKE_STREAM)
+    key = tab.evaluate("keyOf(ROWS[0])")
+    _open_guide(tab, key)
+    tab.check("#pm-accept")
+    tab.click("#pm-signin")
+    _finish(tab, [SHARED])
+    tab.evaluate("() => document.getElementById('dlg-pm').close()")
+    # A sign-in pressed on the account's page, not from the guide, finishing clean.
+    tab.evaluate("(key) => { startRun(rowByKey(key), 'login', {stay: true}); }", key)
+    _finish(tab, ["Opened a sign-in browser."])
+    _open_guide(tab, key)
+    tab.check("#pm-accept")
+    assert _guide_state(tab) == {"conflict": False, "recheck": False, "steps": True}
+    # Another kind of run says nothing about the port and changes nothing.
+    tab.evaluate("(key) => { PM_CONFLICTS.add(key); startRun(rowByKey(key), 'verify', {stay: true}); }", key)
+    _finish(tab, [])
+    assert tab.evaluate("(key) => PM_CONFLICTS.has(key)", key) is True
     assert not errors, errors
     tab.close()

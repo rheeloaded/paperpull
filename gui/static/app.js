@@ -1071,6 +1071,8 @@ function finishRun(code, refused, streamed) {
   if (RUN.refused && RUN.sink && !streamed) RUN.sink.textContent += RUN.refused + '\n';
   RUN.outcome = runOutcome();
   if (RUN.again && !RUN.outcome.clean && RUN.sink) RUN.sink.textContent += AGAIN_LEFT + '.\n';
+  // Any sign-in that ends tells the password manager guide whether its account still shares a port.
+  if (RUN.action === 'login') pmNoteLogin(RUN.app + '\n' + RUN.account, RUN.lines || [], RUN.code);
   const done = RUN.onDone;
   RUN.onDone = null;
   // A sign-in with no window, a recording with nothing in it, a support
@@ -2992,6 +2994,22 @@ const PM_CONFLICTS = new Set();
 const PM_CONFLICT_SAY = 'Another account is set to sign in on the same port, so a password manager installed here would reach it too. ' +
   "Give each account that shares this port its own port first (the panel's note on the account says how), then open this window again.";
 function pmShow() { $('pm-steps').hidden = PM_CONFLICT || !$('pm-accept').checked; }
+// The shared-port line the launcher prints before it opens a window.
+const pmSharedLine = l => l.trim().startsWith('!!') && l.indexOf('beside this one') >= 0;
+// A login that finished for an account says whether its port is still shared, however it was started. A lost
+// stream proves nothing either way.
+function pmNoteLogin(key, lines, code) {
+  if (lines.some(pmSharedLine)) PM_CONFLICTS.add(key); else if (code !== 'lost') PM_CONFLICTS.delete(key);
+  if (PM_ROW && keyOf(PM_ROW) === key && $('dlg-pm').open) pmApply();
+}
+// The guide as the remembered conflict for its account says it: the warning, and a button to check again in place of the steps.
+function pmApply() {
+  PM_CONFLICT = Boolean(PM_ROW) && PM_CONFLICTS.has(keyOf(PM_ROW));
+  $('pm-conflict').hidden = !PM_CONFLICT;
+  $('pm-conflict').textContent = PM_CONFLICT ? PM_CONFLICT_SAY : '';
+  $('pm-recheck').hidden = !PM_CONFLICT;
+  pmShow();
+}
 let PM_ROW = null, PM_SHOWING = 0;
 function openPasswordManager(r) {
   if (SERVER || !r) return;
@@ -3001,9 +3019,7 @@ function openPasswordManager(r) {
   // loading never saves to this account and an open that ends later is not told under another's name.
   PM_ROW = r;
   PM_SHOWING += 1;
-  PM_CONFLICT = PM_CONFLICTS.has(keyOf(r));
-  $('pm-conflict').hidden = !PM_CONFLICT;
-  $('pm-conflict').textContent = PM_CONFLICT ? PM_CONFLICT_SAY : '';
+  pmApply();
   $('pm-signsay').textContent = '';
   // The panel's own note about a shared port, when it has one, is shown beside the warning. It hides nothing.
   $('pm-shared-say').hidden = !r.shared_port;
@@ -3351,8 +3367,7 @@ const DO = {
       const lines = RUN.lines || [];
       // The launcher's own warning that other configs name this port, whatever the row last said. Kept for the
       // account, so reopening the guide shows it, until a later launch prints none. A lost stream proves nothing.
-      const shared = lines.some(l => l.trim().startsWith('!!') && l.indexOf('beside this one') >= 0);
-      if (shared) PM_CONFLICTS.add(key); else if (RUN.code !== 'lost') PM_CONFLICTS.delete(key);
+      pmNoteLogin(key, lines, RUN.code);
       // An open that ends after the guide was closed or shown for another account says nothing here.
       if (showing !== PM_SHOWING || !$('dlg-pm').open) return;
       const o = RUN.outcome || {};
@@ -3363,12 +3378,6 @@ const DO = {
       const reason = [o.title, o.say].filter(Boolean).join('. ').split(/\.\s+/).map(x => x.replace(/\.$/, ''))
         .filter(x => x && !/technical details|\bbelow\b|\babove\b|no sign-in window opened/i.test(x))
         .map(x => x + '.').join(' ');
-      if (shared) {
-        PM_CONFLICT = true;
-        $('pm-conflict').textContent = PM_CONFLICT_SAY;
-        $('pm-conflict').hidden = false;
-        pmShow();
-      }
       const warn = '';
       if (RUN.code === 'lost') {
         $('pm-signsay').textContent = 'PaperPull lost contact with the sign-in window. Check whether a window opened before trying again.' + warn;
