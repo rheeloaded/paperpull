@@ -186,7 +186,7 @@ def test_a_read_entry_with_its_attachments_gives_each_pdf_as_a_document_and_noth
         (A[1], "2026-03-02", "1234_abc"), (A[3], "2026-04-05", "1234_abc")]
     # No message is ever opened, not even one shown as read without its attachments.
     assert page.context.request.gets == []
-    assert site.left_aside() == {"unread": 1, "own_page": 1}
+    assert site.left_aside() == {"unread": 1, "unclear": 0, "own_page": 1}
     assert site.postbox_facts(page)["entries_need_own_page"] == 1
     assert page.asked == [("reload", "domcontentloaded")]
 
@@ -414,6 +414,7 @@ def test_an_answer_that_is_not_the_document_stops_the_run(tmp_path, answer, guar
 
 def test_an_answer_of_another_status_fails_this_document_alone(tmp_path):
     assert _download(_serve(tmp_path, Resp("x", b"", 404, "text/plain")), tmp_path) is False
+    site.reset()
     assert _download(_serve(tmp_path, RuntimeError("boom")), tmp_path) is False
 
 
@@ -613,7 +614,7 @@ def made_up_provider(monkeypatch):
     the way the app's allows its own hosts alone."""
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    asked = {"other": 0, "gets": 0, "posts": 0}
+    asked = {"other": 0, "gets": 0, "posts": 0, "anmelden": 0}
     mode = {"inbox": "plain"}
 
     class Other(BaseHTTPRequestHandler):
@@ -643,10 +644,15 @@ def made_up_provider(monkeypatch):
                     self.end_headers()
                 elif mode["inbox"] == "refresh":
                     self._page('<meta http-equiv="refresh" content="1;url=%s">Postfach' % target)
+                elif mode["inbox"] == "script_same":
+                    self._page('<script>setTimeout(() => location = "/anmelden", 600)</script>')
                 elif mode["inbox"] == "script":
                     self._page('<script>setTimeout(() => location = "%s", 800)</script>' % target)
                 else:
                     self._page("<p>Postfach</p>")
+            elif self.path == "/anmelden":
+                asked["anmelden"] += 1
+                self._page("<p>sign in</p>")
             elif self.path == "/form":
                 self._page('<form id=f method=post action="/postfach/inbox"></form>'
                            '<script>f.submit()</script>')
@@ -718,7 +724,7 @@ def test_a_load_that_sends_the_tab_on_never_asks_the_other_address(made_up_provi
             with site._Guard(page) as guard:
                 with pytest.raises(site.SessionExpired) as stop:
                     site._reload(page, guard, before)
-                assert stop.value.guard in ("reload_redirected", "reload_off_site")
+                assert stop.value.guard in ("reload_redirected", "reload_off_site", "postbox_moved")
             page.wait_for_timeout(1500)
         finally:
             browser.close()
@@ -788,8 +794,8 @@ def test_an_entry_with_another_mark_like_key_is_left_counted_and_never_asked_abo
     assert site.list_documents(page) == []
     assert page.context.request.gets == []
     facts = site.postbox_facts(page)
-    assert facts["unread_mark_unclear"] == 1
-    assert site.left_aside()["unread"] == 1
+    assert facts["unread_mark_unclear"] == 1 and facts["unread"] == 0
+    assert site.left_aside()["unread"] == 0 and site.left_aside()["unclear"] == 1
     assert site.shape_facts()["unread_mark_unclear"] == 1
 
 
@@ -894,7 +900,9 @@ def test_a_stopped_list_writes_the_lists_shape_as_counts_and_types_only(tmp_path
     assert extra["further_page_shown"] is True
     assert extra["list_body_shape"]["key_content"] == "list"
     assert extra["list_body_shape"]["key_total_elements"] == "int"
-    assert extra["list_body_shape"]["other_keys"] == 1
+    # Only keys this file names are named. The others are counted, with a type.
+    assert extra["list_body_shape"]["other_keys"] == 2
+    assert extra["list_body_shape"]["other_keys_object"] == 1 and extra["list_body_shape"]["other_keys_str"] == 1
     assert extra["list_entry_counts"]["entries"] == 2 and extra["list_entry_counts"]["read_at"] == 2
     assert extra["list_entry_types"]["read_at"] == "str"
     assert "weird" not in json.dumps(written[0]).lower() and "token" not in json.dumps(written[0])
@@ -1227,7 +1235,7 @@ def test_an_unfamiliar_envelope_is_remembered_before_it_stops_the_list():
     page = Page(answers=[Resp(LIST_URL, {"data": {"entries": [], "total": 0}, "Zxqv9": 1})])
     stops(page, "list_shape_unrecognized")
     shape = site.shape_facts()["list_body_shape"]
-    assert shape["key_data"] == "dict" and shape["key_data_entries"] == "list"
+    assert shape["key_data"] == "object" and shape["key_data_entries"] == "list"
     assert shape["key_data_total"] == "int" and shape["other_keys"] == 1
     assert "zxqv" not in json.dumps(site.shape_facts()).lower()
 
@@ -1256,3 +1264,138 @@ def test_a_refusal_while_the_documents_are_taken_stops_with_its_own_reason(tmp_p
     files = [json.loads(p.read_text(encoding="utf-8")) for p in (tmp_path / "out").rglob("failure-*.json")]
     assert files and files[-1]["extra"].get("download_rate_limit") is True
     assert "partway" not in json.dumps(files[-1]).lower()
+
+
+# -- the sixth review ---------------------------------------------------------------------
+
+def test_a_second_navigation_of_the_tab_after_the_reload_is_never_asked_for(made_up_provider):
+    """The reload is the one navigation the guard lets through. A script that
+    sends the tab on to a page of the same site is aborted before it is sent."""
+    base, mode, asked = made_up_provider
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.goto(base + "/postfach/inbox")
+            before = page.url
+            mode["inbox"] = "script_same"
+            with site._Guard(page) as guard:
+                with pytest.raises(site.ListStopped) as stop:
+                    site._reload(page, guard, before)
+                assert stop.value.guard == "postbox_moved"
+            page.wait_for_timeout(500)
+        finally:
+            browser.close()
+    assert asked["anmelden"] == 0
+
+
+@pytest.mark.parametrize("call", ["reload", "list"])
+def test_a_challenge_is_never_reloaded_by_any_command(monkeypatch, call):
+    page = Page(answers=[served_list(entry(1, attachments=[attachment(1)]))])
+    monkeypatch.setattr(site, "detect_security_challenge", lambda p: "Security challenge detected")
+    with pytest.raises(site.ListStopped) as stop:
+        if call == "reload":
+            site._reload(page, site._Guard(page), PAGE_URL)
+        else:
+            site.list_documents(page)
+    assert stop.value.guard == "challenge_shown" and page.asked == []
+
+
+def test_an_attachment_with_an_address_of_its_own_is_asked_for_by_the_recorded_form(tmp_path):
+    item = dict(attachment(1), downloadUrl="https://api.aok.de/x?sig=1")
+    page = Page(answers=[served_list(entry(1, attachments=[item]))],
+                served={site.API_BASE + "/attachments/" + A[1]: Resp("x", PDF, kind="application/pdf")})
+    assert [d["id"] for d in site.list_documents(page)] == [A[1]]
+    assert site.shape_facts()["attachments_with_own_address"] == 1
+    assert _download(page, tmp_path) is True
+    assert [u for u, kw in page.context.request.gets] == [site.API_BASE + "/attachments/" + A[1]]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 302])
+def test_the_recorded_form_refused_for_such_an_attachment_fails_that_document_alone(tmp_path, status):
+    item = dict(attachment(1), links={"self": "x"})
+    page = Page(answers=[served_list(entry(1, attachments=[item]))],
+                served={site.API_BASE + "/attachments/" + A[1]: Resp("x", b"", status, "text/plain")})
+    site.list_documents(page)
+    assert _download(page, tmp_path) is False
+    assert "address of its own" in site.why_not()
+
+
+def test_a_refusal_for_an_attachment_without_an_address_of_its_own_still_stops_the_run(tmp_path):
+    page = _serve(tmp_path, Resp("x", b"", 403, "text/plain"))
+    stops(page, "download_refused", lambda p: _download(p, tmp_path))
+
+
+def test_a_replacement_tab_at_the_same_address_never_uses_the_first_tabs_list(tmp_path):
+    first = _serve(tmp_path, Resp("x", PDF, kind="application/pdf"))
+    site.list_documents(first)
+    other = Page(served={site.API_BASE + "/attachments/" + A[1]: Resp("x", PDF, kind="application/pdf")})
+    assert other.url == first.url
+    stops(other, "postbox_moved", lambda p: _download(p, tmp_path))
+    assert other.context.request.gets == []
+
+
+def test_every_link_collection_is_looked_at_for_a_next_relation():
+    body = listing(entry(1, attachments=[attachment(1)]),
+                   links=[{"rel": "self", "href": "x"}], _links={"next": {"href": "y"}})
+    stops(Page(answers=[Resp(LIST_URL, body)]), "further_page_shown")
+
+
+@pytest.mark.parametrize("extra, taken", [
+    ({"metadata": {"attachmentCount": 2}}, False),
+    ({"metadata": {"attachmentCount": 1}}, True),
+    ({"meta": {"hasAttachments": False}}, False),
+    ({"meta": {"hasAttachments": True}}, True),
+    ({"metadata": {"hasMoreAttachments": False}}, False),
+    ({"x": [{"y": {"attachmentsTotal": 1}}]}, False),
+])
+def test_an_attachment_claim_at_any_depth_has_to_agree_or_the_entry_is_left(extra, taken):
+    got = dict(entry(1, attachments=[attachment(1)]), **extra)
+    assert bool(site.list_documents(Page(answers=[Resp(LIST_URL, listing(got))]))) is taken
+
+
+def test_a_key_that_is_a_first_name_or_a_month_is_never_named_in_the_failure_file():
+    page = Page(answers=[Resp(LIST_URL, {"data": {"August": [], "Maria": {}}, "May": []})])
+    stops(page, "list_shape_unrecognized")
+    text = json.dumps(site.shape_facts()).lower()
+    assert "august" not in text and "maria" not in text and "may" not in text
+    shape = site.shape_facts()["list_body_shape"]
+    assert shape["key_data"] == "object" and shape["other_keys_list"] == 2 and shape["other_keys_object"] == 1
+
+
+def test_a_network_that_never_goes_idle_still_records_what_is_pending_and_heard():
+    first = served_list(entry(1, attachments=[attachment(1)]))
+    page = Page(answers=[first], idle=False)
+    real = page.reload
+
+    def reload(**kw):
+        real(**kw)
+        _fire(page, "request", Started())
+    page.reload = reload
+    stops(page, "network_not_idle")
+    facts = site.shape_facts()
+    assert facts["list_calls_pending"] == 1 and facts["list_answers"] == 1
+    assert facts["list_body_shape"]["key_content"] == "list"
+
+
+def test_unread_and_unclear_are_two_counts_with_two_messages(tmp_path, monkeypatch, capsys):
+    app = _app(tmp_path, "--discover")
+    page = Page(answers=[served_list(
+        entry(1, read=None, attachments=[attachment(1)]),
+        entry(2, attachments=[attachment(2)], status="DELIVERED"))])
+    monkeypatch.setattr(app, "page", lambda: page)
+    app.cmd_discover()
+    assert site.left_aside()["unread"] == 1 and site.left_aside()["unclear"] == 1
+    out = capsys.readouterr().out
+    assert "1 document(s) shown as unread wait until you open them" in out
+    assert "1 document(s) carry a mark PaperPull does not know yet" in out
+    assert "will not help" in out
+
+
+def test_the_readme_promises_up_to_the_five_newest_not_one():
+    text = (APP / "README.md").read_text(encoding="utf-8")
+    assert "Pilot of\none" not in text and "Pilot of one" not in text
+    assert "five newest" in text
+    assert "pilot_count\": 5" in (APP / "storage.py").read_text(encoding="utf-8")

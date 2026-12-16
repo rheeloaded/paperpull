@@ -420,6 +420,10 @@ class App:
                   "this version does not open, so they are left.")
         if left["unread"]:
             log.info("rows shown as unread are left out of the list until they are opened")
+        if left.get("unclear") and not quiet:
+            print(f"  {left['unclear']} document(s) carry a mark PaperPull does not know yet, "
+                  "so they are left. Opening them at AOK will not help. Please attach the "
+                  "report from More, Get help, to issue #303.")
         if left["unread"] and not quiet:
             print(f"  {left['unread']} document(s) shown as unread wait until you open them "
                   "at AOK. Opening one here may mark it read.")
@@ -600,7 +604,7 @@ class App:
             self._write_row(doc, "Capture failed", State.FAILED.value)
             self.write_failure('capture the document', 'the document would not render')
             self.stats["failed"] += 1
-            print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
+            print("  " + (site.why_not() or "Could not capture this document. Nothing was saved, and the next run tries it again."))
             return
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name

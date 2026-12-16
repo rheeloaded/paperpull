@@ -71,7 +71,7 @@ from datetime import datetime
 from typing import List, Optional
 from urllib.parse import parse_qsl, urlsplit
 
-from paperpull_core import delivery, intake, words
+from paperpull_core import delivery, intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
@@ -404,7 +404,7 @@ _SHOWN_READ: Optional[set] = None
 _BOUND: Optional[tuple] = None
 _read_at = {"list_url": ""}
 # How many listed entries the last read left aside, by why. Counts only.
-_left = {"unread": 0, "own_page": 0}
+_left = {"unread": 0, "unclear": 0, "own_page": 0}
 
 
 def reset() -> None:
@@ -412,9 +412,11 @@ def reset() -> None:
     fresh process. A run starts from it, and so does each test."""
     global _SHOWN_READ, _BOUND
     _SHOWN_READ = _BOUND = None
+    _OWN_ADDRESS.clear()
+    _note["why"] = ""
     _read_at["list_url"] = ""
     _facts.clear()
-    _left.update(unread=0, own_page=0)
+    _left.update(unread=0, unclear=0, own_page=0)
     _HEARD.clear()
 
 
@@ -711,9 +713,11 @@ def _whole(boxes, shown: int, url: str = "") -> str:
         for key, value in box.items():
             if "next" in str(key).lower() and _truthy(value):
                 raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
-        links = box.get("links") or box.get("_links")
-        if isinstance(links, (dict, list)) and "next" in json.dumps(links).lower():
-            raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
+        # Every link collection is looked at, never the first one found.
+        for name in ("links", "_links"):
+            links = box.get(name)
+            if isinstance(links, (dict, list)) and "next" in json.dumps(links).lower():
+                raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
     _known_keys(boxes)
     first = _first_page(boxes)
     if first == "no":
@@ -865,6 +869,24 @@ def _subject(entry: dict) -> str:
     return ""
 
 
+# The attachment ids whose list entry carried an address of its own.
+_OWN_ADDRESS: set = set()
+_ADDRESS_WORDS = ("url", "href", "link")
+
+
+def _has_own_address(node, depth: int = 0) -> bool:
+    """Whether an attachment holds, at any depth, a key with url, href or link
+    in its name."""
+    if depth > 6:
+        return True
+    if isinstance(node, dict):
+        return any(any(w in str(k).lower() for w in _ADDRESS_WORDS)
+                   or _has_own_address(v, depth + 1) for k, v in node.items())
+    if isinstance(node, list):
+        return any(_has_own_address(v, depth + 1) for v in node)
+    return False
+
+
 def _attachments(entry: dict) -> list:
     """The attachments an entry holds as (id, name, kind, date), or a stop
     when one has no id this app takes."""
@@ -873,6 +895,12 @@ def _attachments(entry: dict) -> list:
         ident = item.get("id") if isinstance(item, dict) else None
         if not isinstance(ident, str) or not UUID_RE.fullmatch(ident):
             raise _stop("An AOK attachment has no id this app takes.", "attachment_id_unrecognized")
+        if _has_own_address(item):
+            # The attachment carries an address of its own. It is not used, the
+            # recorded form is asked for, and the fact is counted.
+            _facts["attachments_with_own_address"] = (
+                _facts.get("attachments_with_own_address", 0) + 1)
+            _OWN_ADDRESS.add(ident.lower())
         raw = item.get("contentType")
         if not isinstance(raw, str) or not raw.strip():
             # No type said is not taken for a PDF. It is asked for and kept
@@ -891,30 +919,41 @@ def _inline_complete(entry: dict, held: int) -> str:
     "no" when something says otherwise, or a stop for a claim of a kind this
     app does not read. The only claims understood are attachmentCount, which
     must equal what is listed, and hasAttachments, true with some and false
-    with none. Any other key with attachment in its name, hasMoreAttachments
-    among them, means the entry is left."""
+    with none, at any depth of the entry. Any other key with attachment in its
+    name at any depth, hasMoreAttachments among them, means the entry is
+    left."""
     complete = "yes"
-    for key, value in entry.items():
-        if "attachment" not in str(key).lower() or key == "attachments":
+    stack = [(entry, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > 6:
+            return "no"
+        if isinstance(node, list):
+            stack.extend((item, depth + 1) for item in node)
             continue
-        if key == "attachmentCount":
-            if isinstance(value, bool) or not isinstance(value, int):
-                _facts["claims_not_understood"] = _facts.get("claims_not_understood", 0) + 1
-                raise _stop("An AOK entry's attachments could not be read.",
-                            "attachments_unrecognized")
-            if value != held:
-                complete = "no"
-        elif key == "hasAttachments":
-            if not isinstance(value, bool):
-                _facts["claims_not_understood"] = _facts.get("claims_not_understood", 0) + 1
-                raise _stop("An AOK entry's attachments could not be read.",
-                            "attachments_unrecognized")
-            if value != (held > 0):
-                complete = "no"
-        else:
-            _facts["entries_with_other_attachment_keys"] = (
-                _facts.get("entries_with_other_attachment_keys", 0) + 1)
-            complete = "no"
+        if not isinstance(node, dict):
+            continue
+        for key, value in node.items():
+            if "attachment" in str(key).lower() and not (depth == 0 and key == "attachments"):
+                if key == "attachmentCount":
+                    if isinstance(value, bool) or not isinstance(value, int):
+                        _facts["claims_not_understood"] = _facts.get("claims_not_understood", 0) + 1
+                        raise _stop("An AOK entry's attachments could not be read.",
+                                    "attachments_unrecognized")
+                    if value != held:
+                        complete = "no"
+                elif key == "hasAttachments":
+                    if not isinstance(value, bool):
+                        _facts["claims_not_understood"] = _facts.get("claims_not_understood", 0) + 1
+                        raise _stop("An AOK entry's attachments could not be read.",
+                                    "attachments_unrecognized")
+                    if value != (held > 0):
+                        complete = "no"
+                else:
+                    _facts["entries_with_other_attachment_keys"] = (
+                        _facts.get("entries_with_other_attachment_keys", 0) + 1)
+                    complete = "no"
+            stack.append((value, depth + 1))
     return complete
 
 
@@ -961,6 +1000,9 @@ class _Guard:
 
     def __init__(self, page):
         self.page, self.stopped = page, []
+        # How many navigations of the tab's own page were asked for. The
+        # reload is the one, and any later is aborted before it is sent.
+        self.navigations = 0
 
     def _route(self, route):
         request = route.request
@@ -971,6 +1013,13 @@ class _Guard:
         if not main:
             # fallback, not continue_, so a route the context holds still answers
             route.fallback()
+            return
+        self.navigations += 1
+        if self.navigations > 1:
+            # The page sent its tab on after the reload, to a sign-in page of
+            # the same site say. That is never asked for.
+            self.stopped.append("postbox_moved")
+            route.abort()
             return
         if not is_safe_url(request.url or ""):
             self.stopped.append("reload_off_site")
@@ -1036,6 +1085,14 @@ class _Guard:
 def _reload(page, guard, before: str) -> list:
     """The page's own list answers, heard while the open postbox tab is
     loaded again at the address it is on, and watched a while after."""
+    # The one function that loads the tab again, so no command can miss it. A
+    # code or a sign-in being asked for is never loaded again, since that may
+    # send another code and spoil the one being entered.
+    if looks_signed_out(page):
+        raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_signed_in")
+    if detect_security_challenge(page):
+        raise _stop("AOK is asking for a code or a check. Answer it yourself in the browser "
+                    "window, open the Postfach, then run again.", "challenge_shown")
     heard = watch_requests(page)
     del heard[:]
     del _HEARD[id(page)][2][:]
@@ -1051,6 +1108,15 @@ def _reload(page, guard, before: str) -> list:
             page.wait_for_timeout(PENDING_STEP_MS)
     except Exception:
         if not guard.stopped:
+            # What is known so far is kept before the stop: the list calls
+            # still waiting and the shape of what has answered.
+            _facts["list_calls_pending"] = list_calls_pending(page)
+            _facts["list_answers"] = len(heard)
+            if heard:
+                try:
+                    _remember_body(intake.json_of(heard[-1]))
+                except Exception:
+                    pass
             raise _stop("The AOK postbox did not settle after it was loaded again.",
                         "network_not_idle") from None
     guard.confirm(before)
@@ -1082,43 +1148,42 @@ def _type_of(value) -> str:
     return ("null" if value is None else "bool" if isinstance(value, bool)
             else "int" if isinstance(value, int) else "float" if isinstance(value, float)
             else "str" if isinstance(value, str) else "list" if isinstance(value, list)
-            else "dict" if isinstance(value, dict) else "other")
+            else "object" if isinstance(value, dict) else "other")
 
 
-def _word_key(key) -> bool:
-    """Whether every word of a key is on the core's fixed word list, so the
-    key may be written by name."""
-    parts = [w for w in _snake(str(key)).split("_") if w]
-    return bool(parts) and all(w in words.KNOWN for w in parts)
+_NAMED = _KNOWN_BODY + HARMLESS_KEYS
 
 
 def _remember_body(body) -> None:
     """What the answer's envelope looked like, as types and counts, before
-    anything can stop on it. A key is kept by name only when it is a word of
-    the fixed list or one this file knows, one level down as well, and every
-    other key is counted. No value is kept."""
+    anything can stop on it. A key is kept by name only when this file's own
+    list names it, one level down as well. Every other key is only counted,
+    with its type, since the shared word list holds first names and months.
+    No value is kept."""
     shape = {"body": _type_of(body)}
     if isinstance(body, dict):
         shape["keys"] = len(body)
-        other = 0
-        for key, value in body.items():
-            if key in _KNOWN_BODY or _word_key(key):
-                shape["key_" + _snake(key)] = _type_of(value)
+        other = {}
+
+        def note(key, value, prefix):
+            if key in _NAMED:
+                shape[prefix + _snake(key)] = _type_of(value)
             else:
-                other += 1
-            if isinstance(value, dict) and _word_key(key):
+                name = "other_keys_" + _type_of(value)
+                other[name] = other.get(name, 0) + 1
+        for key, value in body.items():
+            note(key, value, "key_")
+            if isinstance(value, dict) and key in _NAMED:
                 shape["inner_keys_" + _snake(key)] = len(value)
                 for inner, inner_value in value.items():
-                    if inner in _KNOWN_BODY or _word_key(inner):
-                        shape["key_%s_%s" % (_snake(key), _snake(inner))] = _type_of(inner_value)
-                    else:
-                        other += 1
-            elif isinstance(value, list):
-                shape["items_" + _snake(key)] = len(value) if _word_key(key) else 0
-        shape["other_keys"] = other
+                    note(inner, inner_value, "key_%s_" % _snake(key))
+            elif isinstance(value, list) and key in _NAMED:
+                shape["items_" + _snake(key)] = len(value)
+        shape["other_keys"] = sum(other.values())
+        shape.update(other)
     elif isinstance(body, list):
         shape["items"] = len(body)
-    _facts["list_body_shape"] = dict(list(shape.items())[:30])
+    _facts["list_body_shape"] = dict(list(shape.items())[:40])
 
 
 def _remember_shape(body, entries) -> None:
@@ -1147,7 +1212,7 @@ def shape_facts() -> dict:
                      "list_entry_types", "query_params", "query_unexplained", "entries",
                      "unread_mark_unclear", "list_values_not_understood", "list_status",
                      "list_calls_pending", "entries_need_own_page", "read_values_unknown",
-                     "entries_with_other_attachment_keys",
+                     "entries_with_other_attachment_keys", "attachments_with_own_address",
                      "list_headers_unexplained", "claims_not_understood",
                      "attachments_untyped", "attachments_unnamed", "dates_from_entry",
                      "entries_without_subject")}
@@ -1164,8 +1229,9 @@ def list_documents(page) -> List[dict]:
     list is read whole or not at all."""
     global _SHOWN_READ, _BOUND
     _SHOWN_READ = _BOUND = None
+    _OWN_ADDRESS.clear()
     _facts.clear()
-    _left.update(unread=0, own_page=0)
+    _left.update(unread=0, unclear=0, own_page=0)
     if not is_safe_url(page.url or "") or looks_signed_out(page):
         raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_signed_in")
     if not is_postbox(page):
@@ -1180,7 +1246,7 @@ def list_documents(page) -> List[dict]:
         # the whole while.
         guard.confirm(before)
     _SHOWN_READ = {d["id"] for d in documents}
-    _BOUND = (before, _read_at["list_url"])
+    _BOUND = (before, _read_at["list_url"], page)
     return documents
 
 
@@ -1228,8 +1294,10 @@ def _read_list(page, guard, before: str) -> List[dict]:
     if entries and not any(_marks_of(e) for e in entries):
         raise _stop("AOK's list does not say which entries were read.", "read_state_unknown")
     marks = [state == "read" for state in states]
-    _left.update(unread=marks.count(False))
-    _facts.update(read=marks.count(True), unread=marks.count(False),
+    # Clearly unread, which wait until opened, and unclear, which opening
+    # would not change, are two counts.
+    _left.update(unread=states.count("unread"), unclear=states.count("unclear"))
+    _facts.update(read=marks.count(True), unread=states.count("unread"),
                   unread_mark_unclear=states.count("unclear"))
     documents, seen, pdfs, others, own_page = [], set(), 0, 0, 0
     for entry, read in zip(entries, marks):
@@ -1314,6 +1382,14 @@ def postbox_facts(page) -> dict:
 # counted, never asked for. NOT_LISTED is kept because the orchestrator names
 # it, and is never given: an unread entry's attachments are not known, so
 # gone and unread cannot be told apart.
+_note = {"why": ""}
+
+
+def why_not() -> str:
+    """The plain words for the last document that failed alone, or ''."""
+    return _note["why"]
+
+
 LEFT_UNREAD = "left unread"
 NOT_LISTED = "not listed"
 
@@ -1335,10 +1411,10 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
         # No whole list was read in this run, a Resume say, so one is read
         # now, and a saved entry is never asked for on an older list's word.
         list_documents(page)
-    if _BOUND is None or (page.url or "") != _BOUND[0]:
-        # The tab shows another address than the list was read at, another
-        # family member's say, or the same page with another query. What was
-        # read says nothing of what it shows now.
+    if _BOUND is None or _BOUND[2] is not page or (page.url or "") != _BOUND[0]:
+        # The tab is another tab than the one the list was read from, or shows
+        # another address than it was read at, another family member's say, or
+        # the same page with another query. What was read says nothing of it.
         raise _halt("The AOK postbox shows another page than the one the list was read "
                     "from. Open the Postfach again and run again.", "postbox_moved")
     if document_id.lower() not in (_SHOWN_READ or ()):
@@ -1349,9 +1425,18 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
         raise _halt("A file is already where the document would be saved.", "file_already_there")
     response = None
     before = page.url or ""
+    _note["why"] = ""
+    own = document_id.lower() in _OWN_ADDRESS
     try:
         response = page.context.request.get(address, max_redirects=0, timeout=60000)
         status = response.status
+        if own and (300 <= status < 400 or status in (401, 403, 404)):
+            # The list gave this attachment an address of its own, which is not
+            # used. The recorded form was refused, so this document alone fails.
+            _note["why"] = ("AOK gave this document an address of its own that PaperPull does "
+                            "not use, and refused the usual one. Nothing was saved. Please "
+                            "attach the report from More, Get help to issue #303.")
+            return False
         kind = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
         if 300 <= status < 400:
             raise _halt("AOK answered the document with a redirect, which is not followed.",
