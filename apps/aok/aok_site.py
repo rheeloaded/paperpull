@@ -391,6 +391,16 @@ _SHOWN_READ: Optional[set] = None
 _left = {"unread": 0}
 
 
+def reset() -> None:
+    """Everything this file keeps of an earlier read, forgotten, as in a
+    fresh process. A run starts from it, and so does each test."""
+    global _SHOWN_READ
+    _SHOWN_READ = None
+    _facts.clear()
+    _left.update(unread=0)
+    _HEARD.clear()
+
+
 def left_aside() -> dict:
     return dict(_left)
 
@@ -495,9 +505,17 @@ def _items_of(body):
     if not isinstance(body, dict):
         raise _stop("AOK's list has no shape this app reads.", "list_shape_unrecognized")
     found = [k for k in ITEM_KEYS if isinstance(body.get(k), list)]
-    if len(found) != 1:
+    if len(found) != 1 or any(k in body and not isinstance(body[k], list) for k in ITEM_KEYS):
+        # A key that names the entries and holds anything but a list is not
+        # taken for absent.
         raise _stop("AOK's list has no one list of entries this app reads.",
                     "list_shape_unrecognized")
+    for k in PAGING_BOXES:
+        # "page" may be a page number, which _whole reads. Any other paging
+        # object that is not an object is not understood.
+        if k in body and not isinstance(body[k], dict) and not (k == "page" and _is_number(body[k])):
+            _facts["list_values_not_understood"] = _facts.get("list_values_not_understood", 0) + 1
+            raise _stop(_NOT_UNDERSTOOD, "list_keys_unknown")
     boxes = [body] + [body[k] for k in PAGING_BOXES if isinstance(body.get(k), dict)]
     return body[found[0]], boxes, True
 
@@ -558,6 +576,57 @@ def _query_check(url: str) -> None:
                     "list_query_unknown")
 
 
+_NOT_UNDERSTOOD = ("AOK's list has a count or a flag this app does not understand yet, so it "
+                   "cannot be called the whole list. That is expected on a first run. Please "
+                   "send the failure file this run wrote, which says what the list looked "
+                   "like in counts and types only.")
+_NUMBER_KEYS = TOTAL_KEYS + PAGES_KEYS + INDEX_KEYS
+_FLAG_KEYS = MORE_KEYS + LAST_KEYS + ("first",)
+
+
+def _values_understood(boxes) -> None:
+    """A stop for any of the list's own counts that is not a plain number
+    and any of its flags that is not a plain boolean. Never skipped."""
+    for box in boxes:
+        for key, value in box.items():
+            if ((key in _NUMBER_KEYS and not _is_number(value)
+                 and not (key == "page" and isinstance(value, dict)))
+                    or (key in _FLAG_KEYS and not isinstance(value, bool))):
+                _facts["list_values_not_understood"] = _facts.get("list_values_not_understood", 0) + 1
+    if _facts.get("list_values_not_understood"):
+        raise _stop(_NOT_UNDERSTOOD, "list_keys_unknown")
+
+
+# Headers that say something of paging, by a word in their name. Only two are
+# understood, and only with a plain number that proves the one page.
+_PAGING_WORDS = ("page", "pagin", "total", "next", "prev", "cursor", "offset", "range",
+                 "count", "link")
+
+
+def _headers_check(response, shown: int) -> None:
+    """A stop unless every paging header of an answer is understood and proves
+    a single page. A next link in a header is never a whole list."""
+    try:
+        headers = {str(k).lower(): str(v) for k, v in dict(response.headers).items()}
+    except Exception:
+        raise _stop("AOK's list could not be read.", "list_unreadable") from None
+    for name, value in headers.items():
+        if name == "accept-ranges" or not any(w in name for w in _PAGING_WORDS):
+            continue
+        plain = value.strip().isdigit()
+        if name == "link" and re.search(r"rel\s*=\s*[\"']?[^,;]*\bnext\b", value, re.I):
+            raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
+        if name in ("x-total-pages",) and plain and int(value) <= 1:
+            continue
+        if name in ("x-total-count", "x-total") and plain and int(value) == shown:
+            continue
+        _facts["list_headers_unexplained"] = _facts.get("list_headers_unexplained", 0) + 1
+    if _facts.get("list_headers_unexplained"):
+        raise _stop("AOK's list came with a paging header this app does not understand, so "
+                    "it cannot be called the whole list. That is expected on a first run.",
+                    "list_not_known_whole")
+
+
 def _truthy(value) -> bool:
     if isinstance(value, bool):
         return value
@@ -588,6 +657,7 @@ def _whole(boxes, shown: int, url: str = "") -> str:
     stop. A sign of a further page, a cursor or a next link, or a page that
     is not the first, is never whole, and signs that disagree stop it."""
     _query_check(url)
+    _values_understood(boxes)
     for box in boxes:
         for key, value in box.items():
             if "next" in str(key).lower() and _truthy(value):
@@ -635,38 +705,53 @@ def _whole(boxes, shown: int, url: str = "") -> str:
 
 # The only keys of an entry that are taken for a mark of read, by exact name.
 # A time that is filled says it was read, a flag says what it says, and a
-# negated flag says the opposite. Any other key, "canRead" among them, proves
-# nothing and is ignored.
+# negated flag says the opposite. Any other key whose name looks like a mark
+# of read, seen, new or a status is not understood, so the entry is left.
 READ_TIME_KEYS = ("readAt",)
 READ_FLAG_KEYS = ("read", "isRead")
 UNREAD_FLAG_KEYS = ("unread", "isUnread")
+MARK_WORDS = ("read", "seen", "new", "status", "state", "viewed", "opened")
+
+
+def _other_mark_keys(entry: dict) -> list:
+    """The keys of an entry that look like a mark of read and are not one
+    this app knows."""
+    known = READ_TIME_KEYS + READ_FLAG_KEYS + UNREAD_FLAG_KEYS
+    return [k for k in entry if k not in known
+            and any(w in str(k).lower() for w in MARK_WORDS)]
 
 
 def _marks_of(entry: dict) -> list:
-    """What each key of the entry that this app knows as a mark says, True
-    for read and False for unread. A known mark of a kind it does not
-    understand says unread."""
+    """What each key of the entry that this app knows as a mark says: True
+    for read, False for unread, and None for a value of a kind it does not
+    understand."""
     marks = []
     for key in READ_TIME_KEYS:
         if key in entry:
             value = entry[key]
-            marks.append(isinstance(value, str) and bool(value.strip()))
+            marks.append(bool(value.strip()) if isinstance(value, str)
+                         else False if value is None else None)
     for key in READ_FLAG_KEYS:
         if key in entry:
-            marks.append(entry[key] is True)
+            marks.append(entry[key] if isinstance(entry[key], bool) else None)
     for key in UNREAD_FLAG_KEYS:
         if key in entry:
-            marks.append(entry[key] is False)
+            marks.append((not entry[key]) if isinstance(entry[key], bool) else None)
     return marks
 
 
-def _read_mark(entry: dict) -> bool:
-    """True only when the entry carries a mark this app knows and every
-    mark says it was read. An unread flag wins over a read time kept from
-    before, marks that disagree count as unread, and an entry with no known
-    mark is unread."""
+def _read_state(entry: dict) -> str:
+    """"read" only when the entry carries a mark this app knows, every known
+    mark says read and no other key looks like a mark. "unread" when every
+    mark says unread and none else looks like one. Anything else, a mark of
+    a kind not understood, marks that disagree, no mark, or another key that
+    looks like a mark, is "unclear", and the entry is left alone."""
     marks = _marks_of(entry)
-    return bool(marks) and all(marks)
+    if _other_mark_keys(entry) or not marks or None in marks:
+        return "unclear"
+    if all(marks):
+        return "read"
+    return "unread" if not any(marks) else "unclear"
 
 
 def _day(value) -> str:
@@ -692,8 +777,15 @@ def _attachments(entry: dict) -> list:
         ident = item.get("id") if isinstance(item, dict) else None
         if not isinstance(ident, str) or not UUID_RE.fullmatch(ident):
             raise _stop("An AOK attachment has no id this app takes.", "attachment_id_unrecognized")
-        kind = str(item.get("contentType") or "").split(";", 1)[0].strip().lower()
+        raw = item.get("contentType")
+        if not isinstance(raw, str) or not raw.strip():
+            # No type said is not taken for a PDF. It is asked for and kept
+            # only when the answer is a whole one, and counted.
+            _facts["attachments_untyped"] = _facts.get("attachments_untyped", 0) + 1
+        kind = str(raw if isinstance(raw, str) else "").split(";", 1)[0].strip().lower()
         name = item.get("fileName") if isinstance(item.get("fileName"), str) else ""
+        if not name.strip():
+            _facts["attachments_unnamed"] = _facts.get("attachments_unnamed", 0) + 1
         out.append((ident.lower(), name, kind, _day(item.get("createdAt"))))
     return out
 
@@ -701,9 +793,16 @@ def _attachments(entry: dict) -> list:
 def _claims(entry: dict) -> list:
     """What an entry says of how many attachments it holds, a count or a yes
     or no under any key naming attachments other than the list itself."""
-    return [value for key, value in entry.items()
-            if "attachment" in str(key).lower() and key != "attachments"
-            and (isinstance(value, bool) or isinstance(value, int))]
+    out = []
+    for key, value in entry.items():
+        if "attachment" in str(key).lower() and key != "attachments":
+            if not (isinstance(value, bool) or isinstance(value, int)):
+                # A count as text or null is not skipped.
+                _facts["claims_not_understood"] = _facts.get("claims_not_understood", 0) + 1
+                raise _stop("An AOK entry's attachments could not be read.",
+                            "attachments_unrecognized")
+            out.append(value)
+    return out
 
 
 # The types that are positively something other than a PDF, and are left.
@@ -847,6 +946,9 @@ class _Guard:
         began. Asked again before anything is accepted."""
         if self.stopped:
             word = self.stopped[0]
+            if word == "reload_refused":
+                raise _stop("AOK could not be reached while the Postfach was loaded "
+                            "again. Check the connection and run again.", word)
             if word == "reload_not_get":
                 raise _stop("The open page was not a plain page load, so it was not loaded "
                             "again. Open the Postfach again from AOK's menu and run again.",
@@ -924,7 +1026,11 @@ def shape_facts() -> dict:
     """The list's shape as the last read saw it, for a failure file."""
     return {k: v for k, v in _facts.items()
             if k in ("list_answers", "list_body_shape", "list_entry_counts",
-                     "list_entry_types", "query_params", "query_unexplained", "entries")}
+                     "list_entry_types", "query_params", "query_unexplained", "entries",
+                     "unread_mark_unclear", "list_values_not_understood",
+                     "list_headers_unexplained", "claims_not_understood",
+                     "attachments_untyped", "attachments_unnamed", "dates_from_entry",
+                     "entries_without_subject")}
 
 
 def shown_read() -> Optional[set]:
@@ -984,12 +1090,15 @@ def _read_list(page, guard, before: str) -> List[dict]:
         raise _stop("AOK's list does not say it is the whole list.", "list_not_known_whole")
     for answer in answers:
         _query_check(answer.url or "")
+        _headers_check(answer, len(entries))
     _facts["whole_by"] = {_whole(boxes, len(entries), answers[-1].url or ""): True}
     if entries and not any(_marks_of(e) for e in entries):
         raise _stop("AOK's list does not say which entries were read.", "read_state_unknown")
-    marks = [_read_mark(e) for e in entries]
-    _left["unread"] = marks.count(False)
-    _facts.update(read=marks.count(True), unread=marks.count(False))
+    states = [_read_state(e) for e in entries]
+    marks = [state == "read" for state in states]
+    _left.update(unread=marks.count(False))
+    _facts.update(read=marks.count(True), unread=marks.count(False),
+                  unread_mark_unclear=states.count("unclear"))
     documents, seen, details, pdfs, others = [], set(), 0, 0, 0
     for entry, read in zip(entries, marks):
         if not read:
@@ -1018,6 +1127,8 @@ def _read_list(page, guard, before: str) -> List[dict]:
                 raise _stop("An AOK entry's attachment count differs from what it lists.",
                             "attachment_count_wrong")
         subject = _subject(found) or _subject(entry)
+        if not subject:
+            _facts["entries_without_subject"] = _facts.get("entries_without_subject", 0) + 1
         entry_day = _day(found.get("createdAt")) or _day(entry.get("createdAt"))
         listed = _attachments(found)
         if not listed:
@@ -1032,6 +1143,10 @@ def _read_list(page, guard, before: str) -> List[dict]:
                 continue
             pdfs += 1
             date = day or entry_day
+            if not day:
+                # The attachment's own day is missing or not read, so the
+                # entry's day stands, and it is counted.
+                _facts["dates_from_entry"] = _facts.get("dates_from_entry", 0) + 1
             if not date:
                 raise _stop("An AOK document has no date this app reads.", "unrecognized_date")
             if ident in seen:
@@ -1040,6 +1155,12 @@ def _read_list(page, guard, before: str) -> List[dict]:
             title = subject or re.sub(r"\.pdf$", "", name, flags=re.I).strip() or "Document"
             documents.append({"title": title, "date": date, "category": "", "account": "",
                               "id": ident})
+    # The listener has heard the tab the whole while, so a second list that
+    # came during the detail calls is found now, before anything is kept.
+    if list(watch_requests(page)) != answers:
+        _facts["list_answers"] = len(watch_requests(page))
+        raise _stop("The AOK Postfach made another list call while it was read.",
+                    "several_lists")
     _facts.update(detail_calls=details, pdf_attachments=pdfs, other_attachments=others)
     return documents
 
@@ -1099,6 +1220,7 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
     if os.path.exists(path):
         raise _stop("A file is already where the document would be saved.", "file_already_there")
     response = None
+    before = page.url or ""
     try:
         response = page.context.request.get(address, max_redirects=0, timeout=60000)
         status = response.status
@@ -1136,6 +1258,12 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
                 log.info("an untyped attachment was not a PDF")
                 return False
             raise _stop("AOK's answer was not a PDF.", "download_not_pdf")
+        # The tab is looked at again before anything is saved. An answer that
+        # came while it left AOK, or moved, is thrown away.
+        if (page.url or "") != before or not is_postbox(page):
+            data = b""
+            raise _stop("The AOK postbox moved away while the document was asked for, so "
+                        "it was not saved.", "postbox_moved")
     except ListStopped:
         raise
     except Exception as e:

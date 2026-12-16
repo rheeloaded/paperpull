@@ -64,12 +64,13 @@ How it stops rather than guess:
 - **Unread.** Opening a message at AOK may mark it read, and asking for its
   detail may too. A message is asked for only when its list entry carries a read mark
   the app knows by name (`readAt`, `read`, `isRead` or `unread`, `isUnread`)
-  and every such mark says read. Any other key, `canRead` say, proves nothing. An entry with none waits until you open it at AOK, is
+  and every such mark says read, and no other key of the entry looks like a mark (a name with read, seen, new, status, state, viewed or opened in it, `canRead` or `readStatus` say). Such an entry is left alone, counted as unclear, and never asked about. An entry with none waits until you open it at AOK, is
   counted, and is neither done nor failed. A list that carries no read mark
   at all stops, as `read_state_unknown`, since read is then not proven.
+- **Paging in headers.** A `Link` header with a next page, or any paging header (total, page, cursor, range and the like) that does not prove the single page, stops the list. `X-Total-Pages: 1` is fine.
 - **One list.** A Postfach that makes more than one list call, the inbox
   and the sent items say, stops the list as `several_lists`. A page that
-  makes none stops as `list_not_heard`.
+  makes none stops as `list_not_heard`. The calls are counted again after the last message was asked about, so a second list that came meanwhile stops it too.
 - **A page that moved.** A tab that is not the Postfach, shows a dialog, or
   does not end where it began when loaded again stops the run. While the list
   is read, the tab's own page loads are held to plain GETs on `meine.aok.de`
