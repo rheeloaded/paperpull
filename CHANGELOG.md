@@ -15,12 +15,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   (#350).** Record never starts on a page with a password field, but one
   already running read the names of the fields a new sign-in sent. It never
   wrote down a value. It now checks the page as each request is sent, and
-  leaves the request and its answer unread when the page shows a password
-  field, is at a sign-in address or is signed out, when a password was just
-  typed there, when the request goes to a sign-in or token address, and when
-  the page cannot be checked. The recording says how many it left unread. A
-  provider's page that keeps a password field elsewhere loses the names in
-  those requests too.
+  leaves the request and its answer unread when the page shows a field for a
+  password or a one-time code, once such a field was entered there, when the
+  page or the request is at a sign-in or token address, and when that cannot
+  be checked.
+  The recording says how many it left unread. A page that keeps a password
+  field for something else loses the names in its requests too.
 
 ## [0.79.0] - 2026-12-16
 

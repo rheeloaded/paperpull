@@ -34,6 +34,16 @@ PAGES = {
     # The form goes away as the button is pressed, before the request is seen.
     "/quick": FORM + "<button id=go onclick=\"document.getElementById('pin').remove();"
               "send('/api/session')\">Go</button>",
+    # A token fetched by the page that shows the form.
+    "/asks": FORM + "<button id=go onclick=\"fetch('/api/session')\">Go</button>",
+    # A code sent as its last digit arrives, from a field that then goes.
+    "/code": "<input id=pin autocomplete=one-time-code><script>"
+             "const f = document.getElementById('pin'); f.addEventListener('input', () => {"
+             "if (f.value.length === 6) { f.remove(); send('/api/session'); } });</script>",
+    "/codes": "<input id=pin name=otp><button id=go onclick=\""
+              "document.getElementById('pin').remove();send('/api/session')\">Go</button>",
+    "/file": FORM + "<button id=go onclick=\"document.getElementById('pin').remove();"
+             "send('/api/session')\">Go</button><a id=file href=/nothing>File</a>",
     "/framed": "<iframe src=/welcome></iframe>",
     # The first step of a sign-in, with no password field yet.
     "/login": "<button id=go onclick=\"send('/api/session')\">Next</button>",
@@ -44,7 +54,11 @@ PAGES = {
 
 def _route(route):
     path = urlsplit(route.request.url).path
-    if path.startswith("/api/"):
+    if path == "/nothing":
+        # A download, so the document stays as it is.
+        route.fulfill(status=200, content_type="application/octet-stream",
+                      headers={"Content-Disposition": "attachment; filename=a.bin"}, body="a")
+    elif path.startswith("/api/"):
         route.fulfill(status=200, content_type="application/json",
                       body=json.dumps({"documents": [{"id": CANARY}]}))
     else:
@@ -82,9 +96,9 @@ def _press(page, where, what="#go"):
     page.wait_for_timeout(300)
 
 
-def _unread(report):
+def _unread(report, method="POST"):
     (entry,) = report["requests"]
-    assert entry["shape"] == recorder.NOT_READ and entry["method"] == "POST"
+    assert entry["shape"] == recorder.NOT_READ and entry["method"] == method
     assert not {"post_keys", "post_items", "operation"} & set(entry)
     assert report["dropped"]["sign_in_request"] == 1
     assert CANARY.lower() not in json.dumps(report).lower()
@@ -146,6 +160,65 @@ def test_a_form_that_goes_away_as_it_is_sent_is_not_read(context, bodies_read):
     assert bodies_read == []
 
 
+def test_what_a_sign_in_page_fetches_is_not_read(context, bodies_read):
+    page, rec = _start(context)
+    page.goto(HOST + "/asks")
+    _press(page, page)
+    _unread(rec.stop(), "GET")
+
+
+def test_a_code_sent_at_its_last_digit_is_not_read(context, bodies_read):
+    page, rec = _start(context)
+    page.goto(HOST + "/code")
+    page.focus("#pin")
+    with page.expect_response("**/api/**"):
+        page.keyboard.type("123456")
+    page.wait_for_timeout(300)
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
+@pytest.mark.parametrize("path, first", [("/codes", None), ("/file", "#file")])
+def test_a_typed_secret_holds_until_another_document_is_there(context, bodies_read, path, first):
+    page, rec = _start(context)
+    page.goto(HOST + path)
+    page.fill("#pin", "123456")
+    if first:                             # a navigation that brings no document
+        page.evaluate("s => document.querySelector(s).click()", first)
+        page.wait_for_timeout(300)
+    _press(page, page)
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
+def test_a_request_not_noted_as_it_was_sent_is_not_read(context, bodies_read, monkeypatch):
+    monkeypatch.setattr(recorder, "_MOST_UNANSWERED", 0)
+    page, rec = _start(context)
+    _press(page, page, "#list")
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
+def test_no_request_is_held_once_it_is_answered_has_failed_or_the_recording_stopped(context):
+    page, rec = _start(context)
+    page.route("**/api/broken", lambda route: route.abort())
+    page.evaluate("send('/api/broken').catch(() => 0)")
+    page.evaluate("fetch('/docs').then(r => r.text())")
+    page.wait_for_timeout(300)
+    assert rec._sent == {}
+    rec._sent[1] = [None, None]
+    rec.stop()
+    assert rec._sent == {}
+
+
+def test_many_answers_in_a_row_are_all_still_described(context, bodies_read):
+    page, rec = _start(context)
+    page.evaluate("Promise.all(Array.from({length: 40}, () => send('/api/documents')))")
+    page.wait_for_timeout(1000)
+    report = rec.stop()
+    assert len(report["requests"]) == 40 and "sign_in_request" not in report["dropped"]
+
+
 def test_the_next_document_after_a_typed_password_is_read_again(context, bodies_read):
     page, rec = _start(context)
     page.goto(HOST + "/quick")
@@ -162,19 +235,23 @@ def test_a_window_a_provider_keeps_and_never_draws_costs_nothing(context, bodies
     assert "post_keys" in rec.stop()["requests"][0] and len(bodies_read) == 1
 
 
-@pytest.mark.parametrize("said", [True, RuntimeError("gone")])
-def test_a_page_signed_out_or_not_to_be_checked_is_not_read(context, bodies_read, said):
-    now = [False]
+def test_a_page_that_cannot_be_checked_is_not_read(context, bodies_read, monkeypatch):
+    page, rec = _start(context)
 
-    def signed_out(page):
-        if isinstance(now[0], Exception):
-            raise now[0]
-        return now[0]
-    page, rec = _start(context, looks_signed_out=signed_out)
-    now[0] = said
+    def broken(url):
+        raise RuntimeError("gone")
+    monkeypatch.setattr(recorder, "sign_in_address", broken)
     _press(page, page, "#list")
     _unread(rec.stop())
     assert bodies_read == []
+
+
+def test_the_apps_own_sign_in_check_is_not_asked_for_each_request(context, bodies_read):
+    """Some wait for the page, and one reads all of it."""
+    asked = []
+    page, rec = _start(context, looks_signed_out=lambda p: asked.append(p) and False)
+    _press(page, page, "#list")
+    assert "post_keys" in rec.stop()["requests"][0] and len(asked) == 1
 
 
 @pytest.mark.parametrize("url, is_one", [

@@ -95,6 +95,11 @@ class FakePage:
         self.bindings["__ppRecorderPost"](None, record)
 
     def emit(self, event, *args):
+        if event == "response":       # its request was sent first
+            try:
+                self.emit("request", args[0].request)
+            except Exception:
+                pass
         for h in self.handlers.get(event, []):
             h(*args)
 
@@ -106,7 +111,7 @@ class FakeResponse:
         self.headers = {"content-type": ctype}
         self.status = status
         self._body = body
-        self.request = type("R", (), {"method": method, "post_data": post,
+        self.request = type("R", (), {"method": method, "post_data": post, "resource_type": "xhr", "url": url,
                                        "frame": FakeFrame("https://bank.example/accounts")})()
 
     def json(self):
@@ -239,7 +244,8 @@ def test_a_signed_in_provider_page_is_allowed():
 def test_the_capture_script_listens_for_nothing_that_could_see_a_keystroke():
     """Not filtered afterwards. There is no listener to filter."""
     listened = set(re.findall(r'addEventListener\("(\w+)"', _CAPTURE_JS))
-    assert listened == {"click", "change", "submit"}, listened
+    # focusin says which field the person is in, and no key (#350).
+    assert listened == {"click", "change", "submit", "focusin"}, listened
     for never in ("keydown", "keyup", "keypress", "input", "beforeinput", "paste"):
         assert never not in listened
 

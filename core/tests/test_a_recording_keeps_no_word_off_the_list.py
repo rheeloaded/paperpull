@@ -73,6 +73,11 @@ class FakePage:
         self.bindings["__ppRecorderPost"](None, record)
 
     def emit(self, event, *args):
+        if event == "response":       # its request was sent first
+            try:
+                self.emit("request", args[0].request)
+            except Exception:
+                pass
         for h in self.handlers.get(event, []):
             h(*args)
 
@@ -83,7 +88,7 @@ class FakeResponse:
         self.headers = {"content-type": ctype}
         self.status = 200
         self._body = body
-        self.request = type("R", (), {"method": method, "post_data": post,
+        self.request = type("R", (), {"method": method, "post_data": post, "resource_type": "xhr", "url": url,
                                        "frame": FakeFrame("https://bank.example/accounts")})()
 
     def json(self):
