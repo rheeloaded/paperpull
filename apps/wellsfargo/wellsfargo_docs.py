@@ -694,9 +694,11 @@ class App:
             # next run lists first.
             self.progress.save(backup=True)
             print("\n!! Wells Fargo appears to have signed you out.")
-            print("Please sign in again in the open browser window, then run the same command "
-                  "again to take the rest.")
-            raise SystemExit(0)
+            print("Please sign in again in the open browser window first.")
+            # A run that lists again, never Resume, which would look for the
+            # documents of this list in whatever account is signed in by then.
+            listing.started(self)
+            raise listing.say_unread(self)
         # A capture that failed must not leave a convincing empty file behind.
         # A ZIP the capture took stays, for the branch below that opens it.
         if out_path.exists() and not (saved and receipt_pdf.is_zip(out_path)) and (

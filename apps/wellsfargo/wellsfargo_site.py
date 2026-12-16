@@ -1661,13 +1661,14 @@ def _period_options(page, box, quiet: int = 2):
 
 def _rows_text(page):
     """The document rows of the statements section, each one's words and
-    address, or None when the section cannot be told."""
+    the path of its address, or None when the section cannot be told. What
+    follows the path is left out, since a page may sign it anew."""
     section = _section(page)
     if section is None:
         return None
     controls = _controls_named(section, BILL_CONTROL_RE)
     return tuple((" ".join((controls.nth(i).inner_text(timeout=_READ_MS) or "").split()),
-                  controls.nth(i).get_attribute("href", timeout=_READ_MS) or "")
+                  (controls.nth(i).get_attribute("href", timeout=_READ_MS) or "").split("?")[0])
                  for i in range(controls.count()))
 
 

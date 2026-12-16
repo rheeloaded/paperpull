@@ -985,11 +985,10 @@ def test_a_page_opened_again_on_a_sign_in_page_ends_the_run_and_records_nothing(
     monkeypatch.setattr(app, "check_session", lambda page: None)
     monkeypatch.setattr(app_mod.browser_launcher, "ask_or_none",
                         lambda prompt: pytest.fail("it waited for a sign-in and went on"))
-    with pytest.raises(SystemExit) as stop:
+    from paperpull_core import listing
+    with pytest.raises(listing.ListNotRead):    # so a new list is offered, and never Resume
         app.download_one(pg, doc, "r1.pdf")
-    assert stop.value.code == 0 and "sign in again" in capsys.readouterr().out
-    # No stop at a page is behind it, so the panel offers the sign-in first.
-    assert stop.value.__context__ is None
+    assert "sign in again" in capsys.readouterr().out
     assert recorded == [] and fake.downloads == [] and app.progress.get(doc.key) is None
 
 
@@ -1052,3 +1051,13 @@ def test_paginated_new_button_the_link_brought_is_pressed_too():
 def test_paginated_link_to_another_site_is_never_pressed_in_the_opening_view():
     whole, _button, link, _fresh = _paged("https://evil.example/archive")
     assert whole is False and link.call_count == 0
+
+
+def test_an_address_signed_anew_is_no_change_of_rows(open_site):
+    pg = open_site(Fake())
+    before = site._rows_text(pg)
+    pg.evaluate("const a = document.querySelector('#rows a');"
+                "a.setAttribute('href', a.getAttribute('href') + '?sig=new')")
+    assert not site._rows_changed(pg, before)
+    pg.evaluate("document.querySelector('#rows a').href = '/edocs/documents/download/other.pdf'")
+    assert site._rows_changed(pg, before)
