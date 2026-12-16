@@ -104,6 +104,8 @@ paperpull wellsfargo pilot            REM once the site layer is confirmed
   When a time-period picker is present, the period a statement was found in is
   chosen after its account. If that period cannot be shown, the statement is
   recorded as a failure, nothing is taken for it, and the run goes on.
+  Should the picker move to another period just before the fetch or the press,
+  nothing is taken and the run stops.
 - **Read-only.** `FORBIDDEN_CONTROL_RE` blocks anything that transfers, pays, sends money by Zelle, wires, deposits, applies, opens or closes an account, locks a card, changes a limit or an address, or edits the account. Document and time-period controls must also pass `SAFE_DOC_CONTROL_RE`. Bare years are allowed only as options in the verified statement time-period picker.
 
 ## Scope
