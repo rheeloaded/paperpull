@@ -26,6 +26,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   particular manager and is not on PaperPull Server. The README now
   describes the risk specifically, in place of calling it low.
 
+### Fixed
+
+- **The Windows signing tool waits through a status answer that is cut off.**
+  `tools/windows_sign.py sign` stopped with a JSON error when the signing PC
+  answered a status check while the status file was being written. It now
+  asks again after the usual wait, and stops with a plain line only after
+  five unreadable answers in a row.
+
 ## [0.78.0] - 2026-12-15
 
 Windows builds are signed again, now with PaperPull's new code signing
