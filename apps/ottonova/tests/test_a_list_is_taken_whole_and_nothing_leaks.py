@@ -1125,6 +1125,7 @@ def test_the_saved_file_says_whose_the_old_key_is(tmp_path, order, blank):
     old = app_mod.Document(category="Statement", document_id=ident(1))
     saved = {**old.to_dict(), "profile_id": "" if blank else PROFILE, "state": "downloaded",
              "date": "2026-01-02", "kind_words": "Service settlement", "pdf_filename": "mine.pdf",
+             "pdf_path": "/out/mine.pdf", "downloaded_ok": True,
              "href": site.document_url(PROFILE, ident(1))}
     app.progress.update(old.key, saved, save=False)
     app.discovery.update(old.key, {**old.to_dict(), "profile_id": OTHER, "claims": ["theirs"],
@@ -1137,6 +1138,10 @@ def test_the_saved_file_says_whose_the_old_key_is(tmp_path, order, blank):
     mine = {r["profile_id"]: k for k, r in app.discovery.data.items()}
     assert mine[PROFILE] == old.key and mine[OTHER] != old.key
     assert app.progress.get(mine[OTHER]) is None
+    listed_now, kept = app.discovery.get(old.key), app.progress.get(old.key)
+    assert not listed_now.get("pdf_path") and not listed_now.get("pdf_filename")
+    assert not listed_now.get("downloaded_ok")
+    assert kept["pdf_path"] == "/out/mine.pdf" and kept["downloaded_ok"] is True
     app.write_settlement_index()
     sheet = (app.paths.root / app_mod.storage.SETTLEMENT_INDEX_NAME).read_text(encoding="utf-8-sig")
     row = next(line for line in sheet.splitlines() if "mine.pdf" in line)

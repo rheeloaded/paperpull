@@ -146,6 +146,11 @@ def name_tail(words: str) -> str:
     return (words or "").replace(PLAIN, "").strip().capitalize()
 
 
+# The fields that say what a document is, and nothing of the saved file.
+_WORDS_OF_A_DOCUMENT = ("title", "account", "summary", "date", "period", "date_text",
+                        "confidence", "kind_words", "order_number")
+
+
 def _owner(record) -> str:
     """The profile a stored record is of, by its own field or by the address
     of its document, or nothing when it names none."""
@@ -521,11 +526,12 @@ class App:
         if owner and isinstance(known, dict) and _owner(known) != owner:
             # Listed under one person and saved for another. The record goes to
             # the one the file is of, and every word of it comes from what was
-            # saved, so no date, kind or claim of the other is left in it.
+            # saved, so no date, kind or claim of the other is left in it. What
+            # tells of the file itself stays in the saved record alone.
             told = saved if isinstance(saved, dict) else {}
             blank = Document().to_dict()
             self.discovery.update(doc.key, {
-                **{k: told.get(k, v) for k, v in blank.items()},
+                **{k: told.get(k, v) if k in _WORDS_OF_A_DOCUMENT else v for k, v in blank.items()},
                 "category": doc.category, "document_id": doc.document_id,
                 "profile_id": owner, "claims": [],
                 "href": site.document_url(owner, doc.document_id)}, save=False)
