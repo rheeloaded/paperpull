@@ -1152,11 +1152,12 @@ class _Guard:
     reload until the list is finished with, so the tab goes nowhere the app
     does not allow, however it is sent, at once or after a while.
 
-    Every navigation of the tab's own page is asked from outside the page,
-    once, with max_redirects=0, and only when it is a plain GET with no body
-    to an address on the allowlist. A redirect, another method or host, or
-    a body stops it, and the request is aborted, never sent on. Nothing the
-    page does inside its page, its own calls, is touched."""
+    The browser loads the page itself, once, and only when it is a plain GET
+    with no body to the one address expected, on the allowlist. Another
+    method, host or address, or a body, is aborted before it is sent. The
+    answer is looked at for its status alone before the browser takes it, and
+    a redirect is aborted there, so where it points is never asked. Nothing
+    the page does inside its page, its own calls, is touched."""
 
     def __init__(self, page, expected=None):
         self.page, self.stopped = page, []
@@ -1166,6 +1167,26 @@ class _Guard:
         # The address of the tab when it was asked to reload, set by _reload.
         # The one navigation is that address exactly, whatever order they come in.
         self.expected = expected
+        self._session, self._main = None, ""
+
+    def _answered(self, event) -> None:
+        """One document the tab was answered with, held by the browser until
+        this lets it go on or aborts it."""
+        ask, params = "Fetch.continueRequest", {"requestId": event["requestId"]}
+        if event.get("frameId") == self._main:
+            if event.get("responseErrorReason"):
+                if not self.stopped:        # not one this guard aborted itself
+                    self.stopped.append("reload_refused")
+            elif event.get("responseStatusCode") in (301, 302, 303, 307, 308):
+                # Where it points is not read, since the tab is never sent on
+                # and nothing is asked of wherever it was.
+                self.stopped.append("reload_redirected")
+                ask, params["errorReason"] = "Fetch.failRequest", "Aborted"
+        try:
+            self._session.send(ask, params)
+        except Exception:
+            # Not let go, so the load never ends and the run stops on that.
+            log.info("the held answer could not be let go")
 
     def _route(self, route):
         request = route.request
@@ -1206,30 +1227,30 @@ class _Guard:
             self.stopped.append("reload_not_get")
             route.abort()
             return
-        try:
-            answer = route.fetch(max_redirects=0)
-        except Exception:
-            self.stopped.append("reload_refused")
-            route.abort()
-            return
-        if 300 <= answer.status < 400:
-            # Where it points is not read, since the tab's own address is
-            # never sent on and nothing is asked of wherever it was.
-            self.stopped.append("reload_redirected")
-            route.abort()
-            return
-        route.fulfill(response=answer)
+        # The browser asks for it itself. _answered holds what comes back.
+        route.fallback()
 
     def __enter__(self):
         try:
+            self._session = self.page.context.new_cdp_session(self.page)
+            self._main = self._session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+            self._session.on("Fetch.requestPaused", self._answered)
+            self._session.send("Fetch.enable", {"patterns": [
+                {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"}]})
             self.page.route("**/*", self._route)
         except Exception:
+            self.__exit__()
             raise _stop("The AOK postbox could not be guarded.", "reload_blocked") from None
         return self
 
     def __exit__(self, *exc):
         try:
             self.page.unroute("**/*", self._route)
+        except Exception:
+            pass
+        try:
+            if self._session is not None:
+                self._session.detach()      # which ends the holding as well
         except Exception:
             pass
         return False

@@ -102,6 +102,23 @@ class Request:
         return got if got is not None else Resp(url, b"", 404, "text/plain")
 
 
+class Session:
+    """The DevTools session the guard holds the tab's answers with."""
+
+    def __init__(self):
+        self.sent = []
+
+    def send(self, name, params=None):
+        self.sent.append((name, params))
+        return {"frameTree": {"frame": {"id": "main"}}}
+
+    def on(self, name, handler):
+        pass
+
+    def detach(self):
+        self.sent.append(("detach", None))
+
+
 class Page:
     """A stand-in for the open Postfach tab. A reload brings `answers`
     through the listener the app put on it."""
@@ -113,6 +130,7 @@ class Page:
         self.listeners, self.asked = [], []
         self.context = type("Context", (), {})()
         self.context.request = Request(served or {})
+        self.context.new_cdp_session = lambda page: Session()
 
     def on(self, name, handler):
         self.listeners.append((name, handler))
@@ -1433,13 +1451,6 @@ class _Route:
             "is_navigation_request": lambda self: True})()
         self.done = []
 
-    def fetch(self, **kw):
-        self.done.append("fetch")
-        return type("A", (), {"status": 200})()
-
-    def fulfill(self, **kw):
-        self.done.append("fulfill")
-
     def abort(self):
         self.done.append("abort")
 
@@ -1456,7 +1467,7 @@ def test_the_one_navigation_is_the_address_asked_to_reload_whatever_order_they_c
     inbox = _Route(PAGE_URL, page.main_frame)
     guard._route(sign_in)
     guard._route(inbox)
-    assert sign_in.done == ["abort"] and inbox.done == ["fetch", "fulfill"]
+    assert sign_in.done == ["abort"] and inbox.done == ["fallback"]
     assert guard.stopped == ["postbox_moved"]
     again = _Route(PAGE_URL, page.main_frame)
     guard._route(again)
@@ -1839,3 +1850,47 @@ def test_a_refusal_is_told_before_a_partial_answer_when_both_came():
     with pytest.raises(site.SessionExpired):
         site.list_documents(Page(answers=[Resp(LIST_URL, body, status=206), Resp(LIST_URL, {}, status=403)]))
     assert site.shape_facts()["list_body_shape"]["key_content"] == "list"
+
+
+# -- the guard never answers for the site ---------------------------------------------------
+
+@pytest.mark.parametrize("event, sent, stopped", [
+    ({"frameId": "main", "responseStatusCode": 200}, "Fetch.continueRequest", []),
+    ({"frameId": "main", "responseStatusCode": 302}, "Fetch.failRequest", ["reload_redirected"]),
+    ({"frameId": "main", "responseErrorReason": "Failed"}, "Fetch.continueRequest", ["reload_refused"]),
+    ({"frameId": "inner", "responseStatusCode": 302}, "Fetch.continueRequest", []),
+])
+def test_an_answer_goes_to_the_browser_as_it_came_or_is_aborted(event, sent, stopped):
+    guard = site._Guard(Page(), PAGE_URL)
+    with guard:
+        guard._answered(dict(event, requestId="r1"))
+        assert guard._session.sent[-1][0] == sent and guard.stopped == stopped
+    assert guard._session.sent[-1][0] == "detach"
+
+
+def test_a_tab_that_cannot_be_held_is_not_loaded_again():
+    page = Page()
+
+    def none(page):
+        raise RuntimeError("no session")
+    page.context.new_cdp_session = none
+    stops(page, "reload_blocked")
+    assert page.asked == []
+
+
+def test_a_redirect_is_named_and_the_page_is_asked_once(made_up_provider):
+    base, mode, asked = made_up_provider
+
+    def check(page, guard, raised):
+        assert guard.stopped[0] == "reload_redirected" and raised.guard == "reload_redirected"
+    real = site._Guard.__enter__
+
+    def enter(self):
+        mode["inbox"] = "redirect"
+        return real(self)
+    site._Guard.__enter__ = enter
+    try:
+        _reload_in_a_browser(base, "/postfach/inbox", check)
+    finally:
+        site._Guard.__enter__ = real
+    assert asked["gets"] == 2 and asked["other"] == 0
