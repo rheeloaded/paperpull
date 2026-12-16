@@ -705,7 +705,9 @@ def payment_press(monkeypatch):
                     body=lambda: own))
                 if own_finishes is True:
                     listeners[page.context, "requestfinished"](request)
-                elif own_finishes is not False:
+                elif own_finishes is False:
+                    press.on_own(lambda: listeners[page.context, "requestfinished"](request))
+                else:
                     # Finishes once the run has waited this many milliseconds.
                     pending.append((own_finishes, lambda _p: listeners[
                         page.context, "requestfinished"](request)))
@@ -719,6 +721,7 @@ def payment_press(monkeypatch):
 
     press.listeners = listeners
     press.page = page
+    press.on_own = lambda done: None
     return press, client, pdf
 
 
@@ -1165,6 +1168,36 @@ def test_a_slow_pdf_is_still_taken_when_asking_again_is_refused(payment_press):
     client.answers = [(403, b"expired")]
     assert press(pdf_url(), own=pdf, own_finishes=9000) == pdf
     assert len(client.asked) == 1
+
+
+def test_a_pdf_that_finishes_while_the_address_is_asked_again_is_taken(payment_press):
+    press, client, pdf = payment_press
+    client.answers = [(403, b"expired")]
+    asked = client.get
+
+    def get(url, **kw):
+        finish[0]()
+        return asked(url, **kw)
+    finish = [lambda: None]
+    client.get = get
+    press.on_own = lambda done: finish.__setitem__(0, done)
+    assert press(pdf_url(), own=pdf, own_finishes=False) == pdf
+    assert len(client.asked) == 1
+
+
+def test_a_download_is_not_waited_for_before_asking_again(payment_press):
+    press, client, pdf = payment_press
+    began = lambda popup: press.listeners[popup, "download"](SimpleNamespace(cancel=lambda: None))
+    assert press(pdf_url(), own=pdf, own_finishes=False, hooks=[(0, began)]) == pdf
+    assert len(client.asked) == 1
+    assert press.page.waited < site.PDF_FINISH_WAIT_MS
+
+
+def test_a_tab_pdf_beside_a_download_is_taken_when_asking_again_is_refused(payment_press):
+    press, client, pdf = payment_press
+    client.answers = [(403, b"expired")]
+    began = lambda popup: press.listeners[press.page, "download"](SimpleNamespace(cancel=lambda: None))
+    assert press(pdf_url(), own=pdf, own_finishes=3000, hooks=[(0, began)]) == pdf
 
 
 def test_a_pdf_that_never_finishes_is_given_up_when_asking_again_is_refused(payment_press):

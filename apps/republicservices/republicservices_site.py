@@ -1277,16 +1277,17 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             return [r for r in list(heard) if (r.url or "") == url]
 
         def wait_for_own(most: int) -> None:
-            """The tab's own PDF answer is read only once it has finished.
-            One the browser took as a download never does, so it is not
-            waited for."""
+            """The tab's own PDF answer is read only once it has finished."""
             waited_more = 0
-            while (waited_more < most and not downloads
+            while (waited_more < most
                    and not all(payment_finished(r) for r in own_answers())):
                 page.wait_for_timeout(POLL_MS)
                 waited_more += POLL_MS
 
-        wait_for_own(PDF_FINISH_WAIT_MS)
+        # An answer the browser took as a download never finishes, so after a
+        # download the address is asked again at once.
+        if not downloads:
+            wait_for_own(PDF_FINISH_WAIT_MS)
         again, _ = judge()
         if again != url:
             raise _stop("The invoice's tab went to more than one address, so nothing was "
@@ -1309,9 +1310,10 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                                                     + held_payment),
                                                control))
         data = _pdf_bytes(page, url, own_answers(), payment_finished, vouched)
-        if not data and not downloads and not all(payment_finished(r) for r in own_answers()):
-            # Asking again gave nothing, as when the address has run out, while
-            # the tab is still taking the first answer. That one is given longer.
+        if not data:
+            # Asking again gave nothing, as when the address has run out. The
+            # tab may still be taking the first answer, or have just finished
+            # it, so that one is given longer and read once more.
             wait_for_own(PDF_LATE_WAIT_MS)
             data = _pdf_bytes(page, url, own_answers(), payment_finished, ask=False)
         # Whatever changed while the body was read or the address asked again.
