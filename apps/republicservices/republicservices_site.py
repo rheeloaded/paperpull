@@ -884,9 +884,7 @@ def _payment_check(answers: list, url: str, digits: str, finished=None) -> dict:
         if isinstance(said, str) and said.split("?", 1)[0] == url.split("?", 1)[0]:
             got["address_matches_without_query"] += 1
         if invoice_ok and address_ok:
-            # Return at the first match: a later answer's body may never finish.
             got["vouched"] = True
-            return got
     return got
 
 
@@ -894,7 +892,7 @@ def _payment_vouches(answers: list, url: str, digits: str) -> bool:
     return _payment_check(answers, url, digits)["vouched"]
 
 
-PAYMENT_FINISH_WAIT_MS = 3000
+PAYMENT_FINISH_WAIT_MS = 10000
 
 
 def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[dict] = None,
@@ -928,7 +926,7 @@ def _ask_again(page, url: str):
     return redirects.get(page.context.request, url, _exactly(url), hops=0, timeout=60000)
 
 
-def _pdf_bytes(page, url: str, heard: list) -> bytes:
+def _pdf_bytes(page, url: str, heard: list, finished=None) -> bytes:
     """The PDF at `url`: the body of the tab's own answer when Playwright
     can read it, else that exact address asked once more with no redirect
     followed (_ask_again), but only for an address of the recorded shape. An
@@ -937,6 +935,11 @@ def _pdf_bytes(page, url: str, heard: list) -> bytes:
     nothing. Never the file of a download. b"" when none gives a PDF."""
     for r in heard:
         if _status(r) != 200:
+            continue
+        # Playwright's sync body read has no timeout, so an answer whose
+        # request has not finished is not read. For an address of the
+        # recorded shape the fallback below still follows.
+        if finished is not None and not finished(r):
             continue
         try:
             body = intake.body(r)
@@ -1138,64 +1141,88 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             page.wait_for_timeout(POLL_MS)
             waited += POLL_MS
         page.wait_for_timeout(SECOND_WAIT_MS)
-        if len(popups) != 1:
-            raise _stop("The invoice's link opened %d tabs, so nothing was taken." % len(popups),
-                        "the press did not open one tab")
-        if len(downloads) > 1:
-            raise _stop("The invoice's link began more than one download, so nothing was "
-                        "taken.", "the press began more than one download")
-        for p in popups:
-            try:
-                addresses.append(p.url or "")
-            except Exception:
-                pass
-        for r in heard:
-            try:
-                addresses.append(r.url or "")
-            except Exception:
-                addresses.append("")
-        went = {a for a in addresses if a and a != "about:blank"}
-        if len(went) != 1:
-            kinds: dict = {}
-            for a in went:
-                kinds[address_kind(a)] = kinds.get(address_kind(a), 0) + 1
-            framed: dict = {}
-            for k in inner:
-                framed[k] = framed.get(k, 0) + 1
-            raise _stop("The invoice's tab went to %s, so nothing was taken."
-                        % ("no address" if not went else "more than one address"),
-                        "the tab did not go to one address",
-                        {"tab_addresses": kinds, "inner_frames": framed})
-        url = went.pop()
-        if is_safe_url(url) and any(m in url.lower() for m in LOGIN_URL_MARKERS):
-            raise SessionExpired("the invoice's tab landed on the sign-in page")
         digits = _digits(number)
-        recorded_invoice = invoice_of_pdf_url(url)
-        if recorded_invoice and recorded_invoice != digits:
-            raise _stop("The invoice's tab is another invoice's PDF address, so nothing was "
-                        "taken.", "the tab names another invoice")
+
+        def judge() -> tuple:
+            """What the press did so far, weighed. Called before and after
+            every wait, so what changes during a wait is weighed too. The
+            address the tab went to and the recorded invoice of it."""
+            if len(popups) != 1:
+                raise _stop("The invoice's link opened %d tabs, so nothing was taken."
+                            % len(popups), "the press did not open one tab")
+            if len(downloads) > 1:
+                raise _stop("The invoice's link began more than one download, so nothing was "
+                            "taken.", "the press began more than one download")
+            seen_addresses = list(addresses)
+            for p in popups:
+                try:
+                    seen_addresses.append(p.url or "")
+                except Exception:
+                    pass
+            for r in list(heard):
+                try:
+                    seen_addresses.append(r.url or "")
+                except Exception:
+                    seen_addresses.append("")
+            went = {a for a in seen_addresses if a and a != "about:blank"}
+            if len(went) != 1:
+                kinds: dict = {}
+                for a in went:
+                    kinds[address_kind(a)] = kinds.get(address_kind(a), 0) + 1
+                framed: dict = {}
+                for k in list(inner):
+                    framed[k] = framed.get(k, 0) + 1
+                raise _stop("The invoice's tab went to %s, so nothing was taken."
+                            % ("no address" if not went else "more than one address"),
+                            "the tab did not go to one address",
+                            {"tab_addresses": kinds, "inner_frames": framed})
+            there = next(iter(went))
+            if is_safe_url(there) and any(m in there.lower() for m in LOGIN_URL_MARKERS):
+                raise SessionExpired("the invoice's tab landed on the sign-in page")
+            recorded = invoice_of_pdf_url(there)
+            if recorded and recorded != digits:
+                raise _stop("The invoice's tab is another invoice's PDF address, so nothing was "
+                            "taken.", "the tab names another invoice")
+            try:
+                if not is_safe_url(page.url or ""):
+                    raise _stop("The invoices' tab left Republic Services after the press, so "
+                                "nothing was taken.", "the tab left the site")
+            except pressing.Stop:
+                raise
+            except Exception:
+                raise _stop("The invoices' tab could not be read after the press, so nothing "
+                            "was taken.", "the tab could not be read")
+            return there, recorded
+
+        url, recorded_invoice = judge()
         if not recorded_invoice:
+            # The payment service may answer after the tab has settled.
+            # Wait up to the bound, and stop at the first answer that vouches.
             waited_more = 0
             while (waited_more < PAYMENT_FINISH_WAIT_MS
-                   and not all(payment_finished(r) for r in list(payment_answers))):
+                   and not _payment_check(payment_answers, url, digits,
+                                          payment_finished)["vouched"]):
                 page.wait_for_timeout(POLL_MS)
                 waited_more += POLL_MS
+            # The tab's own PDF answer is read only once it has finished.
+            own = [r for r in list(heard) if (r.url or "") == url]
+            waited_more = 0
+            while (waited_more < PAYMENT_FINISH_WAIT_MS
+                   and not all(payment_finished(r) for r in own)):
+                page.wait_for_timeout(POLL_MS)
+                waited_more += POLL_MS
+            again, _ = judge()
+            if again != url:
+                raise _stop("The invoice's tab went to more than one address, so nothing was "
+                            "taken.", "the tab did not go to one address")
             payment = _payment_check(payment_answers, url, digits, payment_finished)
             vouched = payment["vouched"]
             if not (vouched and _vouched_pdf_url(url)):
                 raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
                             "nothing was taken.", "the tab is not at a known pdf address",
                             _pdf_address_facts(url, digits, vouched, payment, payment_heard))
-        try:
-            if not is_safe_url(page.url or ""):
-                raise _stop("The invoices' tab left Republic Services after the press, so "
-                            "nothing was taken.", "the tab left the site")
-        except pressing.Stop:
-            raise
-        except Exception:
-            raise _stop("The invoices' tab could not be read after the press, so nothing was "
-                        "taken.", "the tab could not be read")
-        data = _pdf_bytes(page, url, [r for r in heard if (r.url or "") == url])
+        data = _pdf_bytes(page, url, [r for r in list(heard) if (r.url or "") == url],
+                          payment_finished)
         if not _close_all(popups):
             raise _stop("The invoice's tab could not be closed, so nothing was taken.",
                         "the tab stayed open")
