@@ -527,65 +527,91 @@ _CAPTURE_JS = r"""
   }, true);
 
   // That this document shows a field for a password or a code, told by the
-  // field's type and its own names and labels, once and before it can be
-  // sent. No key and nothing typed or filled in is seen. It is not a step.
+  // field's type and by its names, its labels and the few words around it,
+  // once and before it can be sent. No key and nothing typed or filled in is
+  // seen. It is not a step.
   let told = false;
-  const CODE = new RegExp("passw|kennwort|passcode|(one.?time|einmal).?(code|pass|pin)|" +
-    "(verification|security|authentication|confirmation|sicherheits|best.{1,2}tigungs).?code|" +
-    "(^|[^a-z])(otp(code)?|totp|mfa|2fa|pin|tan)([^a-z]|$)");
+  const PHRASE = "passcode|(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)|" +
+    "(verification|security|authentication|confirmation|sicherheits|best.{1,2}tigungs).?code";
+  const CODE = new RegExp("passw|kennwort|" + PHRASE +
+    "|(^|[^a-z])(otp(code)?|totp|mfa|2fa|pin|tan)([^a-z]|$)");
+  const NEAR = new RegExp(PHRASE + "|(^|[^a-z])(pin|tan)([^a-z].{0,20})?.eingeben|" +
+    "enter.{1,20}[^a-z]pin([^a-z]|$)");
+  // A trip's or an order's own code, and the one on the back of a card.
+  const OTHER = new RegExp("booking|reservation|trip|flight|order|buchung|bestell|" +
+    "cvv|cvc|credit.?card|debit.?card|card.?number");
+  const says = (rule, text) => {
+    const t = text.toLowerCase();
+    return rule.test(t) && !OTHER.test(t);
+  };
   const asks = (el) => {
     const type = (el.getAttribute("type") || "text").toLowerCase();
     if (type === "password") return true;
     if (["text", "tel", "number"].indexOf(type) < 0) return false;
-    const said = ["autocomplete", "name", "id", "placeholder", "aria-label"].map(
+    if (/one-time-code/i.test(el.getAttribute("autocomplete") || "")) return true;
+    const said = ["name", "id", "placeholder", "aria-label"].map(
       k => el.getAttribute(k) || "");
     for (const l of el.labels || []) said.push((l.textContent || "").slice(0, 200));
     for (const id of (el.getAttribute("aria-labelledby") || "").split(/\s+/)) {
       const l = id && el.getRootNode().getElementById && el.getRootNode().getElementById(id);
       if (l) said.push((l.textContent || "").slice(0, 200));
     }
-    return CODE.test(said.join(" ").toLowerCase());
+    if (says(CODE, said.join(" "))) return true;
+    // Words beside it that no label ties to it, while they are few and no
+    // other field is among them but the boxes of one code.
+    let at = el.parentElement;
+    for (let i = 0; at && i < 3; i++, at = at.parentElement) {
+      const boxes = at.getElementsByTagName("input");
+      if (boxes.length > 1 && (boxes.length > 8 ||
+          Array.from(boxes).some(b => b.maxLength !== 1))) break;
+      const text = at.textContent || "";
+      if (text.length > 200) break;
+      if (says(NEAR, text)) return true;
+    }
+    return false;
   };
-  // The fields of a shadow root, which has no getElementsByTagName.
-  const within = (root) => {
-    const found = [], walk = document.createTreeWalker(root, 1);
-    while (walk.nextNode())
-      if (walk.currentNode.localName === "input") found.push(walk.currentNode);
-    return found;
+  const shown = (el) => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== "hidden";
   };
-  const look = (root) => {
+  // Every field, in each open shadow root too.
+  const seen = (root) => {
+    const walk = document.createTreeWalker(root, 1);
+    while (walk.nextNode()) {
+      const el = walk.currentNode;
+      if (el.localName === "input" && asks(el) && shown(el)) return true;
+      if (el.shadowRoot && seen(el.shadowRoot)) return true;
+    }
+    return false;
+  };
+  const look = () => {
     if (told) return;
     try {
-      const all = root.getElementsByTagName ? root.getElementsByTagName("input") : within(root);
-      for (const el of all) {
-        if (!el.getClientRects().length || getComputedStyle(el).visibility === "hidden" ||
-            !asks(el)) continue;
-        told = true;
-        send({ action: "sign_in" });
-        return;
-      }
+      if (!seen(document)) return;
+      told = true;
+      send({ action: "sign_in" });
     } catch (e) {}
   };
-  // Where the person is, in each open shadow root on the way there too.
-  const lookAlong = (ev) => {
-    look(document);
-    for (const n of (ev.composedPath ? ev.composedPath() : []))
-      if (n.nodeType === 11) look(n);
-  };
-  window.addEventListener("focusin", lookAlong, true);
-  window.addEventListener("click", lookAlong, true);
-  window.addEventListener("submit", lookAlong, true);
-  let waiting = false;
-  const soon = () => {
-    if (told || waiting) return;
-    waiting = true;
-    setTimeout(() => { waiting = false; look(document); }, 50);
+  window.addEventListener("focusin", look, true);
+  window.addEventListener("click", look, true);
+  window.addEventListener("submit", look, true);
+  // At once when the page changes, and then at most every 50 ms.
+  let resting = false, again = false;
+  const changed = () => {
+    if (told) return;
+    if (resting) { again = true; return; }
+    look();
+    resting = true;
+    setTimeout(() => {
+      resting = false;
+      if (again) { again = false; changed(); }
+    }, 50);
   };
   try {
-    new MutationObserver(soon).observe(document, { subtree: true, childList: true,
+    new MutationObserver(changed).observe(document, { subtree: true, childList: true,
       attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open"] });
   } catch (e) {}
-  look(document);
+  look();
 
   document.addEventListener("submit", (ev) => {
     const el = ev.target;
@@ -709,10 +735,15 @@ PASSWORD_FIELD = "input[type='password']"
 DRAWN_PASSWORD_FIELD = "input[type='password']:visible"
 
 NOT_READ = "not read, a sign-in"
+NOT_NOTED = "not read, not seen being sent"
 # A field for a one-time code, as a page that says so marks it.
 _CODE_FIELD = "input[autocomplete~='one-time-code' i]:visible"
 # How many requests may be waiting for their answer at once.
 _MOST_UNANSWERED = 1000
+
+
+def _without_query(url) -> str:
+    return re.split(r"[?#]", str(url or ""), maxsplit=1)[0]
 
 
 class Recorder:
@@ -755,6 +786,7 @@ class Recorder:
         # began. From then on no request and no answer is read, in any tab,
         # since what a sign-in gives may be handed from one to another.
         self._sign_in_seen = False
+        self._began_at = None
         self._started = False
         self._stopping = False
         self._stopped = False
@@ -801,6 +833,8 @@ class Recorder:
         why = self.refusal()
         if why:
             raise RuntimeError(why)
+        if self._looks_signed_out is not None:
+            self._began_at = _without_query(self.page.url)     # it said signed in
         self.page.expose_binding(self._binding, self._on_event)
         self._arm()
         self._install()
@@ -1110,9 +1144,15 @@ class Recorder:
         step = self._current()
         if step is not None:
             step["effect"]["navigated"] = True
-            step["effect"]["landed_on"] = shape_url(
-                frame.url or "", self.words, query=not self._include_html and self._may_keep_query(frame.url))[:200]
+            step["effect"]["landed_on"] = self._landed(frame.url or "")
         self._install()
+
+    def _landed(self, url: str) -> str:
+        """The address a tab went to, shaped. A sign-in's way back may carry
+        its code or token after a # as well as in the query."""
+        keep = self._may_keep_query(url)
+        return shape_url(url if keep else url.split("#", 1)[0], self.words,
+                         query=keep and not self._include_html)[:200]
 
     def _may_keep_query(self, url) -> bool:
         """Whether the query of an address a tab went to may be described. A
@@ -1128,8 +1168,7 @@ class Recorder:
         step = self._current()
         if not opened or step is None or not url or url == "about:blank":
             return
-        step["effect"]["opened_tab_landed_on"] = shape_url(
-            url, self.words, query=not self._include_html and self._may_keep_query(url))[:200]
+        step["effect"]["opened_tab_landed_on"] = self._landed(url)
 
     def _on_new_tab(self, page) -> None:
         step = self._current()
@@ -1307,7 +1346,7 @@ class Recorder:
                 form = form or str(hop.method or "").upper() != "GET"
                 hop = getattr(hop, "redirected_from", None)
             frame = request.frame
-            if sign_in_address(frame.page.url) or sign_in_address(frame.url):
+            if self._page_at_sign_in(frame.page.url) or self._page_at_sign_in(frame.url):
                 return True
             if kind == "document":
                 # The page is going, so it is not asked. What a form sends is
@@ -1323,6 +1362,12 @@ class Recorder:
             return False
         except Exception:
             return True
+
+    def _page_at_sign_in(self, url) -> bool:
+        """Whether a page is at a sign-in's address. The one this began on is
+        not, since it was signed in, whatever its address says. Bank of
+        America keeps its overview under signin."""
+        return sign_in_address(url) and _without_query(url) != self._began_at
 
     def _is_sign_in(self, request, held) -> bool:
         """Whether a request and its answer are left unread. One that was
@@ -1381,7 +1426,9 @@ class Recorder:
             form = unread and response_type == "pdf" \
                 and response.request.resource_type == "document"
             if unread and not form:
-                key = Fixed("sign_in_request")
+                # One already on its way when this began is no sign-in known.
+                unnoted = held is None and not self._sign_in_seen and not sign_in_address(url)
+                key = Fixed("unnoted_request" if unnoted else "sign_in_request")
                 self.dropped[key] = self.dropped.get(key, 0) + 1
             step = self._current()
             entry = {
@@ -1392,7 +1439,7 @@ class Recorder:
             }
             if off_host:
                 entry["on_the_providers_own_site"] = False
-            if (unread and not form) or (html and not self._may_keep_query(url)):
+            if (unread and not form) or not self._may_keep_query(url):
                 pass                  # its address may carry a code or a token
             elif html or off_host:
                 # Another host's parameters are named, never their values,
@@ -1416,7 +1463,7 @@ class Recorder:
                 if html:
                     raise
             if unread and not form:
-                entry["shape"] = Fixed(NOT_READ)
+                entry["shape"] = Fixed(NOT_NOTED if unnoted else NOT_READ)
             elif "json" in kind:
                 size = 0
                 try:
@@ -1951,7 +1998,11 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
         say("")
     # An app's own watch over the page's answers reads none of them meanwhile.
     api_census.pause(True)
-    rec.start()
+    try:
+        rec.start()
+    except BaseException:
+        api_census.pause(False)
+        raise
     stop_file = Path(diagnostics_dir) / ".stop-recording"
     try:
         stop_file.unlink()

@@ -63,6 +63,23 @@ PAGES = {
                ".attachShadow({mode: 'open'}); r.innerHTML = '<input type=password value=x>"
                "<button id=go>Go</button>'; r.getElementById('go').onclick = () => {"
                "r.querySelector('input').remove(); send('/api/session'); };</script>",
+    # Words beside the field that no label ties to it.
+    "/beside": "<div><span>Bitte SMS-Code eingeben</span><input id=pin type=number></div>"
+               "<button id=go onclick=\"this.previousSibling.remove();send('/api/session')\">"
+               "Go</button>",
+    "/boxes": "<div><p>Enter your verification code</p>" + "<input maxlength=1>" * 6 + "</div>"
+              "<button id=go onclick=\"this.previousSibling.remove();send('/api/session')\">"
+              "Go</button>",
+    # The button is outside the shadow root that holds the field.
+    "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
+                ".remove();send('/api/session')\">Go</button><script>"
+                "document.querySelector('my-form').attachShadow({mode: 'open'}).innerHTML = "
+                "'<input type=password value=x>';</script>",
+    # The page asks for a challenge as its frame shows the password field.
+    "/parent": "<iframe src=/inner></iframe><button id=go onclick=\"frames[0].document"
+               ".getElementById('ask').click();setTimeout(() => fetch('/api/session'), 0)\">"
+               "Go</button>",
+    "/accounts/signin/home": "<button id=list onclick=\"send('/api/documents')\">Show</button>",
     "/popup": FORM + "<button id=go onclick=\"opener.send('/api/session');window.close()\">"
               "Go</button>",
     "/framed": "<iframe src=/welcome></iframe>",
@@ -235,12 +252,12 @@ def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
     assert rec.report()["requests"] == [] and rec._sent == {}
 
 
-@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick"])
+@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside"])
 def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, path):
     page, rec = _start(context)
     page.goto(HOST + path)
     page.evaluate("""() => { const at = document.querySelector('my-form');
-      ((at && at.shadowRoot) || document).querySelector('#go').click(); }""")
+      (document.querySelector('#go') || at.shadowRoot.querySelector('#go')).click(); }""")
     page.wait_for_timeout(500)
     _unread(rec.stop())
     assert bodies_read == []
@@ -274,6 +291,72 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
     _press(page, page, "#list")
     report = rec.stop()
     assert "post_keys" in report["requests"][0] and not report["dropped"].get("sign_in_seen")
+
+
+@pytest.mark.parametrize("field", [
+    "<label>Booking confirmation code <input></label>",
+    "<div>Trip lookup, enter the confirmation code from your flight <input></div>",
+    "<label>Security code (CVV) <input></label>",
+    "<div><a>Change PIN</a> <input placeholder=Search></div>",
+    "<input type=password style='width:0;height:0;border:0;padding:0'>"])
+def test_a_field_that_is_no_sign_in_costs_nothing(context, bodies_read, field):
+    page, rec = _start(context, password_field=recorder.DRAWN_PASSWORD_FIELD)
+    page.evaluate("f => document.body.insertAdjacentHTML('beforeend', f)", field)
+    page.wait_for_timeout(150)
+    _press(page, page, "#list")
+    report = rec.stop()
+    assert "post_keys" in report["requests"][0] and not report["dropped"].get("sign_in_seen")
+
+
+def test_a_challenge_asked_for_as_a_frame_shows_its_field_is_not_read(context, bodies_read):
+    page, rec = _start(context, "/parent")
+    _press(page, page)
+    _unread(rec.stop(), "GET")
+    assert bodies_read == []
+
+
+def test_a_token_after_the_hash_is_not_described(context):
+    page, rec = _start(context)
+    page.click("#list")
+    page.evaluate("location.hash = 'access_token=jan.bank.012345'")
+    page.wait_for_timeout(300)
+    landed = rec.stop()["steps"][-1]["effect"]["landed_on"]
+    assert "#" not in landed and "bank" not in landed
+
+
+def test_a_signed_in_page_kept_under_signin_is_read(context, bodies_read):
+    page, rec = _start(context, "/accounts/signin/home", looks_signed_out=lambda p: False)
+    _press(page, page, "#list")
+    assert "post_keys" in rec.stop()["requests"][0]
+
+
+def test_a_request_sent_before_the_recording_is_not_called_a_sign_in(context):
+    page, rec = _start(context)
+    with page.expect_response("**/api/**") as got:
+        page.click("#list")
+    page.wait_for_timeout(200)
+    rec.requests.clear()
+    for key in list(rec.dropped):
+        rec.dropped.pop(key)
+    rec._on_response(got.value)            # its start is forgotten by now
+    report = rec.stop()
+    assert report["requests"][0]["shape"] == recorder.NOT_NOTED
+    assert report["dropped"] == {"unnoted_request": 1}
+
+
+def test_a_start_that_fails_leaves_the_apps_own_watch_reading(context, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from paperpull_core import api_census
+    page = context.new_page()
+    page.goto(HOST + "/docs")
+
+    def fails(self):
+        raise RuntimeError("closed")
+    monkeypatch.setattr(recorder.Recorder, "start", fails)
+    with pytest.raises(RuntimeError):
+        recorder.record_session(page, SimpleNamespace(is_safe_url=lambda u: True), tmp_path,
+                                "Testco", say=lambda *a: None)
+    assert api_census._paused is False
 
 
 def test_the_apps_own_watch_reads_nothing_while_record_runs(context, tmp_path, monkeypatch):
@@ -322,7 +405,8 @@ def test_a_request_not_noted_as_it_was_sent_is_not_read(context, bodies_read, mo
     monkeypatch.setattr(recorder, "_MOST_UNANSWERED", 0)
     page, rec = _start(context)
     _press(page, page, "#list")
-    _unread(rec.stop())
+    (entry,) = rec.stop()["requests"]
+    assert entry["shape"] == recorder.NOT_NOTED and "post_keys" not in entry
     assert bodies_read == []
 
 

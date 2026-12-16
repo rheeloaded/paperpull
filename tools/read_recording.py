@@ -334,6 +334,11 @@ def notes(report: dict) -> list:
                        "not read. If the list is among them, ask for a "
                        "recording begun after the sign-in."
                        % _plural(dropped["sign_in_request"], "request"))
+        if dropped.get("unnoted_request"):
+            out.append("%s was not seen being sent, as one is that was on "
+                       "its way when the recording began. Nothing it sent or "
+                       "got was read."
+                       % _plural(dropped["unnoted_request"], "request"))
         if dropped.get("off_host_request"):
             out.append("%s went somewhere other than the provider and were "
                        "counted, not described."
