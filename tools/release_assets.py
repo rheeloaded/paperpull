@@ -22,6 +22,7 @@ went out without one would point people at a file it does not have.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,12 +71,19 @@ def server_kit(version: str, out_dir, repo=REPO) -> Path:
     return out
 
 
+def windows_ships(version: str) -> bool:
+    """Whether a release of this version carries Windows. A suffixed
+    prerelease, such as 0.31.0-kroger.1, does not: Windows is signed on the
+    signing PC for plain N.N.N versions only (tools/windows_sign.py)."""
+    return "-" not in version
+
+
 def release_files(version: str) -> list:
     """Every file a release carries, in the order the Assets list shows
     them, which is the Downloads section's order, so the two Mac disk images
     sit together."""
-    return ["PaperPull-%s-setup.exe" % version,
-            "PaperPull-%s.zip" % version,
+    windows = ["PaperPull-%s-setup.exe" % version, "PaperPull-%s.zip" % version] if windows_ships(version) else []
+    return windows + [
             "PaperPull-%s-arm64.dmg" % version,
             "PaperPull-%s-x86_64.dmg" % version,
             server_kit_name(version)]
@@ -100,6 +108,13 @@ def label(name: str, version: str) -> str:
 
 
 def downloads_section(version: str) -> str:
+    text = _downloads_section(version)
+    if windows_ships(version):
+        return text
+    return "".join(line for line in text.splitlines(keepends=True) if not line.startswith("- **Windows"))
+
+
+def _downloads_section(version: str) -> str:
     return ("## Downloads\n"
             "\n"
             "- **Windows**, `PaperPull-{v}-setup.exe`. The installer, with no admin rights "
@@ -117,9 +132,49 @@ def downloads_section(version: str) -> str:
             "source on Linux or anywhere else.\n").format(v=version)
 
 
+CODE_BLOCK = "the notes hold a code block, which this does not read. Edit them by hand"
+
+
+def has_code(notes: str) -> bool:
+    """Whether the notes hold a code block anywhere, a fence, a <pre> or
+    <code> tag, or a line indented four spaces that does not go on with a
+    list item. Notes like that are never read here, as where Markdown ends
+    such a block is too easily misread. No release's notes have had one."""
+    item = False
+    for line in notes.split("\n"):
+        body = line.rstrip("\r").expandtabs(4)
+        if not body.strip():
+            continue
+        text = body.lstrip(" ")
+        indent = len(body) - len(text)
+        if text.startswith(("```", "~~~")) or re.search(r"<(pre|code)\b", body, re.I):
+            return True
+        if indent >= 4:
+            if not item:
+                return True
+        elif re.match(r"([-*+]|\d{1,9}[.)])( |$)", text):
+            item = True
+        elif indent == 0:
+            item = False
+    return False
+
+
 def with_downloads(notes: str, version: str) -> str:
-    """The notes, ending with the Downloads section unless they have one."""
-    if "## Downloads" in notes:
+    """The notes, ending with the Downloads section unless they have one.
+    A release with no Windows files whose own Downloads section names one
+    is refused (ValueError), rather than have it offer a file it lacks."""
+    if has_code(notes):
+        raise ValueError(CODE_BLOCK)
+    # The heading's own line, never "## Downloads" said in a sentence.
+    heading = re.search(r"^## Downloads[ \t]*\r?$", notes, re.M)
+    if heading:
+        if not windows_ships(version):
+            section = notes[heading.end():]
+            section = re.split(r"^#{1,2} ", section, maxsplit=1, flags=re.M)[0]
+            windows = r"^- \*\*Windows|setup\.exe|\bPaperPull-%s\.(zip|msix)\b" % re.escape(version)
+            if re.search(windows, section, re.M):
+                raise ValueError("%s ships no Windows files, and the notes' Downloads section names one. "
+                                 "Take the Windows lines out of it" % version)
         return notes
     return notes.rstrip("\n") + "\n\n" + downloads_section(version)
 
@@ -132,7 +187,12 @@ def main(argv=None) -> int:
         print(label(args[1], args[2]))
     elif len(args) == 4 and args[0] == "notes":
         notes = Path(args[2]).read_text(encoding="utf-8")
-        Path(args[3]).write_text(with_downloads(notes, args[1]), encoding="utf-8", newline="\n")
+        try:
+            text = with_downloads(notes, args[1])
+        except ValueError as e:
+            print("%s. Nothing was published." % e, file=sys.stderr)
+            return 1
+        Path(args[3]).write_text(text, encoding="utf-8", newline="\n")
     elif len(args) == 3 and args[0] == "assets":
         gone = missing_files(args[1], args[2])
         if gone:

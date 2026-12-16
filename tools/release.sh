@@ -15,6 +15,23 @@
 # included, it stops and names it, and nothing is published.
 # tools/release_runs.py decides which run each workflow may give.
 #
+# Windows is signed on the maintainer's signing PC by tools/windows_sign.py,
+# which leaves the signed files with its record in
+# .release/windows-signing/<version>/final. The Windows files come from that
+# record and never from a Windows package run, once the record is checked
+# to be for exactly the tag's commit, every file against it. With no
+# record, or one for any other commit, nothing is published. A tag's own
+# Windows package run is unsigned since Azure signing ended, and its
+# installer would be refused by every copy that checks an update, so there
+# is no falling back to it, and no release without Windows either: a
+# release goes out with every download or not at all.
+#
+# A suffixed prerelease, such as 0.31.0-kroger.1, ships Mac and Server
+# only, and its Downloads section names no Windows file. Signing takes
+# plain N.N.N versions alone, as the signing PC's job check and the
+# workflow's names do, and widening all of them for a prerelease was not
+# worth it.
+#
 # Beside the packages it puts PaperPull Server's setup files, compose.yaml
 # and the security profile from the tag itself, as one zip, gives every file
 # a label that says what it is for, and ends the notes with a Downloads
@@ -33,6 +50,20 @@ if [ -z "$VERSION" ]; then
   echo "usage: bash tools/release.sh <version> [--prerelease]" >&2
   exit 2
 fi
+# A suffixed version ships with no Windows files, which only a prerelease
+# may. Published as a stable release, it would also move the Server image's
+# latest tag, so it is refused rather than made a prerelease unasked.
+PRERELEASE=0
+for arg in ${EXTRA[@]+"${EXTRA[@]}"}; do
+  [ "$arg" = "--prerelease" ] && PRERELEASE=1
+done
+case "$VERSION" in
+  *-*)
+    if [ "$PRERELEASE" = 0 ]; then
+      echo "$VERSION has a suffix, so it is a prerelease, and ships with no Windows files. Run it again with --prerelease. Nothing was published." >&2
+      exit 2
+    fi ;;
+esac
 
 # The GitHub CLI is installed for Windows, and the bash this runs under is
 # not always the one that has it on its PATH. Started from cmd, `bash` can
@@ -109,6 +140,7 @@ pypath() {
 }
 ASSETS_PY="$(pypath "$HERE/tools/release_assets.py")"
 RUNS_PY="$(pypath "$HERE/tools/release_runs.py")"
+SIGN_PY="$(pypath "$HERE/tools/windows_sign.py")"
 
 # The tag a release is made from is GitHub's, so a tag moved here and not
 # pushed, or pushed again from another commit, would publish one commit's
@@ -138,10 +170,44 @@ take_run() {
   printf '%s' "$verdict"
 }
 
+SIGNED="$HERE/.release/windows-signing/$VERSION/final"
+WINDOWS=1
+case "$VERSION" in *-*) WINDOWS=0 ;; esac
+if [ "$WINDOWS" = 0 ]; then
+  echo "$VERSION is a suffixed prerelease, which ships Mac and Server only, with no Windows files."
+elif [ ! -f "$SIGNED/record.json" ]; then
+  echo "no Windows signing record in .release/windows-signing/$VERSION/final, so nothing was published." >&2
+  echo "sign the Windows package first: python tools/windows_sign.py sign $VERSION" >&2
+  exit 1
+fi
+if [ "$WINDOWS" = 1 ]; then
+  # Taken once into a folder of this run's own, checked there and published
+  # from there, so a signing folder put back meanwhile is never what goes up.
+  TAKEN="$(mktemp -d)"
+  trap 'rm -rf "$TAKEN"' EXIT
+  chmod 700 "$TAKEN"
+  cp -R "$SIGNED" "$TAKEN/final"
+  # A record made before sign kept its stage's manifest beside it.
+  if [ ! -f "$TAKEN/final/stage-manifest.json" ] && [ -f "$SIGNED/../unsigned/manifest.json" ]; then
+    cp "$SIGNED/../unsigned/manifest.json" "$TAKEN/final/stage-manifest.json"
+  fi
+  SIGNED="$TAKEN/final"
+  "$PY" "$SIGN_PY" check-record "$VERSION" "$SHA" "$(pypath "$SIGNED")" \
+    || { echo "the Windows signing record in .release/windows-signing/$VERSION/final is not $TAG's, so nothing was published" >&2; exit 1; }
+fi
+PACKAGES=("macOS package")
+
 echo "waiting for the Tests run and the package runs on $TAG ($SHA) ..."
 id="$(take_run "Tests")" || { echo "stopped before anything was downloaded or published" >&2; exit 1; }
 echo "  Tests run $id: success"
-for name in "Windows package" "macOS package"; do
+rm -rf "$WORK/Windows package"
+if [ "$WINDOWS" = 1 ]; then
+  mkdir -p "$WORK/Windows package/signed"
+  cp "$SIGNED/PaperPull-$VERSION-setup.exe" "$SIGNED/PaperPull-$VERSION.zip" "$SIGNED/SHA256SUMS.txt" \
+     "$WORK/Windows package/signed/"
+  echo "  Windows: signed on the signing PC, record checked for $SHA"
+fi
+for name in "${PACKAGES[@]}"; do
   id="$(take_run "$name")" || { echo "stopped before anything was published" >&2; exit 1; }
   echo "  $name run $id: success"
   rm -rf "$WORK/$name"; mkdir -p "$WORK/$name"
@@ -160,35 +226,43 @@ for f in "$WORK"/*/*/PaperPull-"$VERSION"-setup.exe \
   [ -f "$f" ] && cp "$f" "$WORK/flat/"
 done
 
-# Each artifact comes down into a folder of its own, and one run's list of
-# checksums covers files that are now in three of them, so the checking is
-# done where the files about to be uploaded are. The Windows run writes its
-# list with carriage returns on the ends of the lines, which made every
-# name in it a name no file has, and a check that verifies nothing at all
-# reports success at having found nothing to do. So the line endings come
-# off, and a list that verified nothing is an error here.
+# Each platform's files are checked against that platform's own checksums,
+# the Windows files against the signing record's list and each Mac file
+# against the list its own run published, so one platform's list never
+# stands for another's. The Windows run wrote its list with carriage
+# returns on the ends of the lines, which made every name in it a name no
+# file has, so the line endings come off, and a file no list of its own
+# platform names stops the release by name.
 echo "checking the files against the checksums the runs published ..."
-SUMS="$(find "$WORK" -name "SHA256SUMS.txt")"
-[ -n "$SUMS" ] || { echo "nothing that came down carries a SHA256SUMS.txt" >&2; exit 1; }
-CHECKED=0
-while IFS= read -r sums; do
-  [ -n "$sums" ] || continue
-  tr -d '\r' < "$sums" > "$WORK/flat/.sums"
-  # An if rather than [ -f ] && echo. Under pipefail, a list whose last
-  # name did not come down failed the loop's last test, and that ended the
-  # whole script here with no word of why. The check by name further down
-  # says what is missing instead.
-  wanted=$(cd "$WORK/flat" && awk '{print $NF}' .sums | while read -r n; do
-             if [ -f "$n" ]; then echo "$n"; fi; done | wc -l)
-  if [ "$wanted" -gt 0 ]; then
-    (cd "$WORK/flat" && sha256sum -c --ignore-missing .sums)
-    CHECKED=$((CHECKED + wanted))
-  fi
-  rm -f "$WORK/flat/.sums"
-done <<SUMSLIST
-$SUMS
+check_platform() {
+  local name="$1" dir="$WORK/$1" f base line lines=""
+  local files
+  files="$(find "$dir" -type f \( -name "PaperPull-$VERSION-setup.exe" -o -name "PaperPull-$VERSION.zip" \
+            -o -name "PaperPull-$VERSION-*.dmg" \) 2>/dev/null)"
+  [ -n "$files" ] || { echo "$name brought no file to publish" >&2; return 1; }
+  cat /dev/null > "$WORK/flat/.sums"
+  while IFS= read -r sums; do
+    [ -n "$sums" ] && tr -d '\r' < "$sums" >> "$WORK/flat/.sums"
+  done <<SUMSLIST
+$(find "$dir" -type f -name "SHA256SUMS.txt")
 SUMSLIST
-[ "$CHECKED" -gt 0 ] || { echo "no file was checked against a published checksum" >&2; exit 1; }
+  while IFS= read -r f; do
+    base="$(basename "$f")"
+    line="$(awk -v n="$base" '$NF == n || $NF == "*" n {print; exit}' "$WORK/flat/.sums")"
+    [ -n "$line" ] || { echo "$base has no checksum from the $name run's own SHA256SUMS.txt" >&2; return 1; }
+    lines="$lines$line"$'\n'
+  done <<FILES
+$files
+FILES
+  printf '%s' "$lines" > "$WORK/flat/.sums"
+  (cd "$WORK/flat" && sha256sum -c .sums) || { echo "$name's files do not match its checksums" >&2; return 1; }
+  rm -f "$WORK/flat/.sums"
+}
+PLATFORMS=("${PACKAGES[@]}")
+[ "$WINDOWS" = 1 ] && PLATFORMS=("Windows package" "${PLATFORMS[@]}")
+for name in "${PLATFORMS[@]}"; do
+  check_platform "$name" || { echo "stopped before publishing $TAG" >&2; exit 1; }
+done
 
 # PaperPull Server has no package. Its image goes to the container registry
 # from the Server image workflow, and a person needs compose.yaml and the
