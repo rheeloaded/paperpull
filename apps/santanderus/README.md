@@ -28,8 +28,11 @@ runs one of them once.
   tab's request, asks for the same address once from the list, and closes
   the tab, so each statement shows as a tab that opens and closes again.
   Only a tab the browser says the statements page opened is read or closed.
-  Your other tabs are let alone. A request that would send a form to an
-  address that names an action, a payment say, is not let through.
+  Your other tabs are let alone. A request that would send a form is not
+  let through when its address or the name of one of its fields names an
+  action, a payment say. A form whose address and fields name none, sent by
+  the tab a checked PDF icon opened, is let through, since Santander may ask
+  for a PDF that way.
   The date in a file's name is the DATE SENT. A combined statement holds
   both accounts in one PDF, so they are filed together, as Checking and
   Savings.
@@ -48,11 +51,12 @@ form, or when a press does not begin exactly one download.
 When only a part of the list cannot be read, the run saves the rest and says
 at its end that the list was not read whole. That is so when it cannot tell
 the page arrow for certain, when the list's own count says there are other
-statements, when a show-more control stands by the list, and when the
-mortgage page has a control that chooses what it lists, one of several loans
-say. The mortgage documents are then left out, since a row does not say which
-loan it belongs to. `--only` reads one page, so it does not clear the note of
-an earlier run that stopped.
+statements, when a show-more control stands by the list, when it has numbered
+pages or page controls PaperPull does not know, when it has a filter that
+does not stand at All, and when the mortgage page has a control that chooses
+what it lists, one of several loans say. The mortgage documents are then left
+out, since a row does not say which loan it belongs to. `--only` reads one
+page, so it does not clear the note of an earlier run that stopped.
 
 A statement Santander has taken off its list before it was saved is
 forgotten the next time the list is read whole. A document that is not a
