@@ -25,7 +25,7 @@ from typing import List, Optional
 from paperpull_core import doc_types, receipt_pdf, scope
 from paperpull_core import browser as browser_launcher
 import santanderus_site as site
-from paperpull_core.keys import account_component as _account_component
+from paperpull_core.keys import account_component as _account_component, is_done
 from paperpull_core.models import State
 from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
@@ -38,6 +38,8 @@ log = logging.getLogger("santanderus_docs")
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 # The note on a document left for a download by hand (santanderus_site.leaves_alone).
 BY_HAND = "Left for a download by hand"
+# As much of the account's name as sanitize_component leaves.
+KEY_ACCOUNT = 120
 
 
 def ask(prompt: str) -> str:
@@ -88,8 +90,17 @@ class Document:
     def key(self) -> str:
         """The date, the name and what tells two apart, the bank's own
         statement ID or the account as its row names it."""
+        return self._key(KEY_ACCOUNT)
+
+    @property
+    def cut_key(self) -> str:
+        """The key before accounts whose names begin alike were told apart,
+        with the name cut to forty characters and its last four."""
+        return self._key(40)
+
+    def _key(self, limit: int) -> str:
         acct = _account_component(sanitize_component(
-            "" if self.document_id else self.listed_account or self.account or ""))
+            "" if self.document_id else self.listed_account or self.account or ""), limit)
         return f"{self.date}:{self.title}:{acct}:{self.document_id}"
 
     @property
@@ -103,6 +114,26 @@ class Document:
     @classmethod
     def from_dict(cls, d: dict) -> "Document":
         return cls(**d)
+
+
+def move_cut_keys(records: dict) -> int:
+    """Move each record still under its cut_key to its own key, so a
+    statement saved before the key held the whole account name stays saved.
+    A finished record is never replaced by one that is not."""
+    moved = 0
+    for old, record in list(records.items()):
+        try:
+            doc = Document.from_dict(record)
+            new = doc.key
+            if old == new or old != doc.cut_key:
+                continue
+        except Exception:
+            continue
+        if new not in records or (is_done(record) and not is_done(records[new])):
+            records[new] = record
+        del records[old]
+        moved += 1
+    return moved
 
 
 class App:
@@ -128,6 +159,9 @@ class App:
         self.discovery = JsonStore(self.paths.discovery_json, self.paths.backups)
         self.progress.load()
         self.discovery.load()
+        for store in (self.progress, self.discovery):
+            if move_cut_keys(store.data):
+                store.save(backup=True)
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()

@@ -212,6 +212,31 @@ def test_a_tab_that_gives_no_pdf_is_asked_once_and_says_what_came(opened, tmp_pa
     assert len(page.context.given) == 1
 
 
+LONG = ["SANTANDER PREMIER PLUS MONEY MARKET SAVINGS %s - *4821" % word for word in ("FIRST", "SECOND")]
+
+
+def test_accounts_whose_names_begin_alike_are_both_saved(opened, run):
+    page = opened(bank_html([("DD Combined Statement", a, "12/01/2026") for a in LONG]))
+    assert run(page, "--all") == 0
+    assert clicks(page) == ["0", "1"]
+    assert len(json.loads((run.out / "progress.json").read_text(encoding="utf-8"))) == 2
+
+
+def test_a_statement_saved_under_the_cut_key_is_not_saved_again(opened, run):
+    """As the version its first owner ran wrote it."""
+    page = opened(bank_html([("DD Combined Statement", LONG[0], "12/01/2026")]))
+    assert run(page, "--all") == 0
+    old = "2026-12-01:DD Combined Statement:%s-4821:" % LONG[0][:40]
+    for name in ("progress.json", "discovery.json"):
+        path = run.out / name
+        records = json.loads(path.read_text(encoding="utf-8"))
+        assert len(records) == 1 and old not in records
+        path.write_text(json.dumps({old: next(iter(records.values()))}), encoding="utf-8")
+    assert run(page, "--all") == 0
+    assert clicks(page) == ["0"]
+    assert old not in json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("status, kept", [(200, True), (302, False), (403, False)])
 def test_a_tab_on_santanders_other_host_is_asked_for_once(opened, tmp_path, monkeypatch, status, kept):
     """The list's page may not read that host, so the browser's own request
