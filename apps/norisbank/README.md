@@ -19,9 +19,7 @@ Postfächer and traversing additional archive pages have not been verified.
 
 ## Account names in folders
 
-If your naming pattern uses `{account}`, a currency code standing alone at
-the end of the account, such as EUR, is left off the folder and file name.
-Two accounts that would then share a folder keep it, and a name you give an
-account in `account_aliases` wins. Documents already saved are not
-downloaded again and stay where they are. Run **Rename** to move them into
-the new folder, which shows a preview first.
+If your naming pattern uses `{account}`, it shows the account as norisbank
+lists it, currency included. To give an account another name, set
+`account_aliases` in your config. See [docs/file-naming.md](../../docs/file-naming.md)
+for how.

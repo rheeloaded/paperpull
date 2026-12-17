@@ -167,10 +167,11 @@ def looks_signed_out(page) -> bool:
     return False
 
 
-def detect_security_challenge(page) -> Optional[str]:
+def detect_security_challenge(page, whole: bool = False) -> Optional[str]:
     """Names the code, CAPTCHA or throttling prompt on screen, or None.
     Visible text only, and never a reason to think a session is signed in
-    when it finds nothing."""
+    when it finds nothing. The first 2000 characters of the page are read,
+    or all of it with `whole`, for the decision to move a tab."""
     try:
         title = (page.title() or "").lower()
     except Exception:
@@ -179,7 +180,7 @@ def detect_security_challenge(page) -> Optional[str]:
         body = page.locator("body").inner_text(timeout=5000).lower()
     except Exception:
         body = ""
-    hay = title + "\n" + body[:2000]
+    hay = title + "\n" + (body if whole else body[:2000])
     for m in SECURITY_CHALLENGE_MARKERS:
         if m in hay:
             return f"Security challenge detected: '{m}'"
@@ -257,27 +258,16 @@ NOT_THERE = "Open Nachrichten in the signed-in norisbank window."
 # How long the mailbox may take to show its rows once it is asked for, and
 # how long the count must then hold still before the list is read.
 POSTBOX_WAIT_MS = 20000
-SETTLE_MS = 1000
+SETTLE_MS = 3000
 _POLL_MS = 250
+DIALOG = '[role="dialog"]:visible, [role="alertdialog"]:visible, dialog[open]:visible'
 
 
-def open_postbox(page) -> None:
-    """Send a signed-in norisbank tab that is on the site but not on the
-    mailbox to Nachrichten by its address, then wait for its rows. Nothing
-    on the page is pressed and no document is opened, which would mark an
-    unread one read. A tab already on the mailbox is left as it is. A tab
-    off the site, showing a sign-in page or a password field, or asking for
-    a code is never moved, and the run stops as it did before."""
-    if is_postbox(page):
-        return
-    if looks_signed_out(page) or detect_security_challenge(page):
-        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
-    try:
-        page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=15000)
-    except Exception:
-        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in") from None
-    # The route is in the address fragment, so this may have changed only
-    # the hash, and the rows come after the page's own request.
+def _wait_for_rows(page) -> None:
+    """Wait until the mailbox shows rows and their count has held still for
+    SETTLE_MS, so a list still arriving is not read as whole. Ends at once
+    on a sign-in page. With no rows at POSTBOX_WAIT_MS it returns, and
+    list_documents says there are none."""
     deadline = time.monotonic() + POSTBOX_WAIT_MS / 1000
     last, since = None, 0.0
     while True:
@@ -287,6 +277,9 @@ def open_postbox(page) -> None:
         shown = page.locator(ROWS).count()
         if shown:
             if shown != last:
+                if last is None:
+                    # Rows first seen late still get their whole pause.
+                    deadline = max(deadline, now + (SETTLE_MS + _POLL_MS) / 1000)
                 last, since = shown, now
             elif now - since >= SETTLE_MS / 1000:
                 return
@@ -294,23 +287,54 @@ def open_postbox(page) -> None:
                 raise ListStopped("The norisbank Postfach list kept changing, so it was not read.",
                                   guard="postbox_list_still_loading")
         elif now >= deadline:
-            break
+            return
         page.wait_for_timeout(_POLL_MS)
-    if detect_security_challenge(page) or not is_postbox(page):
-        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
-    # The mailbox is open and shows no rows, which list_documents says.
 
 
-def list_documents(page):
-    if not is_postbox(page) or page.locator(PASSWORD_FIELD).count():
+def open_postbox(page, settle: bool = False) -> None:
+    """Send a signed-in norisbank tab that is on the site but not on the
+    mailbox to Nachrichten by its address, then wait for its rows. Nothing
+    on the page is pressed and no document is opened, which would mark an
+    unread one read. A tab off the site, showing a sign-in page, a password
+    field, a dialog, or a code prompt anywhere in its text, is never moved,
+    and the run stops as it did before. A tab already on the mailbox is
+    left where it is, and its rows are waited for only with `settle`."""
+    if is_postbox(page):
+        if settle:
+            _wait_for_rows(page)
+        return
+    try:
+        dialog = page.locator(DIALOG).count()
+    except Exception:
+        dialog = 1
+    if (looks_signed_out(page) or dialog
+            or detect_security_challenge(page, whole=True)):
         raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
-    records = page.locator(ROWS).evaluate_all(r"""rows => rows.map(row => {
+    try:
+        page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=15000)
+    except Exception:
+        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in") from None
+    # The route is in the address fragment, so this may have changed only
+    # the hash, and the rows come after the page's own request.
+    _wait_for_rows(page)
+    if not is_postbox(page) or detect_security_challenge(page):
+        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
+
+
+# One row as the list reads it, run on the row's own element.
+READ_ROW = r"""row => {
         const text = sel => row.querySelector(sel)?.textContent?.trim() || "";
         return {title: text('[data-test="name"]'), date: text('[data-test="date"]'),
                 category: text('[data-test="category"]'), account: text('[data-test="account"]'),
                 unread: Boolean(row.querySelector('[data-test="unreadBadge"]')) ||
                   /\bungelesen\b/i.test(row.getAttribute('aria-label') || "")};
-    })""")
+    }"""
+
+
+def list_documents(page):
+    if not is_postbox(page) or page.locator(PASSWORD_FIELD).count():
+        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
+    records = page.locator(ROWS).evaluate_all("rows => rows.map(" + READ_ROW + ")")
     if not records:
         raise ListStopped("No visible norisbank Postfach rows were found.",
                           guard="no_visible_rows")
@@ -354,6 +378,26 @@ def leaves_alone(title):
     return False
 
 
+def _is_still(row, pinned, identity, guard, *inside):
+    """Stop unless `pinned`, the row element chosen, still reads as the same
+    already-read document, `row` still points at it, and each locator in
+    `inside` points inside it. Nothing about the place in the list is
+    trusted, and nothing is pressed after a stop."""
+    try:
+        if not (pinned.evaluate("el => el.isConnected")
+                and row.evaluate("(el, pinned) => el === pinned", pinned)
+                and all(part.evaluate("(el, pinned) => pinned.contains(el)", pinned)
+                        for part in inside)):
+            raise ValueError
+        now = pinned.evaluate(READ_ROW)
+        date = datetime.strptime(now["date"], "%d.%m.%Y").date().isoformat()
+        same = (now["title"], date, now["account"]) == identity and not now["unread"]
+    except Exception:
+        same = False
+    if not same:
+        raise ListStopped("The norisbank row changed, so nothing was pressed.", guard=guard)
+
+
 def download_document(page, title, date, path, *, occurrence=0, account=""):
     identity = (title, date, account)
     if occurrence:
@@ -366,6 +410,15 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
         raise ListStopped("The already-read norisbank row is missing or ambiguous.",
                           guard="read_row_missing_or_ambiguous")
     row = page.locator(ROWS).nth(matches[0])
+    # The one row element, held from here on. Its place in the list can change
+    # as the list refreshes, so before each press the same element is read
+    # again and the locator is shown to still point inside it.
+    try:
+        pinned = row.element_handle()
+    except Exception:
+        raise ListStopped("The already-read norisbank row went away.",
+                          guard="row_changed_after_listing") from None
+    _is_still(row, pinned, identity, "row_changed_after_listing")
     menu = row.locator('[data-test="menu"] button')
     if menu.count() != 1 or not menu.is_visible() or not menu.is_enabled():
         raise ListStopped("The document's own norisbank menu is missing or unavailable.",
@@ -380,6 +433,7 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
                           guard="row_menu_label_refused")
     words = words_for("norisbank")
     if menu.get_attribute("aria-expanded") != "true":
+        _is_still(row, pinned, identity, "row_changed_before_menu", menu)
         try:
             pressing.click(page, menu, css="button", what="Open the document actions", words=words)
         except pressing.TurnedOff:
@@ -387,6 +441,7 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
     if not is_postbox(page):
         raise ListStopped("The norisbank Postfach changed while opening the document menu.",
                           guard="postbox_changed_opening_menu")
+    _is_still(row, pinned, identity, "row_changed_before_download", menu)
     menu_id = menu.get_attribute("aria-controls") or ""
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", menu_id):
         raise ListStopped("The selected document is not linked to its actions menu.",
@@ -401,6 +456,13 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
     if item.count() != 1 or not is_safe_control(DOWNLOAD_LABEL):
         raise ListStopped("The row's Herunterladen menu entry is missing or ambiguous.",
                           guard="download_entry_refused")
+
+    # The menu has to be shown to be this row's, as the list may have moved.
+    if (menu.get_attribute("aria-expanded") != "true"
+            or menu.get_attribute("aria-controls") != menu_id):
+        raise ListStopped("The open norisbank menu is not shown to be the selected row's.",
+                          guard="row_menu_not_that_rows")
+    _is_still(row, pinned, identity, "row_changed_before_download", menu)
 
     downloads = []
     def on_download(download):

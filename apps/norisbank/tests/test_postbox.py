@@ -157,7 +157,14 @@ def test_first_row_stop_names_its_guard_in_the_failure_file(
     label = "Example private menu label"
     page = Mock(url=site.BASE + "/#" + site.POSTBOX)
     page.is_closed.return_value = False
-    menu = page.locator.return_value.nth.return_value.locator.return_value
+    row = page.locator.return_value.nth.return_value
+    menu = row.locator.return_value
+    # The pinned row element still reads as the document, and is found again.
+    row.element_handle.return_value.evaluate.side_effect = lambda js, *a: (
+        True if "isConnected" in js else {
+            "title": "Kontoauszug read", "date": "01.11.2026", "account": "", "unread": False})
+    row.evaluate.return_value = True
+    menu.evaluate.return_value = True
     menu.count.return_value = 1
     menu.is_visible.return_value = True
     menu.is_enabled.return_value = enabled
@@ -168,6 +175,7 @@ def test_first_row_stop_names_its_guard_in_the_failure_file(
     }])
     monkeypatch.setattr(norisbank_docs.App, "page", lambda app: page)
     monkeypatch.setattr(norisbank_docs.App, "check_session", lambda app, page: None)
+    monkeypatch.setattr(site, "open_postbox", lambda page, settle=False: None)
     press = Mock()
     monkeypatch.setattr(site.pressing, "click", press)
 
@@ -419,71 +427,170 @@ def test_the_run_opens_the_mailbox_for_discover(tmp_path, monkeypatch):
             browser.close()
 
 
-# The account is part of a document's identity. Only its name in a path changes.
-def _app(tmp_path, accounts, aliases=None):
+# -- review round 2 (#294) ----------------------------------------------------
+
+def _menu_page(playwright, rows_html):
+    html = """
+    <meta charset="utf-8">
+    <script>
+    function openMenu(button, key) {
+      button.setAttribute('aria-expanded', 'true');
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      menu.id = button.getAttribute('aria-controls');
+      const download = document.createElement('button');
+      download.setAttribute('role', 'menuitem');
+      download.textContent = 'Herunterladen';
+      download.onclick = () => { window.pressed = (window.pressed || []).concat(key); };
+      menu.append(download);
+      document.body.append(menu);
+    }
+    function insertUnreadAbove() {
+      document.body.insertAdjacentHTML('afterbegin', UNREAD);
+    }
+    </script>
+    """ + rows_html
+    unread = row("new", unread=True).replace("\n", " ").replace("'", "\\'")
+    html = html.replace("</script>", "const UNREAD = '" + unread + "';</script>", 1)
+    browser = playwright.chromium.launch(args=[
+        "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",
+    ])
+    page = browser.new_page()
+    page.route("**/*", lambda route: route.fulfill(
+        content_type="text/html; charset=utf-8", body=html))
+    page.goto(site.BASE + "/#" + site.POSTBOX + "test")
+    return browser, page
+
+
+def test_a_row_inserted_above_after_the_list_was_read_is_not_pressed(tmp_path, monkeypatch):
+    real = site.list_documents
+
+    def moved(page):
+        found = real(page)
+        page.evaluate("insertUnreadAbove()")
+        return found
+
+    monkeypatch.setattr(site, "list_documents", moved)
+    with sync_playwright() as playwright:
+        browser, page = _menu_page(playwright, row("read"))
+        try:
+            with pytest.raises(site.ListStopped) as stopped:
+                site.download_document(page, "Kontoauszug read", "2026-11-01", tmp_path / "x.pdf")
+            assert stopped.value.guard == "row_changed_after_listing"
+            assert page.locator('[aria-expanded="true"]').count() == 0
+            assert page.evaluate("window.pressed || []") == []
+        finally:
+            browser.close()
+
+
+def test_a_list_that_moves_after_the_menu_opened_does_not_press_download(tmp_path, monkeypatch):
+    real = site.pressing.click
+
+    def click_then_move(page, locator, **kw):
+        real(page, locator, **kw)
+        if kw.get("what") == "Open the document actions":
+            page.evaluate("insertUnreadAbove()")
+
+    monkeypatch.setattr(site.pressing, "click", click_then_move)
+    with sync_playwright() as playwright:
+        browser, page = _menu_page(playwright, row("read"))
+        try:
+            with pytest.raises(site.ListStopped) as stopped:
+                site.download_document(page, "Kontoauszug read", "2026-11-01", tmp_path / "x.pdf")
+            assert stopped.value.guard in ("row_changed_before_download", "row_menu_not_that_rows")
+            assert page.evaluate("window.pressed || []") == []
+        finally:
+            browser.close()
+
+
+SLOW = SPA.replace("setTimeout(() => rows(1), 300);", "setTimeout(() => rows(1), 250);").replace(
+    "setTimeout(() => rows(3), 800);", "setTimeout(() => rows(3), 2000);")
+
+
+def test_rows_that_come_two_seconds_apart_are_read_together():
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(args=[
+            "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"])
+        try:
+            page = browser.new_page()
+            page.route("**/*", lambda route: route.fulfill(
+                content_type="text/html; charset=utf-8", body=SLOW))
+            page.goto(site.BASE + "/#/overview")
+            site.open_postbox(page)
+            assert len(site.list_documents(page)) == 3
+        finally:
+            browser.close()
+
+
+def test_a_run_that_starts_on_the_mailbox_waits_for_the_rows_too():
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(args=[
+            "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"])
+        try:
+            page = browser.new_page()
+            page.route("**/*", lambda route: route.fulfill(
+                content_type="text/html; charset=utf-8", body=SLOW))
+            page.goto(site.BASE + "/#" + site.POSTBOX + "x")
+            site.open_postbox(page, settle=True)
+            assert len(site.list_documents(page)) == 3
+        finally:
+            browser.close()
+
+
+def test_a_tab_with_a_dialog_or_a_code_prompt_far_down_is_not_moved():
+    dialog = '<div role="dialog" style="position:fixed;top:0">Hinweis</div>'
+    far = "<p>" + "Willkommen. " * 400 + "</p><p>Bitte Bestätigungscode eingeben</p>"
+    for body in (dialog, far):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(args=[
+                "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"])
+            try:
+                page = browser.new_page()
+                page.route("**/*", lambda route, request, body=body: route.fulfill(
+                    content_type="text/html; charset=utf-8", body="<meta charset='utf-8'>" + body))
+                page.goto(site.BASE + "/#/overview")
+                with pytest.raises(site.ListStopped) as stopped:
+                    site.open_postbox(page)
+                assert stopped.value.guard == "postbox_not_signed_in"
+                assert page.url.endswith("#/overview")
+            finally:
+                browser.close()
+
+
+def _tab(url, password):
+    tab = Mock(url=url)
+    tab.is_closed.return_value = False
+    tab.title.return_value = ""
+    tab.locator.return_value.count.return_value = 1 if password else 0
+    return tab
+
+
+def test_a_signed_out_mailbox_tab_is_not_a_second_mailbox(tmp_path, monkeypatch):
+    working = _tab(site.BASE + "/#" + site.POSTBOX + "folder", password=False)
+    expired = _tab(site.BASE + "/#" + site.POSTBOX.rstrip("/"), password=True)
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Example", "output_dir": str(tmp_path), "cdp_url": "http://127.0.0.1:9",
+        "profile_dir": str(tmp_path / "profile"),
+    }), encoding="utf-8")
+    app = norisbank_docs.App(norisbank_docs.build_parser().parse_args(["--config", str(cfg)]))
+    context = Mock(pages=[expired, working])
+    monkeypatch.setattr(norisbank_docs.App, "browser", lambda self: context)
+    monkeypatch.setattr(norisbank_docs.App, "requests", None)
+    app._cdp_mode = True
+    assert app.page() is working
+
+
+def test_an_account_alias_names_the_account_as_norisbank_lists_it(tmp_path):
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({
         "owner": "Example", "output_dir": str(tmp_path),
         "profile_dir": str(tmp_path / "profile"),
         "filename_pattern": "{account}/{date:yyyy-mm-dd} {summary}",
-        **({"account_aliases": aliases} if aliases else {}),
+        "account_aliases": {"Girokonto 1234 EUR": "Girokonto 1234"},
     }), encoding="utf-8")
-    (tmp_path / "discovery.json").write_text("{}", encoding="utf-8")
-    app = norisbank_docs.App(norisbank_docs.build_parser().parse_args(["--config", str(cfg)]))
-    for number, account in enumerate(accounts):
-        app.discovery.update(str(number), {"account": account}, save=False)
-    app._name_accounts()
-    return app
-
-
-def _folder(app, account):
+    norisbank_docs.App(norisbank_docs.build_parser().parse_args(["--config", str(cfg)]))
     doc = norisbank_docs.Document(title="Kontoauszug", date="2026-11-01", summary="Kontoauszug",
-                                  account=account)
-    return build_name(doc).folder
-
-
-def build_name(doc):
-    return norisbank_docs.build_pdf_filename(doc.date, doc.summary, "", record=doc)
-
-
-def test_the_currency_is_left_off_the_folder_and_the_identity_is_not(tmp_path):
-    app = _app(tmp_path, ["Girokonto 1234 EUR"])
-    doc = norisbank_docs.Document(title="Kontoauszug", date="2026-11-01",
-                                  summary="Kontoauszug", account="Girokonto 1234 EUR")
-    assert build_name(doc).folder == "Girokonto 1234"
+                                  account="Girokonto 1234 EUR")
+    assert norisbank_docs.build_pdf_filename(doc.date, doc.summary, "", record=doc).folder == "Girokonto 1234"
     assert doc.key == "2026-11-01:Kontoauszug:Girokonto 1234 EUR:0"
-    # A record read back from progress.json is named the same way, so Rename agrees.
-    assert doc.to_dict()["account"] == "Girokonto 1234 EUR"
-
-
-def test_accounts_that_differ_only_in_currency_keep_it(tmp_path):
-    app = _app(tmp_path, ["Konto 1234 EUR", "Konto 1234 USD", "Girokonto 99 EUR"])
-    assert _folder(app, "Konto 1234 EUR") == "Konto 1234 EUR"
-    assert _folder(app, "Konto 1234 USD") == "Konto 1234 USD"
-    assert _folder(app, "Girokonto 99 EUR") == "Girokonto 99"
-
-
-def test_an_account_and_the_same_with_a_currency_are_not_mixed(tmp_path):
-    app = _app(tmp_path, ["Konto 1234", "Konto 1234 EUR"])
-    assert _folder(app, "Konto 1234") == "Konto 1234"
-    assert _folder(app, "Konto 1234 EUR") == "Konto 1234 EUR"
-
-
-def test_a_name_the_person_gave_an_account_wins(tmp_path):
-    app = _app(tmp_path, ["Konto 1234 EUR"], aliases={"Konto 1234 EUR": "Mein Konto"})
-    assert _folder(app, "Konto 1234 EUR") == "Mein Konto"
-
-
-@pytest.mark.parametrize(("account", "shown"), [
-    ("Girokonto 1234 EUR", "Girokonto 1234"),
-    ("Konto CHF", "Konto"),
-    ("EUR", "EUR"),
-    ("Konto EURO", "Konto EURO"),
-    ("Konto 1234EUR", "Konto 1234EUR"),
-    ("Konto eur", "Konto eur"),
-    ("Konto DKB", "Konto DKB"),
-    ("", ""),
-])
-def test_only_a_currency_code_standing_alone_at_the_end_is_left_off(account, shown):
-    from storage import without_currency
-    assert without_currency(account) == shown

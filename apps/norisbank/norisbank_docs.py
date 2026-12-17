@@ -5,7 +5,7 @@ from paperpull_core import failure
 from paperpull_core import listing, pressing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
-from paperpull_core import naming, tabs
+from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
@@ -30,7 +30,7 @@ from paperpull_core.keys import account_component as _account_component, stable_
 from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
-                     names_in_paths, now_iso, sanitize_component, unique_path)
+                     now_iso, sanitize_component, unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
 log = logging.getLogger("norisbank_docs")
@@ -114,13 +114,11 @@ class App:
         self.paths = Paths(Path(self.config["output_dir"]))
         self.paths.ensure()
         self._setup_logging()
-        self._own_aliases = naming.account_aliases()
 
         self.progress = JsonStore(self.paths.progress_json, self.paths.backups)
         self.discovery = JsonStore(self.paths.discovery_json, self.paths.backups)
         self.progress.load()
         self.discovery.load()
-        self._name_accounts()
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
@@ -137,16 +135,6 @@ class App:
             "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
             "validation_failures": 0, "dates": [], "new_files": [], "by_hand": 0,
         }
-
-    def _name_accounts(self) -> None:
-        """{account} in a file's path leaves off a currency code at the end of the
-        account. Only the name in paths changes. The account in a document's
-        key and in its row at download stays as the site lists it, so nothing
-        saved is downloaded again. The person's own account_aliases win."""
-        accounts = [record.get("account") for record in self.discovery.data.values()
-                    if isinstance(record, dict)]
-        naming.set_account_aliases({**names_in_paths(accounts, self._own_aliases),
-                                    **self._own_aliases})
 
     # -- infrastructure ----------------------------------------------------
 
@@ -196,6 +184,10 @@ class App:
         if self._cdp_mode:
             mine = [p for p in ctx.pages if not p.is_closed() and site.is_safe_url(p.url or "")]
             postboxes = [p for p in mine if site.is_postbox(p)]
+            if len(postboxes) > 1:
+                # A tab left on a sign-in page is not a second mailbox.
+                signed_in = [p for p in postboxes if not site.looks_signed_out(p)]
+                postboxes = signed_in or postboxes
             if len(postboxes) > 1:
                 raise site.ListStopped("Leave only one norisbank Postbox tab open.",
                                        guard="multiple_postbox_tabs")
@@ -252,6 +244,13 @@ class App:
                     "Press Enter after you are signed in... ") is None:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
+
+    def _open_mailbox(self, page) -> None:
+        """Send the tab to Nachrichten when it is elsewhere on the site. The
+        first time in a run, a tab already there is also waited on until its
+        rows hold still."""
+        site.open_postbox(page, settle=not getattr(self, "_settled", False))
+        self._settled = True
 
     def _stop_listing(self, error: site.ListStopped) -> None:
         self.write_failure("read the documents list", "the list stopped partway",
@@ -351,7 +350,7 @@ class App:
         listing.started(self)
         try:
             page = self.page()
-            site.open_postbox(page)
+            self._open_mailbox(page)
             raw = site.collect_documents(page,
                                          keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
@@ -369,7 +368,6 @@ class App:
         for document, occurrence in zip(raw, numbers):
             n_new += self._record_document(dict(document, occurrence=occurrence))
         self.discovery.save()
-        self._name_accounts()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
@@ -487,7 +485,7 @@ class App:
             self.stats["duplicate_filenames"] += 1
         # A Resume reads no list first, so the tab is sent to the mailbox
         # here too. Nothing moves when it is there already.
-        site.open_postbox(page)
+        self._open_mailbox(page)
         try:
             saved = site.download_document(page, doc.title, doc.date, out_path,
                                            occurrence=doc.occurrence,
