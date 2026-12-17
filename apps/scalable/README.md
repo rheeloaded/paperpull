@@ -98,6 +98,66 @@ account instead, its documents carry your account's tag, and they may even
 be counted as another portfolio's and not taken. Neither has been seen
 yet, and nor has whether a reload keeps a sub-account you chose.
 
+## Trade confirmations (Transaktionen)
+
+Trade confirmations are not in the mailbox. They are only in a portfolio's
+Transaktionen page, each with its transaction, so reading them is a setting
+of its own, off by default. Set `"read_trade_confirmations": true` in
+config.json to turn it on. Anything but `true` counts as off, and then a run
+reads the mailbox as described above and nothing else.
+
+With it on, the page your tab shows decides what a run reads. On a
+portfolio's Transaktionen page (its address ends in `/transactions` and
+names the portfolio) it reads that portfolio's transactions. On any other
+page it reads the mailbox. Each portfolio, a sub-account's too, is a run of
+its own with its page open. The run never takes the tab to Transaktionen
+itself.
+
+**How it reads them.** The run reloads the page and hears the page's own
+first answer, the newest transactions. It asks for the rest of the list, and
+then for each transaction's documents, with the same read-only questions the
+page sends when you scroll or move the mouse over a row. It asks them from
+inside the page, one at a time with a pause between, and presses nothing.
+It asks rather than scroll and hover because a question that names a
+transaction is answered for that one or not at all, while a row passed over
+on the page could be missed with no sign of it. Nothing that could change
+your account can be sent.
+
+**A long history.** Try the newest few first asks about the newest
+transactions only, until it has enough documents. A full run asks about every
+one in the dates you chose, which takes a second or two for each. What it
+has read is kept, so a run that stops goes on from there the next time, and a
+transaction older than 30 days that has its answer is not asked about again
+unless the list shows it changed. That keeps the ids, days and labels of
+your transactions in `scalable-transactions.json` in the output folder, and
+never an address.
+
+**What it files.** A document is asked for only at the address this run was
+given for its own transaction, only under `/broker/api/download/` on the
+page's own host, with no redirect followed. It is filed only when it prints a
+day of its transaction, the day the list gives or one from the transaction's
+history, and it goes to Manual Review when it names only another security
+(ISIN) than its transaction's. It goes with the securities documents, unless
+its name says it is a tax document. Each is noted for its portfolio, as
+"Portfolio" and the last four characters of the portfolio's id, which
+`{account}` and `account_aliases` use as they do an account's tag. A pending
+transaction is left for a later run. Cash movements are asked about like any
+other, since some have a document.
+
+**When something cannot be read.** It is counted, the rest is saved, and the
+run ends by saying it did not read the whole list, with a failure file of
+counts and fixed words. After three in a row that cannot be read, no more are
+asked about in that run, and the next run leaves those for last. A request
+from Scalable to slow down stops the run at once. A filter or a search on the
+list stops it too and asks you to clear it, since a filtered list is not the
+whole one.
+
+**Not yet known.** Whether Scalable answers these questions when the app asks
+them, whether a download is sent on to another address, which day a
+confirmation prints, and what the documents are called there. The failure
+file says each of these in a word or a count. The 30 days are this app's own
+choice.
+
 ## Help test it, no programming needed
 
 1. Install PaperPull from the [latest release](https://github.com/rheeloaded/paperpull/releases/latest)
@@ -116,6 +176,10 @@ yet, and nor has whether a reload keeps a sub-account you chose.
    then attach them to [issue #170](https://github.com/rheeloaded/paperpull/issues/170).
    They hold counts and the page's own shape, with
    no text from your account in them.
+6. For trade confirmations, set `"read_trade_confirmations": true` in
+   config.json, open a portfolio's Transaktionen page with no filter set, and
+   press **Try the newest few first** again. Check that each PDF is the one
+   Scalable shows for that transaction.
 
 ## Sign-in
 
@@ -132,7 +196,8 @@ out, and its subscription costs money. This app presses nothing on its
 pages at all. Login opens the sign-in page in a tab of its own only when
 no tab of yours is on the site. The only other navigation is a run taking
 your own signed-in tab to the mailbox by the address of the site's own
-mailbox link, or reloading it while it is on the mailbox. Login and
+mailbox link, or reloading it while it is on the mailbox or, with
+`read_trade_confirmations` on, on a Transaktionen page. Login and
 Diagnose only look and never move your tab. Every address it acts on
 is on `scalable.capital`, and a document's file is asked for only on the
 mailbox's own host.
