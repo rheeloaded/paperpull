@@ -503,6 +503,29 @@ def test_a_list_that_moves_after_the_menu_opened_does_not_press_download(tmp_pat
             browser.close()
 
 
+def test_a_button_that_says_late_that_its_menu_is_open_stops_nothing(tmp_path, monkeypatch):
+    """The menu linked to the row's button is there, which is enough."""
+    monkeypatch.setattr(site.receipt_pdf, "save_download", lambda download, path: None)
+    with sync_playwright() as playwright:
+        browser, page = _menu_page(playwright, row("read"))
+        try:
+            page.evaluate("""() => {
+                const open = window.openMenu;
+                window.openMenu = (button, key) => {
+                    open(button, key); button.setAttribute('aria-expanded', 'false');
+                    const item = document.querySelector('[role="menuitem"]');
+                    item.onclick = () => {
+                        const a = document.createElement('a');
+                        a.href = URL.createObjectURL(new Blob(['%PDF-'])); a.download = 'x.pdf';
+                        a.click();
+                    };
+                };
+            }""")
+            assert site.download_document(page, "Kontoauszug read", "2026-11-01", tmp_path / "x.pdf")
+        finally:
+            browser.close()
+
+
 SLOW = SPA.replace("setTimeout(() => rows(1), 300);", "setTimeout(() => rows(1), 250);").replace(
     "setTimeout(() => rows(3), 800);", "setTimeout(() => rows(3), 2000);")
 

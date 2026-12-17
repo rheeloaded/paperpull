@@ -467,8 +467,7 @@ def download_document(page, title, date, path, *, occurrence=0, account=""):
                           guard="download_entry_refused")
 
     # The menu has to be shown to be this row's, as the list may have moved.
-    if (menu.get_attribute("aria-expanded") != "true"
-            or menu.get_attribute("aria-controls") != menu_id):
+    if menu.get_attribute("aria-controls") != menu_id:
         raise ListStopped("The open norisbank menu is not shown to be the selected row's.",
                           guard="row_menu_not_that_rows")
     _is_still(row, pinned, identity, "row_changed_before_download", menu)
