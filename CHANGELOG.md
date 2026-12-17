@@ -22,8 +22,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   reads none while Record runs. A code's field is told by how the page marks
   or words it, so one worded in a way Record does not know may be missed.
 
-- **Republic Services takes an invoice's PDF from a folder the recording did
-  not show (#286, thanks @crazyhorse90210).** The 0.79.0 Pilot file showed
+- **Republic Services takes an invoice's PDF from folders written a little
+  differently than recorded (#286, thanks @crazyhorse90210).** The 0.79.0 Pilot file showed
   the tab at a PDF on the expected kind of storage, with the invoice's digits
   in its file name, in a folder other than the recorded one, and no payment
   answer in the ten seconds the run waits. After that wait, and only when the
@@ -32,8 +32,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   the pressed invoice's number whole in it once. A letter can mark a
   reversal, so a name with one is refused, and so is an address with an
   invoice number in its folders, with another listed invoice's number, or
-  whose download name is another document's. Whether the real file name is
-  like that is not known yet. If a run still stops, its failure file now says
+  whose download name is another document's. The folders have to be the four
+  recorded, with the first word or the month written another way, since
+  another folder could be one of credits. Whether the real address is like
+  that is not known yet. If a run still stops, its failure file now says
   how the name holds the number, the shape of each folder and of the file
   name, and whether the payment service was heard, in fixed words and counts.
   @crazyhorse90210, would you run Try the newest few first again once this is

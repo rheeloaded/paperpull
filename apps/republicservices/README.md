@@ -34,14 +34,15 @@ browser holds none it can read, asks that one address once more without
 following a redirect and keeps only a body that starts as a PDF (the
 saved file is checked again when it is delivered). When ten seconds pass
 and the payment service was neither asked nor answered at all, the file
-name decides as a last resort, up to four folders deep. It has to be
-digits, _ and - alone before its .pdf, with the invoice number whole in it
-once, with its dash or as its thirteen digits. The folders may hold nothing
-like an invoice number, this one's split over two of them included, nor the address another listed invoice's, and a
-name the storage gives the download has to keep the same rule if it holds
-as many digits as an invoice number has. A letter can mark a reversal or a
-credit, so a file name with one, or such a download name with one, is left
-alone and the run stops. The viewer's frames inside the tab are not where the tab went,
+name decides as a last resort. The PDF has to be in the four folders seen
+in a tester's recording, where only the first word or the month may be
+written another way. Its name has to be digits, _ and - alone before .pdf,
+with the invoice number whole in it once, with its dash or as its thirteen
+digits. The folders may hold nothing like an invoice number, nor the address
+another listed invoice's, and a name the storage gives the download has to
+keep the same rule if it holds as many digits as an invoice number has. A
+letter can mark a reversal or a credit, so a file name with one, or such a
+download name with one, is left alone and the run stops. The viewer's frames inside the tab are not where the tab went,
 so only the tab's own address is weighed. The tab is closed
 again, and a download the browser starts with it is canceled. The file the
 browser wrote for it in PaperPull's own download folder is deleted, whether

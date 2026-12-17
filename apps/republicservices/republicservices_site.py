@@ -51,7 +51,9 @@ RECORDED
     does not begin /pdfs/<year>/<Month name>/. No payment answer was heard
     in ten seconds, so none could vouch for it. As the last resort, after
     that wait and only when the press saw no payment request or answer at
-    all, such an address is taken by its name (_named_pdf_url). The file
+    all, such an address is taken by its name (_named_pdf_url), in the
+    recorded four folders with the first word or the month written
+    otherwise. Which of them differs is a guess. The file
     name is digits, _ and - alone, as the recorded one is, with the pressed
     invoice's number whole in it once, since a letter can mark a reversal.
     NOT SHOWN are whether the live name is like that, that file's fact
@@ -407,17 +409,27 @@ def _holds_a_listed(url, others) -> bool:
     return any(_digits(n) in held for n in others)
 
 
+# The four folders recorded, /pdfs/<year>/<Month name>/<batch>/, where the
+# first word and the month may be written otherwise and the batch folder keeps
+# its recorded shape. Another folder could be one of credits or reversals.
+NAMED_FOLDERS_RE = re.compile(
+    r"/(?i:pdfs?|invoices?)/20[0-9]{2}/(?:(?i:%s|%s|sept)|0?[1-9]|1[0-2])/"
+    r"[0-9]+(?:_[A-Za-z0-9]+)*_pdf_images[0-9]*"
+    % ("|".join(_MONTH_NAMES), "|".join(m[:3] for m in _MONTH_NAMES)))
+
+
 def _named_pdf_url(url, number: str, others=(), given=()) -> bool:
     """A safe S3 PDF address (the rules of _vouched_pdf_url) whose file name
-    names the pressed invoice (_names_invoice), in folders that hold nothing
-    shaped like an invoice's number and not this one's digits even split,
-    with no other listed invoice's number (`others`) in it, and no other document's name given to the download by
-    the address or `given` it since, each as a Content-Disposition (#286)."""
+    names the pressed invoice (_names_invoice), in folders like the recorded
+    ones (NAMED_FOLDERS_RE) that hold nothing shaped like an invoice's number,
+    with no other listed invoice's number (`others`) in it, and no other
+    document's name given to the download by the address or `given` it since,
+    each as a Content-Disposition (#286)."""
     if not _vouched_pdf_url(url):
         return False
     folders, _, name = urlsplit(url).path.rpartition("/")
-    return (_names_invoice(name, number) and not _invoice_numbers(folders)
-            and _digits(number) not in _digits(folders) and not _holds_a_listed(url, others)
+    return (_names_invoice(name, number) and bool(NAMED_FOLDERS_RE.fullmatch(folders))
+            and not _invoice_numbers(folders) and not _holds_a_listed(url, others)
             and not any(_refused_download_name(v, number) for v in [*_download_names(url), *given]))
 
 
@@ -1007,6 +1019,7 @@ def _folder_shape(text: str) -> dict:
              ("month name", "|".join(_MONTH_NAMES)),
              ("month in three letters", "(?i:%s)" % "|".join(m[:3] for m in _MONTH_NAMES)),
              ("month number", r"0?[1-9]|1[0-2]"), ("number", r"[0-9]+"),
+             ("recorded shape", r"[0-9]+(?:_[A-Za-z0-9]+)*_pdf_images[0-9]*"),
              ("letters", r"[A-Za-z]+"), ("empty", r""))
     return {"kind": next((k for k, rx in kinds if re.fullmatch(rx, text)), "other"),
             "length": len(text), "numbers": len(re.findall(r"[0-9]", text)),
@@ -1038,8 +1051,8 @@ def _pdf_address_facts(url: str, number: str, vouched: bool, payment: Optional[d
         "file_name_has_invoice_number": digits in _digits(name),
         "invoice_number_in_name": _number_in_name(name, number),
         "invoice_numbers_in_name": len(_invoice_numbers(name)),
-        "invoice_numbers_before_name": (len(_invoice_numbers(folders))
-                                        or int(digits in _digits(folders))),
+        "invoice_numbers_before_name": len(_invoice_numbers(folders)),
+        "path_like_recorded": bool(NAMED_FOLDERS_RE.fullmatch(folders)),
         "other_listed_invoice_in_address": _holds_a_listed(url, others),
         "download_name_refused": any(_refused_download_name(v, number)
                                      for v in [*_download_names(url), *given]),

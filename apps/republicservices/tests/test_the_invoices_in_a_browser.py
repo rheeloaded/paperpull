@@ -486,7 +486,7 @@ def test_a_file_name_decides_only_when_the_payment_service_is_silent(
     # invoice's number whole in the file name.
     monkeypatch.setattr(site, "PAYMENT_FINISH_WAIT_MS", 1500)
     number = ROWS[1][0]
-    url = ("https://%s/docs/2026/03/f/301234567890_%s_20260315.pdf?X-Amz-Signature=0a"
+    url = ("https://%s/pdfs/2026/03/2026_x_x12345678901_pdf_images2026/301234567890_%s_20260315.pdf?X-Amz-Signature=0a"
            % (BUCKET_HOST, number.replace("-", "")))
     tab.state["payment"] = "held"
     tab.load(page_html(payment=payment, opens={number: url}))

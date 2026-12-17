@@ -796,6 +796,7 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
                                    "inside_a_group": False, "only_together": False},
         "invoice_numbers_in_name": 0,
         "invoice_numbers_before_name": 0,
+        "path_like_recorded": False,
         "other_listed_invoice_in_address": False,
         "download_name_refused": False,
         "safe_address_shape": True,
@@ -1260,7 +1261,10 @@ TWO_ROWS = state([ONE, "03/15/2026", "$123.45"], [TWO, "02/15/2026", "$118.20"])
 UNKNOWN = "the tab is not at a known pdf address"
 
 
-def named_pdf(name="301234567890_%s_20260315.pdf" % DIGITS, folder="docs/2026/03/f", host=HOST,
+BATCH = "2026_x_x12345678901_pdf_images2026"
+
+
+def named_pdf(name="301234567890_%s_20260315.pdf" % DIGITS, folder="pdfs/2026/Mar/" + BATCH, host=HOST,
               tail="?X-Amz-Signature=0a1b2c"):
     """An address in a folder the recording never showed, as many path
     segments as the tester's."""
@@ -1296,8 +1300,8 @@ def _refused(payment_press, url=None, *args, **kw):
 
 @pytest.mark.parametrize("url", [
     named_pdf(), named_pdf("%s.pdf" % DIGITS), named_pdf("%s.pdf" % ONE),
-    named_pdf("301234567890-%s-20260315.pdf" % ONE), named_pdf(folder="pdfs/2026/Mar/f"),
-    named_pdf(folder="pdfs/2026/03/2026_x_x12345678901_pdf_images2026"),
+    named_pdf("301234567890-%s-20260315.pdf" % ONE), named_pdf(folder="PDFs/2026/march/" + BATCH),
+    named_pdf(folder="invoices/2026/03/1_pdf_images"),
 ])
 def test_a_file_name_that_holds_the_number_decides_after_the_whole_wait(payment_press, url):
     press, client, pdf = payment_press
@@ -1353,9 +1357,20 @@ def test_a_second_invoice_number_in_the_file_name_is_refused_listed_or_not(payme
 
 @pytest.mark.parametrize("folder", [
     "docs/%s-R" % ONE, "docs/%s" % ONE, "docs/%s" % DIGITS, "docs/%s/f" % UNLISTED,
-    "docs/x%s/f" % UNLISTED.replace("-", ""), "docs/%s-R" % ONE.replace("-", "/")])
+    "docs/x%s/f" % UNLISTED.replace("-", "")])
 def test_an_invoice_number_in_a_folder_is_refused_this_one_too(payment_press, folder):
     assert _refused(payment_press, named_pdf(folder=folder))["invoice_numbers_before_name"] == 1
+
+
+@pytest.mark.parametrize("folder", [
+    "credit-memos", "docs/2026/03/" + BATCH, "credits/2026/Mar/" + BATCH,
+    "pdfs/2026/Mar/credit-memos", "pdfs/2026/Mar/reversals/" + BATCH, "pdfs/2026/Mar",
+    "pdfs/2026/13/" + BATCH, "pdfs/0412/03/" + BATCH, "pdfs/2026/Mar/%s-R" % BATCH,
+    "archive/%s" % UNLISTED.replace("-", "/"), "docs/%s-R" % ONE.replace("-", "/"),
+    "docs/%s" % UNLISTED.replace("-", "/2026/"), "0000%s" % UNLISTED.replace("-", "")])
+def test_folders_unlike_the_recorded_four_are_refused(payment_press, folder):
+    assert _refused(payment_press, named_pdf(folder=folder))["path_like_recorded"] is False
+    assert payment_press[1].asked == []
 
 
 @pytest.mark.parametrize("url", [

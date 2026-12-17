@@ -89,9 +89,9 @@ The `.gitignore` already blocks all of the following. Do not override it.
     together with that invoice and the tab went to (a trust placed in that
     service, since the storage is matched by shape), or, when that service
     was neither asked nor answered in ten seconds, at an address of such
-    storage whose file name is digits, _ and - alone and holds that invoice
-    number whole and once, with nothing like an invoice number in its
-    folders, no other listed invoice's number in it and no download name of
+    storage, in folders like the recorded ones, whose file name is digits, _
+    and - alone and holds that invoice number whole and once, with nothing
+    like an invoice number in its folders, no other listed invoice's number in it and no download name of
     another document, and
     closes the tab and deletes the file of any download the press began.
     Best Buy presses only its year menu and a year in it. Discover Bank
