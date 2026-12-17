@@ -9,6 +9,23 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Santander Bank in the United States (#354, #353, thanks @ae-17).** A new
+  app, `santanderus`, for mortgage statements and tax forms and for checking
+  and savings statements, contributed by @ae-17 and run in full on their own
+  account. You sign in, and a run opens the two statements pages by address
+  in that tab. It presses only a mortgage statement's own ID, a bank
+  statement's own PDF icon and the list's page arrows. A tab that shows a PDF
+  is read and closed only when the browser says the statements page opened
+  it, and a form that would go to a payment or another action is not let
+  through. With the checks added in review, mortgage documents were saved on
+  their account, and two Pilots listed all 24 checking and savings statements
+  over both pages and saved the five they took. When one of the two pages shows no list, as it may for somebody with no
+  such account, the run saves what the other lists and says at its end how to
+  leave that page out. That part has not been seen on a real account. The
+  `santander` app is still the German card.
+
 ## [0.80.0] - 2026-12-17
 
 CHECK24 becomes an app that lists and downloads documents, ready for its first
@@ -22,19 +39,6 @@ updates from the panel.
 
 ### Added
 
-- **Santander Bank in the United States (#354, #353, thanks @ae-17).** A new
-  app, `santanderus`, for mortgage statements and tax forms and for checking
-  and savings statements, contributed by @ae-17 and run in full on their own
-  account. You sign in, and a run opens the two statements pages by address
-  in that tab. It presses only a mortgage statement's own ID, a bank
-  statement's own PDF icon and the list's page arrows. A tab that shows a PDF
-  is read and closed only when the browser says the statements page opened
-  it, and a form that would go to a payment or another action is not let
-  through. With the checks added in review the mortgage documents have run on
-  their account. The PDFs of checking and savings were stopped by a check
-  that is corrected here, and have not run since. The `santander` app is
-  still the German card. @ae-17, would you run a Pilot again, and attach any
-  failure file here? Thank you.
 - **Scalable Capital can read trade confirmations from Transaktionen (#170,
   thanks @MelleD).** They are never in the mailbox, so there is a new setting,
   `read_trade_confirmations`, off by default. With it on, a run started with

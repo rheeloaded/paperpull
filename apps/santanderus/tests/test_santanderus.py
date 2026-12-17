@@ -205,6 +205,8 @@ def opened(browser, monkeypatch):
                 return 200, "application/pdf", pdf, {}
             # `at` gives a page of its own to an address that holds a word.
             own = next((h for word, h in (at or {}).items() if word in url), None)
+            if isinstance(own, tuple):
+                return own
             return 200, "text/html; charset=utf-8", (own or html or page_html()).encode(), {}
 
         shared.pages[mine] = answer

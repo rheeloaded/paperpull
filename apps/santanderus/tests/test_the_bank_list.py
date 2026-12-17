@@ -329,7 +329,8 @@ def test_a_statement_of_each_page_of_the_bar_is_saved(opened, run):
         assert clicks(page)[-1] == key
 
 
-def test_a_clock_that_moves_in_steps_does_not_make_the_press_late(opened, run, monkeypatch):
+@pytest.mark.parametrize("way", ["its own", "an address in a new tab"])
+def test_a_clock_that_moves_in_steps_does_not_make_the_press_late(opened, run, monkeypatch, way):
     """Before Python 3.13 the monotonic clock of Windows moves about every
     16 ms, so a tab could seem to open before the press that opened it. The
     steps are longer here, so that it would show on every system."""
@@ -338,6 +339,8 @@ def test_a_clock_that_moves_in_steps_does_not_make_the_press_late(opened, run, m
         **{name: getattr(time, name) for name in ("time", "sleep", "perf_counter")},
         monotonic=lambda: real() // 0.5 * 0.5))
     page = barred(opened, 24)
+    if way in WAYS:
+        page.evaluate("f => { window.deliver = eval(f); }", WAYS[way])
     for n in range(4):
         when = site.parse_date(statements(24)[n][2])
         assert site.download_document(page, "DD Combined Statement", when, run.out.parent / f"{n}.pdf",
@@ -808,7 +811,8 @@ def test_the_form_of_the_pdf_icon_goes_through_and_no_other_like_it(
       document.body.append(f); f.submit(); }; }""", [fields, kind])
     if not refused:
         assert site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
-                                      listed_account=ACCOUNT)
+                                      listed_account=ACCOUNT).ok
+        assert (tmp_path / "s.pdf").read_bytes() == pdf_of("0")
         sent = [s for s in page.context.sent if s[0] == "POST"]
         assert len(sent) == 1 and all(name in sent[0][2] for name in fields)
         return
@@ -1848,11 +1852,126 @@ def test_a_list_left_out_does_not_stop_the_other(opened, run):
     assert len(list((run.out / "Statements").iterdir())) == 2
 
 
-def test_a_page_with_no_list_stops_and_says_which_setting(opened, run, capsys):
-    page = both(opened, **{"/mortgages/statements/loans-tax-forms": HOME})
+ADDRESS = {"mortgage": "/mortgages/statements/loans-tax-forms",
+           "bank": "/statements-and-documents/statements"}
+OTHER = {"mortgage": "bank", "bank": "mortgage"}
+LISTED = {"mortgage": 3, "bank": 2}
+
+
+def goes_to(path):
+    return 302, "text/html", b"", {"Location": site.BASE + path}
+
+
+NO_LIST = {"an empty page": " ", "a message": "<p>You have no statements.</p>",
+           "another page": goes_to("/OnlineBanking/summary"),
+           "a table with no rows": page_html(rows=[])}
+
+
+def two(opened, **shows):
+    """Both pages, each with what `shows` gives for it or its list, and what
+    they show, which a test may change."""
+    at = {ADDRESS["mortgage"]: page_html(), ADDRESS["bank"]: bank_html(statements(2))}
+    at.update({ADDRESS[kind]: shown for kind, shown in shows.items()})
+    return opened(HOME, at=at), at
+
+
+def pdfs(run):
+    return sorted(p.name for p in run.out.rglob("*.pdf"))
+
+
+def says_to_take_out(kind):
+    return f'take "{kind}" out of "statement_pages"'
+
+
+@pytest.mark.parametrize("missing", BOTH)
+@pytest.mark.parametrize("mode, shown", [("--all", shown) for shown in NO_LIST] + [
+    ("--discover", "a message"), ("--pilot", "a message"), ("--dry-run", "a message")])
+def test_a_page_with_no_list_does_not_stop_the_other(opened, run, capsys, missing, mode, shown):
+    page, _ = two(opened, **{missing: NO_LIST[shown]})
+    with pytest.raises(ListNotRead):
+        run(page, mode, pages=BOTH)
+    said = capsys.readouterr().out
+    assert says_to_take_out(missing) in said and says_to_take_out(OTHER[missing]) not in said
+    assert f"{LISTED[OTHER[missing]]} document(s) listed" in said
+    assert len(pdfs(run)) == (LISTED[OTHER[missing]] if mode in ("--all", "--pilot") else 0)
+    assert listing_note(run)["complete"] is False
+    told = next(run.out.rglob("failure-*.json")).read_text(encoding="utf-8")
+    assert "the page showed no list" in told
+    # Taken out of the setting, the same run ends clean.
+    assert run(page, mode, pages=[OTHER[missing]]) == 0
+
+
+@pytest.mark.parametrize("missing", BOTH)
+def test_documents_found_on_a_page_that_shows_no_list_stay_pending(opened, run, capsys, missing):
+    page, at = two(opened)
+    assert run(page, "--discover", pages=BOTH) == 0
+    list_of, at[ADDRESS[missing]] = at[ADDRESS[missing]], NO_LIST["a message"]
+    known = json.loads((run.out / "discovery.json").read_text(encoding="utf-8"))
+    theirs = {k: v for k, v in known.items() if docs.Document.from_dict(v).listing == missing}
+    for mode in ("--resume", "--resume", "--all"):
+        # The second Resume has nothing left but what is on the missing page.
+        with pytest.raises(ListNotRead):
+            run(page, mode, pages=BOTH)
+        said = capsys.readouterr().out
+        assert says_to_take_out(missing) in said
+        assert f"{LISTED[missing]} document(s) found there earlier stay pending" in said
+        assert len(pdfs(run)) == LISTED[OTHER[missing]]
+        now = json.loads((run.out / "discovery.json").read_text(encoding="utf-8"))
+        assert {k: now[k] for k in theirs} == theirs
+        assert listing_note(run)["complete"] is False
+    at[ADDRESS[missing]] = list_of
+    assert run(page, "--all", pages=BOTH) == 0
+    assert len(pdfs(run)) == 5 and listing_note(run)["complete"] is True
+
+
+@pytest.mark.parametrize("args, pages, first", [
+    ((), BOTH, "mortgage"), (("--only", "mortgage"), BOTH, "mortgage"), (("--only", "bank"), BOTH, "bank"),
+    ((), ["mortgage"], "mortgage"), ((), ["bank"], "bank")])
+def test_a_run_none_of_whose_pages_shows_a_list_stops(opened, run, capsys, args, pages, first):
+    page, _ = two(opened, mortgage=HOME, bank=HOME)
+    for mode in ("--all", "--discover", "--pilot"):
+        with pytest.raises(ListNotRead):
+            run(page, mode, *args, pages=pages)
+        said = capsys.readouterr().out
+        assert says_to_take_out(first) in said and "document(s) listed" not in said
     with pytest.raises(SystemExit):
+        run(page, "--resume", *args, pages=pages)
+
+
+STOPS = {"a sign-in page": "<input type=password>", "a redirect to one": goes_to("/login"),
+         "a code": "<p>Enter the code we sent.</p>", "a limit in words": "<p>Too many requests</p>",
+         "a limit": (429, "text/html", b" ", {}), "a fault": (503, "text/html", b"<p>Sorry</p>", {}),
+         "no answer": (302, "text/html", b"", {"Location": "http://127.0.0.1:9/"}),
+         "two lists": bank_html(statements(2)) + page_html()}
+
+
+@pytest.mark.parametrize("shown", STOPS)
+@pytest.mark.parametrize("mode", ["--all", "--resume"])
+def test_only_a_missing_list_is_gone_on_without(opened, run, capsys, shown, mode):
+    page, at = two(opened)
+    if mode == "--resume":
+        assert run(page, "--discover", pages=BOTH) == 0
+        page.goto(site.BASE + "/OnlineBanking/summary")
+        capsys.readouterr()
+    at[ADDRESS["mortgage"]] = STOPS[shown]
+    with pytest.raises(SystemExit):
+        run(page, mode, pages=BOTH)
+    assert pdfs(run) == [] and "goes on without" not in capsys.readouterr().out
+
+
+def test_a_list_that_is_gone_after_this_run_read_it_stops_the_run(opened, run, monkeypatch, capsys):
+    page, at = two(opened)
+    take = site.download_document
+
+    def then_gone(*a, **kw):
+        got = take(*a, **kw)
+        at[ADDRESS["mortgage"]] = HOME
+        page.goto(site.BASE + "/OnlineBanking/summary")
+        return got
+    monkeypatch.setattr(site, "download_document", then_gone)
+    with pytest.raises(ListNotRead):
         run(page, "--all", pages=BOTH)
-    assert "statement_pages" in capsys.readouterr().out
+    assert len(pdfs(run)) == 1 and "goes on without" not in capsys.readouterr().out
 
 
 def test_a_page_that_asks_to_sign_in_stops(opened, run, capsys):

@@ -52,7 +52,17 @@ it is closed and never goes on in another, which may be signed in as somebody
 else. Give each person a config of their own, since a run cannot tell from
 the page who is signed in.
 
-The run stops, rather than guess, when no list shows, when the filter is not
+A run opens both pages unless `statement_pages` in config.json names one.
+When one of them opens and shows no list, as it may when you have no such
+account, the run goes on with the other, saves what it can read, and says at
+its end which page showed no list. It ends as a run that did not read the
+whole list, every time, until you take that page out of `statement_pages`.
+What was found on that page earlier and not saved yet stays pending. A page
+that answers with an error, asks you to sign in or shows a security prompt
+still stops the run. What Santander really shows somebody without a mortgage,
+or without a checking or savings account, has not been seen.
+
+The run stops, rather than guess, when no page shows a list, when the filter is not
 at All, when it cannot tell the PDF icon for certain, when a row does not
 read as expected or changes as it is pressed, when a control would submit a
 form, when a press does not begin exactly one download, or when two

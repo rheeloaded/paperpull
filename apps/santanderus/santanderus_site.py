@@ -121,6 +121,11 @@ class NotReadWhole(ListStopped):
     keeps what it read, goes on and ends as not whole."""
 
 
+class NoList(ListStopped):
+    """A statements page opened, still signed in, and showed no list, as it
+    may for somebody with no such account. A run goes on with the other."""
+
+
 class SessionExpired(ListStopped):
     """The bank shows its sign-in page."""
 
@@ -894,7 +899,8 @@ def open_list(page, kind: str, again: bool = False) -> None:
         # A page behind another tab may not draw itself until it is shown,
         # and Playwright calls every tab visible, so this is not asked first.
         page.bring_to_front()
-        page.goto(address, wait_until="domcontentloaded", timeout=45000)
+        answer = page.goto(address, wait_until="domcontentloaded", timeout=45000)
+        failed = answer is not None and answer.status >= 400
     except Exception:
         raise ListStopped("Could not open Santander's statements page.") from None
     deadline = time.monotonic() + OPEN_WAIT_MS / 1000
@@ -904,11 +910,19 @@ def open_list(page, kind: str, again: bool = False) -> None:
         if looks_signed_out(page):
             raise SessionExpired(SIGNED_OUT)
         page.wait_for_timeout(_POLL_MS)
+    if looks_signed_out(page):
+        raise SessionExpired(SIGNED_OUT)
     if detect_security_challenge(page):
         raise ListStopped("Resolve the Santander prompt in the browser, then run this again.")
-    raise ListStopped(
+    try:
+        # A list that is there and could not be told is not a missing one.
+        failed = failed or any(t["kind"] == kind and t["rows"] for t in _read(page)["tables"])
+    except Exception:
+        failed = True
+    raise (ListStopped if failed else NoList)(
         "The %s statements page opened and showed no list. If you have no such account, take "
-        "\"%s\" out of \"statement_pages\" in config.json." % (FILED_UNDER[kind].lower(), kind))
+        "\"%s\" out of \"statement_pages\" in config.json." % (FILED_UNDER[kind].lower(), kind),
+        "the page could not be read" if failed else "the page showed no list")
 
 
 def _documents(page, settle: bool = False):

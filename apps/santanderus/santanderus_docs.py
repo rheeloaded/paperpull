@@ -229,6 +229,7 @@ class App:
         self._cdp_mode = False
         self._opened = set()    # the lists this run has loaded
         self._closed = set()    # the lists none of which this run could read
+        self._missing = {}      # the stop of each page that showed no list
         self._cut_short = False # whether any list was not read whole
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
@@ -443,6 +444,23 @@ class App:
         site.open_list(page, kind, again=kind not in self._opened)
         self._opened.add(kind)
 
+    def _shows_its_list(self, page, kind: str) -> bool:
+        """Open a page before anything is taken from it, and leave out one
+        that shows no list, which the run says at its end
+        (_stop_if_cut_short). It stops at once when no other page is left."""
+        try:
+            self._open(page, kind)
+            return True
+        except site.NoList as error:
+            self._missing[kind] = error
+        if set(self._missing) == set(self._pages()):
+            raise self._missing[self._pages()[0]]
+        print(f"{site.FILED_UNDER[kind]}: the page showed no list, so the run goes on without it.")
+        self._closed.add(kind)
+        self._cut_short = True
+        self.write_failure("read the documents list", self._missing[kind].reason)
+        return False
+
     def _pages(self) -> List[str]:
         """The statements pages this run opens, --only's one or the config's."""
         known = (site.MORTGAGE, site.BANK)
@@ -490,7 +508,8 @@ class App:
             self._began_in = None if tabs.is_own(page) else page
             lists = []
             for kind in self._pages():
-                self._open(page, kind)
+                if not self._shows_its_list(page, kind):
+                    continue
                 listed = site.collect_documents(page, keep=keep, config=self.config)
                 print(f"{site.FILED_UNDER[kind]}: {len(listed)} document(s) in the dates asked for.")
                 lists.append((kind, listed))
@@ -559,6 +578,13 @@ class App:
     def _stop_if_cut_short(self) -> None:
         """A run that did not read the whole list did not finish, and must
         not read as a clean one, once it has used what came."""
+        for kind, error in self._missing.items():
+            left = sum(d.listing == kind and not (d.unlisted or d.ambiguous) and self._in_scope(d)
+                       and not self._already_done(d)
+                       for d in map(Document.from_dict, self.discovery.data.values()))
+            print(f"\n!! {error}")
+            if left:
+                print(f"   {left} document(s) found there earlier stay pending.")
         if self._cut_short:
             print("\nNot all of Santander's statements list was read, so this run stops here "
                   "rather than finish.")
@@ -867,7 +893,28 @@ class App:
         if self._say_passed_over():
             # A run of another year may have left the list noted as whole.
             listing.started(self)
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+
+        def take(left):
+            if not self.args.dry_run:
+                self._leave_out_missing(left)
+            self.process([d for d in left if d.listing not in self._missing], dry_run=self.args.dry_run)
+            if self._missing:
+                listing.started(self)       # not a list read whole any more
+                self._stop_if_cut_short()
+        listing.resume(self, docs, take)
+
+    def _leave_out_missing(self, docs: List[Document]) -> None:
+        """Open each page a Resume takes documents from, before it takes any,
+        since a stop while they are taken always ends the run. The page it
+        begins with comes last, so it is the one left open."""
+        needed = {d.listing for d in docs if not site.leaves_alone(d.title)}
+        try:
+            for kind in reversed([k for k in self._pages() if k in needed]):
+                page = self._on_its_site()
+                self.check_session(page)
+                self._shows_its_list(page, kind)
+        except site.ListStopped as error:
+            self._stop_listing(error)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.
