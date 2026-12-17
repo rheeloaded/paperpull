@@ -19,9 +19,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   statement's own PDF icon and the list's page arrows. A tab that shows a PDF
   is read and closed only when the browser says the statements page opened
   it, and a form that would go to a payment or another action is not let
-  through. With the checks added in review, mortgage documents were saved on
-  their account, and two Pilots listed all 24 checking and savings statements
-  over both pages and saved the five they took. When one of the two pages shows no list, as it may for somebody with no
+  through. With the checks added in review, all 40 documents on their account
+  were saved, 14 mortgage statements, two tax forms and 24 checking and
+  savings statements, and a second Run All skipped every one. One press had
+  stopped a run because Santander's page had only just finished its work, and
+  a press of a mortgage document now waits until the page is still. When one of the two pages shows no list, as it may for somebody with no
   such account, the run saves what the other lists and says at its end how to
   leave that page out. That part has not been seen on a real account. The
   `santander` app is still the German card.

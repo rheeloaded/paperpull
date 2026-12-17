@@ -899,20 +899,23 @@ class App:
                 self._leave_out_missing(left)
             self.process([d for d in left if d.listing not in self._missing], dry_run=self.args.dry_run)
             if self._missing:
-                listing.started(self)       # not a list read whole any more
                 self._stop_if_cut_short()
         listing.resume(self, docs, take)
 
     def _leave_out_missing(self, docs: List[Document]) -> None:
-        """Open each page a Resume takes documents from, before it takes any,
-        since a stop while they are taken always ends the run. The page it
-        begins with comes last, so it is the one left open."""
-        needed = {d.listing for d in docs if not site.leaves_alone(d.title)}
+        """Open each page with documents a Resume has left, before any of
+        them is taken or left by hand, since a stop while they are taken
+        always ends the run. The page it begins with comes last, so it is the
+        one left open."""
+        needed = {d.listing for d in docs}
         try:
             for kind in reversed([k for k in self._pages() if k in needed]):
                 page = self._on_its_site()
                 self.check_session(page)
-                self._shows_its_list(page, kind)
+                if not self._shows_its_list(page, kind):
+                    # Not a list read whole any more, also when this run is
+                    # stopped before its end.
+                    listing.started(self)
         except site.ListStopped as error:
             self._stop_listing(error)
 

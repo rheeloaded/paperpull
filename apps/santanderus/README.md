@@ -5,9 +5,9 @@ after you sign in at `rolb.santanderbank.com`. Read-only, delete-safe, and
 part of [PaperPull](../../README.md). For the German Santander 1Plus Visa
 Card, use `santander`.
 
-**Run on the contributor's own account.** Every mortgage statement and tax
-form and every checking and savings statement listed was saved, and a second
-run skipped them all. One account so far, so a login with several mortgages,
+**Run on the contributor's own account.** All 40 documents listed, 14
+mortgage statements, two tax forms and 24 checking and savings statements,
+were saved, and a second run skipped them all. One account so far, so a login with several mortgages,
 a credit card or an auto loan has not been seen. The automated tests run
 against invented pages.
 
@@ -20,7 +20,8 @@ of `"statement_pages"` in config.json. `--only mortgage` or `--only bank`
 runs one of them once.
 
 - **Mortgage.** The table headed STATUS, STATEMENT ID and STATEMENT DATE.
-  PaperPull presses a row's own ID.
+  PaperPull presses a row's own ID, once the page has been still for a
+  little over a second, or after ten seconds if it never is.
 - **Checking and savings.** The table headed DOCUMENTS, ACCOUNT, DATE SENT
   and ACTIONS, with its filter at All. PaperPull turns its pages with the
   arrow at the bottom and presses a row's own PDF icon, never the TXT one.
@@ -58,7 +59,7 @@ account, the run goes on with the other, saves what it can read, and says at
 its end which page showed no list. It ends as a run that did not read the
 whole list, every time, until you take that page out of `statement_pages`.
 What was found on that page earlier and not saved yet stays pending. A page
-that answers with an error, asks you to sign in or shows a security prompt
+that answers with an error, or whose list does, asks you to sign in or shows a security prompt
 still stops the run. What Santander really shows somebody without a mortgage,
 or without a checking or savings account, has not been seen.
 

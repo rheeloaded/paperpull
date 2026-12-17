@@ -886,15 +886,43 @@ def open_list(page, kind: str, again: bool = False) -> None:
     address. Nothing is pressed. A tab that shows it already is left as it
     is, unless `again` asks for it anew, and a signed-out one, or one with a
     code prompt, is left where it is and the run stops and says why."""
-    if which_list(page) == kind and not again:
-        return
     if looks_signed_out(page):
         raise SessionExpired(SIGNED_OUT)
     if detect_security_challenge(page):
         raise ListStopped("Resolve the Santander prompt in the browser, then run this again.")
+    if which_list(page) == kind and not again:
+        return
     address = URLS[kind]
     if not is_safe_url(address):
         raise ListStopped("The statements address is not Santander's, so it was not opened.")
+    answers = {}
+
+    def on_response(response):
+        # The page's own request for its list, by its address without the query.
+        path = response.url.split("?", 1)[0]
+        if (response.request.resource_type in ("xhr", "fetch") and is_safe_url(path)
+                and re.search(r"/statements?(/|$)", path, re.I)):
+            answers[path] = response.status
+    page.on("response", on_response)
+    try:
+        failed = _load_list(page, kind, address)
+    finally:
+        page.remove_listener("response", on_response)
+    if failed is None:
+        return
+    if failed or any(status >= 400 for status in answers.values()):
+        raise ListStopped("The %s statements page opened and its list could not be read. Look at it "
+                          "in the browser, then run this again." % FILED_UNDER[kind].lower(),
+                          "the page could not be read")
+    raise NoList(
+        "The %s statements page opened and showed no list. If you have no such account, take "
+        "\"%s\" out of \"statement_pages\" in config.json." % (FILED_UNDER[kind].lower(), kind),
+        "the page showed no list")
+
+
+def _load_list(page, kind: str, address: str) -> Optional[bool]:
+    """None once the page at `address` shows its list, or whether it failed
+    rather than show none."""
     try:
         # A page behind another tab may not draw itself until it is shown,
         # and Playwright calls every tab visible, so this is not asked first.
@@ -903,26 +931,25 @@ def open_list(page, kind: str, again: bool = False) -> None:
         failed = answer is not None and answer.status >= 400
     except Exception:
         raise ListStopped("Could not open Santander's statements page.") from None
-    deadline = time.monotonic() + OPEN_WAIT_MS / 1000
+    shown, deadline = False, time.monotonic() + OPEN_WAIT_MS / 1000
     while time.monotonic() < deadline:
-        if which_list(page) == kind:
-            return
+        shown = which_list(page) == kind
         if looks_signed_out(page):
             raise SessionExpired(SIGNED_OUT)
+        if shown:
+            break
         page.wait_for_timeout(_POLL_MS)
     if looks_signed_out(page):
         raise SessionExpired(SIGNED_OUT)
     if detect_security_challenge(page):
         raise ListStopped("Resolve the Santander prompt in the browser, then run this again.")
+    if shown:
+        return None
     try:
         # A list that is there and could not be told is not a missing one.
-        failed = failed or any(t["kind"] == kind and t["rows"] for t in _read(page)["tables"])
+        return failed or any(t["kind"] == kind and t["rows"] for t in _read(page)["tables"])
     except Exception:
-        failed = True
-    raise (ListStopped if failed else NoList)(
-        "The %s statements page opened and showed no list. If you have no such account, take "
-        "\"%s\" out of \"statement_pages\" in config.json." % (FILED_UNDER[kind].lower(), kind),
-        "the page could not be read" if failed else "the page showed no list")
+        return True
 
 
 def _documents(page, settle: bool = False):
@@ -1311,6 +1338,8 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
 # One statement's PDF
 # ---------------------------------------------------------------------------
 DOWNLOAD_WAIT_MS = 45000
+# How long a press waits for the page to be still before it is made all the same.
+STILL_WAIT_MS = 10000
 SECOND_WAIT_MS = 500
 
 
@@ -1714,9 +1743,10 @@ class _Watched:
             return self._refuse("the press would send a form to another host", url, method)
         kind, body = "", b""
         if method != "GET":
-            sent = request.get("postDataEntries") or []
             try:
-                body = b"".join(intake.decode(part.get("bytes")) for part in sent)
+                for part in request.get("postDataEntries") or []:
+                    # What the parts hold together is held to the limit.
+                    body += intake.decode(part.get("bytes"), limit=intake.DOCUMENT_BYTES - len(body))
             except Exception:
                 body = b""      # refused below, where let through it would go unread
             kind = next((v for k, v in (request.get("headers") or {}).items()
@@ -1785,14 +1815,20 @@ class _Answers:
     def _come(self, request) -> None:
         self.came[request] = _now()
 
-    def may_be_earlier(self, at: float) -> bool:
+    def still(self) -> bool:
+        """Whether a press now would not be taken for one that came right
+        after such an answer. A little over the second may_be_earlier looks
+        back, since it takes the press for no later than it was."""
+        return not self.may_be_earlier(_now(), 1.3)
+
+    def may_be_earlier(self, at: float, before: float = 1) -> bool:
         """Whether a file made since the press at `at` may hold what was asked
         for before it, as any data does that was still on its way then. What
         came in the second before the press counts, as a script may still be
         at it."""
         for request, came in self.came.items():
             if (request.resource_type not in ("xhr", "fetch") or not is_safe_url(request.url)
-                    or came < at - 1 or self.asked.get(request, float("-inf")) >= at):
+                    or came < at - before or self.asked.get(request, float("-inf")) >= at):
                 continue
             try:
                 said = request.response()
@@ -1836,14 +1872,38 @@ def download_document(page, title, date, path, *, document_id="",
         own = again
         return own.control
 
+    def still() -> bool:
+        """Whether the page is done with its work. "In progress..." goes as
+        the answer it waited for comes, and a press right then could not tell
+        a file a script makes of that answer from the statement's. A bank
+        statement's PDF is told by its tab."""
+        return not document_id or (answers.still() and pressing.look(
+            page, own.control, own.css).get("state") != "covered")
+
+    def once_still(find):
+        """`find`, its control found again after any wait for the page to be
+        still. Past STILL_WAIT_MS it is pressed all the same, since a file
+        with an address is told by its own load, and any other is judged as
+        ever and not saved when it may be an earlier one."""
+        deadline = time.monotonic() + STILL_WAIT_MS / 1000
+        while True:
+            while not still() and time.monotonic() < deadline:
+                page.wait_for_timeout(_POLL_MS)
+            found = find()
+            if found is None or time.monotonic() >= deadline or still():
+                return found
+
     # A mortgage's download may begin in a tab of its own, so that is let load.
     watched = _Watched(page, "save the statement", own=lambda: own, take=not document_id)
     try:
         page.on("download", on_download)
         try:
             with _Answers(page) as answers, watched:
+                again = watched.until_ended(find)
+                if not still() and once_still(again) is None:
+                    return None
                 try:
-                    pressing.click_when_clear(page, own.control, watched.until_ended(find), css=own.css, what=own.what,
+                    pressing.click_when_clear(page, own.control, lambda: once_still(again), css=own.css, what=own.what,
                                               words=words_for("Santander Bank"),
                                               step="save the statement", limit_ms=LOADING_MS)
                 except pressing.TurnedOff:

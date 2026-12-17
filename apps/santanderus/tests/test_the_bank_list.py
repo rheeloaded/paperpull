@@ -1,6 +1,7 @@
 """Santander Bank's checking and savings statements, twenty a page with two
 icons a row, in a real offline Chromium. Invented statements only."""
 import ast
+import base64
 import http.server
 import itertools
 import json
@@ -831,6 +832,22 @@ def test_a_form_too_large_to_read_is_not_sent(opened, tmp_path, monkeypatch):
     assert not [s for s in page.context.sent if s[0] == "POST"]
 
 
+@pytest.mark.parametrize("limit, read", [(7, True), (6, False)])
+def test_the_parts_of_a_form_are_held_to_the_limit_together(monkeypatch, limit, read):
+    monkeypatch.setattr(intake, "DOCUMENT_BYTES", limit)
+    watched = site._Watched(None, "save the statement", take=True)
+    watched.mine, watched.children = "the list", {"its tab"}
+    monkeypatch.setattr(watched, "_tabs", lambda: [
+        {"targetId": "its tab", "openerId": "the list", "url": "about:blank"}])
+    parts = [{"bytes": base64.b64encode(part).decode()} for part in (b"a=1", b"&b=2")]
+    _, kept = watched._may_load({"frameId": "its tab", "requestId": "1", "request": {
+        "url": site.BASE + "/pdf", "method": "POST", "headers": {}, "hasPostData": True,
+        "postDataEntries": parts}}, 0)
+    assert bool(kept) is read
+    assert [r["reason"] for r in watched.refused] == [] if read else [
+        "what the press would send could not be read"]
+
+
 def test_a_tab_the_page_opens_before_the_press_is_not_the_statements(opened, tmp_path, monkeypatch):
     """While the press waits for a cover to go."""
     monkeypatch.setattr(site, "DOWNLOAD_WAIT_MS", 1500)
@@ -1001,6 +1018,9 @@ def test_the_browsers_own_session_is_let_go_when_a_press_fails(real, tmp_path, m
     assert real.loads_as_usual() and len(real.context.pages) == 2
 
 
+COVER = ("const d = document.createElement('div'); d.setAttribute('role', 'status');"
+         " d.textContent = 'In progress...'; d.className = 'cover';"
+         " d.style = 'position:fixed;inset:0;background:#fffa'; document.body.append(d);")
 FILES = {
     "a link": "const a = document.createElement('a'); a.href = '%s'; a.download = 's.pdf';"
               " HTMLAnchorElement.prototype.click.call(a);",
@@ -1091,6 +1111,57 @@ def test_a_mortgage_download_asked_for_by_the_press_is_saved(real, tmp_path, how
     assert press_a_mortgage(real, out, "" if how == "a script" else "fetch('/data?wait=1.2');",
                             FILES.get(how, "location.href = '%s';") % "/wait=1.5/file/900000002")
     assert b"statement 900000002" in out.read_bytes()
+
+
+def press_as_the_page_works(real, out, monkeypatch, how, work):
+    """Press a mortgage statement while `work` goes on, which the page begins
+    once the press is watched."""
+    enter = site._Watched.__enter__
+
+    def begins(self):
+        entered = enter(self)
+        real.evaluate("() => { %s }" % work)
+        real.wait_for_timeout(300)
+        return entered
+    monkeypatch.setattr(site._Watched, "__enter__", begins)
+    return press_a_mortgage(real, out, "", FILES[how] % "/file/900000002")
+
+
+WORK = {"an answer just before": "fetch('/data');",
+        "a cover that goes as it comes": COVER + " fetch('/data?wait=1').then(r => r.text()).then(() => d.remove());",
+        "a cover that goes before more": COVER + " setTimeout(() => { d.remove(); fetch('/data'); }, 900);"}
+
+
+@pytest.mark.parametrize("work", WORK)
+def test_a_press_waits_until_the_page_has_its_answers(real, tmp_path, monkeypatch, work):
+    """A file a script makes cannot be told from an answer that came right
+    before the press, so the press waits a little after one (#354)."""
+    out = tmp_path / "s.pdf"
+    assert press_as_the_page_works(real, out, monkeypatch, "a script", WORK[work]).ok
+    assert b"statement 900000002" in out.read_bytes() and clicks(real) == ["900000002"]
+
+
+@pytest.mark.parametrize("cover", ["", COVER])
+def test_the_control_is_checked_again_after_the_wait(real, tmp_path, monkeypatch, cover):
+    """The answer it waits for may draw the list anew."""
+    work = cover + ("fetch('/data').then(r => r.text()).then(() => setTimeout(() => {"
+                    " const a = document.querySelector('[data-id=\"900000002\"]');"
+                    " a.dataset.id = a.textContent = '900000009'; %s }, 400));" % ("d.remove();" if cover else ""))
+    with pytest.raises(site.ListStopped):
+        press_as_the_page_works(real, tmp_path / "s.pdf", monkeypatch, "a script", work)
+    assert clicks(real) == [] and not (tmp_path / "s.pdf").exists()
+
+
+@pytest.mark.parametrize("how", ["a link", "a script"])
+def test_a_page_that_is_never_still_is_pressed_and_judged_as_ever(real, tmp_path, monkeypatch, how):
+    monkeypatch.setattr(site, "STILL_WAIT_MS", 1500)
+    out, polls = tmp_path / "s.pdf", "setInterval(() => fetch('/data'), 250);"
+    if how == "a link":     # told by its own load
+        assert press_as_the_page_works(real, out, monkeypatch, how, polls).ok
+        return
+    with pytest.raises(pressing.NoAnswer) as stop:
+        press_as_the_page_works(real, out, monkeypatch, how, polls)
+    assert stop.value.reason == "a download could not be matched to the press" and not out.exists()
 
 
 @pytest.mark.parametrize("how", FILES)
@@ -1585,11 +1656,6 @@ def test_a_tab_of_another_site_is_refused_and_named(opened, tmp_path):
     assert not (tmp_path / "s.pdf").exists()
 
 
-COVER = ("const d = document.createElement('div'); d.setAttribute('role', 'status');"
-         " d.textContent = 'In progress...'; d.className = 'cover';"
-         " d.style = 'position:fixed;inset:0;background:#fffa'; document.body.append(d);")
-
-
 def test_a_press_waits_for_the_page_to_finish_its_work(opened, tmp_path):
     """Santander lays "In progress..." over everything while it works."""
     page = opened(bank_html())
@@ -1957,6 +2023,53 @@ def test_only_a_missing_list_is_gone_on_without(opened, run, capsys, shown, mode
     with pytest.raises(SystemExit):
         run(page, mode, pages=BOTH)
     assert pdfs(run) == [] and "goes on without" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", BOTH)
+@pytest.mark.parametrize("dry", [False, True])
+def test_a_resume_stopped_after_it_missed_a_page_is_not_complete(opened, run, monkeypatch, missing, dry):
+    page, at = two(opened)
+    assert run(page, "--discover", pages=BOTH) == 0
+    at[ADDRESS[missing]] = NO_LIST["a message"]
+
+    def stopped(*a, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(site, "download_document", stopped)
+    assert run(page, "--resume", *["--dry-run"] * dry, pages=BOTH) == (0 if dry else 130)
+    assert listing_note(run)["complete"] is dry
+
+
+@pytest.mark.parametrize("status", ["Payment Notice", "<i></i>"])
+def test_a_document_left_by_hand_waits_for_its_page_too(opened, run, capsys, status):
+    page, at = two(opened, mortgage=page_html(rows=[(status, "900000004", "Dec 1, 2026")]))
+    assert run(page, "--discover", pages=BOTH) == 0
+    at[ADDRESS["mortgage"]] = NO_LIST["a message"]
+    with pytest.raises(ListNotRead):
+        run(page, "--resume", pages=BOTH)
+    assert "1 document(s) found there earlier stay pending" in capsys.readouterr().out
+    done = json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
+    assert len(done) == 2 and not [k for k in done if "900000004" in k]
+
+
+@pytest.mark.parametrize("asked, could", [("/api/v1/mortgages/1/statements", False),
+                                          ("/api/v1/mortgages/1/statements/", False),
+                                          ("/assets/icons/estatement.svg", True)])
+def test_a_list_whose_own_answer_is_an_error_is_not_a_missing_one(opened, run, capsys, asked, could):
+    page, at = two(opened, mortgage=page_html(rows=[]) + "<script>fetch('%s')</script>" % asked)
+    at[asked] = (500, "application/json", b"{}", {})
+    with pytest.raises(ListNotRead):
+        run(page, "--all", pages=BOTH)
+    said = capsys.readouterr().out
+    assert (says_to_take_out("mortgage") in said) is could
+    assert ("could not be read" in said) is not could and len(pdfs(run)) == (2 if could else 0)
+
+
+def test_a_prompt_beside_the_list_stops_before_it_is_read(opened, run, capsys):
+    page, _ = two(opened, mortgage=page_html(extra="<p>Enter the code we sent you.</p>"))
+    with pytest.raises(ListNotRead):
+        run(page, "--discover", pages=BOTH)
+    said = capsys.readouterr().out
+    assert "Resolve the Santander prompt" in said and "document(s)" not in said
 
 
 def test_a_list_that_is_gone_after_this_run_read_it_stops_the_run(opened, run, monkeypatch, capsys):
