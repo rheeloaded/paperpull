@@ -85,7 +85,8 @@ def browser():
             # PP_CHANNEL=chromium runs them in the whole browser, whose PDF
             # viewer shows a PDF where the headless one downloads it.
             chromium = pw.chromium.launch(channel=os.environ.get("PP_CHANNEL"), args=[
-                "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"])
+                "--disable-background-networking",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
         except Error as exc:
             if "Executable doesn't exist" in str(exc):
                 pytest.skip("Playwright Chromium is not installed")
@@ -546,6 +547,27 @@ def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, 
 def test_what_is_no_choice_of_a_loan(opened, extra):
     listed = site.collect_documents(opened(page_html(extra=extra)))
     assert len(listed) == 3 and not listed.unread
+
+
+def test_nothing_is_read_of_a_field_on_a_page_without_the_list(opened):
+    """A sign-in page in another tab is looked at too, to choose a tab."""
+    page = opened("<label>User <input role=combobox></label><input aria-haspopup=listbox>")
+    page.evaluate("""() => { for (const i of document.querySelectorAll('input'))
+      Object.defineProperty(i, 'value', {get() { window.was_read = true; return 'Loan *1111'; }}); }""")
+    assert not site.shows_statements(page)
+    assert page.evaluate("window.was_read") is None
+
+
+def test_a_download_the_page_began_before_the_press_is_not_the_statements(opened, tmp_path):
+    page, out = opened(), tmp_path / "s.pdf"
+    page.evaluate("""() => { const d = document.createElement('div');
+      d.style = 'position:fixed;inset:0;background:#fffa'; d.textContent = 'In progress...';
+      document.body.append(d); window.deliver = () => {};
+      setTimeout(() => { location.href = 'https://apiint.santanderbank.com/f/9'; }, 600);
+      setTimeout(() => d.remove(), 1800); }""")
+    with pytest.raises(pressing.NoAnswer) as stop:
+        take(page, out)
+    assert stop.value.facts["downloads"] == 0 and not out.exists()
 
 
 def test_a_statement_taken_away_or_renamed_does_not_block_the_rest(opened, run):

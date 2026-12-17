@@ -1,9 +1,12 @@
 """Santander Bank's checking and savings statements, twenty a page with two
 icons a row, in a real offline Chromium. Invented statements only."""
 import ast
+import http.server
+import itertools
 import json
 import re
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -177,6 +180,67 @@ def test_a_next_of_something_else_below_the_list_is_not_pressed(opened, step):
     page.evaluate("f => { document.querySelector('.foot').outerHTML = f; }", step)
     assert site.collect_documents(page).unread
     assert page.evaluate("window.clicks") == []
+
+
+@pytest.mark.parametrize("foot", [
+    "<img src='/img/approve-arrow-right.svg' width=9 height=9>",
+    "<a href='#' class='btnConfirm'><i class='icon-chevron-right'> </i></a>",
+    "<a href='#' id='submitNext' aria-label='Next page'>&gt;</a>",
+    "<nav class='pagination'><a href='#' class='pay' aria-label='Next page'>&gt;</a></nav>",
+    "<div><a href='#'>&gt;</a><a href='#'>Contact us</a></div>",
+    "<div>Accept the new terms <a href='#'>&gt;</a></div>"])
+def test_an_arrow_that_names_an_action_or_stands_with_one_is_not_pressed(opened, foot):
+    page = opened(bank_html(statements(20)))
+    page.evaluate("f => { document.querySelector('.foot').outerHTML = f; }", foot)
+    assert site.collect_documents(page).unread
+    assert page.evaluate("window.clicks") == []
+
+
+def test_one_arrow_alone_that_is_an_image_turns_the_page(opened):
+    page = opened(bank_html(statements(21)).replace(
+        '<div class="foot">', '<div class="foot" hidden></div><img data-turn="1" '
+        'src="/img/arrow-right.svg" width="9" height="9"><div hidden>'))
+    listed = site.collect_documents(page)
+    assert len(listed) == 21 and not listed.unread
+
+
+@pytest.mark.parametrize("pager, whole", [
+    ("<a href='#'>1</a> <a href='#'>2</a>", False),
+    ("<a href='/list?page=1'>1</a> <a href='/list?page=2'>2</a>", False),
+    ("<b aria-current=page>1</b> <a href='#'>2</a>", False),
+    ("<a href='#'><i class='glyph'>*</i></a>", False),
+    ("<a href='#'>1</a> <b class=active>2</b>", False),
+    ("<a href='#' class=active>1</a>", True)])
+def test_a_pager_by_numbers_or_not_understood_is_not_called_whole(opened, pager, whole):
+    page = opened(bank_html(statements(7)))
+    page.evaluate("f => { document.querySelector('.foot').outerHTML = `<div class=pagination>${f}</div>`; }",
+                  pager)
+    listed = site.collect_documents(page)
+    assert len(listed) == 7 and (listed.unread is None) is whole
+
+
+@pytest.mark.parametrize("pick, whole", [
+    ("<div role=combobox tabindex=0>SIMPLY RIGHT CHECKING - *4821</div>", False),
+    ("<label>Account <input role=combobox value='Everyday'></label>", False),
+    ("<button aria-haspopup=listbox>Savings</button>", False),
+    ("<button aria-haspopup=listbox>Current month</button>", False),
+    ("<label><input type=radio name=a checked>Checking</label>", False),
+    ("<label><input type=checkbox>Savings</label>", False),
+    ("<select><option>Checking *4821</option><option>Savings *1111</option></select>", False),
+    ("<div role=combobox aria-label=Account>All</div>", True),
+    ("<label>Account <input role=combobox value='All accounts'></label>", True),
+    ("<button aria-haspopup=listbox>20</button>", True),
+    ("<label><input type=radio name=a checked>All accounts</label>", True)])
+def test_a_filter_of_any_kind_is_not_the_whole_list(opened, pick, whole):
+    listed = site.collect_documents(opened(bank_html(statements(7), extra=pick)))
+    assert len(listed) == 7 and (listed.unread is None) is whole
+
+
+def test_a_list_drawn_anew_as_it_is_asked_for_is_still_the_banks(opened, monkeypatch):
+    page, asked = opened(bank_html(statements(21))), []
+    real = site.which_list
+    monkeypatch.setattr(site, "which_list", lambda p: real(p) if asked else asked.append(1) or "")
+    assert len(site.collect_documents(page)) == 21
 
 
 def test_an_arrow_that_leads_to_another_site_loads_nothing_there(opened):
@@ -428,6 +492,146 @@ def test_a_form_to_an_action_or_another_host_is_not_sent(opened, tmp_path, addre
     assert not [s for s in page.context.sent if s[0] == "POST"]
 
 
+@pytest.mark.parametrize("address, field", [
+    ("/OnlineBanking/?action=confirmTransfer", "x"), ("/OnlineBanking/?submit=", "x"),
+    ("/OnlineBanking/", "transferAmount"), ("/OnlineBanking/", "password")])
+@pytest.mark.parametrize("kind", ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"])
+def test_a_form_whose_query_or_fields_name_an_action_is_not_sent(opened, tmp_path, address, field, kind):
+    page = opened(bank_html(statements(2)))
+    page.evaluate("k => { window.deliver = () => { %s }; }" % (SENT % address).replace(
+        "name=word", "name=" + field).replace("f.submit();", "f.enctype = k; f.submit();"), kind)
+    stop = press_the_first(page, tmp_path / "s.pdf")
+    assert stop.reason == "the press would send a form to an action"
+    assert not [s for s in page.context.sent if s[0] == "POST"]
+
+
+def test_a_tab_the_page_opens_before_the_press_is_not_the_statements(opened, tmp_path, monkeypatch):
+    """While the press waits for a cover to go."""
+    monkeypatch.setattr(site, "DOWNLOAD_WAIT_MS", 1500)
+    page = opened(bank_html(statements(2)))
+    page.evaluate("() => { window.deliver = () => {}; %s"
+                  " setTimeout(() => window.open('/pdf/9'), 600); setTimeout(() => d.remove(), 1800); }"
+                  % COVER)
+    facts = press_the_first(page, tmp_path / "s.pdf").facts
+    assert clicks(page) == ["0"] and facts["method"] == ""
+
+
+def failing(page, monkeypatch, method, times=99):
+    """The browser's answer to one of the app's commands is an error."""
+    shared, left = page.context.browser.new_browser_cdp_session(), [times]
+    real = shared.send
+
+    def send(name, params=None):
+        if name == method and left[0] and shared.app:
+            left[0] -= 1
+            raise RuntimeError("no answer")
+        return real(name, params)
+    monkeypatch.setattr(shared, "send", send)
+
+
+def test_a_request_whose_cancel_failed_is_not_made_again(opened, tmp_path, monkeypatch):
+    monkeypatch.setattr(site, "_ask", lambda *a: pytest.fail("the form was sent again"))
+    page = opened(bank_html(statements(2)))
+    page.evaluate("() => { window.deliver = () => { %s }; }" % (SENT % "/once/post/0"))
+    failing(page, monkeypatch, "Fetch.failRequest")
+    assert press_the_first(page, tmp_path / "s.pdf").reason == "a new tab could not be canceled"
+
+
+def test_a_load_that_could_not_go_on_is_let_go_once_more(opened, monkeypatch):
+    page = opened(bank_html(statements(2)), at={"/other": "<h1>Other</h1>"})
+    failing(page, monkeypatch, "Fetch.continueRequest", times=1)
+    with site._Watched(page, "save the statement"):
+        theirs = page.context.new_page()
+        theirs.goto("https://rolb.santanderbank.com/other", timeout=4000)
+    assert theirs.locator("h1").inner_text() == "Other"
+
+
+def test_a_watch_that_cannot_be_ended_stops_the_run(opened, tmp_path, monkeypatch):
+    page = opened(bank_html(statements(2)))
+    page.evaluate("f => { window.deliver = eval(f); }", WAYS["an address in a new tab"])
+
+    def stuck():
+        raise RuntimeError("no answer")
+    monkeypatch.setattr(page.context.browser.new_browser_cdp_session(), "detach", stuck)
+    assert press_the_first(page, tmp_path / "s.pdf").reason == "the browser could not be let go"
+
+
+def test_no_tab_waits_while_the_pdf_is_asked_for_and_written(opened, tmp_path, monkeypatch):
+    page, held = opened(bank_html(statements(2))), []
+    page.evaluate("f => { window.deliver = eval(f); }", WAYS["an address in a new tab"])
+    shared, ask, write = (page.context.browser.new_browser_cdp_session(), site._ask,
+                          site.shared_folder.write_bytes)
+    monkeypatch.setattr(site, "_ask", lambda *a: held.append(shared.app) or ask(*a))
+    monkeypatch.setattr(site.shared_folder, "write_bytes",
+                        lambda *a: held.append(shared.app) or write(*a))
+    assert site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
+                                  listed_account=ACCOUNT)
+    assert held == [None, None]
+
+
+@pytest.fixture
+def real(browser, monkeypatch):
+    """The bank list from a server on this machine, with the browser's own
+    session and nothing of it replaced."""
+    class Pages(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            pdf = "/pdf/" in self.path
+            body = pdf_of(self.path.rsplit("/", 1)[-1]) if pdf else bank_html(statements(2)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf" if pdf else "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d" % server.server_port
+    monkeypatch.setattr(site, "BASE", base)
+    monkeypatch.setattr(site, "is_safe_url", lambda url: (url or "").startswith(base + "/"))
+    context = browser.new_context(accept_downloads=True)
+    page, theirs = context.new_page(), context.new_page()
+    page.goto(base + "/list")
+    page.evaluate("() => { window.deliver = n => { window.open('/pdf/' + n); }; }")
+
+    def loads_as_usual():
+        """Another tab, old or new, is answered with nothing of the app's running."""
+        theirs.goto(base + "/other", timeout=4000)
+        tab = context.new_page()
+        tab.goto(base + "/another", timeout=4000)
+        tab.close()
+        return True
+    page.loads_as_usual = loads_as_usual
+    yield page
+    context.close()
+    server.shutdown()
+
+
+def test_the_browsers_own_session_is_let_go_after_a_press(real, tmp_path):
+    out = tmp_path / "s.pdf"
+    assert site.download_document(real, "DD Combined Statement", "2026-12-01", out,
+                                  listed_account=ACCOUNT)
+    assert b"statement 0" in out.read_bytes() and real.loads_as_usual()
+    assert len(real.context.pages) == 2
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_the_browsers_own_session_is_let_go_when_a_press_fails(real, tmp_path, monkeypatch, after):
+    press = pressing.click_when_clear
+
+    def breaks(*args, **kwargs):
+        if after:
+            press(*args, **kwargs)
+        raise RuntimeError("something else")
+    monkeypatch.setattr(pressing, "click_when_clear", breaks)
+    with pytest.raises(RuntimeError, match="something else"):
+        site.download_document(real, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
+                               listed_account=ACCOUNT)
+    assert real.loads_as_usual() and len(real.context.pages) == 2
+
+
 def test_a_form_the_statements_tab_itself_would_send_is_held_to_the_same(opened, tmp_path):
     page = opened(bank_html(statements(2)))
     page.evaluate("() => { window.deliver = () => { %s }; }" % (
@@ -493,6 +697,36 @@ def test_a_list_that_moves_before_the_press_files_no_other_accounts_pdf(
     assert page.evaluate("window.clicks") == []      # the press never reached the page
 
 
+@pytest.mark.parametrize("change", [
+    "r.cells[2].innerHTML = '<span hidden>SIMPLY RIGHT CHECKING - *4821</span><span>SAVINGS - *1</span>'",
+    "r.cells[0].firstChild.setAttribute('aria-label', 'Payment Notice status off')",
+    "const f = document.createElement('form'); r.querySelector('.pdf').after(f);"
+    " r.querySelector('.pdf').setAttribute('href', 'javascript:document.forms[0].submit()')"])
+def test_a_row_that_shows_or_does_something_else_by_the_press_is_not_pressed(
+        opened, tmp_path, monkeypatch, change):
+    """With every word it held still in the page's source."""
+    page, real = opened(bank_html(statements(2)).replace(
+        "<td>${r[1]}</td>", "<td><span>${r[1]}</span><span hidden>SAVINGS - *1</span></td>")), pressing.click_when_clear
+    if "cells[2]" in change:
+        change = ("const [a, b] = r.cells[2].children; a.hidden = true; b.hidden = false")
+
+    def press(page, *args, **kwargs):
+        page.evaluate("() => { const r = document.querySelector('tbody tr'); %s; }" % change)
+        return real(page, *args, **kwargs)
+    monkeypatch.setattr(pressing, "click_when_clear", press)
+    assert press_the_first(page, tmp_path / "s.pdf").reason == "the row changed as it was pressed"
+    assert clicks(page) == []
+
+
+def test_one_icon_turned_off_leaves_the_other_rows(opened, run):
+    page = opened(bank_html(statements(3)).replace("draw();\ndocument", "draw();"
+                  " document.querySelector('tr[data-n=\"1\"] .pdf').setAttribute('aria-disabled', 'true');\ndocument"))
+    run(page, "--all")
+    assert clicks(page) == ["0", "2"]
+    records = json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
+    assert sorted(r["state"] for r in records.values()) == ["Completed", "Completed", "Failed"]
+
+
 LONG = ["SANTANDER PREMIER PLUS MONEY MARKET SAVINGS %s - *4821" % word for word in ("FIRST", "SECOND")]
 
 
@@ -527,6 +761,37 @@ def test_a_statement_saved_under_an_older_key_is_not_saved_again(opened, run, ac
     assert run(page, "--all") == 0
     assert clicks(page) == ["0"]
     assert old not in json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
+
+
+def saved(account, **more):
+    return dict(docs.Document(title="T", date="2026-12-01", listed_account=account).to_dict(),
+                downloaded_ok=True, pdf_filename=account, **more)
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations([
+    "Savings 5%", "Savings 5%25", "Savings 5%2525"])))
+def test_a_chain_of_keys_keeps_every_record(order):
+    """One account's new key is the next one's old key."""
+    records = {"2026-12-01:T:%s:" % a: saved(a) for a in order}
+    assert docs.move_cut_keys(records) == 3
+    assert {k: r["listed_account"] for k, r in records.items()} == {
+        docs.Document.from_dict(saved(a)).key: a for a in order}
+
+
+def test_two_records_that_swap_keys_are_both_kept(monkeypatch):
+    other = {"a": "b", "b": "a"}
+    monkeypatch.setattr(docs.Document, "key", property(lambda d: other[d.listed_account]))
+    monkeypatch.setattr(docs.Document, "old_keys", property(lambda d: {d.listed_account}))
+    records = {"a": saved("a"), "b": saved("b")}
+    docs.move_cut_keys(records)
+    assert {k: r["listed_account"] for k, r in records.items()} == {"b": "a", "a": "b"}
+
+
+def test_a_record_another_one_stands_in_the_way_of_stays_where_it_is():
+    new = docs.Document.from_dict(saved("A/B")).key
+    records = {"2026-12-01:T:AB:": saved("A/B"), new: saved("something else")}
+    docs.move_cut_keys(records)
+    assert len(records) == 2
 
 
 def test_a_record_of_another_account_is_never_dropped():
@@ -723,6 +988,17 @@ def test_one_page_alone_does_not_clear_a_stopped_run(opened, run, capsys):
     assert listing_note(run)["complete"] is True
     assert run(page, "--discover", "--only", "bank", pages=BOTH) == 0
     assert listing_note(run)["complete"] is True
+
+
+def test_one_page_alone_keeps_the_time_the_whole_list_was_read(opened, run):
+    page = both(opened)
+    assert run(page, "--discover", pages=BOTH) == 0
+    path = next(run.out.rglob("last-listing.json"))
+    note = dict(json.loads(path.read_text(encoding="utf-8")), whole_at="2026-01-02T03:04:05")
+    path.write_text(json.dumps(note), encoding="utf-8")
+    assert run(page, "--discover", "--only", "bank", pages=BOTH) == 0
+    note = listing_note(run)
+    assert note["complete"] is True and note["whole_at"] == "2026-01-02T03:04:05"
 
 
 def test_a_list_left_out_does_not_stop_the_other(opened, run):
