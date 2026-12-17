@@ -1109,7 +1109,7 @@ def press_a_mortgage(real, out, first, then):
 def test_a_mortgage_download_asked_for_by_the_press_is_saved(real, tmp_path, how):
     """Slow, and for an address with other data of the page's on its way."""
     out = tmp_path / "s.pdf"
-    assert press_a_mortgage(real, out, "" if how == "a script" else "fetch('/data?wait=1.2');",
+    assert press_a_mortgage(real, out, "" if how == "a script" else "fetch('/data?wait=2');",
                             FILES.get(how, "location.href = '%s';") % "/wait=1.5/file/900000002")
     assert b"statement 900000002" in out.read_bytes()
 
@@ -1209,7 +1209,7 @@ def test_a_download_asked_for_before_the_press_is_not_saved_as_it(real, tmp_path
 def test_a_scripts_file_beside_data_asked_for_before_the_press_is_not_saved(real, tmp_path):
     out = tmp_path / "s.pdf"
     with pytest.raises(pressing.NoAnswer) as stop:
-        press_a_mortgage(real, out, "fetch('/data?wait=1.2');",
+        press_a_mortgage(real, out, "fetch('/data?wait=2');",
                          FILES["a script"] % "/wait=1.5/file/900000002")
     assert stop.value.reason == "a download could not be matched to the press" and not out.exists()
 
