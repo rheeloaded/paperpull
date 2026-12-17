@@ -440,13 +440,19 @@ def test_a_code_field_that_comes_and_goes_in_a_shadow_root_is_seen(context, bodi
     assert bodies_read == []
 
 
-def test_a_field_that_becomes_one_for_a_code_is_seen(context, bodies_read):
+@pytest.mark.parametrize("change", [
+    "document.getElementById('step').setAttribute('aria-label', 'One-time code')",
+    "document.getElementById('says').firstChild.data = 'One-time code'"])
+def test_a_field_that_becomes_one_for_a_code_is_seen(context, bodies_read, change):
     page, rec = _start(context)
-    page.evaluate("""() => { const f = document.createElement('input'); f.id = 'pin';
-      document.body.append(f); f.focus(); }""")
-    page.evaluate("document.getElementById('pin').setAttribute('aria-label', 'One-time code')")
+    page.evaluate("""() => { document.body.insertAdjacentHTML('beforeend',
+      '<label for=step id=says>Email address</label><input id=step>');
+      document.getElementById('step').focus(); }""")
     page.wait_for_timeout(150)
-    page.evaluate("document.getElementById('pin').remove(); send('/api/session')")
+    assert not rec._sign_in_seen
+    page.evaluate(change)
+    page.wait_for_timeout(150)
+    page.evaluate("document.getElementById('step').remove(); send('/api/session')")
     page.wait_for_timeout(300)
     _unread(rec.stop())
     assert bodies_read == []

@@ -621,7 +621,7 @@ _CAPTURE_JS = r"""
   };
   let watch = null;
   const notice = (root) => {
-    if (watch) watch.observe(root, { subtree: true, childList: true,
+    if (watch) watch.observe(root, { subtree: true, childList: true, characterData: true,
       attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open",
         "autocomplete", "name", "id", "placeholder", "aria-label", "aria-labelledby"] });
   };
