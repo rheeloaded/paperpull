@@ -86,11 +86,14 @@ The `.gitignore` already blocks all of the following. Do not override it.
     them when it would submit a form. The PDF icon opens a new tab at
     Santander's own hosts. That tab's first request is canceled and made
     once from the statements page, with no redirect followed, and the tab
-    is closed. It is read only when the browser names the statements tab as
-    the one that opened it. What any other tab sends is never read, and no
-    other tab is closed. While a press is made, the statements tab and a tab
-    it opens load no page of another site, and a PDF from any other host is
-    refused.
+    is closed. It is read only when the browser's own ids say that the one
+    new tab the statements tab opened is making it. What any other tab
+    sends is passed on without being looked at, and no other tab is closed.
+    A request that is a form is made again only to the statements host, and
+    none is let through to an address that names an action, such as a
+    payment or a sign-in. While a press is made, page arrows included, the
+    statements tab and a tab it opens load no page of another site, a
+    redirect's included, and a PDF from any other host is refused.
     Republic Services presses only an invoice's own link, whose whole
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of

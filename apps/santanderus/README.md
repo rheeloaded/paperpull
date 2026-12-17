@@ -28,13 +28,17 @@ runs one of them once.
   tab's request, asks for the same address once from the list, and closes
   the tab, so each statement shows as a tab that opens and closes again.
   Only a tab the browser says the statements page opened is read or closed.
-  Your other tabs are let alone.
+  Your other tabs are let alone. A request that would send a form to an
+  address that names an action, a payment say, is not let through.
   The date in a file's name is the DATE SENT. A combined statement holds
   both accounts in one PDF, so they are filed together, as Checking and
   Savings.
 
 A download is kept only when it comes from Santander. The session seems to
-belong to the tab you signed in with, so keep that tab open.
+belong to the tab you signed in with, so keep that tab open. A run stops when
+it is closed and never goes on in another, which may be signed in as somebody
+else. Give each person a config of their own, since a run cannot tell from
+the page who is signed in.
 
 The run stops, rather than guess, when no list shows, when the filter is not
 at All, when it cannot tell the PDF icon for certain, when a row does not
@@ -43,15 +47,17 @@ form, or when a press does not begin exactly one download.
 
 When only a part of the list cannot be read, the run saves the rest and says
 at its end that the list was not read whole. That is so when it cannot tell
-the page arrow for certain, when the list's own count says there is another
-page, and when the mortgage page has a control that chooses what it lists,
-one of several loans say. The mortgage documents are then left out, since a
-row does not say which loan it belongs to. `--only` reads one page, so it
-does not clear the note of an earlier run that stopped.
+the page arrow for certain, when the list's own count says there are other
+statements, when a show-more control stands by the list, and when the
+mortgage page has a control that chooses what it lists, one of several loans
+say. The mortgage documents are then left out, since a row does not say which
+loan it belongs to. `--only` reads one page, so it does not clear the note of
+an earlier run that stopped.
 
 A statement Santander has taken off its list before it was saved is
-forgotten the next time the list is read whole. A document that is not a statement or a tax form is left for you
-to download by hand, and each run says so. Downloading may mark a document
+forgotten the next time the list is read whole. A document that is not a
+statement or a tax form is left for you to download by hand, and each run
+says so. Downloading may mark a document
 read at the bank.
 
 ## Running it
