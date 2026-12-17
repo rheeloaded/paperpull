@@ -550,7 +550,7 @@ _CAPTURE_JS = r"""
     "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|country|area.?code|" +
     "swift|(^|[^a-z])bic|sort.?code|bank.?code|branch|invite|product|item|model|tax");
   // One that is nothing else, whatever it is said to be for.
-  const SURE = new RegExp("(one.?time|einmal)([ -][a-z]+)?[ -]?" +
+  const SURE = new RegExp("(one.?time|einmal)((?!promo|coupon|voucher|gift|discount).){0,40}?" +
     "(codes?|pass(code|word|wort)?|pin)([^a-z]|$)|sms.?(code|tan)([^a-z]|$)|usage unique");
   const says = (rule, text) => {
     const t = text.replace(/\s+/g, " ").toLowerCase();
@@ -569,6 +569,7 @@ _CAPTURE_JS = r"""
     if (type === "password") return true;
     if (["text", "tel", "number"].indexOf(type) < 0) return false;
     if (/one-time-code/i.test(el.getAttribute("autocomplete") || "")) return true;
+    if (/(^| )cc-/i.test(el.getAttribute("autocomplete") || "")) return false;
     // A box for each character of a code, whatever is said of it.
     let group = el.maxLength === 1 ? el.parentElement : null;
     for (let i = 0; group && i < 4; i++, group = group.parentElement) {

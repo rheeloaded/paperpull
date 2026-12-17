@@ -93,7 +93,8 @@ PAGES = {
                "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     "/access": "<label>One-time access code <input></label><button id=go "
                "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
-    "/digits": "<input placeholder='Enter the one-time 6-digit code'><button id=go "
+    "/digits": "<input placeholder='Enter the one-time 6-digit verification code for your "
+               "credit card account'><button id=go "
                "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     # The button is outside the shadow root that holds the field.
     "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
@@ -324,6 +325,8 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
     "<label>Security code (CVV) <input></label>",
     "<label>Promo code <input name=code></label>",
     "<label>SWIFT code <input></label>",
+    "<label>One-time use promo code <input></label>",
+    "<label>Security code <input autocomplete='cc-csc'></label>",
     "<input name=product_code placeholder='Product code'>",
     "<label>One-time shipping note <input></label>",
     "<div>Booking confirmation code <input name=code></div>",
