@@ -41,15 +41,16 @@ are passed over and counted rather than guessed at. See
 
 ## How documents are told apart
 
-A document is known by its contract's address and by its own row, its type,
-name, description and date. Its own web address is not used for that, since
-it may be another on each visit. A row is only taken from the answer a
-contract's page asked for at its own address, and its PDF only from that
-page's own host, so a PDF of one contract is not filed as another's. Two
-rows of a contract that are the same in everything, and two rows anywhere
-that give one address, cannot be told apart. Neither is taken, and the run
-says how many were left. If CHECK24 later changes a document's name or
-description, it counts as a new document and is saved a second time.
+A document is known by its contract's host and id and by its own row,
+its type, name, description and date. Its own web address is not used
+for that, since it may be another on each visit. A row is only taken
+from the answer a contract's page asked for at its own address, and its
+PDF only from that page's own host, so a PDF of one contract is not
+filed as another's. Two rows of a contract that are the same in
+everything, and two rows anywhere that give one address, cannot be told
+apart. Neither is taken, and the run says how many were left. If CHECK24
+later changes a document's name or description, it counts as a new
+document and is saved a second time.
 
 ## What it passes over, and how a run ends
 

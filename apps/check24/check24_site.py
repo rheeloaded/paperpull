@@ -817,6 +817,10 @@ class _Tab:
         return [a for a in self._answers if wanted(a.url or "")
                 and any(r is a.request or r == a.request for r in self._finished)]
 
+    def unfinished(self, wanted) -> bool:
+        """Whether an answer `wanted` takes began and has not come whole."""
+        return len([a for a in self._answers if wanted(a.url or "")]) > len(self.answers(wanted))
+
     def wait_for(self, wanted, ms: int = 0) -> list:
         """The answers `wanted` takes, waited for, then a moment more for a
         second one. `wanted` is asked anew each time, since the tab may still
@@ -948,6 +952,9 @@ def _weigh_activities(tab: "_Tab", found: list) -> None:
     answers = tab.answers(_is_activities_call)
     if any(answer.status == 429 for answer in answers):
         raise _stop("CHECK24 asked PaperPull to slow down. Run again later.", "rate_limit")
+    if tab.unfinished(_is_activities_call):
+        _count("activities", "still_answering")
+        _count("not_whole", "activities")
     if drawn == "not_readable":
         return                      # nor are its answers asked of it again
     for answer in answers:
@@ -1151,6 +1158,9 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     # addresses may differ from one to the next.
     if any(_told_rows(other) != _told_rows(body) for _, _, other in read):
         _count("contracts", "answered_twice")
+        _count("not_whole", "contracts")
+    if tab.unfinished(wanted):
+        _count("contracts", "still_answering")
         _count("not_whole", "contracts")
     if any(urlsplit(answer.url or "").query for answer, _, _ in read):
         _count("contracts", "asked_with_a_query")

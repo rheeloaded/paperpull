@@ -474,6 +474,22 @@ def test_every_answer_of_a_contract_is_weighed(served, page, monkeypatch, first,
     assert site.list_is_whole() is whole
 
 
+def test_an_answer_still_on_its_way_makes_the_list_not_whole(served, page, monkeypatch):
+    give(served, 1, document(11))
+    served.pages["/zz/" + contract_id(1)] = LATE % 0
+    done, seen = site._Tab._done, []
+
+    def first_only(tab, request):
+        if request.url.endswith("/documents"):
+            seen.append(request)
+            if len(seen) > 1:
+                return
+        done(tab, request)
+    monkeypatch.setattr(site._Tab, "_done", first_only)
+    assert len(site.collect_documents(page)) == 1
+    assert len(seen) == 2 and not site.list_is_whole()
+
+
 def test_a_late_answer_never_lets_a_document_read_as_gone(served, page, tmp_path, monkeypatch):
     give(served, 1, document(11), document(12, name="B"))
     one, _ = site.collect_documents(page)
