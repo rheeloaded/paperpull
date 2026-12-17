@@ -32,13 +32,14 @@ updates from the panel.
   only the two read-only questions the page itself asks, the next part of the
   list and one transaction's details. A document is filed only when it prints
   a day of its own transaction and, where the transaction gives its security's
-  ISIN, does not name only another. What cannot be read is counted, and the
-  run then says it did not read the whole list. A later run asks only about
-  transactions that are new, changed, pending, under 30 days old or whose PDFs
-  have not been saved. Built from @MelleD's recordings and notes and untested
-  on a real account. @MelleD, would you turn it on, open Transaktionen, run
-  Try the newest few first, and tell us whether the PDFs are the right ones?
-  Please attach the failure file if one is written.
+  ISIN, does not name only another on its first five pages. What cannot be
+  read is counted, and the run then says it did not read the whole list. A
+  later run asks only about transactions that are new, changed, pending, under
+  30 days old or whose PDFs have not been saved. Built from @MelleD's
+  recordings and notes and untested on a real account. @MelleD, would you turn
+  it on, open Transaktionen, run Try the newest few first, and tell us whether
+  the PDFs are the right ones? Please attach the failure file if one is
+  written.
 - **CHECK24, each contract's documents (#290, thanks @OberstK for the
   recording and @GiuseppeGroth for the request).** The first shell is now an
   app that lists and downloads the documents of the contracts in the
@@ -100,22 +101,21 @@ updates from the panel.
   is not filed (#333).** An app picks a free file name before it asks for a
   document. If a sync client or another run put a file under that name while
   the document was on its way, the download replaced it. Now that file is left
-  as it is, the document counts as failed, and the next run asks for it again
-  and saves it under a free name. After Download again, choose Download again
-  once more. On a drive that offers no safe way to do this, some network
-  drives say, a file that appears in the last instant can still be replaced. A
-  PDF that was cut short got its final name, was noted as saved and only then
-  went to Manual Review, so a program watching the folder could pick it up.
-  Now it is not kept, the document counts as failed, and the next run asks for
-  it again. One cut short after an earlier end marker of its own cannot be
-  told from a whole one, so it may still be filed or go to Manual Review. A
-  PDF that is whole but cannot be opened here, one with a password say, still
-  goes to Manual Review. A run stopped with Ctrl+C in the middle of a download
-  leaves no unfinished file behind, and what a killed run leaves is cleared a
-  day or more later, when a run saves to the same folder. This covers the 20
-  apps whose downloads go through the shared delivery code, for PayPal its
-  business statements, for Vanguard its workplace statements and for Strike
-  its PDFs alone.
+  as it is, the document counts as failed, and the next run of the same kind
+  asks for it again and saves it under a free name. On a drive that offers no
+  safe way to do this, some network drives say, a file that appears in the
+  last instant can still be replaced. A PDF that was cut short got its final
+  name, was noted as saved and only then went to Manual Review, so a program
+  watching the folder could pick it up. Now it is not kept, the document
+  counts as failed, and the next run asks for it again. One cut short after an
+  earlier end marker of its own cannot be told from a whole one, so it may
+  still be filed or go to Manual Review. A PDF that is whole but cannot be
+  opened here, one with a password say, still goes to Manual Review. A run
+  stopped with Ctrl+C in the middle of a download leaves no unfinished file
+  behind, and what a killed run leaves is cleared a day or more later, when a
+  run saves to the same folder. This covers the 20 apps whose downloads go
+  through the shared delivery code, for PayPal its business statements, for
+  Vanguard its workplace statements and for Strike its PDFs alone.
 - **Republic Services takes an invoice's PDF from folders written a little
   differently than recorded (#286, thanks @crazyhorse90210).** The 0.79.0
   Pilot file showed the tab at a PDF on the expected kind of storage, with the
