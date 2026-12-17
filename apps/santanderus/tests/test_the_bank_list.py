@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from playwright.sync_api import Error
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_santanderus import (Shared, browser, opened, page_html, pdf_of, quick, run,  # noqa: E402,F401
@@ -706,8 +707,8 @@ def test_a_form_sent_in_the_statements_tab_before_the_press_is_not_looked_at(
     try:
         site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
                                listed_account=ACCOUNT)
-    except (SystemExit, site.ListStopped):
-        pass                # the page can leave at any step of it
+    except (SystemExit, site.ListStopped, Error):
+        pass                # the page can leave at any step of it, a read of it too
     assert looks == [] and len([s for s in page.context.sent if s[0] == "POST"]) == sent
 
 
