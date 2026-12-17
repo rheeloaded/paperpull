@@ -35,11 +35,13 @@ updates from the panel.
   ISIN, does not name only another on its first five pages. What cannot be
   read is counted, and the run then says it did not read the whole list. A
   later run asks only about transactions that are new, changed, pending, under
-  30 days old or whose PDFs have not been saved. Built from @MelleD's
-  recordings and notes and untested on a real account. @MelleD, would you turn
-  it on, open Transaktionen, run Try the newest few first, and tell us whether
-  the PDFs are the right ones? Please attach the failure file if one is
-  written.
+  30 days old or whose PDFs have not been saved. On @MelleD's account a first
+  version read the list and found the documents, but refused them all for the
+  form of their address, and took the whole list for part of one. Both are
+  corrected from what @MelleD sent, and no document has been saved on a real
+  account yet. @MelleD, would you turn it on, open Transaktionen, run Try the
+  newest few first, and tell us whether the PDFs are the right ones? Please
+  attach the failure file if one is written.
 - **CHECK24, each contract's documents (#290, thanks @OberstK for the
   recording and @GiuseppeGroth for the request).** The first shell is now an
   app that lists and downloads the documents of the contracts in the

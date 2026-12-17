@@ -550,6 +550,8 @@ def test_an_answer_not_bound_to_what_was_asked_saves_nothing_of_it(home, ident):
     ("http://de.scalable.capital/broker/api/download/x.pdf?id=D-0007", "address_other_host"),
     ("/broker/api/orders/x.pdf?id=D-0007", "address_other_path"),
     ("/broker/api/download/%2e%2e/orders?id=D-0007", "address_other_path"),
+    ("../broker/api/download", "address_without_id"),
+    ("../broker/api/download?id=", "address_without_id"),
     ("", "address_missing")])
 def test_an_address_off_the_download_path_is_never_asked_for(home, url, word):
     home.box.trades[0]["docs"] = [("D-0007", LABEL, url)]
@@ -558,6 +560,22 @@ def test_an_address_off_the_download_path_is_never_asked_for(home, url, word):
     assert "D-0007" not in home.filed() and len(home.filed()) == 5
     assert isinstance(stop, ListNotRead) and '"%s": 1' % word in home.failure()
     assert all("orders" not in p and h == "de.scalable.capital" for m, h, p, o in home.box.requests)
+
+
+@pytest.mark.parametrize("tab", ["/broker/transactions?portfolioId=x", "/broker/transactions/"])
+def test_the_address_melled_read_is_taken(tab):
+    here = "https://de.scalable.capital" + tab
+    assert site.download_path("./api/download?id=u1uXXXX", here) == (
+        "/broker/api/download?id=u1uXXXX", "")
+    assert site.download_path("./api/downloads?id=1", here) == ("", "other_path")
+    assert site.download_path("../api/download?id=1", here) == ("", "other_path")
+
+
+def test_documents_with_no_file_name_in_their_address_are_saved(home):
+    for t in home.box.trades:
+        t["docs"] = [(d[0], d[1], "../broker/api/download?id=%s" % d[0]) for d in t["docs"]]
+    home.show()
+    assert home.run_all()[0] == 0 and home.filed() == ALL
 
 
 def test_a_file_name_with_a_space_or_an_umlaut_in_its_address_is_taken():

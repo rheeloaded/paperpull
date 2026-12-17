@@ -1086,7 +1086,10 @@ TRANSACTIONS_PATH_RE = re.compile(r"/transactions/?$")
 DATA_PATH_RE = re.compile(r"/(?:api/data|graphql)/?$")
 LIST_OPERATION = "moreTransactions"
 DETAILS_OPERATION = "getTransactionDetails"
-DOWNLOAD_PREFIX = "/broker/api/download/"
+# A details answer gives "./api/download?id=...", as MelleD's read (#170), and
+# the browser's download history showed a file name after it.
+DOWNLOAD_PATH = "/broker/api/download"
+DOWNLOAD_PREFIX = DOWNLOAD_PATH + "/"
 # Which list a document came from, in this install's own records.
 TRADES = "transactions"
 # How long the page may go on loading once its list came, so that a second
@@ -1783,13 +1786,24 @@ def trades_look(page) -> dict:
     return trade_counts()
 
 
+def _document_url(url: str, tab_url: str) -> str:
+    """A document's address against the tab's, whose path may end in a slash
+    (TRANSACTIONS_PATH_RE) that a relative one is not meant to count."""
+    try:
+        at = urlsplit(tab_url or "")
+        base = urlunsplit((at.scheme, at.netloc, at.path.rstrip("/"), "", ""))
+    except ValueError:
+        return ""
+    return _join(base, url.strip())
+
+
 def download_path(url, tab_url: str) -> tuple:
     """A document's address as (path and query on the tab's own host, ""),
-    or ("", why not) in a word of ours. Only https, the tab's own host and a
-    path under /broker/api/download/, the address MelleD's browser showed."""
+    or ("", why not) in a word of ours. Only https, the tab's own host and
+    /broker/api/download with an id, or a path under it."""
     if not isinstance(url, str) or not url.strip():
         return "", "missing"
-    full = _join(tab_url or "", url.strip())
+    full = _document_url(url, tab_url)
     try:
         parts = urlsplit(full)
     except ValueError:
@@ -1797,6 +1811,9 @@ def download_path(url, tab_url: str) -> tuple:
     if not full or not is_safe_url(full) or _host(full) != _host(tab_url or ""):
         return "", "other_host"
     path = parts.path or ""
+    if path == DOWNLOAD_PATH:
+        # With no file name, the id is all that says which document.
+        return (path + "?" + parts.query, "") if parse_qs(parts.query).get("id") else ("", "without_id")
     if (not path.startswith(DOWNLOAD_PREFIX) or len(path) <= len(DOWNLOAD_PREFIX)
             or re.search(r"(?:^|/)\.{1,2}(?:/|$)|\\|%2e|%2f|%5c|%00", path, re.I)):
         return "", "other_path"
@@ -1842,8 +1859,8 @@ def read_details(item, ident: str, portfolio: str, person: str, tab_url: str) ->
             whole = False
             _count("details.address_" + why)
             if why == "other_path":
-                _tally().setdefault("details.address_path", _folders_of(
-                    _join(tab_url or "", d["url"].strip())))
+                _tally().setdefault("details.address_path",
+                                    _folders_of(_document_url(d["url"], tab_url)))
             continue
         label = d.get("label")
         documents.append({"id": doc_id, "path": path,
@@ -1898,9 +1915,11 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
                          wanted: Callable[[dict], bool] = lambda found: True) -> Fetched:
     """One transaction's document, at the address this run's own answer for
     that transaction gives it, never one an earlier run kept. `wanted` is
-    asked with what that answer holds (read_details), before the file is. Raises
+    asked with what that answer holds (read_details), before the file is. A
+    redirect is followed once, and only to an address download_path takes, as
+    the one with the file's name in it may be. Raises
     NotThere, SessionExpired or ListStopped. A file refused with a 401, a 403
-    or a redirect has the page's list heard again (paperpull_core.refused),
+    or any other redirect has the page's list heard again (paperpull_core.refused),
     and a list that still reads leaves the refusal this document's own. A 429
     is FilesTooMany, which stops the run as a question's does."""
     from paperpull_core import refused
@@ -1932,13 +1951,16 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         _count("files.too_many_requests")
         raise FilesTooMany(TOO_MANY)
     _count("files.asked")
-    sent_on = []
+    sent_on, named = [], []
 
     def on_response(r):
-        """Where a redirect points, read and never asked, as one word."""
+        """Where a redirect points, as one word, and its address when it is
+        a document's too."""
         try:
             if 300 <= r.status < 400 and r.url == url:
                 onward = redirects.leads_to(url, r.headers)
+                if not named and download_path(onward, page.url or "")[0]:
+                    named.append(onward)
                 sent_on.append("sign_in" if any(m in onward.lower() for m in LOGIN_URL_MARKERS)
                                else "other_host" if not is_safe_url(onward)
                                else "same_host" if _host(onward) == _host(url) else "provider_host")
@@ -1947,7 +1969,15 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
 
     page.on("response", on_response)
     try:
-        r = _ask_file(page, url, FILE_MS)
+        try:
+            r = _ask_file(page, url, FILE_MS)
+        except SessionExpired as e:
+            if e.args[1:] != (True,) or not named or named[0] == url:
+                raise
+            _count("files.sent_on_to_a_file")
+            url = named[0]
+            sent_on.clear()
+            r = _ask_file(page, url, FILE_MS)
     except intake.TooLarge:
         return Fetched(TOO_LARGE)
     except SessionExpired as e:
