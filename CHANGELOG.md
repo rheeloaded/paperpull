@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-17
+
+CHECK24 becomes an app that lists and downloads documents, ready for its
+first try on a real account, and Scalable Capital can read trade
+confirmations. Republic Services, Strike and norisbank are repaired after
+testers' reports, and 20 apps no longer replace a file that appears while a
+document is on its way. A Windows copy installed with the installer before
+0.78.0 takes this version once by hand, with `PaperPull-0.80.0-setup.exe`
+from the release page, and one on 0.78.0 or later updates from the panel.
+
 ### Added
 
 - **Scalable Capital can read trade confirmations from Transaktionen (#170,
@@ -35,9 +45,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   tab of its own, listens to the documents list that page asks for, and asks
   for each PDF at the address its row gives. Nothing is pressed, and every
   page load is refused before it is asked unless it is the page of activities
-  or a contract's page of exactly the recorded form. A document is known by its contract and its own row, so one
-  contract's PDF is not filed as another's, and two rows that cannot be told
-  apart are left and counted. The recording shows one contract, and other
+  or a contract's page of exactly the recorded form. A document is known by its
+  contract and its own row, so one contract's PDF is not filed as another's,
+  and two rows that cannot be told apart are left and counted. The recording shows one contract, and other
   products may have other pages. Such a contract is passed over and counted,
   the rest is saved, and the run ends as one that did not read the whole
   list, with a failure file that says why in counts. Untested. @OberstK and
