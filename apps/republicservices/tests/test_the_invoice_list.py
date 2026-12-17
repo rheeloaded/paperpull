@@ -150,6 +150,29 @@ def test_in_such_folders_an_answer_naming_another_document_refuses_it(payment_pr
     assert stopped.value.facts["payment_answer"]["seen"] == 1
 
 
+def test_in_such_folders_any_payment_answer_heard_that_does_not_vouch_refuses_it(payment_press):
+    """A service worker's answer has no frame, so it is counted and not read."""
+    press, _, pdf = payment_press
+    url = pdf_url(month="Mar")
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf, frameless=True)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+
+
+@pytest.mark.parametrize("suffix,taken", [("", True), ("-R", False)])
+def test_in_such_folders_the_whole_wait_is_given_to_a_late_answer(payment_press, suffix, taken):
+    """The tab has its PDF at once, and the payment service answers later
+    without its request having been seen."""
+    press, _, pdf = payment_press
+    url = pdf_url(month="Mar")
+    answer = {"invoiceNumber": DIGITS + suffix, "url": url}
+    if taken:
+        assert press(url, answer, own=pdf, later=9000) == pdf
+        return
+    with pytest.raises(site.pressing.Stop):
+        press(url, answer, own=pdf, later=9000)
+
+
 def test_in_such_folders_an_error_is_not_the_tabs_pdf(payment_press):
     """The storage fails, recovers, and the payment service answers at 3
     seconds. The one time the address is asked again must come after that."""

@@ -948,7 +948,7 @@ def _name_shape(name: str, digits: str) -> list:
     marks = {"_": "underline", "-": "minus", ".": "point", "%": "percent"}
     return [{"kind": ("invoice number" if t == digits else "number" if t[0] in "0123456789"
                       else "letters" if re.match(r"[A-Za-z]", t) else marks.get(t, "other")),
-             "length": len(t)} for t in re.findall(r"[0-9]+|[A-Za-z]+|[^0-9A-Za-z]", name)][-20:]
+             "length": len(t)} for t in re.findall(r"[0-9]+|[A-Za-z]+|[^0-9A-Za-z]", name)[-20:]]
 
 
 def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[dict] = None,
@@ -1322,27 +1322,23 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
 
         url, recorded_invoice = judge()
         vouched = False
-        # An address in the other spellings that names this invoice. It needs
-        # no payment answer once the tab has its PDF and none was asked for.
-        # An answer that came and does not vouch for it speaks against it.
+        # An address in the other spellings that names this invoice is taken
+        # by its name only once the whole wait for the payment service has
+        # passed with no answer heard from anywhere. One that came and does
+        # not vouch for it speaks against it.
         named = not recorded_invoice and is_invoice_pdf_url(url, number)
-
-        def own_answers() -> list:
-            return [r for r in list(heard) if (r.url or "") == url]
-
         if not recorded_invoice:
             # The payment service may answer after the tab has settled. One
             # deadline for it, and an answer heard after it does not count.
             waited_more = 0
             while (waited_more < PAYMENT_FINISH_WAIT_MS
-                   and not (named and not payment_begun and own_answers()
-                            and all(r.status == 200 and payment_finished(r)
-                                    for r in own_answers()))
                    and not _payment_check(payment_answers, url, digits, payment_finished,
                                           number)["vouched"]):
                 page.wait_for_timeout(POLL_MS)
                 waited_more += POLL_MS
         payment_closed[0] = True
+        def own_answers() -> list:
+            return [r for r in list(heard) if (r.url or "") == url]
 
         def wait_for_own(most: int) -> None:
             """The tab's own PDF answer is read only once it has finished."""
@@ -1363,13 +1359,14 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         if not recorded_invoice:
             payment = _payment_check(payment_answers, url, digits, payment_finished, number)
             vouched = payment["vouched"] and _vouched_pdf_url(url)
-            if not vouched and (not named or payment["seen"]):
-                held_payment = 0
-                for handler, event in list(held):
-                    try:
-                        held_payment += bool(_payment_pdf_response(event))
-                    except Exception:
-                        pass
+            held_payment = 0
+            for handler, event in list(held):
+                try:
+                    held_payment += bool(_payment_pdf_response(event))
+                except Exception:
+                    pass
+            if not vouched and (not named or payment["seen"] or held_payment
+                                or any(payment_heard.values())):
                 raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
                             "nothing was taken.", "the tab is not at a known pdf address",
                             _pdf_address_facts(url, digits, payment["vouched"], payment,
