@@ -64,7 +64,9 @@ reads, or an address of another shape, is counted the same way.
 The list also counts as not whole when the page of activities or a
 contract's page asks for its list with a query, shows a control that brings
 more of it, or gets an answer with a part this version does not know. So
-does a page of activities that was answered twice with different activities.
+does a page that was answered twice with different rows. The same goes for a
+contract that is read again while its documents are taken and then holds one
+the list did not have. The next run lists it.
 
 A run that passed anything over, or read a list that was not whole, saves
 what it could read and then ends as one that **did not read the whole

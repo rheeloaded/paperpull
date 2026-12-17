@@ -378,6 +378,9 @@ LINK = '<ul><li><a href="/ajax/zzzzzzz/document/x">Zorvex</a></li></ul>'
 
 @pytest.mark.parametrize("beside, whole", [
     (LINK + "<button>Mehr anzeigen</button>", False),
+    ("<button>Weitere Dokumente</button>", False), ("<button>Mehr Dokumente (3)</button>", False),
+    ("<button>Weitere</button>", False),
+    ("<button>Weitere Dokumente zum Tarif im Hilfebereich</button>", True),
     (LINK + "<button>Weitere Dokumente laden</button>", False),
     (LINK + "<a href='#'>Nächste Seite</a>", False), (LINK + "<button>2</button>", False),
     (LINK + "<button aria-label='Next'>x</button>", False),
@@ -450,6 +453,65 @@ def test_a_page_that_stops_answering_is_given_up_on(served, page, monkeypatch):
     assert len(site.collect_documents(page)) == 1
     assert time.monotonic() - started < 30
     assert site.facts()["contracts"]["page_not_readable"] == 1 and not site.list_is_whole()
+
+
+LATE = """<script>const asked = fetch(location.pathname + '/documents');
+asked.then(() => setTimeout(() => fetch(location.pathname + '/documents'), %d))</script>"""
+
+
+@pytest.mark.parametrize("wait", [0, 700])
+@pytest.mark.parametrize("first, whole", [("same", True), ("fewer", False), ("error", False)])
+def test_every_answer_of_a_contract_is_weighed(served, page, monkeypatch, first, whole, wait):
+    """The second one comes at once, or while the page is looked at."""
+    monkeypatch.setattr(site, "DRAWN_MS", 1500)
+    give(served, 1, document(11), document(12, name="B"))
+    both = served.contracts[contract_id(1)]
+    answers = [{"same": both[::-1], "fewer": both[:1], "error": {"success": False}}[first], both]
+    served.contracts[contract_id(1)] = lambda here: (
+        answers.pop(0) if len(answers) > 1 else answers[0])
+    served.pages["/zz/" + contract_id(1)] = LATE % wait
+    assert len(site.collect_documents(page)) == 2
+    assert site.list_is_whole() is whole
+
+
+def test_a_late_answer_never_lets_a_document_read_as_gone(served, page, tmp_path, monkeypatch):
+    give(served, 1, document(11), document(12, name="B"))
+    one, _ = site.collect_documents(page)
+    assert site.list_is_whole()
+    monkeypatch.setattr(site, "DRAWN_MS", 1500)
+    served.files.pop(address(11))
+    both = served.contracts[contract_id(1)]
+    answers = [both[1:], both]
+    served.contracts[contract_id(1)] = lambda here: (
+        answers.pop(0) if len(answers) > 1 else answers[0])
+    served.pages["/zz/" + contract_id(1)] = LATE % 700
+    assert take(page, tmp_path, one) is not site.NOT_LISTED
+    assert not site.list_is_whole()
+
+
+@pytest.mark.parametrize("where", ["contract", "activities"])
+def test_a_page_that_freezes_before_its_list_came_is_given_up_on(served, page, monkeypatch, where):
+    monkeypatch.setattr(site, "LOOK_MS", 1000, raising=False)
+    monkeypatch.setattr(site, "LOAD_MS", 3000)
+    monkeypatch.setattr(site, "ANSWER_MS", 1500)
+    give(served, 1, document(11))
+    stuck = "<h1>x</h1><script>setTimeout(() => { for (;;) {} }, 300)</script>"
+    if where == "contract":
+        served.pages["/zz/" + contract_id(1)] = stuck
+        assert skipped(served, page) == {"page_not_readable": 1}
+    else:
+        served.pages["/user/account/activities.html"] = stuck
+        stops(page, "page_not_readable")
+
+
+def test_a_redirect_to_the_same_id_on_another_host_is_not_followed(served, page, monkeypatch):
+    give(served, 1, document(11))
+    monkeypatch.setattr(site, "CONTRACT_HOST_RE", re.compile(
+        "|".join(re.escape(u.split("//")[1]) for u in (served.product, served.portal))))
+    served.pages["/zz/" + contract_id(1)] = ("redirect", "%s/yy/%s" % (
+        served.portal, contract_id(1)))
+    assert skipped(served, page) == {"another_contract": 1}
+    assert served.count("/yy/") == 0
 
 
 def test_a_code_asked_for_by_one_contract_opens_no_more_of_them(served, page):
@@ -807,6 +869,28 @@ def test_a_document_the_contract_no_longer_lists_is_passed(served, page, tmp_pat
     del served.files[address(11)]
     served.contracts[contract_id(1)] = [document(12, name="B")]
     assert take(page, tmp_path, one) == site.NOT_LISTED
+
+
+def test_a_document_put_in_anothers_place_is_listed_by_the_next_run(
+        served, page, tmp_path, monkeypatch):
+    """CHECK24 wrote the PDF anew between the list and the download, so its
+    row has another time and another address."""
+    give(served, 1, document(11))
+    served.files.pop(address(11))
+    asked = []
+
+    def rows(here):
+        asked.append(1)
+        return [document(11) if len(asked) == 1 else document(12, day="2026-03-31 12:00:00")]
+    served.contracts[contract_id(1)] = rows
+    served.files[address(12)] = PDF
+    app = run(tmp_path, monkeypatch, page, "--all", "--yes")
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
+    assert site.facts()["downloads"]["not_listed_before"] == 1
+    site.reset()
+    run(tmp_path, monkeypatch, page, "--all", "--yes").cmd_run("all")
+    assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
 
 
 @pytest.mark.parametrize("change", ["next", "query", "alike"])
@@ -1195,7 +1279,7 @@ def test_only_a_contracts_own_page_is_one(monkeypatch):
         assert site._refused_load(page + url) == ""
     assert site._refused_load(site.ACTIVITIES_URL) == ""
     assert site._refused_load(page, "POST") == "not_a_plain_load"
-    assert site._refused_load(page, asked="123abc45defghi6jk8") == "another_contract"
+    assert site._refused_load(page, asked="zzzzzzzzz.check24.de/123abc45defghi6jk8") == "another_contract"
     for url in (page + "/", page + "?a=1", page + "#a", site.URLS["login"], site.URLS["home"],
                 site.ACTIVITIES_URL + "?a=1", page.replace("//zz", "//z")):
         assert site._refused_load(url) == "another_address", url

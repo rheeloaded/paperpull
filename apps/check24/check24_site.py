@@ -73,6 +73,7 @@ report a claim.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -283,6 +284,17 @@ RATE_LIMIT_MARKERS = ["zu viele anfragen", "später erneut", "too many requests"
                       "unusual traffic", "http error 429"]
 
 
+def _title(page) -> Optional[str]:
+    """The page's title, or None for a page that does not answer in time.
+    Asked before anything that has no time limit of its own, page.title() and
+    a locator's count() say, since its time covers the script itself."""
+    try:
+        return page.wait_for_function("() => 'is ' + document.title", timeout=LOOK_MS,
+                                      polling=100).json_value()[3:]
+    except Exception as e:
+        return None if type(e).__name__ == "TimeoutError" else ""
+
+
 def looks_signed_out(page) -> bool:
     """True where the page is a sign-in page by its address, shows a
     password field, or cannot say where it is."""
@@ -294,6 +306,8 @@ def looks_signed_out(page) -> bool:
         return True
     if not url or any(m in url for m in LOGIN_URL_MARKERS):
         return True
+    if _title(page) is None:
+        return True                 # no more can be told of it
     try:
         if page.locator("input[type='password']").count() > 0:
             return True
@@ -306,10 +320,10 @@ def detect_security_challenge(page) -> Optional[str]:
     """Names the code, CAPTCHA or throttling prompt on screen, or None.
     Visible text only, and never a reason to think a session is signed in
     when it finds nothing."""
-    try:
-        title = (page.title() or "").lower()
-    except Exception:
-        title = ""
+    title = _title(page)
+    if title is None:
+        return None
+    title = title.lower()
     try:
         body = page.locator("body").inner_text(timeout=5000).lower()
     except Exception:
@@ -527,7 +541,7 @@ def _refused_load(url: str, method: str = "GET", asked: str = "") -> str:
     contract = contract_of(url)
     if not contract or not _query_known(url) or "#" in url:
         return "sent_to_a_sign_in" if sign_in_address(url) else "another_address"
-    if asked and _id_of(contract) != asked:
+    if asked and _key_of(contract) != asked:
         return "another_contract"
     return ""
 
@@ -774,7 +788,7 @@ class _Tab:
         """Open one address. "" once the page is there, or why it is not."""
         self.opened = False
         del self.guard.refused[:], self._answers[:], self._finished[:]
-        self.guard.asked = _id_of(contract_of(address))
+        self.guard.asked = _key_of(contract_of(address))
         why = _refused_load(address)
         if why:
             return why
@@ -877,6 +891,9 @@ def _read_activities(tab: "_Tab") -> list:
         raise _stop("CHECK24's list of activities did not open. If the window asks for a sign-in, "
                     "sign in again and run again.", "activities_did_not_open")
     if not answers:
+        if _title(tab.tab) is None:
+            raise _stop("CHECK24's page of activities stopped answering. Run again later.",
+                        "page_not_readable")
         if detect_security_challenge(tab.tab):
             raise _stop("CHECK24 asks for a code or a check. Answer it yourself in the window, "
                         "then run again.", "challenge_shown")
@@ -888,32 +905,36 @@ def _read_activities(tab: "_Tab") -> list:
                     "activities_not_answered")
     if any(answer.status == 429 for answer in answers):
         raise _stop("CHECK24 asked PaperPull to slow down. Run again later.", "rate_limit")
-    found = _activities_in(answers[-1])["activities"]
+    why, body = _activities_in(answers[-1])
+    if why == "activities_refused":
+        raise SessionExpired("CHECK24 refused its list of activities. Sign in again in the "
+                             "window and run again.", guard=why)
+    if why:
+        raise _stop({
+            "activities_not_a_list": "CHECK24's list of activities was not answered with a list.",
+            "activities_unreadable": "CHECK24's list of activities could not be read.",
+            "activities_shape_not_known":
+                "CHECK24's list of activities has no shape this app reads."}[why], why)
+    found = body["activities"]
     _count("activities", "listed", len(found))
     if len(found) > MAX_ACTIVITIES:
         raise _stop("CHECK24 lists more activities than this app reads.", "too_many_activities")
     return found
 
 
-def _activities_in(answer) -> dict:
-    """One answer of the activities, or a stop when it is none."""
+def _activities_in(answer) -> tuple:
+    """One answer of the activities, as (why it is none, what it holds)."""
     if answer.status in (401, 403):
-        raise SessionExpired("CHECK24 refused its list of activities. Sign in again in the "
-                             "window and run again.", guard="activities_refused")
-    if answer.status == 429:
-        raise _stop("CHECK24 asked PaperPull to slow down. Run again later.", "rate_limit")
+        return "activities_refused", {}
     if answer.status != 200 or _kind(answer) != "json":
-        raise _stop("CHECK24's list of activities was not answered with a list.",
-                    "activities_not_a_list")
+        return "activities_not_a_list", {}
     try:
         body = intake.json_of(answer)
     except Exception:
-        raise _stop("CHECK24's list of activities could not be read.",
-                    "activities_unreadable") from None
+        return "activities_unreadable", {}
     if not isinstance(body, dict) or not isinstance(body.get("activities"), list):
-        raise _stop("CHECK24's list of activities has no shape this app reads.",
-                    "activities_shape_not_known")
-    return body
+        return "activities_shape_not_known", {}
+    return "", body
 
 
 def _weigh_activities(tab: "_Tab", found: list) -> None:
@@ -924,16 +945,16 @@ def _weigh_activities(tab: "_Tab", found: list) -> None:
     if drawn in ("paging", "not_readable"):
         _count("activities", "with_a_paging_control" if drawn == "paging" else "page_not_readable")
         _count("not_whole", "activities")
-    for answer in tab.answers(_is_activities_call):
+    answers = tab.answers(_is_activities_call)
+    if any(answer.status == 429 for answer in answers):
+        raise _stop("CHECK24 asked PaperPull to slow down. Run again later.", "rate_limit")
+    if drawn == "not_readable":
+        return                      # nor are its answers asked of it again
+    for answer in answers:
         if urlsplit(answer.url or "").query:
             _count("activities", "asked_with_a_query")
             _count("not_whole", "activities")
-        try:
-            body = _activities_in(answer)
-        except ListStopped as stop:
-            if stop.guard == "rate_limit":
-                raise
-            body = {}
+        _, body = _activities_in(answer)
         if _told(body.get("activities")) != _told(found):
             _count("activities", "answered_twice")
             _count("not_whole", "activities")
@@ -1076,7 +1097,7 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     """One activity's page opened and its documents read, as (why it was
     passed over, its contract as _key_of has it, its rows). `why` is "" when
     it was read."""
-    asked = _id_of(contract_of(link))
+    asked = _key_of(contract_of(link))
     why = tab.open(link)
     if why:
         return why, "", []
@@ -1084,16 +1105,18 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     def wanted(url):
         # The answer to the page's own address with /documents on its end.
         here = contract_of(tab.url())
-        return (_id_of(here) == asked and is_safe_url(url)
+        return (_key_of(here) == asked and is_safe_url(url)
                 and _netloc(url) + _path(url) == here + "/documents")
     answers = tab.wait_for(wanted)
     if tab.refused:
         return tab.refused, "", []
     contract = contract_of(tab.url())
-    if contract and _id_of(contract) != asked:
+    if contract and _key_of(contract) != asked:
         # A page can change its own address without a load.
         return "another_contract", "", []
     if not answers:
+        if _title(tab.tab) is None:
+            return "page_not_readable", "", []
         if detect_security_challenge(tab.tab):
             return "code_requested", "", []
         if sign_in_address(tab.url()):
@@ -1103,41 +1126,63 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
         # A page may keep a sign-in form out of sight, so this is its own word
         # and proves no sign-out.
         return ("password_field" if looks_signed_out(tab.tab) else "another_page"), "", []
-    bodies = []
-    for answer in answers:
-        if answer.status == 429:
-            raise _stop("CHECK24 asked PaperPull to slow down. Run again later.",
-                        "rate_limit")
-        if answer.status in (401, 403):
-            return "documents_refused", "", []
-        if answer.status != 200:
-            return "documents_not_answered", "", []
-        if _kind(answer) != "json":
-            return "documents_not_json", "", []
-        try:
-            bodies.append(intake.json_of(answer))
-        except Exception:
-            return "documents_unreadable", "", []
-    if any(body != bodies[0] for body in bodies):
-        # The addresses may differ from one answer to the next, and which is
-        # the page's own is not known, so only the same rows count as one.
-        if len({repr(_without_addresses(body)) for body in bodies}) != 1:
-            return "documents_answered_twice", "", []
-    if not contract or contract_of(tab.url()) != contract:
-        return "page_moved", "", []
-    rows = _rows_of(bodies[-1], contract, activity)
-    if rows is None:
-        return "documents_shape_not_known", "", []
+    read = [(answer,) + _documents_in(answer) for answer in answers]
     # More documents may wait behind a control, or behind a question that
     # names a page of them, and then these rows are not all.
     drawn = _drawn(tab, "/document/")
+    if tab.refused:
+        return tab.refused, "", []
+    if not contract or contract_of(tab.url()) != contract:
+        return "page_moved", "", []
     if drawn in ("paging", "not_readable"):
         _count("contracts", "with_a_paging_control" if drawn == "paging" else "page_not_readable")
         _count("not_whole", "contracts")
-    if any(urlsplit(a.url or "").query for a in tab.answers(wanted)):
+    if drawn != "not_readable":
+        # One more may have come while the page was looked at.
+        read += [(answer,) + _documents_in(answer) for answer in tab.answers(wanted)
+                 if not any(answer is earlier for earlier, _, _ in read)]
+    why, body = read[-1][1:]
+    if why:
+        return why, "", []
+    rows = _rows_of(body, contract, activity)
+    if rows is None:
+        return "documents_shape_not_known", "", []
+    # Every answer is weighed, not the one that was read alone. Only the
+    # addresses may differ from one to the next.
+    if any(_told_rows(other) != _told_rows(body) for _, _, other in read):
+        _count("contracts", "answered_twice")
+        _count("not_whole", "contracts")
+    if any(urlsplit(answer.url or "").query for answer, _, _ in read):
         _count("contracts", "asked_with_a_query")
         _count("not_whole", "contracts")
     return "", _key_of(contract), rows
+
+
+def _documents_in(answer) -> tuple:
+    """One answer of a contract's documents, as (why it is none, its body),
+    or the stop for one that asks to slow down."""
+    if answer.status == 429:
+        raise _stop("CHECK24 asked PaperPull to slow down. Run again later.", "rate_limit")
+    if answer.status in (401, 403):
+        return "documents_refused", None
+    if answer.status != 200:
+        return "documents_not_answered", None
+    if _kind(answer) != "json":
+        return "documents_not_json", None
+    try:
+        return "", intake.json_of(answer)
+    except Exception:
+        return "documents_unreadable", None
+
+
+def _told_rows(body):
+    """What an answer says but for the addresses, to be held against what
+    another one says. The order of its rows is no difference."""
+    if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+        return body
+    rows = sorted(json.dumps(dict(row, download_url="") if isinstance(row, dict) else row,
+                             sort_keys=True) for row in body["data"])
+    return dict(body, data=rows)
 
 
 # What a page shows beside its rows, the links whose path the pattern takes,
@@ -1156,6 +1201,10 @@ _DRAWN_JS = r"""(pattern) => {
   const strong = new RegExp("(^|\\s)((mehr|weitere|alle|ältere)\\s+(\\d+\\s+)?((dokumente|unterlagen|"
     + "rechnungen|einträge|ergebnisse|dateien|aktivitäten|verträge)\\s+)?(laden|anzeigen|ansehen)|(load|show|view)\\s+"
     + "(more|all)|(nächste|vorherige|next|previous)\\s+(seite|page)|(seite|page)\\s+\\d+)", "i");
+  // These are a control's whole words, with a count after them or not.
+  const whole = new RegExp("^(weitere|((weitere|mehr|ältere|more)\\s+(\\d+\\s+)?(dokumente|"
+    + "unterlagen|rechnungen|einträge|ergebnisse|dateien|aktivitäten|documents|files|results)))"
+    + "\\s*(\\(?\\d+\\)?)?$", "i");
   const weak = /^(weiter|mehr|nächste|next|more|›|»|>|→|\d{1,3})$/i;
   const alone = /^(nächste|next)$/i;
   const row = new RegExp(pattern);
@@ -1173,7 +1222,7 @@ _DRAWN_JS = r"""(pattern) => {
     if (!e.matches('a, button, [role=button], [role=link], [onclick]') || !shown(e)) continue;
     const words = [e.innerText || '', e.getAttribute('aria-label') || '', e.title || '']
       .map((w) => w.replace(/\s+/g, ' ').trim());
-    if (words.some((w) => strong.test(w))) return 'paging';
+    if (words.some((w) => strong.test(w) || whole.test(w))) return 'paging';
     const over = chain(e);
     if (over.some((o) => o.matches('[rel~=next], [class*="pagin" i], [aria-label*="pagin" i]')))
       return 'paging';
@@ -1200,13 +1249,6 @@ def _drawn(tab: "_Tab", pattern: str) -> str:
             return got
         tab.tab.wait_for_timeout(STEP_MS)
     return "nothing"
-
-
-def _without_addresses(body):
-    if isinstance(body, dict) and isinstance(body.get("data"), list):
-        return [dict(row, download_url="") if isinstance(row, dict) else row
-                for row in body["data"]]
-    return body
 
 
 def _note_skipped(tab: "_Tab", activity, why: str, link: str = "", read: bool = False) -> None:
@@ -1397,6 +1439,12 @@ def _read_contract_again(page, contract: str) -> list:
     for ident, address, _ in fresh:
         if ident in _ROWS:
             _ROWS[ident] = _Row(address, contract, read_at)
+        else:
+            # A document the list did not have, one put in another's place
+            # say. This run has no record of it, so it ends as one that did
+            # not read the whole list, and the next one lists it.
+            _count("downloads", "not_listed_before")
+            _count("not_whole", "documents")
     return [ident for ident, _, _ in fresh]
 
 
