@@ -1687,7 +1687,7 @@ def test_a_documents_folder_by_account_in_lowercase(opened, run, tmp_path, monke
     monkeypatch.setenv("PAPERPULL_MOVE_DOCUMENTS", "1")
     assert run(page, "--rename", "--apply") == 0
     root = tmp_path / "docs" / "santander"
-    assert sorted(str(p.relative_to(root)) for p in root.rglob("*.pdf")) == [
+    assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*.pdf")) == [
         "checking-savings/statements/2026/2026-11-01-santander-checking-savings.pdf",
         "checking-savings/statements/2026/2026-12-01-santander-checking-savings.pdf",
         "mortgage/statements/2026/2026-11-30-santander-mortgage.pdf"]
@@ -1700,5 +1700,5 @@ def test_a_documents_folder_by_account_in_lowercase(opened, run, tmp_path, monke
     assert run(page, "--pilot", "--max-docs", "1", "--redownload") == 0
     monkeypatch.setenv("PAPERPULL_MOVE_DOCUMENTS", "1")
     assert run(page, "--rename", "--apply") == 0
-    assert [str(p.relative_to(root)) for p in root.rglob("*.pdf")] == [
+    assert [p.relative_to(root).as_posix() for p in root.rglob("*.pdf")] == [
         "mortgage/statements/2026/2026-11-30-santander-mortgage.pdf"]
