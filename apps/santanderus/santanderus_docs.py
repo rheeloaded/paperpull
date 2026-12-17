@@ -120,26 +120,40 @@ def move_cut_keys(records: dict) -> int:
     """Move each record still under one of its old_keys to its own key, so a
     statement saved before the key held the whole account name stays saved.
 
-    The key is made from the record's own date, name, account and ID, and no
-    two of those make one key, so only a record of the same statement can be
-    there already, and then a finished one is kept. The core's own move
+    Only a record of the same statement can take another's place, and then a
+    finished one is kept. The core's own move
     (keys.migrate_account_keys) knows only a key the last four were added to,
     and compares the account a document is filed under, which two bank
     accounts share here."""
-    moved = 0
-    for old, record in list(records.items()):
+    # Each record's key is worked out before any is moved, since one record's
+    # new key can be another's old one.
+    wanted = {}
+    for old, record in records.items():
+        wanted[old] = old
         try:
             doc = Document.from_dict(record)
-            new = doc.key
-            if old == new or old not in doc.old_keys:
-                continue
+            if old in doc.old_keys:
+                wanted[old] = doc.key
         except Exception:
             continue
-        if new not in records or (is_done(record) and not is_done(records[new])):
-            records[new] = record
-        del records[old]
-        moved += 1
+    moved, kept = 0, {}
+    for old in sorted(records, key=lambda old: wanted[old] != old):
+        new, record = wanted[old], records[old]
+        if new in kept and not _one_document(kept[new], record):
+            new = old           # another's, so this one stays where it is
+        moved += new != old
+        if new not in kept or (is_done(record) and not is_done(kept[new])):
+            kept[new] = record
+    if moved:
+        records.clear()
+        records.update(kept)
     return moved
+
+
+def _one_document(one: dict, other: dict) -> bool:
+    """Whether two records are of the same statement."""
+    return all(one.get(k, "") == other.get(k, "")
+               for k in ("date", "title", "listed_account", "document_id"))
 
 
 class App:
@@ -465,9 +479,12 @@ class App:
         # from it call the run finished (paperpull_core.listing). One page
         # asked for by --only says nothing of the other, so it does not
         # clear the note of a run that stopped.
-        if not self._cut_short and (not self._one_page_only() or whole_before
-                                    or listing.scoped(self)):
-            listing.read_whole(self)
+        if not self._cut_short:
+            if listing.scoped(self) or not self._one_page_only():
+                listing.read_whole(self)
+            elif whole_before:
+                # As the last whole list left it, with the time it was read.
+                listing._note(self, True, **{listing.WHOLE_AT: listing._whole_at(self)})
         self.stats["discovered"] = len(self.discovery.data)
         if finish:
             self._stop_if_cut_short()
