@@ -555,6 +555,13 @@ _CAPTURE_JS = r"""
     if (type === "password") return true;
     if (["text", "tel", "number"].indexOf(type) < 0) return false;
     if (/one-time-code/i.test(el.getAttribute("autocomplete") || "")) return true;
+    // A box for each character of a code, whatever is said of it.
+    let group = el.maxLength === 1 ? el.parentElement : null;
+    for (let i = 0; group && i < 4; i++, group = group.parentElement) {
+      const boxes = Array.from(group.getElementsByTagName("input")).filter(
+        b => b.maxLength === 1);
+      if (boxes.length >= 4) return boxes.length <= 8;
+    }
     const said = ["name", "id", "placeholder", "aria-label"].map(
       k => el.getAttribute(k) || "");
     for (const l of el.labels || []) said.push((l.textContent || "").slice(0, 200));
@@ -583,10 +590,19 @@ _CAPTURE_JS = r"""
     const box = el.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== "hidden";
   };
+  // Whether this is a frame the page keeps and does not show. One on another
+  // host cannot see its own style, so there only its size tells.
+  const kept = () => {
+    if (window.innerWidth < 1 || window.innerHeight < 1) return true;
+    try {
+      for (let w = window; w.frameElement; w = w.parent)
+        if (w.parent.getComputedStyle(w.frameElement).visibility === "hidden") return true;
+    } catch (e) {}
+    return false;
+  };
   // Every field, in each open shadow root too.
   const seen = (root) => {
-    // A frame the page keeps and never shows.
-    if (window.innerWidth < 1 || window.innerHeight < 1) return false;
+    if (kept()) return false;
     const walk = document.createTreeWalker(root, 1);
     while (walk.nextNode()) {
       const el = walk.currentNode;
@@ -902,6 +918,17 @@ class Recorder:
         init script alone would not reach. It is idempotent."""
         self._install_in(self.page)
 
+    def _run_in(self, frame, script: str) -> None:
+        """One frame that does not answer is waited for a second and no more."""
+        try:
+            if getattr(frame, "parent_frame", None) is None:
+                frame.evaluate(script, self._binding)
+            else:
+                frame.locator("html").evaluate("(el, name) => (%s)(name)" % script.strip(),
+                                               self._binding, timeout=1000)
+        except Exception:
+            pass
+
     def _frames_of(self, page) -> list:
         try:
             return list(page.frames)
@@ -912,10 +939,7 @@ class Recorder:
         """In each frame the page already holds, since a sign-in may open in
         one, and an init script reaches only the documents to come."""
         for frame in self._frames_of(page):
-            try:
-                frame.evaluate(_CAPTURE_JS, self._binding)
-            except Exception:
-                pass
+            self._run_in(frame, _CAPTURE_JS)
 
     def stop(self) -> dict:
         if self._stopped:
@@ -949,11 +973,8 @@ class Recorder:
 
     def _end_in(self, page) -> None:
         for frame in self._frames_of(page):
-            try:
-                frame.evaluate("() => { window.__ppRecorderPost = () => {};"
-                               " window.__ppRecorderOver = true; }")
-            except Exception:
-                pass
+            self._run_in(frame, "() => { window.__ppRecorderPost = () => {};"
+                                " window.__ppRecorderOver = true; }")
 
     # -- what comes back from the page ------------------------------------
 
@@ -1189,7 +1210,7 @@ class Recorder:
     def _may_keep_query(self, url) -> bool:
         """Whether the query of an address a tab went to may be described. A
         sign-in's way back carries its code there."""
-        return not (self._sign_in_seen or sign_in_address(url))
+        return not (self._sign_in_seen or self._page_at_sign_in(url))
 
     def _opened_tab_navigated(self, frame) -> None:
         try:

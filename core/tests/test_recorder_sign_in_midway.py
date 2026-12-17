@@ -74,6 +74,10 @@ PAGES = {
               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     "/scode": "<p>Enter the code we sent to your phone.</p><input type=text><button id=go "
               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+    "/six": "<div><p>" + "<input maxlength=1>" * 6 + "</p></div><button id=go "
+            "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+    "/keeps": "<iframe id=f src=/welcome style='visibility:hidden'></iframe>"
+              "<button id=list onclick=\"send('/api/documents')\">Show</button>",
     # The button is outside the shadow root that holds the field.
     "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
                 ".remove();send('/api/session')\">Go</button><script>"
@@ -256,7 +260,7 @@ def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
     assert rec.report()["requests"] == [] and rec._sent == {}
 
 
-@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode"])
+@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six"])
 def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, path):
     page, rec = _start(context)
     page.goto(HOST + path)
@@ -345,11 +349,28 @@ def test_a_sign_in_the_page_goes_to_by_its_hash_is_not_read(context, bodies_read
     assert bodies_read == []
 
 
+def test_a_frame_counts_once_the_page_shows_it(context, bodies_read):
+    page, rec = _start(context)
+    page.goto(HOST + "/keeps")
+    page.wait_for_timeout(200)
+    _press(page, page, "#list")
+    page.evaluate("document.getElementById('f').style.visibility = 'visible'")
+    _press(page, page.frames[1])
+    first, second = rec.stop()["requests"]
+    assert "post_keys" in first and second["shape"] == recorder.NOT_READ
+    assert len(bodies_read) == 1
+
+
 def test_a_path_the_app_calls_signed_in_is_read_when_reached_later(context, bodies_read):
     page, rec = _start(context, signed_in_paths=("/accounts/signin/",))
-    page.goto(HOST + "/accounts/signin/home")
+    page.click("#list")
+    page.evaluate("location.href = '/accounts/signin/home?action=statements'")
+    page.wait_for_selector("#list")
+    page.wait_for_timeout(200)
+    landed = rec.steps[-1]["effect"]["landed_on"]
+    assert "?" in landed
     _press(page, page, "#list")
-    assert "post_keys" in rec.stop()["requests"][0]
+    assert "post_keys" in rec.stop()["requests"][-1]
 
 
 def test_nothing_looks_for_a_field_once_the_recording_is_over(context):
