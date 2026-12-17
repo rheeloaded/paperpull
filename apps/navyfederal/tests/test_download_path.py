@@ -121,3 +121,20 @@ def test_a_wrong_statement_is_counted_for_review_and_not_saved(
     assert app.stats["failed"] == 0
     assert app.stats["wrong_document"] == 1 and failures
     assert not app.stats["new_files"]
+
+
+def test_a_file_that_took_the_name_meanwhile_is_left_alone(tmp_path, monkeypatch):
+    """The core refuses to move a statement over a file that came while it was
+    on its way. An empty one, or one that is no PDF, was then deleted here as
+    if a failed capture had left it (#333)."""
+    theirs = []
+
+    def refused(page, request, out_path, **kw):
+        Path(out_path).write_bytes(b"a file a sync client put here")
+        theirs.append(Path(out_path))
+        return delivery.Delivery(delivery.NOT_PLACED, delivery.DOWNLOAD)
+    monkeypatch.setattr(delivery, "deliver", refused)
+    app, _ = _app(tmp_path, monkeypatch)
+    app.process(_docs()[:1])
+    assert app.stats["failed"] == 1
+    assert theirs[0].read_bytes() == b"a file a sync client put here"

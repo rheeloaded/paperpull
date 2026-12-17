@@ -708,17 +708,9 @@ class App:
             print("  than filed under this statement's name.")
             return
         if not saved:
-            # A failed capture must not leave a file behind. Playwright's
-            # save_as creates the target before the bytes arrive, so a
-            # capture that fails leaves a ZERO BYTE file with a convincing
-            # statement name in the output folder, indistinguishable from a
-            # real download until it is opened.
-            try:
-                if out_path.exists() and (out_path.stat().st_size == 0
-                                          or out_path.read_bytes()[:5] != b"%PDF-"):
-                    out_path.unlink()
-            except OSError:
-                pass
+            # Nothing is cleared away here. The core's delivery leaves no
+            # file of its own when it saves nothing, so one under this name
+            # is one somebody else put there meanwhile (#333).
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
             self._write_row(doc, "Capture failed", State.FAILED.value)

@@ -666,9 +666,11 @@ class App:
         # capture that fails leaves a ZERO BYTE file with a convincing
         # statement name in the output folder (the five-ghost-files
         # lesson). The site layer removes its own failures; this guard
-        # catches anything it missed.
+        # catches anything it missed. A workplace statement goes through the
+        # core's delivery, which leaves none, so a file there is one somebody
+        # else put there meanwhile (#333).
         try:
-            if (not saved and out_path.exists()
+            if (not saved and doc.doc_type != site.WORKPLACE_STATEMENT and out_path.exists()
                     and (out_path.stat().st_size == 0
                          or out_path.read_bytes()[:5] != b"%PDF-")):
                 out_path.unlink()
