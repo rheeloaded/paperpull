@@ -39,8 +39,9 @@ digits, _ and - alone before its .pdf, with the invoice number whole in it
 once, with its dash or as its thirteen digits. No folder may hold anything
 like an invoice number, nor the address another listed invoice's, and a
 name the storage gives the download has to keep the same rule if it holds
-an invoice number. A letter can mark a reversal or a credit, so a name with
-one is left alone and the run stops. The viewer's frames inside the tab are not where the tab went,
+as many digits as an invoice number has. A letter can mark a reversal or a
+credit, so a file name with one, or such a download name with one, is left
+alone and the run stops. The viewer's frames inside the tab are not where the tab went,
 so only the tab's own address is weighed. The tab is closed
 again, and a download the browser starts with it is canceled. The file the
 browser wrote for it in PaperPull's own download folder is deleted, whether

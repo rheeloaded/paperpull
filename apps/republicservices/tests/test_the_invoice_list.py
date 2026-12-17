@@ -1353,7 +1353,7 @@ def test_a_second_invoice_number_in_the_file_name_is_refused_listed_or_not(payme
 
 @pytest.mark.parametrize("folder", [
     "docs/%s-R" % ONE, "docs/%s" % ONE, "docs/%s" % DIGITS, "docs/%s/f" % UNLISTED,
-    "docs/x%s/f" % UNLISTED.replace("-", "")])
+    "docs/x%s/f" % UNLISTED.replace("-", ""), "docs/%s-R" % ONE.replace("-", "/")])
 def test_an_invoice_number_in_a_folder_is_refused_this_one_too(payment_press, folder):
     assert _refused(payment_press, named_pdf(folder=folder))["invoice_numbers_before_name"] == 1
 
@@ -1395,6 +1395,8 @@ OTHER_NAMES = [
     "attachment; filename=%s_%s.pdf" % (UNLISTED.replace("-", ""), DIGITS), ONE,
     # The number's digits in another grouping.
     'inline; filename="%s-%s-R.pdf"' % (DIGITS[:7], "-".join((DIGITS[7:10], DIGITS[10:]))),
+    'inline; filename="%s-%s-R.pdf"' % (UNLISTED.replace("-", "")[:7], "-".join(
+        (UNLISTED.replace("-", "")[7:10], UNLISTED.replace("-", "")[10:]))),
     # An encoded word, whatever it holds.
     'attachment; filename="=?utf-8?B?MDQxMi0wMDEyMzQ1NjctUsOpdmlzaW9uLnBkZg==?="',
 ]

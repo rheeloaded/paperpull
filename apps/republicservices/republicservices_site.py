@@ -380,16 +380,15 @@ _DISPOSITION_RE = re.compile(
 
 def _refused_download_name(value: str, number: str) -> bool:
     """Whether a Content-Disposition may name another document. One with
-    nothing shaped like an invoice's number, and not this one's digits in
-    any other grouping, is fine, unless it holds an encoded word ("=?"),
-    which could hide one. Any other must be, as a whole, attachment or
-    inline and file names that each name this invoice (_names_invoice). The
-    value is weighed here and goes nowhere else."""
+    fewer digits than an invoice's number has cannot hold one and is fine,
+    unless it holds an encoded word ("=?"), which could hide one. Any other
+    must be, as a whole, attachment or inline and file names that each name
+    this invoice (_names_invoice). The value is weighed here and goes
+    nowhere else."""
     while value != unquote(value):
         value = unquote(value)
     value = value.lower()
-    numbered = bool(_invoice_numbers(value)) or _digits(number) in _digits(value)
-    return "=?" in value or numbered and not (
+    return "=?" in value or len(_digits(value)) >= len(_digits(number)) and not (
         _DISPOSITION_RE.fullmatch(value)
         and all(_names_invoice(n, number) for n in re.findall(r"[0-9_-]+\.pdf", value)))
 
@@ -413,14 +412,14 @@ def _holds_a_listed(url, others) -> bool:
 def _named_pdf_url(url, number: str, others=(), given=()) -> bool:
     """A safe S3 PDF address (the rules of _vouched_pdf_url) whose file name
     names the pressed invoice (_names_invoice), in folders that hold nothing
-    shaped like an invoice's number, with no other listed invoice's number
-    (`others`) in it, and no other document's name given to the download by
+    shaped like an invoice's number and not this one's digits even split,
+    with no other listed invoice's number (`others`) in it, and no other document's name given to the download by
     the address or `given` it since, each as a Content-Disposition (#286)."""
     if not _vouched_pdf_url(url):
         return False
     folders, _, name = urlsplit(url).path.rpartition("/")
     return (_names_invoice(name, number) and not _invoice_numbers(folders)
-            and not _holds_a_listed(url, others)
+            and _digits(number) not in _digits(folders) and not _holds_a_listed(url, others)
             and not any(_refused_download_name(v, number) for v in [*_download_names(url), *given]))
 
 
@@ -1041,7 +1040,8 @@ def _pdf_address_facts(url: str, number: str, vouched: bool, payment: Optional[d
         "file_name_has_invoice_number": digits in _digits(name),
         "invoice_number_in_name": _number_in_name(name, number),
         "invoice_numbers_in_name": len(_invoice_numbers(name)),
-        "invoice_numbers_before_name": len(_invoice_numbers(folders)),
+        "invoice_numbers_before_name": (len(_invoice_numbers(folders))
+                                        or int(digits in _digits(folders))),
         "other_listed_invoice_in_address": _holds_a_listed(url, others),
         "download_name_refused": any(_refused_download_name(v, number)
                                      for v in [*_download_names(url), *given]),
