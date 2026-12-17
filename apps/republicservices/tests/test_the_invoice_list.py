@@ -134,6 +134,46 @@ def test_a_slow_tab_in_such_folders_still_hears_the_payment_service(payment_pres
                  hooks=[(2200, own_answer)]) == pdf
 
 
+@pytest.mark.parametrize("answer_at", [0, 4000])
+def test_in_such_folders_an_answer_naming_another_document_refuses_it(payment_press, answer_at):
+    press, _, pdf = payment_press
+    url = pdf_url(month="Mar")
+
+    def asked(popup):
+        press.listeners[press.page.context, "request"](SimpleNamespace(
+            url=PAYMENT_API, method="GET", is_navigation_request=lambda: False,
+            frame=SimpleNamespace(page=popup, parent_frame=None)))
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS + "-R", "url": url}, own=pdf,
+              **({"later": answer_at, "hooks": [(0, asked)]} if answer_at else {}))
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.facts["payment_answer"]["seen"] == 1
+
+
+def test_in_such_folders_an_error_is_not_the_tabs_pdf(payment_press):
+    """The storage fails, recovers, and the payment service answers at 3
+    seconds. The one time the address is asked again must come after that."""
+    press, client, pdf = payment_press
+    url = pdf_url(month="Mar")
+    get = client.get
+    client.get = lambda *a, **kw: (client.answers.insert(
+        0, (200, pdf) if press.page.waited >= 3000 else (503, b"")), get(*a, **kw))[1]
+
+    def failed(popup):
+        request = SimpleNamespace(is_navigation_request=lambda: True)
+        press.listeners[press.page.context, "response"](SimpleNamespace(
+            url=url, status=503, headers={}, request=request, body=lambda: b"",
+            frame=SimpleNamespace(page=popup, parent_frame=None)))
+        press.listeners[press.page.context, "requestfinished"](request)
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, later=3000,
+                 hooks=[(0, failed)]) == pdf
+
+
+def test_a_longer_number_is_not_called_the_invoices_in_a_long_name():
+    shape = _shapes("pdfs/9%s_%s.pdf" % (DIGITS, "a" * 382))[1]
+    assert [r["kind"] for r in shape] == ["number", "underline", "letters", "point", "letters"]
+
+
 def test_a_huge_address_is_described_in_few_words():
     facts = site._pdf_address_facts("https://%s/%s" % (HOST, "a/" * 50000 + "1_" * 50000),
                                     DIGITS, False)

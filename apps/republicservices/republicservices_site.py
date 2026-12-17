@@ -948,7 +948,7 @@ def _name_shape(name: str, digits: str) -> list:
     marks = {"_": "underline", "-": "minus", ".": "point", "%": "percent"}
     return [{"kind": ("invoice number" if t == digits else "number" if t[0] in "0123456789"
                       else "letters" if re.match(r"[A-Za-z]", t) else marks.get(t, "other")),
-             "length": len(t)} for t in re.findall(r"[0-9]+|[A-Za-z]+|[^0-9A-Za-z]", name[-400:])][-20:]
+             "length": len(t)} for t in re.findall(r"[0-9]+|[A-Za-z]+|[^0-9A-Za-z]", name)][-20:]
 
 
 def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[dict] = None,
@@ -1323,7 +1323,8 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         url, recorded_invoice = judge()
         vouched = False
         # An address in the other spellings that names this invoice. It needs
-        # no payment answer once the tab has its PDF.
+        # no payment answer once the tab has its PDF and none was asked for.
+        # An answer that came and does not vouch for it speaks against it.
         named = not recorded_invoice and is_invoice_pdf_url(url, number)
 
         def own_answers() -> list:
@@ -1334,8 +1335,9 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             # deadline for it, and an answer heard after it does not count.
             waited_more = 0
             while (waited_more < PAYMENT_FINISH_WAIT_MS
-                   and not (named and own_answers()
-                            and all(payment_finished(r) for r in own_answers()))
+                   and not (named and not payment_begun and own_answers()
+                            and all(r.status == 200 and payment_finished(r)
+                                    for r in own_answers()))
                    and not _payment_check(payment_answers, url, digits, payment_finished,
                                           number)["vouched"]):
                 page.wait_for_timeout(POLL_MS)
@@ -1361,7 +1363,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         if not recorded_invoice:
             payment = _payment_check(payment_answers, url, digits, payment_finished, number)
             vouched = payment["vouched"] and _vouched_pdf_url(url)
-            if not vouched and not named:
+            if not vouched and (not named or payment["seen"]):
                 held_payment = 0
                 for handler, event in list(held):
                     try:
