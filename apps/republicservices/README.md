@@ -28,13 +28,15 @@ the digits in the file name are the invoice number is read from the
 recording's shape too, and the first Pilot confirms it. It makes no
 difference whether your browser downloads PDFs or shows them in its own
 PDF viewer. An address in another folder of such storage is taken in two
-cases. In the first, the file name holds the invoice number whole, with its
-dash or as its thirteen digits alone, and no other invoice's number is in
-the address. A number marked by letters, such as one with -R after it, is
-another document and is not taken, and the same goes for a file name the
-address asks the storage to give the download. If the press was heard to ask Republic's
-payment service, its answer is waited for, and the run stops when the answer
-names another invoice, cannot be read or does not come. In the second, Republic's own payment service
+cases. In the first, the file name holds only digits, _ and - before its
+.pdf, with the invoice number whole in it once, with its dash or as its
+thirteen digits alone, and no other invoice's number is in the address. A
+letter anywhere in the name can mark a reversal or a credit, so such a name
+is refused. The storage can also give the download a name of its own, and
+one with another invoice's number, or with a letter beside this one's, is
+refused too. If the press was heard to ask Republic's payment service, its
+answer is waited for. When the answer names another invoice, cannot be read
+or does not come, only the second case is left. In the second, Republic's own payment service
 names both the invoice and that exact address. PaperPull takes the PDF from
 the browser's copy, or when the browser holds none it can read, asks that
 one address once more without following a redirect and keeps only a body
@@ -118,8 +120,9 @@ ever presses is an invoice's own link, whose words must be exactly that
 invoice's number. Nothing is typed, chosen or submitted. Pages are read
 only on `republicservices.com`, and a PDF is taken only from an Amazon S3
 address the tab opened by the press went to. That address has the recorded
-shape and names its invoice, or its file name holds that invoice's number
-whole and nothing in it names another invoice, or Republic's own
+shape and names its invoice, or its file name is digits, _ and - alone
+with that invoice's number whole in it and nothing names another document,
+or Republic's own
 payment service, answering that press, names both that invoice (as shown on
 the page, or its digits alone) and that exact address. No address is
 taken on its file name alone when the payment service names another invoice

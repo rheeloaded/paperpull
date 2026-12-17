@@ -85,12 +85,11 @@ The `.gitignore` already blocks all of the following. Do not override it.
     the PDF only from the tab that link opens, at an Amazon S3 address of
     the shape recorded for Republic Services' document storage (matched by
     shape, not yet by its name) that names that same invoice number, at an
-    address of such storage in any folder whose file name holds that
-    invoice number whole and not marked by letters (as a reversal's is),
-    with no other invoice's number in the address, nor a download name in
-    it that is another document's, and only once any
-    payment request heard from the press is answered without naming another
-    invoice, or at
+    address of such storage in any folder whose file name is digits, _
+    and - alone and holds that invoice number whole and once, with no other
+    invoice's number in the address, no download name of another document in
+    its query or its answer, and no payment answer to the press that names
+    another invoice, cannot be read or is still to come, or at
     an address Republic's own payment service, answering that press, names
     together with that invoice and the tab went to (a trust placed in that
     service, since the storage is matched by shape), and

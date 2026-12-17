@@ -26,17 +26,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   not show (#286, thanks @crazyhorse90210).** The 0.79.0 Pilot file showed
   the tab at a PDF on the expected kind of storage, with the invoice's digits
   in its file name, in a folder other than the recorded one. No payment
-  answer was heard in the ten seconds it waits. Such a PDF is now
-  taken when its file name holds the pressed invoice's number whole, with its
-  dash or as its digits alone, and no other invoice's number is in the
-  address. Digits that match only inside a longer number, or only when groups
-  are joined, are refused, and so is a number marked by letters, such as one
-  with -R after it, in the file name or in the one the address gives the
-  download. If the press was heard to ask the payment service, its
-  answer is waited for, and one that names another invoice, cannot be read or
-  does not come stops the run. Otherwise there is no wait. Whether the real file name holds the number whole is
-  not known yet. If a run still stops, its failure file now says how the name
-  holds the number, the shape of each folder and of the file name, and how
+  answer was heard in the ten seconds it waits. Such a PDF is now taken when
+  its file name holds only digits, _ and - with the pressed invoice's number
+  whole in it once, as the recorded name does, and no other invoice's number
+  is in the address. A letter anywhere in the name can mark a reversal, so it
+  is refused, and so is a PDF whose download name is another document's. If
+  the press was heard to ask the payment service, its answer is waited for.
+  When one names another invoice, cannot be read or does not come, the name
+  no longer decides and only an answer that names this invoice and this exact
+  address does. Whether the real file name fits is not known yet. If a run
+  still stops, its failure file now says how the name holds the number, the
+  shape of each folder and of the file name, letters included, and how
   many payment requests were heard and not finished, in fixed words and
   counts. @crazyhorse90210, would you run Try the newest few
   first again once this is released? Thank you.
