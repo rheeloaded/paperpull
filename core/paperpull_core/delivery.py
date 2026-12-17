@@ -62,13 +62,16 @@ Where a document lives is bespoke. Catching it is not.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import capture, intake, shared_folder
+from . import capture, intake, pdf_reader, shared_folder
 from .identity import Identity, REFUSED, UNCHECKED, Verdict, distinguish
 from .closing_tabs import close_tabs
 
@@ -95,6 +98,7 @@ NOTHING = "nothing"        # the trigger fired and nothing arrived
 NOT_A_PDF = "not a pdf"    # something arrived and it was an error page
 WRONG = "wrong document"   # it arrived, it is a PDF, it is not the one asked for
 NOT_PLACED = "not placed"  # it arrived and was checked, and the folder refused it
+CUT_SHORT = "cut short"    # it was the start of a PDF, without its end
 TOO_LARGE = "too large"    # it was larger than a document may be, and was not kept
 TOO_SLOW = "too slow"      # its download did not finish in time, and was cancelled
 
@@ -191,7 +195,11 @@ class Delivery:
         if self.outcome == NOT_PLACED:
             return ("the document arrived and was checked, and the folder "
                     "would not take it, which a sync client or a virus "
-                    "scanner holding the file looks like")
+                    "scanner holding the file looks like, and so does another "
+                    "file that took its name first")
+        if self.outcome == CUT_SHORT:
+            return ("the PDF that arrived was cut short before its end, so it "
+                    "was not kept")
         if self.outcome == TOO_LARGE:
             return ("what arrived was larger than PaperPull takes in for a "
                     "document, so it was not kept")
@@ -361,15 +369,99 @@ def _looks_like_pdf(path: Path) -> bool:
         return False
 
 
+END_MARKER = b"%%EOF"
+PIECE_BYTES = 1 << 20
+
+
+def _has_an_end(path: Path) -> bool:
+    """Whether a PDF's end marker is anywhere in a file. Raises OSError."""
+    kept = b""
+    with open(path, "rb") as f:
+        while piece := f.read(PIECE_BYTES):
+            if END_MARKER in kept + piece:
+                return True
+            # A marker can lie across two pieces.
+            kept = piece[1 - len(END_MARKER):]
+    return False
+
+
+# The reader's own words for a PDF whose parts are not all there. Every other
+# reason it gives, a password, a library it lacks, a file held or a drive that
+# did not answer, says nothing about whether the PDF is whole.
+_NOT_ALL_THERE = ("PdfReadError", "PdfStreamError", "EmptyFileError")
+
+
+def _cut_short(path: Path) -> bool:
+    """Whether a PDF is only the start of one, with no end marker anywhere
+    and nothing the reader validate_pdf uses can open.
+
+    Both are asked, so nothing validate_pdf accepts is refused here. One that
+    holds an end marker may be whole whatever else is wrong with it, with a
+    damaged table or zeros after its end, and another program may open it. It
+    goes to the app, which moves it to Manual Review, where destroying it
+    here would lose it. So does one that asks for a password or passes a
+    limit of the reader's, and one cut short after an earlier marker, which a
+    PDF saved in parts holds."""
+    try:
+        if _has_an_end(path):
+            return False
+    except OSError:
+        return False
+    got = pdf_reader.read(path)
+    if got.over_limit:
+        return False
+    return got.pages < 1 if got.opened else got.kind in _NOT_ALL_THERE
+
+
 def _stage(out_path: Path) -> Path:
     """A path beside the destination, so the move at the end is a rename
-    on one volume rather than a copy that can half happen."""
+    on one volume rather than a copy that can half happen.
+
+    Its name is made for this delivery alone. It was the document's own with
+    an ending, so two runs saving under one name shared it, and the one that
+    had checked its document could put the other's in place (#333). It is
+    short, so a path that fits Windows' 259 characters as the document fits
+    as this, and it does not end in .pdf."""
     out_path = Path(out_path)
     # Held each time on PaperPull Server, since the folder can have been
     # left as a link in the shared folder after the run started.
     shared_folder.hold(out_path.parent)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    return out_path.parent / (out_path.name + ".delivering")
+    _clear_old(out_path.parent)
+    while True:
+        staged = out_path.parent / (".%08x%s.delivering" % (int(time.time()), os.urandom(4).hex()))
+        if not os.path.lexists(staged):
+            return staged
+
+
+# A staged file's name, as _stage makes it, the second it was made and then
+# what nobody else has. Robinhood's, the document's name with .delivering
+# after it, is another and can be a file a record names.
+_STAGED = re.compile(r"\.([0-9a-f]{8})[0-9a-f]{8}\.delivering")
+# A delivery takes minutes, so a staged file this old is one a killed run left.
+LEFT_AFTER_SECONDS = 24 * 60 * 60
+_looked_through: set = set()
+
+
+def _clear_old(folder: Path) -> None:
+    """Take away what killed runs left staged in a folder, looked for once a
+    run in each. Only one whose name was made a day ago, so one another run is
+    using stays. The file's own time is not asked, since a download moved
+    here brings along the time it had. A clock a day wrong could take that
+    one too, and its run then saves nothing and asks again the next time."""
+    key = os.path.abspath(folder)
+    if key in _looked_through:
+        return
+    _looked_through.add(key)
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return
+    for name in names:
+        made = _STAGED.fullmatch(name)
+        if made and time.time() - int(made[1], 16) > LEFT_AFTER_SECONDS:
+            # A link under such a name goes as a link, never what it leads to.
+            _clear(folder / name)
 
 
 def _clear(path: Path) -> None:
@@ -377,6 +469,18 @@ def _clear(path: Path) -> None:
         Path(path).unlink(missing_ok=True)
     except OSError:
         pass
+
+
+@contextlib.contextmanager
+def _staging(out_path: Path):
+    """The staged file's path, with nothing left there after, a run stopped
+    in the middle included. A run killed outright leaves the file, and a run
+    a day later clears it (_clear_old)."""
+    staged = _stage(out_path)
+    try:
+        yield staged
+    finally:
+        _clear(staged)
 
 
 def deliver(page, request: DocumentRequest, out_path, *, is_safe_url,
@@ -401,45 +505,43 @@ def deliver(page, request: DocumentRequest, out_path, *, is_safe_url,
     """
     rivals = tuple(rivals or ()) or tuple(request.rivals or ())
     out_path = Path(out_path)
-    staged = _stage(out_path)
-    _clear(staged)
+    with _staging(out_path) as staged:
+        def note(phase, **facts):
+            if journal is not None:
+                try:
+                    journal.op(phase, "deliver", **facts)
+                except Exception:
+                    pass
 
-    def note(phase, **facts):
-        if journal is not None:
-            try:
-                journal.op(phase, "deliver", **facts)
-            except Exception:
-                pass
+        note("download", **request.describe())
 
-    note("download", **request.describe())
+        said = intake.refused_count()
+        slow = intake.timed_out_count()
+        mechanism, armed, rejected = _acquire(page, request, staged, is_safe_url,
+                                              dl_dir, settle_ms, note)
+        if not mechanism:
+            _clear(staged)
+            # Something can arrive, be discarded for not being a PDF, and then
+            # no other mechanism produce anything. Reporting that as nothing
+            # would lose the difference between a provider that answered with
+            # an expired-link page and one that never answered, and those are
+            # different bugs on different days. Larger than a document may be
+            # is a third, and is never asked for again in the same capture.
+            if intake.refused_count() > said:
+                note("verify", outcome="too_large")
+                return Delivery(TOO_LARGE, "", armed=tuple(armed))
+            if intake.timed_out_count() > slow:
+                # Not NOTHING, which RedCard presses for again, and another
+                # press would wait the whole time once more.
+                note("verify", outcome="too_slow")
+                return Delivery(TOO_SLOW, DOWNLOAD, armed=tuple(armed))
+            outcome = NOT_A_PDF if rejected else NOTHING
+            note("verify", outcome=outcome)
+            return Delivery(outcome, rejected[0] if rejected else "",
+                            armed=tuple(armed))
 
-    said = intake.refused_count()
-    slow = intake.timed_out_count()
-    mechanism, armed, rejected = _acquire(page, request, staged, is_safe_url,
-                                          dl_dir, settle_ms, note)
-    if not mechanism:
-        _clear(staged)
-        # Something can arrive, be discarded for not being a PDF, and then
-        # no other mechanism produce anything. Reporting that as nothing
-        # would lose the difference between a provider that answered with
-        # an expired-link page and one that never answered, and those are
-        # different bugs on different days. Larger than a document may be
-        # is a third, and is never asked for again in the same capture.
-        if intake.refused_count() > said:
-            note("verify", outcome="too_large")
-            return Delivery(TOO_LARGE, "", armed=tuple(armed))
-        if intake.timed_out_count() > slow:
-            # Not NOTHING, which RedCard presses for again, and another
-            # press would wait the whole time once more.
-            note("verify", outcome="too_slow")
-            return Delivery(TOO_SLOW, DOWNLOAD, armed=tuple(armed))
-        outcome = NOT_A_PDF if rejected else NOTHING
-        note("verify", outcome=outcome)
-        return Delivery(outcome, rejected[0] if rejected else "",
-                        armed=tuple(armed))
-
-    return _finish(staged, out_path, request.expect, strict, mechanism,
-                   armed, note, rivals)
+        return _finish(staged, out_path, request.expect, strict, mechanism,
+                       armed, note, rivals)
 
 
 def _finish(staged: Path, out_path: Path, expect, strict: bool,
@@ -467,6 +569,14 @@ def _finish(staged: Path, out_path: Path, expect, strict: bool,
         return Delivery(NOT_A_PDF, mechanism, armed=tuple(armed),
                         bytes_len=size)
 
+    if _cut_short(staged):
+        # Before the check of which document it is, whose answer for one that
+        # cannot be read is only that it could not be checked.
+        size = _size(staged)
+        _clear(staged)
+        note("verify", outcome="cut_short", mechanism=mechanism)
+        return Delivery(CUT_SHORT, mechanism, armed=tuple(armed), bytes_len=size)
+
     try:
         verdict = distinguish(staged, expect, rivals)
     except Exception as e:
@@ -486,17 +596,19 @@ def _finish(staged: Path, out_path: Path, expect, strict: bool,
         return Delivery(WRONG, mechanism, verdict, tuple(armed), size)
 
     try:
-        # os.replace overwrites in one step. Clearing the destination
-        # first meant a move that then failed had already deleted the
-        # file it was replacing.
-        os.replace(str(staged), str(out_path))
+        # Never over a file. Every app asks for a name nothing has
+        # (storage.unique_path) before it asks for the document, a Download
+        # again included, so a file there now came meanwhile, from a sync
+        # client or another run, and is not ours to replace (#333). The next
+        # run asks again and is given a free name.
+        shared_folder.move_new(staged, out_path)
     except OSError as e:
         log.info("could not put the document in place: %s", type(e).__name__)
         _clear(staged)
         # Not NOTHING. The document came and was checked, and a sync
-        # client or a scanner held the folder. RedCard presses the
-        # statement again after NOTHING, and a second press on a real
-        # account is not an answer to a locked file.
+        # client or a scanner held the folder, or a file took its name.
+        # RedCard presses the statement again after NOTHING, and a second
+        # press on a real account is not an answer to either.
         return Delivery(NOT_PLACED, mechanism, verdict, tuple(armed), size)
 
     return Delivery(SAVED, mechanism, verdict, tuple(armed), size)
@@ -521,33 +633,31 @@ def place(data: bytes, out_path, *, expect: Optional[Identity] = None,
     So this is `deliver` with the racing removed, over the same
     `_finish`, which is all those apps ever needed from it."""
     out_path = Path(out_path)
-    staged = _stage(out_path)
-    _clear(staged)
+    with _staging(out_path) as staged:
+        def note(phase, **facts):
+            if journal is not None:
+                try:
+                    journal.op(phase, "place", **facts)
+                except Exception:
+                    pass
 
-    def note(phase, **facts):
-        if journal is not None:
-            try:
-                journal.op(phase, "place", **facts)
-            except Exception:
-                pass
+        if not data:
+            note("verify", outcome=NOTHING, mechanism=ASK)
+            return Delivery(NOTHING, ASK, armed=(ASK,))
+        if len(data) > intake.DOCUMENT_BYTES:
+            intake.refuse("The document the app was handed", size=len(data))
+            note("verify", outcome="too_large", mechanism=ASK)
+            return Delivery(TOO_LARGE, ASK, armed=(ASK,), bytes_len=len(data))
+        try:
+            shared_folder.write_bytes(staged, data)
+        except OSError as e:
+            log.info("could not stage the answer the app already had: %s", type(e).__name__)
+            return Delivery(NOTHING, ASK, armed=(ASK,))
 
-    if not data:
-        note("verify", outcome=NOTHING, mechanism=ASK)
-        return Delivery(NOTHING, ASK, armed=(ASK,))
-    if len(data) > intake.DOCUMENT_BYTES:
-        intake.refuse("The document the app was handed", size=len(data))
-        note("verify", outcome="too_large", mechanism=ASK)
-        return Delivery(TOO_LARGE, ASK, armed=(ASK,), bytes_len=len(data))
-    try:
-        shared_folder.write_bytes(staged, data)
-    except OSError as e:
-        log.info("could not stage the answer the app already had: %s", type(e).__name__)
-        return Delivery(NOTHING, ASK, armed=(ASK,))
-
-    note("download", mechanism=ASK, got=True,
-         checkable=bool(expect and expect.is_checkable()))
-    return _finish(staged, out_path, expect, strict, ASK, (ASK,), note,
-                   rivals)
+        note("download", mechanism=ASK, got=True,
+             checkable=bool(expect and expect.is_checkable()))
+        return _finish(staged, out_path, expect, strict, ASK, (ASK,), note,
+                       rivals)
 
 
 def render(page, draw, out_path, *, expect: Optional[Identity] = None,
@@ -568,31 +678,29 @@ def render(page, draw, out_path, *, expect: Optional[Identity] = None,
     dialog never closed, or carrying the first receipt because a page
     never changed, is caught here rather than filed."""
     out_path = Path(out_path)
-    staged = _stage(out_path)
-    _clear(staged)
+    with _staging(out_path) as staged:
+        def note(phase, **facts):
+            if journal is not None:
+                try:
+                    journal.op(phase, "render", **facts)
+                except Exception:
+                    pass
 
-    def note(phase, **facts):
-        if journal is not None:
-            try:
-                journal.op(phase, "render", **facts)
-            except Exception:
-                pass
+        note("render_item", checkable=bool(expect and expect.is_checkable()))
+        try:
+            draw(staged)
+        except Exception as e:
+            log.info("rendering the document failed: %s", type(e).__name__)
+            _clear(staged)
+            note("verify", outcome=NOTHING, mechanism=RENDERED)
+            return Delivery(NOTHING, RENDERED, armed=(RENDERED,))
 
-    note("render_item", checkable=bool(expect and expect.is_checkable()))
-    try:
-        draw(staged)
-    except Exception as e:
-        log.info("rendering the document failed: %s", type(e).__name__)
-        _clear(staged)
-        note("verify", outcome=NOTHING, mechanism=RENDERED)
-        return Delivery(NOTHING, RENDERED, armed=(RENDERED,))
+        if not staged.exists():
+            note("verify", outcome=NOTHING, mechanism=RENDERED)
+            return Delivery(NOTHING, RENDERED, armed=(RENDERED,))
 
-    if not staged.exists():
-        note("verify", outcome=NOTHING, mechanism=RENDERED)
-        return Delivery(NOTHING, RENDERED, armed=(RENDERED,))
-
-    return _finish(staged, out_path, expect, strict, RENDERED,
-                   (RENDERED,), note, rivals)
+        return _finish(staged, out_path, expect, strict, RENDERED,
+                       (RENDERED,), note, rivals)
 
 
 def _size(path) -> int:
@@ -782,7 +890,11 @@ def summarize(report) -> list:
     elif outcome == NOT_PLACED:
         said.append("A document arrived by %s and passed its check, and "
                     "could not be moved into the folder. That is the disk, "
-                    "not the provider." % (mechanism or "some route"))
+                    "or another file that took its name first, and not the "
+                    "provider." % (mechanism or "some route"))
+    elif outcome == CUT_SHORT:
+        said.append("The start of a PDF arrived by %s without its end, so it "
+                    "was not kept." % (mechanism or "some route"))
     elif outcome == TOO_LARGE:
         said.append("What arrived was larger than PaperPull takes in for a "
                     "document, so it was not kept and not asked for again in "

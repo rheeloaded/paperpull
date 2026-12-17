@@ -68,3 +68,20 @@ def test_a_place_that_did_not_save_leaves_nothing_and_the_statement_to_try_again
     assert [c.name for c in strict.calls] == ["place"]
     assert record["state"] == "Failed"
     assert not Path(strict.calls[0].arguments["out_path"]).exists()
+
+
+def test_a_file_that_took_the_name_meanwhile_is_left_alone(run, monkeypatch):
+    """The core refuses to move a statement over a file that came while it was
+    on its way. An empty one, or one that is no PDF, was then deleted here as
+    if a failed capture had left it (#333)."""
+    app, page, doc = run
+    theirs = []
+
+    def refused(data, out_path, **kw):
+        Path(out_path).write_bytes(b"a file a sync client put here")
+        theirs.append(Path(out_path))
+        return delivery.Delivery(delivery.NOT_PLACED, delivery.ASK)
+    monkeypatch.setattr(delivery, "place", refused)
+    record = _take(app, page, doc)
+    assert record["state"] == "Failed"
+    assert theirs[0].read_bytes() == b"a file a sync client put here"

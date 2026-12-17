@@ -832,8 +832,16 @@ class App:
                 review = unique_path(self.paths.manual_review, filename,
                                      self.config["max_path_length"])
                 kept = delivery.place(data, review, journal=self.journal, strict=False)
-                if kept.ok:
-                    doc.pdf_path, doc.pdf_filename = str(review), review.name
+                if not kept.ok:
+                    print("  %s" % kept.say())
+                    self._record(doc, State.FAILED,
+                                 notes="Could not capture the document PDF")
+                    self._write_row(doc, "Capture failed", State.FAILED.value)
+                    self.write_failure('capture the document', 'the document would not render')
+                    self.stats["failed"] += 1
+                    print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
+                    return
+                doc.pdf_path, doc.pdf_filename = str(review), review.name
             self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
             self._write_row(doc, "Wrong document", "Needs Manual Review")
             self.write_failure("check the saved statement", why)

@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paperpull_core import delivery as D
 from paperpull_core import identity as I
 
-PDF = b"%PDF-1.7\n" + b"x" * 4000
+PDF = b"%PDF-1.7\n" + b"x" * 4000 + b"\n%%EOF\n"
 NOT_PDF = b"<html>Your session has expired. Please sign in.</html>" + b" " * 900
 
 # Text a real extraction would find in the document we asked for.
@@ -1013,19 +1013,15 @@ def test_a_folder_that_refuses_the_file_is_not_nothing_arriving(
         tmp_path, monkeypatch):
     """A locked folder read as nothing arriving, and RedCard presses the
     statement again after nothing. A second press on a real account is not
-    an answer to a sync client holding a file. The file that was already
-    in place is kept, too, since the move no longer deletes it first."""
-    import os as _os
-    from paperpull_core import delivery as D
+    an answer to a sync client holding a file."""
+    from paperpull_core import shared_folder
 
     out = tmp_path / "s.pdf"
-    out.write_bytes(b"%PDF-1.4 the one already filed")
 
     def locked(*a, **kw):
-        raise PermissionError("in use by another process")
-    monkeypatch.setattr(_os, "replace", locked)
-    got = D.place(b"%PDF-1.4\n" + b"x" * 2000, out)
+        raise PermissionError(13, "in use by another process")
+    monkeypatch.setattr(shared_folder, "_rename_refusing", locked)
+    got = D.place(PDF, out)
     assert got.outcome == D.NOT_PLACED != D.NOTHING
-    assert out.read_bytes() == b"%PDF-1.4 the one already filed"
-    assert not list(tmp_path.glob("*.delivering"))
+    assert not list(tmp_path.iterdir())
     assert "folder" in got.say()
