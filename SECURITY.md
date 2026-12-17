@@ -169,8 +169,11 @@ The `.gitignore` already blocks all of the following. Do not override it.
     its page of activities, and a contract's page, from the link its activity
     gives, and only in a tab the run opened itself. A tab of the person's is
     never loaded. Every page load of the run's tab, each redirect's next step
-    among them, is held until its address is checked, for as long as the tab
-    is open, and let go only as a plain GET over `https` for one of the two.
+    among them, is held until its address is checked, until the tab is
+    closed, and let go only as a plain GET over `https` for one of the two. A
+    tab that cannot be closed is put on a blank page. Only Login leaves its
+    tab open, on the page of activities, for the person to look at, and it is
+    not checked once Login has ended.
     A contract's page has to match the recording in its host, its path and
     the names and values of its query, and be the contract that was asked
     for. An address with a word of an action in it is refused as a second

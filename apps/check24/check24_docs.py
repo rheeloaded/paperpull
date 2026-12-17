@@ -245,7 +245,11 @@ class App:
     def close(self):
         try:
             if self._cdp_mode:
-                pass  # never close the user's own signed-in tab
+                # Never the person's own signed-in tab. One the run opened is
+                # closed here, while its loads are still checked.
+                own = self._work_page
+                if own is not None and tabs.is_own(own) and not own.is_closed():
+                    site.leave_tab(own)
             elif self._context:
                 self._context.close()
         except Exception:
@@ -358,7 +362,12 @@ class App:
             # No tab of the person's was on the site, so the one this run
             # opened is sent to the page of activities. Signed out, it is
             # left blank, since the sign-in is the person's to open.
-            site.open_activities(page)
+            try:
+                site.open_activities(page)
+            except site.ListStopped as stop:
+                print(f"!! {stop}")
+                self.close()
+                return
         challenge = site.detect_security_challenge(page)
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
@@ -372,6 +381,11 @@ class App:
             print("Connected to the browser, on check24.de. This check cannot tell whether")
             print("you are signed in. If the window shows that you are, keep it open and")
             print(f"{after_sign_in()}.")
+        if site.is_safe_url(page.url or ""):
+            # Left open for the person to look at, so it is theirs from here.
+            # Every load that brought it there was checked, and nothing of
+            # PaperPull's is in it any more.
+            self._work_page = None
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:
@@ -725,7 +739,7 @@ class App:
             rec = self.progress.get(d.key) or {}
             state = rec.get("state", "?")
             print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
-            print(f"    Title:  {rec.get('title', d.title)[:70]}")
+            print(f"    Title:  {d.summary[:70]}")
             print(f"    State:  {state}   [{rec.get('confidence', '')}]")
             print(f"    PDF:    {rec.get('pdf_filename', '(none)')}"
                   f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages)")
@@ -767,10 +781,9 @@ class App:
 
         def process(left):
             self.process(left, dry_run=self.args.dry_run)
-            if self.stats["not_shown"]:
-                # A document still to take was not on a list read in this
-                # run, since its contract was passed over.
-                self._stop_if_not_whole()
+            # What the list read in this run passed over may be a contract no
+            # earlier list knew, so it counts with nothing pending on it too.
+            self._stop_if_not_whole()
         listing.resume(self, docs, process)
 
     def cmd_rename(self):

@@ -22,7 +22,9 @@ are passed over and counted rather than guessed at. See
 3. It opens each activity's own link in that tab, one after another, when
    the link has exactly the form the recording shows of a contract's page,
    and listens to the documents list that page asks for, its own address
-   with `/documents` on the end. The tab is closed again at the end.
+   with `/documents` on the end. The tab is closed again at the end, and
+   its page loads are checked until it is gone. If it is the window's only
+   tab it stays open on a blank page.
 4. Each document is asked for once, at the address its own row gives, with
    the signed-in window's cookies. The answer is kept only when it is a
    whole PDF. **Nothing is pressed**, on any page.
@@ -59,16 +61,18 @@ version knows. After a page that asks for a code no more are opened, since
 each could send another code. A document CHECK24 gives no date this app
 reads, or an address of another shape, is counted the same way.
 
-The list also counts as not whole when a contract's page asks for its
-documents with a query, when the answer holds a part this version does not
-know, or when the page shows a control that brings more documents.
+The list also counts as not whole when the page of activities or a
+contract's page asks for its list with a query, shows a control that brings
+more of it, or gets an answer with a part this version does not know. So
+does a page of activities that was answered twice with different activities.
 
 A run that passed anything over, or read a list that was not whole, saves
 what it could read and then ends as one that **did not read the whole
 list**. It writes a `failure-*.json` that says why, as counts, with the
 shape of each address it did not open. A document such a list does not hold
 is left for the next run and never noted as gone. Resume ends the same way
-when a document still to take was on a contract it passed over.
+when the list it read for itself was not whole, also when nothing it still
+had to take was on what it passed over.
 
 A run stops at once when the activities themselves cannot be read, when
 CHECK24 asks it to slow down, and when a contract read again no longer
@@ -160,6 +164,9 @@ its own tab, a redirect's next step too, is held until its address is found
 to be one of the two, and is refused before it is asked otherwise. As a
 second check an address with a word of an action in it, such as kündigen,
 wechseln, bestellen or bezahlen, is refused too, also inside a longer word.
+When no tab of yours is on CHECK24, Login opens your page of activities in a
+tab and leaves it open for you to look at. From then on it is a tab like any
+you open yourself, and PaperPull no longer checks where it goes.
 Opening a contract's page is what you do to read it, and what that page does
 by itself, its background calls and its frames, is CHECK24's own traffic,
 the same as without PaperPull.

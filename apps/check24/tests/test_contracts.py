@@ -131,7 +131,8 @@ def served(monkeypatch):
             elif path == "/user/account/activities.html":
                 self._say(200, "text/html", b"<h1>x</h1><script>fetch('/zz/api/activities')</script>")
             elif path == "/zz/api/activities":
-                self._json(here.body if here.body is not None else {
+                body = here.body() if callable(here.body) else here.body
+                self._json(body if body is not None else {
                     "activities": here.activities, "years": [{"key": "a", "label": "b"}]})
             elif path.endswith("/actions"):
                 self._json({"success": True, "data": []})
@@ -393,6 +394,64 @@ def test_a_control_that_brings_more_documents_is_never_called_whole(served, page
     assert site.list_is_whole() is whole
 
 
+@pytest.mark.parametrize("beside, whole", [
+    ("<button>Next</button>", False), ("<a href='#'>Nächste Seite</a>", False),
+    ("<button>2</button><p>Zorvex</p>", True), ("<p>Zorvex</p>", True)])
+def test_a_contract_whose_first_answer_is_empty_is_looked_at_too(served, page, beside, whole):
+    give(served, 1)
+    served.pages["/zz/" + contract_id(1)] = (
+        '<meta charset="utf-8">%s<script>fetch(location.pathname + "/documents")</script>' % beside)
+    assert site.collect_documents(page) == []
+    assert site.list_is_whole() is whole
+
+
+ROW = "<ul><li><a href='/zz/%s?zzzzzzzz=1'>Zorvex</a></li></ul>" % contract_id(1)
+
+
+@pytest.mark.parametrize("shows, whole", [
+    ("<button>Next</button>", False), (ROW + "<button>Next</button>", False),
+    (ROW + "<button>2</button>", False), ("<button>Weitere Aktivitäten laden</button>", False),
+    (ROW + "<button>Vertrag ansehen</button>", True), (ROW, True)])
+def test_a_control_that_brings_more_activities_is_never_called_whole(served, page, shows, whole):
+    give(served, 1, document(11))
+    served.pages["/user/account/activities.html"] = (
+        '<meta charset="utf-8"><main>%s</main><script>fetch("/zz/api/activities")</script>' % shows)
+    assert len(site.collect_documents(page)) == 1
+    assert site.list_is_whole() is whole
+
+
+TWICE = """<script>fetch('/zz/api/activities%s').then(() => fetch('/zz/api/activities'))</script>"""
+
+
+@pytest.mark.parametrize("query, first, whole", [
+    ("", "same", True), ("", "fewer", False), ("?page=1", "same", False), ("", "shape", False)])
+def test_every_answer_of_the_activities_is_weighed(served, page, query, first, whole):
+    give(served, 1, document(11))
+    give(served, 2, document(21))
+    last = {"activities": served.activities}
+    answers = [{"same": last, "fewer": {"activities": served.activities[:1]},
+                "shape": {"items": []}}[first], last]
+    served.body = lambda: answers.pop(0) if len(answers) > 1 else answers[0]
+    served.pages["/user/account/activities.html"] = TWICE % query
+    assert len(site.collect_documents(page)) == 2
+    assert site.list_is_whole() is whole
+
+
+def test_a_page_that_stops_answering_is_given_up_on(served, page, monkeypatch):
+    """Its script never ends, so a look at it without a time limit never
+    would either. The next contract is still tried, and the run ends."""
+    monkeypatch.setattr(site, "LOOK_MS", 1000, raising=False)
+    monkeypatch.setattr(site, "LOAD_MS", 3000)
+    give(served, 1, document(11))
+    served.pages["/zz/" + contract_id(1)] = (
+        "<script>fetch(location.pathname + '/documents');"
+        "document.querySelectorAll = () => { for (;;) {} }</script>")
+    started = time.monotonic()
+    assert len(site.collect_documents(page)) == 1
+    assert time.monotonic() - started < 30
+    assert site.facts()["contracts"]["page_not_readable"] == 1 and not site.list_is_whole()
+
+
 def test_a_code_asked_for_by_one_contract_opens_no_more_of_them(served, page):
     for n in (1, 2, 3):
         give(served, n, document(n * 10 + 1))
@@ -560,6 +619,39 @@ def test_one_address_in_two_contracts_is_taken_for_neither(served, page):
     give(served, 2, document(11))
     assert site.collect_documents(page) == []
     assert site.facts()["rows"]["address_shared"] == 2
+
+
+@pytest.mark.parametrize("dropped", ["name", "day"])
+@pytest.mark.parametrize("where", ["one", "two"])
+def test_an_address_a_row_not_taken_gives_too_is_taken_for_neither(served, page, dropped, where):
+    """The row without a title or a date is left, and the other one with its
+    address may be that row's PDF, in the same contract or another."""
+    bare = document(12, path=address(11), **{dropped: ""})
+    give(served, 1, document(11), *([bare] if where == "one" else []), date="")
+    if where == "two":
+        give(served, 2, bare, date="")
+    assert site.collect_documents(page) == []
+    assert site.facts()["rows"]["address_shared"] == 1 and not site.list_is_whole()
+
+
+def test_a_contract_read_again_weighs_the_rows_not_taken_too(served, page, tmp_path):
+    give(served, 1, document(11), document(12, name="C"))
+    give(served, 2, document(21, name=""), document(22, name="B"))
+    one = site.collect_documents(page)[0]
+    served.files.pop(address(11))
+    # Its address is now the one the other contract's row without a title has.
+    served.contracts[contract_id(1)] = [document(11, path=address(21)), document(12, name="C")]
+    assert take(page, tmp_path, one) == site.NOT_SHOWN
+    assert not list(tmp_path.glob("*"))
+
+
+def test_a_contract_is_known_by_its_own_id_and_not_by_the_way_to_it(served, page):
+    give(served, 1, document(11))
+    before = site.collect_documents(page)
+    served.activities[0]["link"]["link"] = "%s/yy/%s" % (served.product, contract_id(1))
+    assert site.collect_documents(page) == before
+    served.activities.append(activity(2, link="%s/zz/%s" % (served.product, contract_id(1))))
+    assert site.collect_documents(page) == before and site.list_is_whole()
 
 
 def test_the_same_row_in_two_contracts_is_two_documents(served, page):
@@ -922,12 +1014,31 @@ def test_a_resume_whose_own_read_passed_a_pending_contract_over_is_not_finished(
     assert len(list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))) == 1
 
 
-def test_a_resume_that_passed_over_a_contract_with_nothing_pending_is_finished(
+def test_a_resume_that_passed_over_a_contract_no_list_knew_is_not_finished(
         served, page, tmp_path, monkeypatch):
+    """Nothing pending was on it, but what it holds was never listed."""
     app = pending_after_a_whole_list(served, page, tmp_path, monkeypatch)
     served.activities.append(activity(3, link=served.product + "/reise/zorvex.html"))
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    assert len(list((tmp_path / "out").rglob("*.pdf"))) == 2
+    assert listing.last(app) == listing.STOPPED
+
+
+def test_a_resume_that_read_the_whole_list_is_finished(served, page, tmp_path, monkeypatch):
+    app = pending_after_a_whole_list(served, page, tmp_path, monkeypatch)
     app.cmd_resume()
     assert len(list((tmp_path / "out").rglob("*.pdf"))) == 2
+    assert listing.last(app) == listing.COMPLETE
+
+
+def test_the_pilot_prints_what_the_file_name_uses(served, page, tmp_path, monkeypatch, capsys):
+    give(served, 1, document(11, name="Rechnung Zorvex Quibble 4711"))
+    run(tmp_path, monkeypatch, page, "--pilot").cmd_pilot()
+    report = capsys.readouterr().out.split("PILOT RESULTS")[1]
+    saved, = (tmp_path / "out").rglob("*.pdf")
+    title = re.search(r"Title:  (.*)", report).group(1).strip()
+    assert title and title in saved.name
 
 
 def test_a_run_whose_contract_read_again_was_not_whole_ends_not_whole(
@@ -974,6 +1085,70 @@ def test_a_tab_the_run_leaves_open_is_still_checked(served, page, tmp_path, monk
     own.evaluate("where => { location = where }", served.other + "/elsewhere")
     own.wait_for_timeout(500)
     assert served.elsewhere == []
+
+
+def sends_on(tab, where):
+    tab.evaluate("where => { setTimeout(() => { location = where }, 0) }", where)
+    tab.wait_for_timeout(500)
+
+
+def test_a_tab_that_cannot_be_closed_is_left_blank_and_still_checked(served, page, monkeypatch):
+    """Its loads are checked while it is asked to close, and afterwards."""
+    give(served, 1, document(11))
+    left = []
+
+    def stays(tab):
+        left.append(tab)
+        assert tab.url.startswith(served.product)
+        sends_on(tab, served.other + "/while")
+        return False
+    monkeypatch.setattr(site, "close_tab", stays)
+    assert len(site.collect_documents(page)) == 1
+    tab, = left
+    assert tab.url == "about:blank"
+    sends_on(tab, served.other + "/after")
+    assert served.elsewhere == []
+
+
+def test_the_runs_own_tab_is_closed_before_the_run_lets_go(served, page, tmp_path, monkeypatch):
+    served.pages["/user/account/activities.html"] = "<h1>x</h1>"
+    page.goto("about:blank")
+    app = run(tmp_path, monkeypatch, page, "--resume")
+    own = app._on_its_site()
+    app.close()
+    assert own.is_closed() and not page.is_closed()
+
+
+def test_the_runs_own_tab_is_left_blank_when_it_is_the_only_one(served, page, tmp_path, monkeypatch):
+    served.pages["/user/account/activities.html"] = "<h1>x</h1>"
+    page.goto("about:blank")
+    app = run(tmp_path, monkeypatch, page, "--resume")
+    own = app._on_its_site()
+    page.close()
+    app.close()
+    assert not own.is_closed() and own.url == "about:blank"
+
+
+def test_login_leaves_the_page_it_opened_for_the_person(served, page, tmp_path, monkeypatch):
+    served.pages["/user/account/activities.html"] = "<h1>x</h1>"
+    page.goto("about:blank")
+    run(tmp_path, monkeypatch, page, "--login").cmd_login()
+    _, own = page.context.pages
+    assert own.url == site.ACTIVITIES_URL
+
+
+def test_a_429_on_the_page_opened_for_a_document_stops_the_run(
+        served, page, tmp_path, monkeypatch, capsys):
+    served.status["/user/account/activities.html"] = 429
+    page.goto("about:blank")
+    app = run(tmp_path, monkeypatch, page, "--resume")
+    with pytest.raises(site.ListStopped) as stop:
+        app._on_its_site()
+    assert stop.value.guard == "rate_limit"
+    app.close()
+    # Login says it and ends.
+    run(tmp_path, monkeypatch, page, "--login").cmd_login()
+    assert "asked PaperPull to slow down" in capsys.readouterr().out
 
 
 def test_with_no_tab_of_the_persons_on_the_site_the_runs_own_is_used(served, page, tmp_path, monkeypatch):

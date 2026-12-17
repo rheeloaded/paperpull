@@ -329,13 +329,16 @@ def open_activities(page) -> bool:
     opened itself, each load of it checked as every other is (_Tab). Never in
     a tab of the person's, which is left where they put it. True when the tab
     is on the page. Signed out, CHECK24 sends it to a sign-in, which is
-    refused before it is asked, so this is False."""
+    refused before it is asked, so this is False. Asked to slow down, it
+    raises that stop, so nothing more is asked."""
     if not tabs.is_own(page):
         return False
     try:
         with _Tab(page) as tab:
             return not tab.open(ACTIVITIES_URL)
-    except ListStopped:
+    except ListStopped as stop:
+        if stop.guard == "rate_limit":
+            raise
         return False
 
 
@@ -387,9 +390,11 @@ LOAD_MS = 30000
 # how long one that does not look like a contract's is given to become one.
 ANSWER_MS = 15000
 OTHER_PAGE_MS = 5000
-# How long a contract's page is given to draw its documents, to be looked at
-# for a control that brings more of them.
+# How long a page is given to draw its activities or its documents, to be
+# looked at for a control that brings more of them.
 DRAWN_MS = 2000
+# The longest one look at a page may take, for a page that stopped answering.
+LOOK_MS = 5000
 STEP_MS = 250
 # A pause between two contracts.
 PAUSE_MS = 1000
@@ -407,6 +412,9 @@ _ROWS: Optional[dict] = None
 # The link each contract read in this run was opened by and its activity's
 # own date, by the contract.
 _CONTRACTS: dict = {}
+# Every document address each contract's rows gave in this run, by the
+# contract, those of the rows that were not taken too.
+_ADDRESSES: dict = {}
 # Documents refused one after another, each right after its list was read
 # again, with none taken between. At this many the run stops.
 REFUSED_IN_A_ROW = 3
@@ -422,6 +430,7 @@ def reset() -> None:
     global _ROWS, _refused_in_a_row
     _ROWS, _refused_in_a_row = None, 0
     _CONTRACTS.clear()
+    _ADDRESSES.clear()
     _facts.clear()
 
 
@@ -548,6 +557,12 @@ def _id_of(contract: str) -> str:
     return contract.rsplit("/", 1)[-1]
 
 
+def _key_of(contract: str) -> str:
+    """What a contract is known by, its host and its own id, or "" for none.
+    The two letters before the id are the page's way there and no part."""
+    return contract.split("/", 1)[0] + "/" + _id_of(contract) if contract else ""
+
+
 def address_shape(url: str) -> dict:
     """What an address looks like, as counts and this file's own words, so a
     failure file shows how another product's pages are addressed and holds
@@ -652,6 +667,27 @@ class _Guard:
 _KEPT = weakref.WeakKeyDictionary()
 
 
+def leave_tab(tab, guard=None) -> None:
+    """A tab of the run's own closed, each load of it still checked until it
+    is gone. One that cannot be closed, the window's only tab say, is put on
+    a blank page, so it holds nothing that could send it on, and stays
+    checked for as long as the run is attached."""
+    guard = guard or _KEPT.get(tab)
+    if not close_tab(tab):
+        if guard is not None:
+            _KEPT[tab] = guard
+        try:
+            tab.goto("about:blank", timeout=LOOK_MS)
+        except Exception as e:
+            log.info("a tab left open could not be put on a blank page (%s)", type(e).__name__)
+        return
+    if guard is not None:
+        try:
+            guard.close()
+        except Exception:
+            pass                    # it went with the tab
+
+
 class _Tab:
     """A tab of this run's own, whose page loads are each checked (_Guard),
     and whose pages' own answers are heard. The person's own tabs are never
@@ -689,13 +725,14 @@ class _Tab:
                 self.tab.remove_listener(name, handler)
             except Exception:
                 pass
-        if self._made and self.tab is not None:
-            close_tab(self.tab)
-        for end in ("stop_loading",) + (("close",) if self._made else ()):
-            try:
-                getattr(self.guard, end)()
-            except Exception:
-                pass
+        if self._made:
+            if self.tab is not None:
+                leave_tab(self.tab, self.guard)
+            return False
+        try:
+            self.guard.stop_loading()
+        except Exception:
+            pass
         return False
 
     @property
@@ -849,7 +886,17 @@ def _read_activities(tab: "_Tab") -> list:
         _facts["activities_page"] = {"json_answers": tab.json_answers()}
         raise _stop("CHECK24's page of activities asked for no list this app knows.",
                     "activities_not_answered")
-    answer = answers[-1]
+    if any(answer.status == 429 for answer in answers):
+        raise _stop("CHECK24 asked PaperPull to slow down. Run again later.", "rate_limit")
+    found = _activities_in(answers[-1])["activities"]
+    _count("activities", "listed", len(found))
+    if len(found) > MAX_ACTIVITIES:
+        raise _stop("CHECK24 lists more activities than this app reads.", "too_many_activities")
+    return found
+
+
+def _activities_in(answer) -> dict:
+    """One answer of the activities, or a stop when it is none."""
     if answer.status in (401, 403):
         raise SessionExpired("CHECK24 refused its list of activities. Sign in again in the "
                              "window and run again.", guard="activities_refused")
@@ -863,28 +910,51 @@ def _read_activities(tab: "_Tab") -> list:
     except Exception:
         raise _stop("CHECK24's list of activities could not be read.",
                     "activities_unreadable") from None
-    found = body.get("activities") if isinstance(body, dict) else None
-    if not isinstance(found, list):
+    if not isinstance(body, dict) or not isinstance(body.get("activities"), list):
         raise _stop("CHECK24's list of activities has no shape this app reads.",
                     "activities_shape_not_known")
-    _count("activities", "listed", len(found))
-    if len(found) > MAX_ACTIVITIES:
-        raise _stop("CHECK24 lists more activities than this app reads.", "too_many_activities")
-    # Beside them the recording shows one more list, of a key and a label
-    # each, the page's own filter by its look. Its name is not known. Any
-    # other part may be a count or a next page, so the list is not called
-    # whole with one, and nor is one asked for with a query.
-    for key, value in body.items():
-        if key == "activities":
-            continue
-        if not (isinstance(value, list) and all(
-                isinstance(v, dict) and set(v) <= {"key", "label"} for v in value)):
-            _count("activities", "fields_not_known")
-            _count("not_whole", "activities")
-    if urlsplit(answer.url or "").query:
-        _count("activities", "asked_with_a_query")
+    return body
+
+
+def _weigh_activities(tab: "_Tab", found: list) -> None:
+    """Whether `found` is every activity there is, counted when it may not
+    be. The page is looked at for a control that brings more of them, and
+    every answer it had is weighed, not the one that was read alone."""
+    drawn = _drawn(tab, "^(?:%s)$" % CONTRACT_PATH_RE.pattern)
+    if drawn in ("paging", "not_readable"):
+        _count("activities", "with_a_paging_control" if drawn == "paging" else "page_not_readable")
         _count("not_whole", "activities")
-    return found
+    for answer in tab.answers(_is_activities_call):
+        if urlsplit(answer.url or "").query:
+            _count("activities", "asked_with_a_query")
+            _count("not_whole", "activities")
+        try:
+            body = _activities_in(answer)
+        except ListStopped as stop:
+            if stop.guard == "rate_limit":
+                raise
+            body = {}
+        if _told(body.get("activities")) != _told(found):
+            _count("activities", "answered_twice")
+            _count("not_whole", "activities")
+        # Beside them the recording shows one more list, of a key and a label
+        # each, the page's own filter by its look. Its name is not known. Any
+        # other part may be a count or a next page, so the list is not called
+        # whole with one.
+        for key, value in body.items():
+            if key != "activities" and not (isinstance(value, list) and all(
+                    isinstance(v, dict) and set(v) <= {"key", "label"} for v in value)):
+                _count("activities", "fields_not_known")
+                _count("not_whole", "activities")
+
+
+def _told(activities) -> Optional[list]:
+    """Which activities a list holds, by each one's id and link, without the
+    link's query, since that carries an id of the session."""
+    if not isinstance(activities, list):
+        return None
+    return sorted(repr((a.get("id"), _link_of(a).split("?")[0])) if isinstance(a, dict)
+                  else repr(a) for a in activities)
 
 
 # A product's kind for a failure file, in this file's own words and never
@@ -953,16 +1023,18 @@ def _account(activity: dict, contract: str) -> str:
 
 
 def _document_id(contract: str, row: dict) -> str:
-    """What a document is known by, its contract and its own row, never its
-    address. Letters and digits of a hash, so nothing of CHECK24's shows."""
-    told = [contract] + [str(row.get(k) if row.get(k) is not None else "")
+    """What a document is known by, its contract's own id and its own row,
+    never an address. Letters and digits of a hash, so nothing of CHECK24's shows."""
+    told = [_key_of(contract)] + [str(row.get(k) if row.get(k) is not None else "")
                          for k in ROW_KEYS if k != "download_url"]
     return hashlib.sha256("\x1f".join(told).encode("utf-8")).hexdigest()[:32]
 
 
 def _rows_of(body, contract: str, activity: dict) -> Optional[list]:
     """The documents of one contract's answer, or None when the answer is not
-    the known kind. Each is (id, address, the document as it is listed)."""
+    the known kind. Each is (id, address, the document as it is listed), and
+    ("", address, None) for a row that cannot be taken, since another row
+    with its address cannot be told from it."""
     if not isinstance(body, dict) or body.get("success") is not True or not isinstance(
             body.get("data"), list):
         return None
@@ -976,13 +1048,14 @@ def _rows_of(body, contract: str, activity: dict) -> Optional[list]:
         if not isinstance(row, dict) or "download_url" not in row:
             _count("rows", "not_readable")
             continue
-        title = _line(row.get("name")) or _line(row.get("description"))
-        if not title:
-            _count("rows", "no_name")
-            continue
         address = document_address(row.get("download_url"), contract)
         if not address:
             _count("rows", "address_not_known")
+            continue
+        title = _line(row.get("name")) or _line(row.get("description"))
+        if not title:
+            _count("rows", "no_name")
+            out.append(("", address, None))
             continue
         date = _day(row.get("datetime_changed"))
         _count("dates", "from_the_document" if date else "document_date_not_read")
@@ -991,6 +1064,7 @@ def _rows_of(body, contract: str, activity: dict) -> Optional[list]:
             _count("dates", "from_the_activity" if date else "activity_date_not_read")
         if not date:
             _count("rows", "no_date")
+            out.append(("", address, None))
             continue
         out.append((_document_id(contract, row), address, {
             "title": title, "date": date, "category": "", "account": _account(activity, contract),
@@ -1000,7 +1074,8 @@ def _rows_of(body, contract: str, activity: dict) -> Optional[list]:
 
 def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     """One activity's page opened and its documents read, as (why it was
-    passed over, its contract, its rows). `why` is "" when it was read."""
+    passed over, its contract as _key_of has it, its rows). `why` is "" when
+    it was read."""
     asked = _id_of(contract_of(link))
     why = tab.open(link)
     if why:
@@ -1055,22 +1130,22 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
         return "documents_shape_not_known", "", []
     # More documents may wait behind a control, or behind a question that
     # names a page of them, and then these rows are not all.
-    drawn = _drawn(tab) if bodies[-1]["data"] else ""
+    drawn = _drawn(tab, "/document/")
     if drawn in ("paging", "not_readable"):
         _count("contracts", "with_a_paging_control" if drawn == "paging" else "page_not_readable")
         _count("not_whole", "contracts")
     if any(urlsplit(a.url or "").query for a in tab.answers(wanted)):
         _count("contracts", "asked_with_a_query")
         _count("not_whole", "contracts")
-    return "", contract, rows
+    return "", _key_of(contract), rows
 
 
-# What a contract's page shows beside its documents, "paging" for a control
-# that brings more of them, "documents" for their links, or "". Words that
-# say it alone count anywhere on the page. One that only says next, or a
-# number, counts beside the documents' own links. No word of the page leaves
-# this.
-_DRAWN_JS = r"""() => {
+# What a page shows beside its rows, the links whose path the pattern takes,
+# "paging" for a control that brings more of them, "rows" for their links, or
+# "nothing". Words that say it alone count anywhere on the page. One that
+# only says more, or a number, counts beside the rows' own links, and next
+# counts anywhere on a page without any. No word of the page leaves this.
+_DRAWN_JS = r"""(pattern) => {
   const all = [];
   const walk = (root) => { for (const e of root.querySelectorAll('*')) {
     all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
@@ -1079,10 +1154,12 @@ _DRAWN_JS = r"""() => {
   const chain = (e) => { const out = []; while (e) { out.push(e); e = up(e); } return out; };
   const shown = (e) => e.getClientRects().length > 0;
   const strong = new RegExp("(^|\\s)((mehr|weitere|alle|ältere)\\s+(\\d+\\s+)?((dokumente|unterlagen|"
-    + "rechnungen|einträge|ergebnisse|dateien)\\s+)?(laden|anzeigen|ansehen)|(load|show|view)\\s+"
+    + "rechnungen|einträge|ergebnisse|dateien|aktivitäten|verträge)\\s+)?(laden|anzeigen|ansehen)|(load|show|view)\\s+"
     + "(more|all)|(nächste|vorherige|next|previous)\\s+(seite|page)|(seite|page)\\s+\\d+)", "i");
   const weak = /^(weiter|mehr|nächste|next|more|›|»|>|→|\d{1,3})$/i;
-  const links = all.filter((e) => e.matches('a[href*="/document/"]'));
+  const alone = /^(nächste|next)$/i;
+  const row = new RegExp(pattern);
+  const links = all.filter((e) => e.matches('a[href]') && row.test(String(e.pathname || '')));
   let beside = null;
   if (links.length) {
     const others = links.slice(1).map((e) => new Set(chain(e)));
@@ -1101,23 +1178,28 @@ _DRAWN_JS = r"""() => {
     if (over.some((o) => o.matches('[rel~=next], [class*="pagin" i], [aria-label*="pagin" i]')))
       return 'paging';
     if (beside && over.includes(beside) && words.some((w) => weak.test(w))) return 'paging';
+    if (!links.length && words.some((w) => alone.test(w))) return 'paging';
   }
-  return links.length ? 'documents' : '';
+  return links.length ? 'rows' : 'nothing';
 }"""
 
 
-def _drawn(tab: "_Tab") -> str:
-    """What the page shows beside its documents, looked at until it has drawn
-    them, and "not_readable" when the page cannot be looked at."""
+def _drawn(tab: "_Tab", pattern: str) -> str:
+    """What the page shows beside the rows whose links' path `pattern` takes,
+    looked at until it has drawn them, and "not_readable" when the page
+    cannot be looked at, or does not answer in time."""
     for _ in range(max(1, DRAWN_MS // STEP_MS)):
         try:
-            got = tab.tab.evaluate(_DRAWN_JS)
+            # Its time covers the script itself, as evaluate's does not
+            # (recorder._run_in). What it gives is never empty.
+            got = tab.tab.wait_for_function(_DRAWN_JS, arg=pattern, timeout=LOOK_MS,
+                                            polling=100).json_value()
         except Exception:
             return "not_readable"
-        if got:
+        if got != "nothing":
             return got
         tab.tab.wait_for_timeout(STEP_MS)
-    return ""
+    return "nothing"
 
 
 def _without_addresses(body):
@@ -1154,13 +1236,16 @@ def _note_skipped(tab: "_Tab", activity, why: str, link: str = "", read: bool = 
 
 def _keep_told_apart(found: list) -> list:
     """The rows that can be told apart from every other: no other has the
-    same id, and no other gives the same address. The rest are counted."""
+    same id, and no other gives the same address, one not taken for a reason
+    of its own (_rows_of) among them. The rest are counted."""
     ids, addresses = {}, {}
     for ident, address, _, _ in found:
         ids[ident] = ids.get(ident, 0) + 1
         addresses[address] = addresses.get(address, 0) + 1
     kept = []
     for row in found:
+        if row[2] is None:
+            continue                # counted where it was read
         if ids[row[0]] > 1:
             _count("rows", "same_rows")
         elif addresses[row[1]] > 1:
@@ -1188,6 +1273,7 @@ def list_documents(page) -> List[dict]:
     found, links, days, tried = [], {}, {}, {}
     with _Tab(page) as tab:
         activities = _read_activities(tab)
+        _weigh_activities(tab, activities)
         halted = False
         for activity in activities:
             if not isinstance(activity, dict):
@@ -1197,7 +1283,7 @@ def list_documents(page) -> List[dict]:
             if not link:
                 _note_skipped(tab, activity, "no_link")
                 continue
-            if link in links.values() or contract_of(link) in links:
+            if link in links.values() or _key_of(contract_of(link)) in links:
                 _count("contracts", "seen_again")
                 continue
             if link in tried:
@@ -1229,6 +1315,7 @@ def list_documents(page) -> List[dict]:
                 _count("contracts", "named_by_the_activity" if ident == activity.get("id") or any(
                     ident == e.get("orderId") for e in extra) else "not_named_by_the_activity")
                 read_at = time.monotonic()
+                _ADDRESSES[contract] = {a for _, a, _ in rows}
                 found.extend((i, a, d, _Row(a, contract, read_at)) for i, a, d in rows)
             if tab.opened:
                 tab.tab.wait_for_timeout(PAUSE_MS)
@@ -1275,7 +1362,7 @@ def _read_contract_again(page, contract: str) -> list:
         kept = facts()
         try:
             same = {a for a in (_link_of(a) for a in _read_activities(tab) if isinstance(a, dict))
-                    if contract_of(a) == contract}
+                    if _key_of(contract_of(a)) == contract}
             if same and link not in same:
                 link = sorted(same)[0]
             _facts.clear()
@@ -1294,8 +1381,9 @@ def _read_contract_again(page, contract: str) -> list:
         raise _stop("A contract's page did not show its documents when it was opened again.",
                     "contract_not_read_again")
     read_at = time.monotonic()
-    taken = {row.address for row in _ROWS.values() if row.contract != contract}
-    fresh = _keep_told_apart_quietly([r for r in rows if r[1] not in taken])
+    taken = {a for other, held in _ADDRESSES.items() if other != contract for a in held}
+    _ADDRESSES.setdefault(contract, set()).update(r[1] for r in rows)
+    fresh = [r for r in _keep_told_apart_quietly(rows) if r[1] not in taken]
     if whole and len(fresh) == len(rows):
         # Every row of the contract is here, so one that is not is gone.
         for ident in [i for i, row in _ROWS.items() if row.contract == contract]:
@@ -1315,7 +1403,8 @@ def _read_contract_again(page, contract: str) -> list:
 def _keep_told_apart_quietly(rows: list) -> list:
     ids = [r[0] for r in rows]
     addresses = [r[1] for r in rows]
-    return [r for r in rows if ids.count(r[0]) == 1 and addresses.count(r[1]) == 1]
+    return [r for r in rows if r[2] is not None and ids.count(r[0]) == 1
+            and addresses.count(r[1]) == 1]
 
 
 # What download_document gives for a document the list does not hold now.
