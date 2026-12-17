@@ -1715,9 +1715,10 @@ def _account_state(row, outcome: str, gaps: list, known: bool = True) -> str:
 
 # What in a run's result says it may not have read the provider's whole list
 # or taken everything on it, so the gaps it left say nothing about whether a
-# run could fill them.
+# run could fill them. "part" is a run that read one of the account's lists
+# and left another unopened, so it does not make the account current either.
 _UNSETTLING = ("stopped", "list_not_read", "failed", "validation_failures",
-               "manual_review", "wrong_document")
+               "manual_review", "wrong_document", "part")
 
 # What a record says of a document with nothing left to take, beside
 # downloaded_ok. Of the states the document apps write, Completed is a

@@ -124,7 +124,7 @@ def test_with_the_setting_off_a_run_on_transaktionen_reads_the_mailbox_as_before
     assert code == 0 and home.filed() == ["M-0003"] and whole(home)
     assert home.box.asked == [] and home.box.downloads() == []
     assert not (home.out / docs.TRANSACTIONS_FILE).exists()
-    assert "Transaktionen" not in said
+    assert "Transaktionen" not in said and '"part"' not in said
 
 
 def test_with_the_setting_on_a_tab_elsewhere_still_reads_the_mailbox(home):
@@ -134,6 +134,15 @@ def test_with_the_setting_on_a_tab_elsewhere_still_reads_the_mailbox(home):
     assert code == 0 and home.filed() == ["M-0003"] and whole(home)
     assert home.box.asked == []
     assert "open a portfolio's Transaktionen page" in said
+
+
+def test_only_a_run_over_a_portfolio_says_it_covered_a_part(home):
+    """So the panel never calls the account up to date on its word."""
+    home.box.docs = [doc("M-0003", "2031-03-03")]
+    home.show()
+    assert '"part": 1' in home.run_all()[1]
+    home.show(ORIGIN + OVERVIEW)
+    assert '"part"' not in home.run_all()[1]
 
 
 def test_documents_listed_while_it_was_on_are_left_alone_once_it_is_off(home):

@@ -648,6 +648,8 @@ class App:
             self._list_ref = site.listed_portfolio(page)[1]
             if self._list_ref:
                 self.paths.last_listing = self.paths.root / (PORTFOLIO_NOTE % self._list_ref)
+                # The mailbox is not opened, so this is no check of the account.
+                self.stats["part"] = 1
         return True
 
     def _new_days(self, rows: List[dict], ref: str) -> None:
