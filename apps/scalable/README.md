@@ -143,16 +143,22 @@ asked about again, delete `scalable-transactions.json` and do a full run.
 What is saved already is not downloaded again.
 
 The mailbox and each portfolio keep a note of their own of whether the whole
-list was read. A run over a portfolio never makes the panel call the account
-up to date, since the mailbox was not opened. A run looks at which page your
-tab shows before it does anything else, and then touches that list alone.
-With both open in tabs of their own it takes the one you used last, and when
-the browser does not say which that is, it stops and asks you to leave only
-one open. A Resume carries on with it and only says how many documents wait
-in the others. A document not saved yet takes the new day when its
-transaction's day changes. One already saved stays as it is. When the new
-day crosses the edge of the dates you chose, the document may wait for a run
-without those dates.
+list was read. A run looks at which page your tab shows before it does
+anything else, and then touches that list alone. With both open in tabs of
+their own it takes the one you used last, and when the browser does not say
+which that is, it stops and asks you to leave only one open. A Resume
+carries on with it and only says how many documents wait in the others. A
+document not saved yet takes the new day when its transaction's day changes.
+One already saved stays as it is. When the new day crosses the edge of the
+dates you chose, the document may wait for a run without those dates.
+
+**In the panel.** A run over a portfolio is no check of the whole account,
+since the mailbox was not opened, so one that finds nothing new leaves a due
+account due. The panel works out what is due from the newest saved document
+of any kind, trade confirmations included, so a new confirmation can make
+the account read as up to date while a statement waits in the mailbox. Only
+statements are looked at for a Possible gap, since a confirmation comes only
+when there is a trade.
 
 **What it files.** A document is asked for only at the address this run was
 given for its own transaction, only under `/broker/api/download/` on the

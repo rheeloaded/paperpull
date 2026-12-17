@@ -1688,7 +1688,8 @@ class NotHeardAgain(ListStopped):
 def _hear_again(page) -> list:
     """The first page of the list, heard again after a refusal, as rows that
     were really read from an answer of the known shape. That alone shows the
-    session still holds."""
+    session still holds. Not asked for once a request to slow down was heard."""
+    _stop_if_slowed("list.")
     try:
         trades = hear_trades(page)
         return read_list_page(trades.first, trades.portfolio, trades.person)["rows"]

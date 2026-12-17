@@ -88,6 +88,10 @@ SPEC = AppSpec(
     },
     base_url="https://de.scalable.capital/",
     rules_filename="document_rules.json",
+    # Only the mailbox's statements come as a regular series. A trade
+    # confirmation comes when there is a trade, so it makes no Possible gap,
+    # which no mailbox run could fill or settle (#170).
+    gap_series=(STATEMENT,),
 )
 
 _core.bind(SPEC)

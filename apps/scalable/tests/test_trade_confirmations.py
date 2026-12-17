@@ -716,6 +716,22 @@ def test_a_file_answered_with_slow_down_stops_at_the_first_and_is_taken_later(ho
     assert code == 0 and home.filed() == ALL
 
 
+def test_slow_down_heard_while_a_refused_file_is_on_its_way_loads_nothing_again(home, monkeypatch):
+    home.box.files["D-0007"] = (403, "text/html", "no", {})
+    real = site._ask_file
+
+    def slowed(*a, **k):
+        site._heard["slow_down"] = True
+        return real(*a, **k)
+
+    monkeypatch.setattr(site, "_ask_file", slowed)
+    home.show()
+    first = home.box.loaded
+    stop, said = home.stops("--all", "--yes")
+    assert "asked for fewer requests" in said and home.box.downloads() == ["D-0007"]
+    assert home.box.loaded == first + 1
+
+
 def test_a_list_answered_with_slow_down_stops_and_says_so(home):
     home.show()
     home.box.list_status = 429
