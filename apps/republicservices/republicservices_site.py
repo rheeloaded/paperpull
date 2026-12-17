@@ -45,6 +45,15 @@ RECORDED
     more, exactly that address, no redirect followed and only a body that
     starts as a PDF kept (_exactly, _pdf_bytes). Playwright's context request sends the
     context's cookies for that host only, none of Republic's.
+  * SEEN ON A TESTER'S FAILURE FILE (0.79.0). A Pilot's tab went to one
+    address on a host of the recorded shape, five path segments, a file name
+    ending in .pdf that held the invoice number's digits, and a start that is
+    not /pdfs/<year>/<Month name>/. No payment answer was heard in ten
+    seconds. So the first word or the month is taken in other spellings too
+    (NEAR_PATH_PREFIX), with the batch folder and the file name exactly as
+    recorded. Which of them differs is a guess. A failure file now gives the
+    shape of each folder and of the file name, and whether a payment request
+    was started at all, since only answers were counted before.
   * The 13 digits are as many as the invoice number's own. That they ARE
     the invoice number without its dash is INFERRED, not shown, since the
     recording masks digits. This app reads them so (PDF_PATH_RE), and an
@@ -273,9 +282,17 @@ _MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", 
 S3_HOST_RE = re.compile(
     r"(?P<bucket>[a-z][a-z0-9]*(?:-[a-z0-9]+)*-[0-9]{12}-(?P<region>us-[a-z]+-[0-9]))"
     r"\.s3\.(?P=region)\.amazonaws\.com")
-PDF_PATH_PREFIX = r"/pdfs/(?P<year>[0-9]{4})/(?P<month>%s)/" % "|".join(_MONTH_NAMES)
+PDF_PATH_PREFIX = r"/pdfs/[0-9]{4}/(?:%s)/" % "|".join(_MONTH_NAMES)
+BATCH_FOLDER = r"[0-9]{4}_[A-Za-z]_[A-Za-z][0-9]{11}_pdf_images[0-9]{4}"
+# The same folders with the first word or the month written another way. One
+# of them differs on an account of 2026-12 (#286), and which is not shown. The
+# batch folder then has to be exactly as recorded, since a folder of any other
+# name could be one of credits.
+NEAR_PATH_PREFIX = r"/(?i:pdfs?|invoices?)/20[0-9]{2}/(?:(?i:%s|%s|sept)|0?[1-9]|1[0-2])/" % (
+    "|".join(_MONTH_NAMES), "|".join(m[:3] for m in _MONTH_NAMES))
+MONTH_PLACE_RE = re.compile(r"/(?i:pdfs?|invoices?)/20[0-9]{2}/")
 PDF_PATH_RE = re.compile(
-    PDF_PATH_PREFIX + r"[A-Za-z0-9_.-]{1,128}/"
+    r"(?:" + PDF_PATH_PREFIX + r"[A-Za-z0-9_.-]{1,128}|" + NEAR_PATH_PREFIX + BATCH_FOLDER + r")/"
     r"(?P<name>[0-9]{12}_(?P<number>[0-9]{13})_[0-9]{8}\.pdf)")
 VOUCHED_PDF_PATH_RE = re.compile(
     r"/(?:(?!\.{1,2}/)[A-Za-z0-9_.-]+/){0,4}[A-Za-z0-9_.-]+\.pdf")
@@ -908,8 +925,35 @@ PDF_FINISH_WAIT_MS = 5000
 PDF_LATE_WAIT_MS = 15000
 
 
+def _folder_shape(text: str, month: bool) -> dict:
+    """One folder of a path as a fixed word and counts, never its text. A
+    month is named as one only in the recorded month's place (`month`), since
+    May or Mar anywhere else could be a person's name."""
+    kinds = (("recorded word", r"pdfs"), ("year", r"20[0-9]{2}"),
+             *((("month name", "|".join(_MONTH_NAMES)),
+                ("month in three letters", "(?i:%s)" % "|".join(m[:3] for m in _MONTH_NAMES)),
+                ("month in other letters", "(?i:%s|sept)" % "|".join(_MONTH_NAMES)),
+                ("month number", r"0?[1-9]|1[0-2]")) if month else ()),
+             ("number", r"[0-9]+"),
+             ("recorded shape", BATCH_FOLDER), ("letters", r"[A-Za-z]+"), ("empty", r""))
+    return {"kind": next((k for k, rx in kinds if re.fullmatch(rx, text)), "other"),
+            "length": len(text), "numbers": len(re.findall(r"[0-9]", text)),
+            "letters": len(re.findall(r"[A-Za-z]", text))}
+
+
+def _name_shape(name: str, digits: str) -> list:
+    """A file name as its runs in order, each a fixed word and a length,
+    never its text. The last of them, since the failure file keeps 20 of a
+    list and the number and the ending are there."""
+    marks = {"_": "underline", "-": "minus", ".": "point", "%": "percent"}
+    return [{"kind": ("invoice number" if t == digits else "number" if t[0] in "0123456789"
+                      else "letters" if re.match(r"[A-Za-z]", t) else marks.get(t, "other")),
+             "length": len(t)} for t in re.findall(r"[0-9]+|[A-Za-z]+|[^0-9A-Za-z]", name)[-20:]]
+
+
 def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[dict] = None,
-                       heard: Optional[dict] = None, control: Optional[dict] = None) -> dict:
+                       heard: Optional[dict] = None, control: Optional[dict] = None,
+                       asked: int = 0) -> dict:
     parts = _url_parts(url)
     path = parts.path if parts else ""
     name = path.rsplit("/", 1)[-1]
@@ -920,9 +964,13 @@ def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[d
         "path_segments": sum(bool(segment) for segment in path.split("/")),
         "file_name_ends_pdf": name.endswith(".pdf"),
         "file_name_has_invoice_number": digits in _digits(name),
+        "folder_shapes": [_folder_shape(t, i == 2 and bool(MONTH_PLACE_RE.match(path)))
+                          for i, t in enumerate(path.split("/", 21)[1:-1])],
+        "file_name_shape": _name_shape(name, digits),
         "payment_response_matches": vouched,
         "payment_answer": {k: v for k, v in (payment or {}).items() if k != "vouched"},
         "payment_requests_seen": dict(heard or {}),
+        "payment_requests_started": asked,
         "control": dict(control or {}),
     }
 
@@ -1064,6 +1112,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     payment_closed = [False]
     finished_requests: list = []
     payment_heard = {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0}
+    payment_begun: list = []
     downloads: list = []
     # Navigations of frames inside the tab, the PDF viewer's own among them
     # (#286). They are not where the tab went, so they are counted for the
@@ -1152,6 +1201,12 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         # tab itself stayed blank.
         if not armed[0]:
             return
+        try:
+            if request.method == "GET" and is_safe_url(request.url) and PAYMENT_PDF_PATH_RE.fullmatch(
+                    urlsplit(request.url).path) and not any(r is request for r in payment_begun):
+                payment_begun.append(request)     # for the failure file, answered or not
+        except Exception:
+            pass
         try:
             if not request.is_navigation_request():
                 return
@@ -1244,6 +1299,10 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             if is_safe_url(there) and any(m in there.lower() for m in LOGIN_URL_MARKERS):
                 raise SessionExpired("the invoice's tab landed on the sign-in page")
             recorded = invoice_of_pdf_url(there)
+            if recorded and not re.match(PDF_PATH_PREFIX, urlsplit(there).path):
+                # In the other spellings the payment service is heard first,
+                # as for any address not known.
+                recorded = ""
             if recorded and recorded != digits:
                 raise _stop("The invoice's tab is another invoice's PDF address, so nothing was "
                             "taken.", "the tab names another invoice")
@@ -1263,6 +1322,11 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
 
         url, recorded_invoice = judge()
         vouched = False
+        # An address in the other spellings that names this invoice is taken
+        # by its name only once the whole wait for the payment service has
+        # passed with no answer heard from anywhere. One that came and does
+        # not vouch for it speaks against it.
+        named = not recorded_invoice and is_invoice_pdf_url(url, number)
         if not recorded_invoice:
             # The payment service may answer after the tab has settled. One
             # deadline for it, and an answer heard after it does not count.
@@ -1295,20 +1359,21 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         if not recorded_invoice:
             payment = _payment_check(payment_answers, url, digits, payment_finished, number)
             vouched = payment["vouched"] and _vouched_pdf_url(url)
-            if not vouched:
-                held_payment = 0
-                for handler, event in list(held):
-                    try:
-                        held_payment += bool(_payment_pdf_response(event))
-                    except Exception:
-                        pass
+            held_payment = 0
+            for handler, event in list(held):
+                try:
+                    held_payment += bool(_payment_pdf_response(event))
+                except Exception:
+                    pass
+            if not vouched and (not named or payment["seen"] or held_payment
+                                or any(payment_heard.values())):
                 raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
                             "nothing was taken.", "the tab is not at a known pdf address",
                             _pdf_address_facts(url, digits, payment["vouched"], payment,
                                                dict(payment_heard,
                                                     elsewhere=payment_heard["elsewhere"]
                                                     + held_payment),
-                                               control))
+                                               control, len(payment_begun)))
         data = _pdf_bytes(page, url, own_answers(), payment_finished, vouched)
         if not data:
             # Asking again gave nothing, as when the address has run out. The

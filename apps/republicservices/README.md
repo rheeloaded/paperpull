@@ -22,7 +22,10 @@ tab. PaperPull finds the invoice on the list again, presses that one link
 once, and takes the PDF from the tab it opens, only when the tab goes to
 an Amazon S3 address of the shape the recording showed for Republic
 Services' document storage, whose file name names that same invoice
-number. The storage is matched by its shape, not its exact name, which the
+number. The first word of its folders and the month may be written another
+way than recorded (a short month or a number, say), since a Pilot met folders
+that differ. Then the batch folder must be exactly of the recorded form. The
+storage is matched by its shape, not its exact name, which the
 recording hid, and will be pinned once a run on an account shows it. That
 the digits in the file name are the invoice number is read from the
 recording's shape too, and the first Pilot confirms it. It makes no

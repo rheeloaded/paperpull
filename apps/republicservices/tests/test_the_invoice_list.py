@@ -63,6 +63,174 @@ def test_the_recorded_address_names_its_invoice():
     assert not site.is_invoice_pdf_url(pdf_url(TWO), ONE)
 
 
+@pytest.mark.parametrize("start", [
+    "pdfs/2026/Mar", "pdfs/2026/mar", "pdfs/2026/MARCH", "pdfs/2026/03", "pdfs/2026/3",
+    "PDFs/2026/March", "pdf/2026/Sept", "Invoices/2026/12"])
+def test_the_first_word_or_the_month_may_be_written_another_way(start):
+    url = pdf_url().replace("pdfs/2026/March", start)
+    assert site.is_invoice_pdf_url(url, ONE)
+    assert not site.is_invoice_pdf_url(url, TWO)
+
+
+@pytest.mark.parametrize("start", [
+    "pdfs/2026/13", "pdfs/2026/00", "pdfs/0412/03", "credits/2026/03", "pdfs/credits/2026/03",
+    "credit-memos/2026/March", "pdfs/2026/03/credits", "pdfs/03/2026", "pdfs/2026"])
+def test_folders_of_another_kind_are_not_an_invoices(start):
+    assert site.invoice_of_pdf_url(pdf_url().replace("pdfs/2026/March", start)) == ""
+
+
+@pytest.mark.parametrize("old,new", [
+    ("2026_x_x12345678901_pdf_images2026", "2026_credit_memos_pdf_images2026"),
+    ("2026_x_x12345678901_pdf_images2026", "credits"),
+    ("301234567890_", "Credit_"), ("_20260315.pdf", "_20260315-R.pdf"),
+    ("_20260315.pdf", "-R_20260315.pdf"), ("301234567890_", "0000412001234568_"),
+])
+def test_in_the_other_spellings_the_rest_is_exactly_as_recorded(old, new):
+    url = pdf_url(month="Mar")
+    assert site.invoice_of_pdf_url(url) and old in url
+    assert site.invoice_of_pdf_url(url.replace(old, new)) == ""
+
+
+def test_an_invoice_in_such_folders_is_taken_like_a_recorded_one(payment_press):
+    press, client, pdf = payment_press
+    assert press(pdf_url(month="Mar"), own=pdf) == pdf
+    assert press(pdf_url(month="Mar")) == pdf          # asked for once more
+    assert len(client.asked) == 1
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(pdf_url(TWO, month="Mar"), own=pdf)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+
+
+def test_in_such_folders_the_payment_service_may_still_name_the_invoice(payment_press):
+    """The digits in the number's place may be a document's own."""
+    press, _, pdf = payment_press
+    url = pdf_url(TWO, month="Mar")
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf
+    url = pdf_url(TWO)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf)
+    assert stopped.value.reason == "the tab names another invoice"
+
+
+def _shapes(path):
+    facts = site._pdf_address_facts("https://%s/%s" % (HOST, path), DIGITS, False)
+    return [f["kind"] for f in facts["folder_shapes"]], facts["file_name_shape"]
+
+
+def test_a_slow_tab_in_such_folders_still_hears_the_payment_service(payment_press):
+    """The tab's own PDF comes 2.2 seconds after the press and the payment
+    answer at 2.5, and the address asked again gives nothing."""
+    press, client, pdf = payment_press
+    client.answers = [(403, b"")] * 3
+    url = pdf_url(month="Mar")
+
+    def own_answer(popup):
+        request = SimpleNamespace(is_navigation_request=lambda: True)
+        press.listeners[press.page.context, "response"](SimpleNamespace(
+            url=url, status=200, headers={}, request=request, body=lambda: pdf,
+            frame=SimpleNamespace(page=popup, parent_frame=None)))
+        press.listeners[press.page.context, "requestfinished"](request)
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, later=2500,
+                 hooks=[(2200, own_answer)]) == pdf
+
+
+@pytest.mark.parametrize("answer_at", [0, 4000])
+def test_in_such_folders_an_answer_naming_another_document_refuses_it(payment_press, answer_at):
+    press, _, pdf = payment_press
+    url = pdf_url(month="Mar")
+
+    def asked(popup):
+        press.listeners[press.page.context, "request"](SimpleNamespace(
+            url=PAYMENT_API, method="GET", is_navigation_request=lambda: False,
+            frame=SimpleNamespace(page=popup, parent_frame=None)))
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS + "-R", "url": url}, own=pdf,
+              **({"later": answer_at, "hooks": [(0, asked)]} if answer_at else {}))
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.facts["payment_answer"]["seen"] == 1
+
+
+def test_in_such_folders_any_payment_answer_heard_that_does_not_vouch_refuses_it(payment_press):
+    """A service worker's answer has no frame, so it is counted and not read."""
+    press, _, pdf = payment_press
+    url = pdf_url(month="Mar")
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf, frameless=True)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+
+
+@pytest.mark.parametrize("suffix,taken", [("", True), ("-R", False)])
+def test_in_such_folders_the_whole_wait_is_given_to_a_late_answer(payment_press, suffix, taken):
+    """The tab has its PDF at once, and the payment service answers later
+    without its request having been seen."""
+    press, _, pdf = payment_press
+    url = pdf_url(month="Mar")
+    answer = {"invoiceNumber": DIGITS + suffix, "url": url}
+    if taken:
+        assert press(url, answer, own=pdf, later=9000) == pdf
+        return
+    with pytest.raises(site.pressing.Stop):
+        press(url, answer, own=pdf, later=9000)
+
+
+def test_in_such_folders_an_error_is_not_the_tabs_pdf(payment_press):
+    """The storage fails, recovers, and the payment service answers at 3
+    seconds. The one time the address is asked again must come after that."""
+    press, client, pdf = payment_press
+    url = pdf_url(month="Mar")
+    get = client.get
+    client.get = lambda *a, **kw: (client.answers.insert(
+        0, (200, pdf) if press.page.waited >= 3000 else (503, b"")), get(*a, **kw))[1]
+
+    def failed(popup):
+        request = SimpleNamespace(is_navigation_request=lambda: True)
+        press.listeners[press.page.context, "response"](SimpleNamespace(
+            url=url, status=503, headers={}, request=request, body=lambda: b"",
+            frame=SimpleNamespace(page=popup, parent_frame=None)))
+        press.listeners[press.page.context, "requestfinished"](request)
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, later=3000,
+                 hooks=[(0, failed)]) == pdf
+
+
+def test_a_longer_number_is_not_called_the_invoices_in_a_long_name():
+    shape = _shapes("pdfs/9%s_%s.pdf" % (DIGITS, "a" * 382))[1]
+    assert [r["kind"] for r in shape] == ["number", "underline", "letters", "point", "letters"]
+
+
+def test_a_huge_address_is_described_in_few_words():
+    facts = site._pdf_address_facts("https://%s/%s" % (HOST, "a/" * 50000 + "1_" * 50000),
+                                    DIGITS, False)
+    assert len(facts["folder_shapes"]) <= 20 and len(facts["file_name_shape"]) <= 20
+
+
+def test_a_month_is_named_only_in_its_place_since_it_may_be_a_persons_name():
+    assert _shapes("accounts/2048/May/a.pdf")[0] == ["letters", "year", "letters"]
+    assert _shapes("pdfs/2026/MARCH/a.pdf")[0][2] == "month in other letters"
+    assert _shapes("pdfs/2026/May/a.pdf")[0] == ["recorded word", "year", "month name"]
+    assert _shapes("May/2026/a.pdf")[0] == ["letters", "year"]
+    assert _shapes("pdfs/Mar/7/a.pdf")[0] == ["recorded word", "letters", "number"]
+
+
+def test_a_long_file_name_keeps_its_end_where_the_number_is():
+    shape = _shapes("pdfs/invoice_f47ac10b-58cc-4372-a567-0e02b2c3d479_%s.pdf" % DIGITS)[1]
+    assert len(shape) == 20
+    assert [r["kind"] for r in shape[-3:]] == ["invoice number", "point", "letters"]
+
+
+def test_a_payment_request_held_for_its_tab_is_counted_once(payment_press):
+    press, _, _ = payment_press
+
+    def once(popup):
+        request = SimpleNamespace(
+            url=PAYMENT_API, method="GET", is_navigation_request=lambda: False,
+            frame=SimpleNamespace(page=popup, parent_frame=None))
+        for _ in range(2):
+            press.listeners[press.page.context, "request"](request)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF, hooks=[(0, once)])
+    assert stopped.value.facts["payment_requests_started"] == 1
+
+
 @pytest.mark.parametrize("url", [
     pdf_url().replace("https://", "http://"),
     pdf_url(host="abc-docs-billing-us-east-1.s3.us-east-1.amazonaws.com"),
@@ -582,6 +750,7 @@ def test_each_address_heard_is_named_by_its_kind_never_by_itself():
             assert words.shape(part) == part, name
 
 
+DIGITS = ONE.replace("-", "")
 UNFAMILIAR_PDF = (
     f"https://{HOST}/pdfs/2026/March/f/Example_Invoices_0320.pdf?signature=abc"
 )
@@ -792,12 +961,23 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
         "path_segments": 5,
         "file_name_ends_pdf": True,
         "file_name_has_invoice_number": False,
+        "folder_shapes": [
+            {"kind": "recorded word", "length": 4, "numbers": 0, "letters": 4},
+            {"kind": "year", "length": 4, "numbers": 4, "letters": 0},
+            {"kind": "month name", "length": 5, "numbers": 0, "letters": 5},
+            {"kind": "letters", "length": 1, "numbers": 0, "letters": 1}],
+        "file_name_shape": [
+            {"kind": "letters", "length": 7}, {"kind": "underline", "length": 1},
+            {"kind": "letters", "length": 8}, {"kind": "underline", "length": 1},
+            {"kind": "number", "length": 4}, {"kind": "point", "length": 1},
+            {"kind": "letters", "length": 3}],
         "payment_response_matches": False,
         "payment_answer": {"seen": 0, "ok_status": 0, "unread": 0, "readable": 0, "data": 0,
                            "invoice_matches": 0, "invoice_same_number_other_form": 0,
                            "address_matches": 0,
                            "address_matches_without_query": 0},
         "payment_requests_seen": {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0},
+        "payment_requests_started": 0,
         "control": {},
     }
     for private in (url, HOST, BUCKET, "Example_Invoices_0320.pdf", ONE, ONE.replace("-", "")):

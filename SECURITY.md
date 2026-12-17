@@ -84,7 +84,8 @@ The `.gitignore` already blocks all of the following. Do not override it.
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of
     the shape recorded for Republic Services' document storage (matched by
-    shape, not yet by its name) that names that same invoice number, or at
+    shape, not yet by its name, with other spellings of its first folder
+    and of the month) that names that same invoice number, or at
     an address Republic's own payment service, answering that press, names
     together with that invoice and the tab went to (a trust placed in that
     service, since the storage is matched by shape), and
@@ -165,6 +166,29 @@ The `.gitignore` already blocks all of the following. Do not override it.
     site's own navigation, made the same way by every app's Login, and
     where its redirects lead is the site's own. AOK's own pages are trusted,
     and whether `api.aok.de` accepts the window's cookies is unverified.
+    CHECK24 presses nothing. It opens two kinds of page by their address,
+    its page of activities, and a contract's page, from the link its activity
+    gives, and only in a tab the run opened itself. A tab of the person's is
+    never loaded. Every page load of the run's tab, each redirect's next step
+    among them, is held until its address is checked, until the tab is
+    closed, and let go only as a plain GET over `https` for one of the two. A
+    tab that cannot be closed is put on a blank page. Only Login leaves its
+    tab open, on the page of activities, for the person to look at, and it is
+    not checked once Login has ended.
+    A contract's page has to match the recording in its host, its path and
+    the names and values of its query, and be the contract that was asked
+    for. An address with a word of an action in it is refused as a second
+    check. The page's own frames and background calls are
+    CHECK24's traffic and are not held. The documents list is heard from the
+    call the contract's page makes to its own address, and an address it
+    gives for a PDF is asked for with the window's cookies only when it is on
+    that page's own host, in the recorded shape and without a query. No
+    redirect is followed, a 429 stops the run, and the answer is kept only as
+    a whole PDF, never over a file already there. An address that is old or
+    refused is read again, the activities first and then its contract, before
+    it is asked once more, and the third refused in a row stops the run. A
+    contract is a portal's page, and that opening one changes nothing there
+    rests on the recording of one. CHECK24's pages are trusted otherwise.
     Besides those,
     an app may press a control it finds by a selector or by words written
     in the app, such as a session dialog's "Continue session", an

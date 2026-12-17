@@ -9,7 +9,37 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **CHECK24, each contract's documents (#290, thanks @OberstK for the
+  recording and @GiuseppeGroth for the request).** The first shell is now an
+  app that lists and downloads the documents of the contracts in the
+  Kundenbereich. You sign in and leave the window open. The app opens your
+  page of activities and then each contract's own page by its address, in a
+  tab of its own, listens to the documents list that page asks for, and asks
+  for each PDF at the address its row gives. Nothing is pressed, and every
+  page load is refused before it is asked unless it is the page of activities
+  or a contract's page of exactly the recorded form. A document is known by its contract and its own row, so one
+  contract's PDF is not filed as another's, and two rows that cannot be told
+  apart are left and counted. The recording shows one contract, and other
+  products may have other pages. Such a contract is passed over and counted,
+  the rest is saved, and the run ends as one that did not read the whole
+  list, with a failure file that says why in counts. Untested. @OberstK and
+  @GiuseppeGroth, would you run Diagnose and then a Pilot, and send the
+  Diagnose files and any failure file here? Thank you.
+
 ### Fixed
+
+- **Strike accepts a European account's statement CSV (#305).** Thanks to
+  @OberstK for the header. A euro account's CSV names its money columns
+  Amount EUR and Fee EUR, and every month was refused for it. Now that header
+  is accepted as well as the dollar one, and no other. Every row is still
+  checked for its width, its date and its month or year. No euro row has been
+  seen yet, so its date is read the way a dollar row's is, and a row that does
+  not read fails with the check named "date" and no value from the row.
+  A dollar or euro file with a quote out of place, or cut short inside a
+  quoted note, is now refused, since that note could hide a row of another
+  month.
 
 - **Record leaves a sign-in alone when the session ends while it runs
   (#350).** Record never starts on a page with a password field, but one
@@ -40,6 +70,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Manual Review when it could not be put there. This covers the 19 apps whose
   downloads go through the shared delivery code, for PayPal its business
   statements and for Vanguard its workplace statements alone.
+- **Republic Services takes an invoice's PDF from folders written a little
+  differently than recorded (#286, thanks @crazyhorse90210).** The 0.79.0
+  Pilot file showed the tab at a PDF on the expected kind of storage, with
+  the invoice's digits in its file name, under folders that did not start as
+  recorded. The first word and the month may now be written other ways, such
+  as a short month or a number. The batch folder and the file name still have
+  to be as recorded, with the pressed invoice's number in its place. Whether
+  the real address is like that is not known yet. If a run still stops at an
+  address it does not know, its failure file now gives the shape of each
+  folder and of the file name, and how many payment requests were started,
+  in fixed words and counts.
 
 ## [0.79.0] - 2026-12-16
 

@@ -31,7 +31,7 @@ def test_the_folders_and_categories_are_what_the_index_expects():
 def test_an_install_starts_with_every_kind_the_request_lists():
     """An install keeps the document_types it was set up with, and a kind
     added to the template later reaches new installs only, so a tester who
-    sets up this shell would never get one. Every kind the request lists,
+    set up the first shell would never get one. Every kind the request lists,
     contracts, insurance, invoices and loans, is in from the first build,
     the template and the defaults alike."""
     every = storage.ALL_CATEGORIES + [storage.OTHER]

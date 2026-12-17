@@ -187,6 +187,11 @@ ITS_OWN = {
     ("aliexpress", "download_bill", ("_invoice_pdf", "_receipt_pdf")):
         "a receipt or invoice refusal, which reads the order list again. A sign-out, "
         "a check or an unreadable list reaches the run",
+    ("check24", "download_document", ("_fetch",)):
+        "a refusal of one document's address, after which the activities and its own "
+        "contract's list are read again and it is asked for once more. A sign-out or a "
+        "list that stops shows there and reaches the run, a refusal right after a list "
+        "that answered is that document's alone, and the third in a row stops the run",
     ("cloudflare", "download_bill", ("_fetch_invoice",)):
         "an invoice PDF refusal, which reads the selected account's history again. "
         "A sign-out or unreadable list reaches the run",
@@ -398,9 +403,10 @@ NOT_A_LIST = {
     ("mbna", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
-    ("check24", "NotBuilt"):
-        "a first shell, which lists and downloads nothing until it is built, so no list "
-        "read again changes it",
+    ("check24", "DownloadStopped"):
+        "a rate limit, a document with no id or a file already there, while one document "
+        "is asked for at its own address. The list is left as it was, and the run stops "
+        "with that reason",
     ("fedex", "NeedsPerson"):
         "something only the account holder may do, connecting Billing Online among them",
     ("venmo", "ProfileChanged"):
