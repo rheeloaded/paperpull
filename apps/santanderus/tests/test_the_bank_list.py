@@ -2026,12 +2026,57 @@ def test_only_a_missing_list_is_gone_on_without(opened, run, capsys, shown, mode
     assert pdfs(run) == [] and "goes on without" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("missing", BOTH)
-@pytest.mark.parametrize("dry", [False, True])
-def test_a_resume_stopped_after_it_missed_a_page_is_not_complete(opened, run, monkeypatch, missing, dry):
+def openings(page):
+    """The statements pages opened since this was last asked, in order."""
+    asked, page.context.asked[:] = list(page.context.asked), []
+    return [kind for url in asked for kind in BOTH if url.endswith(ADDRESS[kind])]
+
+
+@pytest.mark.parametrize("starts_on", BOTH)
+def test_a_resume_takes_one_pages_documents_and_then_opens_the_next(opened, run, capsys, starts_on):
+    page, _ = two(opened)
+    assert run(page, "--discover", pages=BOTH) == 0
+    page.goto(site.BASE + ADDRESS[starts_on])
+    openings(page), capsys.readouterr()
+    assert run(page, "--resume", pages=BOTH) == 0
+    assert openings(page) == BOTH and len(pdfs(run)) == 5
+    said = capsys.readouterr().out
+    assert re.findall(r"\[(\d)/(\d)\]", said) == [(str(n), "5") for n in range(1, 6)]
+    assert listing_note(run)["complete"] is True
+
+
+def test_a_limit_is_for_both_pages_and_opens_only_the_one_it_needs(opened, run):
+    rows = [("DD Combined Statement", ACCOUNT, "01/0%d/2026" % n) for n in (2, 1)]
+    page, _ = two(opened, bank=bank_html(rows))
+    assert run(page, "--discover", pages=BOTH) == 0
+    openings(page)
+    assert run(page, "--resume", "--max-docs", "2", pages=BOTH) == 0
+    assert openings(page) == ["mortgage"] and len(pdfs(run)) == 2
+
+
+@pytest.mark.parametrize("shown", ["a sign-in page", "a redirect to one", "a code", "a limit", "a fault"])
+def test_a_stop_at_the_second_page_keeps_what_the_first_gave(opened, run, capsys, shown):
     page, at = two(opened)
     assert run(page, "--discover", pages=BOTH) == 0
-    at[ADDRESS[missing]] = NO_LIST["a message"]
+    list_of, at[ADDRESS["bank"]] = at[ADDRESS["bank"]], STOPS[shown]
+    with pytest.raises(ListNotRead):
+        run(page, "--resume", pages=BOTH)
+    done = json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
+    assert len(pdfs(run)) == 3 == len(done) and all(
+        r["downloaded_ok"] and r["document_id"] for r in done.values())
+    assert listing_note(run)["complete"] is False
+    assert "complete" not in capsys.readouterr().out.lower()
+    at[ADDRESS["bank"]] = list_of
+    page.goto(site.BASE + "/OnlineBanking/summary")
+    assert run(page, "--all", pages=BOTH) == 0
+    assert len(pdfs(run)) == 5 and listing_note(run)["complete"] is True
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_a_resume_stopped_after_it_missed_a_page_is_not_complete(opened, run, monkeypatch, dry):
+    page, at = two(opened)
+    assert run(page, "--discover", pages=BOTH) == 0
+    at[ADDRESS["mortgage"]] = NO_LIST["a message"]
 
     def stopped(*a, **kw):
         raise KeyboardInterrupt

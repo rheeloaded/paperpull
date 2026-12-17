@@ -15,7 +15,8 @@ against invented pages.
 
 Santander shows a mortgage's documents on one page and checking and savings
 statements on another. A run opens each by its address, in the tab you
-signed in with, and reads both. With only one of the two, take the other out
+signed in with, and reads both. A Resume takes what is left on one page
+before it opens the other. With only one of the two, take the other out
 of `"statement_pages"` in config.json. `--only mortgage` or `--only bank`
 runs one of them once.
 

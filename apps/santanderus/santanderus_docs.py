@@ -681,9 +681,11 @@ class App:
                 "Sign in with login.bat, keep the window open, and run this again."])
         return page
 
-    def process(self, docs: List[Document], dry_run: bool = False):
-        for i, doc in enumerate(docs, 1):
-            print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
+    def process(self, docs: List[Document], dry_run: bool = False, before: int = 0, total: int = 0):
+        # A Resume hands over one page's documents at a time, with how many
+        # came `before` them of its `total`.
+        for i, doc in enumerate(docs, before + 1):
+            print(f"\n[{i}/{total or len(docs)}] {doc.date or '(no date)'}  "
                   f"{doc.category}  {doc.summary}")
             if self._held_by_hand(doc):
                 continue
@@ -895,29 +897,33 @@ class App:
             listing.started(self)
 
         def take(left):
-            if not self.args.dry_run:
-                self._leave_out_missing(left)
-            self.process([d for d in left if d.listing not in self._missing], dry_run=self.args.dry_run)
+            # One page's documents and then the other's, as _select has them,
+            # so what the first page gave is saved before the tab moves on.
+            before = 0
+            for kind in dict.fromkeys(d.listing for d in left):
+                its = [d for d in left if d.listing == kind]
+                if self.args.dry_run or self._opens_for_resume(kind):
+                    self.process(its, dry_run=self.args.dry_run, before=before, total=len(left))
+                before += len(its)
             if self._missing:
                 self._stop_if_cut_short()
         listing.resume(self, docs, take)
 
-    def _leave_out_missing(self, docs: List[Document]) -> None:
-        """Open each page with documents a Resume has left, before any of
-        them is taken or left by hand, since a stop while they are taken
-        always ends the run. The page it begins with comes last, so it is the
-        one left open."""
-        needed = {d.listing for d in docs}
+    def _opens_for_resume(self, kind: str) -> bool:
+        """Whether a page shows its list, opened before any of its documents
+        is taken or left by hand, since a stop while they are taken always
+        ends the run."""
         try:
-            for kind in reversed([k for k in self._pages() if k in needed]):
-                page = self._on_its_site()
-                self.check_session(page)
-                if not self._shows_its_list(page, kind):
-                    # Not a list read whole any more, also when this run is
-                    # stopped before its end.
-                    listing.started(self)
+            page = self._on_its_site()
+            self.check_session(page)
+            if self._shows_its_list(page, kind):
+                return True
         except site.ListStopped as error:
             self._stop_listing(error)
+        # Not a list read whole any more, also when this run is stopped
+        # before its end.
+        listing.started(self)
+        return False
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.
