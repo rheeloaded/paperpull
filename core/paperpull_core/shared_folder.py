@@ -402,40 +402,45 @@ def _rename_refusing(src, dst) -> None:
 def move_new(src, dst) -> None:
     """Move a file to a name in the same folder that nothing has, and never
     over a file that has it. FileExistsError when something does, and any
-    other OSError when it cannot be moved. The file stays at src then.
+    other OSError when it cannot be moved. The file stays at src then. src
+    has to be a name nobody else uses, as delivery's is.
 
-    Three ways, the first a drive has. A rename that refuses a taken name
-    (_rename_refusing), which a program watching the folder sees as a file
-    moved in. A second name, a hard link, and the first one taken away
-    (_link_new), for NFS and others whose rename only replaces. And the name
-    held with an empty file first (_hold_and_replace), for a drive with
-    neither. src has to be a name nobody else uses, as delivery's is."""
+    A drive gets the first of three ways it has. A rename that refuses a
+    taken name (_rename_refusing), which a program watching the folder sees
+    as a file moved in. A second name, a hard link, and the first one taken
+    away (_link_new), for NFS and others whose rename only replaces. On a
+    drive with neither, the name is looked at and the file moved straight
+    after. A file that comes in the instant between those two is replaced,
+    and such a drive offers nothing that would close it."""
     try:
         _rename_refusing(src, dst)
         return
     except OSError as e:
         if isinstance(e, FileExistsError) or os.name == "nt" or e.errno not in _NO_SUCH_RENAME:
             raise
-    if not _link_new(src, dst):
-        _hold_and_replace(src, dst)
+    if _link_new(src, dst):
+        return
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
+    os.replace(src, dst)
 
 
 def _link_new(src, dst) -> bool:
     """Give the file at src the name dst as well and take src away, or False
-    on a drive that makes no hard links. The name is never empty and never
+    when the drive would not make the link. The name is never empty and never
     replaced. A watcher sees a file created, whole from the start, and not
     one moved in or written, so one that waits for either of those finds it
     only when it looks through the folder again."""
     try:
         os.link(src, dst)
-    except FileExistsError:
-        # NFS can make the link, lose its answer, ask again and be told the
-        # name is taken, by this very file.
-        ours, there = os.lstat(src), os.lstat(dst)
-        if not (ours.st_ino and ours.st_nlink > 1 and os.path.samestat(ours, there)):
-            raise
-    except OSError:
-        return False
+    except OSError as e:
+        # A network drive can make the link and lose the answer. It then
+        # gives an error, or asks again and is told the name is taken, by
+        # this very file.
+        if not _second_name(src, dst):
+            if isinstance(e, FileExistsError):
+                raise
+            return False
     try:
         os.unlink(src)
     except OSError:
@@ -444,45 +449,13 @@ def _link_new(src, dst) -> bool:
     return True
 
 
-def _is_empty_one(path, made) -> bool:
-    """Whether a name still is the empty file `made` describes."""
+def _second_name(src, dst) -> bool:
+    """Whether dst is a hard link to the file at src."""
     try:
-        st = os.lstat(path)
+        there, ours = os.lstat(dst), os.lstat(src)
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and st.st_size == 0 and os.path.samestat(st, made)
-
-
-def _hold_and_replace(src, dst) -> None:
-    """Take the name with an empty file, which every drive refuses when the
-    name is taken, and move the file over that one alone.
-
-    A program looking at that moment sees an empty file. It is opened for
-    reading, so closing it does not tell a watcher of a file written, and
-    what the watcher is told of is the file moved in. The name is looked at
-    while that file is still open, so no other can have been given its
-    number, and again just before the move, and a name that is not that file
-    any more, or is not empty, is left alone. What is left is the moment between that
-    look and the move, which a drive with neither other way cannot close."""
-    fd = os.open(dst, os.O_RDONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666)
-    made = None
-    try:
-        try:
-            made = os.fstat(fd)
-            if not _is_empty_one(dst, made):
-                raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
-        finally:
-            os.close(fd)
-        if not _is_empty_one(dst, made):
-            raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
-        os.replace(src, dst)
-    except BaseException:
-        if made is not None and _is_empty_one(dst, made):
-            try:
-                os.unlink(dst)
-            except OSError:
-                pass
-        raise
+    return bool(there.st_ino) and there.st_nlink > 1 and os.path.samestat(there, ours)
 
 
 def copy_whole(src, path) -> None:

@@ -63,7 +63,7 @@ NOT_A_TAB_HERE = {
     ("core/paperpull_core/receipt_pdf.py", "ctx"): (2, "the fresh inert context, a context and not a tab, "
                                                        "out of #221's scope"),
     ("core/paperpull_core/receipt_pdf.py", "f"): (1, "a file"),
-    ("core/paperpull_core/shared_folder.py", "os"): (5, "file descriptors"),
+    ("core/paperpull_core/shared_folder.py", "os"): (4, "file descriptors"),
     ("core/paperpull_core/storage.py", "os"): (1, "a file descriptor"),
 }
 TAB_NAMES = {"page", "p", "tab", "tabs", "extra", "pop", "popup", "obj", "self._work_page", "work_page"}

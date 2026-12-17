@@ -36,7 +36,6 @@ CORE_REVIEWED = {
     "shared_folder.py:open_to_write:open('?')": "the desktop branch",
     "shared_folder.py:write_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "shared_folder.py:_link_new:os.link": "a second name for delivery's own staged file, never over one taken",
-    "shared_folder.py:_hold_and_replace:os.open(write)": "a new empty file of its own, O_EXCL and O_NOFOLLOW",
     "shared_folder.py:copy_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_trim:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_serve:os.open(write)": "os.devnull",

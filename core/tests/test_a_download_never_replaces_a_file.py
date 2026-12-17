@@ -160,19 +160,19 @@ def test_the_apps_that_use_delivery_were_found():
 
 # -- the move ------------------------------------------------------------------
 
-@pytest.fixture(params=["rename", "link", "hold"])
+@pytest.fixture(params=["rename", "link", "neither"])
 def drive(request, monkeypatch):
     """A drive of each kind move_new knows. The second has no rename that
     refuses a taken name, and the third makes no hard links either."""
     if request.param != "rename":
         no_such_rename(monkeypatch)
-    if request.param == "hold":
+    if request.param == "neither":
         no_links(monkeypatch)
     return request.param
 
 
 @pytest.fixture
-def holding(monkeypatch):
+def neither(monkeypatch):
     no_such_rename(monkeypatch)
     no_links(monkeypatch)
 
@@ -228,86 +228,51 @@ def test_a_drive_with_links_never_shows_an_empty_file_or_replaces_one(files, mon
     assert dst.read_bytes() == WHOLE and not src.exists()
 
 
-def test_a_link_made_whose_answer_was_lost_is_the_file_itself(files, monkeypatch):
-    """NFS asks again when an answer is lost, and is told its own link is there."""
+@pytest.mark.parametrize("code", [errno.EEXIST, errno.ETIMEDOUT, errno.EIO])
+def test_a_link_made_whose_answer_was_lost_is_the_file_itself(code, files, tmp_path, monkeypatch):
+    """A network drive can make the link and lose the answer, and gives an
+    error, or asks again and is told its own link is there."""
     no_such_rename(monkeypatch)
     real = os.link
 
     def link(src, dst):
         real(src, dst)
-        raise FileExistsError(errno.EEXIST, "File exists")
+        raise OSError(code, os.strerror(code))
     monkeypatch.setattr(shared_folder.os, "link", link)
     src, dst = files
     shared_folder.move_new(src, dst)
-    assert dst.read_bytes() == WHOLE and not src.exists()
+    assert dst.read_bytes() == WHOLE and os.listdir(tmp_path) == ["a.pdf"]
 
 
-def during(monkeypatch, name, act):
-    """`act` done just after the first call of os.<name> in the hold."""
-    real, done = getattr(os, name), []
-
-    def call(*a, **kw):
-        got = real(*a, **kw)
-        if not done:
-            done.append(True)
-            act()
-        return got
-    monkeypatch.setattr(shared_folder.os, name, call)
-
-
-@pytest.mark.parametrize("when", ["open", "close"])
-def test_what_is_written_into_the_name_while_it_is_held_is_kept(when, holding, files, monkeypatch):
+def test_a_file_that_comes_while_a_link_is_tried_is_kept(files, monkeypatch):
+    no_such_rename(monkeypatch)
     src, dst = files
 
-    def written():
-        with open(dst, "wb") as f:
-            f.write(SOMEBODY_ELSES)
-    during(monkeypatch, when, written)
+    def link(*a):
+        dst.write_bytes(SOMEBODY_ELSES)
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+    monkeypatch.setattr(shared_folder.os, "link", link)
     with pytest.raises(FileExistsError):
         shared_folder.move_new(src, dst)
     assert (src.read_bytes(), dst.read_bytes()) == (WHOLE, SOMEBODY_ELSES)
 
 
-def test_another_programs_empty_file_in_the_names_place_is_kept(holding, files, tmp_path, monkeypatch):
-    """A sync client can put its own new file there and write into it a
-    moment later. Empty, it was taken for the one held and replaced."""
+def test_a_drive_with_neither_way_never_shows_an_empty_file(neither, files, monkeypatch):
+    """An empty file held the name for a moment, and every way of giving it
+    back could lose a file somebody else put there."""
+    def never(*a, **kw):
+        raise AssertionError("a file made under the name")
+    monkeypatch.setattr(shared_folder.os, "open", never)
     src, dst = files
-    theirs = tmp_path / "theirs"
-    theirs.write_bytes(b"")
-    number = os.stat(theirs).st_ino
-    real = os.replace
-    during(monkeypatch, "open", lambda: real(theirs, dst))
-    with pytest.raises(FileExistsError):
-        shared_folder.move_new(src, dst)
-    assert os.stat(dst).st_ino == number and src.read_bytes() == WHOLE
+    shared_folder.move_new(src, dst)
+    assert dst.read_bytes() == WHOLE and not src.exists()
 
 
-def test_the_name_is_held_with_a_file_opened_only_to_read(holding, files, monkeypatch):
-    """Closing a file opened to write tells a watcher on Linux it is ready,
-    and the one held is empty."""
-    asked = []
-    real = os.open
-    monkeypatch.setattr(shared_folder.os, "open",
-                        lambda path, flags, *a: (asked.append(flags), real(path, flags, *a))[1])
-    shared_folder.move_new(*files)
-    assert len(asked) == 1 and asked[0] & os.O_EXCL
-    assert asked[0] & (os.O_WRONLY | os.O_RDWR) == 0
-
-
-def test_a_move_that_fails_leaves_no_empty_file_under_the_name(holding, files, tmp_path, monkeypatch):
+def test_a_move_that_fails_leaves_nothing_under_the_name(neither, files, tmp_path, monkeypatch):
     def held(*a, **kw):
         raise PermissionError(errno.EACCES, "in use by another process")
     monkeypatch.setattr(shared_folder.os, "replace", held)
     with pytest.raises(PermissionError):
-        shared_folder.move_new(*files)
-    assert os.listdir(tmp_path) == [files[0].name]
-
-
-def test_a_close_that_fails_leaves_no_empty_file_under_the_name(holding, files, tmp_path, monkeypatch):
-    def lost():
-        raise OSError(errno.EIO, "Input/output error")
-    during(monkeypatch, "close", lost)
-    with pytest.raises(OSError):
         shared_folder.move_new(*files)
     assert os.listdir(tmp_path) == [files[0].name]
 
@@ -376,9 +341,16 @@ def test_an_odd_pdf_the_later_check_accepts_is_saved(which, tmp_path):
     assert out.read_bytes() == ODD[which]
 
 
-@pytest.mark.parametrize("data", [pdf(password="secret"), pdf(password="secret") + b"j" * 50000,
-                                  b"%PDF-1.7\n" + b"x" * 3000 + b"\n%%EOF\n"],
-                         ids=["password", "password and more after its end", "unreadable"])
+NO_TABLE = WHOLE.replace(b"startxref", b"startxxxx")
+UNOPENED = {"a password": pdf(password="secret"),
+            "a password and more after its end": pdf(password="secret") + b"j" * 50000,
+            "unreadable": b"%PDF-1.7\n" + b"x" * 3000 + b"\n%%EOF\n",
+            "a damaged table and zeros after its end": NO_TABLE + b"\0" * 3000,
+            "an end across two pieces read": b"%PDF-1.7\n".ljust((1 << 20) - 2, b"x") + b"%%EOF" + b"\0" * 3000,
+            "cut short after an earlier end": NO_TABLE + WHOLE[9:] [:400] + b"x" * 3000}
+
+
+@pytest.mark.parametrize("data", UNOPENED.values(), ids=UNOPENED.keys())
 def test_a_whole_pdf_nobody_here_can_open_still_goes_to_the_app(data, tmp_path):
     """The app moves it to Manual Review, and a person may be able to open
     it. Destroyed here, it would be asked for and destroyed on every run."""
@@ -482,15 +454,28 @@ def test_a_run_never_clears_what_another_run_has_staged(tmp_path):
     assert other.read_bytes() == WHOLE[:100]
 
 
-def test_what_a_killed_run_left_goes_a_day_later_and_nothing_else_does(tmp_path):
+def test_a_download_staged_now_stays_however_old_its_file_is(tmp_path):
+    """A download moved here from the browser's folder brings its time along,
+    and another run took it away while it was being checked."""
+    other = tmp_path / staged_name(tmp_path)
+    other.write_bytes(WHOLE)
+    os.utime(other, (1, 1))
+    D._looked_through.clear()
+    assert D.place(WHOLE, tmp_path / "s.pdf").ok
+    assert other.read_bytes() == WHOLE
+
+
+def test_what_a_killed_run_left_goes_a_day_later_and_nothing_else_does(tmp_path, monkeypatch):
     """A document's own name with the ending is Robinhood's, which a record
     can name, so it stays however old it is."""
-    old = tmp_path / staged_name(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(D.time, "time", lambda: 1_900_000_000)
+        old = tmp_path / staged_name(tmp_path)
+    monkeypatch.setattr(D.time, "time", lambda: 1_900_000_000 + D.LEFT_AFTER_SECONDS + 60)
     stays = [tmp_path / "2031-01-01 Testco Form.pdf.delivering", tmp_path / ".1-2.pdf.delivering",
              tmp_path / "old.pdf"]
     for p in [old] + stays:
         p.write_bytes(WHOLE[:100])
-        os.utime(p, (1, 1))
     D._looked_through.clear()
     assert D.place(WHOLE, tmp_path / "s.pdf").ok
     assert not old.exists() and all(p.exists() for p in stays)

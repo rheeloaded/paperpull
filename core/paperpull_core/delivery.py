@@ -66,7 +66,6 @@ import contextlib
 import logging
 import os
 import re
-import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -370,8 +369,22 @@ def _looks_like_pdf(path: Path) -> bool:
         return False
 
 
-# How far from the end of a PDF its end marker is looked for.
-TAIL_BYTES = 2048
+END_MARKER = b"%%EOF"
+PIECE_BYTES = 1 << 20
+
+
+def _has_an_end(path: Path) -> bool:
+    """Whether a PDF's end marker is anywhere in a file. Raises OSError."""
+    kept = b""
+    with open(path, "rb") as f:
+        while piece := f.read(PIECE_BYTES):
+            if END_MARKER in kept + piece:
+                return True
+            # A marker can lie across two pieces.
+            kept = piece[1 - len(END_MARKER):]
+    return False
+
+
 # The reader's own words for a PDF whose parts are not all there. Every other
 # reason it gives, a password, a library it lacks, a file held or a drive that
 # did not answer, says nothing about whether the PDF is whole.
@@ -379,20 +392,19 @@ _NOT_ALL_THERE = ("PdfReadError", "PdfStreamError", "EmptyFileError")
 
 
 def _cut_short(path: Path) -> bool:
-    """Whether a PDF is only the start of one, with no end marker near its
-    end and nothing the reader validate_pdf uses can open.
+    """Whether a PDF is only the start of one, with no end marker anywhere
+    and nothing the reader validate_pdf uses can open.
 
-    Both are asked, so nothing validate_pdf accepts is refused here. A PDF
-    with a web page's tail after its end marker still opens. One that has its
-    end and does not open, or asks for a password, or passes a limit of the
-    reader's, may be a real document. The app moves it to Manual Review,
-    where a person can look at it, and destroying it here would lose it. The
-    end is looked at first, so a PDF that has one is not read once more."""
+    Both are asked, so nothing validate_pdf accepts is refused here. One that
+    holds an end marker may be whole whatever else is wrong with it, with a
+    damaged table or zeros after its end, and another program may open it. It
+    goes to the app, which moves it to Manual Review, where destroying it
+    here would lose it. So does one that asks for a password or passes a
+    limit of the reader's, and one cut short after an earlier marker, which a
+    PDF saved in parts holds."""
     try:
-        with open(path, "rb") as f:
-            f.seek(max(0, os.fstat(f.fileno()).st_size - TAIL_BYTES))
-            if b"%%EOF" in f.read():
-                return False
+        if _has_an_end(path):
+            return False
     except OSError:
         return False
     got = pdf_reader.read(path)
@@ -417,14 +429,15 @@ def _stage(out_path: Path) -> Path:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     _clear_old(out_path.parent)
     while True:
-        staged = out_path.parent / (".%s.delivering" % os.urandom(6).hex())
+        staged = out_path.parent / (".%08x%s.delivering" % (int(time.time()), os.urandom(4).hex()))
         if not os.path.lexists(staged):
             return staged
 
 
-# A staged file's name, as _stage makes it. Robinhood's, the document's name
-# with .delivering after it, is another and can be a file a record names.
-_STAGED = re.compile(r"\.[0-9a-f]{12}\.delivering")
+# A staged file's name, as _stage makes it, the second it was made and then
+# what nobody else has. Robinhood's, the document's name with .delivering
+# after it, is another and can be a file a record names.
+_STAGED = re.compile(r"\.([0-9a-f]{8})[0-9a-f]{8}\.delivering")
 # A delivery takes minutes, so a staged file this old is one a killed run left.
 LEFT_AFTER_SECONDS = 24 * 60 * 60
 _looked_through: set = set()
@@ -432,25 +445,23 @@ _looked_through: set = set()
 
 def _clear_old(folder: Path) -> None:
     """Take away what killed runs left staged in a folder, looked for once a
-    run in each. Only a file a day old, so one another run is using stays. A
-    clock a day wrong could take that one too, and its run then saves nothing
-    and asks again the next time."""
+    run in each. Only one whose name was made a day ago, so one another run is
+    using stays. The file's own time is not asked, since a download moved
+    here brings along the time it had. A clock a day wrong could take that
+    one too, and its run then saves nothing and asks again the next time."""
     key = os.path.abspath(folder)
     if key in _looked_through:
         return
     _looked_through.add(key)
     try:
-        with os.scandir(folder) as entries:
-            found = [e for e in entries if _STAGED.fullmatch(e.name)]
+        names = sorted(os.listdir(folder))
     except OSError:
         return
-    for entry in found:
-        try:
-            st = entry.stat(follow_symlinks=False)
-        except OSError:
-            continue
-        if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime > LEFT_AFTER_SECONDS:
-            _clear(entry.path)
+    for name in names:
+        made = _STAGED.fullmatch(name)
+        if made and time.time() - int(made[1], 16) > LEFT_AFTER_SECONDS:
+            # A link under such a name goes as a link, never what it leads to.
+            _clear(folder / name)
 
 
 def _clear(path: Path) -> None:
