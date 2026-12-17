@@ -547,7 +547,8 @@ _CAPTURE_JS = r"""
   // A trip's or an order's own code, and the one on the back of a card.
   const OTHER = new RegExp("booking|reservation|[^a-z]trip|flight|order(?! to)|buchung|" +
     "bestell|cvv|cvc|credit.?card|debit.?card|card.?number|promo|coupon|voucher|gift|" +
-    "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|country|area.?code");
+    "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|country|area.?code|" +
+    "swift|(^|[^a-z])bic|sort.?code|bank.?code|branch|invite|product|item|model|tax");
   // One that is nothing else, whatever it is said to be for.
   const SURE = new RegExp("(one.?time|einmal)([ -][a-z]+)?[ -]?" +
     "(codes?|pass(code|word|wort)?|pin)([^a-z]|$)|sms.?(code|tan)([^a-z]|$)|usage unique");
@@ -585,7 +586,8 @@ _CAPTURE_JS = r"""
     const own = said.join(" ");
     if (says(CODE, own)) return true;
     const by = (el.parentElement && el.parentElement.textContent || "").slice(0, 400);
-    if ((said[0].toLowerCase() === "code" || said[1].toLowerCase() === "code") &&
+    // One called a code in any words, unless it is a code of another kind.
+    if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own) &&
         !OTHER.test((own + " " + by).toLowerCase())) return true;
     if (el.closest("[role='search']") || /search|such|recherche|filter|buscar/i.test(own))
       return false;

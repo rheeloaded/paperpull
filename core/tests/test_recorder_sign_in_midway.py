@@ -93,6 +93,8 @@ PAGES = {
                "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     "/access": "<label>One-time access code <input></label><button id=go "
                "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+    "/digits": "<input placeholder='Enter the one-time 6-digit code'><button id=go "
+               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     # The button is outside the shadow root that holds the field.
     "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
                 ".remove();send('/api/session')\">Go</button><script>"
@@ -275,7 +277,7 @@ def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
     assert rec.report()["requests"] == [] and rec._sent == {}
 
 
-@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six", "/headed", "/french", "/wrapped", "/fully", "/unique", "/access"])
+@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six", "/headed", "/french", "/wrapped", "/fully", "/unique", "/access", "/digits"])
 def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, path):
     page, rec = _start(context)
     page.goto(HOST + path)
@@ -321,6 +323,8 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
     "<div>Trip lookup, enter the confirmation code from your flight <input></div>",
     "<label>Security code (CVV) <input></label>",
     "<label>Promo code <input name=code></label>",
+    "<label>SWIFT code <input></label>",
+    "<input name=product_code placeholder='Product code'>",
     "<label>One-time shipping note <input></label>",
     "<div>Booking confirmation code <input name=code></div>",
     "<p>TAN eingeben</p><div role=search><input></div>",
