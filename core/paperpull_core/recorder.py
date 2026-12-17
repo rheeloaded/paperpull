@@ -210,7 +210,7 @@ _CAPTURE_JS = r"""
 (bindingName) => {
   if (window.__ppRecorderInstalled) {
     // The same document in a later recording, which looks for itself.
-    if (window.__ppRecorderOver && window.__ppRecorderAgain) window.__ppRecorderAgain();
+    if (window.__ppRecorderAgain) window.__ppRecorderAgain();
     return "already";
   }
   window.__ppRecorderInstalled = true;
@@ -536,7 +536,7 @@ _CAPTURE_JS = r"""
   // seen. It is not a step.
   let told = false;
   const PHRASE = "passcode|(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)|" +
-    "(verification|security|authentication|confirmation|sicherheits|best.{1,2}tigungs).?code|" +
+    "(verification|security|authentication|authorization|confirmation|sicherheits|best.{1,2}tigungs).?code|" +
     "code (de|d.)? ?(v.{1,2}rification|s.{1,2}curit|acc.{1,2}s|confirmation)";
   const CODE = new RegExp("passw|kennwort|" + PHRASE +
     "|(^|[^a-z])(otp(code)?|totp|mfa|2fa|pin|tan)([^a-z]|$)");
@@ -618,6 +618,11 @@ _CAPTURE_JS = r"""
     } catch (e) {}
     return false;
   };
+  let watch = null;
+  const notice = (root) => {
+    if (watch) watch.observe(root, { subtree: true, childList: true,
+      attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open"] });
+  };
   // Every field, in each open shadow root too.
   const seen = (root) => {
     if (kept()) return false;
@@ -625,11 +630,13 @@ _CAPTURE_JS = r"""
     while (walk.nextNode()) {
       const el = walk.currentNode;
       if (el.localName === "input" && asks(el) && shown(el)) return true;
-      if (el.shadowRoot && seen(el.shadowRoot)) return true;
+      if (el.shadowRoot) {
+        notice(el.shadowRoot);        // a change in there reaches no one outside
+        if (seen(el.shadowRoot)) return true;
+      }
     }
     return false;
   };
-  let watch = null;
   const look = () => {
     if (window.__ppRecorderOver) { told = true; if (watch) watch.disconnect(); }
     if (told) return;
@@ -664,8 +671,7 @@ _CAPTURE_JS = r"""
   const begin = () => {
     post = window[bindingName];
     window.__ppRecorderOver = told = false;
-    if (watch) watch.observe(document, { subtree: true, childList: true,
-      attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open"] });
+    notice(document);
     look();
   };
   window.__ppRecorderAgain = begin;
@@ -996,9 +1002,14 @@ class Recorder:
         return self.report()
 
     def _end_in(self, page) -> None:
-        for frame in self._frames_of(page):
-            self._run_in(frame, "() => { window.__ppRecorderPost = () => {};"
-                                " window.__ppRecorderOver = true; }")
+        # Never in the frames it holds, since one that stopped answering
+        # would keep the recording from being saved. What they post is not
+        # taken any more.
+        try:
+            page.evaluate("() => { window.__ppRecorderPost = () => {};"
+                          " window.__ppRecorderOver = true; }")
+        except Exception:
+            pass
 
     # -- what comes back from the page ------------------------------------
 

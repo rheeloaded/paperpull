@@ -422,6 +422,19 @@ def test_a_frame_that_stops_answering_does_not_hold_up_stop():
         browser.close()
 
 
+def test_a_code_field_that_comes_and_goes_in_a_shadow_root_is_seen(context, bodies_read):
+    page, rec = _start(context)
+    page.evaluate("""() => { const at = document.createElement('my-code');
+      document.body.append(at); at.attachShadow({mode: 'open'}); }""")
+    page.wait_for_timeout(150)
+    page.evaluate("""() => { const r = document.querySelector('my-code').shadowRoot;
+      r.innerHTML = '<input autocomplete=one-time-code>';
+      setTimeout(() => { r.innerHTML = ''; send('/api/session'); }, 150); }""")
+    page.wait_for_timeout(600)
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
 def test_a_path_the_app_calls_signed_in_is_read_when_reached_later(context, bodies_read):
     page, rec = _start(context, signed_in_paths=("/accounts/signin/",))
     page.click("#list")
@@ -620,6 +633,7 @@ def test_the_apps_own_sign_in_check_is_not_asked_for_each_request(context, bodie
     ("https://a.test/Anmeldung", True), ("https://a.test/%6Cogin", True),
     ("https://[broken", True),
     # A bank's signed-in pages may sit on a host called login.
+    ("https://a.test/sso/exchange", True), ("https://a.test/api/edocs-sso/members", False),
     ("https://login.a.test/documents", False), ("https://a.test/documents?next=/login", False),
     ("https://a.test/blogin/statements", False), ("https://a.test/design/inbox", False),
     ("https://a.test/authors/documents", False), ("", False)])

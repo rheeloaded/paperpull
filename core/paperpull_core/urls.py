@@ -245,7 +245,7 @@ _SIGN_IN_WORDS = frozenset((
     "login", "logon", "signin", "signon", "oauth", "oauth2", "token", "tokens",
     "password", "passwords", "passwd", "passcode", "otp", "mfa", "2fa", "passkey",
     "passkeys", "webauthn", "credential", "credentials", "authenticate",
-    "authentication", "authorize", "sso", "saml", "saml2", "oidc", "openid", "anmelden", "anmeldung", "einloggen"))
+    "authentication", "authorize", "saml", "saml2", "oidc", "openid", "anmelden", "anmeldung", "einloggen"))
 _SIGN_IN_PAIRS = frozenset((("log", "in"), ("log", "on"), ("sign", "in"), ("sign", "on")))
 
 
@@ -259,5 +259,6 @@ def sign_in_address(url) -> bool:
         return True
     whole = [w.lower() for w in re.split(r"[^A-Za-z0-9]+", path) if w]
     bits = [w.lower() for w in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", path)]
-    return (not _SIGN_IN_WORDS.isdisjoint(whole) or not _SIGN_IN_WORDS.isdisjoint(bits)
+    # A word of its own only, since Golden 1's documents are under edocs-sso.
+    return ("sso" in path.lower().split("/") or not _SIGN_IN_WORDS.isdisjoint(whole) or not _SIGN_IN_WORDS.isdisjoint(bits)
             or any(pair in _SIGN_IN_PAIRS for pair in zip(bits, bits[1:])))
