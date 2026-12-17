@@ -301,13 +301,13 @@ def render_path(pattern: str, fields: dict) -> List[str]:
     return _render_all(parts, fields, _FOLDER).split(_FOLDER)
 
 
-def check(pattern: str) -> Optional[str]:
+def check(pattern: str, *, allow_fixed_folders: bool = False) -> Optional[str]:
     """Why a pattern cannot be used, or None. For the settings page."""
     try:
         nodes = parse(pattern)
     except PatternError as e:
         return str(e)
-    return _folders_problem(nodes)
+    return _folders_problem(nodes, allow_fixed_folders=allow_fixed_folders)
 
 
 # What stands in the pattern for a field, and for each bracket of an
@@ -330,13 +330,14 @@ def _flat(nodes):
             yield _CLOSES
 
 
-def _folders_problem(nodes) -> Optional[str]:
+def _folders_problem(nodes, *, allow_fixed_folders: bool = False) -> Optional[str]:
     """What is wrong with the folders a pattern makes, or None.
 
-    Every folder has to name a field. A folder of fixed text would be one
-    folder for every file, inside the folder its kind is filed in already,
-    and only a field gives a folder a reason to be there. The name after
-    the last / has to name a field too, or every file in a folder would
+    Every folder has to name a field unless `allow_fixed_folders` is true
+    (for per-kind patterns such as filename_pattern_tax, which may name a
+    fixed folder like "Tax Documents" when kind_folders is false). A folder
+    of fixed text still has to be a single safe folder name. The name after
+    the last / always has to name a field, or every file in a folder would
     take that one name. A / that starts the pattern, or two with nothing
     between them, would make a folder with no name at all, and one that
     ends it a file with none."""
@@ -366,6 +367,17 @@ def _folders_problem(nodes) -> Optional[str]:
                 return ("a / at the start of the pattern would make a folder with no name, "
                         "so start with a field, as in {provider}/{date} {summary}")
             return "two / with nothing between them would make a folder with no name"
+        if allow_fixed_folders:
+            if _OPENS in piece or _CLOSES in piece:
+                return ('the folder "%s" has an optional section with no field in it' % words)
+            import unicodedata
+            from .run_reporting import on_one_line
+            if not on_one_line(words):
+                return ('the folder "%s" holds a line break or another control character' % words)
+            problem = _alias_problem(unicodedata.normalize("NFC", words))
+            if problem:
+                return ('the folder "%s" cannot be used: %s' % (words, problem))
+            continue
         return ('the folder "%s" names no field. Every folder has to name one, as '
                 "{provider} or {year} does, since files are already filed in a folder "
                 "of their kind" % words)
