@@ -92,7 +92,13 @@ The `.gitignore` already blocks all of the following. Do not override it.
     form is made again only to the statements host, and none the press brings
     is let through when its address names an action, such as a payment or a
     sign-in. The names of its fields are held to the same only in that one
-    new tab, before its first page has loaded. What the statements tab itself
+    new tab, before its first page has loaded. Two names of the form Santander
+    sends for a PDF read like an action and are let pass, `authenticationType`
+    and `dse_applicationName`, when the two fields that say what the form does
+    are there. The values of those two, `dse_operationName` and
+    `dse_nextEventName`, are looked at for a word of moving money, which
+    refuses the form, and are not kept, logged or written. No other value is
+    looked at. What the statements tab itself
     sends is never read. A press that opens more than one tab stops the run.
     A tab that opened before the press, and a download asked for before it,
     are never taken for the statement's. A press that brings more than one

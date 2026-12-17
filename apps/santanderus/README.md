@@ -30,9 +30,11 @@ runs one of them once.
   Only a tab the browser says the statements page opened is read or closed.
   Your other tabs are let alone. A form that the press sends is not let
   through when its address names an action, a payment say, nor, in the one
-  new tab, when the name of one of its fields does. A form whose address and
-  fields name none, sent by the tab a checked PDF icon opened, is let
-  through, since Santander may ask for a PDF that way. What the statements
+  new tab, when the name of one of its fields does. Santander asks for a PDF
+  with such a form. Two of its field names read like an action and are let
+  pass, and in their place the two fields that say what the form does are
+  looked at, and the form is refused when one names moving money. Nothing
+  else a form holds is looked at and none of it is kept. What the statements
   tab itself sends is not read. A press that opens two tabs stops the run.
   The date in a file's name is the DATE SENT. A combined statement holds
   both accounts in one PDF, so they are filed together, as Checking and
@@ -59,7 +61,7 @@ When only a part of the list cannot be read, the run saves the rest and says
 at its end that the list was not read whole. That is so when it cannot tell
 the page arrow for certain, when a full last page has no next arrow and no
 count says the list ends there, when the list's own count says there are
-other statements, when a show-more control stands by the list, when it has
+other statements or does not go on from the page before, when a show-more control stands by the list, when it has
 numbered pages or page controls PaperPull does not know, when it has a filter
 that does not stand at All, and when the mortgage page has a control that
 chooses what it lists, one of several loans say. The mortgage documents are

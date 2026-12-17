@@ -252,6 +252,82 @@ def test_a_next_of_something_else_below_the_list_is_not_pressed(opened, step):
     assert page.evaluate("window.clicks") == []
 
 
+# The bar as its first owner described it. The arrows are there only where they lead on.
+BAR = {"signs": ("|<", "<", ">"), "icons": (
+    "First page <i aria-hidden=true>first_page</i>", "Previous page <i aria-hidden=true>chevron_left</i>",
+    "Next page <i aria-hidden=true>chevron_right</i>")}
+
+
+def barred(opened, n, start=0, look="signs", says="${a + 1} - ${b} records", arrows="", **more):
+    page = opened(bank_html(statements(n), **more))
+    page.evaluate("""([n, at, look, says, arrows]) => {
+      const foot = document.querySelector('.foot'), bar = document.createElement('div');
+      bar.className = 'pagination'; foot.replaceWith(bar);
+      const body = document.querySelector('tbody'), rows = ROWS.slice(); window.went = [];
+      const text = new Function('a', 'b', 'return `' + says + '`');
+      const show = () => {
+        ROWS.splice(0, ROWS.length, ...rows.slice(at * 20, at * 20 + 20)); draw();
+        body.querySelectorAll('tr').forEach((r, i) => { r.dataset.n = at * 20 + i; });
+        const a = at * 20, b = Math.min(n, a + 20);
+        const has = {first: at > 0, prev: at > 0, next: b < n, ...JSON.parse(arrows || '{}')};
+        bar.innerHTML = `<span>${text(a, b)}</span>` + ['first', 'prev', 'next'].map((k, i) =>
+          has[k] ? `<a href="#" data-go="${k}">${look[i]}</a>` : '').join(' ');
+      };
+      bar.addEventListener('click', e => { const go = e.target.closest('[data-go]').dataset.go;
+        window.went.push(go); const to = go === 'first' ? 0 : at + (go === 'next' ? window.step || 1 : -1);
+        if (to >= 0 && to * 20 < n) { at = to; show(); } });
+      show(); }""", [n, start, BAR[look], says, arrows])
+    return page
+
+
+@pytest.mark.parametrize("look", BAR)
+@pytest.mark.parametrize("n, start, went", [
+    (24, 0, ["next", "prev"]), (24, 1, ["prev", "next", "prev"]), (20, 0, []), (7, 0, []),
+    (40, 0, ["next", "prev"]), (45, 0, ["next", "next", "prev", "prev"])])
+def test_the_records_bar_says_where_the_list_stands(opened, look, n, start, went):
+    page = barred(opened, n, start, look)
+    listed = site.collect_documents(page)
+    assert len(listed) == n and listed.unread is None
+    assert page.evaluate("window.went") == went
+
+
+def test_the_bar_decides_over_a_count_elsewhere(opened):
+    listed = site.collect_documents(barred(opened, 24, extra="<p>1 - 20 of 20</p>"))
+    assert len(listed) == 24 and listed.unread is None
+
+
+@pytest.mark.parametrize("n, start, more, read", [
+    # The second page with no way back, or with the first page's button alone.
+    (24, 1, {"arrows": '{"first": false, "prev": false}'}, 4),
+    (24, 1, {"arrows": '{"prev": false}'}, 4),
+    (40, 1, {"arrows": '{"first": false, "prev": false}'}, 20),
+    # A bar that counts other rows than show.
+    (7, 0, {"says": "1 - 8 records"}, 7), (20, 0, {"says": "1 - 40 records"}, 20),
+    # A next arrow that leads nowhere.
+    (20, 0, {"arrows": '{"next": true}'}, 20), (7, 0, {"arrows": '{"next": true}'}, 7)])
+def test_a_bar_that_speaks_against_it_is_not_the_whole_list(opened, n, start, more, read):
+    page = barred(opened, n, start, **more)
+    listed = site.collect_documents(page)
+    assert len(listed) == read and listed.unread
+    assert "first" not in page.evaluate("window.went")
+
+
+def test_pages_that_do_not_run_on_are_not_the_whole_list(opened):
+    page = barred(opened, 84)
+    page.evaluate("window.step = 2")
+    listed = site.collect_documents(page)
+    assert listed.unread.reason == "the count says there are other statements"
+
+
+def test_a_statement_of_each_page_of_the_bar_is_saved(opened, run):
+    page = barred(opened, 24)
+    for n, key in ((0, "0"), (20, "20")):
+        when = site.parse_date(statements(24)[n][2])
+        assert site.download_document(page, "DD Combined Statement", when, run.out.parent / f"{n}.pdf",
+                                      listed_account=ACCOUNT)
+        assert clicks(page)[-1] == key
+
+
 @pytest.mark.parametrize("foot", [
     "<img src='/img/approve-arrow-right.svg' width=9 height=9>",
     "<a href='#' class='btnConfirm'><i class='icon-chevron-right'> </i></a>",
@@ -677,6 +753,50 @@ def test_a_form_whose_query_or_fields_name_an_action_is_not_sent(opened, tmp_pat
     stop = press_the_first(page, tmp_path / "s.pdf")
     assert stop.reason == "the press would send a form to an action"
     assert not [s for s in page.context.sent if s[0] == "POST"]
+
+
+PDF_FORM = {name: "made-up" for name in (
+    "authenticationType", "token", "dse_applicationName", "dse_operationName", "dse_pageId",
+    "dse_processorState", "dse_processorId", "dse_nextEventName", "dse_threadId", "dse_errorPage",
+    "datosDocumento.existeDocumento", "datosDocumento.mostrarDoc", "datosInternos.mostrarTextoPlano")}
+STEPS = ["the operation of the form is about money", "the next step of the form is about money"]
+
+
+def without(*names):
+    return {name: value for name, value in PDF_FORM.items() if name not in names}
+
+
+@pytest.mark.parametrize("fields, refused", [
+    (PDF_FORM, ""),
+    (dict(PDF_FORM, dse_operationName="showDocument", dse_nextEventName="submit"), ""),
+    (dict(PDF_FORM, token="transferFunds"), ""),        # no other value is looked at
+    (dict(PDF_FORM, confirmOrder="x"), "the press would send a form to an action"),
+    (dict(PDF_FORM, AuthenticationType="x"), "the press would send a form to an action"),
+    (dict(PDF_FORM, dse_applicationName2="x"), "the press would send a form to an action"),
+    (without("dse_operationName", "dse_nextEventName"), "the press would send a form to an action"),
+    (dict(PDF_FORM, dse_operationName="internalTransferOp"), STEPS[0]),
+    (dict(PDF_FORM, dse_nextEventName="doBillPay"), STEPS[1])])
+@pytest.mark.parametrize("kind", ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"])
+def test_the_form_of_the_pdf_icon_goes_through_and_no_other_like_it(
+        opened, tmp_path, caplog, fields, refused, kind):
+    page = opened(bank_html(statements(2)))
+    page.evaluate("""([fields, kind]) => { window.deliver = () => {
+      const f = document.createElement('form'); f.method = 'post'; f.target = '_blank'; f.enctype = kind;
+      f.action = '/once/post/0';
+      for (const [name, value] of Object.entries(fields)) { const i = document.createElement('input');
+        i.name = name; i.value = value; f.append(i); }
+      document.body.append(f); f.submit(); }; }""", [fields, kind])
+    if not refused:
+        assert site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
+                                      listed_account=ACCOUNT)
+        sent = [s for s in page.context.sent if s[0] == "POST"]
+        assert len(sent) == 1 and all(name in sent[0][2] for name in fields)
+        return
+    stop = press_the_first(page, tmp_path / "s.pdf")
+    assert stop.reason == refused
+    assert not [s for s in page.context.sent if s[0] == "POST"]
+    told = caplog.text + json.dumps(stop.facts) + " ".join(stop.lines)
+    assert "Transfer" not in told and "BillPay" not in told and "made-up" not in told
 
 
 def test_a_tab_the_page_opens_before_the_press_is_not_the_statements(opened, tmp_path, monkeypatch):

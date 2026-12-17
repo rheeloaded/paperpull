@@ -28,17 +28,20 @@ THE BANK LIST (BANK), checking and savings
     PDF" after it, "SIMPLY RIGHT CHECKING - *" and the account's last digits,
     and "12/01/2026".
   * ACTIONS holds two icons, one that downloads the PDF and one the TXT.
-  * A filter stands at All. Twenty rows a page, and a small arrow at the
-    bottom turns the page.
+  * A filter stands at All. Twenty rows a page, and one bar below the list.
+    The first page says "1 - 20 records" there and has one ">". The second
+    says "21 - 24 records" and has "|<", the first page, and "<", with no ">"
+    at all. No total is given, and no count shows anywhere else.
   * The icons are pdf-v2.svg and txt-v2.svg. While the page works it lays "In progress..."
     over everything, so a press waits for that to pass.
   * The PDF icon opens a new tab at an address on Santander's own hosts, and
     the browser's PDF viewer shows it there and does not hand the file back.
     So that tab's request is canceled as it leaves, and its address is asked
-    for once from the statements page (_ask), whose answer is the PDF. Whether
-    that request is a GET or a POST has not been written down, so both are
-    made as they came, a POST to the statements host alone and never one whose
-    address or fields name an action (_acts). Only the first request of the one
+    for once from the statements page (_ask), whose answer is the PDF. The
+    request is a POST of a form to the statements host, whose 13 field names
+    are known and none of its values. It is made as it came, and so is a GET,
+    a POST to the statements host alone and never one whose address or fields
+    name an action (_acts, _why_not). Only the first request of the one
     tab the press opened is read at all (_Watched).
     The tab it leaves is empty and Playwright never shows it, so it is closed
     by the browser's own name for it. One left open stood
@@ -196,12 +199,16 @@ def is_pdf_control(marks: str) -> bool:
 _COMMITS = re.compile(r"\b(confirm|submit|accept|agree\b|approv|cancel|enrol|sign\b|pay\b)", re.I)
 
 
+def _apart(text: str) -> str:
+    """`text` with words run together read apart."""
+    return " ".join(re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", str(text or "")))
+
+
 def names_action(text: str) -> bool:
     """Whether `text`, an address or a control's names say, holds the word of
     an action, pay, transfer, confirm or sign in say, by the lists the core
     keeps of them. Words run together are read apart."""
-    words = " ".join(re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", str(text or "")))
-    return any(act.search(words) for act in (
+    return any(act.search(_apart(text)) for act in (
         MONEY_CONTROL_RE, AUTH_CONTROL_RE, SETTINGS_CONTROL_RE, _COMMITS))
 
 
@@ -217,7 +224,7 @@ def is_page_turn(marks: str, way: str, icon: bool = False) -> bool:
     have to say that and no more, so the Next step of a form is none."""
     marks = " ".join(str(marks or "").split())
     if not re.search(r"(?<![a-z])(%s)(?![a-z])" % _TURN[way], marks, re.I) or re.search(
-            r"(?<![a-z])(first|last|double|month|year|step|slide)(?![a-z])|>>|<<|[»«]", marks,
+            r"(?<![a-z])(first|last|double|month|year|step|slide)(?![a-z])|>>|<<|[»«|]", marks,
             re.I) or FORBIDDEN_CONTROL_RE.search(marks):
         return False
     return icon or all(word in _TURN_WORDS or re.fullmatch(_TURN[way], word)
@@ -384,7 +391,8 @@ _READ_JS = r"""(sel) => {
   const off = e => e.closest(':disabled, [aria-disabled=true], [class*=disabled i]') !== null;
   const cellsOf = r => [...r.querySelectorAll(sel.cell)].filter(c => c.closest(sel.row) === r);
   const out = {tables: [], more: false, older: false, turns: [], filtered: false,
-               picker: false, count: null, pages: [], page: null, further: false, miscount: false};
+               picker: false, count: null, pages: [], page: null, further: false, bar: null,
+               miscount: false};
   // A menu of the site's own, which says nothing of a list.
   const menu = e => e.closest('header, nav, footer, [role=banner], [role=navigation], ' +
                               '[role=contentinfo]') !== null;
@@ -512,8 +520,18 @@ _READ_JS = r"""(sel) => {
       });
       out.further = stated.some(m => +m[1] < +m[2]);
       out.page = out.page || (stated.length ? +stated[0][1] : null);
+      // "21 - 24 records", the bar's own count, which gives no total. Where it
+      // is there no other count says where the list stands.
+      const bars = [...document.querySelectorAll('body *')].filter(e => /record/i.test(e.textContent) &&
+          !table.contains(e) && !e.contains(table) && shown(e) &&
+          (pager(e) || !apart(e) && top(e) >= foot - 2 && top(e) <= foot + 250))
+        .map(e => /(?<![\d.,])(\d+)\s*(?:to|-|–)\s*(\d+)\s+records?\b/i.exec(words(e))).filter(Boolean);
+      if (bars.length) {
+        out.bar = {first: +bars[0][1], last: +bars[0][2]};
+        if (bars.some(m => +m[1] !== out.bar.first || +m[2] - +m[1] + 1 !== list.length)) out.miscount = true;
+      }
       // "21 - 40 of 60", only where it counts the rows this table shows.
-      for (const m of words(document.body).matchAll(/\b(\d+)\s*(?:to|-|–)\s*(\d+)\s+of\s+(\d+)\b/gi))
+      if (!out.bar) for (const m of words(document.body).matchAll(/\b(\d+)\s*(?:to|-|–)\s*(\d+)\s+of\s+(\d+)\b/gi))
         if (!out.count && +m[1] > 0 && +m[2] <= +m[3] && +m[2] - +m[1] + 1 === list.length)
           out.count = {first: +m[1], last: +m[2], total: +m[3]};
       out.filtered = [...document.querySelectorAll('select')].some(e => shown(e) &&
@@ -827,7 +845,7 @@ def _wait_for_table(page, settle: bool) -> dict:
             # The page is between two documents. Read it again.
             state = {"tables": [], "more": False, "turns": [], "filtered": False,
                      "picker": False, "count": None, "older": False, "pages": [], "page": None,
-                     "miscount": False}
+                     "bar": None, "miscount": False}
         now = time.monotonic()
         if any(t["rows"] for t in state["tables"]):
             if state != last:
@@ -979,7 +997,7 @@ def _of_a_pager(mark) -> bool:
     said = mark["said"] or mark["named"]
     return not _arrow_acts(mark["said"], mark["named"]) and (
         any(is_page_turn(said, way, icon=not mark["said"]) for way in _TURN)
-        or bool(re.search(r"^\d+$|[»«]|>>|<<|(?<![a-z])(first|last|double)(?![a-z])", said, re.I)))
+        or bool(re.search(r"^\d+$|[»«|]|>>|<<|(?<![a-z])(first|last|double)(?![a-z])", said, re.I)))
 
 
 def _arrows(state, way: str) -> list:
@@ -1010,7 +1028,7 @@ def _pages_beyond(state) -> Optional[bool]:
     for p in state["pages"]:
         said = p["said"] or p["named"]
         if not (p["number"] is not None or is_page_turn(said, "prev", icon=not p["said"])
-                or re.search(r"(?<![a-z])first(?![a-z])|«|<<", said, re.I)):
+                or re.search(r"(?<![a-z])first(?![a-z])|«|<<|\|\s*[<‹]", said, re.I)):
             return None
     return False
 
@@ -1049,7 +1067,10 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
     count = state["count"]
     goes_on = bool(count) and (count["last"] < count["total"] if way == "next"
                                else count["first"] > 1)
-    if way == "prev" and (state["page"] or 1) > 1:
+    bar = state["bar"]
+    if way == "prev" and bar and bar["first"] == 1:
+        return False
+    if way == "prev" and (bar["first"] if bar else state["page"] or 1) > 1:
         goes_on = True
     beyond = _pages_beyond(state) if way == "next" else False
     if control is None:
@@ -1072,13 +1093,13 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
         # A short page is the last, and an arrow may be drawn only where it leads on.
         if len(rows) < PAGE_SIZE and (way == "next" or not these):
             return False
-        if not these and len(other) == 1 and not other[0]["off"]:
+        if not these and (bar or len(other) == 1 and not other[0]["off"]):
             if not again:
                 # It may not be drawn yet, so the page is read once more.
                 _wait_for_table(page, settle=True)
                 return _turn(page, way, sure, again=True)
-            if way == "prev" or not sure:
-                return False
+            if way == "prev" or not sure or bar:
+                return False    # the bar has an arrow to a next page where there is one
         raise NotReadWhole("The statements list may have a further page, and its arrow was not "
                            "recognized, so the list is not read whole. Run diagnose with this "
                            "page open, which writes how the arrow is built.",
@@ -1104,7 +1125,7 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
                     return True
     finally:
         held.let_go()
-    if goes_on or beyond:
+    if goes_on or beyond or bar:
         if not sure:
             return False
         raise NotReadWhole("The statements list says it has a further page, and its arrow did not "
@@ -1190,13 +1211,23 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
     # Told once the table holds still, since one drawn anew is empty a moment.
     bank = any(t["kind"] == BANK for t in _wait_for_table(page, settle=True)["tables"] if t["rows"])
 
+    bars = []
+
+    def astray(state) -> bool:
+        """Whether the list counts other rows than it shows, or its bar does
+        not go on from the page before."""
+        bar = state["bar"]
+        return state["miscount"] or turn_pages and (
+            bar["first"] != len(out) + 1 if bar else any(bars))
+
     def read() -> list:
         found, state = _documents(page, settle=True)
-        if state["miscount"]:
+        if astray(state):
             # A row may still be on its way, so the page is read once more.
             page.wait_for_timeout(SETTLE_MS)
             found, state = _documents(page, settle=True)
-        if state["miscount"]:
+        bars.append(state["bar"])
+        if astray(state):
             out.unread = out.unread or NotReadWhole(
                 "The statements list counts other rows than it shows, so it is not read whole.",
                 "the count says there are other statements")
@@ -1377,14 +1408,32 @@ def _acts(url: str) -> bool:
     return any(names_action(x) for x in [unquote(parts[0]), *asked])
 
 
-def _field_names(kind: str, body: bytes) -> list:
-    """The names of a form's fields, never a value."""
+# The two names in the form of the PDF icon that read like an action's and are
+# none, as its first owner's run gave them (#354).
+_NO_ACTION = {"authenticationType", "dse_applicationName"}
+# The two fields that say what that form does, and what a refusal calls each.
+_STEPS = {"dse_operationName": "the operation of the form is about money",
+          "dse_nextEventName": "the next step of the form is about money"}
+
+
+def _why_not(kind: str, body: bytes) -> str:
+    """Why a form is not let through, in this app's own words, or "". The
+    names of its fields are read, and the values of the two in _STEPS for a
+    word of moving money alone. No value is kept."""
     text = body.decode("utf-8", "replace")
     if "multipart/" in kind:
-        return re.findall(r'(?m)^content-disposition:[^\r\n]*?\bname="([^"\r\n]*)"', text, re.I)
-    if "text/plain" in kind:
-        return [line.split("=", 1)[0] for line in text.splitlines()]
-    return [name for name, _ in parse_qsl(text, keep_blank_values=True)]
+        fields = re.findall(r'(?im)^content-disposition:[^\r\n]*?\bname="([^"\r\n]*)"[^\r\n]*'
+                            r'(?:(?:\r\n[^\r\n]+)*\r\n\r\n([^\r\n]*))?', text)
+    elif "text/plain" in kind:
+        fields = [line.partition("=")[::2] for line in text.splitlines()]
+    else:
+        fields = parse_qsl(text, keep_blank_values=True)
+    # With neither step to look at, the two names are held to the same as any.
+    passed = _NO_ACTION if set(_STEPS) <= {name for name, _ in fields} else ()
+    if any(names_action(name) for name, _ in fields if name not in passed):
+        return "the press would send a form to an action"
+    return next((_STEPS[name] for name, value in fields
+                 if name in _STEPS and MONEY_CONTROL_RE.search(_apart(value))), "")
 
 
 class _Watched:
@@ -1399,7 +1448,8 @@ class _Watched:
     statements tab opened once the press has reached its control.
     Those two go to Santander's hosts alone, and a form they send goes
     nowhere an action is named (_acts). What a form holds is read only for
-    the one tab the press opened, and only the names of its fields. Every
+    the one tab the press opened, and only the names of its fields and what
+    two of them say the form does (_why_not). Every
     other load goes on as it was, and nothing of it is looked at but whose it
     is. The tabs the press opened are closed at the end, by the browser's own
     name for them, since Playwright never hears of one whose first load was
@@ -1640,8 +1690,9 @@ class _Watched:
                          if k.lower() == "content-type"), "")
             if request.get("hasPostData") and not body:
                 return self._refuse("what the press would send could not be read", url, method)
-            if any(names_action(name) for name in _field_names(kind, body)):
-                return self._refuse("the press would send a form to an action", url, method)
+            why = _why_not(kind, body)
+            if why:
+                return self._refuse(why, url, method)
         return False, {"url": url, "method": method, "type": kind,
                        "body": base64.b64encode(body).decode()}
 
@@ -1882,7 +1933,7 @@ def table_shape(page) -> dict:
                 left_by_hand=sum(leaves_alone(r["status"]) for r in t["rows"]))
         tables.append(shape)
     return {"more": state["more"], "filtered": state["filtered"], "picker": state["picker"],
-            "count_read": state["count"] is not None,
+            "count_read": state["count"] is not None or state["bar"] is not None,
             "next_known": len(_arrows(state, "next")) == 1, "page_shown": state["page"] is not None,
             "in_the_pager": len(state["pages"]),
             "below_the_list": [{"said": redact(t["said"])[:60], "icon": t["named"][:120],
