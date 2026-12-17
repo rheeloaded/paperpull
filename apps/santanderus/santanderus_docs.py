@@ -902,7 +902,12 @@ class App:
         def take(left):
             # One page's documents and then the other's, as _select has them,
             # so what the first page gave is saved before the tab moves on.
-            before = 0
+            before, unread = 0, []
+            if not self.args.dry_run:
+                # Only a list read again can say whether one is a statement,
+                # and a Resume reads none, so it is not given up here.
+                unread = [d for d in left if d.title == site.NO_STATUS]
+                left = [d for d in left if d.title != site.NO_STATUS]
             for kind in dict.fromkeys(d.listing for d in left):
                 its = [d for d in left if d.listing == kind]
                 if self.args.dry_run or self._opens_for_resume(kind):
@@ -910,6 +915,9 @@ class App:
                 before += len(its)
             if self._missing:
                 self._stop_if_cut_short()
+            if unread:
+                listing.read_again_stopped(self, "%d document(s) had no STATUS when the list was read, "
+                                           "so the list has to be read again for them." % len(unread))
         listing.resume(self, docs, take)
 
     def _opens_for_resume(self, kind: str) -> bool:

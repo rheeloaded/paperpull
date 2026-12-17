@@ -2116,9 +2116,24 @@ def test_a_resume_stopped_after_it_missed_a_page_is_not_complete(opened, run, mo
     assert listing_note(run)["complete"] is dry
 
 
-@pytest.mark.parametrize("status", ["Payment Notice", "<i></i>"])
-def test_a_document_left_by_hand_waits_for_its_page_too(opened, run, capsys, status):
-    page, at = two(opened, mortgage=page_html(rows=[(status, "900000004", "Dec 1, 2026")]))
+@pytest.mark.parametrize("later", ["E-Statement", "<i></i>"])
+def test_a_status_that_was_not_read_is_read_again_before_it_is_given_up(opened, run, capsys, later):
+    row = ("900000004", "Dec 1, 2026")
+    page, at = two(opened, mortgage=page_html(rows=[("<i></i>",) + row]))
+    assert run(page, "--discover", pages=BOTH) == 0
+    at[ADDRESS["mortgage"]] = page_html(rows=[(later,) + row])
+    with pytest.raises(ListNotRead):
+        run(page, "--resume", pages=BOTH)
+    done = (run.out / "progress.json").read_text(encoding="utf-8")
+    assert len(pdfs(run)) == 2 and "900000004" not in done and listing_note(run)["complete"] is False
+    assert "1 document(s) had no STATUS" in capsys.readouterr().out
+    assert run(page, "--all", pages=BOTH) == 0
+    assert len(pdfs(run)) == (3 if later == "E-Statement" else 2)
+    assert ("by_hand" in (run.out / "progress.json").read_text(encoding="utf-8")) or later == "E-Statement"
+
+
+def test_a_document_left_by_hand_waits_for_its_page_too(opened, run, capsys):
+    page, at = two(opened, mortgage=page_html(rows=[("Payment Notice", "900000004", "Dec 1, 2026")]))
     assert run(page, "--discover", pages=BOTH) == 0
     at[ADDRESS["mortgage"]] = NO_LIST["a message"]
     with pytest.raises(ListNotRead):

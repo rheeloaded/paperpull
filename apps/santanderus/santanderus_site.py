@@ -1002,7 +1002,7 @@ def _documents_of(state) -> list:
         if row["id"] in seen:
             raise ListStopped("A statement ID shows twice.")
         seen.add(row["id"])
-        found.append((row["place"], {"title": row["status"] or "(no status)", "date": date,
+        found.append((row["place"], {"title": row["status"] or NO_STATUS, "date": date,
                                      "document_id": row["id"], "listed_account": ""}))
     return found
 
@@ -1242,6 +1242,11 @@ def _stop_for_a_twin(page, wanted: dict) -> None:
                               "a statement shows on two pages", [wanted])
         if not _turn(page, back, sure=False):
             raise ListStopped("The statements list did not turn back to its page.")
+
+
+# What a row is called whose STATUS could not be read, as its icon was still
+# on its way, say.
+NO_STATUS = "(no status)"
 
 
 def leaves_alone(title: str) -> bool:
