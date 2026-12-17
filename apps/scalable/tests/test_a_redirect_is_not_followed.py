@@ -180,6 +180,21 @@ def test_a_second_redirect_of_a_file_is_never_followed(real, monkeypatch, second
     assert site.trade_counts()["files"]["redirected_to_" + word] == 1
 
 
+@pytest.mark.parametrize("onward, slow", [
+    ("a.pdf?id=2", False), ("a.pdf", False), ("a.pdf?id=1&id=2", False), ("a.pdf?id=1", True)])
+def test_a_file_is_not_followed_to_another_id_or_once_told_to_slow_down(real, monkeypatch,
+                                                                         onward, slow):
+    Recorder.plan.update({DOWNLOAD[:-1]: DOWNLOAD + onward, "pdf": DOWNLOAD + "a.pdf"})
+    leads_to = site.redirects.leads_to
+
+    def then_slow(*a):
+        site._heard["slow_down"] = slow
+        return leads_to(*a)
+    monkeypatch.setattr(site.redirects, "leads_to", then_slow)
+    assert _asked(real, monkeypatch, DOWNLOAD[:-1] + "?id=1").outcome == site.REFUSED
+    assert Recorder.log == [("de.scalable.capital", DOWNLOAD[:-1])]
+
+
 def test_a_body_that_never_ends_is_given_up_at_the_deadline(real, monkeypatch):
     monkeypatch.setattr(site, "ASK_MS", 500, raising=False)
     monkeypatch.setattr(site, "FILE_MS", 500, raising=False)

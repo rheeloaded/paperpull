@@ -163,7 +163,7 @@ when there is a trade.
 **What it files.** A document is asked for only at the address this run was
 given for its own transaction, only at `/broker/api/download` with its id, or
 under it, on the page's own host. A redirect is followed once, and only to
-another such address. It is filed only when it prints
+another such address with the same id. It is filed only when it prints
 a day of its transaction, the day the list gives or one from the
 transaction's history, and it goes to Manual Review when it names only
 another security (ISIN) than its transaction's. One kept there because it

@@ -623,6 +623,20 @@ def test_a_page_that_is_short_of_its_own_total_is_not_whole(home):
     assert isinstance(stop, ListNotRead) and not home.listed_whole()
 
 
+def test_a_row_on_two_pages_leaves_such_a_list_not_whole(home):
+    """It may have pushed another row off its page, which nothing counts."""
+    def shifted(item, v):
+        if v["input"].get("cursor") == "3":
+            item["transactions"][0] = last[0]
+        last[:] = item["transactions"][-1:]
+        return dict(item, total=len(item["transactions"]))
+    last = []
+    home.box.change_list = shifted
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead) and not home.listed_whole()
+
+
 def test_an_address_of_another_path_gives_its_folders_and_nothing_of_the_file(home):
     home.box.trades[0]["docs"] = [("D-0007", LABEL, "/broker/api/files/Kauf-Geheimfonds.pdf?id=D-0007")]
     home.show()

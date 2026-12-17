@@ -179,7 +179,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     so no mutation can be. Each answer must name the account, the portfolio
     and the transaction it was asked for. A document is asked for only
     at `/broker/api/download` with an id, or under it, on the tab's own host,
-    and one redirect is followed, only to another such address.
+    and one redirect is followed, only to another such address with the same id.
     The headers' values stay in memory for the run, go to the
     tab's own host alone, and are never written or logged. A failure file
     says which of the five were there and how many others, and nothing of

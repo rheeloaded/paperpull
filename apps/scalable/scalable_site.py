@@ -869,14 +869,18 @@ def file_address(page, path: str) -> str:
     return url
 
 
-def _ask_file(page, url: str, wait_ms: int = 0) -> dict:
+def _ask_file(page, url: str, wait_ms: int = 0, onward: Callable[[], str] = lambda: "") -> dict:
     """One file asked from inside the tab. Raises SessionExpired on a 401, a
     403 or a redirect, its second argument True for a redirect, which the
     caller weighs against its list heard again, and intake.TooLarge for a
-    file over the limit. `wait_ms` is its deadline, 0 for none."""
+    file over the limit. `wait_ms` is its deadline, 0 for none. After a
+    redirect `onward` may give the one address to ask instead, or ""."""
     r = intake.evaluate(page, _FILE_JS, [url, _host(page.url or ""), wait_ms])
     if not isinstance(r, dict):
         return {"status": 0, "b64": ""}
+    named = onward() if r.get("redirected") else ""
+    if named:
+        return _ask_file(page, named, wait_ms)
     if r.get("redirected") or r.get("status") in (401, 403):
         raise SessionExpired("Scalable Capital answered %s" % r.get("status"),
                              bool(r.get("redirected")))
@@ -1730,13 +1734,15 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
     changed, `pause` called before each. Whole means it ended with no cursor,
     every row was read and the totals agree. MelleD's list gives the number of
     rows on each page as its total and not that of the whole list (#170), so
-    either meaning is taken, as long as every page keeps to it. Raises
+    either meaning is taken, as long as every page keeps to it. Nothing counts
+    the whole list in the second, so there a row listed twice, which may have
+    pushed another off its page, leaves it not whole. Raises
     NotThere, SessionExpired or ListStopped."""
     trades = hear_trades(page)
     person, portfolio = trades.person, trades.portfolio
     one = read_list_page(trades.first, portfolio, person)
     total, rows, seen, cursors = one["total"], [], {}, set()
-    bad = twice = 0
+    bad = twice = again = 0
     pages, moved, by_page = 0, False, True
     while True:
         pages += 1
@@ -1749,8 +1755,9 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
                 seen[r["id"]] = r
                 rows.append(r)
                 fresh += 1
-            elif seen[r["id"]]["date"] != r["date"]:
-                twice += 1
+            else:
+                again += 1
+                twice += seen[r["id"]]["date"] != r["date"]
         cursor = one["cursor"]
         if cursor is None:
             break
@@ -1767,9 +1774,10 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
     if bad and not rows:
         raise ListStopped("no transaction on the list had an id and a date this app reads",
                           "no transaction had a date this app reads")
-    whole = not bad and not twice and (by_page or (not moved and len(rows) == total))
+    whole = not bad and not twice and (
+        (by_page and not again) or (not moved and len(rows) == total))
     _tally().update({"list.pages": pages, "list.rows": len(rows), "list.total": total,
-                     "list.without_id_or_date": bad, "list.listed_twice": twice,
+                     "list.without_id_or_date": bad, "list.listed_twice": twice, "list.listed_again": again,
                      "list.total_changed": moved, "list.total_is_of_each_page": by_page,
                      "list.whole": whole})
     rows.sort(key=lambda r: r["date"], reverse=True)
@@ -1916,8 +1924,8 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
     """One transaction's document, at the address this run's own answer for
     that transaction gives it, never one an earlier run kept. `wanted` is
     asked with what that answer holds (read_details), before the file is. A
-    redirect is followed once, and only to an address download_path takes, as
-    the one with the file's name in it may be. Raises
+    redirect is followed once, and only to an address download_path takes with
+    the same id, as the one with the file's name in it may be. Raises
     NotThere, SessionExpired or ListStopped. A file refused with a 401, a 403
     or any other redirect has the page's list heard again (paperpull_core.refused),
     and a list that still reads leaves the refusal this document's own. A 429
@@ -1951,15 +1959,27 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         _count("files.too_many_requests")
         raise FilesTooMany(TOO_MANY)
     _count("files.asked")
-    sent_on, named = [], []
+    sent_on, named, asked = [], [], [url]
+
+    def onward():
+        """The address to ask after a redirect, when it is the same
+        document's and nothing has asked the run to slow down."""
+        if not named or _heard.get("slow_down"):
+            return ""
+        _count("files.sent_on_to_a_file")
+        asked.append(named[0])
+        sent_on.clear()
+        return named[0]
 
     def on_response(r):
         """Where a redirect points, as one word, and its address when it is
-        a document's too."""
+        this document's under the download path too."""
         try:
-            if 300 <= r.status < 400 and r.url == url:
-                onward = redirects.leads_to(url, r.headers)
-                if not named and download_path(onward, page.url or "")[0]:
+            if 300 <= r.status < 400 and r.url == asked[-1]:
+                onward = redirects.leads_to(r.url, r.headers)
+                ids = [parse_qs(urlsplit(u).query).get("id") for u in (url, onward)]
+                if (not named and onward != url and ids[0] and ids[0] == ids[1]
+                        and download_path(onward, page.url or "")[0]):
                     named.append(onward)
                 sent_on.append("sign_in" if any(m in onward.lower() for m in LOGIN_URL_MARKERS)
                                else "other_host" if not is_safe_url(onward)
@@ -1969,15 +1989,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
 
     page.on("response", on_response)
     try:
-        try:
-            r = _ask_file(page, url, FILE_MS)
-        except SessionExpired as e:
-            if e.args[1:] != (True,) or not named or named[0] == url:
-                raise
-            _count("files.sent_on_to_a_file")
-            url = named[0]
-            sent_on.clear()
-            r = _ask_file(page, url, FILE_MS)
+        r = _ask_file(page, url, FILE_MS, onward)
     except intake.TooLarge:
         return Fetched(TOO_LARGE)
     except SessionExpired as e:
