@@ -83,6 +83,9 @@ PAGES = {
                "this.previousSibling.remove();send('/api/session')\">Go</button>",
     "/french": "<label>Code de vérification <input type=tel name=answer></label><button id=go "
                "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+    "/wrapped": "<label>One-time\n   code for your credit card account <input name=challenge>"
+                "</label><button id=go onclick=\"this.previousSibling.remove();"
+                "send('/api/session')\">Go</button>",
     # The button is outside the shadow root that holds the field.
     "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
                 ".remove();send('/api/session')\">Go</button><script>"
@@ -265,7 +268,7 @@ def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
     assert rec.report()["requests"] == [] and rec._sent == {}
 
 
-@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six", "/headed", "/french"])
+@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six", "/headed", "/french", "/wrapped"])
 def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, path):
     page, rec = _start(context)
     page.goto(HOST + path)
@@ -313,6 +316,8 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
     "<label>Promo code <input name=code></label>",
     "<div>Booking confirmation code <input name=code></div>",
     "<p>TAN eingeben</p><div role=search><input></div>",
+    "<div style=display:none><h2>Enter your one-time code</h2></div><input placeholder=Search>",
+    "<div style=display:none><h2>Enter your one-time code</h2></div><p><input></p>",
     "<div>Enter your ZIP code <input></div>",
     "<iframe src=/welcome width=0 height=0 style='border:0'></iframe>",
     "<div><a>Change PIN</a> <input placeholder=Search></div>",
@@ -390,6 +395,31 @@ def test_a_host_the_app_names_for_signing_in_is_not_read(context, bodies_read):
     _press(page, page, "#list")
     _unread(rec.stop())
     assert bodies_read == []
+
+
+def test_a_frame_that_stops_answering_does_not_hold_up_stop():
+    """One on another host has a process of its own, so only it is stuck."""
+    import time
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(headless=True, args=["--site-per-process"])
+        except Exception as e:
+            pytest.skip("no browser to drive: %s" % e)
+        page = browser.new_page()
+        page.route("**/*", lambda r: r.fulfill(
+            status=200, content_type="text/html",
+            body="<script>setTimeout(() => { for (;;) {} }, 1500)</script>"
+            if "other.example" in r.request.url else
+            "<button id=b>Go</button><iframe src=https://other.example/></iframe>"))
+        page.goto(HOST + "/docs")
+        rec = recorder.Recorder(page, is_safe_url=lambda u: True)
+        rec.start()
+        page.click("#b")
+        page.wait_for_timeout(2500)
+        began = time.monotonic()
+        assert rec.stop()["steps"] and time.monotonic() - began < 10
+        browser.close()
 
 
 def test_a_path_the_app_calls_signed_in_is_read_when_reached_later(context, bodies_read):

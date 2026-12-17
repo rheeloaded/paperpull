@@ -548,9 +548,19 @@ _CAPTURE_JS = r"""
   const OTHER = new RegExp("booking|reservation|[^a-z]trip|flight|order(?! to)|buchung|" +
     "bestell|cvv|cvc|credit.?card|debit.?card|card.?number|promo|coupon|voucher|gift|" +
     "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|country|area.?code");
+  // One that is nothing else, whatever it is said to be for.
+  const SURE = new RegExp("(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)");
   const says = (rule, text) => {
-    const t = text.toLowerCase();
-    return rule.test(t) && !OTHER.test(t);
+    const t = text.replace(/\s+/g, " ").toLowerCase();
+    return rule.test(t) && (SURE.test(t) || !OTHER.test(t));
+  };
+  // The words the page shows in a part of it, when they are few.
+  const words = (el, most) => {
+    if (!el || (el.textContent || "").length > 4 * most) return "";
+    const box = el.getBoundingClientRect();
+    if (!box.width || !box.height) return "";
+    const t = el.innerText || "";
+    return t.length > most ? "" : t;
   };
   const asks = (el) => {
     const type = (el.getAttribute("type") || "text").toLowerCase();
@@ -576,25 +586,23 @@ _CAPTURE_JS = r"""
     const by = (el.parentElement && el.parentElement.textContent || "").slice(0, 400);
     if ((said[0].toLowerCase() === "code" || said[1].toLowerCase() === "code") &&
         !OTHER.test((own + " " + by).toLowerCase())) return true;
-    if (el.closest("[role='search']")) return false;
+    if (el.closest("[role='search']") || /search|such|recherche|filter|buscar/i.test(own))
+      return false;
     // Words beside it that no label ties to it, while they are few and no
     // other field is among them but the boxes of one code.
     let at = el.parentElement;
-    const before = (n) => n && n.previousElementSibling ?
-      (n.previousElementSibling.textContent || "") : "";
-    if (before(el).length <= 400 && says(NEAR, before(el))) return true;
+    const before = (n) => words(n.previousElementSibling, 400);
+    if (says(NEAR, before(el))) return true;
     for (let i = 0; at && i < 3; i++, at = at.parentElement) {
-      if (before(at).length <= 400 && says(NEAR, before(at))) return true;
+      if (says(NEAR, before(at))) return true;
       const boxes = at.getElementsByTagName("input");
       if (boxes.length > 1 && (boxes.length > 8 ||
           Array.from(boxes).some(b => b.maxLength !== 1))) break;
-      const text = at.textContent || "";
-      if (text.length > 400) break;
-      if (says(NEAR, text)) return true;
+      if (says(NEAR, words(at, 400))) return true;
     }
     // Or what the page itself is headed.
     return ["h1", "h2"].some(tag => Array.from(document.getElementsByTagName(tag)).some(
-      h => (h.textContent || "").length <= 200 && says(NEAR, h.textContent || "")));
+      h => says(NEAR, words(h, 200))));
   };
   const shown = (el) => {
     const box = el.getBoundingClientRect();
@@ -1894,7 +1902,8 @@ def concerns(report: dict) -> list:
 def _sign_in_hosts(site) -> set:
     """The whole hosts an app names as its provider's sign-in. Its other
     markers are read by each app in its own way, so they are not used."""
-    named = [*getattr(site, "SIGN_IN_HOSTS", ()), *getattr(site, "LOGIN_URL_MARKERS", ())]
+    named = [*getattr(site, "SIGN_IN_HOSTS", ()), *getattr(site, "LOGIN_HOSTS", ()),
+             *getattr(site, "LOGIN_URL_MARKERS", ())]
     return {m.strip("/").lower() for m in named if isinstance(m, str)
             and re.fullmatch(r"(?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/?", m)}
 
