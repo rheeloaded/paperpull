@@ -363,3 +363,20 @@ def test_the_stand_in_refuses_what_the_real_call_would():
         StrictDelivery()._fake("deliver")(
             object(), delivery.DocumentRequest(), "x.pdf",
             is_safe_url=lambda u: True, not_a_real_keyword=1)
+
+
+def test_a_file_that_took_the_name_meanwhile_is_left_alone(tmp_path, monkeypatch):
+    """The core refuses to move a statement over a file that came while it was
+    on its way. An empty one, or one that is no PDF, was then deleted here as
+    if a failed capture had left it (#333)."""
+    theirs = []
+
+    def refused(page, request, out_path, **kw):
+        Path(out_path).write_bytes(b"a file a sync client put here")
+        theirs.append(Path(out_path))
+        return delivery.Delivery(delivery.NOT_PLACED, delivery.DOWNLOAD)
+    monkeypatch.setattr(delivery, "deliver", refused)
+    app, _, _ = _app(tmp_path, monkeypatch)
+    app.process(_docs()[:1])
+    assert app.stats["failed"] == 1
+    assert theirs[0].read_bytes() == b"a file a sync client put here"

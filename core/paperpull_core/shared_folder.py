@@ -20,6 +20,7 @@ import errno
 import os
 import shutil
 import stat
+import sys
 from pathlib import Path
 
 
@@ -361,6 +362,107 @@ def move(src, dst) -> None:
         raise OSError(errno.EFBIG, str(e), str(src)) from e
     write_whole(dst, data)
     os.remove(src)
+
+
+# What a system or a drive answers when it has no rename that refuses a name
+# already taken. A container's rules can answer EPERM for a call they leave out.
+_NO_SUCH_RENAME = (errno.EINVAL, errno.ENOSYS, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP)
+# The same for a hard link, which a folder's rights can refuse too.
+_NO_SUCH_LINK = (*_NO_SUCH_RENAME, errno.EACCES)
+_AT_FDCWD = -100            # linux/fcntl.h
+_RENAME_NOREPLACE = 1       # linux/fs.h
+_RENAME_EXCL = 4            # macOS, sys/stdio.h
+
+
+def _rename_refusing(src, dst) -> None:
+    """A rename in one step that refuses a name already taken, with
+    FileExistsError. Windows' own rename is one. Linux and macOS have a call
+    for it that Python does not offer, so the C library is asked. OSError
+    with one of _NO_SUCH_RENAME where there is none, NFS among them."""
+    if os.name == "nt":
+        os.rename(src, dst)
+        return
+    source, target = os.fsencode(src), os.fsencode(dst)
+    if b"\0" in source or b"\0" in target:
+        # The C library would read only what is before it, another name.
+        raise ValueError("embedded null byte")
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform == "darwin":
+            call, at, flag = libc.renamex_np, (), ctypes.c_uint(_RENAME_EXCL)
+        else:
+            call, at, flag = libc.renameat2, (_AT_FDCWD,), ctypes.c_uint(_RENAME_NOREPLACE)
+    except (ImportError, OSError, AttributeError, TypeError):
+        raise OSError(errno.ENOSYS, "no rename that refuses a taken name") from None
+    if call(*at, ctypes.c_char_p(source),
+            *at, ctypes.c_char_p(target), flag) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(src), None, str(dst))
+
+
+def move_new(src, dst) -> None:
+    """Move a file to a name in the same folder that nothing has, and never
+    over a file that has it. FileExistsError when something does, and any
+    other OSError when it cannot be moved. The file stays at src then. src
+    has to be a name nobody else uses, as delivery's is.
+
+    A drive gets the first of three ways it has. A rename that refuses a
+    taken name (_rename_refusing), which a program watching the folder sees
+    as a file moved in. A second name, a hard link, and the first one taken
+    away (_link_new), for NFS and others whose rename only replaces. On a
+    drive with neither, the name is looked at and the file moved straight
+    after. A file that comes in the instant between those two is replaced,
+    and such a drive offers nothing that would close it."""
+    try:
+        _rename_refusing(src, dst)
+        return
+    except OSError as e:
+        if isinstance(e, FileExistsError) or os.name == "nt" or e.errno not in _NO_SUCH_RENAME:
+            raise
+    if _link_new(src, dst):
+        return
+    try:
+        # Not lexists, which calls a name free when the drive did not answer.
+        os.lstat(dst)
+    except FileNotFoundError:
+        os.replace(src, dst)
+        return
+    raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
+
+
+def _link_new(src, dst) -> bool:
+    """Give the file at src the name dst as well and take src away, or False
+    when the drive makes no links. Any other failure is raised, since a
+    drive that only lost its answer does have them. The name is never empty and never
+    replaced. A watcher sees a file created, whole from the start, and not
+    one moved in or written, so one that waits for either of those finds it
+    only when it looks through the folder again."""
+    try:
+        os.link(src, dst)
+    except OSError as e:
+        # A network drive can make the link and lose the answer. It then
+        # gives an error, or asks again and is told the name is taken, by
+        # this very file.
+        if not _second_name(src, dst):
+            if e.errno in _NO_SUCH_LINK:
+                return False
+            raise
+    try:
+        os.unlink(src)
+    except OSError:
+        # The file is in its place. delivery takes the other name away later.
+        pass
+    return True
+
+
+def _second_name(src, dst) -> bool:
+    """Whether dst is a hard link to the file at src."""
+    try:
+        there, ours = os.lstat(dst), os.lstat(src)
+    except OSError:
+        return False
+    return bool(there.st_ino) and there.st_nlink > 1 and os.path.samestat(there, ours)
 
 
 def copy_whole(src, path) -> None:

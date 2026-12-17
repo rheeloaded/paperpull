@@ -1173,14 +1173,19 @@ class App:
         # Wrong or unread again on a later run, the record and the copy it
         # names stay, and so does the asking, until one is read and fits.
         if not again:
+            if doc.source == site.TRADES:
+                doc.ask_again = wrong or ask_again
             if not (strict and wrong):
                 review = unique_path(self.paths.manual_review, filename,
                                      self.config["max_path_length"])
                 placed = delivery.place(data, review, journal=self.journal, strict=False)
-                if placed.ok:
-                    doc.pdf_path, doc.pdf_filename = str(review), review.name
-            if doc.source == site.TRADES:
-                doc.ask_again = wrong or ask_again
+                if not placed.ok:
+                    self._record(doc, State.FAILED, notes="The document could not be kept for review")
+                    self._write_row(doc, "Not saved", State.FAILED.value)
+                    self.stats["failed"] += 1
+                    print("  Nothing was saved, since %s. The next run tries it again." % placed.say())
+                    return
+                doc.pdf_path, doc.pdf_filename = str(review), review.name
             self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
             self._write_row(doc, "Not its security" if day == site.NOT_ITS_SECURITY
                             else "Day not checked", "Needs Manual Review")

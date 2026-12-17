@@ -1,5 +1,5 @@
 {
-  "_comment": "Editable rules mapping CHECK24 document titles to filename summaries. Case-insensitive regexes matched against the title, checked in order: tax, then insurance, then statement. Written from the kinds the request lists (#290) in the words German contract documents usually carry, none of them seen on CHECK24's site yet. Repair once the app is built from a recording of a real documents page.",
+  "_comment": "Editable rules mapping CHECK24 document titles to filename summaries. Case-insensitive regexes matched against the title, checked in order: tax, then insurance, then statement. Written from the kinds the request lists (#290) in the words German contract documents usually carry, none of them seen on CHECK24's site yet, since the recording keeps only the shape of a name. A title no rule knows is tried by its description and its type, and then keeps its own name. Repair from what a tester's first run files.",
   "tax_rules": [
     {
       "pattern": "beitragsbescheinigung",

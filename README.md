@@ -75,8 +75,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred one providers are supported today, all built on the same pattern.
-Fourteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect and AOK, are built and
+Seventeen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank and norisbank, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -88,11 +88,13 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#208](https://github.com/rheeloaded/paperpull/issues/208),
 [#286](https://github.com/rheeloaded/paperpull/issues/286),
 [#259](https://github.com/rheeloaded/paperpull/issues/259),
-[#303](https://github.com/rheeloaded/paperpull/issues/303), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA and CHECK24 are first shells waiting for a tester to Record a trip to a document
+[#303](https://github.com/rheeloaded/paperpull/issues/303),
+[#290](https://github.com/rheeloaded/paperpull/issues/290),
+[#173](https://github.com/rheeloaded/paperpull/issues/173),
+[#294](https://github.com/rheeloaded/paperpull/issues/294), Trade Republic and Raisin have no issue yet), and CIBC
+and MBNA are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
-[#205](https://github.com/rheeloaded/paperpull/issues/205),
-[#290](https://github.com/rheeloaded/paperpull/issues/290)):
+[#205](https://github.com/rheeloaded/paperpull/issues/205)):
 
 <details>
 <summary>Every provider, with what it saves and how</summary>
@@ -124,7 +126,7 @@ MBNA and CHECK24 are first shells waiting for a tester to Record a trip to a doc
 | [`cetera`](apps/cetera) | Cetera (AdviceWorks) | United States | Brokerage account statements and quarterly performance reports, every account the client portal lists | **Built and run on a contributor's own account, 56 statements across four accounts and 5 reports listed.** The portal's own statement and report lists asked from inside the signed-in page, each PDF fetched the same way, nothing clicked |
 | [`chase`](apps/chase) | Chase (credit cards) | United States | Card statements | Real Edge/Chrome; per-card accordions + year picker |
 | [`chasebusiness`](apps/chasebusiness) | Chase Business (business document center) | United States | Business checking and business card statements, up to seven years | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 10 checking statements and the business card's first statement saved on full runs.** One profile so far, so a debit account's statements are untested. Seven kinds of control pressed through the guard, real Edge/Chrome |
-| [`check24`](apps/check24) | CHECK24 (Kundenbereich) | Germany | Contracts, insurance policies, invoices, confirmations | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/check24/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document. Requested in [#290](https://github.com/rheeloaded/paperpull/issues/290) |
+| [`check24`](apps/check24) | CHECK24 (Kundenbereich) | Germany | Contracts, insurance policies, invoices, confirmations | **Untested, built from a tester's recording and not yet run on an account. Have one? [Help test it](apps/check24/README.md#help-test-it-no-programming-needed)** Opens the page of activities and each contract's own page by its address, in a tab of its own, and asks for each PDF at the address its contract gives, nothing pressed. A contract whose page is not of the recorded kind is passed over and counted, and the run ends as one that did not read the whole list. Requested in [#290](https://github.com/rheeloaded/paperpull/issues/290), recorded by [@OberstK](https://github.com/OberstK) |
 | [`cibc`](apps/cibc) | CIBC (Canadian Imperial Bank of Commerce) | Canada | Bank account, credit card and line of credit statements | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/cibc/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document, and a second recording for a credit card or line of credit whose statements open somewhere else. Requested in [#204](https://github.com/rheeloaded/paperpull/issues/204) |
 | [`citi`](apps/citi) | Citi (credit cards) | United States | Monthly card statements | Statements API from inside the page, nothing clicked; the site lists about two years online |
 | [`cloudflare`](apps/cloudflare) | Cloudflare | United States, may work elsewhere | Billing invoice PDFs | **Contributed by [@solkennedy](https://github.com/solkennedy), a full run saved the supported history on the contributor's account** ([#238](https://github.com/rheeloaded/paperpull/pull/238)). Reads the selected Dashboard account's paginated invoice history, nothing clicked. Checks the invoice number and date before filing each PDF. Invoices of Cloudflare's older billing system, or of one it does not know, are counted, not saved |
@@ -1075,8 +1077,8 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 ## Status & roadmap
 
 - ✅ All **one hundred twenty** apps pass their tests, the one hundred one that are
-  supported, the sixteen still waiting for a tester and the CIBC, MBNA
-  and CHECK24 shells, 61,599 of them
+  supported, the seventeen still waiting for a tester and the CIBC and
+  MBNA shells, 61,599 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

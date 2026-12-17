@@ -1021,6 +1021,20 @@ def test_a_pdf_kept_for_its_day_is_asked_for_again_until_it_fits(home):
     assert home.run_all()[0] == 0 and home.box.downloads() == []
 
 
+def test_a_confirmation_that_could_not_be_kept_for_review_is_a_failed_one(home):
+    """One cut short is in no folder, so it counts as failed and is asked for
+    again, and is filed once it comes whole (#333)."""
+    home.box.files["D-0007"] = (200, "application/pdf", trade_pdf("D-0007", "2023-01-01")[:60], {})
+    home.show()
+    code, said = home.run_all()
+    assert code == 1 and "cut short" in said
+    assert "D-0007" not in home.filed() and home.in_review() == []
+    assert [r["state"] for r in home.store("progress.json").values()].count("Failed") == 1
+    home.box.files = {}
+    home.clear()
+    assert home.run_all()[0] == 0 and home.filed() == ALL
+
+
 def test_a_document_its_transaction_no_longer_names_is_gone(home):
     home.show()
     home.run("--discover")

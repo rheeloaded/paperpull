@@ -28,8 +28,8 @@ echo 'CHECK24 Documents - sign in'
 echo '============================================================'
 echo 'A browser window with a profile of its own will open. Then:'
 echo '1. Sign in to CHECK24 (answer any code it sends yourself)'
-echo '2. Open the page with your documents on it'
-echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then press Record steps in the panel and click to one document'
+echo '2. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
+echo '3. Then make the Diagnose report, before any download'
+echo 'READ-ONLY. This app presses nothing on CHECK24'\''s pages'
 
 "$PY" check24_docs.py --open-browser $CFG
