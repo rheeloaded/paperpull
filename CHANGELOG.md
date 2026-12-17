@@ -11,6 +11,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Scalable Capital can read trade confirmations from Transaktionen (#170,
+  thanks @MelleD).** They are never in the mailbox, so there is a new setting,
+  `read_trade_confirmations`, off by default. With it on, a run started with
+  the tab on a portfolio's Transaktionen page reads that portfolio's whole
+  list, asks for each transaction's documents by its id, and saves them. With
+  it off, or with the tab on any other page, a run reads the mailbox as
+  before. It presses nothing and asks only the two read-only questions the
+  page itself asks, the next part of the list and one transaction's details.
+  A document is filed only when it prints a day of its own transaction and
+  does not name only another security. What cannot be read is counted, and
+  the run then says it did not read the whole list. A later run asks only
+  about transactions that are new, changed, pending or under 30 days old.
+  Built from @MelleD's recordings and notes and untested on a real account.
+  @MelleD, would you turn it on, open Transaktionen, run Try the newest few
+  first, and tell us whether the PDFs are the right ones? Please attach the
+  failure file if one is written.
 - **CHECK24, each contract's documents (#290, thanks @OberstK for the
   recording and @GiuseppeGroth for the request).** The first shell is now an
   app that lists and downloads the documents of the contracts in the

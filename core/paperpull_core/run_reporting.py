@@ -265,6 +265,12 @@ def report_run_result(stats):
     # They are listed again on every run, so the panel names them but
     # never takes them as a reason to look (gui/run_result.py).
     result["alike"] = int(stats.get("alike", 0) or 0)
+    # A run that read one of the account's lists and left another unopened,
+    # as a Scalable Capital run over a portfolio leaves the mailbox. It
+    # finished, but it is no check of the whole account. Sent only when it is
+    # so, as an app from before it sends nothing.
+    if stats.get("part"):
+        result["part"] = 1
     # A run state the save on the way out could not write holds none of
     # what this run did, so the next run may fetch it all again. Such a run
     # is not one that finished, whatever else it did.

@@ -245,6 +245,10 @@ PROVIDER_SKIP_FIELDS = {"Robinhood": ("undated_key", "source_url", "category", "
                         # and stops when the window shows another
                         # (amexbanking_docs.App._held_accounts).
                         "American Express Banking": ("account_token", "account_digits"),
+                        # A transaction's document set aside because it was
+                        # not its own is asked for again, yes or no
+                        # (scalable_docs.App._saved_before, #170).
+                        "Scalable Capital": ("ask_again",),
                         "Marin Water": ("document_id", "pdf_sha256"),
                         # A combined statement a run of 0.74.0 recorded once
                         # per account is saved once, found by the digest of

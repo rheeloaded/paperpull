@@ -124,6 +124,7 @@ MENDED = {
     ("poppins", "download_document"): "signed_out",
     ("portlandgeneral", "download_bill"): "_fetch",
     ("scalable", "document_bytes"): "_ask_file",
+    ("scalable", "trade_document_bytes"): "_ask_file",
     ("sdge", "download_bill"): "_fetch",
     ("simmons", "download_document"): "_fetch_asked",
     ("sonic", "download_bill"): "_fetch_pdf",

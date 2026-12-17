@@ -23,13 +23,15 @@ FIELDS = ("manual_review", "failed", "validation_failures", "new_files")
 # present has to be a count like the rest, so an install the panel has
 # not refreshed yet still reports its run.
 OPTIONAL = ("wrong_document", "stopped", "name_review", "alike", "list_not_read",
-            "rows_waiting")
+            "rows_waiting", "part")
 # Counts the panel says but that never make a run one to look at.
 # Documents that share a type and a date with another are listed again on
 # every run and can never be saved, even once taken by hand from the
 # provider's own page, so a run that counted them would need a look for
-# good, and the row would never again say it is due or overdue.
-SAID_ONLY = ("alike",)
+# good, and the row would never again say it is due or overdue. A run that
+# read one of an account's lists and left another unopened ("part") finished
+# as it was meant to, and only is no check of the account (app._UNSETTLING).
+SAID_ONLY = ("alike", "part")
 # What cannot be shown on one line, the same set as core run_reporting's
 # (core/tests/test_one_line.py holds the two to it). A line feed or a
 # carriage return would end a line of the stream the page reads, the
