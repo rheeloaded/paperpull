@@ -81,11 +81,13 @@ import re
 import time
 from typing import Callable, Optional
 
+from . import api_census
 from .api_census import kind_of as _kind_of, query_keys as _query_keys
 from .browser import can_ask
 from .characters import whole_json
 from .failure import SAFE_TAGS as _SAFE_TAGS
 from .failure import _count
+from .urls import sign_in_address
 from .words import (Fixed, shape, shape_label, shape_name, shape_query, shape_tree,
                     shape_url, words_for)
 
@@ -206,9 +208,13 @@ _SHAPE_MAX_STEPS = 80
 # text beyond the control's own label, and no input value ever leaves it.
 _CAPTURE_JS = r"""
 (bindingName) => {
-  if (window.__ppRecorderInstalled) return "already";
+  if (window.__ppRecorderInstalled) {
+    // The same document in a later recording, which looks for itself.
+    if (window.__ppRecorderAgain) window.__ppRecorderAgain();
+    return "already";
+  }
   window.__ppRecorderInstalled = true;
-  const post = window[bindingName];
+  let post = window[bindingName];
 
   // An id a build generates, which changes with every deploy. The framework
   // prefixes count only at the start. Anywhere in the value they took
@@ -524,6 +530,160 @@ _CAPTURE_JS = r"""
            structure: structure });
   }, true);
 
+  // That this document shows a field for a password or a code, told by the
+  // field's type and by its names, its labels and the few words around it,
+  // once and before it can be sent. No key and nothing typed or filled in is
+  // seen. It is not a step.
+  let told = false;
+  const PHRASE = "passcode|usage unique|(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)|" +
+    "(verification|security|authentication|authorization|confirmation|sicherheits|best.{1,2}tigungs).?code|" +
+    "code (de|d.)? ?(v.{1,2}rification|s.{1,2}curit|acc.{1,2}s|confirmation)";
+  const CODE = new RegExp("passw|kennwort|" + PHRASE +
+    "|(^|[^a-z])(otp(code)?|totp|mfa|2fa|pin|tan)([^a-z]|$)");
+  const NEAR = new RegExp(PHRASE + "|(^|[^a-z])(pin|tan|code)([^a-z].{0,20})?.ein(geben)?([^a-z]|$)|" +
+    "(^|[^a-z])(tan|code)[^a-z].{0,30}(geschickt|gesendet)|" +
+    "enter.{1,20}[^a-z]pin([^a-z]|$)|enter (the|your|this)( [a-z0-9-]+)? code|" +
+    "code (that )?(we|was|has been).{0,20}sent|sent.{1,30}[^a-z]code([^a-z]|$)|digit code");
+  // A trip's or an order's own code, and the one on the back of a card.
+  const OTHER = new RegExp("booking|reservation|[^a-z]trip|flight|order(?! to)|buchung|" +
+    "bestell|cvv|cvc|credit.?card|debit.?card|card.?number|promo|coupon|voucher|gift|" +
+    "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|country|area.?code|" +
+    "swift|(^|[^a-z])bic|sort.?code|bank.?code|branch|invite|product|item|model|tax");
+  // One that is nothing else, whatever it is said to be for.
+  const SURE = new RegExp("(one.?time|einmal)((?!promo|coupon|voucher|gift|discount).){0,40}?" +
+    "(codes?|pass(code|word|wort)?|pin)([^a-z]|$)|sms.?(code|tan)([^a-z]|$)|usage unique");
+  const says = (rule, text) => {
+    const t = text.replace(/\s+/g, " ").toLowerCase();
+    return SURE.test(t) || (rule.test(t) && !OTHER.test(t));
+  };
+  // The words the page shows in a part of it, when they are few.
+  const words = (el, most) => {
+    if (!el || (el.textContent || "").length > 4 * most) return "";
+    const box = el.getBoundingClientRect();
+    if (!box.width || !box.height) return "";
+    const t = el.innerText || "";
+    return t.length > most ? "" : t;
+  };
+  const asks = (el) => {
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    if (type === "password") return true;
+    if (["text", "tel", "number"].indexOf(type) < 0) return false;
+    if (/one-time-code/i.test(el.getAttribute("autocomplete") || "")) return true;
+    if (/(^| )cc-/i.test(el.getAttribute("autocomplete") || "")) return false;
+    // A box for each character of a code, whatever is said of it.
+    let group = el.maxLength === 1 ? el.parentElement : null;
+    for (let i = 0; group && i < 4; i++, group = group.parentElement) {
+      const boxes = Array.from(group.getElementsByTagName("input")).filter(
+        b => b.maxLength === 1);
+      if (boxes.length >= 4) return boxes.length <= 8;
+    }
+    const said = ["name", "id", "placeholder", "aria-label", "title"].map(
+      k => el.getAttribute(k) || "");
+    for (const l of el.labels || []) said.push((l.textContent || "").slice(0, 200));
+    for (const id of (el.getAttribute("aria-labelledby") || "").split(/\s+/)) {
+      const l = id && el.getRootNode().getElementById && el.getRootNode().getElementById(id);
+      if (l) said.push((l.textContent || "").slice(0, 200));
+    }
+    const own = said.join(" ");
+    if (says(CODE, own)) return true;
+    const by = (el.parentElement && el.parentElement.textContent || "").slice(0, 400);
+    // One called a code in any words, unless it is a code of another kind.
+    if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own) &&
+        !OTHER.test((own + " " + by).toLowerCase())) return true;
+    if (el.closest("[role='search']") || /search|such|recherche|filter|buscar/i.test(own))
+      return false;
+    // Words beside it that no label ties to it, while they are few and no
+    // other field is among them but the boxes of one code.
+    let at = el.parentElement;
+    const before = (n) => words(n.previousElementSibling, 400);
+    if (says(NEAR, before(el))) return true;
+    for (let i = 0; at && i < 3; i++, at = at.parentElement) {
+      if (says(NEAR, before(at))) return true;
+      const boxes = at.getElementsByTagName("input");
+      if (boxes.length > 1 && (boxes.length > 8 ||
+          Array.from(boxes).some(b => b.maxLength !== 1))) break;
+      if (says(NEAR, words(at, 400))) return true;
+    }
+    // Or what the page itself is headed.
+    return ["h1", "h2"].some(tag => Array.from(document.getElementsByTagName(tag)).some(
+      h => says(NEAR, words(h, 200))));
+  };
+  const shown = (el) => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== "hidden";
+  };
+  // Whether this is a frame the page keeps and does not show. One on another
+  // host cannot see its own style, so there only its size tells.
+  const kept = () => {
+    if (window.innerWidth < 1 || window.innerHeight < 1) return true;
+    try {
+      for (let w = window; w.frameElement; w = w.parent)
+        if (w.parent.getComputedStyle(w.frameElement).visibility === "hidden") return true;
+    } catch (e) {}
+    return false;
+  };
+  let watch = null;
+  const notice = (root) => {
+    if (watch) watch.observe(root, { subtree: true, childList: true, characterData: true,
+      attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open",
+        "autocomplete", "name", "id", "placeholder", "title", "aria-label",
+        "aria-labelledby"] });
+  };
+  // Every field, in each open shadow root too.
+  const seen = (root) => {
+    if (kept()) return false;
+    const walk = document.createTreeWalker(root, 1);
+    while (walk.nextNode()) {
+      const el = walk.currentNode;
+      if (el.localName === "input" && asks(el) && shown(el)) return true;
+      if (el.shadowRoot) {
+        notice(el.shadowRoot);        // a change in there reaches no one outside
+        if (seen(el.shadowRoot)) return true;
+      }
+    }
+    return false;
+  };
+  const look = () => {
+    if (window.__ppRecorderOver) { told = true; if (watch) watch.disconnect(); }
+    if (told) return;
+    // A frame of this host the page may just have shown does not notice.
+    for (let i = 0; i < window.frames.length; i++)
+      try { const f = window.frames[i].__ppRecorderLook; if (f) f(); } catch (e) {}
+    try {
+      if (!seen(document)) return;
+      told = true;
+      send({ action: "sign_in" });
+    } catch (e) {}
+  };
+  window.addEventListener("focusin", look, true);
+  window.addEventListener("click", look, true);
+  window.addEventListener("submit", look, true);
+  window.addEventListener("resize", look, true);
+  // At once when the page changes, and then at most every 50 ms.
+  let resting = false, again = false;
+  const changed = () => {
+    if (told) return;
+    if (resting) { again = true; return; }
+    look();
+    resting = true;
+    setTimeout(() => {
+      resting = false;
+      if (again) { again = false; changed(); }
+    }, 50);
+  };
+  try {
+    watch = new MutationObserver(changed);
+  } catch (e) {}
+  const begin = () => {
+    post = window[bindingName];
+    window.__ppRecorderOver = told = false;
+    notice(document);
+    look();
+  };
+  window.__ppRecorderAgain = begin;
+  window.__ppRecorderLook = look;
+  begin();
+
   document.addEventListener("submit", (ev) => {
     const el = ev.target;
     send({ action: "submit", locator: el ? locate(el) : { how: "unresolved" },
@@ -645,6 +805,22 @@ def clean_structure(raw) -> Optional[dict]:
 PASSWORD_FIELD = "input[type='password']"
 DRAWN_PASSWORD_FIELD = "input[type='password']:visible"
 
+NOT_READ = "not read, a sign-in"
+NOT_NOTED = "not read, not seen being sent"
+# A field for a one-time code, as a page that says so marks it.
+_CODE_FIELD = "input[autocomplete~='one-time-code' i]:visible"
+# How many requests may be waiting for their answer at once.
+_MOST_UNANSWERED = 1000
+
+
+def _path_of(url) -> str:
+    from urllib.parse import urlsplit
+    return urlsplit(_without_query(url)).path.lower()
+
+
+def _without_query(url) -> str:
+    return re.split(r"[?#]", str(url or ""), maxsplit=1)[0]
+
 
 class Recorder:
     """One recording, on one page, of one person's path to a document."""
@@ -654,7 +830,8 @@ class Recorder:
                  looks_signed_out: Optional[Callable] = None,
                  is_safe_control: Optional[Callable[[str], bool]] = None,
                  provider: str = "", words=None, include_html: bool = False,
-                 password_field: str = PASSWORD_FIELD, json_depth: int = 3):
+                 password_field: str = PASSWORD_FIELD, json_depth: int = 3,
+                 signed_in_paths=(), sign_in_hosts=()):
         self.page = page
         self._is_safe_url = is_safe_url
         self._looks_signed_out = looks_signed_out
@@ -679,7 +856,18 @@ class Recorder:
         # Every tab being recorded, the one this started on and any the
         # provider opened from it.
         self._watched: list = []
+        # Each request sent and not answered yet, with whether the page that
+        # sent it was at a sign-in. None until that is known.
+        self._sent: dict = {}
+        # Whether a tab showed a field for a password or a code since this
+        # began. From then on no request and no answer is read, in any tab,
+        # since what a sign-in gives may be handed from one to another.
+        self._sign_in_seen = False
+        self._began_at = None
+        self._signed_in_paths = tuple(signed_in_paths)
+        self._sign_in_hosts = frozenset(sign_in_hosts)
         self._started = False
+        self._stopping = False
         self._stopped = False
 
     # -- gating ------------------------------------------------------------
@@ -724,11 +912,15 @@ class Recorder:
         why = self.refusal()
         if why:
             raise RuntimeError(why)
+        if self._looks_signed_out is not None:
+            self._began_at = _without_query(self.page.url)     # it said signed in
         self.page.expose_binding(self._binding, self._on_event)
         self._arm()
         self._install()
         self.page.on("framenavigated", self._on_navigated)
+        self.page.on("request", self._on_request)
         self.page.on("response", self._on_response)
+        self.page.on("requestfailed", self._forget_request)
         self.page.on("download", self._on_download)
         self._watched.append(self.page)
         try:
@@ -759,17 +951,43 @@ class Recorder:
     def _install(self) -> None:
         """The same script on the document that is already here, which an
         init script alone would not reach. It is idempotent."""
+        self._install_in(self.page)
+
+    def _run_in(self, frame, script: str) -> None:
+        """One frame that does not answer is waited for a second and no more."""
         try:
-            self.page.evaluate(_CAPTURE_JS, self._binding)
+            if getattr(frame, "parent_frame", None) is None:
+                frame.evaluate(script, self._binding)
+            else:
+                # Its time covers the script itself, as evaluate's does not.
+                frame.wait_for_function(script.strip(), arg=self._binding,
+                                        timeout=1000, polling=100)
         except Exception:
             pass
+
+    def _frames_of(self, page) -> list:
+        try:
+            return list(page.frames)
+        except Exception:
+            return [page]
+
+    def _install_in(self, page) -> None:
+        """In each frame the page already holds, since a sign-in may open in
+        one, and an init script reaches only the documents to come."""
+        for frame in self._frames_of(page):
+            self._run_in(frame, _CAPTURE_JS)
 
     def stop(self) -> dict:
         if self._stopped:
             return self.report()
+        # Each call below waits on the browser, and what happens meanwhile is
+        # handed out, so nothing new is taken up from here on.
+        self._stopping = True
         for watched in list(self._watched):
             for event, handler in (("framenavigated", self._on_navigated),
+                                   ("request", self._on_request),
                                    ("response", self._on_response),
+                                   ("requestfailed", self._forget_request),
                                    ("download", self._on_download)):
                 try:
                     watched.remove_listener(event, handler)
@@ -777,22 +995,28 @@ class Recorder:
                     pass
             # Its capture script is told to stop posting too, or a tab the
             # provider opened keeps talking to a recording that has ended.
-            try:
-                watched.evaluate("() => { window.__ppRecorderPost = () => {}; }")
-            except Exception:
-                pass
+            self._end_in(watched)
         try:
             self.page.context.remove_listener("page", self._on_new_tab)
         except Exception:
             pass
         # The page keeps its listeners until it navigates, so they are told
         # to stop posting. Nothing is left running in the user's browser.
+        if self.page not in self._watched:
+            self._end_in(self.page)
+        self._stopped = True
+        self._sent.clear()
+        return self.report()
+
+    def _end_in(self, page) -> None:
+        # Never in the frames it holds, since one that stopped answering
+        # would keep the recording from being saved. What they post is not
+        # taken any more.
         try:
-            self.page.evaluate("() => { window.__ppRecorderPost = () => {}; }")
+            page.evaluate("() => { window.__ppRecorderPost = () => {};"
+                          " window.__ppRecorderOver = true; }")
         except Exception:
             pass
-        self._stopped = True
-        return self.report()
 
     # -- what comes back from the page ------------------------------------
 
@@ -818,7 +1042,10 @@ class Recorder:
                 where = (src_page.url or "") if src_page is not None else ""
                 opened = src_page is not None and src_page is not self.page
             except Exception:
-                where = ""
+                src_page, where = None, ""
+            if isinstance(record, dict) and record.get("action") == "sign_in":
+                self._sign_in_seen = True
+                return
             self._record_event(record, where, opened)
         except Exception:
             self.dropped["malformed"] = self.dropped.get("malformed", 0) + 1
@@ -1012,9 +1239,20 @@ class Recorder:
         step = self._current()
         if step is not None:
             step["effect"]["navigated"] = True
-            step["effect"]["landed_on"] = shape_url(
-                frame.url or "", self.words, query=not self._include_html)[:200]
+            step["effect"]["landed_on"] = self._landed(frame.url or "")
         self._install()
+
+    def _landed(self, url: str) -> str:
+        """The address a tab went to, shaped. A sign-in's way back may carry
+        its code or token after a # as well as in the query."""
+        keep = self._may_keep_query(url)
+        return shape_url(url if keep else url.split("#", 1)[0], self.words,
+                         query=keep and not self._include_html)[:200]
+
+    def _may_keep_query(self, url) -> bool:
+        """Whether the query of an address a tab went to may be described. A
+        sign-in's way back carries its code there."""
+        return not (self._sign_in_seen or self._page_at_sign_in(url))
 
     def _opened_tab_navigated(self, frame) -> None:
         try:
@@ -1025,8 +1263,7 @@ class Recorder:
         step = self._current()
         if not opened or step is None or not url or url == "about:blank":
             return
-        step["effect"]["opened_tab_landed_on"] = shape_url(
-            url, self.words, query=not self._include_html)[:200]
+        step["effect"]["opened_tab_landed_on"] = self._landed(url)
 
     def _on_new_tab(self, page) -> None:
         step = self._current()
@@ -1069,7 +1306,7 @@ class Recorder:
         controls pressed, named the way a person reads them. Recording
         still refuses to START outside the provider's own site, and still
         refuses a page with a password field on it."""
-        if page is None or page in self._watched:
+        if page is None or page in self._watched or self._stopping:
             return
         self._watched.append(page)
         # The listeners first. Each call below waits on the browser, and
@@ -1077,7 +1314,9 @@ class Recorder:
         # tab that starts a download as it loads and closes (Consorsbank,
         # #178) had its download handed out before anything listened.
         for event, handler in (("framenavigated", self._on_navigated),
+                               ("request", self._on_request),
                                ("response", self._on_response),
+                               ("requestfailed", self._forget_request),
                                ("download", self._on_download)):
             try:
                 page.on(event, handler)
@@ -1093,10 +1332,7 @@ class Recorder:
                 "(%s)(%s);" % (_CAPTURE_JS.strip(), _json.dumps(self._binding)))
         except Exception:
             pass
-        try:
-            page.evaluate(_CAPTURE_JS, self._binding)
-        except Exception:
-            pass
+        self._install_in(page)
 
     def _on_download(self, download) -> None:
         """That a step set off a download, and the shape of the file's name.
@@ -1170,6 +1406,88 @@ class Recorder:
             return []
         return sorted({shape(k, self.words)[:40] for k, _ in pairs[:100]})[:20]
 
+    # -- a sign-in in the middle of a recording (#350) ---------------------
+
+    def _on_request(self, request) -> None:
+        """Note, as a request is sent, whether its page is at a sign-in. By
+        the time the answer is here the sign-in form may be gone. What the
+        request carries is not asked for."""
+        try:
+            kind = str(request.resource_type or "")
+            if self._stopping or (kind not in _PAGE_CALLS and kind != "document"):
+                return
+            if self._sign_in_seen or len(self._sent) >= _MOST_UNANSWERED:
+                return                # not noted, so never read
+            # Held with the request itself, so its id is not another's.
+            held = self._sent[id(request)] = [request, None]
+            held[1] = self._at_sign_in(request, kind)
+        except Exception:
+            pass                      # not known, so never read
+
+    def _forget_request(self, request) -> None:
+        self._sent.pop(id(request), None)
+
+    def _at_sign_in(self, request, kind: str) -> bool:
+        """Whether a request is a sign-in's or a token's, or its page is at a
+        sign-in. One that cannot be checked is taken for one. The app's
+        looks_signed_out is not asked, since some wait for the page or read
+        all of it."""
+        try:
+            # A redirect may carry on what the request before it sent.
+            hop, form = request, False
+            while hop is not None:
+                if sign_in_address(hop.url):
+                    return True
+                form = form or str(hop.method or "").upper() != "GET"
+                hop = getattr(hop, "redirected_from", None)
+            frame = request.frame
+            if self._page_at_sign_in(frame.page.url) or self._page_at_sign_in(frame.url):
+                return True
+            if kind == "document":
+                # The page is going, so it is not asked. What a form sends is
+                # never read, and neither is the JSON it is answered with.
+                return form
+            while frame is not None:
+                fields = "%s, %s" % (self._password_field, _CODE_FIELD)
+                if frame.locator(fields).count() > 0:
+                    # A frame's own field may be in one the page never shows.
+                    if frame.parent_frame is None and frame.locator(
+                            "%s, %s" % (DRAWN_PASSWORD_FIELD, _CODE_FIELD)).count() > 0:
+                        self._sign_in_seen = True
+                    return True
+                frame = frame.parent_frame
+            return False
+        except Exception:
+            return True
+
+    def _page_at_sign_in(self, url) -> bool:
+        """Whether a page is at a sign-in's address. The one this began on is
+        not, since it was signed in, whatever its path says, and neither is
+        one under a path its app names as signed in. What follows a # still
+        counts, since a page may go to its sign-in by that alone."""
+        url = str(url or "")
+        if _host_of(url) in self._sign_in_hosts:
+            return True
+        if not sign_in_address(url):
+            return False
+        if sign_in_address("#" + url.partition("#")[2]):
+            return True
+        path = _path_of(url)
+        return not (_without_query(url) == self._began_at
+                    or any(path.startswith(p) for p in self._signed_in_paths))
+
+    def _is_sign_in(self, request, held) -> bool:
+        """Whether a request and its answer are left unread. One that was
+        not noted as it was sent is, and so is each once a sign-in showed."""
+        if held is None or self._sign_in_seen:
+            return True
+        for _ in range(50):
+            if held[1] is not None:
+                break
+            # The answer came while the page was still being asked.
+            request.frame.page.wait_for_timeout(20)
+        return self._sign_in_seen or held[1] is not False
+
     def _on_response(self, response) -> None:
         """Record response metadata and JSON shapes, never HTML bodies. A
         request to anywhere but the provider is counted and not described,
@@ -1177,6 +1495,13 @@ class Recorder:
         A provider whose API has a host of its own that the app does not list
         yet had every call of that API left out, the list, the messages and
         the PDFs, and kept only the page's own text tables (BBVA)."""
+        if self._stopping:
+            return
+        held = None
+        try:
+            held = self._sent.pop(id(response.request), None)
+        except Exception:
+            pass
         try:
             url = response.url or ""
             off_host = not self._is_safe_url(url)
@@ -1200,6 +1525,18 @@ class Recorder:
                 key = Fixed("request_limit")
                 self.dropped[key] = self.dropped.get(key, 0) + 1
                 return
+            unread = not html and self._is_sign_in(response.request, held)
+            if self._stopping:
+                return
+            # A form that brings a PDF has nothing here to leave out but its
+            # own body, so it is no sign-in to count.
+            form = unread and response_type == "pdf" \
+                and response.request.resource_type == "document"
+            if unread and not form:
+                # One already on its way when this began is no sign-in known.
+                unnoted = held is None and not self._sign_in_seen and not sign_in_address(url)
+                key = Fixed("unnoted_request" if unnoted else "sign_in_request")
+                self.dropped[key] = self.dropped.get(key, 0) + 1
             step = self._current()
             entry = {
                 "step": step["i"] if step else None,
@@ -1209,7 +1546,9 @@ class Recorder:
             }
             if off_host:
                 entry["on_the_providers_own_site"] = False
-            if html or off_host:
+            if (unread and not form) or not self._may_keep_query(url):
+                pass                  # its address may carry a code or a token
+            elif html or off_host:
                 # Another host's parameters are named, never their values,
                 # since the host is the provider's only by its name.
                 keys = self._param_names(url) if off_host else _query_keys(url)
@@ -1223,14 +1562,16 @@ class Recorder:
             try:
                 method = str(response.request.method or "").upper()
                 entry["method"] = method if method in _METHODS else "other"
-                if not html:
+                if not html and not unread:
                     body = response.request.post_data or ""
                     if len(body) <= _MAX_BODY_BYTES:
                         batched = self._describe_body(body, entry)
             except Exception:
                 if html:
                     raise
-            if "json" in kind:
+            if unread and not form:
+                entry["shape"] = Fixed(NOT_NOTED if unnoted else NOT_READ)
+            elif "json" in kind:
                 size = 0
                 try:
                     size = int(response.headers.get("content-length") or 0)
@@ -1377,13 +1718,16 @@ class Recorder:
             if first is not None and isinstance(s.get("at"), int):
                 out["seconds_in"] = max(0, (s["at"] - first) // 1000)
             steps.append(out)
+        dropped = dict(self.dropped)
+        if self._sign_in_seen:
+            dropped[Fixed("sign_in_seen")] = 1
         return shape_tree({
             "kind": "paperpull-recording",
             "provider": self.provider,
             "recorded_at": Fixed(time.strftime("%Y-%m-%dT%H:%M:%S")),
             "steps": steps,
             "requests": self.requests,
-            "dropped": self.dropped,
+            "dropped": dropped,
             "note": Fixed(
                 "Typed values are never captured, only that a field was "
                 "typed into. No cookies, headers or storage are read. "
@@ -1409,6 +1753,11 @@ class Recorder:
             summary += ", %d of them to another host the provider's page called" % elsewhere
         if self.dropped.get("request_limit"):
             summary += ". The request limit was reached, so some answers were not recorded"
+        if self._sign_in_seen:
+            summary += (". A sign-in showed while this ran, and nothing the pages sent or "
+                        "were sent was read after it. Sign in first, then record again")
+        elif self.dropped.get("sign_in_request"):
+            summary += ". %d request(s) of a sign-in were not read" % self.dropped["sign_in_request"]
         if self.dropped.get("unreadable_response"):
             summary += ". %d answer(s) could not be recorded" % self.dropped["unreadable_response"]
         return summary
@@ -1567,6 +1916,15 @@ def concerns(report: dict) -> list:
 # ---------------------------------------------------------------------------
 # One whole recording, from the app's point of view
 # ---------------------------------------------------------------------------
+
+def _sign_in_hosts(site) -> set:
+    """The whole hosts an app names as its provider's sign-in. Its other
+    markers are read by each app in its own way, so they are not used."""
+    named = [*getattr(site, "SIGN_IN_HOSTS", ()), *getattr(site, "LOGIN_HOSTS", ()),
+             *getattr(site, "LOGIN_URL_MARKERS", ())]
+    return {m.strip("/").lower() for m in named if isinstance(m, str)
+            and re.fullmatch(r"(?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/?", m)}
+
 
 def _host_of(url: str) -> str:
     from urllib.parse import urlsplit
@@ -1735,6 +2093,8 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
                    is_safe_control=getattr(site, "is_safe_control", None),
                    provider=provider, words=words, include_html=include_html,
                    password_field=getattr(site, "PASSWORD_FIELD", PASSWORD_FIELD),
+                   signed_in_paths=getattr(site, "SIGNED_IN_PATHS", ()),
+                   sign_in_hosts=_sign_in_hosts(site),
                    json_depth=json_depth)
     why = rec.refusal()
     if why:
@@ -1754,7 +2114,13 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
             " written as its shape anyway, unless it is also an ordinary"
             " word, like Bill or May. Look for one when you read the file.")
         say("")
-    rec.start()
+    # An app's own watch over the page's answers reads none of them meanwhile.
+    api_census.pause(True)
+    try:
+        rec.start()
+    except BaseException:
+        api_census.pause(False)
+        raise
     stop_file = Path(diagnostics_dir) / ".stop-recording"
     try:
         stop_file.unlink()
@@ -1766,6 +2132,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
         say("\nStopped.")
     finally:
         report = rec.stop()
+        api_census.pause(False)
         try:
             stop_file.unlink()
         except OSError:

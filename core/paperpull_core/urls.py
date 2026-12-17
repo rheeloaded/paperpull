@@ -38,7 +38,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from typing import Iterable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 # The only shape of host ever compared. Labels of letters, digits, hyphens
 # and underscores, joined by dots. Python and a browser end the host of an
@@ -236,3 +236,29 @@ def where_it_leads(url: str) -> str:
         keep = all(_PLAIN_LABEL.fullmatch(label) for label in labels)
         said = ".".join(_label_said(label, keep) for label in labels)
     return "%s://%s%s" % (scheme[:20], said[:120], ":%d" % port if port else "")
+
+
+# The words in an address that make it a sign-in's or a token's (#350). Only
+# the path and what follows a # are read, never the host, since a bank may
+# keep its signed-in pages on a host called login.
+_SIGN_IN_WORDS = frozenset((
+    "login", "logon", "signin", "signon", "oauth", "oauth2", "token", "tokens",
+    "password", "passwords", "passwd", "passcode", "otp", "mfa", "2fa", "passkey",
+    "passkeys", "webauthn", "credential", "credentials", "authenticate",
+    "authentication", "authorize", "saml", "saml2", "oidc", "openid", "anmelden", "anmeldung", "einloggen"))
+_SIGN_IN_PAIRS = frozenset((("log", "in"), ("log", "on"), ("sign", "in"), ("sign", "on")))
+
+
+def sign_in_address(url) -> bool:
+    """Whether an address is one of a sign-in or of a token, by its words. An
+    address that cannot be read is taken for one."""
+    try:
+        parts = urlsplit(str(url or ""))
+        path = unquote(parts.path) + "/" + unquote(parts.fragment).split("?")[0]
+    except ValueError:
+        return True
+    whole = [w.lower() for w in re.split(r"[^A-Za-z0-9]+", path) if w]
+    bits = [w.lower() for w in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", path)]
+    # A word of its own only, since Golden 1's documents are under edocs-sso.
+    return ("sso" in path.lower().split("/") or not _SIGN_IN_WORDS.isdisjoint(whole) or not _SIGN_IN_WORDS.isdisjoint(bits)
+            or any(pair in _SIGN_IN_PAIRS for pair in zip(bits, bits[1:])))

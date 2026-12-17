@@ -41,8 +41,14 @@ def safe(url):
 
 
 class FakeFrame:
+    parent_frame = None
+
     def __init__(self, url="", boom=False):
         self._url, self._boom = url, boom
+        self.page = self
+
+    def locator(self, sel):
+        return type("L", (), {"count": lambda self: 0})()
 
     @property
     def url(self):
@@ -62,6 +68,7 @@ class FakeRequest:
         self.post_data = post
         self.resource_type = kind
         self.frame = frame
+        self.url = PROVIDER
 
 
 class RaisingPost(FakeRequest):
@@ -138,6 +145,11 @@ class FakePage:
         self.bindings["__ppRecorderPost"](None, record)
 
     def emit(self, event, *args):
+        if event == "response":       # its request was sent first
+            try:
+                self.emit("request", args[0].request)
+            except Exception:
+                pass
         for h in self.handlers.get(event, []):
             h(*args)
 
@@ -586,7 +598,7 @@ def test_the_providers_own_answer_needs_no_frame_or_kind():
     the provider's own host need to."""
     rec, page = recording()
     response = FakeResponse("https://bank.example/api/docs", body={"a": 1})
-    response.request = type("R", (), {"method": "GET", "post_data": None})()
+    response.request = FakeRequest(method="GET", frame=FakeFrame(PROVIDER))
     page.emit("response", response)
     assert rec.requests[0]["shape"] == {"a": "int"}
 
@@ -609,7 +621,8 @@ def test_the_new_fields_read_as_themselves_and_the_file_is_a_fixed_point():
 
 def test_the_recorder_still_subscribes_to_the_same_events():
     rec, page = recording()
-    assert set(page.handlers) == {"framenavigated", "response", "download", "page"}
+    assert set(page.handlers) == {"framenavigated", "request", "response", "requestfailed",
+                                  "download", "page"}
 
 
 # -- review repairs --------------------------------------------------------------
