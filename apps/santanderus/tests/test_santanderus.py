@@ -641,6 +641,28 @@ def test_an_unsaved_statement_the_list_no_longer_shows_stays_pending(opened, run
     assert run(page, "--all") == 0 and listed_whole(run)
 
 
+def test_a_resume_after_another_year_says_what_it_passed_over(opened, run, capsys):
+    """The other year's run leaves the list noted as whole, as it was before."""
+    rows = [("E-Statement", "900000005", "Nov 30, 2026"), ("E-Statement", "900000004", "Oct 31, 2026"),
+            ("E-Statement", "900000001", "Nov 30, 2025")]
+    old, page = opened(page_html(rows=rows)), opened(page_html(rows=rows[:2]))
+    assert run(old, "--discover") == 0
+    with pytest.raises(ListNotRead):
+        run(page, "--discover", "--year", "2025")
+    assert run(page, "--pilot", "--max-docs", "1", "--year", "2026") == 0 and listed_whole(run)
+    assert run(page, "--resume", "--year", "2026") == 0     # it saves the other
+    for _ in range(2):
+        capsys.readouterr()
+        with pytest.raises(ListNotRead):
+            run(page, "--resume")
+        said = capsys.readouterr().out
+        assert "1 document(s) without a PDF are passed over, since the list did not show them" in said
+        assert "everything in scope is complete" not in said and not listed_whole(run)
+    assert run(old, "--all") == 0 and listed_whole(run)
+    assert run(old, "--resume") == 0
+    assert len(list((run.out / "Statements").iterdir())) == 3
+
+
 def listed_whole(run):
     return json.loads(next(run.out.rglob("last-listing.json")).read_text(encoding="utf-8"))["complete"]
 

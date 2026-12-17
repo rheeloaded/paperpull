@@ -75,6 +75,8 @@ class Document:
         self.by_hand = kw.get("by_hand", False)
         # Found earlier, and not in the list when it was last read to its end.
         self.unlisted = kw.get("unlisted", False)
+        # One of two the list showed that cannot be told apart.
+        self.ambiguous = kw.get("ambiguous", False)
         self.href = href
         self.row_index = row_index
         self.confidence = confidence
@@ -340,6 +342,12 @@ class App:
                 raise SystemExit(0)
 
     def _stop_listing(self, error: site.ListStopped) -> None:
+        for d in error.twice:
+            # Passed over until a list read to its end shows it as one, since
+            # a search finds only one of the two and cannot tell which.
+            key = self._document(d).key
+            if self.discovery.get(key) is not None:
+                self.discovery.update(key, {"ambiguous": True})
         self.write_failure("read the documents list", error.reason)
         listing.read_again_stopped(self, str(error))
 
@@ -508,11 +516,15 @@ class App:
                       "whole. They stay noted and are passed over until the list shows them again.")
                 self._cut_short = True
                 self.write_failure("read the documents list", "earlier statements are missing from the list")
+            for doc in found if listed.unread else ():
+                # The other of the two may be on the part that was not read.
+                doc.ambiguous = bool((self.discovery.get(doc.key) or {}).get("ambiguous"))
             docs += found
-        if len({doc.key for doc in docs}) != len(docs):
+        keys = [doc.key for doc in docs]
+        if len(set(keys)) != len(keys):
             self._stop_listing(site.ListStopped(
                 "Two statements cannot be told apart by their date, name and account.",
-                "two statements share one key"))
+                "two statements share one key", [d.to_dict() for d in docs if keys.count(d.key) > 1]))
         for doc in docs:
             n_new += self._record_document(doc)
         print(f"{len(docs)} document(s) listed, {n_new} new.")
@@ -550,11 +562,26 @@ class App:
             # A Resume reads no list, so the panel offers a run that does.
             raise listing.say_unread(self)
 
+    def _say_passed_over(self) -> int:
+        """Say how many statements in scope with no PDF yet this run does not
+        look for, and why, and answer how many."""
+        docs = [Document.from_dict(v) for v in self.discovery.data.values()]
+        docs = [d for d in docs if (d.unlisted or d.ambiguous) and self._in_scope(d)
+                and d.listing in self._pages() and not self._already_done(d)]
+        two = sum(d.ambiguous for d in docs)
+        if two:
+            print(f"!! {two} document(s) without a PDF are passed over, since the list showed two "
+                  "that cannot be told apart by their date, name and account.")
+        if len(docs) > two:
+            print(f"!! {len(docs) - two} document(s) without a PDF are passed over, since the list "
+                  "did not show them when it was last read.")
+        return len(docs)
+
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
         pages = [k for k in self._pages() if k not in self._closed]
-        docs = [d for d in docs if d.listing in pages and not d.unlisted]
+        docs = [d for d in docs if d.listing in pages and not (d.unlisted or d.ambiguous)]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         docs = docs[:limit] if limit else docs
@@ -829,6 +856,9 @@ class App:
                   "is not one this app knows.")
         self.stats["by_hand"] += len(held)
         docs = [d for d in self._select() if not self._already_done(d)]
+        if self._say_passed_over():
+            # A run of another year may have left the list noted as whole.
+            listing.started(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
 
     def cmd_rename(self):

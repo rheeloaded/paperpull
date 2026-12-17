@@ -70,7 +70,10 @@ A statement found earlier and not saved yet is never forgotten. When the list
 no longer shows it, the run says how many are missing, saves the others and
 ends with the list noted as not read whole, since a page may have been passed
 over. That goes on for as long as the list does not show it, also when
-Santander has taken it away for good. A document that is not a
+Santander has taken it away for good. When the list shows two statements that
+cannot be told apart, the run stops, and Resume passes over that one until a
+list read to its end shows it as one again. A Resume that passes over any says
+how many and does not call the job complete. A document that is not a
 statement or a tax form is left for you to download by hand, and each run
 says so. Downloading may mark a document
 read at the bank.

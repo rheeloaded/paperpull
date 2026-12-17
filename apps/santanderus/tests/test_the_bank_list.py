@@ -293,6 +293,12 @@ def test_a_pager_by_numbers_or_not_understood_is_not_called_whole(opened, pager,
     ("%s <a href='#'>1</a> <a href='#'>2</a> %s", False),
     ("<a href='#'>1</a> <a href='#'>2</a> %s", False),
     ("<a href='#' aria-label='Previous page'>&lt;</a> <a href='#'>1</a> <a href='#'>2</a> %s", True),
+    ("%s <b aria-current=page>1</b> <a href='#' aria-label='Go to page 2'>2</a> %s", False),
+    ("%s <b aria-current=page aria-label='Page 1 of 5'>1</b> <a href='#' title='Page 2 of 5'><i></i>&bull;</a> %s",
+     False),
+    ("%s <a href='#' aria-label='Go to page 2'>2</a> %s", False),
+    ("<a href='#' aria-label='Previous page'>&lt;</a> <a href='#' aria-label='Go to page 1'>1</a>"
+     " <b aria-current=page>2 (current)</b> %s", True),
     ("%s %s", True),
     ("%s %s <a href='#' aria-label='Last page'>&raquo;</a>", True)])
 def test_a_numbered_page_beats_an_arrow_turned_off(opened, pager, whole):
@@ -934,6 +940,17 @@ def test_a_press_of_the_persons_while_a_statement_is_taken_stops_it(real, tmp_pa
     assert not out.exists()
 
 
+def test_a_press_while_the_pdf_is_asked_for_again_stops_it_too(real, tmp_path, monkeypatch):
+    out, ask = tmp_path / "s.pdf", site._ask
+
+    def pressed_meanwhile(page, held):
+        said = ask(page, held)
+        page.locator("h1").click()
+        return said
+    monkeypatch.setattr(site, "_ask", pressed_meanwhile)
+    assert press_the_first(real, out).reason == "the page was pressed while a statement was saved"
+
+
 def test_data_asked_for_before_the_press_and_sent_on_since_is_an_earlier_one(real, tmp_path):
     """The answer that sends it on calls itself a page."""
     out = tmp_path / "s.pdf"
@@ -1456,6 +1473,32 @@ def test_a_resume_opens_the_page_each_document_is_on(opened, run):
     page.goto("https://rolb.santanderbank.com/OnlineBanking/#")
     assert run(page, "--resume", "--start-date", "2026-11-01", pages=BOTH) == 0
     assert len(list((run.out / "Statements").iterdir())) == 3
+
+
+@pytest.mark.parametrize("where", ["on two pages", "on one page"])
+def test_a_statement_listed_twice_is_passed_over_until_it_is_one_again(opened, run, capsys, where):
+    rows = statements(22)
+    assert run(opened(bank_html(rows)), "--discover") == 0
+    two = opened(bank_html([*rows, rows[0]] if where == "on two pages" else [rows[0], *rows]))
+    with pytest.raises(ListNotRead):
+        run(two, "--discover")
+    capsys.readouterr()
+    # Each page of it that is searched shows one, or it is listed once again
+    # with a part of the list not read, where the other may be.
+    for page, mode in [(two, "--resume"), (opened(bank_html(rows)), "--resume"), (opened(bank_html(
+            rows, extra="<button aria-haspopup=listbox>Savings</button>")), "--all")]:
+        with pytest.raises(ListNotRead):
+            run(page, mode, "--start-date", "2026-12-01")
+        assert clicks(page) == []
+    said = capsys.readouterr().out
+    assert "1 document(s) without a PDF are passed over, since the list showed two" in said
+    assert "everything in scope is complete" not in said
+    page = opened(bank_html(rows))
+    with pytest.raises(ListNotRead):
+        run(page, "--resume", "--start-date", "2026-11-01")
+    assert clicks(page) == ["1"]            # the other is saved
+    assert run(page, "--all", "--start-date", "2026-12-01") == 0
+    assert clicks(page) == ["1", "0"]
 
 
 def test_only_reads_one_page(opened, run, capsys):

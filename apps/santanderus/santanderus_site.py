@@ -103,11 +103,11 @@ URLS = {
 class ListStopped(RuntimeError):
     """The complete statements list could not be read safely. `reason` says
     which check failed, in this app's own lowercase words, for the failure
-    file."""
+    file. `twice` holds the statements the list showed two of."""
 
-    def __init__(self, said="", reason="the list stopped partway"):
+    def __init__(self, said="", reason="the list stopped partway", twice=()):
         super().__init__(said)
-        self.reason = reason
+        self.reason, self.twice = reason, twice
 
 
 class NotReadWhole(ListStopped):
@@ -356,6 +356,15 @@ _READ_JS = r"""(sel) => {
       .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
     return {said: own, named: named(e).replace(/\s+/g, ' ').trim()};
   };
+  // The page a pager's control is for, by its words or by its label, "2",
+  // "Go to page 2" or "Page 2 of 5", or null.
+  const number = e => {
+    for (const t of [words(e), e.getAttribute('aria-label'), e.getAttribute('title')]) {
+      const m = /^\s*(\d{1,4})(\s*\(?current.*)?\s*$|(?<!per )\bpage (\d{1,4})\b/i.exec(t || '');
+      if (m) return +(m[1] || m[3]);
+    }
+    return null;
+  };
   const outermost = list => list.filter(e => !list.some(o => o !== e && o.contains(e)));
   // What a press of a control would do, its own link, form and kind, and
   // those of what holds it or is in it.
@@ -479,12 +488,12 @@ _READ_JS = r"""(sel) => {
       // What else a pager holds, and the plain numbers right below the table.
       const pager = e => e.closest(PAGES) && !e.closest(PAGES).contains(table);
       out.pages = outermost(everything.filter(e => shown(e) && !off(e) && !table.contains(e) &&
-        (pager(e) || /^\d+$/.test(words(e)) && !apart(e) && top(e) >= foot - 2 && top(e) <= foot + 250)
-      )).map(marks);
+        (pager(e) || number(e) !== null && !apart(e) && top(e) >= foot - 2 && top(e) <= foot + 250)
+      )).map(e => ({number: number(e), ...marks(e)}));
       out.page = [...document.querySelectorAll('[aria-current], [class*=active i], [class*=current i], ' +
           '[class*=selected i]')].filter(e => shown(e) && !table.contains(e) && !e.contains(table) &&
-          /^(page )?\d+$/i.test(words(e)) && (pager(e) || top(e) >= foot - 2 && top(e) <= foot + 250))
-        .map(e => +words(e).match(/\d+/)[0])[0] || null;
+          number(e) !== null && (pager(e) || top(e) >= foot - 2 && top(e) <= foot + 250))
+        .map(number)[0] || null;
       // "21 - 40 of 60", only where it counts the rows this table shows.
       for (const m of words(document.body).matchAll(/\b(\d+)\s*(?:to|-|–)\s*(\d+)\s+of\s+(\d+)\b/gi))
         if (!out.count && +m[1] > 0 && +m[2] <= +m[3] && +m[2] - +m[1] + 1 === list.length)
@@ -935,7 +944,7 @@ def _bank_documents(state, table) -> list:
         document = {"title": title, "date": date, "document_id": "",
                     "listed_account": row["account"]}
         if tuple(document.values()) in seen:
-            raise ListStopped("Two statements have the same date, name and account.")
+            raise ListStopped("Two statements have the same date, name and account.", twice=[document])
         seen.add(tuple(document.values()))
         found.append((row["place"], document))
     return found
@@ -972,7 +981,7 @@ def _pages_beyond(state) -> Optional[bool]:
     """Whether a pager gives a page after the one that shows, or None when it
     holds a control that is not understood, a number with no telling which
     page shows say. With no arrow back to press, the first page shows."""
-    numbers = [int(p["said"]) for p in state["pages"] if re.fullmatch(r"\d{1,4}", p["said"])]
+    numbers = [p["number"] for p in state["pages"] if p["number"] is not None]
     if state["page"]:
         if any(n > state["page"] for n in numbers):
             return True
@@ -980,7 +989,7 @@ def _pages_beyond(state) -> Optional[bool]:
         return None if any(not t["off"] for t in _arrows(state, "prev")) else True
     for p in state["pages"]:
         said = p["said"] or p["named"]
-        if not (re.fullmatch(r"\d{1,4}", p["said"]) or is_page_turn(said, "prev", icon=not p["said"])
+        if not (p["number"] is not None or is_page_turn(said, "prev", icon=not p["said"])
                 or re.search(r"(?<![a-z])first(?![a-z])|«|<<", said, re.I)):
             return None
     return False
@@ -1179,9 +1188,10 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
                 out.unread = error
                 break
             more = read()
-            if any(doc in out for doc in more):
+            twice = [doc for doc in more if doc in out]
+            if twice:
                 raise ListStopped("A statement shows on two pages of the list, so it was not "
-                                  "read whole. Run this again.", "a statement shows on two pages")
+                                  "read whole. Run this again.", "a statement shows on two pages", twice)
             out += more
         else:
             raise ListStopped("The statements list has more pages than expected.")
@@ -1719,14 +1729,14 @@ def download_document(page, title, date, path, *, document_id="", listed_account
         # script made has no load to tell it by.
         stray = any(not watched.brought(d) if re.match(r"https?:", d.url or "")
                     else answers.may_be_earlier(own.at) for d in downloads)
-        return _save(page, path, watched, downloads, stray, not own.alone(), tabs)
+        return _save(page, path, watched, downloads, stray, own.alone, tabs)
     finally:
         own.let_go()
 
 
-def _save(page, path, watched, downloads, stray, used, tabs) -> bool:
+def _save(page, path, watched, downloads, stray, alone, tabs) -> bool:
     """Save the one PDF a press brought, or stop and say what came instead."""
-    status, held = 0, watched.held
+    status, held, used = 0, watched.held, not alone()
     if len(downloads) + len(held) == 1 and not (
             watched.off_site or watched.refused or watched.unknown or watched.unanswered
             or len(watched.children) > 1 or stray or used):
@@ -1739,7 +1749,8 @@ def _save(page, path, watched, downloads, stray, used, tabs) -> bool:
             receipt_pdf.save_download(downloads[0], path)
             return True
         data, status = _ask(page, held[0])
-        if status == 200 and data[:5] == PDF:
+        used = not alone()      # the answer can take a minute
+        if status == 200 and data[:5] == PDF and not used:
             shared_folder.write_bytes(path, data)
             # Not known yet, so the log of a run that works says it.
             log.info("the statement's PDF was asked for by %s", held[0]["method"])
