@@ -38,8 +38,6 @@ log = logging.getLogger("santanderus_docs")
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 # The note on a document left for a download by hand (santanderus_site.leaves_alone).
 BY_HAND = "Left for a download by hand"
-# As much of the account's name as sanitize_component leaves.
-KEY_ACCOUNT = 120
 
 
 def ask(prompt: str) -> str:
@@ -89,19 +87,21 @@ class Document:
     @property
     def key(self) -> str:
         """The date, the name and what tells two apart, the bank's own
-        statement ID or the account as its row names it."""
-        return self._key(KEY_ACCOUNT)
+        statement ID or the account exactly as its row names it, so two names
+        that differ in one character are two. No colon in the account can be
+        read as the one before the ID."""
+        account = "Unnamed" if self.document_id else (
+            self.listed_account or self.account or "").replace("%", "%25").replace(":", "%3A")
+        return f"{self.date}:{self.title}:{account}:{self.document_id}"
 
     @property
-    def cut_key(self) -> str:
-        """The key before accounts whose names begin alike were told apart,
-        with the name cut to forty characters and its last four."""
-        return self._key(40)
-
-    def _key(self, limit: int) -> str:
-        acct = _account_component(sanitize_component(
-            "" if self.document_id else self.listed_account or self.account or ""), limit)
-        return f"{self.date}:{self.title}:{acct}:{self.document_id}"
+    def old_keys(self) -> set:
+        """The keys earlier versions gave it, with the account as a file name
+        holds it, whole or cut to forty characters and its last four."""
+        account = sanitize_component("" if self.document_id else
+                                     self.listed_account or self.account or "")
+        return {f"{self.date}:{self.title}:{_account_component(account, limit)}:{self.document_id}"
+                for limit in (40, len(account))}
 
     @property
     def listing(self) -> str:
@@ -117,15 +117,21 @@ class Document:
 
 
 def move_cut_keys(records: dict) -> int:
-    """Move each record still under its cut_key to its own key, so a
+    """Move each record still under one of its old_keys to its own key, so a
     statement saved before the key held the whole account name stays saved.
-    A finished record is never replaced by one that is not."""
+
+    The key is made from the record's own date, name, account and ID, and no
+    two of those make one key, so only a record of the same statement can be
+    there already, and then a finished one is kept. The core's own move
+    (keys.migrate_account_keys) knows only a key the last four were added to,
+    and compares the account a document is filed under, which two bank
+    accounts share here."""
     moved = 0
     for old, record in list(records.items()):
         try:
             doc = Document.from_dict(record)
             new = doc.key
-            if old == new or old != doc.cut_key:
+            if old == new or old not in doc.old_keys:
                 continue
         except Exception:
             continue
@@ -151,6 +157,9 @@ class App:
         self.config = load_config(cfg_path)
         ensure_owner(self.config, cfg_path)
         set_filename_owner(self.config.get("owner", "") if self.config.get("owner_in_filename") else "")
+        # The account holder's name leaves in no file made to be shared, even
+        # where its parts are ordinary words on the fixed list.
+        site.set_private_words([self.config.get("owner", "")])
         self.paths = Paths(Path(self.config["output_dir"]))
         self.paths.ensure()
         self._setup_logging()
@@ -170,6 +179,7 @@ class App:
         self._browser = None
         self._context = None
         self._work_page = None
+        self._began_in = None   # the person's tab this run began in
         self._cdp_mode = False
         self._opened = set()    # the lists this run has loaded
         self._closed = set()    # the lists none of which this run could read
@@ -228,14 +238,14 @@ class App:
     def page(self):
         ctx = self.browser()
         if self._cdp_mode:
-            mine = [p for p in ctx.pages if not p.is_closed() and site.is_safe_url(p.url or "")]
-            listed = [p for p in mine if site.shows_statements(p)]
-            if len(listed) > 1:
-                raise site.ListStopped("Leave only one Santander statements tab open.")
-            if not listed and self._work_page in mine:
-                return self._work_page
-            self._work_page = tabs.pick(ctx, listed or mine, site.looks_signed_out,
-                                        self.config.get("cdp_url"))
+            # The tab the run works in, while it is on the site.
+            if not tabs.on_site(self._work_page, site.is_safe_url):
+                mine = [p for p in ctx.pages if not p.is_closed() and site.is_safe_url(p.url or "")]
+                listed = [p for p in mine if site.shows_statements(p)]
+                if len(listed) > 1:
+                    raise site.ListStopped("Leave only one Santander statements tab open.")
+                self._work_page = tabs.pick(ctx, listed or mine, site.looks_signed_out,
+                                            self.config.get("cdp_url"))
         elif self._work_page is None or self._work_page.is_closed():
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
@@ -417,6 +427,7 @@ class App:
         docs, n_new = [], 0
         try:
             page = self.page()
+            self._began_in = None if tabs.is_own(page) else page
             lists = []
             for kind in self._pages():
                 self._open(page, kind)
@@ -473,8 +484,8 @@ class App:
         if self._cut_short:
             print("\nNot all of Santander's statements list was read, so this run stops here "
                   "rather than finish.")
-            print("Everything it saved is kept. Run it again later to read the rest.")
-            raise SystemExit(0)
+            # A Resume reads no list, so the panel offers a run that does.
+            raise listing.say_unread(self)
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -538,7 +549,18 @@ class App:
     # -- processing --------------------------------------------------------
 
     def _on_its_site(self):
-        return tabs.on_its_site(self, site.is_safe_url, "Santander Bank")
+        """The tab the next document is taken in, the one the run began in.
+        Another can be signed in as somebody else, whose statements would be
+        filed as this person's, so the run stops rather than go on in it."""
+        page = tabs.on_its_site(self, site.is_safe_url, "Santander Bank")
+        if self._began_in is None:
+            self._began_in = page
+        elif page is not self._began_in:
+            tabs.stop(self, [
+                "The Santander Bank tab this run began in was closed, or shows another site.",
+                "Another tab may be signed in as somebody else, so nothing was asked in it.",
+                "Sign in with login.bat, keep the window open, and run this again."])
+        return page
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
@@ -862,9 +884,6 @@ class App:
         try:
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
-            # The account holder's name is never written, even where its
-            # parts are ordinary words on the fixed list.
-            site.set_private_words([self.config.get("owner", "")])
             info["challenge"] = site.detect_security_challenge(page)
             info["mapped"] = not getattr(site, "NOT_MAPPED", "")
             # The page the person left open, read and nothing else. Nothing
