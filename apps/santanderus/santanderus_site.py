@@ -916,9 +916,10 @@ def _pages_beyond(state) -> Optional[bool]:
     return False
 
 
-def _turn(page, way: str, again: bool = False) -> bool:
+def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
     """Turn the bank list one page `way`. False when there is no such page,
     which a shorter page, an arrow turned off or the list's own count says.
+    Without `sure` a full page with no arrow to a next one is taken as the last.
     NotReadWhole when the list goes on, or may, and no one arrow can be
     pressed for it."""
     arrow, state, held = None, None, None
@@ -976,8 +977,8 @@ def _turn(page, way: str, again: bool = False) -> bool:
             if not again:
                 # It may not be drawn yet, so the page is read once more.
                 _wait_for_table(page, settle=True)
-                return _turn(page, way, again=True)
-            if way == "prev":
+                return _turn(page, way, sure, again=True)
+            if way == "prev" or not sure:
                 return False
         raise NotReadWhole("The statements list may have a further page, and its arrow was not "
                            "recognized, so the list is not read whole. Run diagnose with this "
@@ -1030,13 +1031,10 @@ def _find(page, wanted: dict) -> None:
         for _ in range(MAX_PAGES):
             if sum(doc == wanted for _, doc in _documents(page)[0]) == 1:
                 return
-            try:
-                if wanted["document_id"] or not _turn(page, "next"):
-                    break
-            except NotReadWhole:
-                if again:
-                    raise
-                break           # it can still be on a page before this one
+            # A page that may not be the last ends the search as the last does,
+            # since the statement can be on one before it.
+            if wanted["document_id"] or not _turn(page, "next", sure=False):
+                break
         if wanted["document_id"]:
             break
     raise ListStopped("The statement is no longer in the list as it was read.")

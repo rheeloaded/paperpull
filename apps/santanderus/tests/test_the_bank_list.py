@@ -137,10 +137,10 @@ def test_a_next_arrow_drawn_late_is_waited_for_once(opened, monkeypatch):
       new MutationObserver(() => { if (!b.querySelector('[data-n="20"]') || window.late) return;
         window.late = 1; n.hidden = true; }).observe(b, {childList: true}); }""")
 
-    def turn(page, way, again=False):
+    def turn(page, way, sure=True, again=False):
         if again:
             page.evaluate("document.querySelector('[data-turn=\"1\"]').hidden = false")
-        return real(page, way, again)
+        return real(page, way, sure, again)
     monkeypatch.setattr(site, "_turn", turn)
     listed = site.collect_documents(page)
     assert len(listed) == 45 and not listed.unread
@@ -1018,6 +1018,17 @@ def test_two_saved_statements_in_one_place_stop_before_either_file_changes(opene
     with pytest.raises(SystemExit, match="claim one place"):
         run(page, *flags)
     assert path.read_text(encoding="utf-8") == was and clicks(page) == []
+
+
+def test_a_history_moved_with_minimal_is_still_passed_over(opened, run):
+    """Its records hold no name, which makes none of them another's."""
+    page = opened(bank_html(statements(2)))
+    key = docs.Document(title="DD Combined Statement", date="2026-12-01", listed_account=ACCOUNT).key
+    run.out.mkdir(exist_ok=True)
+    (run.out / "progress.json").write_text(json.dumps(
+        {key: {"state": "Completed", "downloaded_ok": True}}), encoding="utf-8")
+    assert run(page, "--all") == 0
+    assert clicks(page) == ["1"]
 
 
 def test_a_record_of_another_account_is_never_dropped():

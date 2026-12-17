@@ -157,12 +157,20 @@ def move_cut_keys(records: dict) -> int:
     return moved
 
 
-def another_is_there(records: dict, key: str) -> bool:
-    """Whether the record under `key` is another statement's."""
+def own_key(record) -> str:
+    """The key a record's own words make, or "" for one that does not hold
+    them all, as a history moved with --minimal does not."""
     try:
-        return Document.from_dict(records[key]).key != key
+        if record["title"] and {"date", "listed_account", "document_id"} <= set(record):
+            return Document.from_dict(record).key
     except Exception:
-        return False
+        pass
+    return ""
+
+
+def another_is_there(store: JsonStore, key: str) -> bool:
+    """Whether the record under `key` says that it is another statement's."""
+    return own_key(store.get(key)) not in ("", key)
 
 
 TWO_IN_ONE_PLACE = (
@@ -199,13 +207,9 @@ class App:
         self.discovery.load()
         stores = (self.progress, self.discovery)
         moved = [move_cut_keys(store.data) for store in stores]
-        for record in [r for store in stores for r in store.data.values()]:
-            try:
-                key = Document.from_dict(record).key
-            except Exception:
-                continue
-            if any(another_is_there(store.data, key) for store in stores):
-                raise SystemExit(TWO_IN_ONE_PLACE)
+        if any(another_is_there(store, own_key(record)) for store in stores
+               for held in stores for record in held.data.values()):
+            raise SystemExit(TWO_IN_ONE_PLACE)
         for store, n in zip(stores, moved):
             if n:
                 store.save(backup=True)
@@ -483,7 +487,7 @@ class App:
         except site.ListStopped as error:
             self._stop_listing(error)
         lists = [(kind, listed, [self._document(d) for d in listed]) for kind, listed in lists]
-        if any(another_is_there(store.data, doc.key) for _, _, found in lists for doc in found
+        if any(another_is_there(store, doc.key) for _, _, found in lists for doc in found
                for store in (self.progress, self.discovery)):
             self._stop_listing(site.ListStopped(TWO_IN_ONE_PLACE, "two statements share one key"))
         for kind, listed, found in lists:
