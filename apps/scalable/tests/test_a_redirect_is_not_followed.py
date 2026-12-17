@@ -181,7 +181,7 @@ def test_a_second_redirect_of_a_file_is_never_followed(real, monkeypatch, second
 
 
 @pytest.mark.parametrize("onward, slow", [
-    ("a.pdf?id=2", False), ("a.pdf", False), ("a.pdf?id=1&id=2", False), ("a.pdf?id=1", True)])
+    ("a.pdf?id=2", False), ("a.pdf", False), ("a.pdf?id=1&id=2", False), ("a.pdf?id=&id=1", False), ("a.pdf?id=1", True)])
 def test_a_file_is_not_followed_to_another_id_or_once_told_to_slow_down(real, monkeypatch,
                                                                          onward, slow):
     Recorder.plan.update({DOWNLOAD[:-1]: DOWNLOAD + onward, "pdf": DOWNLOAD + "a.pdf"})

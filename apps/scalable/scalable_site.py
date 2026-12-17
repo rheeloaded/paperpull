@@ -1734,9 +1734,9 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
     changed, `pause` called before each. Whole means it ended with no cursor,
     every row was read and the totals agree. MelleD's list gives the number of
     rows on each page as its total and not that of the whole list (#170), so
-    either meaning is taken, as long as every page keeps to it. Nothing counts
-    the whole list in the second, so there a row listed twice, which may have
-    pushed another off its page, leaves it not whole. Raises
+    either meaning is taken, as long as every page keeps to it. A row listed
+    twice may have pushed another off its page, so it leaves the list not
+    whole whatever the totals say. Raises
     NotThere, SessionExpired or ListStopped."""
     trades = hear_trades(page)
     person, portfolio = trades.person, trades.portfolio
@@ -1774,8 +1774,7 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
     if bad and not rows:
         raise ListStopped("no transaction on the list had an id and a date this app reads",
                           "no transaction had a date this app reads")
-    whole = not bad and not twice and (
-        (by_page and not again) or (not moved and len(rows) == total))
+    whole = not bad and not again and (by_page or (not moved and len(rows) == total))
     _tally().update({"list.pages": pages, "list.rows": len(rows), "list.total": total,
                      "list.without_id_or_date": bad, "list.listed_twice": twice, "list.listed_again": again,
                      "list.total_changed": moved, "list.total_is_of_each_page": by_page,
@@ -1977,7 +1976,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         try:
             if 300 <= r.status < 400 and r.url == asked[-1]:
                 onward = redirects.leads_to(r.url, r.headers)
-                ids = [parse_qs(urlsplit(u).query).get("id") for u in (url, onward)]
+                ids = [parse_qs(urlsplit(u).query, keep_blank_values=True).get("id") for u in (url, onward)]
                 if (not named and onward != url and ids[0] and ids[0] == ids[1]
                         and download_path(onward, page.url or "")[0]):
                     named.append(onward)

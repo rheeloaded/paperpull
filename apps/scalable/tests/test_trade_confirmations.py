@@ -623,12 +623,15 @@ def test_a_page_that_is_short_of_its_own_total_is_not_whole(home):
     assert isinstance(stop, ListNotRead) and not home.listed_whole()
 
 
-def test_a_row_on_two_pages_leaves_such_a_list_not_whole(home):
+@pytest.mark.parametrize("how", ["one row", "the whole page"])
+def test_a_row_on_two_pages_leaves_such_a_list_not_whole(home, how):
     """It may have pushed another row off its page, which nothing counts."""
     def shifted(item, v):
+        if how == "the whole page" and v["input"].get("cursor"):
+            return dict(item, transactions=last, total=3, cursor=None)
         if v["input"].get("cursor") == "3":
             item["transactions"][0] = last[0]
-        last[:] = item["transactions"][-1:]
+        last[:] = item["transactions"][0 if how == "the whole page" else -1:]
         return dict(item, total=len(item["transactions"]))
     last = []
     home.box.change_list = shifted
