@@ -1510,6 +1510,45 @@ def test_a_statement_listed_twice_is_passed_over_until_it_is_one_again(opened, r
     assert clicks(page) == ["1", "0"]
 
 
+SAYS = "f => { document.querySelector('.foot').insertAdjacentHTML('beforeend', f); }"
+
+
+@pytest.mark.parametrize("says, whole", [
+    ("<p>Page 1 of 2</p>", False), ("<b aria-current=page>1</b> <a href='#'>2</a>", False),
+    ("<p>Page 1 of 1</p>", True), ("", True)])
+@pytest.mark.parametrize("n", [10, 20])
+def test_an_arrow_that_does_nothing_is_no_end_where_the_page_says_it_goes_on(opened, n, says, whole):
+    page = opened(bank_html(statements(n), at_end="on"))
+    page.evaluate(SAYS, says)
+    page.evaluate("document.querySelector('[data-turn=\"-1\"]').className = 'disabled'")
+    if not whole:
+        listed = site.collect_documents(page)
+        assert len(listed) == n and listed.unread.reason == "the list did not change its page"
+    elif n == 10:
+        assert site.collect_documents(page).unread is None
+    else:
+        with pytest.raises(site.ListStopped, match="did not turn"):
+            site.collect_documents(page)
+
+
+def test_a_statement_is_still_saved_where_the_arrow_does_nothing(opened, run):
+    page = opened(bank_html(statements(2), at_end="on", extra="<script>addEventListener('load', () => {"
+                  " document.querySelector('[data-turn=\"-1\"]').className = 'disabled';"
+                  " document.querySelector('.foot').append('Page 1 of 2'); })</script>"))
+    with pytest.raises(ListNotRead):
+        run(page, "--all")
+    assert clicks(page) == ["0", "1"]
+
+
+@pytest.mark.parametrize("says, whole", [("Page 2 of 2", False), ("2 / 2", False), ("Page 1 of 1", True)])
+def test_a_page_after_the_first_with_no_way_back_is_not_whole(opened, says, whole):
+    page = opened(bank_html(statements(7)))
+    page.evaluate("f => { document.querySelector('.foot').outerHTML = `<div class=pagination>${f}</div>`; }",
+                  "<a href='#'>1</a> %s <a href='#' class=disabled aria-label='Next page'>&gt;</a>" % says)
+    listed = site.collect_documents(page)
+    assert len(listed) == 7 and (listed.unread is None) is whole
+
+
 def straddling(n=22):
     """The twentieth statement twice, the last of a page and the first of the next."""
     rows = statements(n)

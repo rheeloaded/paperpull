@@ -66,6 +66,8 @@ chooses what it lists, one of several loans say. The mortgage documents are
 then left out, since a row does not say which loan it belongs to. `--only`
 reads one page, so it does not clear the note of an earlier run that stopped,
 and a Resume does not call the job complete after nothing but `--only` runs.
+A later run of another year or other dates can clear that note, so read every
+list once without them before you rely on a Resume.
 When you add a list to `statement_pages` later, use Pilot or Run All first,
 since a Resume reads no list and does not know of it.
 

@@ -495,19 +495,22 @@ _READ_JS = r"""(sel) => {
           number(e) !== null && (pager(e) || top(e) >= foot - 2 && top(e) <= foot + 250))
         .map(number)[0] || null;
       // "Page 1 of 2" or "1 / 2" in or below the pager, as text and not as a
-      // control's. How many rows show of how many is no count of pages.
+      // control's, which says the page where no marked element does. How many
+      // rows show of how many is no count of pages.
       const press = 'a, button, select, [role=button]';
-      out.further = [...document.querySelectorAll('body *')].some(e => {
+      const stated = [...document.querySelectorAll('body *')].flatMap(e => {
         if (table.contains(e) || e.contains(table) || !(pager(e) || !apart(e) && top(e) >= foot - 2 && top(e) <= foot + 250)
-            || !shown(e) || e.closest(press) && !e.hasAttribute('aria-current')) return false;
+            || !shown(e) || e.closest(press) && !e.hasAttribute('aria-current')) return [];
         const own = [...e.childNodes].map(n => n.nodeType === 3 ? n.data :
           n.nodeType === 1 && shown(n) && !n.matches(press) && !n.querySelector(press) ? words(n) : '').join(' ');
-        return [own, e.getAttribute('aria-label'), e.getAttribute('title')].some(t => {
+        return [own, e.getAttribute('aria-label'), e.getAttribute('title')].flatMap(t => {
           const said = (t || '').replace(/\s+/g, ' '), of = /(?<!per )\bpage (\d{1,3}) ?(?:of|\/) ?(\d{1,3})\b/i.exec(said);
           const m = of || /^\W*(\d{1,3}) ?(?:of|\/) ?(\d{1,3})\W*$/i.exec(said);
-          return !!m && +m[1] > 0 && +m[1] < +m[2] && (!!of || +m[1] === 1 || +m[1] !== list.length);
+          return m && +m[1] > 0 && +m[1] <= +m[2] && (of || +m[1] === 1 || +m[1] !== list.length) ? [m] : [];
         });
       });
+      out.further = stated.some(m => +m[1] < +m[2]);
+      out.page = out.page || (stated.length ? +stated[0][1] : null);
       // "21 - 40 of 60", only where it counts the rows this table shows.
       for (const m of words(document.body).matchAll(/\b(\d+)\s*(?:to|-|–)\s*(\d+)\s+of\s+(\d+)\b/gi))
         if (!out.count && +m[1] > 0 && +m[2] <= +m[3] && +m[2] - +m[1] + 1 === list.length)
@@ -1014,9 +1017,9 @@ def _pages_beyond(state) -> Optional[bool]:
 def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
     """Turn the bank list one page `way`. False when there is no such page,
     which a shorter page, an arrow turned off or the list's own count says.
-    Without `sure` a full page with no arrow to a next one is taken as the last.
-    NotReadWhole when the list goes on, or may, and no one arrow can be
-    pressed for it."""
+    Without `sure` a full page with no arrow to a next one is taken as the last,
+    and so is one whose arrow does nothing while the page says it goes on.
+    NotReadWhole when the list goes on, or may, and no one arrow leads there."""
     arrow, state, held = None, None, None
 
     def find():
@@ -1047,8 +1050,8 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
                                else count["first"] > 1)
     if way == "prev" and (state["page"] or 1) > 1:
         goes_on = True
+    beyond = _pages_beyond(state) if way == "next" else False
     if control is None:
-        beyond = _pages_beyond(state) if way == "next" else False
         these, other = _arrows(state, way), _arrows(state, "prev" if way == "next" else "next")
         if goes_on:
             raise NotReadWhole("The statements list says it has a further page, and no one arrow "
@@ -1100,7 +1103,13 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
                     return True
     finally:
         held.let_go()
-    if way == "next" and len(before) < PAGE_SIZE and not goes_on:
+    if goes_on or beyond:
+        if not sure:
+            return False
+        raise NotReadWhole("The statements list says it has a further page, and its arrow did not "
+                           "lead there, so the list is not read whole.",
+                           "the list did not change its page")
+    if way == "next" and len(before) < PAGE_SIZE:
         return False            # a short page is the last, its arrow drawn as if it were not
     raise ListStopped("The statements list did not turn its page.", "the list did not change its page")
 
