@@ -65,9 +65,9 @@ that does not stand at All, and when the mortgage page has a control that
 chooses what it lists, one of several loans say. The mortgage documents are
 then left out, since a row does not say which loan it belongs to. `--only`
 reads one page, so it does not clear the note of an earlier run that stopped,
-and a Resume does not call the job complete while a list in the config has
-never been read. With a `default_start_date` set it cannot tell that of a list
-you added to the config later, so use Pilot or Run All then, not Resume.
+and a Resume does not call the job complete after nothing but `--only` runs.
+When you add a list to `statement_pages` later, use Pilot or Run All first,
+since a Resume reads no list and does not know of it.
 
 A statement found earlier and not saved yet is never forgotten. When the list
 no longer shows it, the run says how many are missing, saves the others and

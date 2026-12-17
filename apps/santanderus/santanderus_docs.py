@@ -580,20 +580,6 @@ class App:
                   "did not show them when it was last read.")
         return len(docs)
 
-    def _say_never_read(self) -> int:
-        """Say which lists of the config nothing is written down from, one
-        added to it since the last run say, and answer how many. A list with
-        no date or kind left out always gives something, since a run stops at
-        an empty one."""
-        known = {Document.from_dict(v).listing for v in self.discovery.data.values()}
-        if (not known or listing.scoped(self) or self.config.get("default_start_date")
-                or not doc_types.wanted(doc_types.STATEMENT, self.config)):
-            return 0
-        never = [site.FILED_UNDER[kind] for kind in self._pages() if kind not in known]
-        for name in never:
-            print(f"!! No run has read the list for {name.lower()} yet.")
-        return len(never)
-
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
@@ -873,7 +859,7 @@ class App:
                   "is not one this app knows.")
         self.stats["by_hand"] += len(held)
         docs = [d for d in self._select() if not self._already_done(d)]
-        if self._say_passed_over() + self._say_never_read():
+        if self._say_passed_over():
             # A run of another year may have left the list noted as whole.
             listing.started(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))

@@ -1556,19 +1556,6 @@ def test_a_resume_is_not_complete_for_a_list_never_read(opened, run, capsys):
     assert "everything in scope is complete" in capsys.readouterr().out
 
 
-def test_a_resume_is_not_complete_for_a_list_added_to_the_config(opened, run, capsys):
-    page = both(opened, **{"/statements-and-documents/statements": bank_html(statements(2))})
-    assert run(page, "--all", pages=["bank"]) == 0
-    assert run(page, "--resume", pages=["bank"]) == 0
-    capsys.readouterr()
-    with pytest.raises(ListNotRead):
-        run(page, "--resume", pages=BOTH)
-    said = capsys.readouterr().out
-    assert "No run has read the list for mortgage yet" in said and "is complete" not in said
-    assert run(page, "--all", pages=BOTH) == 0
-    assert run(page, "--resume", pages=BOTH) == 0
-
-
 def test_only_reads_one_page(opened, run, capsys):
     page = both(opened)
     assert run(page, "--discover", "--only", "bank", pages=BOTH) == 0
