@@ -78,6 +78,11 @@ PAGES = {
             "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     "/keeps": "<iframe id=f src=/welcome style='visibility:hidden'></iframe>"
               "<button id=list onclick=\"send('/api/documents')\">Show</button>",
+    "/headed": "<h1>Wir haben Ihnen eine TAN per SMS geschickt</h1><main><form><p><label>"
+               "Bestätigungsnummer <input></label></p></form></main><button id=go onclick=\""
+               "this.previousSibling.remove();send('/api/session')\">Go</button>",
+    "/french": "<label>Code de vérification <input type=tel name=answer></label><button id=go "
+               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     # The button is outside the shadow root that holds the field.
     "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
                 ".remove();send('/api/session')\">Go</button><script>"
@@ -260,7 +265,7 @@ def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
     assert rec.report()["requests"] == [] and rec._sent == {}
 
 
-@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six"])
+@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six", "/headed", "/french"])
 def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, path):
     page, rec = _start(context)
     page.goto(HOST + path)
@@ -306,6 +311,8 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
     "<div>Trip lookup, enter the confirmation code from your flight <input></div>",
     "<label>Security code (CVV) <input></label>",
     "<label>Promo code <input name=code></label>",
+    "<div>Booking confirmation code <input name=code></div>",
+    "<p>TAN eingeben</p><div role=search><input></div>",
     "<div>Enter your ZIP code <input></div>",
     "<iframe src=/welcome width=0 height=0 style='border:0'></iframe>",
     "<div><a>Change PIN</a> <input placeholder=Search></div>",
@@ -359,6 +366,30 @@ def test_a_frame_counts_once_the_page_shows_it(context, bodies_read):
     first, second = rec.stop()["requests"]
     assert "post_keys" in first and second["shape"] == recorder.NOT_READ
     assert len(bodies_read) == 1
+
+
+def test_a_frame_the_page_shows_is_seen_before_anyone_is_in_it(context, bodies_read):
+    page, rec = _start(context)
+    page.goto(HOST + "/keeps")
+    page.wait_for_timeout(200)
+    page.evaluate("document.getElementById('f').style.visibility = 'visible'")
+    page.wait_for_timeout(150)
+    _press(page, page, "#list")
+    _unread(rec.stop())
+
+
+def test_only_the_whole_hosts_an_app_names_are_taken_from_it():
+    from types import SimpleNamespace
+    site = SimpleNamespace(LOGIN_URL_MARKERS=["/olb/", "/login.html", "//auth.bank.test/"],
+                           SIGN_IN_HOSTS={"id.bank.test"})
+    assert recorder._sign_in_hosts(site) == {"auth.bank.test", "id.bank.test"}
+
+
+def test_a_host_the_app_names_for_signing_in_is_not_read(context, bodies_read):
+    page, rec = _start(context, sign_in_hosts=("example.test",))
+    _press(page, page, "#list")
+    _unread(rec.stop())
+    assert bodies_read == []
 
 
 def test_a_path_the_app_calls_signed_in_is_read_when_reached_later(context, bodies_read):

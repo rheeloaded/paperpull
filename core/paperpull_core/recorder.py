@@ -536,10 +536,12 @@ _CAPTURE_JS = r"""
   // seen. It is not a step.
   let told = false;
   const PHRASE = "passcode|(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)|" +
-    "(verification|security|authentication|confirmation|sicherheits|best.{1,2}tigungs).?code";
+    "(verification|security|authentication|confirmation|sicherheits|best.{1,2}tigungs).?code|" +
+    "code (de|d.)? ?(v.{1,2}rification|s.{1,2}curit|acc.{1,2}s|confirmation)";
   const CODE = new RegExp("passw|kennwort|" + PHRASE +
     "|(^|[^a-z])(otp(code)?|totp|mfa|2fa|pin|tan)([^a-z]|$)");
   const NEAR = new RegExp(PHRASE + "|(^|[^a-z])(pin|tan|code)([^a-z].{0,20})?.ein(geben)?([^a-z]|$)|" +
+    "(^|[^a-z])(tan|code)[^a-z].{0,30}(geschickt|gesendet)|" +
     "enter.{1,20}[^a-z]pin([^a-z]|$)|enter (the|your|this)( [a-z0-9-]+)? code|" +
     "code (that )?(we|was|has been).{0,20}sent|sent.{1,30}[^a-z]code([^a-z]|$)|digit code");
   // A trip's or an order's own code, and the one on the back of a card.
@@ -571,12 +573,18 @@ _CAPTURE_JS = r"""
     }
     const own = said.join(" ");
     if (says(CODE, own)) return true;
+    const by = (el.parentElement && el.parentElement.textContent || "").slice(0, 400);
     if ((said[0].toLowerCase() === "code" || said[1].toLowerCase() === "code") &&
-        !OTHER.test(own.toLowerCase())) return true;
+        !OTHER.test((own + " " + by).toLowerCase())) return true;
+    if (el.closest("[role='search']")) return false;
     // Words beside it that no label ties to it, while they are few and no
     // other field is among them but the boxes of one code.
     let at = el.parentElement;
+    const before = (n) => n && n.previousElementSibling ?
+      (n.previousElementSibling.textContent || "") : "";
+    if (before(el).length <= 400 && says(NEAR, before(el))) return true;
     for (let i = 0; at && i < 3; i++, at = at.parentElement) {
+      if (before(at).length <= 400 && says(NEAR, before(at))) return true;
       const boxes = at.getElementsByTagName("input");
       if (boxes.length > 1 && (boxes.length > 8 ||
           Array.from(boxes).some(b => b.maxLength !== 1))) break;
@@ -584,7 +592,9 @@ _CAPTURE_JS = r"""
       if (text.length > 400) break;
       if (says(NEAR, text)) return true;
     }
-    return false;
+    // Or what the page itself is headed.
+    return ["h1", "h2"].some(tag => Array.from(document.getElementsByTagName(tag)).some(
+      h => (h.textContent || "").length <= 200 && says(NEAR, h.textContent || "")));
   };
   const shown = (el) => {
     const box = el.getBoundingClientRect();
@@ -615,6 +625,9 @@ _CAPTURE_JS = r"""
   const look = () => {
     if (window.__ppRecorderOver) { told = true; if (watch) watch.disconnect(); }
     if (told) return;
+    // A frame of this host the page may just have shown does not notice.
+    for (let i = 0; i < window.frames.length; i++)
+      try { const f = window.frames[i].__ppRecorderLook; if (f) f(); } catch (e) {}
     try {
       if (!seen(document)) return;
       told = true;
@@ -648,6 +661,7 @@ _CAPTURE_JS = r"""
     look();
   };
   window.__ppRecorderAgain = begin;
+  window.__ppRecorderLook = look;
   begin();
 
   document.addEventListener("submit", (ev) => {
@@ -797,7 +811,7 @@ class Recorder:
                  is_safe_control: Optional[Callable[[str], bool]] = None,
                  provider: str = "", words=None, include_html: bool = False,
                  password_field: str = PASSWORD_FIELD, json_depth: int = 3,
-                 signed_in_paths=()):
+                 signed_in_paths=(), sign_in_hosts=()):
         self.page = page
         self._is_safe_url = is_safe_url
         self._looks_signed_out = looks_signed_out
@@ -831,6 +845,7 @@ class Recorder:
         self._sign_in_seen = False
         self._began_at = None
         self._signed_in_paths = tuple(signed_in_paths)
+        self._sign_in_hosts = frozenset(sign_in_hosts)
         self._started = False
         self._stopping = False
         self._stopped = False
@@ -966,7 +981,8 @@ class Recorder:
             pass
         # The page keeps its listeners until it navigates, so they are told
         # to stop posting. Nothing is left running in the user's browser.
-        self._end_in(self.page)
+        if self.page not in self._watched:
+            self._end_in(self.page)
         self._stopped = True
         self._sent.clear()
         return self.report()
@@ -1423,9 +1439,11 @@ class Recorder:
         not, since it was signed in, whatever its path says, and neither is
         one under a path its app names as signed in. What follows a # still
         counts, since a page may go to its sign-in by that alone."""
+        url = str(url or "")
+        if _host_of(url) in self._sign_in_hosts:
+            return True
         if not sign_in_address(url):
             return False
-        url = str(url or "")
         if sign_in_address("#" + url.partition("#")[2]):
             return True
         path = _path_of(url)
@@ -1873,6 +1891,14 @@ def concerns(report: dict) -> list:
 # One whole recording, from the app's point of view
 # ---------------------------------------------------------------------------
 
+def _sign_in_hosts(site) -> set:
+    """The whole hosts an app names as its provider's sign-in. Its other
+    markers are read by each app in its own way, so they are not used."""
+    named = [*getattr(site, "SIGN_IN_HOSTS", ()), *getattr(site, "LOGIN_URL_MARKERS", ())]
+    return {m.strip("/").lower() for m in named if isinstance(m, str)
+            and re.fullmatch(r"(?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/?", m)}
+
+
 def _host_of(url: str) -> str:
     from urllib.parse import urlsplit
     try:
@@ -2041,6 +2067,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
                    provider=provider, words=words, include_html=include_html,
                    password_field=getattr(site, "PASSWORD_FIELD", PASSWORD_FIELD),
                    signed_in_paths=getattr(site, "SIGNED_IN_PATHS", ()),
+                   sign_in_hosts=_sign_in_hosts(site),
                    json_depth=json_depth)
     why = rec.refusal()
     if why:
