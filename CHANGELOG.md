@@ -22,6 +22,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
   reads none while Record runs. A code's field is told by how the page marks
   or words it, so one worded in a way Record does not know may be missed.
 
+- **A download is never put over a file that appeared meanwhile, and half a
+  PDF is never filed (#333).** An app picks a free file name before it asks
+  for a document. If a sync client or another run put a file under that name
+  while the document was on its way, the download replaced it. Now that file
+  is left as it is, the document counts as failed, and the next run asks for
+  it again and saves it under a free name. A PDF that was cut short got its
+  final name, was noted as saved and only then went to Manual Review, so a
+  program watching the folder could pick it up. Now it is not kept, the run
+  says it was cut short, and the next run asks for it again. A PDF that is
+  whole but cannot be opened here, one with a password say, still goes to
+  Manual Review. A run stopped with Ctrl+C in the middle of a download leaves
+  no unfinished file behind. This covers the 19 apps whose downloads go
+  through the shared delivery code, for PayPal its business statements and for
+  Vanguard its workplace statements alone.
+
 ## [0.79.0] - 2026-12-16
 
 AOK becomes an app that reads the Postfach, ready for its first try on a

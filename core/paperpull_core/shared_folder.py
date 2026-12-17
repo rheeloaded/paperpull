@@ -20,6 +20,7 @@ import errno
 import os
 import shutil
 import stat
+import sys
 from pathlib import Path
 
 
@@ -361,6 +362,71 @@ def move(src, dst) -> None:
         raise OSError(errno.EFBIG, str(e), str(src)) from e
     write_whole(dst, data)
     os.remove(src)
+
+
+# What a system or a drive answers when it has no rename that refuses a name
+# already taken. A container's rules can answer EPERM for a call they leave out.
+_NO_SUCH_RENAME = (errno.EINVAL, errno.ENOSYS, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP)
+_AT_FDCWD = -100            # linux/fcntl.h
+_RENAME_NOREPLACE = 1       # linux/fs.h
+_RENAME_EXCL = 4            # macOS, sys/stdio.h
+
+
+def _rename_refusing(src, dst) -> None:
+    """A rename in one step that refuses a name already taken, with
+    FileExistsError. Windows' own rename is one. Linux and macOS have a call
+    for it that Python does not offer, so the C library is asked. OSError
+    with one of _NO_SUCH_RENAME where there is none, NFS among them."""
+    if os.name == "nt":
+        os.rename(src, dst)
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform == "darwin":
+            call, at, flag = libc.renamex_np, (), ctypes.c_uint(_RENAME_EXCL)
+        else:
+            call, at, flag = libc.renameat2, (_AT_FDCWD,), ctypes.c_uint(_RENAME_NOREPLACE)
+    except (ImportError, OSError, AttributeError, TypeError):
+        raise OSError(errno.ENOSYS, "no rename that refuses a taken name") from None
+    if call(*at, ctypes.c_char_p(os.fsencode(src)),
+            *at, ctypes.c_char_p(os.fsencode(dst)), flag) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(src), None, str(dst))
+
+
+def move_new(src, dst) -> None:
+    """Move a file to a name in the same folder that nothing has, and never
+    over a file that has it. FileExistsError when something does, and any
+    other OSError when it cannot be moved. The file stays at src then.
+
+    A hard link is not used, although it refuses a taken name too. Linux
+    tells a program watching a folder for finished files, Paperless say, of
+    a file moved in or written and closed, and a link is neither.
+
+    Where the drive has no rename that refuses (_rename_refusing), the name
+    is taken first by making an empty file there, which every drive refuses
+    when the name is taken, and the file is then moved over that empty one.
+    Someone looking at that moment sees it empty. It is looked at again just
+    before the move, so a program that wrote into it keeps what it wrote."""
+    try:
+        _rename_refusing(src, dst)
+        return
+    except OSError as e:
+        if isinstance(e, FileExistsError) or os.name == "nt" or e.errno not in _NO_SUCH_RENAME:
+            raise
+    os.close(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+    try:
+        if os.lstat(dst).st_size:
+            raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
+        os.replace(src, dst)
+    except BaseException:
+        try:
+            if os.lstat(dst).st_size == 0:
+                os.unlink(dst)
+        except OSError:
+            pass
+        raise
 
 
 def copy_whole(src, path) -> None:
