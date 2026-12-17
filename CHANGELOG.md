@@ -33,7 +33,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   says it was cut short, and the next run asks for it again. A PDF that is
   whole but cannot be opened here, one with a password say, still goes to
   Manual Review. A run stopped with Ctrl+C in the middle of a download leaves
-  no unfinished file behind. This covers the 19 apps whose downloads go
+  no unfinished file behind, and what a killed run leaves is cleared by a run a
+  day or more later. Bank of America and Scalable Capital no longer say a
+  document is in Manual Review when it could not be put there. This covers the 19 apps whose downloads go
   through the shared delivery code, for PayPal its business statements and for
   Vanguard its workplace statements alone.
 

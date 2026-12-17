@@ -380,6 +380,10 @@ def _rename_refusing(src, dst) -> None:
     if os.name == "nt":
         os.rename(src, dst)
         return
+    source, target = os.fsencode(src), os.fsencode(dst)
+    if b"\0" in source or b"\0" in target:
+        # The C library would read only what is before it, another name.
+        raise ValueError("embedded null byte")
     try:
         import ctypes
         libc = ctypes.CDLL(None, use_errno=True)
@@ -389,8 +393,8 @@ def _rename_refusing(src, dst) -> None:
             call, at, flag = libc.renameat2, (_AT_FDCWD,), ctypes.c_uint(_RENAME_NOREPLACE)
     except (ImportError, OSError, AttributeError, TypeError):
         raise OSError(errno.ENOSYS, "no rename that refuses a taken name") from None
-    if call(*at, ctypes.c_char_p(os.fsencode(src)),
-            *at, ctypes.c_char_p(os.fsencode(dst)), flag) != 0:
+    if call(*at, ctypes.c_char_p(source),
+            *at, ctypes.c_char_p(target), flag) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), str(src), None, str(dst))
 
@@ -400,33 +404,84 @@ def move_new(src, dst) -> None:
     over a file that has it. FileExistsError when something does, and any
     other OSError when it cannot be moved. The file stays at src then.
 
-    A hard link is not used, although it refuses a taken name too. Linux
-    tells a program watching a folder for finished files, Paperless say, of
-    a file moved in or written and closed, and a link is neither.
-
-    Where the drive has no rename that refuses (_rename_refusing), the name
-    is taken first by making an empty file there, which every drive refuses
-    when the name is taken, and the file is then moved over that empty one.
-    Someone looking at that moment sees it empty. It is looked at again just
-    before the move, so a program that wrote into it keeps what it wrote."""
+    Three ways, the first a drive has. A rename that refuses a taken name
+    (_rename_refusing), which a program watching the folder sees as a file
+    moved in. A second name, a hard link, and the first one taken away
+    (_link_new), for NFS and others whose rename only replaces. And the name
+    held with an empty file first (_hold_and_replace), for a drive with
+    neither. src has to be a name nobody else uses, as delivery's is."""
     try:
         _rename_refusing(src, dst)
         return
     except OSError as e:
         if isinstance(e, FileExistsError) or os.name == "nt" or e.errno not in _NO_SUCH_RENAME:
             raise
-    os.close(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                     | getattr(os, "O_NOFOLLOW", 0), 0o666))
+    if not _link_new(src, dst):
+        _hold_and_replace(src, dst)
+
+
+def _link_new(src, dst) -> bool:
+    """Give the file at src the name dst as well and take src away, or False
+    on a drive that makes no hard links. The name is never empty and never
+    replaced. A watcher sees a file created, whole from the start, and not
+    one moved in or written, so one that waits for either of those finds it
+    only when it looks through the folder again."""
     try:
-        if os.lstat(dst).st_size:
+        os.link(src, dst)
+    except FileExistsError:
+        # NFS can make the link, lose its answer, ask again and be told the
+        # name is taken, by this very file.
+        ours, there = os.lstat(src), os.lstat(dst)
+        if not (ours.st_ino and ours.st_nlink > 1 and os.path.samestat(ours, there)):
+            raise
+    except OSError:
+        return False
+    try:
+        os.unlink(src)
+    except OSError:
+        # The file is in its place. delivery takes the other name away later.
+        pass
+    return True
+
+
+def _is_empty_one(path, made) -> bool:
+    """Whether a name still is the empty file `made` describes."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == 0 and os.path.samestat(st, made)
+
+
+def _hold_and_replace(src, dst) -> None:
+    """Take the name with an empty file, which every drive refuses when the
+    name is taken, and move the file over that one alone.
+
+    A program looking at that moment sees an empty file. It is opened for
+    reading, so closing it does not tell a watcher of a file written, and
+    what the watcher is told of is the file moved in. The name is looked at
+    while that file is still open, so no other can have been given its
+    number, and again just before the move, and a name that is not that file
+    any more, or is not empty, is left alone. What is left is the moment between that
+    look and the move, which a drive with neither other way cannot close."""
+    fd = os.open(dst, os.O_RDONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666)
+    made = None
+    try:
+        try:
+            made = os.fstat(fd)
+            if not _is_empty_one(dst, made):
+                raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
+        finally:
+            os.close(fd)
+        if not _is_empty_one(dst, made):
             raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
         os.replace(src, dst)
     except BaseException:
-        try:
-            if os.lstat(dst).st_size == 0:
+        if made is not None and _is_empty_one(dst, made):
+            try:
                 os.unlink(dst)
-        except OSError:
-            pass
+            except OSError:
+                pass
         raise
 
 

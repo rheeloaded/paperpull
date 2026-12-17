@@ -65,6 +65,9 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
+import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -369,11 +372,10 @@ def _looks_like_pdf(path: Path) -> bool:
 
 # How far from the end of a PDF its end marker is looked for.
 TAIL_BYTES = 2048
-# Why a reader did not open a PDF that say nothing about whether it is whole.
-# It asks for a password, the reader lacks a library, or the file was held.
-_SAYS_NOTHING = ("FileNotDecryptedError", "WrongPasswordError", "DependencyError",
-                 "ImportError", "ModuleNotFoundError", "OSError", "PermissionError",
-                 "FileNotFoundError")
+# The reader's own words for a PDF whose parts are not all there. Every other
+# reason it gives, a password, a library it lacks, a file held or a drive that
+# did not answer, says nothing about whether the PDF is whole.
+_NOT_ALL_THERE = ("PdfReadError", "PdfStreamError", "EmptyFileError")
 
 
 def _cut_short(path: Path) -> bool:
@@ -394,20 +396,61 @@ def _cut_short(path: Path) -> bool:
     except OSError:
         return False
     got = pdf_reader.read(path)
-    if got.over_limit or got.kind in _SAYS_NOTHING:
+    if got.over_limit:
         return False
-    return not got.opened or got.pages < 1
+    return got.pages < 1 if got.opened else got.kind in _NOT_ALL_THERE
 
 
 def _stage(out_path: Path) -> Path:
     """A path beside the destination, so the move at the end is a rename
-    on one volume rather than a copy that can half happen."""
+    on one volume rather than a copy that can half happen.
+
+    Its name is made for this delivery alone. It was the document's own with
+    an ending, so two runs saving under one name shared it, and the one that
+    had checked its document could put the other's in place (#333). It is
+    short, so a path that fits Windows' 259 characters as the document fits
+    as this, and it does not end in .pdf."""
     out_path = Path(out_path)
     # Held each time on PaperPull Server, since the folder can have been
     # left as a link in the shared folder after the run started.
     shared_folder.hold(out_path.parent)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    return out_path.parent / (out_path.name + ".delivering")
+    _clear_old(out_path.parent)
+    while True:
+        staged = out_path.parent / (".%s.delivering" % os.urandom(6).hex())
+        if not os.path.lexists(staged):
+            return staged
+
+
+# A staged file's name, as _stage makes it. Robinhood's, the document's name
+# with .delivering after it, is another and can be a file a record names.
+_STAGED = re.compile(r"\.[0-9a-f]{12}\.delivering")
+# A delivery takes minutes, so a staged file this old is one a killed run left.
+LEFT_AFTER_SECONDS = 24 * 60 * 60
+_looked_through: set = set()
+
+
+def _clear_old(folder: Path) -> None:
+    """Take away what killed runs left staged in a folder, looked for once a
+    run in each. Only a file a day old, so one another run is using stays. A
+    clock a day wrong could take that one too, and its run then saves nothing
+    and asks again the next time."""
+    key = os.path.abspath(folder)
+    if key in _looked_through:
+        return
+    _looked_through.add(key)
+    try:
+        with os.scandir(folder) as entries:
+            found = [e for e in entries if _STAGED.fullmatch(e.name)]
+    except OSError:
+        return
+    for entry in found:
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime > LEFT_AFTER_SECONDS:
+            _clear(entry.path)
 
 
 def _clear(path: Path) -> None:
@@ -419,12 +462,10 @@ def _clear(path: Path) -> None:
 
 @contextlib.contextmanager
 def _staging(out_path: Path):
-    """The staged file's path, with nothing there before and nothing left
-    there after, a run stopped in the middle included. A run killed outright
-    leaves the file, whose name does not end in .pdf, and the next try at
-    that document clears it."""
+    """The staged file's path, with nothing left there after, a run stopped
+    in the middle included. A run killed outright leaves the file, and a run
+    a day later clears it (_clear_old)."""
     staged = _stage(out_path)
-    _clear(staged)
     try:
         yield staged
     finally:

@@ -778,8 +778,13 @@ class App:
             review = unique_path(self.paths.manual_review, filename,
                                  self.config["max_path_length"])
             kept = delivery.place(data, review, journal=self.journal, strict=False)
-            if kept.ok:
-                doc.pdf_path, doc.pdf_filename = str(review), review.name
+            if not kept.ok:
+                self._record(doc, State.FAILED, notes="The document could not be kept for review")
+                self._write_row(doc, "Not saved", State.FAILED.value)
+                self.stats["failed"] += 1
+                print("  Nothing was saved, since %s. The next run tries it again." % kept.say())
+                return
+            doc.pdf_path, doc.pdf_filename = str(review), review.name
         self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
         self._write_row(doc, "Day not checked", "Needs Manual Review")
         self.stats["manual_review"] += 1

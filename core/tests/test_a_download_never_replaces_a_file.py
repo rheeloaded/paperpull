@@ -12,6 +12,7 @@ import io
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -74,9 +75,18 @@ def appears_during_the_check(monkeypatch, out, data=SOMEBODY_ELSES):
 
 
 def no_such_rename(monkeypatch, code=errno.EINVAL):
+    if os.name == "nt":
+        pytest.skip("Windows' own rename always refuses a taken name")
+
     def refuse(src, dst):
         raise OSError(code, os.strerror(code))
     monkeypatch.setattr(shared_folder, "_rename_refusing", refuse, raising=False)
+
+
+def no_links(monkeypatch):
+    def refuse(src, dst):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+    monkeypatch.setattr(shared_folder.os, "link", refuse)
 
 
 # -- a name taken meanwhile ----------------------------------------------------
@@ -91,9 +101,12 @@ def test_a_file_that_came_meanwhile_is_kept(way, tmp_path, monkeypatch):
     assert os.listdir(tmp_path) == ["s.pdf"], "nothing is left staged"
 
 
-def test_a_file_that_came_meanwhile_is_kept_where_no_rename_refuses(tmp_path, monkeypatch):
+@pytest.mark.parametrize("links", [True, False])
+def test_a_file_that_came_meanwhile_is_kept_where_no_rename_refuses(links, tmp_path, monkeypatch):
     out = tmp_path / "s.pdf"
     no_such_rename(monkeypatch)
+    if not links:
+        no_links(monkeypatch)
     appears_during_the_check(monkeypatch, out)
     assert D.place(WHOLE, out).outcome == D.NOT_PLACED
     assert out.read_bytes() == SOMEBODY_ELSES
@@ -147,24 +160,39 @@ def test_the_apps_that_use_delivery_were_found():
 
 # -- the move ------------------------------------------------------------------
 
-@pytest.fixture(params=["rename", "no such rename"])
+@pytest.fixture(params=["rename", "link", "hold"])
 def drive(request, monkeypatch):
-    if request.param == "no such rename":
+    """A drive of each kind move_new knows. The second has no rename that
+    refuses a taken name, and the third makes no hard links either."""
+    if request.param != "rename":
         no_such_rename(monkeypatch)
+    if request.param == "hold":
+        no_links(monkeypatch)
     return request.param
 
 
-def test_a_file_is_moved_to_a_free_name(drive, tmp_path):
-    src, dst = tmp_path / "a.pdf.delivering", tmp_path / "a.pdf"
+@pytest.fixture
+def holding(monkeypatch):
+    no_such_rename(monkeypatch)
+    no_links(monkeypatch)
+
+
+@pytest.fixture
+def files(tmp_path):
+    src, dst = tmp_path / ".0.delivering", tmp_path / "a.pdf"
     src.write_bytes(WHOLE)
+    return src, dst
+
+
+def test_a_file_is_moved_to_a_free_name(drive, files, tmp_path):
+    src, dst = files
     shared_folder.move_new(src, dst)
     assert dst.read_bytes() == WHOLE and os.listdir(tmp_path) == ["a.pdf"]
     assert os.stat(dst).st_nlink == 1
 
 
-def test_a_taken_name_is_refused_and_both_files_stay(drive, tmp_path):
-    src, dst = tmp_path / "a.pdf.delivering", tmp_path / "a.pdf"
-    src.write_bytes(WHOLE)
+def test_a_taken_name_is_refused_and_both_files_stay(drive, files):
+    src, dst = files
     for there in (SOMEBODY_ELSES, b""):
         dst.write_bytes(there)
         with pytest.raises(FileExistsError):
@@ -173,54 +201,124 @@ def test_a_taken_name_is_refused_and_both_files_stay(drive, tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="making a link needs a right on Windows")
-def test_a_link_that_leads_nowhere_takes_the_name_too(drive, tmp_path):
-    src, dst = tmp_path / "a.pdf.delivering", tmp_path / "a.pdf"
-    src.write_bytes(WHOLE)
+def test_a_link_that_leads_nowhere_takes_the_name_too(drive, files, tmp_path):
+    src, dst = files
     dst.symlink_to(tmp_path / "gone.pdf")
     with pytest.raises(FileExistsError):
         shared_folder.move_new(src, dst)
     assert dst.is_symlink() and not (tmp_path / "gone.pdf").exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows' own rename refuses a taken name")
 @pytest.mark.parametrize("code", [errno.EINVAL, errno.ENOSYS, errno.EPERM, errno.EOPNOTSUPP])
-def test_each_way_a_drive_says_it_has_no_such_rename(code, tmp_path, monkeypatch):
+def test_each_way_a_drive_says_it_has_no_such_rename(code, files, monkeypatch):
     no_such_rename(monkeypatch, code)
-    src, dst = tmp_path / "a.pdf.delivering", tmp_path / "a.pdf"
-    src.write_bytes(WHOLE)
+    src, dst = files
     shared_folder.move_new(src, dst)
     assert dst.read_bytes() == WHOLE
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows' own rename refuses a taken name")
-def test_what_is_written_into_the_name_while_it_is_held_is_kept(tmp_path, monkeypatch):
+def test_a_drive_with_links_never_shows_an_empty_file_or_replaces_one(files, monkeypatch):
     no_such_rename(monkeypatch)
-    src, dst = tmp_path / "a.pdf.delivering", tmp_path / "a.pdf"
-    src.write_bytes(WHOLE)
-    real = os.close
 
-    def close(fd):
-        real(fd)
-        dst.write_bytes(SOMEBODY_ELSES)
-    with monkeypatch.context() as m:
-        m.setattr(shared_folder.os, "close", close)
-        with pytest.raises(FileExistsError):
-            shared_folder.move_new(src, dst)
+    def never(*a, **kw):
+        raise AssertionError("a move that can replace a file")
+    monkeypatch.setattr(shared_folder.os, "replace", never)
+    src, dst = files
+    shared_folder.move_new(src, dst)
+    assert dst.read_bytes() == WHOLE and not src.exists()
+
+
+def test_a_link_made_whose_answer_was_lost_is_the_file_itself(files, monkeypatch):
+    """NFS asks again when an answer is lost, and is told its own link is there."""
+    no_such_rename(monkeypatch)
+    real = os.link
+
+    def link(src, dst):
+        real(src, dst)
+        raise FileExistsError(errno.EEXIST, "File exists")
+    monkeypatch.setattr(shared_folder.os, "link", link)
+    src, dst = files
+    shared_folder.move_new(src, dst)
+    assert dst.read_bytes() == WHOLE and not src.exists()
+
+
+def during(monkeypatch, name, act):
+    """`act` done just after the first call of os.<name> in the hold."""
+    real, done = getattr(os, name), []
+
+    def call(*a, **kw):
+        got = real(*a, **kw)
+        if not done:
+            done.append(True)
+            act()
+        return got
+    monkeypatch.setattr(shared_folder.os, name, call)
+
+
+@pytest.mark.parametrize("when", ["open", "close"])
+def test_what_is_written_into_the_name_while_it_is_held_is_kept(when, holding, files, monkeypatch):
+    src, dst = files
+
+    def written():
+        with open(dst, "wb") as f:
+            f.write(SOMEBODY_ELSES)
+    during(monkeypatch, when, written)
+    with pytest.raises(FileExistsError):
+        shared_folder.move_new(src, dst)
     assert (src.read_bytes(), dst.read_bytes()) == (WHOLE, SOMEBODY_ELSES)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows' own rename refuses a taken name")
-def test_a_move_that_fails_leaves_no_empty_file_under_the_name(tmp_path, monkeypatch):
-    no_such_rename(monkeypatch)
-    src, dst = tmp_path / "a.pdf.delivering", tmp_path / "a.pdf"
-    src.write_bytes(WHOLE)
+def test_another_programs_empty_file_in_the_names_place_is_kept(holding, files, tmp_path, monkeypatch):
+    """A sync client can put its own new file there and write into it a
+    moment later. Empty, it was taken for the one held and replaced."""
+    src, dst = files
+    theirs = tmp_path / "theirs"
+    theirs.write_bytes(b"")
+    number = os.stat(theirs).st_ino
+    real = os.replace
+    during(monkeypatch, "open", lambda: real(theirs, dst))
+    with pytest.raises(FileExistsError):
+        shared_folder.move_new(src, dst)
+    assert os.stat(dst).st_ino == number and src.read_bytes() == WHOLE
 
+
+def test_the_name_is_held_with_a_file_opened_only_to_read(holding, files, monkeypatch):
+    """Closing a file opened to write tells a watcher on Linux it is ready,
+    and the one held is empty."""
+    asked = []
+    real = os.open
+    monkeypatch.setattr(shared_folder.os, "open",
+                        lambda path, flags, *a: (asked.append(flags), real(path, flags, *a))[1])
+    shared_folder.move_new(*files)
+    assert len(asked) == 1 and asked[0] & os.O_EXCL
+    assert asked[0] & (os.O_WRONLY | os.O_RDWR) == 0
+
+
+def test_a_move_that_fails_leaves_no_empty_file_under_the_name(holding, files, tmp_path, monkeypatch):
     def held(*a, **kw):
         raise PermissionError(errno.EACCES, "in use by another process")
     monkeypatch.setattr(shared_folder.os, "replace", held)
     with pytest.raises(PermissionError):
-        shared_folder.move_new(src, dst)
-    assert os.listdir(tmp_path) == ["a.pdf.delivering"]
+        shared_folder.move_new(*files)
+    assert os.listdir(tmp_path) == [files[0].name]
+
+
+def test_a_close_that_fails_leaves_no_empty_file_under_the_name(holding, files, tmp_path, monkeypatch):
+    def lost():
+        raise OSError(errno.EIO, "Input/output error")
+    during(monkeypatch, "close", lost)
+    with pytest.raises(OSError):
+        shared_folder.move_new(*files)
+    assert os.listdir(tmp_path) == [files[0].name]
+
+
+def test_a_name_holding_a_nul_is_refused(files, tmp_path):
+    """The C library reads a name up to its NUL, so the file went to another."""
+    src, dst = files
+    for a, b in ((src, str(dst) + "\0.pdf"), (str(src) + "\0x", dst)):
+        with pytest.raises(ValueError):
+            shared_folder.move_new(a, b)
+    assert os.listdir(tmp_path) == [src.name]
 
 
 def test_windows_renames_once_and_never_replaces(tmp_path, monkeypatch):
@@ -291,6 +389,9 @@ def test_a_whole_pdf_nobody_here_can_open_still_goes_to_the_app(data, tmp_path):
 
 @pytest.mark.parametrize("read", [pdf_reader.Read(over_limit="too slow", kind=pdf_reader.OVER_LIMIT),
                                   pdf_reader.Read(kind="PermissionError", error="in use"),
+                                  pdf_reader.Read(kind="TimeoutError", error="timed out"),
+                                  pdf_reader.Read(kind="ConnectionResetError", error="gone"),
+                                  pdf_reader.Read(kind="RecursionError", error="too deep"),
                                   pdf_reader.Read(kind="ModuleNotFoundError", error="no pypdf")],
                          ids=lambda r: r.kind)
 def test_a_reader_that_could_not_look_refuses_nothing(read, tmp_path, monkeypatch):
@@ -326,16 +427,70 @@ def test_a_run_stopped_while_it_checks_leaves_nothing(way, tmp_path, monkeypatch
     assert os.listdir(tmp_path) == []
 
 
-def test_what_a_killed_run_left_is_no_pdf_and_is_cleared(tmp_path):
-    left = []
+def staged_name(tmp_path) -> str:
+    seen = []
 
     def draw(staged):
-        left.append(staged.name)
+        seen.append(staged)
         staged.write_bytes(WHOLE)
+    assert D.render(None, draw, tmp_path / "named.pdf").ok
+    (tmp_path / "named.pdf").unlink()
+    assert seen[0].parent == tmp_path
+    return seen[0].name
+
+
+def test_a_staged_file_has_a_name_of_its_own_that_is_no_pdfs(tmp_path):
+    first, second = staged_name(tmp_path), staged_name(tmp_path)
+    assert first != second
+    assert not first.lower().endswith(".pdf") and "named" not in first
+
+
+def test_a_run_never_files_what_another_run_staged_meanwhile(tmp_path, monkeypatch):
+    """Two runs can choose one free name, on two machines say. The staged
+    file was named for it too, so the first filed the second's document on
+    the strength of its own check."""
+    out, other, real = tmp_path / "s.pdf", pdf(pages=7), D.distinguish
+    staged_too, first_is_done, second = threading.Event(), threading.Event(), []
+
+    def check(staged, *a, **kw):
+        verdict = real(staged, *a, **kw)
+        if threading.current_thread() in second:
+            staged_too.set()
+            assert first_is_done.wait(30)
+        else:
+            # Checked, and before it is moved the second run stages its own.
+            second.append(threading.Thread(target=lambda: ended.append(D.place(other, out))))
+            second[0].start()
+            assert staged_too.wait(30)
+        return verdict
+    ended = []
+    monkeypatch.setattr(D, "distinguish", check)
+    first = D.place(WHOLE, out)
+    first_is_done.set()
+    second[0].join(30)
+    assert first.ok and out.read_bytes() == WHOLE
+    assert [got.outcome for got in ended] == [D.NOT_PLACED]
+    assert os.listdir(tmp_path) == ["s.pdf"]
+
+
+def test_a_run_never_clears_what_another_run_has_staged(tmp_path):
     out = tmp_path / "s.pdf"
-    D.render(None, draw, out)
-    out.unlink()
-    (tmp_path / left[0]).write_bytes(WHOLE[:200])
-    assert not left[0].lower().endswith(".pdf")
-    assert unique_path(tmp_path, "s.pdf") == out
-    assert D.place(WHOLE, out).ok and os.listdir(tmp_path) == ["s.pdf"]
+    other = tmp_path / staged_name(tmp_path)
+    other.write_bytes(WHOLE[:100])
+    D._looked_through.clear()
+    assert D.place(WHOLE, out).ok
+    assert other.read_bytes() == WHOLE[:100]
+
+
+def test_what_a_killed_run_left_goes_a_day_later_and_nothing_else_does(tmp_path):
+    """A document's own name with the ending is Robinhood's, which a record
+    can name, so it stays however old it is."""
+    old = tmp_path / staged_name(tmp_path)
+    stays = [tmp_path / "2031-01-01 Testco Form.pdf.delivering", tmp_path / ".1-2.pdf.delivering",
+             tmp_path / "old.pdf"]
+    for p in [old] + stays:
+        p.write_bytes(WHOLE[:100])
+        os.utime(p, (1, 1))
+    D._looked_through.clear()
+    assert D.place(WHOLE, tmp_path / "s.pdf").ok
+    assert not old.exists() and all(p.exists() for p in stays)
