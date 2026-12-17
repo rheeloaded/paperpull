@@ -120,7 +120,11 @@ class Document:
         return cls(**d)
 
 
-def move_cut_keys(records: dict) -> int:
+# The key an early version gave a mortgage row whose STATUS it could not read.
+NO_STATUS_KEY = re.compile(r"[^:]*:\(no status\):Unnamed:[0-9]+")
+
+
+def move_cut_keys(records: dict, drop_unread: bool = True) -> int:
     """Move each record still under one of its old_keys to its own key, so a
     statement saved before the key held the whole account name stays saved.
 
@@ -132,8 +136,8 @@ def move_cut_keys(records: dict) -> int:
 
     What an early version wrote down for a row whose STATUS it could not read
     is taken out, since such a row is no document until a list read again
-    shows what it is."""
-    unread = [key for key in records if ":(no status):" in key]
+    shows what it is, unless `drop_unread` is False."""
+    unread = [key for key in records if drop_unread and NO_STATUS_KEY.fullmatch(key)]
     for key in unread:
         del records[key]
     # Where each record goes is worked out before any is moved, since one
@@ -217,14 +221,14 @@ class App:
         self.progress.load()
         self.discovery.load()
         stores = (self.progress, self.discovery)
-        unread = any(":(no status):" in key for store in stores for key in store.data)
-        moved = [move_cut_keys(store.data) for store in stores]
+        unread = any(NO_STATUS_KEY.fullmatch(key) for store in stores for key in store.data)
+        # So no Resume calls the job complete, also after a run of one year.
+        # A note that cannot be written leaves those records as they are.
+        noted = unread and listing._note(self, False, **{listing.WHOLE_AT: listing._whole_at(self)})
+        moved = [move_cut_keys(store.data, drop_unread=bool(noted)) for store in stores]
         if any(another_is_there(store, own_key(record)) for store in stores
                for held in stores for record in held.data.values()):
             raise SystemExit(TWO_IN_ONE_PLACE)
-        if unread:
-            # So no Resume calls the job complete, also after a run of one year.
-            listing._note(self, False, **{listing.WHOLE_AT: listing._whole_at(self)})
         for store, n in zip(stores, moved):
             if n:
                 store.save(backup=True)

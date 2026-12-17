@@ -2225,6 +2225,28 @@ def test_a_row_an_early_version_wrote_down_with_no_status_is_read_again(opened, 
     assert len(pdfs(run)) == 4 and "(no status)" not in written(run) + written(run, "discovery.json")
 
 
+def test_a_row_with_no_status_is_kept_when_the_list_cannot_be_noted_as_not_whole(opened, run, monkeypatch):
+    page = opened(with_blank("E-Statement"))
+    assert run(page, "--discover") == 0
+    known = json.loads(written(run, "discovery.json"))
+    record = known.pop(next(k for k in known if BLANK[0] in k))
+    key = f"{record['date']}:(no status):Unnamed:{BLANK[0]}"
+    known[key] = dict(record, title="(no status)", category="Other Document")
+    (run.out / "discovery.json").write_text(json.dumps(known), encoding="utf-8")
+    monkeypatch.setattr(docs.listing, "_note", lambda app, whole, **more: False)
+    run(page, "--verify")
+    assert key in json.loads(written(run, "discovery.json"))
+
+
+@pytest.mark.parametrize("key, old", [("2026-12-01:(no status):Unnamed:900000004", True),
+                                      ("2026-12-01:Statement:(no status):", False),
+                                      ("2026-12-01:(no status):Checking 1234:", False)])
+def test_only_the_key_an_early_version_wrote_for_no_status_is_taken_out(key, old):
+    records = {key: {}}
+    docs.move_cut_keys(records)
+    assert (key not in records) is old
+
+
 def test_a_document_left_by_hand_waits_for_its_page_too(opened, run, capsys):
     page, at = two(opened, mortgage=page_html(rows=[("Payment Notice", "900000004", "Dec 1, 2026")]))
     assert run(page, "--discover", pages=BOTH) == 0
