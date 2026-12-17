@@ -67,7 +67,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   stopped with Ctrl+C in the middle of a download leaves no unfinished file
   behind, and what a killed run leaves is cleared by a run a day or more
   later. Bank of America and Scalable Capital no longer say a document is in
-  Manual Review when it could not be put there. This covers the 19 apps whose
+  Manual Review when it could not be put there. This covers the 20 apps whose
   downloads go through the shared delivery code, for PayPal its business
   statements and for Vanguard its workplace statements alone.
 - **Republic Services takes an invoice's PDF from folders written a little
