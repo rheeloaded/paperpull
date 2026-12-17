@@ -146,6 +146,7 @@ def test_runtime_data_from_a_checkout_never_reaches_an_install(templates, settin
         "Bank Document Index.CSV.BAK", "statement.PDF", "statement.zip",
         "run.log", "progress.json.bak", "config.json.save", "plans.json",
         "plans.json.bak", "other.json.orig", "ing-accounts.json", "account-names.json",
+        "scalable-transactions.json",
         # The panel's own notes in an account folder, which name accounts.
         "panel-accepted-gaps.json", "panel-checked.json", "panel-done.json",
         "documents-folders.json", "documents-folders-flat.json",

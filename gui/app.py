@@ -2916,6 +2916,8 @@ _PERSONAL_RUNTIME_FILES = ("config.json", "progress.json", "discovery.json",
                            "new-this-run.txt", "run-summary.txt",
                            # ING's home account, remembered per install (#169).
                            "ing-accounts.json",
+                           # Scalable Capital's transactions already read (#170).
+                           "scalable-transactions.json",
                            # The panel's own notes in an account folder, each
                            # naming the account's documents or gaps.
                            ACCEPTED_GAPS_FILE, CHECKED_FILE, DONE_FILE,

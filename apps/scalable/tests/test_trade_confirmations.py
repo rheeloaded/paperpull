@@ -1,0 +1,532 @@
+"""Trade confirmations from a portfolio's Transaktionen page, through the
+app's own main against a made-up page in a browser (#170).
+
+What is held here. With read_trade_confirmations off a run does what it always
+did. With it on, the whole list is read against its own total, every
+transaction is asked about by its own id, a document is saved only from the
+answer for its transaction, at the site's own download path, with no redirect
+followed, and only when it prints a day of the transaction and no other
+security. What cannot be read is counted and the run ends as not whole. A
+later run asks only about what may have changed. Nothing but the two
+read-only questions is ever sent and nothing is pressed. Every id, name and
+day is invented.
+"""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import scalable_docs as docs
+import scalable_site as site
+from paperpull_core.run_reporting import ListNotRead
+from standin_mailbox import ACCOUNT_ID, ARGS, MAILBOX, ORIGIN, OVERVIEW, SIGN_IN, doc
+from standin_trades import (DOWNLOAD, ISIN, OTHER_ISIN, PORTFOLIO, SECOND_PORTFOLIO, TRADES_URL,
+                            TradesBox, trade, trade_pdf)
+from test_a_mailbox_run import Home, chromium  # noqa: F401  the browser of the other tests
+
+pw_api = pytest.importorskip("playwright.sync_api")
+
+LABEL = "Wertpapierabrechnung"
+PRIVATE = [ACCOUNT_ID, PORTFOLIO, "T-000", "D-000", ISIN, "Geheimfonds", "/standin/"]
+
+
+class TradesHome(Home):
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.box = TradesBox()
+        self.box.hover = False
+        self.context.unroute("**/*")
+        self.context.route("**/*", self.box.answer)
+        self.config["read_trade_confirmations"] = True
+        self.write_config()
+
+    def show(self, url=TRADES_URL):
+        self.page.goto(url)
+        if url.startswith(ORIGIN + "/standin/transactions"):
+            self.page.wait_for_function("window.__ready === true", timeout=10000)
+        self.clear()
+
+    def clear(self):
+        self.box.requests, self.box.asked = [], []
+
+    def failure(self) -> str:
+        assert len(self.failure_files()) == 1
+        return self.failure_files()[0].read_text(encoding="utf-8")
+
+    def only_reads(self):
+        """Nothing was pressed, and nothing but the two questions was sent."""
+        for name, _t, query, _h, _i in self.box.asked:
+            assert name in ("moreTransactions", "getTransactionDetails")
+            assert query.startswith("query ") and "mutation" not in query
+
+
+@pytest.fixture
+def home(chromium, tmp_path, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setattr(site, "LIST_SETTLE_MS", 100)
+    monkeypatch.setattr(site, "HOVER_MS", 50)
+    home = TradesHome(chromium, tmp_path, monkeypatch, capsys)
+    home.box.trades = seven()
+    try:
+        yield home
+    finally:
+        home.context.close()
+
+
+def seven():
+    """Over three pages of the list. A cash movement with a document, one
+    without, a cancelled order, and a trade with two documents."""
+    return [trade("T-0007", "2023-03-07", [("D-0007", LABEL)]),
+            trade("T-0006", "2023-03-06", [("D-0006", LABEL), ("D-0066", "Kosteninformation")]),
+            trade("T-0005", "2023-03-05", [("D-0005", "Zinsabrechnung")], kind="cash"),
+            trade("T-0004", "2023-03-04", [], kind="cash", type=None),
+            trade("T-0003", "2023-03-03", [], status="CANCELLED"),
+            trade("T-0002", "2022-03-02", [("D-0002", LABEL)]),
+            trade("T-0001", "2022-03-01", [("D-0001", LABEL)])]
+
+
+ALL = ["D-0001", "D-0002", "D-0005", "D-0006", "D-0007", "D-0066"]
+
+
+# -- off by default ---------------------------------------------------------------
+
+def test_it_is_off_in_the_template_and_the_defaults():
+    app = Path(__file__).resolve().parents[1]
+    template = json.loads((app / "config.example.json").read_text(encoding="utf-8"))
+    assert template["read_trade_confirmations"] is False
+    assert storage.SPEC.config_defaults["read_trade_confirmations"] is False
+
+
+@pytest.mark.parametrize("value", [False, None, "true", 1, "absent"])
+def test_with_the_setting_off_a_run_on_transaktionen_reads_the_mailbox_as_before(home, value):
+    home.config["read_trade_confirmations"] = value
+    if value == "absent":
+        del home.config["read_trade_confirmations"]
+    home.write_config()
+    home.box.docs = [doc("M-0003", "2031-03-03")]
+    home.box.nav = [("Mailbox", MAILBOX)]
+    home.show()
+    # The stand-in's page has no menu, so it is given the mailbox's link.
+    home.page.evaluate("u => { const a = document.createElement('a'); a.href = u; "
+                       "a.textContent = 'Mailbox'; document.body.appendChild(a); }", MAILBOX)
+    code, said = home.run_all()
+    assert code == 0 and home.filed() == ["M-0003"] and home.listed_whole()
+    assert home.box.asked == [] and home.box.downloads() == []
+    assert not (home.out / docs.TRANSACTIONS_FILE).exists()
+    assert "Transaktionen" not in said
+
+
+def test_with_the_setting_on_a_tab_elsewhere_still_reads_the_mailbox(home):
+    home.box.docs = [doc("M-0003", "2031-03-03")]
+    home.show(ORIGIN + OVERVIEW)
+    code, said = home.run_all()
+    assert code == 0 and home.filed() == ["M-0003"] and home.listed_whole()
+    assert home.box.asked == []
+    assert "open a portfolio's Transaktionen page" in said
+
+
+def test_documents_listed_while_it_was_on_are_left_alone_once_it_is_off(home):
+    home.show()
+    home.run("--discover")
+    home.config["read_trade_confirmations"] = False
+    home.write_config()
+    home.clear()
+    code, said = home.run("--resume")
+    assert home.box.requests == [] and home.filed() == []
+
+
+# -- a whole run --------------------------------------------------------------------
+
+def test_every_page_is_read_and_every_transactions_documents_are_saved(home):
+    home.show()
+    code, said = home.run_all()
+    assert code == 0
+    assert home.filed() == ALL and sorted(home.box.downloads()) == ALL
+    assert home.listed_whole() and home.failure_files() == []
+    # Every row is asked about once, cash movements and the cancelled one too.
+    assert home.box.details_asked() == ["T-000%d" % n for n in (7, 6, 5, 4, 3, 2, 1)]
+    # The page's own headers go with each question, and only the cursor changes.
+    assert {h for n, t, q, h, i in home.box.asked} == {"page"}
+    assert [i.get("cursor") for n, t, q, h, i in home.box.asked if n == "moreTransactions"] == [
+        None, "3", "6"]
+    home.only_reads()
+    home.nothing_private(said, PRIVATE)
+
+
+def test_the_pages_own_details_question_is_asked_when_a_row_showed_it(home):
+    home.box.hover = True
+    home.show()
+    code, said = home.run_all()
+    assert code == 0 and home.filed() == ALL
+    asked = [q for n, t, q, h, i in home.box.asked if n == "getTransactionDetails"]
+    assert len(asked) == 8 and all("pageOwn" in q for q in asked)
+    home.only_reads()
+
+
+def test_a_filed_document_is_of_its_portfolio_and_keeps_no_address(home):
+    home.show()
+    home.run("--discover")
+    for name in ("discovery.json", docs.TRANSACTIONS_FILE):
+        assert DOWNLOAD not in (home.out / name).read_text(encoding="utf-8")
+    kept = home.store("discovery.json")
+    assert {v["account"] for v in kept.values()} == {"Portfolio 1M5N"}
+    assert {v["category"] for v in kept.values()} == {"Securities Document"}
+    assert {v["summary"] for v in kept.values()} == {"Wertpapierabrechnung", "Kosteninformation",
+                                                     "Wertpapierdokument"}
+
+
+# -- later runs ---------------------------------------------------------------------
+
+def test_a_second_run_asks_about_no_settled_transaction_and_saves_nothing_again(home):
+    home.show()
+    home.run_all()
+    home.clear()
+    code, said = home.run_all()
+    assert code == 0 and home.box.details_asked() == [] and home.box.downloads() == []
+    assert home.listed_whole()
+
+
+def test_a_recent_or_changed_transaction_is_asked_about_again(home):
+    today = docs.date.today().isoformat()
+    home.box.trades = [trade("T-0009", today)] + seven()
+    home.show()
+    home.run_all()
+    home.box.trades[0]["docs"] = [("D-0009", LABEL)]
+    home.box.trades[3]["status"] = "CORRECTED"
+    home.clear()
+    code, said = home.run_all()
+    assert home.box.details_asked() == ["T-0009", "T-0005"]
+    assert home.box.downloads() == ["D-0009"]
+
+
+def test_three_unread_in_a_row_end_the_asking_and_the_next_run_leaves_them_for_last(home):
+    for n in (4, 3, 2):
+        home.box.details_status["T-000%d" % n] = 500
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead) and not home.listed_whole()
+    assert "so no more were asked about in this run" in said
+    assert home.filed() == ["D-0005", "D-0006", "D-0007", "D-0066"]
+    home.box.details_status = {}
+    home.clear()
+    code, said = home.run_all()
+    assert home.box.details_asked() == ["T-0001", "T-0004", "T-0003", "T-0002"]
+    assert code == 0 and home.filed() == ALL and home.listed_whole()
+
+
+def test_a_run_stopped_by_a_sign_out_goes_on_where_it_stopped(home):
+    home.box.details_status["T-0004"] = 401
+    real = home.box.list_item
+
+    def signed_out(variables):
+        home.box.signed_out = "T-0004" in home.box.details_asked()
+        return real(variables)
+    home.box.list_item = signed_out
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert "session has most likely ended" in said and home.filed() == []
+    home.box.signed_out, home.box.details_status = False, {}
+    home.box.list_item = real
+    home.clear()
+    code, said = home.run_all()
+    assert home.box.details_asked()[:4] == ["T-0004", "T-0003", "T-0002", "T-0001"]
+    assert code == 0 and home.filed() == ALL and home.listed_whole()
+
+
+def test_a_pilot_asks_about_the_newest_only_and_a_resume_says_the_rest_is_unread(home):
+    home.config["pilot_count"] = 2
+    home.write_config()
+    home.show()
+    code, said = home.run("--pilot")
+    assert code == 0 and home.box.details_asked() == ["T-0007", "T-0006"]
+    assert len(home.filed()) == 2 and not home.listed_whole()
+    assert "asks about the newest transactions only" in said
+    home.clear()
+    stop, said = home.stops("--resume")
+    assert isinstance(stop, ListNotRead)
+    # Its own address is asked for again, never taken from the earlier run.
+    assert home.box.details_asked() == ["T-0006"] and len(home.filed()) == 3
+
+
+def test_a_resume_takes_the_address_the_site_gives_now(home):
+    home.config["pilot_count"] = 1
+    home.write_config()
+    home.show()
+    home.run("--discover")
+    home.box.trades[0]["docs"] = [("D-0007", LABEL, DOWNLOAD + "renamed.pdf?id=D-0007")]
+    home.clear()
+    home.run("--resume")
+    assert "renamed" in home.box.downloads()
+
+
+def test_only_the_dates_asked_for_are_asked_about(home):
+    home.show()
+    code, said = home.run_all("--start-date", "2022-03-02", "--end-date", "2023-03-05")
+    assert home.box.details_asked() == ["T-0005", "T-0004", "T-0003", "T-0002"]
+    assert home.filed() == ["D-0002", "D-0005"]
+    assert "Skipped as out of scope: 3 transaction(s)" in said
+    home.clear()
+    home.run_all("--year", "2022")
+    assert home.box.details_asked() == ["T-0001"]
+
+
+def test_a_resume_says_what_waits_on_another_page(home):
+    home.show()
+    home.run("--discover")
+    home.box.docs = [doc("M-0003", "2031-03-03")]
+    home.show(ORIGIN + MAILBOX)
+    home.run("--discover")
+    home.clear()
+    stop, said = home.stops("--resume")
+    assert home.filed() == ["M-0003"] and home.box.downloads() == []
+    assert "6 document(s) are listed elsewhere" in said
+
+
+def test_an_unfinished_portfolio_is_not_called_whole_by_a_mailbox_run(home):
+    home.config["pilot_count"] = 1
+    home.write_config()
+    home.show()
+    home.run("--pilot")
+    home.box.docs = [doc("M-0003", "2031-03-03")]
+    home.show(ORIGIN + MAILBOX)
+    assert home.run_all()[0] == 0
+    assert not home.listed_whole()
+    home.show()
+    home.run_all()
+    assert home.listed_whole()
+
+
+# -- what is pending, and what cannot be read -----------------------------------------
+
+def test_a_pending_transaction_is_left_for_a_later_run(home):
+    home.box.trades[0]["pending"] = True
+    home.show()
+    code, said = home.run_all()
+    assert code == 0 and "D-0007" not in home.filed() and home.listed_whole()
+    assert "Still pending, so left for a later run: 1 transaction(s)" in said
+    home.box.trades[0]["pending"] = False
+    home.clear()
+    home.run_all()
+    assert home.box.details_asked() == ["T-0007"] and home.filed() == ALL
+
+
+def test_an_unread_transaction_is_counted_and_the_run_is_not_whole(home):
+    home.box.details_status["T-0006"] = 500
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead)
+    assert home.filed() == ["D-0001", "D-0002", "D-0005", "D-0007"]
+    assert "Not every transaction of this portfolio could be read" in said
+    assert "Not read: 1 transaction(s)" in said and not home.listed_whole()
+    assert '"unread": 1' in home.failure() and '"other_status": 1' in home.failure()
+    home.nothing_private(said, PRIVATE)
+
+
+def swapped(ident):
+    def change(item, variables):
+        if variables["transactionId"] == "T-0006":
+            inner = item["data"]["account"]["brokerPortfolio"]
+            if ident == "account":
+                item["data"]["account"]["id"] = "ACCT-OTHER"
+            elif ident == "portfolio":
+                inner["id"] = SECOND_PORTFOLIO
+            elif ident == "pending":
+                inner["transactionDetails"]["isPending"] = None
+            elif ident == "errors":
+                item["errors"] = [{"message": "Geheimfonds"}]
+            else:
+                inner["transactionDetails"]["id"] = "T-0001"
+        return item
+    return change
+
+
+@pytest.mark.parametrize("ident", ["account", "portfolio", "transaction", "pending", "errors"])
+def test_an_answer_not_bound_to_what_was_asked_saves_nothing_of_it(home, ident):
+    home.box.change_details = swapped(ident)
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert home.filed() == ["D-0001", "D-0002", "D-0005", "D-0007"]
+    assert isinstance(stop, ListNotRead)
+    home.nothing_private(said, PRIVATE)
+
+
+@pytest.mark.parametrize("url, word", [
+    ("https://evil.example/broker/api/download/x.pdf?id=D-0007", "address_other_host"),
+    ("https://secure.scalable.capital/broker/api/download/x.pdf?id=D-0007", "address_other_host"),
+    ("http://de.scalable.capital/broker/api/download/x.pdf?id=D-0007", "address_other_host"),
+    ("/broker/api/orders/x.pdf?id=D-0007", "address_other_path"),
+    ("/broker/api/download/%2e%2e/orders?id=D-0007", "address_other_path"),
+    ("", "address_missing")])
+def test_an_address_off_the_download_path_is_never_asked_for(home, url, word):
+    home.box.trades[0]["docs"] = [("D-0007", LABEL, url)]
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert "D-0007" not in home.filed() and len(home.filed()) == 5
+    assert isinstance(stop, ListNotRead) and '"%s": 1' % word in home.failure()
+    assert all("orders" not in p and h == "de.scalable.capital" for m, h, p, o in home.box.requests)
+
+
+def test_a_file_name_with_a_space_or_an_umlaut_in_its_address_is_taken():
+    here = TRADES_URL
+    assert site.download_path(DOWNLOAD + "Kauf%20%C3%BC.pdf?id=1", here)[0]
+    assert site.download_path("https://de.scalable.capital" + DOWNLOAD + "a.pdf?id=1", here)[0]
+
+
+def test_a_request_to_slow_down_stops_at_the_first(home):
+    home.box.details_status["T-0006"] = 429
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert home.box.details_asked() == ["T-0007", "T-0006"]
+    assert "asked for fewer requests" in said
+
+
+# -- the list ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("total", [6, 8])
+def test_a_list_that_does_not_number_its_total_is_not_whole(home, total):
+    home.box.total = total
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead) and home.filed() == ALL
+    assert not home.listed_whole() and "The list itself was not whole" in said
+
+
+@pytest.mark.parametrize("asked", [{"type": ["BUY"]}, {"status": ["SETTLED"]}, {"searchTerm": "x"},
+                                   {"fromDate": "2023-01-01"},
+                                   {"includeReinvestmentSubtypes": False}])
+def test_a_filtered_list_stops_and_says_to_clear_the_filter(home, asked):
+    home.box.page_input.update(asked)
+    home.show()
+    stop, said = home.stops("--discover")
+    assert "Clear every filter" in said and not home.listed_whole()
+    assert home.box.details_asked() == [] and "filter" in home.failure()
+
+
+def test_an_unknown_empty_field_of_the_question_is_no_filter(home):
+    home.box.page_input["fromDate"] = None
+    home.show()
+    assert home.run_all()[0] == 0 and home.filed() == ALL
+
+
+def test_a_list_that_goes_round_stops(home):
+    home.box.change_list = lambda item, v: dict(item, cursor="3")
+    home.show()
+    stop, said = home.stops("--discover")
+    assert "went round" in said and not home.listed_whole()
+
+
+def test_rows_with_no_day_this_app_reads_are_counted_and_never_asked_about(home):
+    home.box.trades[1]["stamp"] = "1672185600000"
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead) and "T-0006" not in home.box.details_asked()
+    assert '"without_id_or_date": 1' in home.failure()
+    assert '"date_is_a_number": 1' in home.failure()
+
+
+def test_a_discover_that_is_not_whole_stops_with_its_own_file(home):
+    home.box.details_status["T-0006"] = 400
+    home.show()
+    stop, said = home.stops("--discover")
+    assert isinstance(stop, ListNotRead) and not home.listed_whole()
+    assert '"last_status": 400' in home.failure() and home.box.downloads() == []
+
+
+# -- sessions, refusals and redirects ------------------------------------------------------
+
+def test_a_sign_in_page_or_a_refused_list_stops_as_signed_out(home):
+    home.show()
+    home.box.signed_out = True
+    stop, said = home.stops("--discover")
+    assert "session has most likely ended" in said and home.store("discovery.json") == {}
+
+
+def test_questions_refused_once_are_asked_again_after_the_list_is_heard_again(home):
+    home.show()
+    home.box.refuse_once = ["T-0006"]
+    first = home.box.loaded
+    code, said = home.run_all()
+    assert home.box.loaded == first + 2 and home.filed() == ALL and code == 0
+
+
+def test_a_tab_taken_elsewhere_stops_and_is_never_taken_back(home, monkeypatch):
+    home.show()
+    real = site.read_details
+
+    def leave(*a):
+        home.page.goto(ORIGIN + OVERVIEW)
+        return real(*a)
+    monkeypatch.setattr(site, "read_details", leave)
+    stop, said = home.stops("--all", "--yes")
+    assert "the tab left the portfolio's Transaktionen page" in said
+    assert home.page.url == ORIGIN + OVERVIEW
+
+
+def test_a_document_refused_fails_alone_and_three_stop_the_run(home):
+    home.box.files["D-0007"] = (403, "text/html", "no", {})
+    home.show()
+    code, said = home.run_all()
+    assert code == 1 and home.filed() == [d for d in ALL if d != "D-0007"]
+    for d in ALL:
+        home.box.files[d] = (403, "text/html", "no", {})
+    home.clear()
+    stop, said = home.stops("--all", "--yes", "--redownload")
+    assert "Three trade confirmations in a row were refused" in said
+    assert len(home.box.downloads()) == 3
+
+
+# -- the document is its own ------------------------------------------------------------
+
+def test_a_pdf_naming_another_security_is_never_filed(home):
+    home.box.files["D-0007"] = (200, "application/pdf",
+                                trade_pdf("D-0007", "2023-03-07", OTHER_ISIN), {})
+    home.show()
+    code, said = home.run_all()
+    assert code == 1 and "D-0007" not in home.filed() and len(home.in_review()) == 1
+    assert "names another security than its transaction" in said
+    home.nothing_private(said, PRIVATE)
+
+
+def test_a_pdf_may_print_any_day_of_its_transactions_history(home):
+    home.box.trades[0]["history"] = ["2023-03-03T09:00:00Z"]
+    home.box.files["D-0007"] = (200, "application/pdf", trade_pdf("D-0007", "2023-03-03"), {})
+    home.box.files["D-0002"] = (200, "application/pdf", trade_pdf("D-0002", "2022-02-02"), {})
+    home.show()
+    code, said = home.run_all()
+    assert code == 1 and home.filed() == [d for d in ALL if d != "D-0002"]
+    assert "does not print a day of its transaction" in said
+
+
+@pytest.mark.parametrize("text, name", [
+    ("mutation moreTransactions { x }", "moreTransactions"),
+    ("query moreTransactions { x } mutation b { y }", "moreTransactions"),
+    ("query other { x }", "moreTransactions"), ("query placeOrder { x }", "placeOrder"),
+    (None, "moreTransactions")])
+def test_nothing_but_the_two_questions_can_be_sent(text, name):
+    assert not site.is_read_question(text, name)
+
+
+def test_the_apps_own_question_is_one():
+    assert site.is_read_question(site.DETAILS_QUESTION, "getTransactionDetails")
+
+
+def test_login_and_diagnose_on_transaktionen_ask_nothing(home):
+    home.show()
+    code, said = home.run("--login")
+    assert "reads that portfolio's trade confirmations" in said and home.box.asked == []
+    home.run("--diagnose")
+    assert home.box.details_asked() == [] and home.box.downloads() == []
+    told = home.store("Diagnostics/diagnose-documents.json")["transactions"]
+    assert told["list"]["rows"] == 3 and told["list"]["total"] == 7
+    # The survey keeps the words of the page's own path, as it always has.
+    home.nothing_private("", [w for w in PRIVATE if w != "/standin/"])
+
+
+def test_a_tab_on_the_sign_in_page_is_not_read(home):
+    home.page.goto(SIGN_IN)
+    with pytest.raises(site.SessionExpired):
+        site.hear_trades(home.page)
