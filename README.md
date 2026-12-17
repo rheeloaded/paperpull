@@ -74,7 +74,7 @@ signed installer and automatic updates. Or download it free from the
 [Releases page](https://github.com/rheeloaded/paperpull/releases). Nothing
 is held back from the free build. See [Support](#support).
 
-One hundred one providers are supported today, all built on the same pattern.
+One hundred two providers are supported today, all built on the same pattern.
 Fourteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
 Hanseatic Bank, Republic Services, comdirect and AOK, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
@@ -1185,6 +1185,8 @@ found a bug and diagnosed it to the line.
 - [@dertbv](https://github.com/dertbv), three exporter and Navy Federal
   bugs, each diagnosed so exactly there was nothing to add, and the fix
   for Navy Federal Visa statements' closing date in 0.53.0 (#32).
+- [@ae-17](https://github.com/ae-17), the Santander Bank app, built and run
+  on their own mortgage, checking and savings statements.
 - [@liamrotheram](https://github.com/liamrotheram) and
   [@OberstK](https://github.com/OberstK), Amazon outside the United States.
 - [@jpfieber](https://github.com/jpfieber), who asked for eBay and became

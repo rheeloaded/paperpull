@@ -82,11 +82,15 @@ The `.gitignore` already blocks all of the following. Do not override it.
     origin. Any verification is completed by the person in the browser.
     Santander Bank presses only a mortgage statement's own link, whose
     whole words must be exactly its statement ID, a bank statement's own
-    PDF icon, and the list's next and previous page arrows. The PDF icon
-    opens a new tab at Santander's own hosts. That tab's request is
-    canceled, its address is asked for once from the statements page, with
-    no redirect followed, and the tab is closed. A PDF from any other host
-    is refused.
+    PDF icon, and the list's next and previous page arrows, and none of
+    them when it would submit a form. The PDF icon opens a new tab at
+    Santander's own hosts. That tab's first request is canceled and made
+    once from the statements page, with no redirect followed, and the tab
+    is closed. It is read only when the browser names the statements tab as
+    the one that opened it. What any other tab sends is never read, and no
+    other tab is closed. While a press is made, the statements tab and a tab
+    it opens load no page of another site, and a PDF from any other host is
+    refused.
     Republic Services presses only an invoice's own link, whose whole
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of
