@@ -876,8 +876,8 @@ class App:
         words = words_for('CHECK24', site)
         info = {"timestamp": now_iso()}
         stopped = None
+        page = self.page()
         try:
-            page = self.page()
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
             # The account holder's name is never written, even where its

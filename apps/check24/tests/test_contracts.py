@@ -673,6 +673,15 @@ def run(tmp_path, monkeypatch, page, *argv, owner="Dana Example"):
     return app
 
 
+def test_a_run_saves_through_delivery_as_it_is_signed(served, page, tmp_path, monkeypatch):
+    strict = testkit.StrictDelivery().install(monkeypatch)
+    give(served, 1, document(11))
+    run(tmp_path, monkeypatch, page, "--all", "--yes").cmd_run("all")
+    assert [call.name for call in strict.calls] == ["place"]
+    assert strict.calls[0].arguments["data"] == PDF
+    assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
+
+
 def test_a_run_files_each_kind_and_a_second_one_takes_nothing_again(served, page, tmp_path, monkeypatch):
     give(served, 1, document(11), document(12, name="Vertragsunterlagen"),
          document(13, name="Zorvex", text="Auftragsbestätigung"), document(14, name="Kreditvertrag"),
