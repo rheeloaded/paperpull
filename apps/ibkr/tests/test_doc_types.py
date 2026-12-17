@@ -163,3 +163,15 @@ def test_a_download_button_with_any_other_words_is_never_pressed(presses, monkey
 def test_a_month_that_cannot_be_read_presses_nothing(presses, monkeypatch, tmp_path):
     assert site.download_document(Page(El(text="Download PDF")), "U1234567", "Activity Statement", "t", "", tmp_path / "a.pdf", document_id_hint="") is False
     assert presses == []
+
+
+def test_record_reads_on_the_statements_page():
+    """Its address says authentication, though the page is signed in (#350)."""
+    from paperpull_core import recorder
+
+    class Page:
+        url = site.URLS["documents"]
+    rec = recorder.Recorder(Page(), is_safe_url=site.is_safe_url,
+                            signed_in_paths=site.SIGNED_IN_PATHS)
+    assert recorder.sign_in_address(Page.url) and not rec._page_at_sign_in(Page.url)
+    assert rec._page_at_sign_in(site.URLS["login"])

@@ -23,6 +23,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   yet. The `santander` app is still the German card. @ae-17, would you run
   Diagnose, then a Pilot, and attach any failure file here? Thank you.
 
+### Fixed
+
+- **Record leaves a sign-in alone when the session ends while it runs
+  (#350).** Record never starts on a page with a password field, but one
+  already running read the names of the fields a new sign-in sent. It never
+  wrote down a value. Now, as soon as a tab shows a field for a password or a
+  code, no request and no answer is read for the rest of the recording, and
+  it says to sign in first and record again. A request to a sign-in or token
+  address, one sent from such an address and one that cannot be checked are
+  left unread too, and counted. An app's own watch over the page's answers
+  reads none while Record runs. A code's field is told by how the page marks
+  or words it, so one worded in a way Record does not know may be missed.
+
 ## [0.79.0] - 2026-12-16
 
 AOK becomes an app that reads the Postfach, ready for its first try on a
