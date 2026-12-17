@@ -407,7 +407,9 @@ class App:
                     keep is None or keep(doc.date)):
                 self.discovery.data.pop(key, None)
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, finish: bool = True) -> int:
+        # With finish=False the caller downloads what was read first, and
+        # then stops for a list not read whole itself.
         listing.started(self)
         # Whether the list was read whole before this listing, as started() found it.
         whole_before = getattr(self, "_listing_before", None) is True
@@ -456,6 +458,8 @@ class App:
                                     or listing.scoped(self)):
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
+        if finish:
+            self._stop_if_cut_short()
         return n_new
 
     def _one_page_only(self) -> bool:
@@ -679,7 +683,7 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         # --max-docs takes fewer, so a first try can be one document.
         limit = self.config.get("pilot_count", 5)
         if self.args.max_docs:
@@ -725,7 +729,7 @@ class App:
 
     def cmd_run(self, mode_name: str):
         self.stats["mode"] = mode_name
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
@@ -1022,7 +1026,6 @@ def main(argv=None):
         elif args.discover:
             app.stats["mode"] = "discover"
             app.cmd_discover()
-            app._stop_if_cut_short()
         elif args.pilot:
             app.cmd_pilot()
         elif args.all:

@@ -67,9 +67,9 @@ import time
 from datetime import datetime
 from typing import List, Optional
 
-from paperpull_core import controls, intake, pressing, receipt_pdf, redirects, shared_folder
+from paperpull_core import intake, pressing, receipt_pdf, redirects, shared_folder
 from paperpull_core.closing_tabs import close_tabs, close_target
-from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
+from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE, read_plain_press
 from paperpull_core.dates import checked as _checked_date
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
@@ -504,7 +504,7 @@ def _leads_nowhere_else(href: str) -> bool:
 def _plain(control) -> bool:
     """Whether pressing `control` submits no form and follows no link off
     Santander's hosts, read from the control itself."""
-    return controls.read_plain_press(control, _leads_nowhere_else) is not None
+    return read_plain_press(control, _leads_nowhere_else) is not None
 
 
 def shows_statements(page) -> bool:
@@ -1070,14 +1070,15 @@ class _StaysOnSite:
             log.info("the statements tab's own loads are not watched (%s)", type(e).__name__)
 
     def _answer(self, event) -> None:
-        url = event["request"]["url"]
-        how, more = "Fetch.continueRequest", {}
-        # A frame in the page, a chat window say, loads what it always did.
-        if event.get("frameId") == self.frame and not is_safe_url(url):
-            self.refused.append(url)
-            how, more = "Fetch.failRequest", {"errorReason": "Aborted"}
+        url, asked = event["request"]["url"], event["requestId"]
         try:
-            self.session.send(how, {"requestId": event["requestId"], **more})
+            # A frame in the page, a chat window say, loads what it always did.
+            if event.get("frameId") == self.frame and not is_safe_url(url):
+                self.refused.append(url)
+                self.session.send("Fetch.failRequest",
+                                  {"requestId": asked, "errorReason": "Aborted"})
+            else:
+                self.session.send("Fetch.continueRequest", {"requestId": asked})
         except Exception as e:
             log.info("a load could not be answered (%s)", type(e).__name__)
 
