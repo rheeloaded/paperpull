@@ -24,6 +24,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
   that is corrected here, and have not run since. The `santander` app is
   still the German card. @ae-17, would you run a Pilot again, and attach any
   failure file here? Thank you.
+- **Scalable Capital can read trade confirmations from Transaktionen (#170,
+  thanks @MelleD).** They are never in the mailbox, so there is a new setting,
+  `read_trade_confirmations`, off by default. With it on, a run started with
+  the tab on a portfolio's Transaktionen page reads that portfolio's whole
+  list, asks for each transaction's documents by its id, and saves them. With
+  it off, or with the tab on any other page, a run reads the mailbox as
+  before. It presses nothing and asks only the two read-only questions the
+  page itself asks, the next part of the list and one transaction's details.
+  A document is filed only when it prints a day of its own transaction and
+  does not name only another security. What cannot be read is counted, and
+  the run then says it did not read the whole list. A later run asks only
+  about transactions that are new, changed, pending or under 30 days old.
+  Built from @MelleD's recordings and notes and untested on a real account.
+  @MelleD, would you turn it on, open Transaktionen, run Try the newest few
+  first, and tell us whether the PDFs are the right ones? Please attach the
+  failure file if one is written.
 - **CHECK24, each contract's documents (#290, thanks @OberstK for the
   recording and @GiuseppeGroth for the request).** The first shell is now an
   app that lists and downloads the documents of the contracts in the
@@ -42,6 +58,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Diagnose files and any failure file here? Thank you.
 
 ### Fixed
+
+- **norisbank opens Nachrichten itself, and takes only the row it chose (#294, thanks @MelleD).**
+  A signed-in norisbank tab that is on the site but not on Nachrichten is
+  sent there by its address, and the run waits for the rows to arrive and
+  hold still for three seconds before it reads them. Nothing is pressed, no
+  document is opened, and a tab that shows a sign-in page, a password field,
+  a dialog or a code prompt, or is on another site, is never moved. Where
+  the mailbox still cannot be reached the run stops as before. A tab left on
+  a sign-in page no longer counts as a second mailbox tab. The row a document
+  is downloaded from is now held as one element and read again before its
+  menu and before Herunterladen are pressed, so a list that refreshes
+  in between stops the run instead of pressing another row. Not yet tested
+  on a real account.
 
 - **Strike accepts a European account's statement CSV (#305).** Thanks to
   @OberstK for the header. A euro account's CSV names its money columns

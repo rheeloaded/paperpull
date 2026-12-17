@@ -22,6 +22,8 @@ discovery.json
 progress.json
 # Whether the last listing was read whole, and when.
 last-listing.json
+# Scalable Capital keeps one for each portfolio too (#170).
+last-listing.json.*
 kaiser-sign-in-resume.json
 kaiser-sign-in-resume.json.*
 **/.kaiser-downloads/
@@ -31,6 +33,7 @@ panel-runs.json
 plans.json
 # ING remembers which Postbox tab is the account's own here (#169).
 ing-accounts.json
+scalable-transactions.json
 # The account names known at the last whole listing, as salted digests (#280).
 account-names.json
 # The panel's own notes in an account folder, which name its accounts.

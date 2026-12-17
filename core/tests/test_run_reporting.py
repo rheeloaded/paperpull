@@ -93,6 +93,14 @@ def test_documents_left_unsaved_as_alike_are_reported_on_their_own(capsys):
     assert json.loads(capsys.readouterr().out.split(PREFIX, 1)[1])["alike"] == 0
 
 
+def test_a_run_over_one_of_the_accounts_lists_says_so_only_then(capsys):
+    """An app that never says it sends the line it always did."""
+    report_run_result({"part": 1, "new_files": []})
+    assert json.loads(capsys.readouterr().out.split(PREFIX, 1)[1])["part"] == 1
+    report_run_result({"new_files": []})
+    assert "part" not in json.loads(capsys.readouterr().out.split(PREFIX, 1)[1])
+
+
 def test_a_run_with_no_wrong_document_says_nothing_about_it(capsys):
     report_run_result({"new_files": []})
     out = capsys.readouterr().out

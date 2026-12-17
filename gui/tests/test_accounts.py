@@ -332,6 +332,27 @@ def test_documents_left_alike_leave_the_row_as_it_would_be_without_them(panel, r
     assert shown["chip"]["text"] == chip and shown["act"]["label"] == "Get new"
 
 
+@pytest.mark.parametrize("new_files, title", [(1, "1 new document saved"), (0, "Nothing new")])
+def test_a_run_over_one_list_of_the_account_is_shown_as_finished(panel, root, new_files, title):
+    """It leaves a due account due, and needs no look."""
+    mark = run_result.new_mark()
+    entry = {"action": "all", "exit_code": 0, "ended": app_module.datetime.now().isoformat(),
+             "result": run_result.parse(run_result.PREFIX + mark + " " + json.dumps({
+                 "manual_review": 0, "failed": 0, "validation_failures": 0, "new_files": new_files,
+                 "part": 1}), mark)}
+    bank = root / "Bank Statements - second"
+    (bank / "progress.json").write_text(json.dumps(_records(45)), encoding="utf-8")
+    _log(bank, entry)
+    row = _rows()[("Bank Statements", "second")]
+    assert (row["state"], row["last_outcome"]) == ("due", "")
+    o = panel.evaluate("""(result) => {
+        Object.assign(RUN, {result, code: '0', action: 'all', again: false, refused: '', saved: [],
+                            provider: 'Bank', kind: 'DOCUMENT', lines: []});
+        return runOutcome();
+    }""", entry["result"])
+    assert (o["tone"], o["title"]) == ("ok", title) and not o.get("attention")
+
+
 @pytest.mark.parametrize("saved, new_files, title, said", [
     (["2026-09-30 Bank Statement.pdf"], 1, "1 new document saved", "Finished. 2 documents"),
     ([], 0, "Nothing new", "Everything else Bank lists in these dates is already saved. 2 documents")])
@@ -1644,6 +1665,17 @@ def test_a_run_that_counts_documents_left_unsaved_settles_nothing(base, root):
     assert _rows()[("Bank Statements", "primary")]["settled"] is False
 
 
+def test_a_run_over_one_list_of_the_account_settles_nothing(base, root):
+    """A Scalable Capital run over a portfolio leaves the mailbox unopened."""
+    bank = _took_it_all(root)
+    _noted_the_day_before(bank)
+    _plan(bank, counts={"part": 1})
+    entry = _run_all(base, bank)
+    assert entry["result"]["part"] == 1 and "gaps_left" not in entry
+    assert not app_module._whole_clean_run(entry)
+    assert _rows()[("Bank Statements", "primary")]["settled"] is False
+
+
 def test_a_later_run_that_left_something_undoes_an_earlier_one(base, root):
     bank = _took_it_all(root)
     _noted_the_day_before(bank)
@@ -2151,6 +2183,11 @@ def test_a_run_that_found_nothing_new_takes_a_due_account_off_the_list(state):
     assert q["state"] == "current" and q["checked_quiet"] == _CLEAN["ended"]
 
 
+def test_a_result_with_no_word_of_a_part_is_a_check_as_before():
+    assert app_module._quieted("due", dict(_CLEAN, result=dict(_CLEAN["result"], part=0)), "", 26,
+                               now=_NOW)["state"] == "current"
+
+
 def test_a_gap_is_left_to_the_rule_that_settles_gaps():
     q = app_module._quieted("gap", _CLEAN, "", 26, now=_NOW)
     assert q["state"] == "gap" and not q["checked_quiet"]
@@ -2158,7 +2195,8 @@ def test_a_gap_is_left_to_the_rule_that_settles_gaps():
 
 @pytest.mark.parametrize("change", [{"exit_code": 1}, {"action": "pilot"}, {"closed": True}, {"scope": ["--year", "2025"]},
                                     {"redownload": True}, {"result": {"stopped": 1}}, {"result": {"failed": 2}}, {"result": None},
-                                    {"action": "resume"}, {"result": {"wrong_document": 1}}])
+                                    {"action": "resume"}, {"result": {"wrong_document": 1}},
+                                    {"result": dict(_CLEAN["result"], part=1)}])
 def test_only_a_whole_clean_run_counts_as_a_check(change):
     """A Continue reads no list of its own, so a clean one is no check, as
     the card's "checked" never counts one (#148)."""
