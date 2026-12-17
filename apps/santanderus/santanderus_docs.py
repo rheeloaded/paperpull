@@ -408,8 +408,9 @@ class App:
                 self.discovery.data.pop(key, None)
 
     def cmd_discover(self, quiet: bool = False) -> int:
-        known = listing.last(self)
         listing.started(self)
+        # Whether the list was read whole before this listing, as started() found it.
+        whole_before = getattr(self, "_listing_before", None) is True
         keep = scope.period_filter(self.args, self.config)
         docs, n_new = [], 0
         try:
@@ -451,7 +452,7 @@ class App:
         # from it call the run finished (paperpull_core.listing). One page
         # asked for by --only says nothing of the other, so it does not
         # clear the note of a run that stopped.
-        if not self._cut_short and (not self._one_page_only() or known == listing.COMPLETE
+        if not self._cut_short and (not self._one_page_only() or whole_before
                                     or listing.scoped(self)):
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
