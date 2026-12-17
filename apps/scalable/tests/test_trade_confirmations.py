@@ -140,8 +140,7 @@ def test_documents_listed_while_it_was_on_are_left_alone_once_it_is_off(home):
     home.config["read_trade_confirmations"] = False
     home.write_config()
     home.clear()
-    stop, said = home.stops("--resume")
-    assert isinstance(stop, ListNotRead) and "no run has read the mailbox yet" in said
+    code, said = home.run("--resume")
     assert home.box.requests == [] and home.filed() == []
 
 
@@ -286,8 +285,8 @@ def test_a_resume_says_what_waits_on_another_page(home):
     home.show(ORIGIN + MAILBOX)
     home.run("--discover")
     home.clear()
-    stop, said = home.stops("--resume")
-    assert home.filed() == ["M-0003"] and home.box.downloads() == []
+    code, said = home.run("--resume")
+    assert code == 0 and home.filed() == ["M-0003"] and home.box.downloads() == []
     assert "6 document(s) are listed elsewhere" in said
 
 
@@ -358,6 +357,70 @@ def test_a_resume_of_a_list_never_read_says_so(home):
     stop, said = home.stops("--resume")
     assert isinstance(stop, ListNotRead) and "no run has read the mailbox yet" in said
     assert home.box.downloads() == []
+
+
+def note(home) -> bytes:
+    path = home.out / "last-listing.json"
+    return path.read_bytes() if path.exists() else b""
+
+
+@pytest.mark.parametrize("gone", ["no browser", "another site"])
+def test_a_run_that_cannot_tell_the_open_list_changes_no_note(home, monkeypatch, gone):
+    home.box.docs = [doc("M-0003", "2031-03-03")]
+    home.show(ORIGIN + MAILBOX)
+    home.run_all()
+    before = note(home)
+    if gone == "no browser":
+        def none(self):
+            raise SystemExit("no browser")
+        monkeypatch.setattr(docs.App, "page", none)
+    else:
+        home.page.goto("about:blank")
+    for flag in ("--discover", "--pilot", "--resume"):
+        home.stops(flag)
+        assert note(home) == before
+
+
+def test_a_trade_run_leaves_the_mailboxs_note_as_it_is_byte_for_byte(home):
+    """A scoped mailbox listing that stopped after a whole one among them."""
+    home.out.mkdir(exist_ok=True)
+    kept = b'{"complete": false, "at": "2026-01-02T03:04:05", "before": true, "scoped": true}'
+    (home.out / "last-listing.json").write_bytes(kept)
+    home.show()
+    assert home.run_all()[0] == 0 and home.listed_whole()
+    assert note(home) == kept
+
+
+def test_a_resume_with_nothing_listed_goes_by_the_open_lists_own_note(home):
+    home.box.docs = [doc("M-0003", "2031-03-03", read=False)]
+    home.show(ORIGIN + MAILBOX)
+    home.run_all()
+    home.show()
+    stop, said = home.stops("--resume")
+    assert isinstance(stop, ListNotRead)
+    assert "no run has read this portfolio's transactions yet" in " ".join(said.split())
+
+
+def test_a_resume_of_the_mailbox_does_not_go_by_an_empty_portfolios_note(home):
+    home.box.trades = [trade("T-0004", "2023-03-04", [], kind="cash")]
+    home.show()
+    home.run_all()
+    home.show(ORIGIN + MAILBOX)
+    stop, said = home.stops("--resume")
+    assert isinstance(stop, ListNotRead) and "no run has read the mailbox yet" in said
+
+
+def test_max_docs_counts_the_open_portfolios_documents_only(home):
+    mine = home.box.trades
+    home.show()
+    home.run("--discover")
+    home.box.trades = [trade("T-0011", "2024-03-07", [("D-0011", LABEL)])]
+    home.show(TRADES_URL.replace(PORTFOLIO, SECOND_PORTFOLIO))
+    home.run("--discover")
+    home.box.trades = mine
+    home.show()
+    home.run("--resume", "--max-docs", "1")
+    assert home.filed() == ["D-0007"]
 
 
 # -- what is pending, and what cannot be read -----------------------------------------
@@ -593,6 +656,34 @@ def test_a_list_answered_with_slow_down_stops_and_says_so(home):
     assert "asked for fewer requests" in said and home.box.details_asked() == []
 
 
+def test_slow_down_in_answer_to_the_pages_own_hover_stops_the_run(home):
+    home.box.hover = True
+    for n in range(1, 8):
+        home.box.details_status["T-000%d" % n] = 429
+    home.show()
+    home.box.sent = []
+    stop, said = home.stops("--all", "--yes")
+    assert "asked for fewer requests" in said
+    assert home.box.sent and all("x-standin" in h for h in home.box.sent)
+
+
+def test_slow_down_to_one_of_two_first_lists_stops_the_run(home):
+    home.page.add_init_script("""addEventListener("DOMContentLoaded", () => fetch("/broker/api/data",
+      {method: "POST", body: JSON.stringify([{operationName: "moreTransactions",
+        query: "query moreTransactions { account { id } }", variables: {personId: "x",
+        portfolioId: new URLSearchParams(location.search).get("portfolioId"),
+        input: {pageSize: 99}}}])}))""")
+    real = home.box.list_item
+
+    def one_slow(variables):
+        home.box.list_status = 429 if variables["input"]["pageSize"] == 99 else None
+        return real(variables)
+    home.box.list_item = one_slow
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert "asked for fewer requests" in said and home.box.details_asked() == []
+
+
 def test_only_the_named_headers_go_with_a_question_and_none_is_written(home):
     home.show()
     home.box.sent = []
@@ -659,6 +750,26 @@ def test_a_day_moved_out_of_the_dates_asked_for_is_not_filed_by_the_old_one(home
     assert home.filed() == ["D-0007"]
 
 
+def test_a_resume_files_by_the_day_the_transaction_has_now(home):
+    home.show()
+    home.run("--discover")
+    home.box.trades[0]["day"] = "2024-01-02"
+    code, said = home.run("--resume")
+    assert code == 0 and home.filed() == ALL
+    kept = home.store("progress.json")["id:tx:T-0007:D-0007"]
+    assert kept["date"] == "2024-01-02" and kept["pdf_filename"].startswith("2024-01-02")
+    assert home.store("discovery.json")["id:tx:T-0007:D-0007"]["date"] == "2024-01-02"
+
+
+def test_a_resume_weighs_the_dates_asked_for_by_the_day_it_has_now(home):
+    home.show()
+    home.run("--discover")
+    home.box.trades[0]["day"] = "2024-01-02"
+    code, said = home.run("--resume", "--start-date", "2023-03-06", "--end-date", "2023-12-31")
+    assert code == 0 and home.filed() == ["D-0006", "D-0066"]
+    assert "D-0007" not in home.box.downloads() and "outside the dates asked for" in said
+
+
 def test_a_saved_document_keeps_its_day_and_its_file(home):
     home.show()
     home.run_all()
@@ -690,6 +801,46 @@ def test_a_pdf_naming_another_security_is_never_filed(home):
     assert code == 1 and "D-0007" not in home.filed() and len(home.in_review()) == 1
     assert "names another security than its transaction" in said
     home.nothing_private(said, PRIVATE)
+
+
+def test_a_pdf_naming_another_security_is_asked_for_again_until_it_is_right(home):
+    wrong = (200, "application/pdf", trade_pdf("D-0007", "2023-03-07", OTHER_ISIN), {})
+    home.box.files["D-0007"] = wrong
+    home.show()
+    home.run_all()
+    for _ in range(2):
+        home.clear()
+        code, said = home.run_all()
+        assert code == 1 and home.box.downloads() == ["D-0007"]
+        assert len(home.in_review()) == 1
+    home.box.files = {}
+    home.clear()
+    assert home.run_all()[0] == 0 and home.filed() == ALL
+    kept = home.store("progress.json")["id:tx:T-0007:D-0007"]
+    assert kept["state"] == "Completed" and "Manual Review" not in kept["pdf_path"]
+    home.clear()
+    assert home.run_all()[0] == 0 and home.box.downloads() == []
+
+
+@pytest.mark.parametrize("url", ["", "https://evil.example/x.pdf?id=D-0007"])
+def test_a_known_document_with_no_address_to_use_is_not_read_and_never_gone(home, url):
+    home.show()
+    home.run("--discover")
+    assert home.listed_whole()
+    home.box.trades[0]["docs"] = [("D-0007", LABEL, url)]
+    stop, said = home.stops("--resume")
+    assert isinstance(stop, ListNotRead) and not home.listed_whole()
+    assert "no longer names this document" not in said
+    assert '"not_read": 1' in home.failure()
+    assert home.filed() == [d for d in ALL if d != "D-0007"]
+
+
+def test_a_document_its_transaction_no_longer_names_is_gone(home):
+    home.show()
+    home.run("--discover")
+    home.box.trades[0]["docs"] = []
+    code, said = home.run("--resume")
+    assert code == 0 and "no longer names this document" in said and home.listed_whole()
 
 
 def test_a_pdf_may_print_any_day_of_its_transactions_history(home):

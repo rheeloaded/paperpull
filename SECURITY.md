@@ -181,9 +181,10 @@ The `.gitignore` already blocks all of the following. Do not override it.
     followed. The headers' values stay in memory for the run, go to the
     tab's own host alone, and are never written or logged. A failure file
     says which of the five were there and how many others, and nothing of
-    what they held. Every question and every file is given up at a deadline.
-    The ids, days and labels of transactions already read are kept in
-    `scalable-transactions.json` in the output folder, with no address.
+    what they held. Every question and every confirmation's file is given up
+    at a deadline. The ids, days and labels of transactions already read are
+    kept in `scalable-transactions.json` in the output folder, with no
+    address.
     Diagnose on that page reloads it and passes the pointer over a few rows
     too, which can make the page ask for a row's details itself, and asks
     nothing of its own.

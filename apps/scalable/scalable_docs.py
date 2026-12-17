@@ -46,7 +46,6 @@ from paperpull_core.run_reporting import (ListNotRead, NEW_LIST_NOTE, NOTHING_OP
                                           not_signed_in, report_run_result)
 
 import argparse
-import json
 import logging
 import random
 import re
@@ -64,7 +63,7 @@ from paperpull_core.models import State
 from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, FALLBACK_SUMMARY, JsonStore, Paths,
                      SECURITIES,
-                     atomic_write_json, atomic_write_text, build_pdf_filename, load_config,
+                     atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
@@ -321,7 +320,7 @@ class App:
         the page did something this app does not know, and stop the run as
         one that stopped, never as a clean run that found nothing."""
         self.progress.save(backup=True)
-        if self._reading == site.TRADES:
+        if self._list_ref:
             lines = self._trades_stop_lines(step, e)
         elif isinstance(e, site.NotThere):
             # The reason is one of scalable_site's own fixed phrases.
@@ -377,7 +376,7 @@ class App:
         hear the same mailbox for its first document and stop again (#124),
         and the run leaves as one whose list did not end whole, which only a
         run that lists carries on from (listing.read_again_stopped)."""
-        if self._reading == site.TRADES:
+        if self._list_ref:
             print()
             for line in textwrap.wrap(" ".join(
                     self._trades_stop_lines("read the transactions again", e)), width=72):
@@ -562,12 +561,12 @@ class App:
         #
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
-        listing.started(self)
+        if self._on_its_list():
+            listing.started(self)
         page = self.page()
         n_new = 0
-        trades = self.reads_trades and site.on_transactions(page)
+        trades = bool(self._list_ref)
         if trades:
-            self._put_back_the_mailboxs_note()
             n_new += self._list_transactions(page, newest)
         else:
             if not site.on_mailbox(page):
@@ -616,27 +615,23 @@ class App:
 
     # -- a portfolio's transactions (#170) -----------------------------------
 
-    def _use_the_portfolios_note(self, ref: str) -> None:
-        """Note how this portfolio's list ends in a note of its own, beside
-        the mailbox's last-listing.json, so that neither list ever says the
-        other was read or was not (paperpull_core.listing)."""
-        self.paths.last_listing = self.paths.root / (PORTFOLIO_NOTE % ref)
-
-    def _put_back_the_mailboxs_note(self) -> None:
-        """The run noted the mailbox's list as begun before it could see which
-        page the tab shows. On a portfolio it never reads the mailbox, so
-        what the note said before is put back."""
-        before = getattr(self, "_listing_before", "")
-        path = self.paths.last_listing
-        try:
-            if isinstance(before, bool):
-                note = json.loads(path.read_text(encoding="utf-8"))
-                atomic_write_json(path, {"complete": before, "at": now_iso(),
-                                         listing.WHOLE_AT: listing.whole_at(note)})
-            elif before is None:
-                path.unlink(missing_ok=True)
-        except (OSError, ValueError) as e:
-            log.info("could not put back the mailbox's note: %s", type(e).__name__)
+    def _on_its_list(self) -> bool:
+        """Find out which list the open tab shows, before anything is noted,
+        so that a run touches that list's note and documents and no other's.
+        The mailbox's is last-listing.json, and each portfolio has one of its
+        own beside it. A tab that shows neither stops the run with every note
+        as it was. With read_trade_confirmations off the mailbox is the only
+        list, and the tab is not looked at here."""
+        if self.reads_trades:
+            page = self.page()
+            self.check_session(page)
+            if not site.is_safe_url(page.url or ""):
+                self.stop_with("find the open list",
+                               site.NotThere("no page of Scalable Capital is open in it"))
+            self._list_ref = site.listed_portfolio(page)[1]
+            if self._list_ref:
+                self.paths.last_listing = self.paths.root / (PORTFOLIO_NOTE % self._list_ref)
+        return True
 
     def _new_days(self, rows: List[dict], ref: str) -> None:
         """Give each listed document not saved yet the day its transaction
@@ -690,15 +685,14 @@ class App:
         earlier run kept. What could not be read is counted, the rest is
         taken, and the run ends as one that did not read the whole list
         (_stop_if_not_whole). `newest` stops it once that many are listed."""
-        self._reading = site.TRADES
-        account, ref = site.listed_portfolio(page)
-        self._use_the_portfolios_note(ref)
-        listing.started(self)
-        self.check_session(page)
+        ref = self._list_ref
         n_new = listed = asked = unread = partly = pending = out = 0
         early = gave_up = False
         try:
             rows, whole = site.list_trades(page, pause=lambda: self._delay(QUESTION_PAUSE))
+            account, shown = site.listed_portfolio(page)
+            if shown != ref:
+                raise site.NotThere("the tab shows another portfolio now")
             print("The portfolio lists %d transaction(s). Each one's documents are asked for in "
                   "turn." % len(rows), flush=True)
             # One that could not be read before is asked about after all the
@@ -751,7 +745,6 @@ class App:
         finally:
             self.transactions.save()
             self.discovery.save()
-        self._listed_account, self._listed_account_ref = account, ref
         self._not_whole = not whole or bool(unread or partly)
         self._cut_short = self._not_whole or early
         self._said = {"asked": asked, "listed": listed, "out": out, "pending": pending,
@@ -806,18 +799,21 @@ class App:
 
     _listed_account = None
     _listed_account_ref = ""
-    # scalable_site.TRADES while this run reads a portfolio's transactions.
-    _reading = ""
+    # The ref of the portfolio whose list this run reads, "" for the mailbox.
+    _list_ref = ""
     # Whether something on the list of transactions could not be read.
     _not_whole = False
     # Whether the transactions were left before their end, by a Pilot or by
     # something not read.
     _cut_short = False
 
+    def _of_this_list(self, doc: Document) -> bool:
+        """Whether a document is of the list this run reads."""
+        return (doc.account_ref if doc.source == site.TRADES else "") == self._list_ref
+
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
-        docs = [d for d in docs if self._in_scope(d) and (self.reads_trades
-                                                          or d.source != site.TRADES)]
+        docs = [d for d in docs if self._in_scope(d) and self._of_this_list(d)]
         if self._listed_account is not None:
             # The account the mailbox showed on this run's own reading. Another
             # account's documents wait for a run that lists that account.
@@ -856,8 +852,9 @@ class App:
                      State.NO_RECEIPT_AVAILABLE.value, State.CANCELED.value):
             return True
         # a review copy counts only if its PDF is still present and valid,
-        # a quarantined / failed one should be retried.
-        if state == State.NEEDS_MANUAL_REVIEW.value:
+        # a quarantined / failed one should be retried, and so is one that
+        # names another security, which Scalable may put right.
+        if state == State.NEEDS_MANUAL_REVIEW.value and not rec.get("wrong_security"):
             p = rec.get("pdf_path", "")
             return receipt_pdf.copy_still_valid(p, self.config["min_pdf_bytes"])
         return False
@@ -946,6 +943,10 @@ class App:
     _NOT_SAVED_TRADE = {
         site.GONE: ("Its transaction no longer names this document, so nothing was asked for",
                     False),
+        site.OUT_OF_DATES: ("Its transaction's day is now outside the dates asked for, so nothing "
+                            "was asked for", False),
+        site.NOT_READ: ("Its transaction's answer could not be read, or gives no address this app "
+                        "takes, so nothing was asked for", True),
         site.OTHER_ACCOUNT: ("The tab shows another portfolio now, so this document waits for a "
                              "run on its own", False),
         site.OFF_HOST: ("The document's file is not on Scalable's own download address, so "
@@ -962,7 +963,7 @@ class App:
 
     def _list_extra(self) -> dict:
         """The counts of the list this run reads, for a failure file."""
-        return (site.trade_counts() if self._reading == site.TRADES
+        return (site.trade_counts() if self._list_ref
                 else {"mailbox": site.last_counts()})
 
     def refusals_stop(self) -> None:
@@ -983,7 +984,7 @@ class App:
                 "for every document. Please attach a recording of you opening one PDF from "
                 "the mailbox to issue #170, with the failure file above. Everything saved "
                 "so far is kept.")
-        if self._reading == site.TRADES:
+        if self._list_ref:
             text = ("Three trade confirmations in a row were refused while the transactions "
                     "still read, so the run stopped here. The failure file above says how, as "
                     "counts. Please attach it to issue #170. Everything saved so far is kept.")
@@ -999,6 +1000,7 @@ class App:
         saved, and an unread document is never asked for."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
+        listed_day = doc.date
         # The last of the document id, used only if the name is taken.
         out_path = unique_path(folder, filename, self.config["max_path_length"],
                                distinguisher=(doc.document_id or "")[-6:])
@@ -1006,9 +1008,9 @@ class App:
             self.stats["duplicate_filenames"] += 1
         try:
             if doc.source == site.TRADES:
-                self._reading = site.TRADES
                 got = site.trade_document_bytes(
                     page, transaction_id=doc.transaction_id, account_ref=doc.account_ref,
+                    wanted=lambda day: self._wanted_on(doc, day),
                     document_id=doc.document_id[len("tx:%s:" % doc.transaction_id):])
             else:
                 got = site.document_bytes(page, document_id=doc.document_id, date=doc.date,
@@ -1026,6 +1028,11 @@ class App:
             if doc.source == site.TRADES:
                 note, failed = self._NOT_SAVED_TRADE.get(got.outcome, (note, failed))
             print("  %s." % note)
+            if got.outcome == site.NOT_READ:
+                # What its transaction holds is not known, so the list is
+                # not whole, whatever an earlier reading said.
+                self._not_whole = True
+                listing.started(self)
             if not failed:
                 # Left as it was listed, for the run that can take it.
                 self.stats["waiting"] = self.stats.get("waiting", 0) + 1
@@ -1040,6 +1047,11 @@ class App:
             if self._refused_in_a_row >= self.REFUSED_IN_A_ROW:
                 self.refusals_stop()
             return
+        # Its transaction had a new day (_wanted_on), which names the file.
+        if doc.date != listed_day:
+            filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
+            out_path = unique_path(folder, filename, self.config["max_path_length"],
+                                   distinguisher=(doc.document_id or "")[-6:])
         # The day the mailbox lists it for has to be printed in it, day
         # first, or the day the same moment was in UTC when the row gives a
         # time near midnight (scalable_site.row_days). Anything else is
@@ -1100,6 +1112,15 @@ class App:
             self.stats["other"] += 1
         print(f"  Saved: {out_path.name}")
 
+    def _wanted_on(self, doc: Document, day: str) -> bool:
+        """Whether a document is still in the dates asked for on the day its
+        transaction has now, which one not saved yet takes, in its record and
+        its file's name."""
+        if day and day != doc.date and not self._saved_before(doc.key):
+            doc.date = day
+            self.discovery.update(doc.key, {"date": day})
+        return self._in_scope(doc)
+
     def _to_review(self, doc: Document, data: bytes, filename: str, day: str,
                    report: Optional[dict] = None) -> None:
         """Keep a document whose text does not print its own day for a person
@@ -1115,15 +1136,23 @@ class App:
                else "The document does not print the day the mailbox lists it for")
         strict = bool(self.config.get("refuse_wrong_documents", False))
         wrong = day in (site.NOT_ITS_DAY, site.NOT_ITS_SECURITY)
-        if not (strict and wrong):
+        doc.wrong_security = day == site.NOT_ITS_SECURITY
+        kept_before = (self.progress.get(doc.key) or {}) if doc.wrong_security else {}
+        again = bool(kept_before.get("wrong_security") and receipt_pdf.copy_still_valid(
+            kept_before.get("pdf_path", ""), self.config["min_pdf_bytes"]))
+        if again:
+            # Wrong again on a later run. The copy kept then is enough.
+            doc.pdf_path, doc.pdf_filename = kept_before["pdf_path"], kept_before["pdf_filename"]
+        elif not (strict and wrong):
             review = unique_path(self.paths.manual_review, filename,
                                  self.config["max_path_length"])
             kept = delivery.place(data, review, journal=self.journal, strict=False)
             if kept.ok:
                 doc.pdf_path, doc.pdf_filename = str(review), review.name
         self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
-        self._write_row(doc, "Not its security" if day == site.NOT_ITS_SECURITY
-                        else "Day not checked", "Needs Manual Review")
+        if not again:
+            self._write_row(doc, "Not its security" if doc.wrong_security
+                            else "Day not checked", "Needs Manual Review")
         self.stats["manual_review"] += 1
         if wrong:
             self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
@@ -1244,56 +1273,37 @@ class App:
         # as a run that stopped (paperpull_core.listing). Each document is
         # still asked for only while the mailbox, heard again for it, says
         # it is read.
+        if self.reads_trades:
+            self._on_its_list()
+            self._say_elsewhere()
+            if not listing.last(self):
+                # The shared Resume weighs the other lists' documents too.
+                run = listing._whole_run(self)
+                print("Nothing to continue here, since no run has read %s yet. Run"
+                      % ("this portfolio's transactions" if self._list_ref else "the mailbox"))
+                print("%s, which read the list first." % run)
+                raise ListNotRead(run)
         docs = [d for d in self._select() if not self._already_done(d)]
-        if self.reads_trades and self.discovery.data and not self.args.dry_run:
-            return self._resume_the_tabs_list(docs)
-        self._stop_if_never_read("")
         listing.resume(self, docs, self._resume_from_the_mailbox)
 
-    def _stop_if_never_read(self, ref: str) -> None:
-        """Stop a Resume of a list no run has read, the mailbox's or the
-        portfolio's of this ref, when only another list's documents are
-        known. The shared Resume would call it complete."""
-        known = [v for v in self.discovery.data.values() if isinstance(v, dict)]
-        of_this = [v for v in known if (v.get("account_ref") == ref if ref
-                                        else v.get("source") != site.TRADES)]
-        if known and not of_this and not listing.last(self):
-            run = listing._whole_run(self)
-            print("Nothing to continue here, since no run has read %s yet. Run"
-                  % ("this portfolio's transactions" if ref else "the mailbox"))
-            print("%s, which read the list first." % run)
-            raise ListNotRead(run)
-
-    def _resume_the_tabs_list(self, left: List[Document]) -> None:
-        """A Resume with read_trade_confirmations on carries on with the list
-        the tab shows, its portfolio's on a Transaktionen page and the
-        mailbox's on any other, by that list's own note, and says first what
-        is left for another tab."""
-        page = self._on_its_site()
-        ref = site.listed_portfolio(page)[1]
-        if ref:
-            self._reading = site.TRADES
-            self._use_the_portfolios_note(ref)
-        mine = [d for d in left if (d.source == site.TRADES and d.account_ref == ref if ref
-                                    else d.source != site.TRADES)]
-        others = len(left) - len(mine)
+    def _say_elsewhere(self) -> None:
+        """Say how many documents wait in the lists the tab does not show."""
+        others = [d for d in map(Document.from_dict, self.discovery.data.values())
+                  if not self._of_this_list(d) and self._in_scope(d) and not self._already_done(d)]
         if others:
             for line in textwrap.wrap(
                     "%d document(s) are listed elsewhere, in the mailbox or another portfolio's "
                     "Transaktionen page. Open that page in the same window, and the next Resume "
-                    "takes them." % others, width=72):
+                    "takes them." % len(others), width=72):
                 print(line)
-        self._stop_if_never_read(ref)
-        listing.resume(self, mine, self.process if ref else self._resume_from_the_mailbox)
-        if others:
-            raise SystemExit(0)
 
     def _resume_from_the_mailbox(self, left: List[Document]) -> None:
         """A Resume with documents left hears the mailbox once at its start,
         reaching it from another signed-in page of the site as a Discover
         does, and the first document takes that list. Every later hear stays
-        where the tab is (scalable_site.hear)."""
-        if not self.args.dry_run:
+        where the tab is (scalable_site.hear). A portfolio's transactions are
+        asked about one by one, so nothing is heard for them first."""
+        if not self.args.dry_run and not self._list_ref:
             page = self._on_its_site()
             if not site.on_mailbox(page):
                 self.check_session(page)

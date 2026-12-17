@@ -143,33 +143,37 @@ asked about again, delete `scalable-transactions.json` and do a full run.
 What is saved already is not downloaded again.
 
 The mailbox and each portfolio keep a note of their own of whether the whole
-list was read, so a Resume goes by the page your tab shows. A document not
-saved yet takes the new day when its transaction's day changes. One already
-saved stays as it is.
+list was read. A run looks at which page your tab shows before it does
+anything else, and then touches that list alone. A Resume carries on with it
+and only says how many documents wait in the others. A document not saved
+yet takes the new day when its transaction's day changes. One already saved
+stays as it is.
 
 **What it files.** A document is asked for only at the address this run was
 given for its own transaction, only under `/broker/api/download/` on the
 page's own host, with no redirect followed. It is filed only when it prints
 a day of its transaction, the day the list gives or one from the
 transaction's history, and it goes to Manual Review when it names only
-another security (ISIN) than its transaction's. If Scalable itself gave the
-PDF of another trade in the same security on the same day, nothing here
-would show it. It goes with the securities documents, unless its name says
-it is a tax document. Each is noted for its portfolio, as "Portfolio" and
-the last four characters of the portfolio's id, which `{account}` and
-`account_aliases` use as they do an account's tag. A pending transaction is
-left for a later run. Cash movements are asked about like any other, since
-some have a document.
+another security (ISIN) than its transaction's. One kept there for that is
+asked for again on each later run, until Scalable gives the right one. If
+Scalable itself gave the PDF of another trade in the same security on the
+same day, nothing here would show it. It goes with the securities documents,
+unless its name says it is a tax document. Each is noted for its portfolio,
+as "Portfolio" and the last four characters of the portfolio's id, which
+`{account}` and `account_aliases` use as they do an account's tag. A pending
+transaction is left for a later run. Cash movements are asked about like any
+other, since some have a document.
 
 **When something cannot be read.** It is counted, the rest is saved, and the
 run ends by saying it did not read the whole list, with a failure file of
 counts and fixed words. After three in a row that cannot be read, no more
 are asked about in that run, and the next run leaves those for last. A
 question or a file with no whole answer in time, 30 seconds for a question
-and 60 for a file, counts as not read. A request from Scalable to slow down
-stops the run at once, whether it answers a question or a file. A filter or
-a search on the list stops it too and asks you to clear it, since a filtered
-list is not the whole one.
+and 60 for a file, counts as not read. So does a document whose transaction
+gives no address for it that the app takes. A request from Scalable to slow
+down stops the run at once, whether it answers the app or the page itself. A
+filter or a search on the list stops it too and asks you to clear it, since
+a filtered list is not the whole one.
 
 **Not yet known.** Whether Scalable answers these questions when the app asks
 them, whether a download is sent on to another address, which day a

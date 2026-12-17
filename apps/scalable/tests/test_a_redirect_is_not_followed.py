@@ -40,6 +40,8 @@ class Recorder(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
             self.stuck.wait(8)
             return
+        if self.path.split("?")[0] == self.plan.get("slow"):
+            time.sleep(1.2)
         host = (self.headers.get("Host") or "").split(":")[0]
         self.log.append((host, self.path.split("?")[0]))
         where = self.plan.get(self.path.split("?")[0])
@@ -115,7 +117,8 @@ def test_a_file_sent_elsewhere_is_never_followed_and_says_where_in_a_word(real, 
     real.goto(TRADES_URL)
     Recorder.log.clear()
     Recorder.plan[DOWNLOAD + "a.pdf"] = where
-    site._heard["details"] = {"T-0001": {"pending": False, "days": [], "isin": "", "documents": [
+    site._heard["details"] = {"T-0001": {"pending": False, "date": "", "days": [], "isin": "",
+                                        "whole": True, "documents": [
         {"id": "D-0001", "label": "", "path": DOWNLOAD + "a.pdf?id=1"}]}}
     monkeypatch.setattr(site, "_hear_again", lambda page: [{}])
     got = site.trade_document_bytes(real, transaction_id="T-0001", document_id="D-0001",
@@ -137,6 +140,14 @@ def test_a_body_that_never_ends_is_given_up_at_the_deadline(real, monkeypatch):
     with pytest.raises(site.ListStopped) as stop:
         site._ask(real, trades, site.DETAILS_OPERATION, site.DETAILS_QUESTION, {})
     assert "in time" in str(stop.value)
-    assert site._ask_file(real, "https://de.scalable.capital" + file)["timeout"] is True
+    assert site._ask_file(real, "https://de.scalable.capital" + file, site.FILE_MS)["timeout"] is True
     assert time.monotonic() - began < 5
     assert site.trade_counts()["details"] == {"timeout": 1}
+
+
+def test_a_mailbox_document_has_no_deadline_of_ours(real, monkeypatch):
+    monkeypatch.setattr(site, "FILE_MS", 300)
+    real.goto(TRADES_URL)
+    Recorder.plan["slow"] = "/broker/api/mailbox.pdf"
+    got = site._ask_file(real, "https://de.scalable.capital/broker/api/mailbox.pdf")
+    assert got["status"] == 200 and not got.get("timeout") and got["b64"]
