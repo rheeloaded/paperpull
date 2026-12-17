@@ -1196,8 +1196,10 @@ class App:
                 self._say_session_ended(doc)
                 raise
         # A capture that failed must not leave a convincing empty file behind.
-        if out_path.exists() and (out_path.stat().st_size == 0
-                                  or out_path.read_bytes()[:5] != b"%PDF-"):
+        # The core's delivery leaves none, so for a business statement a file
+        # there is one somebody else put there meanwhile (#333).
+        if ref is None and out_path.exists() and (out_path.stat().st_size == 0
+                                                  or out_path.read_bytes()[:5] != b"%PDF-"):
             out_path.unlink()
             saved = False
         if not saved and ref is None and site.statement_key(doc.date, doc.href, doc.title):
