@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_santanderus import (Shared, browser, opened, page_html, pdf_of, quick, run,  # noqa: E402,F401
                               site)
 import santanderus_docs as docs  # noqa: E402
-from paperpull_core import failure, pressing  # noqa: E402
+from paperpull_core import delivery, failure, intake, pressing, testkit  # noqa: E402
 from paperpull_core.run_reporting import ListNotRead  # noqa: E402
 from paperpull_core.words import shape_tree, words_for  # noqa: E402
 
@@ -760,6 +760,7 @@ PDF_FORM = {name: "made-up" for name in (
     "dse_processorState", "dse_processorId", "dse_nextEventName", "dse_threadId", "dse_errorPage",
     "datosDocumento.existeDocumento", "datosDocumento.mostrarDoc", "datosInternos.mostrarTextoPlano")}
 STEPS = ["the operation of the form is about money", "the next step of the form is about money"]
+SETS = [said.replace("money", "settings") for said in STEPS]
 
 
 def without(*names):
@@ -775,7 +776,10 @@ def without(*names):
     (dict(PDF_FORM, dse_applicationName2="x"), "the press would send a form to an action"),
     (without("dse_operationName", "dse_nextEventName"), "the press would send a form to an action"),
     (dict(PDF_FORM, dse_operationName="internalTransferOp"), STEPS[0]),
-    (dict(PDF_FORM, dse_nextEventName="doBillPay"), STEPS[1])])
+    (dict(PDF_FORM, dse_nextEventName="doBillPay"), STEPS[1]),
+    (dict(PDF_FORM, dse_operationName="viewStatementDetailPdf", dse_nextEventName="confirm"), ""),
+    (dict(PDF_FORM, dse_operationName="updateDeliveryPreferences", dse_nextEventName="confirm"), SETS[0]),
+    (dict(PDF_FORM, dse_nextEventName="saveSettings"), SETS[1])])
 @pytest.mark.parametrize("kind", ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"])
 def test_the_form_of_the_pdf_icon_goes_through_and_no_other_like_it(
         opened, tmp_path, caplog, fields, refused, kind):
@@ -796,7 +800,15 @@ def test_the_form_of_the_pdf_icon_goes_through_and_no_other_like_it(
     assert stop.reason == refused
     assert not [s for s in page.context.sent if s[0] == "POST"]
     told = caplog.text + json.dumps(stop.facts) + " ".join(stop.lines)
-    assert "Transfer" not in told and "BillPay" not in told and "made-up" not in told
+    assert not re.search("Transfer|BillPay|Delivery|Settings|made-up", told)
+
+
+def test_a_form_too_large_to_read_is_not_sent(opened, tmp_path, monkeypatch):
+    page = opened(bank_html(statements(2)))
+    page.evaluate("() => { window.deliver = () => { %s }; }" % (SENT % "/once/post/0"))
+    monkeypatch.setattr(intake, "DOCUMENT_BYTES", 4)
+    assert press_the_first(page, tmp_path / "s.pdf").reason == "what the press would send could not be read"
+    assert not [s for s in page.context.sent if s[0] == "POST"]
 
 
 def test_a_tab_the_page_opens_before_the_press_is_not_the_statements(opened, tmp_path, monkeypatch):
@@ -873,9 +885,9 @@ def test_no_tab_waits_while_the_pdf_is_asked_for_and_written(opened, tmp_path, m
     page, held = opened(bank_html(statements(2))), []
     page.evaluate("f => { window.deliver = eval(f); }", WAYS["an address in a new tab"])
     shared, ask, write = (page.context.browser.new_browser_cdp_session(), site._ask,
-                          site.shared_folder.write_bytes)
+                          site.delivery.place)
     monkeypatch.setattr(site, "_ask", lambda *a: held.append(shared.app) or ask(*a))
-    monkeypatch.setattr(site.shared_folder, "write_bytes",
+    monkeypatch.setattr(site.delivery, "place",
                         lambda *a: held.append(shared.app) or write(*a))
     assert site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
                                   listed_account=ACCOUNT)
@@ -977,6 +989,72 @@ FILES = {
                 " a.href = URL.createObjectURL(b); a.download = 's.pdf';"
                 " HTMLAnchorElement.prototype.click.call(a); });",
 }
+
+
+LISTS = {"mortgage": (lambda: page_html(rows=[("E-Statement", "900000002", "Oct 31, 2026")]), "2026-10-31"),
+         "bank": (lambda: bank_html(statements(1)), "2026-12-01")}
+
+
+def comes_meanwhile(monkeypatch, then):
+    """`then` runs while a statement's PDF is on its way, whichever list."""
+    for where, name in ((site, "_ask"), (intake, "save_download_as")):
+        def late(*a, real=getattr(where, name), **kw):
+            then()
+            return real(*a, **kw)
+        monkeypatch.setattr(where, name, late)
+
+
+@pytest.mark.parametrize("which", LISTS)
+def test_a_statement_is_not_saved_over_a_file_that_came_meanwhile(opened, run, monkeypatch, capsys, which):
+    html, date = LISTS[which]
+    page, theirs = opened(html()), b"a file a sync client put here"
+    if which == "bank":
+        page.evaluate("f => { window.deliver = eval(f); }", WAYS["an address in a new tab"])
+    with monkeypatch.context() as meanwhile:
+        def put():
+            folder = run.out / "Statements"
+            folder.mkdir(parents=True, exist_ok=True)
+            names.append(docs.build_pdf_filename(date, taken[0].summary, "", record=taken[0]))
+            (folder / names[0]).write_bytes(theirs)
+        names, taken, one = [], [], docs.App.download_one
+        meanwhile.setattr(docs.App, "download_one",
+                          lambda self, page, doc, name: taken.append(doc) or one(self, page, doc, name))
+        comes_meanwhile(meanwhile, put)
+        run(page, "--all")
+    assert "The next run tries it again" in capsys.readouterr().out
+    assert [(p.name, p.read_bytes()) for p in (run.out / "Statements").iterdir()] == [(names[0], theirs)]
+    assert not list((run.out / "Manual Review").iterdir())
+    assert taken[0].state == docs.State.FAILED.value and not taken[0].downloaded_ok
+    told = next(run.out.rglob("failure-*.json")).read_text(encoding="utf-8")
+    assert "the document could not be saved" in told and delivery.NOT_PLACED in told
+    # The next run asks again and takes a free name.
+    page = opened(html())
+    if which == "bank":
+        page.evaluate("f => { window.deliver = eval(f); }", WAYS["an address in a new tab"])
+    assert run(page, "--all") == 0
+    saved = {p.name: p.read_bytes() for p in (run.out / "Statements").iterdir()}
+    assert len(saved) == 2 and saved.pop(names[0]) == theirs
+    assert all(data.startswith(b"%PDF") for data in saved.values())
+
+
+@pytest.mark.parametrize("which", LISTS)
+@pytest.mark.parametrize("outcome", [delivery.SAVED, delivery.NOT_PLACED])
+def test_a_run_saves_through_delivery_as_it_is_signed(opened, run, monkeypatch, which, outcome):
+    strict = testkit.StrictDelivery(outcome).install(monkeypatch)
+    page = opened(LISTS[which][0]())
+    if which == "bank":
+        page.evaluate("f => { window.deliver = eval(f); }", WAYS["an address in a new tab"])
+    run(page, "--all")
+    assert [call.name for call in strict.calls] == ["place"]
+    assert strict.calls[0].arguments["data"].startswith(b"%PDF")
+    assert len(list(run.out.rglob("*.pdf"))) == (outcome == delivery.SAVED)
+
+
+def test_the_start_of_a_pdf_is_not_saved_as_the_mortgage_statement(opened, run, monkeypatch):
+    read = intake.read_file
+    monkeypatch.setattr(intake, "read_file", lambda *a, **kw: read(*a, **kw)[:40])
+    run(opened(LISTS["mortgage"][0]()), "--all")
+    assert not list(run.out.rglob("*.pdf"))
 
 
 def press_a_mortgage(real, out, first, then):

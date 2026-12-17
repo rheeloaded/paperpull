@@ -704,21 +704,26 @@ class App:
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         self._open(page, doc.listing)
-        try:
-            saved = site.download_document(page, doc.title, doc.date, out_path,
-                                           document_id=doc.document_id,
-                                           listed_account=doc.listed_account)
-        except Exception:
-            if out_path.is_file() and out_path.stat().st_size == 0:
-                out_path.unlink()
-            raise
-        if not saved:
+        # Nothing is put there unless a whole PDF came, and never over a file
+        # that came meanwhile (delivery.place).
+        saved = site.download_document(page, doc.title, doc.date, out_path,
+                                       document_id=doc.document_id,
+                                       listed_account=doc.listed_account)
+        if saved is None:
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
             self._write_row(doc, "Capture failed", State.FAILED.value)
             self.write_failure('capture the document', 'the document would not render')
             self.stats["failed"] += 1
             print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
+            return
+        if not saved.ok:
+            self._record(doc, State.FAILED, notes="The document could not be put in its folder")
+            self._write_row(doc, "Not saved", State.FAILED.value)
+            self.write_failure("save the document", "the document could not be saved",
+                               extra={"delivery": saved.report()})
+            self.stats["failed"] += 1
+            print("  Nothing was saved, since %s. The next run tries it again." % saved.say())
             return
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name

@@ -368,7 +368,7 @@ def test_a_turned_off_link_is_left(opened, tmp_path, monkeypatch):
     monkeypatch.setattr(pressing, "PRESS_MS", 800)
     page = opened()
     page.evaluate("document.querySelector('[data-id=\"900000002\"]').setAttribute('aria-disabled', 'true')")
-    assert take(page, tmp_path / "s.pdf") is False
+    assert take(page, tmp_path / "s.pdf") is None
     assert page.evaluate("window.clicks") == []
 
 

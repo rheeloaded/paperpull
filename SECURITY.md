@@ -96,8 +96,9 @@ The `.gitignore` already blocks all of the following. Do not override it.
     sends for a PDF read like an action and are let pass, `authenticationType`
     and `dse_applicationName`, when the two fields that say what the form does
     are there. The values of those two, `dse_operationName` and
-    `dse_nextEventName`, are looked at for a word of moving money, which
-    refuses the form, and are not kept, logged or written. No other value is
+    `dse_nextEventName`, are looked at for a word of moving money or of
+    changing a setting, which refuses the form, and are not kept, logged or
+    written. No other value is
     looked at. What the statements tab itself
     sends is never read. A press that opens more than one tab stops the run.
     A tab that opened before the press, and a download asked for before it,

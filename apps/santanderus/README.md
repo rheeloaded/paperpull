@@ -33,7 +33,8 @@ runs one of them once.
   new tab, when the name of one of its fields does. Santander asks for a PDF
   with such a form. Two of its field names read like an action and are let
   pass, and in their place the two fields that say what the form does are
-  looked at, and the form is refused when one names moving money. Nothing
+  looked at, and the form is refused when one names moving money or changing
+  a setting. Nothing
   else a form holds is looked at and none of it is kept. What the statements
   tab itself sends is not read. A press that opens two tabs stops the run.
   The date in a file's name is the DATE SENT. A combined statement holds

@@ -69,12 +69,14 @@ import base64
 import logging
 import re
 import secrets
+import tempfile
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qsl, unquote
 
-from paperpull_core import intake, pressing, receipt_pdf, redirects, shared_folder
+from paperpull_core import delivery, intake, pressing, redirects
 from paperpull_core.api_census import path_shape
 from paperpull_core.closing_tabs import close_target
 from paperpull_core.controls import (AUTH_CONTROL_RE, MONEY_CONTROL_RE, SETTINGS_CONTROL_RE,
@@ -1411,15 +1413,20 @@ def _acts(url: str) -> bool:
 # The two names in the form of the PDF icon that read like an action's and are
 # none, as its first owner's run gave them (#354).
 _NO_ACTION = {"authenticationType", "dse_applicationName"}
-# The two fields that say what that form does, and what a refusal calls each.
-_STEPS = {"dse_operationName": "the operation of the form is about money",
-          "dse_nextEventName": "the next step of the form is about money"}
+# The two fields that say what that form does, and why a word of moving money
+# or of changing a setting in either refuses it.
+_STEPS = {"dse_operationName": ("the operation of the form is about money",
+                                "the operation of the form is about settings"),
+          "dse_nextEventName": ("the next step of the form is about money",
+                                "the next step of the form is about settings")}
 
 
 def _why_not(kind: str, body: bytes) -> str:
     """Why a form is not let through, in this app's own words, or "". The
-    names of its fields are read, and the values of the two in _STEPS for a
-    word of moving money alone. No value is kept."""
+    names of its fields are read, and the values of the two in _STEPS, for a
+    word of moving money or of changing a setting alone. The real ones are
+    not known and may say submit or confirm, so those pass. No value is
+    kept."""
     text = body.decode("utf-8", "replace")
     if "multipart/" in kind:
         fields = re.findall(r'(?im)^content-disposition:[^\r\n]*?\bname="([^"\r\n]*)"[^\r\n]*'
@@ -1428,12 +1435,14 @@ def _why_not(kind: str, body: bytes) -> str:
         fields = [line.partition("=")[::2] for line in text.splitlines()]
     else:
         fields = parse_qsl(text, keep_blank_values=True)
-    # With neither step to look at, the two names are held to the same as any.
+    # Unless both steps are there to look at, the two names are held to the
+    # same as any.
     passed = _NO_ACTION if set(_STEPS) <= {name for name, _ in fields} else ()
     if any(names_action(name) for name, _ in fields if name not in passed):
         return "the press would send a form to an action"
-    return next((_STEPS[name] for name, value in fields
-                 if name in _STEPS and MONEY_CONTROL_RE.search(_apart(value))), "")
+    return next((why for name, value in fields if name in _STEPS
+                 for act, why in zip((MONEY_CONTROL_RE, SETTINGS_CONTROL_RE), _STEPS[name])
+                 if act.search(_apart(value))), "")
 
 
 class _Watched:
@@ -1685,7 +1694,10 @@ class _Watched:
         kind, body = "", b""
         if method != "GET":
             sent = request.get("postDataEntries") or []
-            body = b"".join(base64.b64decode(part.get("bytes") or "") for part in sent)
+            try:
+                body = b"".join(intake.decode(part.get("bytes")) for part in sent)
+            except Exception:
+                body = b""      # refused below, where let through it would go unread
             kind = next((v for k, v in (request.get("headers") or {}).items()
                          if k.lower() == "content-type"), "")
             if request.get("hasPostData") and not body:
@@ -1772,18 +1784,21 @@ class _Answers:
         return False
 
 
-def download_document(page, title, date, path, *, document_id="", listed_account="") -> bool:
+def download_document(page, title, date, path, *, document_id="",
+                      listed_account="") -> Optional[delivery.Delivery]:
     """Press one statement's own ID, or its own PDF icon, once and save the
     PDF. A mortgage's ID begins a download. A bank statement's icon opens a
     new tab, whose request is canceled and made once from the list (_ask).
-    False when the page has the control turned off. A press that does not
+    What came of putting it at `path` (delivery.place), which is never over a
+    file there and may not be ok, or None when the page has the control turned
+    off. A press that does not
     bring exactly one PDF from Santander stops the run, and so does anything
     the person presses in the tab meanwhile."""
     wanted = {"title": title, "date": date, "document_id": document_id,
               "listed_account": listed_account}
     own = _link_of(page, wanted)
     if own is None:
-        return False        # the page has it turned off
+        return None         # the page has it turned off
     downloads = []
 
     def on_download(download):
@@ -1811,7 +1826,7 @@ def download_document(page, title, date, path, *, document_id="", listed_account
                                               words=words_for("Santander Bank"),
                                               step="save the statement", limit_ms=LOADING_MS)
                 except pressing.TurnedOff:
-                    return False
+                    return None
                 if not own.reached():
                     raise pressing.no_answer(
                         "save the statement", "the row changed as it was pressed",
@@ -1835,7 +1850,7 @@ def download_document(page, title, date, path, *, document_id="", listed_account
         own.let_go()
 
 
-def _save(page, path, watched, downloads, stray, alone, tabs) -> bool:
+def _save(page, path, watched, downloads, stray, alone, tabs) -> delivery.Delivery:
     """Save the one PDF a press brought, or stop and say what came instead."""
     status, held, used = 0, watched.held, not alone()
     if len(downloads) + len(held) == 1 and not (
@@ -1847,15 +1862,17 @@ def _save(page, path, watched, downloads, stray, alone, tabs) -> bool:
                     "save the statement", "the download came from another site",
                     "The download came from %s and not from Santander, so it was not saved."
                     % (_host(downloads[0].url) or "an address of another kind"))
-            receipt_pdf.save_download(downloads[0], path)
-            return True
+            with tempfile.TemporaryDirectory() as own:
+                copy = Path(own) / "download"
+                intake.save_download_as(downloads[0], copy)
+                data = intake.read_file(copy)
+            return delivery.place(data, path)
         data, status = _ask(page, held[0])
         used = not alone()      # the answer can take a minute
         if status == 200 and data[:5] == PDF and not used:
-            shared_folder.write_bytes(path, data)
             # Not known yet, so the log of a run that works says it.
             log.info("the statement's PDF was asked for by %s", held[0]["method"])
-            return True
+            return delivery.place(data, path)
     # What came instead is the one thing a repair needs, in counts for the
     # file, and the site's name for the person alone.
     hosts = sorted({_host(u) for u in [h["url"] for h in held + watched.refused]
