@@ -60,6 +60,23 @@ def test_a_euro_row_of_the_wrong_width_is_refused():
     assert site.csv_problem(data, 2026, 10) == "a row has the wrong number of columns"
 
 
+def test_a_csv_cut_short_inside_a_note_is_refused():
+    """The open note would otherwise hold the next row, of another month."""
+    data = (EURO + '\nr1,Oct 15 2026 12:00:00,Deposit,1.00,,,,,,,,"a note\n'
+            "r2,Sep 15 2026 12:00:00,Deposit,1.00,,,,,,,,\n").encode()
+    why = site.csv_problem(data, 2026, 10)
+    assert why == "it ends inside a row"
+    assert site.csv_facts(data, why)["check"] == "cut"
+    whole = (EURO + '\nr1,Oct 15 2026 12:00:00,Deposit,1.00,,,,,,,,"two\nlines"\n').encode()
+    assert site.csv_problem(whole, 2026, 10) == ""
+
+
+def test_a_line_of_commas_alone_is_no_row_and_an_empty_line_is_passed_over():
+    assert site.csv_problem((EURO + "\n,\n").encode(), 2026, 10) == (
+        "a row has the wrong number of columns")
+    assert site.csv_problem((EURO + "\n\n").encode(), 2026, 10) == ""
+
+
 def test_a_euro_date_in_another_format_names_the_date_check_and_no_value():
     data = euro_csv("15.10.2026 12:00:00")
     why = site.csv_problem(data, 2026, 10)

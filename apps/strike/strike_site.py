@@ -482,8 +482,8 @@ def tax_bytes(page, doc_id: str) -> bytes:
 def csv_problem(data: bytes, year: Optional[int] = None,
                 month: Optional[int] = None) -> str:
     """Why these bytes are not the statement CSV asked for, or '' when they
-    are. The header must be one of Strike's two (dollars or euros), every row as wide as it, and every
-    row dated within the month, or the year for the annual entry, give or
+    are. The header must be one of Strike's two (dollars or euros), every
+    row as wide as it, and every row dated within the month, or the year for the annual entry, give or
     take a day for time zones (CSV_MARGIN). A month
     with no transactions is a header alone, and is a statement all the
     same."""
@@ -491,14 +491,22 @@ def csv_problem(data: bytes, year: Optional[int] = None,
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return "it is not text"
+    try:
+        list(csv.reader(io.StringIO(text), strict=True))
+    except csv.Error as error:
+        # A file cut short inside a quoted note, which would otherwise take
+        # the rows after it into that note, unchecked. Other odd quoting is
+        # read as it was.
+        if "unexpected end" in str(error):
+            return "it ends inside a row"
     rows = list(csv.reader(io.StringIO(text)))
     header = [c.strip() for c in rows[0]] if rows else []
     if header not in CSV_HEADERS:
         return "its header is not that of a statement"
     when = header.index("Date & Time (UTC)")
     for row in rows[1:]:
-        if not any(c.strip() for c in row):
-            continue
+        if len(row) < 2 and not "".join(row).strip():
+            continue                  # an empty line
         if len(row) != len(header):
             return "a row has the wrong number of columns"
         try:
@@ -517,6 +525,7 @@ def csv_problem(data: bytes, year: Optional[int] = None,
 # What csv_problem's answers are called in a failure file, as one word each.
 _CSV_CHECKS = {
     "it is not text": "text",
+    "it ends inside a row": "cut",
     "its header is not that of a statement": "header",
     "a row has the wrong number of columns": "width",
     "the date in a row cannot be read": "date",
