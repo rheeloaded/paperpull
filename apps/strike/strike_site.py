@@ -119,6 +119,7 @@ CSV_COLUMNS_EUR = ["Reference", "Date & Time (UTC)", "Transaction Type", "Amount
                    "Fee EUR", "Amount BTC", "Fee BTC", "BTC Price", "Destination",
                    "Description", "Transaction Hash", "Note"]
 CSV_HEADERS = (CSV_COLUMNS, CSV_COLUMNS_EUR)
+_CSV_END = "end"
 # The date format of a euro row has not been seen, only its header, so it is
 # taken to be the US one. A row that does not read fails the "date" check.
 _CSV_DATE_FORMAT = "%b %d %Y %H:%M:%S"
@@ -491,21 +492,18 @@ def csv_problem(data: bytes, year: Optional[int] = None,
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return "it is not text"
-    try:
-        list(csv.reader(io.StringIO(text), strict=True))
-    except csv.Error as error:
-        # A file cut short inside a quoted note, which would otherwise take
-        # the rows after it into that note, unchecked. Other odd quoting is
-        # read as it was.
-        if "unexpected end" in str(error):
-            return "it ends inside a row"
-    rows = list(csv.reader(io.StringIO(text)))
+    # A line of our own goes after the last one. Where it does not come back
+    # as a row, the file was cut short inside a quoted note, which would have
+    # taken the rows after it into that note, unchecked.
+    rows = list(csv.reader(io.StringIO(text + "\n" + _CSV_END)))
+    if not rows or rows.pop() != [_CSV_END]:
+        return "it ends inside a row"
     header = [c.strip() for c in rows[0]] if rows else []
     if header not in CSV_HEADERS:
         return "its header is not that of a statement"
     when = header.index("Date & Time (UTC)")
     for row in rows[1:]:
-        if len(row) < 2 and not "".join(row).strip():
+        if not row or (len(row) == 1 and row[0].isspace()):
             continue                  # an empty line
         if len(row) != len(header):
             return "a row has the wrong number of columns"
@@ -525,7 +523,7 @@ def csv_problem(data: bytes, year: Optional[int] = None,
 # What csv_problem's answers are called in a failure file, as one word each.
 _CSV_CHECKS = {
     "it is not text": "text",
-    "it ends inside a row": "cut",
+    "it ends inside a row": "end",
     "its header is not that of a statement": "header",
     "a row has the wrong number of columns": "width",
     "the date in a row cannot be read": "date",
