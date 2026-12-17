@@ -28,7 +28,7 @@ stays on this machine. Nothing is sent to any external service.
 
 With read_trade_confirmations set to true in config.json, a run started with
 the tab on a portfolio's Transaktionen page reads that portfolio's trade
-confirmations instead (_discover_trades). It is off by default.
+confirmations instead (_list_transactions). It is off by default.
 
 See the STATUS block in scalable_site.py for what is known.
 """
@@ -548,41 +548,47 @@ class App:
         return 1
 
     def cmd_discover(self, quiet: bool = False, newest: Optional[int] = None) -> int:
-        """List what this run may take, the mailbox, or with
-        read_trade_confirmations on and the tab on one, a portfolio's
-        transactions. `newest` is how many documents a Pilot wants, which
-        only the transactions, asked about one at a time, stop at."""
+        # Lists what this run may take, the mailbox, or with
+        # read_trade_confirmations on and the tab on one, a portfolio's
+        # transactions. `newest` is how many documents a Pilot wants, which
+        # only the transactions, asked about one at a time, stop at.
+        #
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
         page = self.page()
-        if self.reads_trades and site.on_transactions(page):
-            return self._discover_trades(page, quiet, newest)
-        self._begun("mailbox")
-        if not site.on_mailbox(page):
-            self.check_session(page)
-        # The mailbox tab is reloaded to hear the page's own list, and only
-        # documents its rows say are read are recorded. Nothing is pressed.
-        # A mailbox that does not answer as the recording showed stops the
-        # run (scalable_site.ListStopped) and is never noted whole.
-        try:
-            # The start of a run is the one place the mailbox is reached
-            # from another page of the site (scalable_site.hear).
-            raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
-                                         config=self.config, reach=True)
-        except (site.NotThere, site.SessionExpired, site.ListStopped) as e:
-            self.stop_with("read the mailbox", e)
         n_new = 0
-        for d in raw:
-            n_new += self._record_document(d)
+        trades = self.reads_trades and site.on_transactions(page)
+        if trades:
+            n_new += self._list_transactions(page, newest)
+        else:
+            self._begun("mailbox")
+            if not site.on_mailbox(page):
+                self.check_session(page)
+            # The mailbox tab is reloaded to hear the page's own list, and only
+            # documents its rows say are read are recorded. Nothing is pressed.
+            # A mailbox that does not answer as the recording showed stops the
+            # run (scalable_site.ListStopped) and is never noted whole.
+            try:
+                # The start of a run is the one place the mailbox is reached
+                # from another page of the site (scalable_site.hear).
+                raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
+                                             config=self.config, reach=True)
+            except (site.NotThere, site.SessionExpired, site.ListStopped) as e:
+                self.stop_with("read the mailbox", e)
+            for d in raw:
+                n_new += self._record_document(d)
+            self._listed_account = site.listed_account()
+            self._listed_account_ref = site.listed_account_ref()
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        if self._ended("mailbox"):
+        if self._ended():
             listing.read_whole(self)
-        self._listed_account = site.listed_account()
-        self._listed_account_ref = site.listed_account_ref()
         self.stats["discovered"] = len(self.discovery.data)
+        if trades:
+            self._say_transactions(n_new, quiet)
+            return n_new
         if not quiet:
             counts = site.last_counts()
             print(f"\nDiscovery complete. The mailbox lists {counts.get('documents', 0)} "
@@ -608,16 +614,20 @@ class App:
         portfolio are lists of their own, and last-listing.json is one note
         for them all, so it says whole only when none is left unfinished
         (_ended). A scoped run leaves the note as it is, as listing does."""
+        self._list_name, self._cut_short = name, False
         if self.transactions is not None and not listing.scoped(self):
             self.transactions.update("list:" + name, {"unfinished": True})
 
-    def _ended(self, name: str) -> bool:
-        """Note a list as read to its end, and whether no other is left
-        unfinished. Always so with read_trade_confirmations off."""
+    def _ended(self) -> bool:
+        """Note this run's list as read to its end, unless it was cut short,
+        and say whether no other is left unfinished. Always so with
+        read_trade_confirmations off."""
         if self.transactions is None:
             return True
+        if self._cut_short:
+            return False
         if not listing.scoped(self):
-            self.transactions.data.pop("list:" + name, None)
+            self.transactions.data.pop("list:" + self._list_name, None)
             self.transactions.save()
         return not any(key.startswith("list:") for key in self.transactions.data)
 
@@ -648,10 +658,11 @@ class App:
             {"id": d["id"], "label": d["label"]} for d in found["documents"]]
         self.transactions.update("tx:" + row["id"], {
             "ref": ref, "print": row["print"], "documents": documents,
-            "unread": False, "settled": bool(old and found["whole"] and not found["pending"])}, save=False)
+            "unread": False,
+            "settled": bool(old and found["whole"] and not found["pending"])}, save=False)
         return documents
 
-    def _discover_trades(self, page, quiet: bool, newest: Optional[int]) -> int:
+    def _list_transactions(self, page, newest: Optional[int]) -> int:
         """List the documents of the portfolio the tab shows, newest
         transaction first. The whole list is read, then every transaction in
         scope is asked about by its id, but for one whose settled answer an
@@ -718,31 +729,40 @@ class App:
             self.transactions.save()
             self.discovery.save()
         self._listed_account, self._listed_account_ref = account, ref
-        self.stats["discovered"] = len(self.discovery.data)
         self._not_whole = not whole or bool(unread or partly)
-        if not self._not_whole and not early and self._ended(ref):
-            listing.read_whole(self)
+        self._cut_short = self._not_whole or early
+        self._said = {"asked": asked, "listed": listed, "out": out, "pending": pending,
+                      "unread": unread, "partly": partly, "early": early, "whole": whole,
+                      "gave_up": gave_up}
+        return n_new
+
+    def _say_transactions(self, n_new: int, quiet: bool) -> None:
+        """What listing a portfolio's transactions came to, by count. A
+        Discover that could not read every one stops here, since it takes
+        nothing after it."""
+        said = self._said
         if not quiet:
-            print(f"\nDiscovery complete. {asked} transaction(s) asked about, "
-                  f"{listed} document(s) listed.")
+            print(f"\nDiscovery complete. {said['asked']} transaction(s) asked about, "
+                  f"{said['listed']} document(s) listed.")
             print(f"  Documents known: {len(self.discovery.data)}   new this run: {n_new}")
-            if out:
-                print("  Skipped as out of scope: %d transaction(s)" % out)
-            if pending:
-                print("  Still pending, so left for a later run: %d transaction(s)" % pending)
-            if early:
+            if said["out"]:
+                print("  Skipped as out of scope: %d transaction(s)" % said["out"])
+            if said["pending"]:
+                print("  Still pending, so left for a later run: %d transaction(s)"
+                      % said["pending"])
+            if said["early"]:
                 print("  A first try asks about the newest transactions only. Run All asks "
                       "about the rest.")
             print("  This run reads this portfolio alone. For the mailbox, leave the tab on "
                   "any other\n  Scalable page.")
         if self._not_whole:
             print("  Not read: %d transaction(s). With a document left out: %d. The list "
-                  "itself was %s." % (unread, partly, "whole" if whole else "not whole"))
-            if gave_up:
+                  "itself was %s." % (said["unread"], said["partly"],
+                                      "whole" if said["whole"] else "not whole"))
+            if said["gave_up"]:
                 print("  That was several in a row, so no more were asked about in this run.")
             if self.stats["mode"] == "discover":
                 self._stop_if_not_whole()
-        return n_new
 
     def _stop_if_not_whole(self) -> None:
         """End a run that could not read every transaction as one that did
@@ -767,6 +787,10 @@ class App:
     _reading = ""
     # Whether something on the list of transactions could not be read.
     _not_whole = False
+    # The list this run reads, "mailbox" or a portfolio's ref, and whether it
+    # was left before its end, by a Pilot or by something not read.
+    _list_name = "mailbox"
+    _cut_short = False
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -1543,7 +1567,7 @@ def main(argv=None):
     finally:
         app.progress.save(leaving=True)
         app.discovery.save(leaving=True)
-        if app.transactions is not None:
+        if getattr(app, "transactions", None) is not None:
             app.transactions.save(leaving=True)
         # A run that only looked at the page writes no summary. The
         # summary rewrites new-this-run.txt, and for a mode that
