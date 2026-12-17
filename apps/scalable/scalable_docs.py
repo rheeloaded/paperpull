@@ -1139,6 +1139,8 @@ class App:
         record and its file's name."""
         if not found["whole"]:
             self._note_not_whole()
+            # Nor is the answer an earlier run kept, so the next one asks.
+            self.transactions.update("tx:" + doc.transaction_id, {"settled": False})
         day = found["date"]
         if day and day != doc.date and not self._saved_before(doc.key):
             doc.date = day
@@ -1161,10 +1163,11 @@ class App:
         strict = bool(self.config.get("refuse_wrong_documents", False))
         wrong = day in (site.NOT_ITS_DAY, site.NOT_ITS_SECURITY)
         kept = self.progress.get(doc.key) or {}
-        again = (wrong and kept.get("ask_again") is True
-                 and kept.get("state") == State.NEEDS_MANUAL_REVIEW.value and receipt_pdf.copy_still_valid(
-            kept.get("pdf_path", ""), self.config["min_pdf_bytes"]))
-        # Wrong again on a later run, the record and the copy it names stay.
+        ask_again = kept.get("ask_again") is True
+        again = (ask_again and kept.get("state") == State.NEEDS_MANUAL_REVIEW.value
+                 and receipt_pdf.copy_still_valid(kept.get("pdf_path", ""), self.config["min_pdf_bytes"]))
+        # Wrong or unread again on a later run, the record and the copy it
+        # names stay, and so does the asking, until one is read and fits.
         if not again:
             if not (strict and wrong):
                 review = unique_path(self.paths.manual_review, filename,
@@ -1173,7 +1176,7 @@ class App:
                 if placed.ok:
                     doc.pdf_path, doc.pdf_filename = str(review), review.name
             if doc.source == site.TRADES:
-                doc.ask_again = wrong
+                doc.ask_again = wrong or ask_again
             self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
             self._write_row(doc, "Not its security" if day == site.NOT_ITS_SECURITY
                             else "Day not checked", "Needs Manual Review")
@@ -1186,7 +1189,8 @@ class App:
                                else "the document does not print its day",
                                extra=dict({"day": dict(report or {})}, **(
                                    site.trade_counts() if doc.source == site.TRADES else {})))
-        print("  %s. %s" % (why, "It is in Manual Review, not filed." if again or doc.pdf_filename
+        print("  %s. %s" % (why, "The copy an earlier run kept stays in Manual Review." if again
+                            else "It is in Manual Review, not filed." if doc.pdf_filename
                             else "Nothing was kept."))
 
     # -- records -----------------------------------------------------------

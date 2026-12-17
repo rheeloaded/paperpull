@@ -24,6 +24,7 @@ import storage  # noqa: F401  binds this provider's AppSpec
 import scalable_docs as docs
 import scalable_site as site
 from paperpull_core.run_reporting import ListNotRead
+from paperpull_core.testkit import text_pdf
 from standin_mailbox import ACCOUNT_ID, ARGS, MAILBOX, ORIGIN, OVERVIEW, SIGN_IN, doc
 from standin_trades import (DOWNLOAD, ISIN, OTHER_ISIN, PORTFOLIO, SECOND_PORTFOLIO, TRADES_URL,
                             TradesBox, trade, trade_pdf)
@@ -735,6 +736,15 @@ def test_the_pointer_stops_at_the_first_slow_down(home, monkeypatch):
     assert len(home.box.details_asked()) == 1
 
 
+def test_slow_down_heard_before_the_first_hover_moves_no_pointer(home, monkeypatch):
+    real = site._carried
+    monkeypatch.setattr(site, "_carried", lambda h: site._heard.update(slow_down=True) or real(h))
+    home.box.hover = True
+    home.show()
+    stop, said = home.stops("--discover")
+    assert "asked for fewer requests" in said and home.box.details_asked() == []
+
+
 def test_only_the_named_headers_are_held_once_the_list_is_heard(home, monkeypatch):
     home.show()
     held = []
@@ -936,6 +946,38 @@ def test_a_document_beside_one_that_cannot_be_read_is_saved_and_the_list_is_not_
     home.box.trades[0]["docs"] = [("D-0007", LABEL), ("D-0077", LABEL, "")]
     stop, said = home.stops("--resume")
     assert isinstance(stop, ListNotRead) and home.filed() == ALL and not home.listed_whole()
+
+
+def test_a_partly_read_answer_on_a_resume_is_asked_for_again_by_the_next_run(home):
+    home.show()
+    home.run("--discover")
+    home.box.trades[0]["docs"] = [("D-0007", LABEL), ("D-0077", LABEL, "")]
+    home.stops("--resume")
+    home.box.trades[0]["docs"] = [("D-0007", LABEL), ("D-0077", LABEL)]
+    home.clear()
+    assert home.run_all()[0] == 0
+    assert home.box.details_asked()[0] == "T-0007" and home.box.downloads() == ["D-0077"]
+    assert home.listed_whole()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_retry_whose_text_cannot_be_read_is_asked_for_again(home, strict):
+    home.config["refuse_wrong_documents"] = strict
+    home.write_config()
+    home.box.files["D-0007"] = (200, "application/pdf", trade_pdf("D-0007", "2023-01-01"), {})
+    home.show()
+    home.run_all()
+    home.box.files["D-0007"] = (200, "application/pdf", text_pdf(["x"]), {})
+    for _ in range(2):
+        home.clear()
+        code, said = home.run_all()
+        assert code == 1 and home.box.downloads() == ["D-0007"]
+        assert "could not be read to check its day" in said and len(home.in_review()) == 1
+    home.box.files = {}
+    home.clear()
+    assert home.run_all()[0] == 0 and home.filed() == ALL
+    home.clear()
+    assert home.run_all()[0] == 0 and home.box.downloads() == []
 
 
 def test_a_pdf_kept_for_its_day_is_asked_for_again_until_it_fits(home):

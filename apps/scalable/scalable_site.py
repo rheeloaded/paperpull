@@ -1354,9 +1354,29 @@ class _Guard:
         self.page, self.host = page, host
         self.sign_in = self.elsewhere = False
         self.session = None
+        self.waiting = False
+
+    def _loading(self, request):
+        """Note a load of the tab's own page that has no answer yet."""
+        try:
+            if request.is_navigation_request() and request.frame == self.page.main_frame:
+                self.waiting = True
+        except Exception:
+            self.waiting = True
+
+    def _loaded(self, response):
+        try:
+            request = response.request
+            if (request.is_navigation_request() and request.frame == self.page.main_frame
+                    and not 300 <= response.status < 400):
+                self.waiting = False
+        except Exception:
+            pass
 
     def __enter__(self):
         try:
+            self.page.on("request", self._loading)
+            self.page.on("response", self._loaded)
             self.session = self.page.context.new_cdp_session(self.page)
             self.frame = self.session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
             self.session.on("Fetch.requestPaused", self._paused)
@@ -1400,12 +1420,19 @@ class _Guard:
             log.info("a page load could not be answered: %s", type(e).__name__)
 
     def __exit__(self, *_exc):
+        closes = [lambda: self.page.remove_listener("request", self._loading),
+                  lambda: self.page.remove_listener("response", self._loaded)]
         if self.session is not None:
-            for close in (lambda: self.session.send("Fetch.disable"), self.session.detach):
-                try:
-                    close()
-                except Exception:
-                    pass
+            closes += [lambda: self.session.send("Fetch.disable"), self.session.detach]
+            if self.waiting:
+                # A load still unanswered is ended while it is held, so a late
+                # redirect is never followed once the guard is gone.
+                closes.insert(0, lambda: self.session.send("Page.stopLoading"))
+        for close in closes:
+            try:
+                close()
+            except Exception:
+                pass
 
 
 def _watch(page) -> None:
@@ -1501,7 +1528,7 @@ def hear_trades(page, wait_ms: Optional[int] = None) -> Trades:
                 waited += 250
             if lists:
                 page.wait_for_timeout(LIST_SETTLE_MS)
-                if not _heard.get("details_question"):
+                if not (_heard.get("details_question") or _heard.get("slow_down")):
                     _pass_over_rows(page)
         signed_out = guard.sign_in or got.get("refused")
     finally:

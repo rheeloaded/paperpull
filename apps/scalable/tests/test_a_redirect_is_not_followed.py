@@ -41,7 +41,7 @@ class Recorder(http.server.BaseHTTPRequestHandler):
             self.stuck.wait(8)
             return
         if self.path.split("?")[0] == self.plan.get("slow"):
-            time.sleep(1.2)
+            time.sleep(self.plan.get("slow_for", 1.2))
         host = (self.headers.get("Host") or "").split(":")[0]
         self.log.append((host, self.path.split("?")[0]))
         where = self.plan.get(self.path.split("?")[0])
@@ -107,6 +107,22 @@ def test_a_reload_sent_elsewhere_is_never_followed(real, where, stop):
         site.hear_trades(real, wait_ms=3000)
     assert [x for x in Recorder.log if x[1] != "/favicon.ico"] == [
         ("de.scalable.capital", "/standin/transactions")]
+
+
+def test_a_reload_still_pending_at_the_end_is_ended_before_its_late_redirect(real, monkeypatch):
+    """The look for a sign-in page waits for a pending load, up to its own
+    deadline. Here it has given up, and the answer comes after that."""
+    real.goto(TRADES_URL)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    Recorder.log.clear()
+    Recorder.plan.update(slow="/standin/transactions", slow_for=3)
+    Recorder.plan["/standin/transactions"] = "https://evil.example/x"
+    with pytest.raises(site.ListStopped):
+        site.hear_trades(real, wait_ms=300)
+    real.wait_for_timeout(4500)
+    assert [x for x in Recorder.log if x[1] != "/favicon.ico"] == [
+        ("de.scalable.capital", "/standin/transactions")]
+    assert real.url == TRADES_URL
 
 
 @pytest.mark.parametrize("where, word", [
