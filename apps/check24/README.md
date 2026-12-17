@@ -19,9 +19,10 @@ are passed over and counted rather than guessed at. See
 2. The app opens a tab of its own at your page of activities,
    `/user/account/activities.html` on `kundenbereich.check24.de`, and
    listens to the one list that page asks for.
-3. It opens each activity's own link in that tab, one after another, and
-   listens to the documents list that contract's page asks for, its own
-   address with `/documents` on the end. The tab is closed again at the end.
+3. It opens each activity's own link in that tab, one after another, when
+   the link has exactly the form the recording shows of a contract's page,
+   and listens to the documents list that page asks for, its own address
+   with `/documents` on the end. The tab is closed again at the end.
 4. Each document is asked for once, at the address its own row gives, with
    the signed-in window's cookies. The answer is kept only when it is a
    whole PDF. **Nothing is pressed**, on any page.
@@ -45,19 +46,29 @@ contract's page asked for at its own address, and its PDF only from that
 page's own host, so a PDF of one contract is not filed as another's. Two
 rows of a contract that are the same in everything, and two rows anywhere
 that give one address, cannot be told apart. Neither is taken, and the run
-says how many were left.
+says how many were left. If CHECK24 later changes a document's name or
+description, it counts as a new document and is saved a second time.
 
 ## What it passes over, and how a run ends
 
 An activity is passed over, counted, and the run goes on, when it has no
-link, when the link leaves `check24.de` or names an action, when its page
-asks for a sign-in, or when its page asks for no documents list of the kind
-this version knows. After a page that asks for a code no more are opened,
-since each could send another code. A run that passed anything over saves
+link, when the link is not of the recorded form, when its page sends the tab
+anywhere else, another contract among them, when its page asks for a
+sign-in, or when its page asks for no documents list of the kind this
+version knows. After a page that asks for a code no more are opened, since
+each could send another code. A document CHECK24 gives no date this app
+reads, or an address of another shape, is counted the same way.
+
+The list also counts as not whole when a contract's page asks for its
+documents with a query, when the answer holds a part this version does not
+know, or when the page shows a control that brings more documents.
+
+A run that passed anything over, or read a list that was not whole, saves
 what it could read and then ends as one that **did not read the whole
-list**, and writes a `failure-*.json` that says why, as counts. A document
-CHECK24 gives no date this app reads, or an address of another shape, is
-counted the same way.
+list**. It writes a `failure-*.json` that says why, as counts, with the
+shape of each address it did not open. A document such a list does not hold
+is left for the next run and never noted as gone. Resume ends the same way
+when a document still to take was on a contract it passed over.
 
 A run stops at once when the activities themselves cannot be read, when
 CHECK24 asks it to slow down, and when a contract read again no longer
@@ -74,7 +85,13 @@ its shape. So these are told by their shape, and the live site may differ.
   contract's page, and the seven-letter word in a document's address. The
   recording does not name them.
 - Whether the address in an activity's `link` is the one a press of its
-  details opens.
+  details opens. Only an address of exactly the recorded form is opened, on
+  a host with a name of 9 letters, with an id of 18 letters and digits.
+- Whether a contract's page works without its query, which may name the
+  session. It is kept as the activity gives it, when its names and values
+  have the recorded forms.
+- Whether a long list of documents comes in parts. One that only grows as
+  the page is scrolled, with no control and no query, would not be noticed.
 - How a date is written. `2026-03-31` and `31.03.2026` are read, with or
   without a time.
 - Whether a document's address stops working after a while. One older than
@@ -102,8 +119,9 @@ its shape. So these are told by their shape, and the live site may differ.
    contracts and no name, number or address of one.
 4. Then run **Try the newest few first** (Pilot). Open each PDF it saved and
    check three things. It is the document its name says, it is in the folder
-   of the right kind, and the account beside it in the document index,
-   `CHECK24 Document Index.csv`, is the contract it belongs to.
+   of the right kind, and its `Document Title` and `Document Date` in the
+   document index, `CHECK24 Document Index.csv`, are the ones CHECK24 shows
+   for it on the page of the contract the PDF names.
 5. If that is right, press **Get new documents** and compare how many it
    saved with what your contracts show.
 6. Attach **only the Diagnose files and any `failure-*.json`** to
@@ -136,14 +154,15 @@ tell whether you are signed in, which only reading the list shows.
 CHECK24 holds contracts that a press can cancel, switch to another tariff
 or provider, renew or take out new, and it keeps how each one is paid. This
 app presses **nothing** on CHECK24's pages, and never loads or moves a tab
-of yours. The only pages it opens are the Kundenbereich, your page of
-activities and each activity's own link. Every page load of its own tab, a
-redirect's next step too, is held until its address is checked. It must be a
-plain load on `check24.de` or a host under it, with no word of an action in
-it such as kündigen, wechseln, bestellen or bezahlen. Opening a contract's
-page is what you do to read it, and what that page does by itself, its
-background calls and its frames, is CHECK24's own traffic, the same as
-without PaperPull.
+of yours. It opens only two kinds of page, your page of activities and a
+contract's, each of exactly the form the recording shows. Every page load of
+its own tab, a redirect's next step too, is held until its address is found
+to be one of the two, and is refused before it is asked otherwise. As a
+second check an address with a word of an action in it, such as kündigen,
+wechseln, bestellen or bezahlen, is refused too, also inside a longer word.
+Opening a contract's page is what you do to read it, and what that page does
+by itself, its background calls and its frames, is CHECK24's own traffic,
+the same as without PaperPull.
 
 ## Commands
 

@@ -165,14 +165,16 @@ The `.gitignore` already blocks all of the following. Do not override it.
     site's own navigation, made the same way by every app's Login, and
     where its redirects lead is the site's own. AOK's own pages are trusted,
     and whether `api.aok.de` accepts the window's cookies is unverified.
-    CHECK24 presses nothing. It opens three kinds of page by their address,
-    the Kundenbereich, its page of activities, and the link each activity
-    gives for its own contract, and only in a tab the run opened itself. A
-    tab of the person's is never loaded. While the list is read every page
-    load of the run's tab, each redirect's next step among them, is held
-    until its address is checked, and let go only as a plain GET over `https`
-    on `check24.de` or a host under it, with no word of an action in its path,
-    query or fragment. The page's own frames and background calls are
+    CHECK24 presses nothing. It opens two kinds of page by their address,
+    its page of activities, and a contract's page, from the link its activity
+    gives, and only in a tab the run opened itself. A tab of the person's is
+    never loaded. Every page load of the run's tab, each redirect's next step
+    among them, is held until its address is checked, for as long as the tab
+    is open, and let go only as a plain GET over `https` for one of the two.
+    A contract's page has to match the recording in its host, its path and
+    the names and values of its query, and be the contract that was asked
+    for. An address with a word of an action in it is refused as a second
+    check. The page's own frames and background calls are
     CHECK24's traffic and are not held. The documents list is heard from the
     call the contract's page makes to its own address, and an address it
     gives for a PDF is asked for with the window's cookies only when it is on

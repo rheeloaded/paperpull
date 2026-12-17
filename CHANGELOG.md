@@ -17,9 +17,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Kundenbereich. You sign in and leave the window open. The app opens your
   page of activities and then each contract's own page by its address, in a
   tab of its own, listens to the documents list that page asks for, and asks
-  for each PDF at the address its row gives. Nothing is pressed, every page
-  load is checked before it is asked, and only check24.de and hosts under it
-  are opened. A document is known by its contract and its own row, so one
+  for each PDF at the address its row gives. Nothing is pressed, and every
+  page load is refused before it is asked unless it is the page of activities
+  or a contract's page of exactly the recorded form. A document is known by its contract and its own row, so one
   contract's PDF is not filed as another's, and two rows that cannot be told
   apart are left and counted. The recording shows one contract, and other
   products may have other pages. Such a contract is passed over and counted,
