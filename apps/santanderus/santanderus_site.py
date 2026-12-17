@@ -362,6 +362,12 @@ _READ_JS = r"""(sel) => {
       ...e.querySelectorAll('a, button, input')].map(x => x && [x.localName, x.getAttribute('type'),
       x.getAttribute('href'), x.getAttribute('target'), x.getAttribute('formaction'),
       x.hasAttribute('form'), !!(x.form || x.closest('form'))]));
+  // Whether a press that lands on an element submits or empties a form.
+  const submits = e => {
+    const c = e.localName === 'label' ? e.control : e;
+    return !!c && /^(button|input)$/.test(c.localName) && /^(submit|image|reset)$/.test(c.type) &&
+      (c.localName === 'input' || !!c.form || c.hasAttribute('form'));
+  };
   const shown = e => e.getClientRects().length > 0 &&
     getComputedStyle(e).visibility !== 'hidden';
   const off = e => e.closest(':disabled, [aria-disabled=true], [class*=disabled i]') !== null;
@@ -374,7 +380,8 @@ _READ_JS = r"""(sel) => {
   const PAGES = '[class*=pagin i], [class*=pager i], nav[aria-label*=pag i]';
   let foot = null, apart = null;
   // The elements read, for a press of exactly one of them (_hold).
-  const kept = {rows: {}, turns: [], does: does};
+  const kept = {rows: {}, turns: [], does: does, submits: submits,
+                within: e => [...inside(e), e.closest('label')].some(x => x && submits(x))};
   const all = [...document.querySelectorAll(sel.table)];
   for (let t = 0; t < all.length; t++) {
     const table = all[t];
@@ -554,6 +561,10 @@ _READ_JS = r"""(sel) => {
     const said = words(document.body).match(/\b(\d+)\s*(?:to|-|–)\s*(\d+)\s+of\s+(\d+)\b/i);
     if (said && (+said[1] > 1 || +said[3] > +said[2])) out.more = true;
   }
+  // What each row says and each control does in this same look, which a
+  // press is held to.
+  for (const k of Object.values(kept.rows)) { k.was = k.say(); k.acts = k.controls.map(does); }
+  kept.acts = kept.turns.map(does);
   return {out: out, kept: kept};
 }"""
 
@@ -589,15 +600,18 @@ def _hold(page):
 
 # Looks at a press of one held control as it arrives, before the page does. One
 # whose row is another row by then, shows something else or would do something
-# else, a button that submits say, is kept from the page.
+# else than in the look it was found in, or that lands on something that
+# submits, is kept from the page.
 _GUARD_JS = r"""(s, a) => {
-  const k = a.row === null ? {root: document, controls: s.kept.turns, say: () => ''} : s.kept.rows[a.row];
-  const control = k.controls[a.nth], said = k.say(), does = s.kept.does(control);
+  const k = a.row === null ? {root: document, controls: s.kept.turns, say: () => '', was: '', acts: s.kept.acts}
+    : s.kept.rows[a.row];
+  const control = k.controls[a.nth];
   const seen = [];
   const look = e => {
     const path = e.composedPath();
     if (!path.includes(control)) return;
-    const ok = path.includes(k.root) && k.say() === said && s.kept.does(control) === does;
+    const ok = !s.ended && path.includes(k.root) && k.say() === k.was &&
+      s.kept.does(control) === k.acts[a.nth] && !path.some(x => x.localName && s.kept.submits(x));
     seen.push(ok);
     if (!ok) { e.stopImmediatePropagation(); e.preventDefault(); }
   };
@@ -613,7 +627,7 @@ class _Held:
     as it was read, with its presses looked at (_GUARD_JS) until let_go."""
 
     def __init__(self, seen, row: Optional[int], nth: int, css: str, what: str):
-        self.seen, self.css, self.what = seen, css, what
+        self.seen, self.css, self.what, self.was_reached = seen, css, what, False
         at = {"row": row, "nth": nth}
         # Looked at first, so a control that becomes another after it is
         # found plain is seen to have.
@@ -623,19 +637,29 @@ class _Held:
             at).as_element()
 
     def plain(self) -> bool:
-        """Whether a press of it submits no form and leaves for no other site."""
-        if _plain(self.control):
+        """Whether a press of it, or of anything in it, submits no form and
+        leaves for no other site."""
+        if _plain(self.control) and self.seen.evaluate(
+                "(s, e) => s.kept.within(e)", self.control) is False:
             return True
         self.let_go()
         return False
 
     def reached(self) -> bool:
         """Whether a press has reached it, and each as it was read. A page
-        that cannot say has shown no such press."""
+        that cannot say any more is taken as it last said."""
         try:
-            return self.seen.evaluate("(s) => s.reached()") is True
+            self.was_reached = self.seen.evaluate("(s) => s.reached()") is True
         except Exception:
-            return False
+            pass
+        return self.was_reached
+
+    def end(self) -> None:
+        """Keep every further press of it from the page."""
+        try:
+            self.seen.evaluate("(s) => { s.ended = true; }")
+        except Exception:
+            pass
 
     def let_go(self) -> None:
         try:
@@ -892,8 +916,9 @@ def _pages_beyond(state) -> Optional[bool]:
     return False
 
 
-def _turn(page, way: str) -> bool:
-    """Turn the bank list one page `way`. False when there is no such page.
+def _turn(page, way: str, again: bool = False) -> bool:
+    """Turn the bank list one page `way`. False when there is no such page,
+    which a shorter page, an arrow turned off or the list's own count says.
     NotReadWhole when the list goes on, or may, and no one arrow can be
     pressed for it."""
     arrow, state, held = None, None, None
@@ -937,8 +962,8 @@ def _turn(page, way: str) -> bool:
             raise NotReadWhole("The statements list gives a further page by its number, which "
                                "this app does not press, so the list is not read whole.",
                                "the pages go on after this one")
-        if len(these) == 1:
-            return False        # turned off, so the list ends here
+        if len(these) == 1 or count and way == "next":
+            return False        # turned off or counted, so the list ends here
         if beyond is None:
             raise NotReadWhole("The statements list has page controls that were not recognized, "
                                "so it is not known to be read whole. Run diagnose with this page "
@@ -948,15 +973,20 @@ def _turn(page, way: str) -> bool:
         if len(rows) < PAGE_SIZE and (way == "next" or not these):
             return False
         if not these and len(other) == 1 and not other[0]["off"]:
-            return False
+            if not again:
+                # It may not be drawn yet, so the page is read once more.
+                _wait_for_table(page, settle=True)
+                return _turn(page, way, again=True)
+            if way == "prev":
+                return False
         raise NotReadWhole("The statements list may have a further page, and its arrow was not "
                            "recognized, so the list is not read whole. Run diagnose with this "
                            "page open, which writes how the arrow is built.",
                            "several next page controls" if these else "no next page control was known")
     before = [(r["title"], r["account"], r["date"]) for r in rows]
     try:
-        with _Watched(page, "page the table") as watched:
-            pressing.click_when_clear(page, control, find, limit_ms=LOADING_MS, css=held.css,
+        with _Watched(page, "page the table", own=lambda: held) as watched:
+            pressing.click_when_clear(page, control, watched.until_ended(find), limit_ms=LOADING_MS, css=held.css,
                                       what=held.what, words=words_for("Santander Bank"),
                                       step="page the table")
             if not held.reached():
@@ -1000,8 +1030,13 @@ def _find(page, wanted: dict) -> None:
         for _ in range(MAX_PAGES):
             if sum(doc == wanted for _, doc in _documents(page)[0]) == 1:
                 return
-            if wanted["document_id"] or not _turn(page, "next"):
-                break
+            try:
+                if wanted["document_id"] or not _turn(page, "next"):
+                    break
+            except NotReadWhole:
+                if again:
+                    raise
+                break           # it can still be on a page before this one
         if wanted["document_id"]:
             break
     raise ListStopped("The statement is no longer in the list as it was read.")
@@ -1197,14 +1232,13 @@ def _host(url: str) -> str:
     return m.group(1) if m else ""
 
 
-def _acts(url: str, fields=()) -> bool:
-    """Whether a form's address, in its path or its query, or the name of one
-    of its fields names an action. A long value with a digit in it is a token
+def _acts(url: str) -> bool:
+    """Whether a form's address, in its path or its query, names an action. A long value with a digit in it is a token
     and is not read as words."""
     parts = re.sub(r"^\w+://[^/?#]*|#.*", "", url or "").split("?", 1)
     asked = [x for pair in parse_qsl("".join(parts[1:]), keep_blank_values=True) for x in pair
              if not (len(x) > 24 and re.search(r"\d", x))]
-    return any(names_action(x) for x in [unquote(parts[0]), *asked, *fields])
+    return any(names_action(x) for x in [unquote(parts[0]), *asked])
 
 
 def _field_names(kind: str, body: bytes) -> list:
@@ -1226,9 +1260,11 @@ class _Watched:
     The browser gives each load the id of the tab that makes it, and gives
     each tab the tab that opened it. So a load is the press's own when the
     statements tab makes it, or a tab that is new since and that the
-    statements tab opened. Those two go to Santander's hosts alone, and a
-    form they send goes nowhere an action is named (_acts). Every other
-    tab's load goes on as it was, and nothing of it is looked at but whose it
+    statements tab opened once the press has reached its control.
+    Those two go to Santander's hosts alone, and a form they send goes
+    nowhere an action is named (_acts). What a form holds is read only for
+    the one tab the press opened, and only the names of its fields. Every
+    other load goes on as it was, and nothing of it is looked at but whose it
     is. The tabs the press opened are closed at the end, by the browser's own
     name for them, since Playwright never hears of one whose first load was
     canceled.
@@ -1237,14 +1273,16 @@ class _Watched:
     opens, and that missed its first load or a redirect in a third of the tries
     or more, in Chromium and in Edge.
 
-    With `reached`, which says whether the press has reached its control, the
-    first load of the one tab the press opened is canceled and kept in
-    `held`. A tab that loads before then is the page's own and is let be.
-    With two tabs it cannot be told which is the statement's, so both go on,
-    and `unknown` counts them."""
+    `own` gives the control as it is held (_Held). With `take` the first load
+    of the one tab the press opened is canceled and kept in `held`. A tab
+    that loads before the press is the page's own and is let be. With two
+    tabs it cannot be told which is the statement's, so both go on, and
+    `unknown` counts them. `children` holds every tab the press opened, to
+    the end of the cleanup."""
 
-    def __init__(self, page, step: str, reached=None, take: bool = False):
-        self.page, self.step, self.reached, self.take = page, step, reached, take
+    def __init__(self, page, step: str, own=None, take: bool = False):
+        self.page, self.step, self.own, self.take = page, step, own, take
+        self.children, self.ended = set(), False
         self.held, self.off_site, self.refused = [], [], []
         self.unknown = self.unanswered = 0
         self.session, self.mine, self.before = None, "", set()
@@ -1280,6 +1318,11 @@ class _Watched:
                 self.page.wait_for_timeout(100)
         except Exception as e:
             log.info("a tab the press opened may be left (%s)", type(e).__name__)
+        if self.ended and not isinstance(error, KeyboardInterrupt):
+            raise pressing.no_answer(
+                self.step, "a load could not be let go on",
+                "A page of the browser could not be let go on, so the run stopped looking at "
+                "its tabs at once and nothing was saved.")
         # Every tab would go on waiting for an answer, so the run ends with it.
         if not self._detach() and not isinstance(error, (SystemExit, KeyboardInterrupt)):
             raise pressing.no_answer(
@@ -1291,6 +1334,7 @@ class _Watched:
         try:
             if self.session is not None:
                 self.session.detach()
+                self.session = None
             return True
         except Exception as e:
             log.info("the browser's session could not be ended (%s)", type(e).__name__)
@@ -1302,8 +1346,27 @@ class _Watched:
 
     def opened(self) -> list:
         """The tabs the press opened, as the browser lists them."""
-        return [t for t in self._tabs()
-                if t["targetId"] not in self.before and t.get("openerId") == self.mine]
+        if self.session is None:
+            return []
+        found = [t for t in self._tabs()
+                 if t["targetId"] not in self.before and t.get("openerId") == self.mine]
+        self.children.update(t["targetId"] for t in found)
+        return found
+
+    def until_ended(self, find):
+        """`find`, which finds nothing more to press once the watch ended."""
+        def again():
+            found = None if self.ended else find()
+            return None if self.ended else found
+        return again
+
+    def _end(self, frame) -> None:
+        """End the watch at once, so no tab waits for it, and the press with
+        it. A statements tab that is leaving its page cannot be asked."""
+        self.ended = True
+        self._detach()
+        if self.own and frame != self.mine:
+            self.own().end()
 
     def _answer(self, event) -> None:
         go_on, keep = True, None
@@ -1322,6 +1385,7 @@ class _Watched:
                     return
                 except Exception as e:
                     log.info("a load could not be let go on (%s)", type(e).__name__)
+            self._end(event.get("frameId"))
             return
         try:
             # Aborted leaves a tab on the page it shows.
@@ -1336,23 +1400,33 @@ class _Watched:
 
     def _may_load(self, event) -> tuple:
         """(whether a paused load goes on, what to keep of it once it is
-        canceled). The load is looked at only once it is known to be the
-        press's own."""
-        frame, tab, opened = event.get("frameId"), None, []
+        canceled). Whose it is, when a new tab's came and its address are
+        looked at in that order, and what it holds only after, for the one
+        new tab."""
+        frame, tab = event.get("frameId"), None
         if frame != self.mine:
-            opened = self.opened()
-            tab = next((t for t in opened if t["targetId"] == frame), None)
+            tab = next((t for t in self.opened() if t["targetId"] == frame), None)
             if tab is None:
                 # Another tab's, or a frame in a page, a chat window say.
                 return True, None
-            if self.reached and not self.reached():
+            if self.own and not self.own().reached():
                 self.before.add(frame)
+                self.children.discard(frame)
                 return True, None
+        # The statements tab cannot be asked about the press while its own
+        # load waits, so its loads are held to these two whenever they come.
         request = event["request"]
         url, method = request["url"], request["method"]
         if not is_safe_url(url):
             self.off_site.append(url)
             return False, None
+        if method != "GET" and _acts(url):
+            return self._refuse("the press would send a form to an action", url, method)
+        if tab is None:
+            return True, None
+        if len(self.children) != 1 or self.held:
+            self.unknown += 1
+            return True, None
         kind, body = "", b""
         if method != "GET":
             sent = request.get("postDataEntries") or []
@@ -1361,12 +1435,9 @@ class _Watched:
                          if k.lower() == "content-type"), "")
             if request.get("hasPostData") and not body:
                 return self._refuse("what the press would send could not be read", url, method)
-            if _acts(url, _field_names(kind, body)):
+            if any(names_action(name) for name in _field_names(kind, body)):
                 return self._refuse("the press would send a form to an action", url, method)
-        if tab is None or not self.take or tab.get("url") not in (None, "", "about:blank"):
-            return True, None
-        if len(opened) != 1 or self.held:
-            self.unknown += 1
+        if not self.take or tab.get("url") not in (None, "", "about:blank"):
             return True, None
         if method != "GET" and not (method == "POST" and url.startswith(BASE + "/")):
             return self._refuse("the press would send a form to another host", url, method)
@@ -1379,7 +1450,9 @@ class _Watched:
 
     def done(self) -> bool:
         """Whether a load came that ends the wait for one."""
-        return bool(self.held or self.off_site or self.refused or self.unknown or self.unanswered)
+        self.opened()
+        return bool(self.held or self.off_site or self.refused or self.unknown
+                    or self.unanswered or self.ended)
 
     def stop_if_refused(self, what: str) -> None:
         """Stop when a load of the press's own was refused."""
@@ -1417,7 +1490,7 @@ def download_document(page, title, date, path, *, document_id="", listed_account
 
     def on_download(download):
         # One the page began before the press is not the statement's.
-        if own.reached():
+        if own.reached() and not watched.ended:
             downloads.append(download)
 
     def find():
@@ -1429,13 +1502,13 @@ def download_document(page, title, date, path, *, document_id="", listed_account
         own = again
         return own.control
 
+    # A mortgage's download may begin in a tab of its own, so that is let load.
+    watched = _Watched(page, "save the statement", own=lambda: own, take=not document_id)
     page.on("download", on_download)
     try:
-        # A mortgage's download may begin in a tab of its own, so that is let load.
-        with _Watched(page, "save the statement", reached=lambda: own.reached(),
-                      take=not document_id) as watched:
+        with watched:
             try:
-                pressing.click_when_clear(page, own.control, find, css=own.css, what=own.what,
+                pressing.click_when_clear(page, own.control, watched.until_ended(find), css=own.css, what=own.what,
                                           words=words_for("Santander Bank"),
                                           step="save the statement", limit_ms=LOADING_MS)
             except pressing.TurnedOff:
@@ -1461,7 +1534,8 @@ def _save(page, path, watched, downloads, tabs) -> bool:
     """Save the one PDF a press brought, or stop and say what came instead."""
     status, held = 0, watched.held
     if len(downloads) + len(held) == 1 and not (
-            watched.off_site or watched.refused or watched.unknown or watched.unanswered):
+            watched.off_site or watched.refused or watched.unknown or watched.unanswered
+            or len(watched.children) > 1):
         if downloads:
             if not from_santander(downloads[0].url):
                 raise pressing.no_answer(
@@ -1487,7 +1561,7 @@ def _save(page, path, watched, downloads, tabs) -> bool:
         reason = watched.refused[0]["reason"]
     elif watched.unanswered:
         reason = "a new tab could not be canceled"
-    elif watched.unknown:
+    elif watched.unknown or len(watched.children) > 1:
         reason = "a new tab could not be matched to the press"
     stop = pressing.no_answer(
         "save the statement", reason,
@@ -1496,8 +1570,10 @@ def _save(page, path, watched, downloads, tabs) -> bool:
         + (" It would have sent a form, which was not let through." if watched.refused else "")
         + (" A new tab began to load, and it could not be told whether it was the statement's, "
            "so it was let alone." if watched.unknown else "")
+        + (" It opened %d tabs, and it could not be told which was the statement's."
+           % len(watched.children) if len(watched.children) > 1 else "")
         + (" That was answered %d." % status if status else ""))
-    stop.facts = {"downloads": len(downloads), "new_tabs": len(tabs), "dialogs": _dialogs(page),
+    stop.facts = {"downloads": len(downloads), "new_tabs": len(watched.children), "dialogs": _dialogs(page),
                   "status": status, **watched.facts()}
     raise stop
 

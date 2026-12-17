@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: E402  binds this provider's AppSpec
 import santanderus_docs as docs  # noqa: E402
 import santanderus_site as site  # noqa: E402
+from paperpull_core.urls import sign_in_address  # noqa: E402
 from paperpull_core import api_census, pressing  # noqa: E402
 from paperpull_core.run_reporting import ListNotRead  # noqa: E402
 
@@ -568,6 +569,24 @@ def test_a_download_the_page_began_before_the_press_is_not_the_statements(opened
     with pytest.raises(pressing.NoAnswer) as stop:
         take(page, out)
     assert stop.value.facts["downloads"] == 0 and not out.exists()
+
+
+@pytest.mark.parametrize("tabs, saved", [(0, True), (1, True), (2, False)])
+def test_a_download_beside_more_than_one_new_tab_is_not_saved(opened, tmp_path, tabs, saved):
+    page, out = opened(), tmp_path / "s.pdf"
+    page.evaluate("""n => { window.deliver = id => { for (let i = 0; i < n; i++) window.open('about:blank');
+      location.href = 'https://apiint.santanderbank.com/f/' + id; }; }""", tabs)
+    if saved:
+        assert take(page, out)
+        return
+    with pytest.raises(pressing.NoAnswer) as stop:
+        take(page, out)
+    assert stop.value.reason == "a new tab could not be matched to the press" and not out.exists()
+
+
+def test_records_signed_in_pages_are_no_sign_in():
+    """Record leaves a sign-in's address unread, and these are none."""
+    assert not [u for u in site.URLS.values() if sign_in_address(u)]
 
 
 def test_a_statement_taken_away_or_renamed_does_not_block_the_rest(opened, run):
