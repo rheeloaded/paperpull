@@ -7,10 +7,19 @@ an unread document can change its status, so unread rows are skipped.
 
 ## Use it
 
-In the panel, add **norisbank**, use **Sign in**, and open **Nachrichten**
-in the signed-in window. **Discover** reads the visible list. Try the
+In the panel, add **norisbank** and use **Sign in**. Keep the signed-in
+window open. A run opens **Nachrichten** in that tab itself when it is on
+norisbank but somewhere else, never a tab that shows a sign-in page or asks
+for a code, and it opens no document. **Discover** reads the visible list. Try the
 newest few first to verify a PDF, or choose **Get new documents** to
 download the eligible rows.
 
 The implementation covers the active Postfach and visible rows. Switching
 Postfächer and traversing additional archive pages have not been verified.
+
+## Account names in folders
+
+If your naming pattern uses `{account}`, it shows the account as norisbank
+lists it, currency included. To give an account another name, set
+`account_aliases` in your config. See [docs/file-naming.md](../../docs/file-naming.md)
+for how.
