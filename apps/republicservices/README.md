@@ -34,7 +34,7 @@ browser holds none it can read, asks that one address once more without
 following a redirect and keeps only a body that starts as a PDF (the
 saved file is checked again when it is delivered). When ten seconds pass
 and the payment service was neither asked nor answered at all, the file
-name decides as a last resort, in whatever folder it is. It has to be
+name decides as a last resort, up to four folders deep. It has to be
 digits, _ and - alone before its .pdf, with the invoice number whole in it
 once, with its dash or as its thirteen digits. No folder may hold anything
 like an invoice number, nor the address another listed invoice's, and a

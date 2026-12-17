@@ -380,14 +380,16 @@ _DISPOSITION_RE = re.compile(
 
 def _refused_download_name(value: str, number: str) -> bool:
     """Whether a Content-Disposition may name another document. One with
-    nothing shaped like an invoice's number is fine, unless it holds an
-    encoded word ("=?"), which could hide one. Any other must be, as a
-    whole, attachment or inline and file names that each name this invoice
-    (_names_invoice). The value is weighed here and goes nowhere else."""
+    nothing shaped like an invoice's number, and not this one's digits in
+    any other grouping, is fine, unless it holds an encoded word ("=?"),
+    which could hide one. Any other must be, as a whole, attachment or
+    inline and file names that each name this invoice (_names_invoice). The
+    value is weighed here and goes nowhere else."""
     while value != unquote(value):
         value = unquote(value)
     value = value.lower()
-    return "=?" in value or bool(_invoice_numbers(value)) and not (
+    numbered = bool(_invoice_numbers(value)) or _digits(number) in _digits(value)
+    return "=?" in value or numbered and not (
         _DISPOSITION_RE.fullmatch(value)
         and all(_names_invoice(n, number) for n in re.findall(r"[0-9_-]+\.pdf", value)))
 

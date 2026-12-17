@@ -1393,6 +1393,8 @@ OTHER_NAMES = [
     'attachment; filename="%s.pdf"' % UNLISTED, "attachment; filename=%s" % UNLISTED,
     'attachment; filename="%s.pdf"' % UNLISTED.replace("-", " "),
     "attachment; filename=%s_%s.pdf" % (UNLISTED.replace("-", ""), DIGITS), ONE,
+    # The number's digits in another grouping.
+    'inline; filename="%s-%s-R.pdf"' % (DIGITS[:7], "-".join((DIGITS[7:10], DIGITS[10:]))),
     # An encoded word, whatever it holds.
     'attachment; filename="=?utf-8?B?MDQxMi0wMDEyMzQ1NjctUsOpdmlzaW9uLnBkZg==?="',
 ]
