@@ -491,6 +491,31 @@ def test_a_pdf_in_another_folder_whose_name_holds_the_number_is_taken(tab, tmp_p
     assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
 
 
+@pytest.mark.parametrize("names,reason", [
+    (ROWS[1][0], None), (ROWS[0][0], "the payment answer names another invoice"),
+    (None, "the payment answer did not finish")])
+def test_a_named_pdf_waits_for_the_payment_answer_the_press_asked_for(
+        tab, tmp_path, monkeypatch, names, reason):
+    import json
+    monkeypatch.setattr(site, "PAYMENT_FINISH_WAIT_MS", 4000)
+    number = ROWS[1][0]
+    url = ("https://%s/docs/2026/03/f/301234567890_%s_20260315.pdf?X-Amz-Signature=0a"
+           % (BUCKET_HOST, number.replace("-", "")))
+    tab.state["payment"] = "held"
+    tab.state["payment_body"] = json.dumps({"data": {"invoiceNumber": names, "url": UNFAMILIAR}})
+    tab.load(page_html(payment="early", opens={number: url}))
+    if names:
+        _release_after(tab, 3000)
+    if reason is None:
+        _delivered(site.take_invoice(tab, number, "2026-02-15", staged=True), tmp_path, number)
+    else:
+        with pytest.raises(pressing.Stop) as stop:
+            site.take_invoice(tab, number, "2026-02-15", staged=True)
+        assert stop.value.reason == reason
+        assert stop.value.facts["payment_requests"]["seen"] == 1
+    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
+
+
 def test_the_request_context_sends_another_host_none_of_republics_cookies(browser):
     """What context.request sends to another host, here a local server. The
     app sets no extra headers on a context, and Playwright sends a context's

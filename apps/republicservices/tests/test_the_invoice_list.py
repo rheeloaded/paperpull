@@ -793,8 +793,12 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
         "file_name_ends_pdf": True,
         "file_name_has_invoice_number": False,
         "invoice_number_in_name": {"whole": False, "with_separator": False,
+                                   "marked_by_letters": False,
                                    "inside_a_group": False, "only_together": False},
         "other_listed_invoice_in_address": False,
+        "other_invoice_number_in_address": False,
+        "payment_requests": {"seen": 0, "not_finished": 0, "failed": 0,
+                             "names_another_invoice": 0, "unreadable": 0},
         "safe_address_shape": True,
         "folder_shapes": [
             {"kind": "recorded word", "length": 4, "numbers": 0, "letters": 4, "other": 0},
@@ -811,7 +815,7 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
                            "invoice_matches": 0, "invoice_same_number_other_form": 0,
                            "address_matches": 0,
                            "address_matches_without_query": 0,
-                           "address_for_another_invoice": 0},
+                           "names_another_invoice": 0},
         "payment_requests_seen": {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0},
         "control": {},
     }
@@ -850,7 +854,7 @@ def test_failure_facts_say_how_far_the_payment_answer_got_and_hold_no_address(
     assert facts["payment_answer"] == {
         "seen": 1, "ok_status": 1, "unread": 0, "readable": 1, "data": 1, "invoice_matches": 1,
         "invoice_same_number_other_form": 0, "address_matches": 0, "address_matches_without_query": 1,
-        "address_for_another_invoice": 0}
+        "names_another_invoice": 0}
     assert facts["payment_requests_seen"] == {"tab": 0, "inner_frame": 1, "elsewhere": 0,
                                               "unknown": 0}
     out = app_mod.failure.write_failure(tmp_path, "run", "save the invoice",
@@ -1420,7 +1424,7 @@ def test_a_payment_answer_that_gives_a_named_address_to_another_invoice_wins(
             press(named_pdf(), {"invoiceNumber": spelled, "url": said}, own=pdf)
         stop = stopped.value
         assert stop.reason == "the payment answer names another invoice"
-        assert stop.facts["payment_answer"]["address_for_another_invoice"] == 1
+        assert stop.facts["payment_answer"]["names_another_invoice"] == 1
     out = app_mod.failure.write_failure(tmp_path, "run", stop.step, stop.reason, extra=stop.facts)
     assert json.loads(Path(out).read_text(encoding="utf-8"))["reason"] == stop.reason
     assert client.asked == []
@@ -1435,9 +1439,20 @@ def test_a_payment_answer_for_another_invoice_is_weighed_after_the_wait_too(paym
     assert client.asked == []
 
 
-def test_a_payment_answer_about_another_address_does_not_stop_a_named_one(payment_press):
+@pytest.mark.parametrize("spelled", [TWO, TWO.replace("-", ""), int(TWO.replace("-", ""))])
+def test_a_payment_answer_for_another_invoice_at_any_address_stops_a_named_one(
+        payment_press, spelled):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), {"invoiceNumber": spelled, "url": UNFAMILIAR_PDF}, own=pdf)
+    assert stopped.value.reason == "the payment answer names another invoice"
+    assert client.asked == []
+
+
+def test_a_payment_answer_for_this_invoice_at_another_address_leaves_a_named_one(payment_press):
     press, _, pdf = payment_press
-    assert press(named_pdf(), {"invoiceNumber": TWO, "url": UNFAMILIAR_PDF}, own=pdf) == pdf
+    assert press(named_pdf(), {"invoiceNumber": int(DIGITS), "url": UNFAMILIAR_PDF},
+                 own=pdf) == pdf
 
 
 def test_the_same_pdf_at_a_named_address_is_never_kept_for_two_invoices(payment_press):
@@ -1454,12 +1469,15 @@ def test_the_failure_file_keeps_every_shape_word_and_no_value(tmp_path):
     folders = ["", "pdfs", "2026", "March", "march", "Mar", "03", "77123", "secretword",
                "Acme-77", ONE, DIGITS]
     names = ["Customer_%s-20260315.a%%b.pdf" % DIGITS, "Customer.%s.pdf" % ONE,
+             "%s-R.pdf" % ONE, "Bill_%s_%s.pdf" % (TWO, ONE),
              "9%s.pdf" % DIGITS, "%s_%s.pdf" % (DIGITS[:4], DIGITS[4:])]
     kinds = set()
     for name in names:
         facts = site._pdf_address_facts(
             "https://%s/%s/%s?X-Amz-Signature=0a1b2c" % (HOST, "/".join(folders), name),
-            ONE, False, site._payment_check([], "", DIGITS), {"tab": 0}, {"link": True}, (TWO,))
+            ONE, False, site._payment_check([], "", DIGITS), {"tab": 0}, {"link": True}, (TWO,),
+            {"seen": 1, "not_finished": 1, "failed": 1, "names_another_invoice": 0,
+             "unreadable": 0})
         assert shape_tree(facts, words_for("Republic Services"), full_list=True) == facts
         out = app_mod.failure.write_failure(tmp_path, "run", "save the invoice",
                                             "the tab is not at a known pdf address",
@@ -1474,3 +1492,205 @@ def test_the_failure_file_keeps_every_shape_word_and_no_value(tmp_path):
         "empty", "recorded word", "year", "month name", "month name other letters",
         "month in three letters", "month number", "number", "letters", "other",
         "invoice number", "underline", "minus", "point", "percent"}
+
+
+# -- a number that is another document's, or not the only one ------------------------
+
+@pytest.mark.parametrize("name", [
+    "Bill_%s-R.pdf" % ONE, "Bill_%s-R.pdf" % DIGITS, "Bill_%s_CR.pdf" % ONE,
+    "Bill_%s.REV.pdf" % DIGITS, "Bill_%s-ADJ_0320.pdf" % ONE, "Bill_%s-R2.pdf" % ONE,
+    "Bill_%s--r.pdf" % ONE, "Bill_%sR.pdf" % DIGITS, "Bill_%sR.pdf" % ONE,
+    "BillR%s.pdf" % DIGITS, "BillR%s.pdf" % ONE, "%s.pdf.pdf" % DIGITS,
+    "Bill_%s_%s-R.pdf" % (DIGITS, ONE),
+])
+def test_a_number_marked_by_letters_is_another_document(payment_press, name):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(name), own=pdf)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.facts["invoice_number_in_name"]["marked_by_letters"] is True
+    assert client.asked == []
+
+
+def test_a_folder_that_marks_the_number_is_refused_too(payment_press):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop):
+        press(named_pdf(folder="docs/%s-R" % ONE), own=pdf)
+    assert client.asked == []
+
+
+UNLISTED = "0412-001230000"
+
+
+@pytest.mark.parametrize("url", [
+    named_pdf("Bill_%s_adjusts_%s.pdf" % (UNLISTED, ONE)),
+    named_pdf("Bill_%s_adjusts_%s.pdf" % (UNLISTED.replace("-", ""), ONE)),
+    named_pdf("Bill_%s_adjusts_%s.pdf" % (UNLISTED, DIGITS)),
+    named_pdf("Bill_%s_%s.pdf" % (DIGITS, UNLISTED.replace("-", ""))),
+    named_pdf(folder="docs/%s" % UNLISTED),
+    named_pdf(folder="docs/x%s/f" % UNLISTED.replace("-", "")),
+])
+def test_another_number_of_an_invoices_shape_is_refused_listed_or_not(payment_press, url):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, own=pdf)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.facts["other_invoice_number_in_address"] is True
+    assert stopped.value.facts["other_listed_invoice_in_address"] is False
+    assert client.asked == []
+
+
+# -- a payment request that was heard (#286) -----------------------------------------
+
+def _asks(press, when, *, answer=None, answers_at=None, fails_at=None, frameless=False,
+          broken=False, status=200):
+    """Hooks for a payment request the page makes at `when`, answered with
+    `answer` at `answers_at`, failing at `fails_at`, or else never over."""
+    listeners, context = press.listeners, press.page.context
+
+    class Event(SimpleNamespace):
+        @property
+        def frame(self):
+            if frameless:
+                raise RuntimeError("a service worker's has no frame")
+            return SimpleNamespace(page=press.page, parent_frame=None)
+
+    def body():
+        if broken:
+            raise RuntimeError("gone")
+        return json.dumps({"data": answer}).encode()
+    request = Event(method="GET", url=PAYMENT_API, is_navigation_request=lambda: False)
+    response = Event(url=PAYMENT_API, status=status, request=request, headers={}, body=body)
+    hooks = [(when, lambda _p: listeners[context, "request"](request))]
+    if answers_at is not None:
+        hooks += [(answers_at, lambda _p: listeners[context, "response"](response)),
+                  (answers_at, lambda _p: listeners[context, "requestfinished"](request))]
+    if fails_at is not None:
+        hooks.append((fails_at, lambda _p: listeners[context, "requestfailed"](request)))
+    return hooks
+
+
+MINE = {"invoiceNumber": ONE, "url": "https://example.test/elsewhere"}
+OTHERS = {"invoiceNumber": TWO, "url": "https://example.test/elsewhere"}
+
+
+def test_a_payment_request_heard_is_waited_for_and_then_the_name_decides(payment_press):
+    press, _, pdf = payment_press
+    assert press(named_pdf(), own=pdf, hooks=_asks(press, 500, answer=MINE, answers_at=7000)) == pdf
+    assert 7000 <= press.page.waited < 8000
+
+
+@pytest.mark.parametrize("frameless", [False, True])
+def test_a_slow_payment_answer_for_another_invoice_stops_a_named_one(payment_press, frameless):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf, hooks=_asks(press, 500, answer=OTHERS, answers_at=7000,
+                                                frameless=frameless))
+    assert stopped.value.reason == "the payment answer names another invoice"
+    assert stopped.value.facts["payment_requests"] == {
+        "seen": 1, "not_finished": 0, "failed": 0, "names_another_invoice": 1, "unreadable": 0}
+    assert client.asked == []
+
+
+@pytest.mark.parametrize("fails_at,failed", [(None, 0), (3000, 1)])
+def test_a_payment_request_that_never_finishes_stops_a_named_one(
+        payment_press, tmp_path, fails_at, failed):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf, hooks=_asks(press, 500, fails_at=fails_at))
+    stop = stopped.value
+    assert stop.reason == "the payment answer did not finish"
+    assert stop.facts["payment_requests"] == {
+        "seen": 1, "not_finished": 1, "failed": failed, "names_another_invoice": 0,
+        "unreadable": 0}
+    out = app_mod.failure.write_failure(tmp_path, "run", stop.step, stop.reason, extra=stop.facts)
+    written = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert (written["reason"], written["extra"]) == (stop.reason, stop.facts)
+    # One deadline for the press, and the settling before it.
+    assert press.page.waited <= site.PAYMENT_FINISH_WAIT_MS + 2500
+    assert client.asked == []
+
+
+def test_a_payment_answer_that_cannot_be_read_stops_a_named_one(payment_press, tmp_path):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf, hooks=_asks(press, 500, answers_at=3000, broken=True))
+    stop = stopped.value
+    assert stop.reason == "the payment answer could not be read"
+    assert stop.facts["payment_requests"]["unreadable"] == 1
+    out = app_mod.failure.write_failure(tmp_path, "run", stop.step, stop.reason, extra=stop.facts)
+    assert json.loads(Path(out).read_text(encoding="utf-8"))["reason"] == stop.reason
+    assert client.asked == []
+
+
+def test_a_payment_service_that_answers_with_an_error_leaves_the_name_to_decide(payment_press):
+    press, _, pdf = payment_press
+    assert press(named_pdf(), own=pdf,
+                 hooks=_asks(press, 500, answers_at=3000, status=500)) == pdf
+
+
+def test_a_payment_request_made_while_the_pdf_is_read_is_waited_for(payment_press):
+    press, client, pdf = payment_press
+    real_get = client.get
+
+    def get(url, **kw):
+        for _, fire in _asks(press, 0):
+            fire(None)
+        return real_get(url, **kw)
+    client.get = get
+    # The request heard during the ask never finishes, so nothing is kept.
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf())
+    assert stopped.value.reason == "the payment answer did not finish"
+    assert stopped.value.facts["payment_requests"]["not_finished"] == 1
+
+
+def test_a_payment_answer_heard_while_the_tab_closes_is_weighed(payment_press, monkeypatch):
+    press, _, pdf = payment_press
+    real = site._close_all
+
+    def close(pages):
+        done = real(pages)
+        if (press.page.context, "request") in press.listeners and not fired:
+            fired.append(1)
+            for _, fire in _asks(press, 0, answer=OTHERS, answers_at=0):
+                fire(None)
+        return done
+    fired = []
+    monkeypatch.setattr(site, "_close_all", close)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf)
+    assert fired and stopped.value.reason == "the payment answer names another invoice"
+
+
+def test_a_second_tab_while_the_tab_closes_stops_the_run(payment_press, monkeypatch):
+    press, _, pdf = payment_press
+    real = site._close_all
+
+    def close(pages):
+        done = real(pages)
+        if len(pages) == 1 and (press.page.context, "page") in press.listeners:
+            press.listeners[press.page.context, "page"](SimpleNamespace(
+                opener=lambda: press.page, is_closed=lambda: True, on=lambda *a: None,
+                url=named_pdf()))
+        return done
+    monkeypatch.setattr(site, "_close_all", close)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf)
+    assert stopped.value.reason == "the press did not open one tab"
+
+
+def test_a_payment_request_of_an_unrelated_tab_is_not_waited_for(payment_press):
+    press, _, pdf = payment_press
+    other = SimpleNamespace(opener=lambda: None)
+    request = SimpleNamespace(method="GET", url=PAYMENT_API, is_navigation_request=lambda: False,
+                              frame=SimpleNamespace(page=other, parent_frame=None))
+    assert press(named_pdf(), own=pdf, hooks=[
+        (500, lambda _p: press.listeners[press.page.context, "request"](request))]) == pdf
+    assert press.page.waited < 5000
+
+
+def test_a_vouched_address_whose_name_holds_the_number_needs_no_other_answer(payment_press):
+    press, _, pdf = payment_press
+    assert press(named_pdf(), {"invoiceNumber": ONE, "url": named_pdf()}, own=pdf,
+                 hooks=_asks(press, 500)) == pdf
