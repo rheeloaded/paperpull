@@ -367,6 +367,8 @@ def move(src, dst) -> None:
 # What a system or a drive answers when it has no rename that refuses a name
 # already taken. A container's rules can answer EPERM for a call they leave out.
 _NO_SUCH_RENAME = (errno.EINVAL, errno.ENOSYS, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP)
+# The same for a hard link, which a folder's rights can refuse too.
+_NO_SUCH_LINK = (*_NO_SUCH_RENAME, errno.EACCES)
 _AT_FDCWD = -100            # linux/fcntl.h
 _RENAME_NOREPLACE = 1       # linux/fs.h
 _RENAME_EXCL = 4            # macOS, sys/stdio.h
@@ -420,14 +422,19 @@ def move_new(src, dst) -> None:
             raise
     if _link_new(src, dst):
         return
-    if os.path.lexists(dst):
-        raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
-    os.replace(src, dst)
+    try:
+        # Not lexists, which calls a name free when the drive did not answer.
+        os.lstat(dst)
+    except FileNotFoundError:
+        os.replace(src, dst)
+        return
+    raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
 
 
 def _link_new(src, dst) -> bool:
     """Give the file at src the name dst as well and take src away, or False
-    when the drive would not make the link. The name is never empty and never
+    when the drive makes no links. Any other failure is raised, since a
+    drive that only lost its answer does have them. The name is never empty and never
     replaced. A watcher sees a file created, whole from the start, and not
     one moved in or written, so one that waits for either of those finds it
     only when it looks through the folder again."""
@@ -438,9 +445,9 @@ def _link_new(src, dst) -> bool:
         # gives an error, or asks again and is told the name is taken, by
         # this very file.
         if not _second_name(src, dst):
-            if isinstance(e, FileExistsError):
-                raise
-            return False
+            if e.errno in _NO_SUCH_LINK:
+                return False
+            raise
     try:
         os.unlink(src)
     except OSError:

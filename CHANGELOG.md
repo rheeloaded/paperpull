@@ -30,14 +30,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
   it again and saves it under a free name. A PDF that was cut short got its
   final name, was noted as saved and only then went to Manual Review, so a
   program watching the folder could pick it up. Now it is not kept, the run
-  says it was cut short, and the next run asks for it again. A PDF that is
-  whole but cannot be opened here, one with a password say, still goes to
-  Manual Review. A run stopped with Ctrl+C in the middle of a download leaves
-  no unfinished file behind, and what a killed run leaves is cleared by a run a
-  day or more later. Bank of America and Scalable Capital no longer say a
-  document is in Manual Review when it could not be put there. This covers the 19 apps whose downloads go
-  through the shared delivery code, for PayPal its business statements and for
-  Vanguard its workplace statements alone.
+  says it was cut short, and the next run asks for it again. One cut short
+  after an earlier end marker of its own cannot be told from a whole one and
+  still goes to Manual Review that way. A PDF that is whole but cannot be
+  opened here, one with a password say, still goes to Manual Review. A run
+  stopped with Ctrl+C in the middle of a download leaves no unfinished file
+  behind, and what a killed run leaves is cleared by a run a day or more
+  later. Bank of America and Scalable Capital no longer say a document is in
+  Manual Review when it could not be put there. This covers the 19 apps whose
+  downloads go through the shared delivery code, for PayPal its business
+  statements and for Vanguard its workplace statements alone.
 
 ## [0.79.0] - 2026-12-16
 

@@ -191,6 +191,37 @@ def test_a_file_is_moved_to_a_free_name(drive, files, tmp_path):
     assert os.stat(dst).st_nlink == 1
 
 
+def test_a_drive_that_does_not_say_whether_the_name_is_taken_moves_nothing(
+        neither, files, monkeypatch):
+    src, dst = files
+    dst.write_bytes(SOMEBODY_ELSES)
+    real = os.lstat
+
+    def lstat(path, *a, **kw):
+        if os.fspath(path) == str(dst):
+            raise OSError(errno.EIO, "no answer")
+        return real(path, *a, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(os, "lstat", lstat)
+        with pytest.raises(OSError):
+            shared_folder.move_new(src, dst)
+    assert (src.read_bytes(), dst.read_bytes()) == (WHOLE, SOMEBODY_ELSES)
+
+
+@pytest.mark.parametrize("code", [errno.EIO, errno.ETIMEDOUT, errno.ESTALE])
+def test_a_link_whose_answer_was_lost_never_leads_to_a_move_that_replaces(code, files, monkeypatch):
+    no_such_rename(monkeypatch)
+
+    def link(*a, **kw):
+        raise OSError(code, "no answer")
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(os, "replace", lambda *a: pytest.fail("moved with a replacing rename"))
+    src, dst = files
+    with pytest.raises(OSError):
+        shared_folder.move_new(src, dst)
+    assert src.read_bytes() == WHOLE and not dst.exists()
+
+
 def test_a_taken_name_is_refused_and_both_files_stay(drive, files):
     src, dst = files
     for there in (SOMEBODY_ELSES, b""):
@@ -367,8 +398,10 @@ def test_a_whole_pdf_nobody_here_can_open_still_goes_to_the_app(data, tmp_path):
                                   pdf_reader.Read(kind="ModuleNotFoundError", error="no pypdf")],
                          ids=lambda r: r.kind)
 def test_a_reader_that_could_not_look_refuses_nothing(read, tmp_path, monkeypatch):
-    monkeypatch.setattr(pdf_reader, "read", lambda *a, **kw: read)
-    assert D.place(WHOLE + b"j" * 50000, tmp_path / "s.pdf").ok
+    asked = []
+    monkeypatch.setattr(pdf_reader, "read", lambda *a, **kw: asked.append(a) or read)
+    assert D.place(WHOLE.replace(b"%%EOF", b"") + b"j" * 50000, tmp_path / "s.pdf").ok
+    assert asked
 
 
 def test_a_pdf_with_its_end_is_not_read_a_second_time(tmp_path, monkeypatch):
