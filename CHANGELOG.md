@@ -19,7 +19,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   it says to sign in first and record again. A request to a sign-in or token
   address, one sent from such an address and one that cannot be checked are
   left unread too, and counted. An app's own watch over the page's answers
-  reads none while Record runs, and never a sign-in's.
+  reads none while Record runs. A code's field is told by how the page marks
+  or words it, so one worded in a way Record does not know may be missed.
 
 ## [0.79.0] - 2026-12-16
 
