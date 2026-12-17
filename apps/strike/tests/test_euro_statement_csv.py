@@ -62,25 +62,40 @@ def test_a_euro_row_of_the_wrong_width_is_refused():
     assert site.csv_problem(data, 2026, 10) == "a row has the wrong number of columns"
 
 
-@pytest.mark.parametrize("before", ["", 'r0,Oct 14 2026 12:00:00,Deposit,1.00,,,,,,,,"closed"x\n'])
-def test_a_csv_cut_short_inside_a_note_is_refused(before):
-    """The open note would otherwise hold the next row, of another month."""
-    data = (EURO + '\n' + before + 'r1,Oct 15 2026 12:00:00,Deposit,1.00,,,,,,,,"a note\n'
-            "r2,Sep 15 2026 12:00:00,Deposit,1.00,,,,,,,,\n").encode()
+OCTOBER = "r1,Oct 15 2026 12:00:00,Deposit,1.00,,,,,,,,"
+SEPTEMBER = "r2,Sep 15 2026 12:00:00,Deposit,1.00,,,,,,,,"
+
+
+@pytest.mark.parametrize("body", [
+    OCTOBER + '"a note\n' + SEPTEMBER + "\n",
+    OCTOBER + '"closed"x\n' + OCTOBER + '"a note\n' + SEPTEMBER + "\n",
+    OCTOBER + '"a note\n' + SEPTEMBER + '"memo"\n',
+    OCTOBER + '"a note\n' + SEPTEMBER + '""\n',
+    OCTOBER + '"' + "x" * 140000,
+], ids=["cut short", "after a stray quote", "before a quoted note", "before an empty note", "very long"])
+def test_a_csv_whose_quotes_do_not_hold_is_refused(body):
+    """An open note would otherwise hold the next row, of another month."""
+    data = (EURO + "\n" + body).encode()
     why = site.csv_problem(data, 2026, 10)
-    assert why == "it ends inside a row"
-    assert site.csv_facts(data, why)["check"] == "end"
-    assert "end" in json.dumps(shape_tree({"check": "end"}, words_for("Strike", site)))
-    whole = (EURO + '\nr1,Oct 15 2026 12:00:00,Deposit,1.00,,,,,,,,"two\nlines"\n').encode()
-    assert site.csv_problem(whole, 2026, 10) == ""
+    assert why == "its rows cannot be read"
+    assert site._CSV_CHECKS[why] == "rows"
+    assert "rows" in json.dumps(shape_tree({"check": "rows"}, words_for("Strike", site)))
+
+
+@pytest.mark.parametrize("note", ['"two\nlines"', '"said ""hello"", then left"', 'a 5" pipe', '""'])
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+def test_a_well_formed_note_is_read(note, end):
+    data = (EURO + end + OCTOBER + note + end).encode()
+    assert site.csv_problem(data, 2026, 10) == ""
 
 
 def test_a_line_of_commas_alone_is_no_row_and_an_empty_line_is_passed_over():
     assert site.csv_problem((EURO + "\n,\n").encode(), 2026, 10) == (
         "a row has the wrong number of columns")
-    assert site.csv_problem((EURO + '\n""\n').encode(), 2026, 10) == (
-        "a row has the wrong number of columns")
-    for blank in ("\n\n", "\n  \n", ""):
+    for line in ('""', '" "'):
+        assert site.csv_problem((EURO + "\n" + line + "\n").encode(), 2026, 10) == (
+            "a row has the wrong number of columns")
+    for blank in ("\n\n", "\r\n\r\n", ""):
         assert site.csv_problem((EURO + blank).encode(), 2026, 10) == ""
 
 

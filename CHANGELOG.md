@@ -18,6 +18,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   checked for its width, its date and its month or year. No euro row has been
   seen yet, so its date is read the way a dollar row's is, and a row that does
   not read fails with the check named "date" and no value from the row.
+  A dollar or euro file with a quote out of place, or cut short inside a
+  quoted note, is now refused, since that note could hide a row of another
+  month.
 
 - **Record leaves a sign-in alone when the session ends while it runs
   (#350).** Record never starts on a page with a password field, but one
