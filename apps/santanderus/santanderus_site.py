@@ -717,6 +717,13 @@ _GUARD_JS = r"""(s, a) => {
 }"""
 
 
+def _now() -> float:
+    """The time a press and what it brings are told apart by. The monotonic
+    clock moves about every 16 ms on Windows before Python 3.13, which put a
+    tab before the press that opened it, so this is the finer one."""
+    return time.perf_counter()
+
+
 class _Held:
     """One control, of a statement's own row or with no row a page arrow, held
     as it was read, with its presses looked at (_GUARD_JS) until let_go."""
@@ -735,7 +742,7 @@ class _Held:
             at).as_element()
 
     def _look(self, js: str, arg=None) -> dict:
-        asked = time.monotonic()
+        asked = _now()
         said = self.seen.evaluate(js, arg)
         now = said["now"] if isinstance(said, dict) else said
         self._ahead = max(self._ahead, asked - now / 1000)
@@ -1559,7 +1566,7 @@ class _Watched:
         return found
 
     def _born(self, event) -> None:
-        self.born.setdefault(event["targetInfo"]["targetId"], time.monotonic())
+        self.born.setdefault(event["targetInfo"]["targetId"], _now())
         self.new += [event["targetInfo"]] * (event["targetInfo"].get("type") == "page")
 
     def _since(self) -> float:
@@ -1573,7 +1580,7 @@ class _Watched:
         """Whether the statements tab opened this one, and after the press."""
         if tab["targetId"] in self.before or tab.get("openerId") != self.mine:
             return False
-        return self.born.setdefault(tab["targetId"], time.monotonic()) >= self._since()
+        return self.born.setdefault(tab["targetId"], _now()) >= self._since()
 
     def _note(self, event, came: float) -> None:
         """Keep when a load was asked for, a redirect's as its first one's,
@@ -1620,7 +1627,7 @@ class _Watched:
             self.own().end()
 
     def _answer(self, event) -> None:
-        go_on, keep, came = True, None, time.monotonic()
+        go_on, keep, came = True, None, _now()
         if "responseStatusCode" in event or "responseErrorReason" in event:
             self._give_name(event)
             return
@@ -1759,10 +1766,10 @@ class _Answers:
     def _ask(self, request) -> None:
         # A redirect was asked for when its first request was.
         first = request.redirected_from
-        self.asked[request] = self.asked.get(first, float("-inf")) if first else time.monotonic()
+        self.asked[request] = self.asked.get(first, float("-inf")) if first else _now()
 
     def _come(self, request) -> None:
-        self.came[request] = time.monotonic()
+        self.came[request] = _now()
 
     def may_be_earlier(self, at: float) -> bool:
         """Whether a file made since the press at `at` may hold what was asked

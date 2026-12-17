@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -326,6 +327,21 @@ def test_a_statement_of_each_page_of_the_bar_is_saved(opened, run):
         assert site.download_document(page, "DD Combined Statement", when, run.out.parent / f"{n}.pdf",
                                       listed_account=ACCOUNT)
         assert clicks(page)[-1] == key
+
+
+def test_a_clock_that_moves_in_steps_does_not_make_the_press_late(opened, run, monkeypatch):
+    """Before Python 3.13 the monotonic clock of Windows moves about every
+    16 ms, so a tab could seem to open before the press that opened it. The
+    steps are longer here, so that it would show on every system."""
+    real = time.monotonic
+    monkeypatch.setattr(site, "time", SimpleNamespace(
+        **{name: getattr(time, name) for name in ("time", "sleep", "perf_counter")},
+        monotonic=lambda: real() // 0.5 * 0.5))
+    page = barred(opened, 24)
+    for n in range(4):
+        when = site.parse_date(statements(24)[n][2])
+        assert site.download_document(page, "DD Combined Statement", when, run.out.parent / f"{n}.pdf",
+                                      listed_account=ACCOUNT).ok
 
 
 @pytest.mark.parametrize("foot", [
