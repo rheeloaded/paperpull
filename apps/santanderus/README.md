@@ -28,11 +28,12 @@ runs one of them once.
   tab's request, asks for the same address once from the list, and closes
   the tab, so each statement shows as a tab that opens and closes again.
   Only a tab the browser says the statements page opened is read or closed.
-  Your other tabs are let alone. A request that would send a form is not
-  let through when its address or the name of one of its fields names an
-  action, a payment say. A form whose address and fields name none, sent by
-  the tab a checked PDF icon opened, is let through, since Santander may ask
-  for a PDF that way.
+  Your other tabs are let alone. A form that the press sends is not let
+  through when its address names an action, a payment say, nor, in the one
+  new tab, when the name of one of its fields does. A form whose address and
+  fields name none, sent by the tab a checked PDF icon opened, is let
+  through, since Santander may ask for a PDF that way. What the statements
+  tab itself sends is not read. A press that opens two tabs stops the run.
   The date in a file's name is the DATE SENT. A combined statement holds
   both accounts in one PDF, so they are filed together, as Checking and
   Savings.
@@ -46,17 +47,19 @@ the page who is signed in.
 The run stops, rather than guess, when no list shows, when the filter is not
 at All, when it cannot tell the PDF icon for certain, when a row does not
 read as expected or changes as it is pressed, when a control would submit a
-form, or when a press does not begin exactly one download.
+form, when a press does not begin exactly one download, or when two
+statements claim one place in what PaperPull has written down.
 
 When only a part of the list cannot be read, the run saves the rest and says
 at its end that the list was not read whole. That is so when it cannot tell
-the page arrow for certain, when the list's own count says there are other
-statements, when a show-more control stands by the list, when it has numbered
-pages or page controls PaperPull does not know, when it has a filter that
-does not stand at All, and when the mortgage page has a control that chooses
-what it lists, one of several loans say. The mortgage documents are then left
-out, since a row does not say which loan it belongs to. `--only` reads one
-page, so it does not clear the note of an earlier run that stopped.
+the page arrow for certain, when a full last page has no next arrow and no
+count says the list ends there, when the list's own count says there are
+other statements, when a show-more control stands by the list, when it has
+numbered pages or page controls PaperPull does not know, when it has a filter
+that does not stand at All, and when the mortgage page has a control that
+chooses what it lists, one of several loans say. The mortgage documents are
+then left out, since a row does not say which loan it belongs to. `--only`
+reads one page, so it does not clear the note of an earlier run that stopped.
 
 A statement Santander has taken off its list before it was saved is
 forgotten the next time the list is read whole. A document that is not a
