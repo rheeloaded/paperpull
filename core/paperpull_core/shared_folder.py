@@ -415,7 +415,8 @@ def move_new(src, dst) -> None:
     except OSError as e:
         if isinstance(e, FileExistsError) or os.name == "nt" or e.errno not in _NO_SUCH_RENAME:
             raise
-    os.close(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+    os.close(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o666))
     try:
         if os.lstat(dst).st_size:
             raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))

@@ -35,6 +35,7 @@ APPROVED = ("shared_folder.", "_shared_folder.")
 CORE_REVIEWED = {
     "shared_folder.py:open_to_write:open('?')": "the desktop branch",
     "shared_folder.py:write_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
+    "shared_folder.py:move_new:os.open(write)": "a new empty file of its own, O_EXCL and O_NOFOLLOW",
     "shared_folder.py:copy_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_trim:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_serve:os.open(write)": "os.devnull",

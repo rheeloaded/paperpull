@@ -12,8 +12,8 @@ SAFETY (this is a BANK):
   look like a document action (SAFE_DOC_CONTROL_RE) before it may be clicked.
   There is deliberately no code here that submits a form or confirms a dialog.
 
-Documents are genuine PDF downloads (not rendered pages), captured via the
-Playwright download event -> download.save_as().
+Documents are genuine PDF downloads (not rendered pages), caught by
+the core's delivery from the blob tab a statement's View button opens.
 
 The selectors below are verified against the live signed-in pages (see the
 date recorded under this docstring). Each keeps a FALLBACK entry as a safety
