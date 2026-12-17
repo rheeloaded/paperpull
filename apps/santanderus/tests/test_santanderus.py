@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: E402  binds this provider's AppSpec
 import santanderus_docs as docs  # noqa: E402
 import santanderus_site as site  # noqa: E402
-from paperpull_core import pressing  # noqa: E402
+from paperpull_core import api_census, pressing  # noqa: E402
+from paperpull_core.run_reporting import ListNotRead  # noqa: E402
 
 APP = Path(__file__).resolve().parents[1]
 PORT = "9343"
@@ -95,52 +96,105 @@ def browser():
             chromium.close()
 
 
+class Shared:
+    """The browser's own session, shared by the app and the pages made up
+    here. A load is shown to the app first, as it would be, and answered from
+    here where the app lets it go on. Playwright's own routes answer before
+    the app is asked, and two such sessions are asked in no fixed order."""
+
+    def __init__(self, browser):
+        self.real, self.app = browser.new_browser_cdp_session(), None
+        self.pages, self.waiting = {}, {}
+        self.real.on("Fetch.requestPaused", self.paused)
+        self.real.send("Fetch.enable", {"patterns": [{"urlPattern": "http*"}]})
+
+    def on(self, name, handler):
+        self.app = handler
+
+    def detach(self):
+        self.app = None
+
+    def send(self, method, params=None):
+        if method == "Fetch.enable":
+            return None
+        if method == "Fetch.continueRequest":
+            return self.answer(params["requestId"])
+        return self.real.send(method, params)
+
+    def paused(self, event):
+        try:
+            tabs = {t["targetId"]: t for t in self.real.send("Target.getTargets")["targetInfos"]}
+            self.waiting[event["requestId"]] = event, self.pages.get(
+                tabs.get(event.get("frameId"), {}).get("browserContextId"))
+            if self.app and event.get("resourceType") == "Document":
+                self.app(event)
+            else:
+                self.answer(event["requestId"])
+        except Error:
+            pass                # its tab is gone
+
+    def answer(self, asked):
+        event, page = self.waiting.pop(asked)
+        given = page(event["request"]) if page else (404, "text/plain", b"", {})
+        if given is None:
+            return              # never answered
+        status, kind, body, more = given
+        self.real.send("Fetch.fulfillRequest", {
+            "requestId": asked, "responseCode": status, "body": base64.b64encode(body).decode(),
+            "responseHeaders": [{"name": k, "value": v}
+                                for k, v in {"Content-Type": kind, **more}.items()]})
+
+
 @pytest.fixture
-def opened(browser):
-    contexts = []
+def opened(browser, monkeypatch):
+    contexts, shared = [], Shared(browser)
+    monkeypatch.setattr(browser, "new_browser_cdp_session", lambda: shared)
 
     def open_page(html=None, at=None):
         context = browser.new_context(accept_downloads=True)
         contexts.append(context)
-        context.given, context.asked = [], []
+        context.given, context.asked, context.sent = [], [], []
         page = context.new_page()
+        own = context.new_cdp_session(page)
+        mine = own.send("Target.getTargetInfo")["targetInfo"]["browserContextId"]
+        own.detach()
 
-        def answer(route):
-            url = route.request.url
+        def answer(request):
+            """(status, kind, body, further headers) for one request, or None."""
+            url, method = request["url"], request["method"]
             context.asked.append(url)
+            context.sent.append((method, url, request.get("postData")))
             if "/away/" in url:
-                route.fulfill(status=302, headers={"Location": "https://elsewhere.invalid/f/1"})
-            elif "/stall/" in url:
-                pass        # never answered
-            elif url.startswith(("https://elsewhere.invalid/", "https://apiint.santanderbank.com/")):
-                route.fulfill(status=200, body=pdf_of(url.rsplit("/", 1)[-1]), headers={
-                    "Content-Type": "application/pdf",
-                    "Content-Disposition": 'attachment; filename="s.pdf"'})
-            elif "/once/" in url:
+                return 302, "text/html", b"", {"Location": "https://elsewhere.invalid/f/1"}
+            if "/stall/" in url:
+                return None
+            pdf = pdf_of(re.split(r"[?#]", url)[0].rsplit("/", 1)[-1])
+            if url.startswith(("https://elsewhere.invalid/", "https://apiint.santanderbank.com/")):
+                return 200, "application/pdf", pdf, {
+                    "Content-Disposition": 'attachment; filename="s.pdf"'}
+            if "/once/" in url:
                 # A PDF given once, and as the real one only to the request
                 # its page makes, a form's POST or one with a spent token.
                 want = "POST" if "/post/" in url else "GET"
                 first = url not in context.given
                 context.given.append(url)
-                if first and route.request.method == want:
-                    route.fulfill(content_type="application/pdf", body=pdf_of(url.rsplit("/", 1)[-1]))
-                else:
-                    route.fulfill(status=403, content_type="text/html", body="no")
-            elif "/pdf/" in url:
-                route.fulfill(content_type="application/pdf", body=pdf_of(url.rsplit("/", 1)[-1]))
-            else:
-                # `at` gives a page of its own to an address that holds a word.
-                own = next((h for word, h in (at or {}).items() if word in url), None)
-                route.fulfill(content_type="text/html; charset=utf-8",
-                              body=own or html or page_html())
+                if first and method == want:
+                    return 200, "application/pdf", pdf, {}
+                return 403, "text/html", b"no", {}
+            if "/pdf/" in url:
+                return 200, "application/pdf", pdf, {}
+            # `at` gives a page of its own to an address that holds a word.
+            own = next((h for word, h in (at or {}).items() if word in url), None)
+            return 200, "text/html; charset=utf-8", (own or html or page_html()).encode(), {}
 
-        context.route("**/*", answer)
+        shared.pages[mine] = answer
         page.goto(HOME)
         return page
 
     yield open_page
     for context in contexts:
         context.close()
+    shared.real.detach()
 
 
 # -- the list ----------------------------------------------------------------
@@ -319,6 +373,31 @@ def test_a_mortgage_tab_to_another_site_is_not_loaded(opened, tmp_path):
     assert not any("elsewhere" in url for url in page.context.asked)
 
 
+@pytest.mark.parametrize("js", ["window.open('/away/1')", "window.open('/away/1', '', 'noopener')"])
+def test_a_mortgage_tab_sent_on_to_another_site_is_not_loaded(opened, tmp_path, js):
+    page, out = opened(), tmp_path / "s.pdf"
+    page.evaluate("() => { window.deliver = () => { %s; }; }" % js)
+    with pytest.raises(pressing.NoAnswer) as stop:
+        take(page, out)
+    assert stop.value.reason == "the press opened another site"
+    assert any("/away/" in url for url in page.context.asked)
+    assert not any("elsewhere" in url for url in page.context.asked) and not out.exists()
+
+
+def test_an_id_drawn_anew_in_another_row_is_not_pressed(opened, tmp_path, monkeypatch):
+    page, real = opened(), pressing.click_when_clear
+
+    def press(page, *args, **kwargs):
+        page.evaluate("""() => { const [a, b] = document.querySelectorAll('tbody a');
+          const spot = b.parentElement; a.parentElement.append(b); spot.append(a); }""")
+        return real(page, *args, **kwargs)
+    monkeypatch.setattr(pressing, "click_when_clear", press)
+    with pytest.raises(pressing.NoAnswer) as stop:
+        take(page, tmp_path / "s.pdf")
+    assert stop.value.reason == "the row changed as it was pressed"
+    assert page.evaluate("window.clicks") == []
+
+
 def test_an_id_that_would_submit_a_form_is_not_pressed(opened, tmp_path):
     page = opened()
     page.evaluate("""() => { const a = document.querySelector('[data-id="900000002"]');
@@ -445,10 +524,11 @@ LOANS = "<select aria-label='Mortgage'><option>Loan *1111</option><option>Loan *
 
 @pytest.mark.parametrize("extra", [
     LOANS, "<button aria-haspopup='listbox'>Mortgage *1111</button>",
-    "<button role='tab'>Loan *1111</button><button role='tab'>Loan *2222</button>"])
+    "<button role='tab'>Loan *1111</button><button role='tab'>Loan *2222</button>",
+    "<nav>%s</nav>" % LOANS, "<header><button aria-haspopup='listbox'>Loan ending in 1111</button></header>"])
 def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, extra):
     page = opened(page_html(extra=extra))
-    with pytest.raises(SystemExit):
+    with pytest.raises(ListNotRead):        # so the panel offers no Continue
         run(page, "--all")
     assert "Not all of Santander's statements list was read" in capsys.readouterr().out
     assert page.evaluate("window.clicks") == []
@@ -461,7 +541,8 @@ def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, 
 @pytest.mark.parametrize("extra", [
     "<select><option>10</option><option>25</option></select>",
     "<select><option>All loans</option><option>Loan *1111</option></select>",
-    "<header>%s</header>" % LOANS, "<button aria-haspopup='listbox'>Language</button>"])
+    "<header><select><option>English</option><option>Spanish</option></select></header>",
+    "<nav><button aria-haspopup='listbox'>Accounts</button></nav>", "<button aria-haspopup='listbox'>Language</button>"])
 def test_what_is_no_choice_of_a_loan(opened, extra):
     listed = site.collect_documents(opened(page_html(extra=extra)))
     assert len(listed) == 3 and not listed.unread
@@ -477,6 +558,34 @@ def test_a_statement_taken_away_or_renamed_does_not_block_the_rest(opened, run):
     assert len(known(run)) == 3
     assert run(page, "--resume") == 0
     assert len(list((run.out / "Statements").iterdir())) == 3
+
+
+def test_the_owners_name_is_private_in_every_file_to_share(opened, run, tmp_path):
+    """May is a month on the fixed list, and a name in an address."""
+    cfg = tmp_path / "config.json"
+    conf = dict(json.loads(cfg.read_text(encoding="utf-8")), owner="May Example")
+    cfg.write_text(json.dumps(conf), encoding="utf-8")
+    assert run(opened(), "--discover") == 0
+    assert "may" not in api_census.path_shape("https://rolb.santanderbank.com/profile/May").lower()
+
+
+def test_a_run_keeps_to_the_tab_it_began_in(opened, tmp_path, monkeypatch, capsys):
+    """Another tab of the same browser can be another customer's."""
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"owner": "", "output_dir": str(tmp_path / "out")}), encoding="utf-8")
+    page = opened()
+    app = docs.App(docs.build_parser().parse_args(["--all", "--config", str(cfg)]))
+    app._cdp_mode = True
+    monkeypatch.setattr(app, "browser", lambda: page.context)
+    assert app._on_its_site() is page
+    theirs = page.context.new_page()
+    theirs.goto("https://rolb.santanderbank.com/OnlineBanking/#theirs")
+    assert app._on_its_site() is page
+    page.close()
+    with pytest.raises(SystemExit):
+        app._on_its_site()
+    assert "Another tab may be signed in as somebody else" in capsys.readouterr().out
+    assert theirs.url.endswith("#theirs")
 
 
 def known(run):
