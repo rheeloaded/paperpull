@@ -559,8 +559,8 @@ def test_a_form_of_no_one_proven_tab_is_not_looked_at(looks, opened, tmp_path, m
     try:
         site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
                                listed_account=ACCOUNT)
-    except pressing.NoAnswer:
-        pass
+    except pressing.Stop:
+        pass                # a viewer that shows the PDF in the tab's place covers it
     assert looks == [] and [s for s in page.context.sent if s[0] == "POST"]
 
 
