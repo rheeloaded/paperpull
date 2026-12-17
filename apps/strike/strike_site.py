@@ -108,10 +108,19 @@ API_PATH_RE = re.compile(
 LOGIN_URL_MARKERS = ["/login", "/signin", "/sign-in", "/account/login", "/verify",
                      "/onboarding"]
 
-# The header of every statement CSV, in this order.
+# The header of a US account's statement CSV, in this order.
 CSV_COLUMNS = ["Reference", "Date & Time (UTC)", "Transaction Type", "Amount USD",
                "Fee USD", "Amount BTC", "Fee BTC", "BTC Price", "Destination",
                "Description", "Transaction Hash", "Note"]
+# A European account's header, as a tester pasted it (#305). It differs from
+# the US one in the two money columns only. Only these two headers are
+# accepted, each whole and in order, and never a pattern.
+CSV_COLUMNS_EUR = ["Reference", "Date & Time (UTC)", "Transaction Type", "Amount EUR",
+                   "Fee EUR", "Amount BTC", "Fee BTC", "BTC Price", "Destination",
+                   "Description", "Transaction Hash", "Note"]
+CSV_HEADERS = (CSV_COLUMNS, CSV_COLUMNS_EUR)
+# The date format of a euro row has not been seen, only its header, so it is
+# taken to be the US one. A row that does not read fails the "date" check.
 _CSV_DATE_FORMAT = "%b %d %Y %H:%M:%S"
 
 
@@ -473,7 +482,7 @@ def tax_bytes(page, doc_id: str) -> bytes:
 def csv_problem(data: bytes, year: Optional[int] = None,
                 month: Optional[int] = None) -> str:
     """Why these bytes are not the statement CSV asked for, or '' when they
-    are. The header must be Strike's, every row as wide as it, and every
+    are. The header must be one of Strike's two (dollars or euros), every row as wide as it, and every
     row dated within the month, or the year for the annual entry, give or
     take a day for time zones (CSV_MARGIN). A month
     with no transactions is a header alone, and is a statement all the
@@ -483,13 +492,14 @@ def csv_problem(data: bytes, year: Optional[int] = None,
     except UnicodeDecodeError:
         return "it is not text"
     rows = list(csv.reader(io.StringIO(text)))
-    if not rows or [c.strip() for c in rows[0]] != CSV_COLUMNS:
+    header = [c.strip() for c in rows[0]] if rows else []
+    if header not in CSV_HEADERS:
         return "its header is not that of a statement"
-    when = CSV_COLUMNS.index("Date & Time (UTC)")
+    when = header.index("Date & Time (UTC)")
     for row in rows[1:]:
         if not any(c.strip() for c in row):
             continue
-        if len(row) != len(CSV_COLUMNS):
+        if len(row) != len(header):
             return "a row has the wrong number of columns"
         try:
             day = datetime.strptime(row[when].strip(), _CSV_DATE_FORMAT)
