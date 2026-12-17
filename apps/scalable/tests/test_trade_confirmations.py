@@ -36,6 +36,11 @@ PRIVATE = [ACCOUNT_ID, PORTFOLIO, "T-000", "D-000", ISIN, "Geheimfonds", "/stand
 
 
 class TradesHome(Home):
+    def listed_whole(self, portfolio=PORTFOLIO) -> bool:
+        """Whether the portfolio's own note says its list was read whole."""
+        path = self.out / ("last-listing.json." + site.portfolio_ref(portfolio))
+        return path.exists() and json.loads(path.read_text(encoding="utf-8"))["complete"]
+
     def __init__(self, *a):
         super().__init__(*a)
         self.box = TradesBox()
@@ -114,7 +119,7 @@ def test_with_the_setting_off_a_run_on_transaktionen_reads_the_mailbox_as_before
     home.page.evaluate("u => { const a = document.createElement('a'); a.href = u; "
                        "a.textContent = 'Mailbox'; document.body.appendChild(a); }", MAILBOX)
     code, said = home.run_all()
-    assert code == 0 and home.filed() == ["M-0003"] and home.listed_whole()
+    assert code == 0 and home.filed() == ["M-0003"] and whole(home)
     assert home.box.asked == [] and home.box.downloads() == []
     assert not (home.out / docs.TRANSACTIONS_FILE).exists()
     assert "Transaktionen" not in said
@@ -124,7 +129,7 @@ def test_with_the_setting_on_a_tab_elsewhere_still_reads_the_mailbox(home):
     home.box.docs = [doc("M-0003", "2031-03-03")]
     home.show(ORIGIN + OVERVIEW)
     code, said = home.run_all()
-    assert code == 0 and home.filed() == ["M-0003"] and home.listed_whole()
+    assert code == 0 and home.filed() == ["M-0003"] and whole(home)
     assert home.box.asked == []
     assert "open a portfolio's Transaktionen page" in said
 
@@ -135,7 +140,8 @@ def test_documents_listed_while_it_was_on_are_left_alone_once_it_is_off(home):
     home.config["read_trade_confirmations"] = False
     home.write_config()
     home.clear()
-    code, said = home.run("--resume")
+    stop, said = home.stops("--resume")
+    assert isinstance(stop, ListNotRead) and "no run has read the mailbox yet" in said
     assert home.box.requests == [] and home.filed() == []
 
 
@@ -149,8 +155,7 @@ def test_every_page_is_read_and_every_transactions_documents_are_saved(home):
     assert home.listed_whole() and home.failure_files() == []
     # Every row is asked about once, cash movements and the cancelled one too.
     assert home.box.details_asked() == ["T-000%d" % n for n in (7, 6, 5, 4, 3, 2, 1)]
-    # The page's own headers go with each question, and only the cursor changes.
-    assert {h for n, t, q, h, i in home.box.asked} == {"page"}
+    # Only the cursor changes.
     assert [i.get("cursor") for n, t, q, h, i in home.box.asked if n == "moreTransactions"] == [
         None, "3", "6"]
     home.only_reads()
@@ -286,18 +291,73 @@ def test_a_resume_says_what_waits_on_another_page(home):
     assert "6 document(s) are listed elsewhere" in said
 
 
-def test_an_unfinished_portfolio_is_not_called_whole_by_a_mailbox_run(home):
+def whole(home, portfolio=None):
+    """What the mailbox's note says, or a portfolio's own, None for none."""
+    name = "last-listing.json" + ("." + site.portfolio_ref(portfolio) if portfolio else "")
+    path = home.out / name
+    return json.loads(path.read_text(encoding="utf-8"))["complete"] if path.exists() else None
+
+
+def test_neither_list_says_the_other_was_read_or_was_not(home):
     home.config["pilot_count"] = 1
     home.write_config()
     home.show()
     home.run("--pilot")
+    assert whole(home) is None and whole(home, PORTFOLIO) is False
     home.box.docs = [doc("M-0003", "2031-03-03")]
     home.show(ORIGIN + MAILBOX)
     assert home.run_all()[0] == 0
-    assert not home.listed_whole()
+    assert whole(home) is True and whole(home, PORTFOLIO) is False
+    kept = home.store("last-listing.json")["whole_at"]
     home.show()
+    home.run("--pilot")
+    assert whole(home) is True and home.store("last-listing.json")["whole_at"] == kept
     home.run_all()
-    assert home.listed_whole()
+    assert whole(home) is True and whole(home, PORTFOLIO) is True
+
+
+def test_a_list_that_stops_during_downloads_is_not_made_whole_by_a_mailbox_run(home):
+    home.show()
+    home.box.files["D-0007"] = (403, "text/html", "no", {})
+    real = home.box.list_item
+
+    def later(variables):
+        home.box.list_status = 500 if home.box.downloads() else None
+        return real(variables)
+    home.box.list_item = later
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead) and whole(home, PORTFOLIO) is False
+    home.box.docs = [doc("M-0003", "2031-03-03")]
+    home.show(ORIGIN + MAILBOX)
+    home.run_all()
+    home.box.list_item, home.box.list_status = real, None
+    home.box.files = {}
+    home.show()
+    stop, said = home.stops("--resume")
+    assert isinstance(stop, ListNotRead) and "before it read" in said
+
+
+def test_a_trade_pilot_never_blocks_the_mailboxs_resume_once_the_setting_is_off(home):
+    home.config["pilot_count"] = 1
+    home.write_config()
+    home.box.docs = [doc("M-0003", "2031-03-03")]
+    home.show(ORIGIN + MAILBOX)
+    home.run_all()
+    home.show()
+    home.run("--pilot")
+    home.config["read_trade_confirmations"] = False
+    home.write_config()
+    code, said = home.run("--resume")
+    assert code == 0 and "everything in scope is complete" in said
+
+
+def test_a_resume_of_a_list_never_read_says_so(home):
+    home.show()
+    home.run("--discover")
+    home.show(ORIGIN + MAILBOX)
+    stop, said = home.stops("--resume")
+    assert isinstance(stop, ListNotRead) and "no run has read the mailbox yet" in said
+    assert home.box.downloads() == []
 
 
 # -- what is pending, and what cannot be read -----------------------------------------
@@ -479,6 +539,147 @@ def test_a_document_refused_fails_alone_and_three_stop_the_run(home):
     assert len(home.box.downloads()) == 3
 
 
+@pytest.mark.parametrize("status", [500, 200])
+def test_a_list_not_read_after_a_refusal_stops_the_run_and_is_no_session_check(home, status):
+    """A question refused, then a list that answers 500, or 200 with no list
+    in it. Neither shows a session, and neither is one transaction's failure."""
+    home.box.details_status["T-0006"] = 403
+    real = home.box.list_item
+
+    def later(variables):
+        again = "T-0006" in home.box.details_asked()
+        home.box.list_status = status if again else None
+        return {"data": {"account": None}} if again else real(variables)
+    home.box.list_item = later
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert home.box.details_asked() == ["T-0007", "T-0006"]
+    assert home.filed() == [] and not home.listed_whole()
+    assert "could not be read to their end" in said
+
+
+def test_a_file_refused_while_the_list_is_not_read_again_stops_the_run(home):
+    home.box.files["D-0007"] = (403, "text/html", "no", {})
+    real = home.box.list_item
+
+    def later(variables):
+        home.box.list_status = 500 if home.box.downloads() else None
+        return real(variables)
+    home.box.list_item = later
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead) and home.box.downloads() == ["D-0007"]
+    assert not home.listed_whole() and home.store("progress.json") == {}
+
+
+def test_a_file_answered_with_slow_down_stops_at_the_first_and_is_taken_later(home):
+    home.box.files["D-0066"] = (429, "text/html", "no", {})
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    asked = home.box.downloads()
+    assert asked[-1] == "D-0066" and len(asked) < 6
+    assert "asked for fewer requests" in said and '"too_many_requests": 1' in home.failure()
+    assert home.listed_whole()
+    home.box.files = {}
+    home.clear()
+    code, said = home.run("--resume")
+    assert code == 0 and home.filed() == ALL
+
+
+def test_a_list_answered_with_slow_down_stops_and_says_so(home):
+    home.show()
+    home.box.list_status = 429
+    stop, said = home.stops("--discover")
+    assert "asked for fewer requests" in said and home.box.details_asked() == []
+
+
+def test_only_the_named_headers_go_with_a_question_and_none_is_written(home):
+    home.show()
+    home.box.sent = []
+    home.box.details_status["T-0006"] = 500
+    stop, said = home.stops("--all", "--yes")
+    ours = [h for h in home.box.sent if "x-standin" not in h]
+    # Two more pages of the list and seven transactions.
+    assert len(home.box.sent) == 10 and len(ours) == 9
+    for h in ours:
+        assert h["authorization"] == "Bearer standin-geheim"
+        assert h["apollographql-client-name"] == "standin-web"
+    told = json.loads(home.failure())["extra"]["headers"]
+    assert told == {"accept": True, "authorization": True, "client_name": True,
+                    "client_version": False, "content_type": True, "others": 1}
+    written = [p for p in home.out.rglob("*") if p.is_file() and p.suffix != ".pdf"]
+    assert written and all(b"standin-geheim" not in p.read_bytes()
+                           and b"standin-web" not in p.read_bytes() for p in written)
+    assert "geheim" not in said
+
+
+def test_a_question_or_a_file_that_never_ends_is_unread_after_its_deadline(home, monkeypatch):
+    monkeypatch.setattr(site, "ASK_MS", 400, raising=False)
+    monkeypatch.setattr(site, "FILE_MS", 400, raising=False)
+    home.page.set_default_timeout(5000)
+    home.show()
+    # The page's own fetch is kept for its own question, and never answers
+    # for one transaction and one file.
+    home.page.add_init_script("""{
+      const real = window.fetch;
+      window.fetch = (u, o) => {
+        const stuck = String(o && o.body).includes("T-0006") || String(u).includes("D-0005");
+        if (!stuck) return real(u, o);
+        return new Promise((yes, no) => {
+          if (o.signal) o.signal.addEventListener("abort", () => no(o.signal.reason));
+          else setTimeout(() => no(new Error("never")), 4000);
+        });
+      };
+    }""")
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead)
+    assert home.filed() == ["D-0001", "D-0002", "D-0007"]
+    assert json.loads(home.failure())["extra"]["details"]["timeout"] == 1
+    assert json.loads(home.failure())["extra"]["files"]["timeout"] == 1
+
+
+# -- a day that changes ---------------------------------------------------------------
+
+def test_a_document_not_saved_yet_takes_its_transactions_new_day(home):
+    home.show()
+    home.run("--discover")
+    home.box.trades[1]["day"] = "2024-01-02"
+    code, said = home.run_all("--start-date", "2024-01-01")
+    assert code == 0 and home.filed() == ["D-0006", "D-0066"]
+    kept = home.store("progress.json")
+    assert {v["date"] for v in kept.values()} == {"2024-01-02"}
+    assert all(v["pdf_filename"].startswith("2024-01-02") for v in kept.values())
+
+
+def test_a_day_moved_out_of_the_dates_asked_for_is_not_filed_by_the_old_one(home):
+    home.show()
+    home.run("--discover")
+    home.box.trades[1]["day"] = "2024-01-02"
+    home.run_all("--start-date", "2023-03-06", "--end-date", "2023-12-31")
+    assert home.filed() == ["D-0007"]
+
+
+def test_a_saved_document_keeps_its_day_and_its_file(home):
+    home.show()
+    home.run_all()
+    before, files = home.store("discovery.json"), sorted(home.out.rglob("*.pdf"))
+    home.box.trades[1]["day"] = "2024-01-02"
+    home.clear()
+    assert home.run_all()[0] == 0
+    assert home.store("discovery.json") == before and home.box.downloads() == []
+    assert sorted(home.out.rglob("*.pdf")) == files
+
+
+def test_deleting_the_transactions_file_asks_about_everything_again(home):
+    home.show()
+    home.run_all()
+    (home.out / docs.TRANSACTIONS_FILE).unlink()
+    home.box.trades[5]["docs"] = [("D-0022", LABEL)]
+    home.clear()
+    assert home.run_all()[0] == 0
+    assert len(home.box.details_asked()) == 7 and home.box.downloads() == ["D-0022"]
+
+
 # -- the document is its own ------------------------------------------------------------
 
 def test_a_pdf_naming_another_security_is_never_filed(home):
@@ -505,9 +706,18 @@ def test_a_pdf_may_print_any_day_of_its_transactions_history(home):
     ("mutation moreTransactions { x }", "moreTransactions"),
     ("query moreTransactions { x } mutation b { y }", "moreTransactions"),
     ("query other { x }", "moreTransactions"), ("query placeOrder { x }", "placeOrder"),
+    ("query moreTransactions($a: B = {c: 1}) { account(id: $a) { id } person { name } }",
+     "moreTransactions"),
+    ("query moreTransactions { account { id } ...More }", "moreTransactions"),
     (None, "moreTransactions")])
 def test_nothing_but_the_two_questions_can_be_sent(text, name):
     assert not site.is_read_question(text, name)
+
+
+def test_a_question_about_the_account_alone_is_one():
+    assert site.is_read_question("query moreTransactions($a: B = {c: 1}) {\n  account(id: $a) "
+                                 "{ id }\n  __typename\n}\nfragment F on T { person }",
+                                 "moreTransactions")
 
 
 def test_the_apps_own_question_is_one():

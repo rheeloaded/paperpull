@@ -33,7 +33,8 @@ const input = %(input)s, seen = {};
 let cursor = null, total = null, busy = false;
 async function post(items) {
   const r = await fetch("%(data)s", {method: "POST", credentials: "include",
-    headers: {"content-type": "application/json", "x-standin": "page"}, body: JSON.stringify(items)});
+    headers: {"content-type": "application/json", "x-standin": "page",
+      "authorization": "Bearer standin-geheim", "apollographql-client-name": "standin-web"}, body: JSON.stringify(items)});
   return r.json();
 }
 function ask(name, variables, query) {
@@ -57,7 +58,7 @@ async function more() {
         if (!%(hover)s || seen[t.id]) return;
         seen[t.id] = true;
         ask("getTransactionDetails", {transactionId: t.id},
-            "query getTransactionDetails($personId: ID!) {\\n  pageOwn\\n}");
+            "query getTransactionDetails($personId: ID!) {\\n  account { pageOwn }\\n}");
       };
       li.onclick = () => ask("pressedRow", {}, "mutation pressedRow { x }");
       document.getElementById("rows").appendChild(li);
@@ -106,6 +107,7 @@ class TradesBox(Mailbox):
         self.list_status = None
         self.signed_out = False
         self.asked = []
+        self.sent = []
         self.loaded = 0
 
     def list_item(self, variables):
@@ -148,13 +150,14 @@ class TradesBox(Mailbox):
             items = json.loads(request.post_data)
             self.requests.append(("POST", HOST, DATA, tuple(i["operationName"] for i in items)))
             status, out = 200, []
+            self.sent.append(dict(request.headers))
             for i in items:
                 v, name = i["variables"], i["operationName"]
                 self.asked.append((name, v.get("transactionId"), i["query"],
                                    request.headers.get("x-standin"), v.get("input")))
                 if name == "moreTransactions":
-                    status = self.list_status or status
                     out.append(self.list_item(v))
+                    status = self.list_status or status
                 elif name == "getTransactionDetails":
                     status = self.details_status.get(v["transactionId"], status)
                     if v["transactionId"] in self.refuse_once:

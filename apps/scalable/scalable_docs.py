@@ -46,6 +46,7 @@ from paperpull_core.run_reporting import (ListNotRead, NEW_LIST_NOTE, NOTHING_OP
                                           not_signed_in, report_run_result)
 
 import argparse
+import json
 import logging
 import random
 import re
@@ -63,7 +64,7 @@ from paperpull_core.models import State
 from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, FALLBACK_SUMMARY, JsonStore, Paths,
                      SECURITIES,
-                     atomic_write_text, build_pdf_filename, load_config,
+                     atomic_write_json, atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
@@ -74,6 +75,9 @@ log = logging.getLogger("scalable_docs")
 # and not read to their end. Made only with read_trade_confirmations on. Ids,
 # days and labels of the person's own, so it stays in the output folder.
 TRANSACTIONS_FILE = "scalable-transactions.json"
+# Whether one portfolio's list was read to its end, by the portfolio's ref,
+# kept as last-listing.json keeps it for the mailbox.
+PORTFOLIO_NOTE = "last-listing.json.%s"
 # How old a transaction must be before its documents are taken as all there
 # are. A younger one is asked about on every run, since its confirmation may
 # come later. The figure is this app's own.
@@ -359,6 +363,9 @@ class App:
                     "open window, open the portfolio's Transaktionen page, and run this again."]
         self.write_failure(step, getattr(e, "reason", "") or "the transactions did not answer",
                            extra=site.trade_counts())
+        if isinstance(e, (site.TooMany, site.FilesTooMany)):
+            return ["%s, so the run stopped at once. What was read and saved is kept. Wait a "
+                    "while, then run this again, and it goes on from there." % e]
         return ["The transactions could not be read to their end, because %s. What was read "
                 "is kept, and the next run goes on from there. The failure file above says what "
                 "the page did, as counts. Attach it to issue #170." % e]
@@ -560,9 +567,9 @@ class App:
         n_new = 0
         trades = self.reads_trades and site.on_transactions(page)
         if trades:
+            self._put_back_the_mailboxs_note()
             n_new += self._list_transactions(page, newest)
         else:
-            self._begun("mailbox")
             if not site.on_mailbox(page):
                 self.check_session(page)
             # The mailbox tab is reloaded to hear the page's own list, and only
@@ -583,7 +590,7 @@ class App:
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        if self._ended():
+        if not self._cut_short:
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
         if trades:
@@ -609,27 +616,41 @@ class App:
 
     # -- a portfolio's transactions (#170) -----------------------------------
 
-    def _begun(self, name: str) -> None:
-        """Note a list as begun and not read to its end. The mailbox and each
-        portfolio are lists of their own, and last-listing.json is one note
-        for them all, so it says whole only when none is left unfinished
-        (_ended). A scoped run leaves the note as it is, as listing does."""
-        self._list_name, self._cut_short = name, False
-        if self.transactions is not None and not listing.scoped(self):
-            self.transactions.update("list:" + name, {"unfinished": True})
+    def _use_the_portfolios_note(self, ref: str) -> None:
+        """Note how this portfolio's list ends in a note of its own, beside
+        the mailbox's last-listing.json, so that neither list ever says the
+        other was read or was not (paperpull_core.listing)."""
+        self.paths.last_listing = self.paths.root / (PORTFOLIO_NOTE % ref)
 
-    def _ended(self) -> bool:
-        """Note this run's list as read to its end, unless it was cut short,
-        and say whether no other is left unfinished. Always so with
-        read_trade_confirmations off."""
-        if self.transactions is None:
-            return True
-        if self._cut_short:
-            return False
-        if not listing.scoped(self):
-            self.transactions.data.pop("list:" + self._list_name, None)
-            self.transactions.save()
-        return not any(key.startswith("list:") for key in self.transactions.data)
+    def _put_back_the_mailboxs_note(self) -> None:
+        """The run noted the mailbox's list as begun before it could see which
+        page the tab shows. On a portfolio it never reads the mailbox, so
+        what the note said before is put back."""
+        before = getattr(self, "_listing_before", "")
+        path = self.paths.last_listing
+        try:
+            if isinstance(before, bool):
+                note = json.loads(path.read_text(encoding="utf-8"))
+                atomic_write_json(path, {"complete": before, "at": now_iso(),
+                                         listing.WHOLE_AT: listing.whole_at(note)})
+            elif before is None:
+                path.unlink(missing_ok=True)
+        except (OSError, ValueError) as e:
+            log.info("could not put back the mailbox's note: %s", type(e).__name__)
+
+    def _new_days(self, rows: List[dict], ref: str) -> None:
+        """Give each listed document not saved yet the day its transaction
+        has now, before the dates asked for are weighed, so that neither they
+        nor its file name go by an old one. A saved one keeps its record and
+        its file as they are."""
+        days = {r["id"]: r["date"] for r in rows}
+        for key, kept in list(self.discovery.data.items()):
+            if (not isinstance(kept, dict) or kept.get("source") != site.TRADES
+                    or kept.get("account_ref") != ref):
+                continue
+            day = days.get(kept.get("transaction_id"))
+            if day and day != kept.get("date") and not self._saved_before(key):
+                self.discovery.update(key, {"date": day}, save=False)
 
     def _day_in_scope(self, day: str) -> bool:
         """_in_scope's year and dates, for a transaction not yet asked about."""
@@ -670,9 +691,10 @@ class App:
         taken, and the run ends as one that did not read the whole list
         (_stop_if_not_whole). `newest` stops it once that many are listed."""
         self._reading = site.TRADES
-        self.check_session(page)
         account, ref = site.listed_portfolio(page)
-        self._begun(ref)
+        self._use_the_portfolios_note(ref)
+        listing.started(self)
+        self.check_session(page)
         n_new = listed = asked = unread = partly = pending = out = 0
         early = gave_up = False
         try:
@@ -681,6 +703,7 @@ class App:
                   "turn." % len(rows), flush=True)
             # One that could not be read before is asked about after all the
             # others, so it never keeps a later run from reaching them.
+            self._new_days(rows, ref)
             rows.sort(key=lambda r: bool((self.transactions.get("tx:" + r["id"]) or {}).get("unread")))
             for row in rows:
                 if not self._day_in_scope(row["date"]):
@@ -693,7 +716,7 @@ class App:
                     asked += 1
                     try:
                         found = site.trade_details(page, row["id"])
-                    except site.TooMany:
+                    except (site.TooMany, site.NotHeardAgain):
                         raise
                     except site.ListStopped:
                         # Several in a row. No more are asked about, and what
@@ -787,9 +810,8 @@ class App:
     _reading = ""
     # Whether something on the list of transactions could not be read.
     _not_whole = False
-    # The list this run reads, "mailbox" or a portfolio's ref, and whether it
-    # was left before its end, by a Pilot or by something not read.
-    _list_name = "mailbox"
+    # Whether the transactions were left before their end, by a Pilot or by
+    # something not read.
     _cut_short = False
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
@@ -817,7 +839,12 @@ class App:
         --redownload to override and fetch everything in scope again."""
         if getattr(self.args, "redownload", False):
             return False
-        rec = self.progress.get(doc.key)
+        return self._saved_before(doc.key)
+
+    def _saved_before(self, key: str) -> bool:
+        """Whether an earlier run is done with the document, whatever this
+        one was asked for."""
+        rec = self.progress.get(key)
         if not rec:
             return False
         if rec.get("downloaded_ok"):
@@ -871,6 +898,10 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
+            except site.FilesTooMany as e:
+                # Every later request would prolong it. The list was read, so
+                # its note stands and a Resume goes on from here.
+                self.stop_with("take the document", e)
             except site.ListStopped as e:
                 # The mailbox, heard again for this document, did not answer
                 # the way this app knows, and every later document hears it
@@ -1214,43 +1245,54 @@ class App:
         # still asked for only while the mailbox, heard again for it, says
         # it is read.
         docs = [d for d in self._select() if not self._already_done(d)]
+        if self.reads_trades and self.discovery.data and not self.args.dry_run:
+            return self._resume_the_tabs_list(docs)
+        self._stop_if_never_read("")
         listing.resume(self, docs, self._resume_from_the_mailbox)
+
+    def _stop_if_never_read(self, ref: str) -> None:
+        """Stop a Resume of a list no run has read, the mailbox's or the
+        portfolio's of this ref, when only another list's documents are
+        known. The shared Resume would call it complete."""
+        known = [v for v in self.discovery.data.values() if isinstance(v, dict)]
+        of_this = [v for v in known if (v.get("account_ref") == ref if ref
+                                        else v.get("source") != site.TRADES)]
+        if known and not of_this and not listing.last(self):
+            run = listing._whole_run(self)
+            print("Nothing to continue here, since no run has read %s yet. Run"
+                  % ("this portfolio's transactions" if ref else "the mailbox"))
+            print("%s, which read the list first." % run)
+            raise ListNotRead(run)
+
+    def _resume_the_tabs_list(self, left: List[Document]) -> None:
+        """A Resume with read_trade_confirmations on carries on with the list
+        the tab shows, its portfolio's on a Transaktionen page and the
+        mailbox's on any other, by that list's own note, and says first what
+        is left for another tab."""
+        page = self._on_its_site()
+        ref = site.listed_portfolio(page)[1]
+        if ref:
+            self._reading = site.TRADES
+            self._use_the_portfolios_note(ref)
+        mine = [d for d in left if (d.source == site.TRADES and d.account_ref == ref if ref
+                                    else d.source != site.TRADES)]
+        others = len(left) - len(mine)
+        if others:
+            for line in textwrap.wrap(
+                    "%d document(s) are listed elsewhere, in the mailbox or another portfolio's "
+                    "Transaktionen page. Open that page in the same window, and the next Resume "
+                    "takes them." % others, width=72):
+                print(line)
+        self._stop_if_never_read(ref)
+        listing.resume(self, mine, self.process if ref else self._resume_from_the_mailbox)
+        if others:
+            raise SystemExit(0)
 
     def _resume_from_the_mailbox(self, left: List[Document]) -> None:
         """A Resume with documents left hears the mailbox once at its start,
         reaching it from another signed-in page of the site as a Discover
         does, and the first document takes that list. Every later hear stays
         where the tab is (scalable_site.hear)."""
-        if self.reads_trades and not self.args.dry_run:
-            return self._resume_either(left)
-        self._process_from_the_mailbox(left)
-
-    def _resume_either(self, left: List[Document]) -> None:
-        """A Resume with read_trade_confirmations on takes what the tab shows,
-        its portfolio's documents on a Transaktionen page and the mailbox's
-        on any other, and says what is left for another tab."""
-        page = self._on_its_site()
-        if site.on_transactions(page):
-            ref = site.listed_portfolio(page)[1]
-            mine = [d for d in left if d.source == site.TRADES and d.account_ref == ref]
-            if mine:
-                self._reading = site.TRADES
-                self.process(mine)
-        else:
-            mine = [d for d in left if d.source != site.TRADES]
-            if mine:
-                self._process_from_the_mailbox(mine)
-        others = len(left) - len(mine)
-        if others:
-            print()
-            for line in textwrap.wrap(
-                    "%d document(s) are listed elsewhere, in the mailbox or another portfolio's "
-                    "Transaktionen page. Open that page in the same window, and the next Resume "
-                    "takes them." % others, width=72):
-                print(line)
-            raise SystemExit(0)
-
-    def _process_from_the_mailbox(self, left: List[Document]) -> None:
         if not self.args.dry_run:
             page = self._on_its_site()
             if not site.on_mailbox(page):

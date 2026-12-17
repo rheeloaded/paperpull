@@ -169,15 +169,24 @@ The `.gitignore` already blocks all of the following. Do not override it.
     which it is not unless you set it, a run started on a portfolio's
     Transaktionen page reloads that tab, passes the pointer over a few rows
     without pressing, and asks two read-only questions from inside the page,
-    at the address and with the headers the page itself just used, for the
-    list's next page and for one transaction's documents. A text that is not
-    one query under one of those two names is never sent, so no mutation can
-    be. Each answer must name the account, the portfolio and the transaction
-    it was asked for. A document is asked for only under
-    `/broker/api/download/` on the tab's own host, with no redirect followed.
-    The headers stay in memory. The ids, days and labels of transactions
-    already read are kept in `scalable-transactions.json` in the output
-    folder, with no address.
+    at the address the page itself just used, for the list's next page and
+    for one transaction's documents. With them it passes on five named
+    headers of the page's own question when the page sent them, which are
+    `authorization`, `content-type`, `accept` and the two in which a GraphQL
+    client gives its name and version. Every other header is left out. A
+    text that is not one query under one of those two names is never sent,
+    so no mutation can be. Each answer must name the account, the portfolio
+    and the transaction it was asked for. A document is asked for only under
+    `/broker/api/download/` on the tab's own host, with no redirect
+    followed. The headers' values stay in memory for the run, go to the
+    tab's own host alone, and are never written or logged. A failure file
+    says which of the five were there and how many others, and nothing of
+    what they held. Every question and every file is given up at a deadline.
+    The ids, days and labels of transactions already read are kept in
+    `scalable-transactions.json` in the output folder, with no address.
+    Diagnose on that page reloads it and passes the pointer over a few rows
+    too, which can make the page ask for a row's details itself, and asks
+    nothing of its own.
     Besides those,
     an app may press a control it finds by a selector or by words written
     in the app, such as a session dialog's "Continue session", an

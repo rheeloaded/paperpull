@@ -9,6 +9,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -26,9 +27,19 @@ pw_api = pytest.importorskip("playwright.sync_api")
 
 class Recorder(http.server.BaseHTTPRequestHandler):
     """A server that keeps every request, whatever name it was asked by."""
-    log, plan = [], {}
+    log, plan, stuck = [], {}, threading.Event()
 
     def _answer(self, body=b"<title>x</title>"):
+        if self.path.split("?")[0] in self.plan.get("never_end", ()):
+            # The head and a first piece come, and the rest never does.
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b"[")
+            self.wfile.flush()
+            self.stuck.wait(8)
+            return
         host = (self.headers.get("Host") or "").split(":")[0]
         self.log.append((host, self.path.split("?")[0]))
         where = self.plan.get(self.path.split("?")[0])
@@ -40,7 +51,7 @@ class Recorder(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    do_GET = _answer
+    do_GET = do_POST = _answer
 
     def log_message(self, *a):
         pass
@@ -56,6 +67,7 @@ def real(tmp_path):
                     "-subj", "/CN=localhost", "-keyout", str(tmp_path / "k.pem"),
                     "-out", str(tmp_path / "c.pem")], check=True, capture_output=True)
     Recorder.log, Recorder.plan = [], {}
+    Recorder.stuck.clear()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(str(tmp_path / "c.pem"), str(tmp_path / "k.pem"))
@@ -76,6 +88,7 @@ def real(tmp_path):
         try:
             yield page
         finally:
+            Recorder.stuck.set()
             browser.close()
             server.shutdown()
 
@@ -104,9 +117,26 @@ def test_a_file_sent_elsewhere_is_never_followed_and_says_where_in_a_word(real, 
     Recorder.plan[DOWNLOAD + "a.pdf"] = where
     site._heard["details"] = {"T-0001": {"pending": False, "days": [], "isin": "", "documents": [
         {"id": "D-0001", "label": "", "path": DOWNLOAD + "a.pdf?id=1"}]}}
-    monkeypatch.setattr(site, "hear_trades", lambda page: object())
+    monkeypatch.setattr(site, "_hear_again", lambda page: [{}])
     got = site.trade_document_bytes(real, transaction_id="T-0001", document_id="D-0001",
                                     account_ref=site.portfolio_ref(PORTFOLIO))
     assert got.outcome == site.REFUSED
     assert Recorder.log == [("de.scalable.capital", DOWNLOAD + "a.pdf")]
     assert site.trade_counts()["files"]["redirected_to_" + word] == 1
+
+
+def test_a_body_that_never_ends_is_given_up_at_the_deadline(real, monkeypatch):
+    monkeypatch.setattr(site, "ASK_MS", 500, raising=False)
+    monkeypatch.setattr(site, "FILE_MS", 500, raising=False)
+    real.goto(TRADES_URL)
+    data, file = "/broker/api/data", DOWNLOAD + "a.pdf"
+    Recorder.plan["never_end"] = (data, file)
+    began = time.monotonic()
+    trades = site.Trades("de.scalable.capital", PORTFOLIO, "https://de.scalable.capital" + data, {},
+                         {"variables": {"personId": "x"}}, None)
+    with pytest.raises(site.ListStopped) as stop:
+        site._ask(real, trades, site.DETAILS_OPERATION, site.DETAILS_QUESTION, {})
+    assert "in time" in str(stop.value)
+    assert site._ask_file(real, "https://de.scalable.capital" + file)["timeout"] is True
+    assert time.monotonic() - began < 5
+    assert site.trade_counts()["details"] == {"timeout": 1}

@@ -22,6 +22,8 @@ discovery.json
 progress.json
 # Whether the last listing was read whole, and when.
 last-listing.json
+# Scalable Capital keeps one for each portfolio too (#170).
+last-listing.json.*
 kaiser-sign-in-resume.json
 kaiser-sign-in-resume.json.*
 **/.kaiser-downloads/
