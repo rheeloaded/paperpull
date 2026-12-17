@@ -65,6 +65,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import secrets
 import time
 from datetime import datetime
 from typing import Optional
@@ -554,7 +555,7 @@ _READ_JS = r"""(sel) => {
   const names = t => ACCOUNT.test(t) || listed.includes(t);
   // The tabs of one strip by the mortgage list choose a loan, whatever they
   // are called, unless each names a part of the page, Tax forms say.
-  const PART = /\b(statements?|documents?|tax|forms?|letters?|notices?|overview|details?|summary|payments?|activity|history|transactions?|escrow|messages?|alerts?|settings|profile|offers?|support|help|faqs?|contacts?|loans|mortgages|accounts|home|services?|insurance|rates?|payoff|autopay)\b/i;
+  const PART = /^((all|my|mortgage|loan|monthly|account) )?(statements?|e-?statements|documents?|tax( forms?| documents?)?|forms?|letters?|notices?|overview|details?|summary|payments?|payment history|activity|history|transactions?|escrow|messages?|alerts?|settings|profile|help|support|faqs?)$|^(statements?|loans?|documents?|letters?|notices?)( and | ?[&\/] ?)(tax forms?|documents?|statements?|notices?|letters?)$/i;
   const loans = e => {
     const strip = e.closest('[role=tablist]') || e.parentElement;
     const tabs = [...strip.querySelectorAll('[role=tab]')].filter(shown).map(t => words(t) || called(t));
@@ -1331,8 +1332,10 @@ class _Watched:
     the end of the cleanup.
 
     Every download of an address comes by here as a load too, a link's with
-    a download attribute included, so `brought` tells one the press asked for
-    from one asked for before it and only answered now."""
+    a download attribute included. The browser does not say which load a
+    download is of, so the answer to each load here that is no page is given
+    a file name of its own, by the browser's id for the load, and the
+    download says it back (`brought`)."""
 
     def __init__(self, page, step: str, own=None, take: bool = False):
         self.page, self.step, self.own, self.take = page, step, own, take
@@ -1341,7 +1344,7 @@ class _Watched:
         self.unknown = self.unanswered = 0
         self.session, self.mine, self.before = None, "", set()
         self.born = {}                  # when each tab opened
-        self.sent, self.loads = {}, {}  # when each load was, by its id and its address
+        self.sent, self.names = {}, {}  # when each load began, by its id and its file's name
 
     def __enter__(self):
         try:
@@ -1427,18 +1430,33 @@ class _Watched:
         return self.born.setdefault(tab["targetId"], time.monotonic()) >= self._since()
 
     def _note(self, event, came: float) -> None:
-        """Keep when a load was asked for, a redirect's as its first one's."""
-        first = self.sent.get(event.get("redirectedRequestId"),
-                              self.sent.get(event.get("networkId"), came))
-        self.sent[event["requestId"]] = first
-        if event.get("networkId"):
-            self.sent[event["networkId"]] = first
-        self.loads.setdefault(event["request"]["url"].split("#")[0], []).append(first)
+        """Keep when a load was asked for, a redirect's as its first one's,
+        and as long ago when that one was not seen."""
+        first = event.get("redirectedRequestId")
+        self.sent[event["requestId"]] = self.sent.get(first, float("-inf")) if first else came
 
-    def brought(self, url: str) -> bool:
-        """Whether an address was asked for, and only since the press."""
-        times = self.loads.get(url.split("#")[0], [])
-        return bool(times) and min(times) >= self._since()
+    def _give_name(self, event) -> None:
+        """Let the answer to a load go on, with a file name of its own when it
+        is no page. Whether it is shown or downloaded stays as it was."""
+        asked, heads = {"requestId": event["requestId"]}, event.get("responseHeaders") or []
+        said = {h["name"].lower(): h["value"] for h in heads}
+        if event.get("responseStatusCode") == 200 and "html" not in said.get("content-type", "html"):
+            name = "s" + secrets.token_hex(8)
+            how = said.get("content-disposition", "").split(";")[0].strip() or "inline"
+            try:
+                self.session.send("Fetch.continueResponse", dict(asked, responseCode=200, responseHeaders=[
+                    h for h in heads if h["name"].lower() != "content-disposition"] + [
+                    {"name": "Content-Disposition", "value": '%s; filename="%s.pdf"' % (how, name)}]))
+                self.names[name] = self.sent[event["requestId"]]
+                return
+            except Exception as e:
+                log.info("an answer could not be given a name (%s)", type(e).__name__)
+        self._go_on(asked, event.get("frameId"))
+
+    def brought(self, download) -> bool:
+        """Whether a download is of a load that began after the press."""
+        name = (download.suggested_filename or "").rsplit(".", 1)[0]
+        return self.names.get(name, float("-inf")) >= self._since()
 
     def until_ended(self, find):
         """`find`, which finds nothing more to press once the watch ended."""
@@ -1457,6 +1475,9 @@ class _Watched:
 
     def _answer(self, event) -> None:
         go_on, keep, came = True, None, time.monotonic()
+        if "responseStatusCode" in event or "responseErrorReason" in event:
+            self._give_name(event)
+            return
         # A tab that was there before waits for nothing that is asked first.
         if event.get("frameId") == self.mine or event.get("frameId") not in self.before:
             try:
@@ -1466,13 +1487,9 @@ class _Watched:
                 log.info("a load could not be told from another (%s)", type(e).__name__)
         asked = {"requestId": event["requestId"]}
         if go_on:
-            for _ in range(2):
-                try:
-                    self.session.send("Fetch.continueRequest", asked)
-                    return
-                except Exception as e:
-                    log.info("a load could not be let go on (%s)", type(e).__name__)
-            self._end(event.get("frameId"))
+            if event["requestId"] in self.sent:
+                asked["interceptResponse"] = True
+            self._go_on(asked, event.get("frameId"))
             return
         try:
             # Aborted leaves a tab on the page it shows.
@@ -1484,6 +1501,15 @@ class _Watched:
             return
         if keep:
             self.held.append(keep)
+
+    def _go_on(self, asked: dict, frame) -> None:
+        for _ in range(2):
+            try:
+                self.session.send("Fetch.continueRequest", asked)
+                return
+            except Exception as e:
+                log.info("a load could not be let go on (%s)", type(e).__name__)
+        self._end(frame)
 
     def _may_load(self, event, came: float) -> tuple:
         """(whether a paused load goes on, what to keep of it once it is
@@ -1588,27 +1614,20 @@ class _Answers:
 
     def may_be_earlier(self, at: float) -> bool:
         """Whether a file made since the press at `at` may hold what was asked
-        for before it. A PDF that was still on its way then may, and any other
-        data only where none asked for since the press has come. One that came
-        in the second before the press counts, as a script may still be at it."""
-        late, fresh = [], False
+        for before it, as any data does that was still on its way then. What
+        came in the second before the press counts, as a script may still be
+        at it."""
         for request, came in self.came.items():
-            if request.resource_type not in ("xhr", "fetch") or not is_safe_url(request.url):
-                continue
-            since = self.asked.get(request, float("-inf")) >= at
-            if not since and came < at - 1:
+            if (request.resource_type not in ("xhr", "fetch") or not is_safe_url(request.url)
+                    or came < at - 1 or self.asked.get(request, float("-inf")) >= at):
                 continue
             try:
                 kind = (request.response().headers.get("content-type") or "").lower()
             except Exception:
                 kind = ""
-            if re.search(r"html|javascript|css|image|font", kind):
-                continue
-            if since:
-                fresh = True
-            else:
-                late.append(kind)
-        return any(re.search(r"pdf|octet-stream", kind) for kind in late) or bool(late) and not fresh
+            if not re.search(r"html|javascript|css|image|font", kind):
+                return True
+        return False
 
 
 def download_document(page, title, date, path, *, document_id="", listed_account="") -> bool:
@@ -1622,15 +1641,12 @@ def download_document(page, title, date, path, *, document_id="", listed_account
     own = _link_of(page, wanted)
     if own is None:
         return False        # the page has it turned off
-    downloads, strays = [], []
+    downloads = []
 
     def on_download(download):
-        # One asked for before the press is not the statement's, however late
-        # it comes. A script's own file is looked into before it is saved.
-        if watched.ended or not own.reached():
-            return
-        made = not re.match(r"https?:", download.url or "")
-        (downloads if made or watched.brought(download.url) else strays).append(download)
+        # Every one since the press, so a second stops the run.
+        if own.reached():
+            downloads.append(download)
 
     def find():
         nonlocal own
@@ -1662,22 +1678,24 @@ def download_document(page, title, date, path, *, document_id="", listed_account
                 page.wait_for_timeout(200)
             page.wait_for_timeout(SECOND_WAIT_MS)
             tabs = [t.get("url") for t in watched.opened()]
-        if downloads and not re.match(r"https?:", downloads[0].url or "") and (
-                answers.may_be_earlier(own.at)):
-            strays.append(downloads.pop(0))
+            # One asked for before the press is not the statement's, however
+            # late it comes. A file a script made has no load to tell it by.
+            stray = len(downloads) == 1 and (
+                not watched.brought(downloads[0]) if re.match(r"https?:", downloads[0].url or "")
+                else answers.may_be_earlier(own.at))
         # No tab waits for an answer any more, so this may take its time.
-        return _save(page, path, watched, downloads, strays, tabs)
+        return _save(page, path, watched, downloads, stray, tabs)
     finally:
         own.let_go()
         page.remove_listener("download", on_download)
 
 
-def _save(page, path, watched, downloads, strays, tabs) -> bool:
+def _save(page, path, watched, downloads, stray, tabs) -> bool:
     """Save the one PDF a press brought, or stop and say what came instead."""
     status, held = 0, watched.held
     if len(downloads) + len(held) == 1 and not (
             watched.off_site or watched.refused or watched.unknown or watched.unanswered
-            or len(watched.children) > 1):
+            or len(watched.children) > 1 or stray):
         if downloads:
             if not from_santander(downloads[0].url):
                 raise pressing.no_answer(
@@ -1705,7 +1723,7 @@ def _save(page, path, watched, downloads, strays, tabs) -> bool:
         reason = "a new tab could not be canceled"
     elif watched.unknown or len(watched.children) > 1:
         reason = "a new tab could not be matched to the press"
-    elif strays:
+    elif stray:
         reason = "a download could not be matched to the press"
     stop = pressing.no_answer(
         "save the statement", reason,
@@ -1717,9 +1735,9 @@ def _save(page, path, watched, downloads, strays, tabs) -> bool:
         + (" It opened %d tabs, and it could not be told which was the statement's."
            % len(watched.children) if len(watched.children) > 1 else "")
         + (" A download came that may have been asked for before this press, so it was not "
-           "saved. Wait for it to end, then run this again." if strays else "")
+           "saved. Wait a moment, then run this again." if stray else "")
         + (" That was answered %d." % status if status else ""))
-    stop.facts = {"downloads": len(downloads), "other_downloads": len(strays), "new_tabs": len(watched.children), "dialogs": _dialogs(page),
+    stop.facts = {"downloads": len(downloads), "new_tabs": len(watched.children), "dialogs": _dialogs(page),
                   "status": status, **watched.facts()}
     raise stop
 

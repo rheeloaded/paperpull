@@ -95,13 +95,15 @@ The `.gitignore` already blocks all of the following. Do not override it.
     new tab, before its first page has loaded. What the statements tab itself
     sends is never read. A press that opens more than one tab stops the run.
     A tab that opened before the press, and a download asked for before it,
-    are never taken for the statement's. For that the addresses loaded in the
-    statements tab, in a tab it opened and in a frame are kept in memory
-    while the press is made, with the time of each, and that list is never
-    written down. A page arrow has to stand in the list's own pager and name
-    no action. While a press is made, page arrows included, the statements
-    tab and a tab it opens load no page of another site, a redirect's
-    included, and a PDF from any other host is refused.
+    are never taken for the statement's. A press that brings more than one
+    download saves none. To tell a download by its own load, the answer to a
+    load in the statements tab, in a tab it opened or in a frame, when it is
+    no page, is given a file name made up for it. Nothing else in it is
+    changed, and no address is kept for this. A page arrow has to stand in
+    the list's own pager and name no action. While a press is made, page
+    arrows included, the statements tab and a tab it opens load no page of
+    another site, a redirect's included, and a PDF from any other host is
+    refused.
     Republic Services presses only an invoice's own link, whose whole
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of

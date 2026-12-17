@@ -39,8 +39,9 @@ runs one of them once.
   Savings.
 
 A download is kept only when it comes from Santander and was asked for after
-the statement was pressed. One you began yourself just before is not taken
-for it, and where that cannot be told the run stops. The session seems to
+the statement was pressed. The run stops and saves nothing for that statement
+when a second download comes with it, one you began yourself say, or when it
+cannot tell that the one that came is its own. The session seems to
 belong to the tab you signed in with, so keep that tab open. A run stops when
 it is closed and never goes on in another, which may be signed in as somebody
 else. Give each person a config of their own, since a run cannot tell from

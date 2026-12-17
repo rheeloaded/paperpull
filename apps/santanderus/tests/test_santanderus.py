@@ -106,7 +106,7 @@ class Shared:
 
     def __init__(self, browser):
         self.real, self.app = browser.new_browser_cdp_session(), None
-        self.pages, self.waiting, self.others = {}, {}, []
+        self.pages, self.waiting, self.given, self.others = {}, {}, {}, []
         self.real.on("Fetch.requestPaused", self.paused)
         self.real.send("Fetch.enable", {"patterns": [{"urlPattern": "http*"}]})
 
@@ -126,7 +126,9 @@ class Shared:
         if method == "Fetch.enable":
             return None
         if method == "Fetch.continueRequest":
-            return self.answer(params["requestId"])
+            return self.answer(params["requestId"], params.get("interceptResponse"))
+        if method == "Fetch.continueResponse":
+            return self.give(params["requestId"], params["responseHeaders"])
         return self.real.send(method, params)
 
     def paused(self, event):
@@ -141,16 +143,26 @@ class Shared:
         except Error:
             pass                # its tab is gone
 
-    def answer(self, asked):
+    def answer(self, asked, shown=False):
+        if asked in self.given:
+            return self.give(asked)
         event, page = self.waiting.pop(asked)
         given = page(event["request"]) if page else (404, "text/plain", b"", {})
         if given is None:
             return              # never answered
         status, kind, body, more = given
+        heads = [{"name": k, "value": v} for k, v in {"Content-Type": kind, **more}.items()]
+        self.given[asked] = status, body, heads
+        if shown and self.app:
+            self.app(dict(event, responseStatusCode=status, responseHeaders=heads))
+        else:
+            self.give(asked)
+
+    def give(self, asked, heads=None):
+        status, body, own = self.given.pop(asked)
         self.real.send("Fetch.fulfillRequest", {
             "requestId": asked, "responseCode": status, "body": base64.b64encode(body).decode(),
-            "responseHeaders": [{"name": k, "value": v}
-                                for k, v in {"Content-Type": kind, **more}.items()]})
+            "responseHeaders": heads or own})
 
 
 @pytest.fixture
@@ -534,6 +546,8 @@ LOANS = "<select aria-label='Mortgage'><option>Loan *1111</option><option>Loan *
     LOANS, "<button aria-haspopup='listbox'>Mortgage *1111</button>",
     "<button role='tab'>Loan *1111</button><button role='tab'>Loan *2222</button>",
     "<div role='tablist'><button role='tab'>Primary home</button><button role='tab'>Rental property</button></div>",
+    "<div role='tablist'><button role='tab'>Primary Home</button><button role='tab'>Vacation Home</button></div>",
+    "<div role='tablist'><button role='tab'>Home loan details</button><button role='tab'>Statements</button></div>",
     "<div><a role='tab' href='#'>12 Elm Street</a><a role='tab' href='#'>The cabin</a></div>",
     "<nav>%s</nav>" % LOANS, "<header><button aria-haspopup='listbox'>Loan ending in 1111</button></header>"])
 def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, extra):
@@ -555,6 +569,7 @@ def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, 
     "<nav><button aria-haspopup='listbox'>Accounts</button></nav>",
     "<nav role='tablist'><a role='tab' href='#'>Move money</a><a role='tab' href='#'>Cards</a></nav>",
     "<div role='tablist'><button role='tab'>Statements</button><button role='tab'>Tax forms</button></div>",
+    "<div role='tablist'><button role='tab'>Loans / Tax Forms</button><button role='tab'>Payment history</button></div>",
     "<div role='tablist'><button role='tab'>Primary home</button></div>",
     "<button aria-haspopup='listbox'>Language</button>"])
 def test_what_is_no_choice_of_a_loan(opened, extra):

@@ -732,6 +732,8 @@ def test_no_tab_waits_while_the_pdf_is_asked_for_and_written(opened, tmp_path, m
 def real(browser, monkeypatch):
     """The bank list from a server on this machine, with the browser's own
     session and nothing of it replaced."""
+    asked, both = [], threading.Barrier(2)
+
     class Pages(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -741,6 +743,12 @@ def real(browser, monkeypatch):
             body = (pdf_of(self.path.rsplit("/", 1)[-1]) if pdf else b"{}" if "/data" in self.path
                     else page_html().encode() if "/mortgage" in self.path
                     else bank_html(statements(2)).encode())
+            if "turn=" in self.path:
+                both.wait(20)
+                time.sleep(0.2 * int(self.path[6]))
+            if "once=" in self.path:
+                asked.append(self.path)
+                time.sleep(2.5 if len(asked) == 1 else 7)
             time.sleep(float((re.search(r"wait=([\d.]+)", self.path) or [0, 0])[1]))
             self.send_response(200)
             if "/data" in self.path:
@@ -816,12 +824,12 @@ def press_a_mortgage(real, out, first, then):
     return site.download_document(real, "E-Statement", "2026-10-31", out, document_id="900000002")
 
 
-@pytest.mark.parametrize("how", FILES)
+@pytest.mark.parametrize("how", [*FILES, "the tab itself"])
 def test_a_mortgage_download_asked_for_by_the_press_is_saved(real, tmp_path, how):
-    """Slow or not, and with other data of the page's on its way."""
+    """Slow, and for an address with other data of the page's on its way."""
     out = tmp_path / "s.pdf"
-    assert press_a_mortgage(real, out, "fetch('/data?wait=1.2');",
-                            FILES[how] % "/wait=1.5/file/900000002")
+    assert press_a_mortgage(real, out, "" if how == "a script" else "fetch('/data?wait=1.2');",
+                            FILES.get(how, "location.href = '%s';") % "/wait=1.5/file/900000002")
     assert b"statement 900000002" in out.read_bytes()
 
 
@@ -832,14 +840,43 @@ def test_a_download_asked_for_before_the_press_is_not_saved_as_it(real, tmp_path
     with pytest.raises(pressing.NoAnswer) as stop:
         press_a_mortgage(real, out, FILES[how] % "/wait=2.5/file/900000001", "")
     assert stop.value.reason == "a download could not be matched to the press"
-    assert stop.value.facts["other_downloads"] == 1 and not out.exists()
+    assert stop.value.facts["downloads"] == 1 and not out.exists()
 
 
-def test_a_download_asked_for_before_the_press_is_passed_over_for_its_own(real, tmp_path):
+def test_a_scripts_file_beside_data_asked_for_before_the_press_is_not_saved(real, tmp_path):
     out = tmp_path / "s.pdf"
-    assert press_a_mortgage(real, out, FILES["a link"] % "/wait=2.5/file/900000001",
-                            FILES["a link"] % "/wait=3/file/900000002")
-    assert b"statement 900000002" in out.read_bytes()
+    with pytest.raises(pressing.NoAnswer) as stop:
+        press_a_mortgage(real, out, "fetch('/data?wait=1.2');",
+                         FILES["a script"] % "/wait=1.5/file/900000002")
+    assert stop.value.reason == "a download could not be matched to the press" and not out.exists()
+
+
+@pytest.mark.parametrize("how", FILES)
+@pytest.mark.parametrize("theirs, own", [(1, 2), (2, 1)])
+def test_two_downloads_since_the_press_stop_whichever_came_first(real, tmp_path, how, theirs, own):
+    """Each is answered once both are asked for, one a moment after the other."""
+    out = tmp_path / "s.pdf"
+    with pytest.raises(pressing.NoAnswer) as stop:
+        press_a_mortgage(real, out, FILES[how] % ("/turn=%d/file/900000001" % theirs),
+                         FILES[how] % ("/turn=%d/file/900000002" % own))
+    assert not out.exists() and stop.value.facts["downloads"] == 2
+
+
+def test_an_earlier_download_of_the_same_address_is_not_vouched_for(real, tmp_path):
+    """Asked for before the watch, and the press asks for the same address,
+    which never answers, as one address can give every statement."""
+    out, same = tmp_path / "s.pdf", "/once=2.5/file/900000001"
+    with pytest.raises(pressing.NoAnswer) as stop:
+        press_a_mortgage(real, out, FILES["a frame"] % same, FILES["a frame"] % same)
+    assert stop.value.reason == "a download could not be matched to the press" and not out.exists()
+
+
+def test_a_redirect_whose_start_was_not_seen_is_an_earlier_one(real):
+    with site._Watched(real, "save the statement") as watched:
+        watched._note({"requestId": "5.1", "redirectedRequestId": "5.0"}, 9.0)
+        watched._note({"requestId": "6.0"}, 9.0)
+        watched._note({"requestId": "6.1", "redirectedRequestId": "6.0"}, 10.0)
+    assert watched.sent == {"5.1": float("-inf"), "6.0": 9.0, "6.1": 9.0}
 
 
 def test_a_blank_tab_opened_before_the_press_gives_no_statement(opened, tmp_path, monkeypatch):
