@@ -1051,6 +1051,8 @@ def list_documents(page) -> List[dict]:
     _count("rows", "taken", len(kept))
     _CONTRACTS.update({contract: (links[contract], days[contract]) for contract in links})
     _ROWS = {ident: row for ident, _, _, row in kept}
+    if not list_is_whole():
+        log.info("contracts or documents this app could not read are left out of the list")
     return [dict(document, id=ident) for ident, _, document, _ in kept]
 
 
