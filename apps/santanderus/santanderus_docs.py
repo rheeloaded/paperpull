@@ -128,7 +128,14 @@ def move_cut_keys(records: dict) -> int:
     finished one is kept. The core's own move
     (keys.migrate_account_keys) knows only a key the last four were added to,
     and compares the account a document is filed under, which two bank
-    accounts share here."""
+    accounts share here.
+
+    What an early version wrote down for a row whose STATUS it could not read
+    is taken out, since such a row is no document until a list read again
+    shows what it is."""
+    unread = [key for key in records if ":(no status):" in key]
+    for key in unread:
+        del records[key]
     # Where each record goes is worked out before any is moved, since one
     # record's new key can be another's old one.
     own, goes = {}, {}
@@ -158,17 +165,7 @@ def move_cut_keys(records: dict) -> int:
                 kept[new] = record
         records.clear()
         records.update(kept)
-    return moved
-
-
-def drop_unread(records: dict) -> int:
-    """Take out what an early version wrote down for a row whose STATUS it
-    could not read. Such a row is no document until a list read again shows
-    what it is."""
-    unread = [key for key in records if ":(no status):" in key]
-    for key in unread:
-        del records[key]
-    return len(unread)
+    return moved + len(unread)
 
 
 def own_key(record) -> str:
@@ -220,16 +217,16 @@ class App:
         self.progress.load()
         self.discovery.load()
         stores = (self.progress, self.discovery)
+        unread = any(":(no status):" in key for store in stores for key in store.data)
         moved = [move_cut_keys(store.data) for store in stores]
         if any(another_is_there(store, own_key(record)) for store in stores
                for held in stores for record in held.data.values()):
             raise SystemExit(TWO_IN_ONE_PLACE)
-        unread = [drop_unread(store.data) for store in stores]
-        if any(unread):
+        if unread:
             # So no Resume calls the job complete, also after a run of one year.
             listing._note(self, False, **{listing.WHOLE_AT: listing._whole_at(self)})
-        for store, *changed in zip(stores, moved, unread):
-            if any(changed):
+        for store, n in zip(stores, moved):
+            if n:
                 store.save(backup=True)
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
