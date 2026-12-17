@@ -547,6 +547,11 @@ class App:
                 self.stats["failed"] += 1
             self._delay()
 
+    def _failed_before(self, doc: Document) -> bool:
+        """Whether an earlier run failed at this document. A function of its
+        own, so the one that moves the file this run wrote reads no record."""
+        return (self.progress.get(doc.key) or {}).get("state") == State.FAILED.value
+
     def download_one(self, page, doc: Document, filename: str):
         """Download and verify the PDF selected by the document identity."""
         self.check_session(page)
@@ -561,8 +566,7 @@ class App:
         saved = site.download_document(page, doc.title, doc.date, out_path,
                                        occurrence=doc.occurrence, account=doc.account,
                                        document_id=doc.document_id,
-                                       counts=(self.progress.get(doc.key) or {}).get("state")
-                                       != State.FAILED.value)
+                                       counts=not self._failed_before(doc))
         if saved == site.NOT_LISTED:
             # CHECK24 took it away or changed it. Not a failure, and
             # passed until a discovery finds it listed again.
