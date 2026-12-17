@@ -1393,6 +1393,8 @@ OTHER_NAMES = [
     'attachment; filename="%s.pdf"' % UNLISTED, "attachment; filename=%s" % UNLISTED,
     'attachment; filename="%s.pdf"' % UNLISTED.replace("-", " "),
     "attachment; filename=%s_%s.pdf" % (UNLISTED.replace("-", ""), DIGITS), ONE,
+    # An encoded word, whatever it holds.
+    'attachment; filename="=?utf-8?B?MDQxMi0wMDEyMzQ1NjctUsOpdmlzaW9uLnBkZg==?="',
 ]
 FINE_NAMES = [
     'attachment; filename="Example_Invoices_0320.pdf"', "inline", "attachment",
@@ -1431,6 +1433,28 @@ def test_a_download_name_of_this_invoice_or_of_none_is_fine(payment_press, value
     assert press(_disposed(value), own=pdf, own_headers={"content-disposition": value}) == pdf
     _client_says(client, value)
     assert press(named_pdf()) == pdf
+
+
+@pytest.mark.parametrize("name,taken", [
+    ("%s-R.pdf" % ONE, False), ("%s.pdf" % UNLISTED, False), ("Bill_%s.pdf" % DIGITS, False),
+    ("%s.pdf" % ONE, True), ("301234567890_%s_20260315.pdf" % DIGITS, True),
+    ("Example_Invoices_0320.pdf", True), ("", True),
+])
+def test_the_name_the_browser_gives_the_download_is_weighed_too(payment_press, name, taken):
+    press, _, pdf = payment_press
+
+    def began(popup):
+        press.listeners[popup, "download"](SimpleNamespace(
+            cancel=lambda: None, delete=lambda: None, suggested_filename=name))
+    if taken:
+        assert press(named_pdf(), own=pdf, hooks=[(0, began)]) == pdf
+    else:
+        facts = _refused(payment_press, hooks=[(0, began)])
+        assert facts["download_name_refused"] is True
+        # The recorded and the vouched way do not look at it.
+        assert press(pdf_url(), own=pdf, hooks=[(0, began)]) == pdf
+        assert press(named_pdf(), {"invoiceNumber": ONE, "url": named_pdf()}, own=pdf,
+                     hooks=[(0, began)]) == pdf
 
 
 def _own_answer(press, popup, value, body=b""):
@@ -1482,6 +1506,7 @@ TRAFFIC = {
     "asked for by a service worker": (["request"], {"frameless": True}),
     "answered for an older ask, its body still to come": (["response"], {}),
     "finished for an older answer": (["requestfinished"], {}),
+    "failed for an older ask": (["requestfailed"], {}),
     "answered with nothing about an invoice": (["request", "response", "requestfinished"], {}),
     "answered for this invoice at another address": (
         ["request", "response", "requestfinished"], {"data": {"invoiceNumber": ONE, "url": "x"}}),

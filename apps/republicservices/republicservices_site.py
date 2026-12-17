@@ -380,24 +380,23 @@ _DISPOSITION_RE = re.compile(
 
 def _refused_download_name(value: str, number: str) -> bool:
     """Whether a Content-Disposition may name another document. One with
-    nothing shaped like an invoice's number is fine. Any other must be, as a
+    nothing shaped like an invoice's number is fine, unless it holds an
+    encoded word ("=?"), which could hide one. Any other must be, as a
     whole, attachment or inline and file names that each name this invoice
     (_names_invoice). The value is weighed here and goes nowhere else."""
     while value != unquote(value):
         value = unquote(value)
     value = value.lower()
-    return bool(_invoice_numbers(value)) and not (
+    return "=?" in value or bool(_invoice_numbers(value)) and not (
         _DISPOSITION_RE.fullmatch(value)
         and all(_names_invoice(n, number) for n in re.findall(r"[0-9_-]+\.pdf", value)))
 
 
-def _download_names(url, answers=()) -> list:
-    """Every Content-Disposition the address asks for in its signed query
-    and the `answers` to it carry."""
+def _download_names(url) -> list:
+    """Every Content-Disposition the address asks for in its signed query."""
     parts = _url_parts(url)
     return [v for k, v in (parse_qsl(parts.query) if parts else ())
-            if k.lower() == "response-content-disposition"] + [
-        (r.headers or {}).get("content-disposition") or "" for r in answers]
+            if k.lower() == "response-content-disposition"]
 
 
 def _holds_a_listed(url, others) -> bool:
@@ -409,18 +408,18 @@ def _holds_a_listed(url, others) -> bool:
     return any(_digits(n) in held for n in others)
 
 
-def _named_pdf_url(url, number: str, others=(), answers=()) -> bool:
+def _named_pdf_url(url, number: str, others=(), given=()) -> bool:
     """A safe S3 PDF address (the rules of _vouched_pdf_url) whose file name
     names the pressed invoice (_names_invoice), in folders that hold nothing
     shaped like an invoice's number, with no other listed invoice's number
     (`others`) in it, and no other document's name given to the download by
-    the address or by the `answers` to it (#286)."""
+    the address or `given` it since, each as a Content-Disposition (#286)."""
     if not _vouched_pdf_url(url):
         return False
     folders, _, name = urlsplit(url).path.rpartition("/")
     return (_names_invoice(name, number) and not _invoice_numbers(folders)
             and not _holds_a_listed(url, others)
-            and not any(_refused_download_name(v, number) for v in _download_names(url, answers)))
+            and not any(_refused_download_name(v, number) for v in [*_download_names(url), *given]))
 
 
 def is_invoice_pdf_url(url, number: str = "") -> bool:
@@ -1026,7 +1025,7 @@ def _name_shape(name: str, digits: str) -> list:
 
 def _pdf_address_facts(url: str, number: str, vouched: bool, payment: Optional[dict] = None,
                        heard: Optional[dict] = None, control: Optional[dict] = None,
-                       others=(), answers=(), payment_seen: int = 0) -> dict:
+                       others=(), given=(), payment_seen: int = 0) -> dict:
     digits = _digits(number)
     parts = _url_parts(url)
     path = parts.path if parts else ""
@@ -1043,7 +1042,7 @@ def _pdf_address_facts(url: str, number: str, vouched: bool, payment: Optional[d
         "invoice_numbers_before_name": len(_invoice_numbers(folders)),
         "other_listed_invoice_in_address": _holds_a_listed(url, others),
         "download_name_refused": any(_refused_download_name(v, number)
-                                     for v in _download_names(url, answers)),
+                                     for v in [*_download_names(url), *given]),
         "safe_address_shape": _vouched_pdf_url(url),
         "folder_shapes": [_folder_shape(t) for t in folders.split("/")[1:]],
         "file_name_shape": _name_shape(name, digits),
@@ -1205,6 +1204,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     # method or status. One is enough for the file name to decide nothing.
     payment_seen: list = []
     downloads: list = []
+    suggested: list = []
     # Navigations of frames inside the tab, the PDF viewer's own among them
     # (#286). They are not where the tab went, so they are counted for the
     # failure file and nothing more.
@@ -1216,6 +1216,8 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     # of it is read or saved. The PDF is taken from the tab's address.
     def on_download(download):
         downloads.append(1)
+        # Weighed where the file name decides (given), and never written.
+        suggested.append(str(getattr(download, "suggested_filename", "") or ""))
         intake.discard(download)
 
     # Events of a tab that may be this press's own but whose "page" event
@@ -1336,6 +1338,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     page.context.on("response", on_response)
     page.context.on("request", on_request)
     page.context.on("requestfinished", on_finished)
+    page.context.on("requestfailed", saw_payment)
     try:
         armed[0] = True
         try:
@@ -1444,9 +1447,14 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                         "taken.", "the tab did not go to one address")
         asked: list = []
 
+        def given() -> list:
+            """The names the answers and the browser's download gave it."""
+            return [(r.headers or {}).get("content-disposition") or ""
+                    for r in own_answers() + asked] + [
+                'attachment; filename="%s"' % name for name in suggested]
+
         def by_name() -> bool:
-            return not payment_seen and _named_pdf_url(url, number, others,
-                                                       own_answers() + asked)
+            return not payment_seen and _named_pdf_url(url, number, others, given())
 
         named = False
         if not recorded_invoice:
@@ -1466,7 +1474,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                                                dict(payment_heard,
                                                     elsewhere=payment_heard["elsewhere"]
                                                     + held_payment),
-                                               control, others, own_answers(), len(payment_seen)))
+                                               control, others, given(), len(payment_seen)))
         data = _pdf_bytes(page, url, own_answers(), payment_finished, vouched or named,
                           asked=asked)
         if not data:
@@ -1489,7 +1497,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             raise _stop("Something heard while the invoice's PDF was read speaks against its "
                         "address, so nothing was taken.", "the tab is not at a known pdf address",
                         _pdf_address_facts(url, number, False, payment, payment_heard, control,
-                                           others, own_answers() + asked, len(payment_seen)))
+                                           others, given(), len(payment_seen)))
         if not data and not recorded_invoice:
             raise _stop("The invoice's PDF could not be read from the browser or asked for "
                         "again, so nothing was taken.",
@@ -1502,7 +1510,8 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         for source, name, fn in ((page, "download", on_download), (page.context, "page", on_page),
                                  (page.context, "response", on_response),
                                  (page.context, "request", on_request),
-                                 (page.context, "requestfinished", on_finished)):
+                                 (page.context, "requestfinished", on_finished),
+                                 (page.context, "requestfailed", saw_payment)):
             try:
                 source.remove_listener(name, fn)
             except Exception:
