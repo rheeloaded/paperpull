@@ -522,6 +522,27 @@ def test_rows_that_come_two_seconds_apart_are_read_together():
             browser.close()
 
 
+def test_rows_that_go_away_and_come_back_are_waited_for_anew():
+    """Two rows, none while the list refreshes, two again and then all four."""
+    blink = SPA.replace("setTimeout(() => rows(1), 300);", "setTimeout(() => rows(2), 250);"
+                        "setTimeout(() => document.querySelectorAll('cirrus-file-row')"
+                        ".forEach(r => r.remove()), 1500);").replace(
+        "setTimeout(() => rows(3), 800);",
+        "setTimeout(() => rows(2), 3250); setTimeout(() => rows(4), 4300);")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(args=[
+            "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"])
+        try:
+            page = browser.new_page()
+            page.route("**/*", lambda route: route.fulfill(
+                content_type="text/html; charset=utf-8", body=blink))
+            page.goto(site.BASE + "/#/overview")
+            site.open_postbox(page)
+            assert len(site.list_documents(page)) == 4
+        finally:
+            browser.close()
+
+
 def test_a_run_that_starts_on_the_mailbox_waits_for_the_rows_too():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=[
@@ -540,7 +561,9 @@ def test_a_run_that_starts_on_the_mailbox_waits_for_the_rows_too():
 def test_a_tab_with_a_dialog_or_a_code_prompt_far_down_is_not_moved():
     dialog = '<div role="dialog" style="position:fixed;top:0">Hinweis</div>'
     far = "<p>" + "Willkommen. " * 400 + "</p><p>Bitte Bestätigungscode eingeben</p>"
-    for body in (dialog, far):
+    field = '<input autocomplete="one-time-code">'
+    sms = "<p>Bitte geben Sie die SMS-TAN ein.</p>"
+    for body in (dialog, far, field, sms):
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(args=[
                 "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"])
@@ -565,9 +588,13 @@ def _tab(url, password):
     return tab
 
 
-def test_a_signed_out_mailbox_tab_is_not_a_second_mailbox(tmp_path, monkeypatch):
+# One left at the bare address may say so in words alone, with no field.
+@pytest.mark.parametrize("route, password", [
+    (site.POSTBOX.rstrip("/"), True), (site.POSTBOX.rstrip("/"), False),
+    (site.POSTBOX + "other", True)])
+def test_a_signed_out_mailbox_tab_is_not_a_second_mailbox(tmp_path, monkeypatch, route, password):
     working = _tab(site.BASE + "/#" + site.POSTBOX + "folder", password=False)
-    expired = _tab(site.BASE + "/#" + site.POSTBOX.rstrip("/"), password=True)
+    expired = _tab(site.BASE + "/#" + route, password=password)
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({
         "owner": "Example", "output_dir": str(tmp_path), "cdp_url": "http://127.0.0.1:9",

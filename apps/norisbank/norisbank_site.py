@@ -260,7 +260,12 @@ NOT_THERE = "Open Nachrichten in the signed-in norisbank window."
 POSTBOX_WAIT_MS = 20000
 SETTLE_MS = 3000
 _POLL_MS = 250
-DIALOG = '[role="dialog"]:visible, [role="alertdialog"]:visible, dialog[open]:visible'
+# What keeps a tab where it is, an open dialog or a field for a code, and a
+# request for a TAN or a code however it names the kind.
+DIALOG = ('[role="dialog"]:visible, [role="alertdialog"]:visible, dialog[open]:visible, '
+          'input[autocomplete="one-time-code"]:visible')
+ASKS_FOR_A_CODE = re.compile(
+    r"\bgeben\s+sie\b[^.!?]{0,60}(tan|code)\b|\b[\w-]*(tan|code)\s+(eingeben|eintippen|best(ä|ae)tigen)\b", re.I)
 
 
 def _wait_for_rows(page) -> None:
@@ -269,7 +274,7 @@ def _wait_for_rows(page) -> None:
     on a sign-in page. With no rows at POSTBOX_WAIT_MS it returns, and
     list_documents says there are none."""
     deadline = time.monotonic() + POSTBOX_WAIT_MS / 1000
-    last, since = None, 0.0
+    seen, last, since = False, 0, 0.0
     while True:
         if looks_signed_out(page):
             raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
@@ -277,10 +282,10 @@ def _wait_for_rows(page) -> None:
         shown = page.locator(ROWS).count()
         if shown:
             if shown != last:
-                if last is None:
+                if not seen:
                     # Rows first seen late still get their whole pause.
                     deadline = max(deadline, now + (SETTLE_MS + _POLL_MS) / 1000)
-                last, since = shown, now
+                seen, last, since = True, shown, now
             elif now - since >= SETTLE_MS / 1000:
                 return
             if now >= deadline:
@@ -288,6 +293,9 @@ def _wait_for_rows(page) -> None:
                                   guard="postbox_list_still_loading")
         elif now >= deadline:
             return
+        else:
+            # Rows that went away while the list refreshes count as new.
+            last = 0
         page.wait_for_timeout(_POLL_MS)
 
 
@@ -308,7 +316,8 @@ def open_postbox(page, settle: bool = False) -> None:
     except Exception:
         dialog = 1
     if (looks_signed_out(page) or dialog
-            or detect_security_challenge(page, whole=True)):
+            or detect_security_challenge(page, whole=True)
+            or ASKS_FOR_A_CODE.search(page.locator("body").inner_text(timeout=5000))):
         raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
     try:
         page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=15000)

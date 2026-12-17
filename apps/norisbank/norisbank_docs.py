@@ -184,6 +184,8 @@ class App:
         if self._cdp_mode:
             mine = [p for p in ctx.pages if not p.is_closed() and site.is_safe_url(p.url or "")]
             postboxes = [p for p in mine if site.is_postbox(p)]
+            # A folder's own tab goes before one left at the bare address.
+            postboxes = [p for p in postboxes if site.POSTBOX in (p.url or "")] or postboxes
             if len(postboxes) > 1:
                 # A tab left on a sign-in page is not a second mailbox.
                 signed_in = [p for p in postboxes if not site.looks_signed_out(p)]
