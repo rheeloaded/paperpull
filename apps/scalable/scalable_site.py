@@ -1794,14 +1794,17 @@ def trades_look(page) -> dict:
 
 
 def _document_url(url: str, tab_url: str) -> str:
-    """A document's address against the tab's, whose path may end in a slash
-    (TRANSACTIONS_PATH_RE) that a relative one is not meant to count."""
+    """A document's address against the tab's. The tab's path may end in a
+    slash (TRANSACTIONS_PATH_RE) that a relative address does not count, so
+    one that leads nowhere known with it is read without it."""
+    full = _join(tab_url or "", url.strip())
     try:
         at = urlsplit(tab_url or "")
-        base = urlunsplit((at.scheme, at.netloc, at.path.rstrip("/"), "", ""))
+        if at.path.endswith("/") and not urlsplit(full).path.startswith(DOWNLOAD_PATH):
+            return _join(urlunsplit((at.scheme, at.netloc, at.path.rstrip("/"), "", "")), url.strip())
     except ValueError:
         return ""
-    return _join(base, url.strip())
+    return full
 
 
 def download_path(url, tab_url: str) -> tuple:
@@ -1977,7 +1980,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
             if 300 <= r.status < 400 and r.url == asked[-1]:
                 onward = redirects.leads_to(r.url, r.headers)
                 ids = [parse_qs(urlsplit(u).query, keep_blank_values=True).get("id") for u in (url, onward)]
-                if (not named and onward != url and ids[0] and ids[0] == ids[1]
+                if (not named and onward != url and ids[0] == ids[1] and len(ids[0] or ()) == 1
                         and download_path(onward, page.url or "")[0]):
                     named.append(onward)
                 sent_on.append("sign_in" if any(m in onward.lower() for m in LOGIN_URL_MARKERS)

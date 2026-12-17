@@ -567,8 +567,11 @@ def test_the_address_melled_read_is_taken(tab):
     here = "https://de.scalable.capital" + tab
     assert site.download_path("./api/download?id=u1uXXXX", here) == (
         "/broker/api/download?id=u1uXXXX", "")
+    assert site.download_path("../api/download/a.pdf?id=1", "https://de.scalable.capital/broker/transactions/") == (
+        "/broker/api/download/a.pdf?id=1", "")
     assert site.download_path("./api/downloads?id=1", here) == ("", "other_path")
-    assert site.download_path("../api/download?id=1", here) == ("", "other_path")
+    if not tab.endswith("/"):
+        assert site.download_path("../api/download?id=1", here) == ("", "other_path")
 
 
 def test_documents_with_no_file_name_in_their_address_are_saved(home):
