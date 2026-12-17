@@ -11,6 +11,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Strike accepts a European account's statement CSV (#305).** Thanks to
+  @OberstK for the header. A euro account's CSV names its money columns
+  Amount EUR and Fee EUR, and every month was refused for it. Now that header
+  is accepted as well as the dollar one, and no other. Every row is still
+  checked for its width, its date and its month or year. No euro row has been
+  seen yet, so its date is read the way a dollar row's is, and a row that does
+  not read fails with the check named "date" and no value from the row.
+  A dollar or euro file with a quote out of place, or cut short inside a
+  quoted note, is now refused, since that note could hide a row of another
+  month.
+
 - **Record leaves a sign-in alone when the session ends while it runs
   (#350).** Record never starts on a page with a password field, but one
   already running read the names of the fields a new sign-in sent. It never
