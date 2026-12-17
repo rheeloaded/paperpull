@@ -17,8 +17,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   the tab on a portfolio's Transaktionen page reads that portfolio's whole
   list, asks for each transaction's documents by its id, and saves them. With
   it off, or with the tab on any other page, a run reads the mailbox as
-  before. It presses nothing and sends only the two read-only questions the
-  page itself sends. A document is filed only when it prints a day of its own
+  before. It presses nothing and asks only the two read-only questions the
+  page itself asks, the next part of the list and one transaction's details. A document is filed only when it prints a day of its own
   transaction and names no other security. What cannot be read is counted,
   and the run then says it did not read the whole list. A later run asks only
   about transactions that are new, changed, pending or under 30 days old.

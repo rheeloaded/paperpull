@@ -118,6 +118,9 @@ first answer, the newest transactions. It asks for the rest of the list, and
 then for each transaction's documents, with the same read-only questions the
 page sends when you scroll or move the mouse over a row. It asks them from
 inside the page, one at a time with a pause between, and presses nothing.
+Before it asks, it passes the pointer over a few rows once, so that it can
+ask for details in the page's own words. When no row answers, it asks for
+less in words of its own.
 It asks rather than scroll and hover because a question that names a
 transaction is answered for that one or not at all, while a row passed over
 on the page could be missed with no sign of it. Nothing that could change

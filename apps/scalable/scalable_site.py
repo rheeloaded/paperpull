@@ -1064,8 +1064,8 @@ def day_report(data: bytes, iso: str, form=None) -> dict:
 # off the list, is answered for that id or not at all. So the list's first
 # page is heard as the page loads, the rest is asked with the page's own
 # question and the next cursor, and each transaction's documents are asked
-# for by its id. Costco's, Portland General's and Ziply's apps page a list
-# the same way. The pointer is passed over a few rows once, pressing nothing, to
+# for by its id. Portland General's, Ziply's and Uber's apps ask the same
+# way. The pointer is passed over a few rows once, pressing nothing, to
 # hear the page's own details question, and that one is asked when it was
 # heard. DETAILS_QUESTION, a shorter one written here, is asked otherwise.
 # Nothing but these two questions can be sent (is_read_question).
