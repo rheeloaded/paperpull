@@ -84,7 +84,10 @@ The `.gitignore` already blocks all of the following. Do not override it.
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of
     the shape recorded for Republic Services' document storage (matched by
-    shape, not yet by its name) that names that same invoice number, or at
+    shape, not yet by its name) that names that same invoice number, at an
+    address of such storage in any folder whose file name holds that
+    invoice number whole, with no other listed invoice's number in the
+    address and no payment answer giving it to another invoice, or at
     an address Republic's own payment service, answering that press, names
     together with that invoice and the tab went to (a trust placed in that
     service, since the storage is matched by shape), and

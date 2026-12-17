@@ -22,6 +22,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
   reads none while Record runs. A code's field is told by how the page marks
   or words it, so one worded in a way Record does not know may be missed.
 
+- **Republic Services takes an invoice's PDF from a folder the recording did
+  not show (#286, thanks @crazyhorse90210).** The 0.79.0 Pilot file showed
+  the tab at a PDF on the expected kind of storage, with the invoice's digits
+  in its file name, in a folder other than the recorded one. No payment
+  request was made, so waiting for one could not help. Such a PDF is now
+  taken when its file name holds the pressed invoice's number whole, with its
+  dash or as its digits alone, and no other listed invoice's number is
+  anywhere in the address. The wait for a payment answer is skipped then, and
+  an answer that gives the address to another invoice still stops the run.
+  Digits that match only inside a longer number, or only when groups are
+  joined, are refused. Whether the real file name holds the number whole is
+  not known yet. If a run still stops, its failure file now says how the name
+  holds the number and the shape of each folder and of the file name, in
+  fixed words and counts. @crazyhorse90210, would you run Try the newest few
+  first again once this is released? Thank you.
+
 ## [0.79.0] - 2026-12-16
 
 AOK becomes an app that reads the Postfach, ready for its first try on a
