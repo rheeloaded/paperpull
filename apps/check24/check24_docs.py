@@ -319,7 +319,9 @@ class App:
         self.write_failure("read every contract", "some contracts or documents were passed over")
         print("\nNot everything CHECK24 lists could be read, so this run ends as one that did")
         print("not read the whole list.")
-        raise listing.say_unread(self)
+        # Noted as stopped again, since a contract read again while the
+        # documents were taken may be what was not whole, after the list was.
+        listing.read_again_stopped(self)
 
     # -- commands ----------------------------------------------------------
 
@@ -354,8 +356,9 @@ class App:
         page = self.page()
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
             # No tab of the person's was on the site, so the one this run
-            # opened is sent to the sign-in page.
-            site.open_sign_in(page)
+            # opened is sent to the page of activities. Signed out, it is
+            # left blank, since the sign-in is the person's to open.
+            site.open_activities(page)
         challenge = site.detect_security_challenge(page)
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
@@ -504,8 +507,8 @@ class App:
     def _on_its_site(self):
         """The tab the next document is taken in, on CHECK24's own site. The
         person's own while it is there, and otherwise a tab of the run's own
-        at the Kundenbereich, whose session is the window's."""
-        return tabs.on_its_site(self, site.is_safe_url, "CHECK24", site.open_sign_in)
+        at the page of activities, whose session is the window's."""
+        return tabs.on_its_site(self, site.is_safe_url, "CHECK24", site.open_activities)
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
@@ -761,7 +764,14 @@ class App:
     def cmd_resume(self):
         self.stats["mode"] = "resume"
         docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+
+        def process(left):
+            self.process(left, dry_run=self.args.dry_run)
+            if self.stats["not_shown"]:
+                # A document still to take was not on a list read in this
+                # run, since its contract was passed over.
+                self._stop_if_not_whole()
+        listing.resume(self, docs, process)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.

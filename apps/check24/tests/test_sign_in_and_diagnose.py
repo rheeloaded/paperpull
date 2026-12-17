@@ -1,10 +1,10 @@
 """CHECK24's sign-in, Login, Record and Diagnose.
 
 Login names a sign-in page or a check and otherwise says it cannot tell, and
-never says a session is signed in. It opens the sign-in page only in a tab
-this run opened, and moves no tab of the person's. The survey reads the page
-the person left open as counts and follows, presses and fetches nothing. The
-activities and the contracts are in test_contracts.py.
+never says a session is signed in. It loads a page only in a tab this run
+opened and whose loads it can check, and moves no tab of the person's. The
+survey reads the page the person left open as counts and follows, presses and
+fetches nothing. The activities and the contracts are in test_contracts.py.
 
 No browser is started. The page is a stand-in that writes down everything
 asked of it, and every address and title in it is invented.
@@ -187,10 +187,13 @@ def test_login_names_a_sign_in_page(page, tmp_path, capsys, monkeypatch):
     assert not page.asked.did("goto")
 
 
-def test_login_opens_the_sign_in_page_only_in_a_tab_it_opened(tmp_path, capsys, monkeypatch):
+def test_login_loads_nothing_in_a_tab_whose_loads_it_cannot_check(tmp_path, capsys, monkeypatch):
+    """The stand-in has no DevTools session, so no load of it could be held.
+    A load that is held is in test_contracts.py, in a browser."""
     page = Page("about:blank")
     _login(tmp_path, monkeypatch, page, own=True)
-    assert page.asked.did("goto") == [("goto", "https://kundenbereich.check24.de/")]
+    assert not page.asked.did("goto")
+    assert "no tab is on check24.de" in " ".join(capsys.readouterr().out.split())
 
 
 def test_login_never_moves_a_tab_of_the_persons(tmp_path, capsys, monkeypatch):

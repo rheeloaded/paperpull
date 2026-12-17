@@ -13,6 +13,7 @@ be asked. The app's own check of a host is pointed at the first two, and
 everything else is the app's own.
 """
 import json
+import re
 import sys
 import threading
 import time
@@ -173,6 +174,10 @@ def served(monkeypatch):
     monkeypatch.setattr(site, "_join", lambda base, href: real_join(
         base.replace("https://", "http://"), href))
     monkeypatch.setattr(site, "ACTIVITIES_URL", here.portal + "/user/account/activities.html")
+    # A contract's host is the second server, whatever page is asked of it.
+    monkeypatch.setattr(site, "CONTRACT_HOST_RE", re.compile(
+        re.escape(here.product.split("//")[1])), raising=False)
+    monkeypatch.setattr(site, "DRAWN_MS", 250, raising=False)
     monkeypatch.setattr(site, "PAUSE_MS", 1)
     # A browser that was not attached never shows a tab made behind, so the
     # core's wait for one is short. The attached one below gets it whole.
@@ -189,7 +194,7 @@ def served(monkeypatch):
 
 def give(served, n, *rows, **more):
     """One activity whose contract holds these documents, each with a PDF."""
-    served.activities.append(activity(n, link="%s/zz/%s?a=1" % (served.product, contract_id(n)),
+    served.activities.append(activity(n, link="%s/zz/%s?zzzzzzzz=1" % (served.product, contract_id(n)),
                                       **more))
     served.contracts[contract_id(n)] = list(rows)
     for row in rows:
@@ -289,20 +294,26 @@ def skipped(served, page) -> dict:
 def test_an_activity_of_another_kind_is_passed_over_and_the_rest_is_read(served, page):
     give(served, 1, document(11))
     served.pages["/reise/buchung.html"] = "<h1>Reise</h1>"
-    served.pages["/zz/999xyz999xyz"] = "<h1>Another contract page, with no list</h1>"
+    served.pages["/zz/" + contract_id(9)] = "<h1>Another contract page, with no list</h1>"
     served.activities += [
         activity(2, link=served.product + "/reise/buchung.html", key="travel", label="Reise"),
-        activity(3, link=served.product + "/zz/999xyz999xyz"),
+        activity(3, link=served.product + "/zz/" + contract_id(9)),
         activity(4, link=None), activity(5, link=served.other + "/partner"), "not an activity"]
     give(served, 6, document(61))
     got = site.collect_documents(page)
     assert [d["document_id"] for d in got] and len(got) == 2
-    assert site.facts()["skipped"] == {"another_page": 1, "no_documents_asked": 1, "no_link": 1,
+    assert site.facts()["skipped"] == {"another_address": 1, "no_documents_asked": 1, "no_link": 1,
                                        "left_check24": 1, "not_readable": 1}
     assert not site.list_is_whole()
     each = site.facts()["each_skipped"]
-    assert each[0] == {"product": "travel", "why": "another page", "json_answers": 0,
-                       "document_answers": 0, "path_fields": 2, "page_known": False}
+    # The address the recording does not show was never asked, and its shape
+    # is told in counts.
+    assert served.count("buchung") == 0
+    assert each[0] == {
+        "product": "travel", "why": "another address", "times": 1, "on_site": True,
+        "host_labels": 4, "host_length": 3, "path_fields": 2, "path_length": [5, 12],
+        "path_holds": ["letters", "other"], "query_fields": 0, "query_length": [],
+        "with_fragment": False, "names_an_action": False}
     assert served.elsewhere == []
 
 
@@ -339,7 +350,7 @@ def test_a_contract_with_no_documents_is_read_and_the_list_is_whole(served, page
 def test_two_activities_of_one_contract_give_its_documents_once(served, page):
     give(served, 1, document(11))
     served.activities.append(activity(8, link=served.activities[0]["link"]["link"]))
-    served.activities.append(activity(9, link="%s/zz/%s?b=2" % (served.product, contract_id(1))))
+    served.activities.append(activity(9, link="%s/zz/%s?zzzzzzzzz=" % (served.product, contract_id(1))))
     assert len(site.collect_documents(page)) == 1
     assert site.list_is_whole()
     assert site.facts()["contracts"]["seen_again"] == 2 and site.facts()["rows"]["listed"] == 1
@@ -352,6 +363,34 @@ def test_a_part_of_the_answers_this_app_does_not_know_is_never_called_whole(serv
     served.body = None
     served.contracts[contract_id(1)] = {"success": True, "data": [document(11)], "next": "x"}
     assert len(site.collect_documents(page)) == 1 and not site.list_is_whole()
+
+
+def test_a_documents_question_with_a_query_is_never_called_whole(served, page):
+    give(served, 1, document(11))
+    served.pages["/zz/" + contract_id(1)] = (
+        "<script>fetch(location.pathname + '/documents?page=1')</script>")
+    assert len(site.collect_documents(page)) == 1 and not site.list_is_whole()
+
+
+LINK = '<ul><li><a href="/ajax/zzzzzzz/document/x">Zorvex</a></li></ul>'
+
+
+@pytest.mark.parametrize("beside, whole", [
+    (LINK + "<button>Mehr anzeigen</button>", False),
+    (LINK + "<button>Weitere Dokumente laden</button>", False),
+    (LINK + "<a href='#'>Nächste Seite</a>", False), (LINK + "<button>2</button>", False),
+    (LINK + "<button aria-label='Next'>x</button>", False),
+    (LINK + "<div class='Pagination'><a href='#'>x</a></div>", False),
+    (LINK + "<button style='display:none'>Mehr anzeigen</button>", True),
+    (LINK + "<button>Mehr Details anzeigen</button><button>Vertrag ansehen</button>", True),
+    (LINK, True), ("<p>Zorvex</p>", True)])
+def test_a_control_that_brings_more_documents_is_never_called_whole(served, page, beside, whole):
+    give(served, 1, document(11))
+    served.pages["/zz/" + contract_id(1)] = (
+        '<meta charset="utf-8"><main>%s</main><script>fetch(location.pathname + "/documents")'
+        '</script>' % beside)
+    assert len(site.collect_documents(page)) == 1
+    assert site.list_is_whole() is whole
 
 
 def test_a_code_asked_for_by_one_contract_opens_no_more_of_them(served, page):
@@ -376,11 +415,50 @@ def test_a_page_that_sends_the_tab_off_check24_never_reaches_the_other_site(serv
     assert served.elsewhere == []
 
 
-def test_a_redirect_inside_check24_is_followed_to_the_contract(served, page):
+def test_only_the_two_kinds_of_page_are_ever_asked(served, page):
+    """A link of any other shape is not opened, whatever its words are, and
+    nor is one a contract's page redirects to."""
+    good = served.product + "/zz/" + contract_id(1)
+    others = [served.portal + "/go", served.portal + "/zz/" + contract_id(1), good + "/x", good + "/",
+              served.product + "/zzz/" + contract_id(1), served.product + "/zz/1" + contract_id(1),
+              served.product + "/zz/abcdefghiabcdefghi", good + "?next=1", good + "#x",
+              good + "?zzzzzzzz=1&yyyyyyyy=1", good + "?zzzzzzzz=abc", served.portal + "/"]
+    served.activities += [activity(n, link=link) for n, link in enumerate(others, 10)]
+    give(served, 2)
+    served.pages["/zz/" + contract_id(2)] = ("redirect", served.product + "/zz/ablauf")
+    assert skipped(served, page) == {"another_address": len(others) + 1}
+    assert [p for p in served.asked if "api" not in p and p != "/start"] == [
+        "/user/account/activities.html", "/zz/" + contract_id(2) + "?zzzzzzzz=1"]
+
+
+def test_a_contract_is_opened_with_the_query_its_activity_gives(served, page):
     give(served, 1, document(11))
-    served.pages["/go"] = ("redirect", served.product + "/zz/" + contract_id(1) + "?s=1")
-    served.activities[0]["link"]["link"] = served.portal + "/go"
+    link = "/zz/" + contract_id(1) + "?zzzzzzzz=1&zzzzzzzzz=&zzzzzz_holding_session_id=9"
+    served.activities[0]["link"]["link"] = served.product + link
     assert len(site.collect_documents(page)) == 1 and site.list_is_whole()
+    assert link in served.asked
+
+
+def test_a_redirect_to_the_same_contract_is_followed(served, page):
+    give(served, 1, document(11))
+    here = "/zz/" + contract_id(1)
+    served.pages[here] = ("redirect", "/yy/" + contract_id(1))
+    assert len(site.collect_documents(page)) == 1 and site.list_is_whole()
+
+
+@pytest.mark.parametrize("how", ["redirect", "script", "address"])
+def test_a_contract_that_turns_into_another_one_is_not_read(served, page, how):
+    """Its documents would be filed under the first one's product."""
+    give(served, 1, document(11))
+    give(served, 2, document(21), label="Handytarif", key="mobile")
+    where = "/zz/" + contract_id(2)
+    served.pages["/zz/" + contract_id(1)] = {
+        "redirect": ("redirect", where), "script": "<script>location = '%s'</script>" % where,
+        "address": "<script>history.replaceState(0, '', '%s');fetch('%s/documents')</script>"
+                   % (where, where)}[how]
+    got = site.collect_documents(page)
+    assert [d["account"] for d in got] == ["Handytarif " + contract_id(2)[-4:].upper()]
+    assert site.facts()["skipped"] == {"another_contract": 1} and not site.list_is_whole()
 
 
 def test_a_redirect_to_an_action_or_a_form_sent_on_is_never_asked(served, page):
@@ -418,9 +496,15 @@ def test_activities_sent_to_a_sign_in_are_signed_out(served, page):
     served.pages["/user/account/activities.html"] = ("redirect", served.other + "/login")
     stops(page, "activities_sent_elsewhere", site.SessionExpired)
     served.pages["/user/account/activities.html"] = ("redirect", "/login")
-    served.pages["/login"] = "<input type=password>"
+    stops(page, "activities_sent_elsewhere", site.SessionExpired)
+    assert served.count("/login") == 0
+    # One nothing is known of is not called a sign-out, and its shape is told.
+    served.pages["/user/account/activities.html"] = ("redirect", "/konto/start")
+    stops(page, "activities_did_not_open")
+    assert site.facts()["activities_page"]["path_length"] == [5, 5]
+    served.pages["/user/account/activities.html"] = "<input type=password>"
     stops(page, "activities_sign_in", site.SessionExpired)
-    assert served.elsewhere == []
+    assert served.elsewhere == [] and served.count("/konto") == 0
 
 
 @pytest.mark.parametrize("status, guard", [
@@ -429,6 +513,15 @@ def test_activities_sent_to_a_sign_in_are_signed_out(served, page):
 def test_activities_that_are_refused_stop_the_list(served, page, status, guard):
     served.status["/zz/api/activities"] = status
     stops(page, guard)
+
+
+@pytest.mark.parametrize("path", ["/user/account/activities.html", "/zz/" + contract_id(1)])
+def test_a_page_answered_with_a_429_stops_the_run(served, page, path):
+    give(served, 1)
+    give(served, 2, document(21))
+    served.status[path] = 429
+    stops(page, "rate_limit")
+    assert served.count(contract_id(2)) == 0
 
 
 def test_a_page_that_asks_for_no_list_stops(served, page):
@@ -585,10 +678,11 @@ def test_a_contract_is_read_again_by_its_link_as_it_is_now(served, page, tmp_pat
     """The recorded link carries an id of the session in its query."""
     give(served, 1, document(11))
     one, = site.collect_documents(page)
-    served.activities[0]["link"]["link"] = "%s/zz/%s?a=2" % (served.product, contract_id(1))
+    served.activities[0]["link"]["link"] = "%s/zz/%s?zzzzzzzz=2" % (served.product, contract_id(1))
     monkeypatch.setattr(site, "FRESH_SECONDS", -1)
     assert take(page, tmp_path, one) is True
-    assert served.count(contract_id(1) + "?a=1") == 1 and served.count(contract_id(1) + "?a=2") == 1
+    assert served.count(contract_id(1) + "?zzzzzzzz=1") == 1
+    assert served.count(contract_id(1) + "?zzzzzzzz=2") == 1
 
 
 def test_a_session_that_ended_while_documents_are_taken_stops_the_run(served, page, tmp_path):
@@ -621,6 +715,28 @@ def test_a_document_the_contract_no_longer_lists_is_passed(served, page, tmp_pat
     del served.files[address(11)]
     served.contracts[contract_id(1)] = [document(12, name="B")]
     assert take(page, tmp_path, one) == site.NOT_LISTED
+
+
+@pytest.mark.parametrize("change", ["next", "query", "alike"])
+def test_a_contract_read_again_in_part_never_makes_a_document_gone(served, page, tmp_path, change):
+    """What a list that is not whole does not hold is left for the next run,
+    and the run no longer counts as one that read the whole list."""
+    give(served, 1, document(11), document(12, name="B"))
+    one, two = site.collect_documents(page)
+    assert site.list_is_whole()
+    served.files.pop(address(11))
+    rows = [document(12, name="B")]
+    if change == "alike":
+        rows += [document(11), document(13)]
+    served.contracts[contract_id(1)] = {"success": True, "data": rows, **(
+        {"next": "x"} if change == "next" else {})}
+    if change == "query":
+        served.pages["/zz/" + contract_id(1)] = (
+            "<script>fetch(location.pathname + '/documents?page=1')</script>")
+    assert take(page, tmp_path, one) == site.NOT_SHOWN
+    assert site._ROWS[one["document_id"]].address.endswith(address(11))
+    assert not site.list_is_whole()
+    assert take(page, tmp_path, two) is True
 
 
 @pytest.mark.parametrize("body, kind", [
@@ -706,25 +822,26 @@ def test_a_run_files_each_kind_and_a_second_one_takes_nothing_again(served, page
 def test_a_run_that_passed_a_contract_over_saves_the_rest_and_ends_not_whole(
         served, page, tmp_path, monkeypatch, capsys):
     give(served, 1, document(11))
-    served.pages["/versicherung/zorvex.html"] = "<h1>Zorvex Quint</h1>"
-    served.activities.append(activity(2, link=served.product + "/versicherung/zorvex.html",
-                                      key="insurance", label="Zorvex"))
+    served.activities += [activity(n, link=served.product + "/versicherung/zorvex%d.html" % n,
+                                   key="insurance", label="Zorvex") for n in (2, 3)]
     app = run(tmp_path, monkeypatch, page, "--pilot")
     with pytest.raises(ListNotRead):
         app.cmd_pilot()
     assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
     assert listing.last(app) == listing.STOPPED
     said = " ".join(capsys.readouterr().out.split())
-    assert "1 activities were passed over" in said and "did not read the whole list" in said
+    assert "2 activities were passed over" in said and "did not read the whole list" in said
     written, = (tmp_path / "out" / "Diagnostics").glob("failure-*.json")
     report = json.loads(written.read_text(encoding="utf-8"))
     assert report["step"] == "read every contract"
     # Every word of the app's own reaches the file as itself.
     extra = report["extra"]
-    assert extra["skipped"] == {"another_page": 1}
+    assert extra["skipped"] == {"another_address": 2}
     assert extra["each_skipped"] == [{
-        "product": "insurance", "why": "another page", "json_answers": 0, "document_answers": 0,
-        "path_fields": 2, "page_known": False}]
+        "product": "insurance", "why": "another address", "times": 2, "on_site": True,
+        "host_labels": 4, "host_length": 3, "path_fields": 2, "path_length": [12, 12],
+        "path_holds": ["letters", "other"], "query_fields": 0, "query_length": [],
+        "with_fragment": False, "names_an_action": False}]
     assert extra["rows"]["taken"] == 1 and extra["downloads"] == {"whole_pdf": 1}
     text = written.read_text(encoding="utf-8")
     for word in ("Zorvex", "Quint", contract_id(1), "Rechnung", "127.0.0.1", "Strom"):
@@ -734,14 +851,14 @@ def test_a_run_that_passed_a_contract_over_saves_the_rest_and_ends_not_whole(
 def test_every_word_of_the_facts_is_one_a_failure_file_keeps():
     """A word off PaperPull's list leaves a file as its shape, which would
     say nothing of which step failed."""
-    import re
     from paperpull_core.words import shape_tree, words_for
     text = (APP / "check24_site.py").read_text(encoding="utf-8")
     words = set(re.findall(r'_count\("[a-z_]+", "([a-z0-9_]+)"', text))
     words |= set(re.findall(r'guard="([a-z0-9_]+)"', text)) | set(re.findall(r'return "([a-z]+_[a-z0-9_]+)"', text))
     words |= set(re.findall(r'_stop\([^)]*?"([a-z]+_[a-z_]+)"\)', text, re.S))
     words |= {w for w, _ in site._PRODUCTS} | set(site._SIGN_IN) | set(site._ROWS_LEFT)
-    words |= {"each_skipped", "contracts_read_by_product", "not_whole", "addresses", "dates", "why",
+    words |= set(re.findall(r'"([a-z][a-z0-9]*(?:_[a-z0-9]+)+)"', text))
+    words |= {"each_skipped", "times", "other", "both", "numbers", "letters", "contracts_read_by_product", "not_whole", "addresses", "dates", "why",
               "named_by_the_activity", "not_named_by_the_activity", "json_answers", "path_fields",
               "document_answers", "page_known", "activities_page", "downloads", "answered_with_a_page",
               "sent_elsewhere", "not_there", "document_date_not_read", "activity_date_not_read"}
@@ -784,6 +901,81 @@ def test_resume_reads_the_list_before_it_asks_for_a_document(served, page, tmp_p
     assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
 
 
+def pending_after_a_whole_list(served, page, tmp_path, monkeypatch):
+    give(served, 1, document(11))
+    give(served, 2, document(21, name="B"))
+    run(tmp_path, monkeypatch, page, "--discover").cmd_discover()
+    site.reset()
+    app = run(tmp_path, monkeypatch, page, "--resume")
+    assert listing.last(app) == listing.COMPLETE
+    return app
+
+
+def test_a_resume_whose_own_read_passed_a_pending_contract_over_is_not_finished(
+        served, page, tmp_path, monkeypatch):
+    app = pending_after_a_whole_list(served, page, tmp_path, monkeypatch)
+    served.pages["/zz/" + contract_id(1)] = "<h1>x</h1>"
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
+    assert listing.last(app) == listing.STOPPED
+    assert len(list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))) == 1
+
+
+def test_a_resume_that_passed_over_a_contract_with_nothing_pending_is_finished(
+        served, page, tmp_path, monkeypatch):
+    app = pending_after_a_whole_list(served, page, tmp_path, monkeypatch)
+    served.activities.append(activity(3, link=served.product + "/reise/zorvex.html"))
+    app.cmd_resume()
+    assert len(list((tmp_path / "out").rglob("*.pdf"))) == 2
+
+
+def test_a_run_whose_contract_read_again_was_not_whole_ends_not_whole(
+        served, page, tmp_path, monkeypatch):
+    """The list was whole when it was read, and a document then refused."""
+    give(served, 1, document(11), document(12, name="B"))
+    served.files.pop(address(11))
+    asked = []
+
+    def rows(here):
+        asked.append(1)
+        data = [document(12, name="B")] + ([document(11)] if len(asked) == 1 else [])
+        return {"success": True, "data": data, **({} if len(asked) == 1 else {"next": 1})}
+    served.contracts[contract_id(1)] = rows
+    app = run(tmp_path, monkeypatch, page, "--all", "--yes")
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
+    assert listing.last(app) == listing.STOPPED
+    assert not [r for r in app.progress.data.values() if r.get("state") == "No Longer Listed"]
+
+
+@pytest.mark.parametrize("how", ["elsewhere", "action"])
+def test_the_page_opened_for_a_document_is_checked_like_every_other(
+        served, page, tmp_path, monkeypatch, how):
+    """The person's tab was closed, so the run opens the site in its own. A
+    sign-in on another site is refused before it is asked, while that page
+    is open too."""
+    where = {"elsewhere": served.other + "/login?x=1", "action": "/vertrag/kuendigen"}[how]
+    served.pages["/start"] = served.pages["/user/account/activities.html"] = ("redirect", where)
+    monkeypatch.setitem(site.URLS, "login", served.portal + "/start")
+    page.goto("about:blank")
+    app = run(tmp_path, monkeypatch, page, "--resume")
+    with pytest.raises(SystemExit):
+        app._on_its_site()
+    assert served.elsewhere == [] and served.count("kuendigen") == 0
+
+
+def test_a_tab_the_run_leaves_open_is_still_checked(served, page, tmp_path, monkeypatch):
+    served.pages["/user/account/activities.html"] = "<h1>x</h1>"
+    page.goto("about:blank")
+    app = run(tmp_path, monkeypatch, page, "--resume")
+    own = app._on_its_site()
+    assert tabs.is_own(own) and own.url == site.ACTIVITIES_URL
+    own.evaluate("where => { location = where }", served.other + "/elsewhere")
+    own.wait_for_timeout(500)
+    assert served.elsewhere == []
+
+
 def test_with_no_tab_of_the_persons_on_the_site_the_runs_own_is_used(served, page, tmp_path, monkeypatch):
     give(served, 1, document(11))
     page.goto("about:blank")
@@ -813,17 +1005,35 @@ def test_no_signed_in_page_counts_as_a_sign_in_or_an_action(url):
     "https://a.check24.de/x?action=cancel", "https://a.check24.de/x#/widerruf",
     "https://a.check24.de/tarif/wechseln", "https://a.check24.de/cancelContract",
     "https://a.check24.de/changeTariff", "https://a.check24.de/logout", "https://a.check24.de/pay/1",
+    "https://a.check24.de/vertragskuendigung", "https://a.check24.de/x/Vertragsk%C3%BCndigung",
+    "https://a.check24.de/tarifwechsel", "https://a.check24.de/x?do=sofortstornieren",
     "https://a.check24.de/bestellen", "https://a.check24.de/zahlungsart/aendern"])
 def test_an_address_of_an_action_is_known_by_its_words(url):
     assert site.names_an_action(url)
     assert site._refused_load(url) == "names_an_action"
 
 
-def test_only_a_contracts_own_page_is_one():
-    page = "https://mobil.check24.de/zz/123abc45defghi6jk7"
-    assert site.contract_of(page + "?a=1") == "mobil.check24.de/zz/123abc45defghi6jk7"
-    assert site.contract_of(page + "/") == site.contract_of(page)
-    for url in (page + "/documents", "https://mobil.check24.de/zz/overview",
-                "https://mobil.check24.com/zz/123abc45defghi6jk7", "http" + page[5:],
-                "https://mobil.check24.de/123abc45defghi6jk7"):
+def test_only_a_contracts_own_page_is_one(monkeypatch):
+    page = "https://zzzzzzzzz.check24.de/zz/123abc45defghi6jk7"
+    assert site.contract_of(page + "?a=1") == "zzzzzzzzz.check24.de/zz/123abc45defghi6jk7"
+    for url in ("", "?zzzzzzzz=1&zzzzzzzzz=&zzzzzz_holding_session_id=9"):
+        assert site._refused_load(page + url) == ""
+    assert site._refused_load(site.ACTIVITIES_URL) == ""
+    assert site._refused_load(page, "POST") == "not_a_plain_load"
+    assert site._refused_load(page, asked="123abc45defghi6jk8") == "another_contract"
+    for url in (page + "/", page + "?a=1", page + "#a", site.URLS["login"], site.URLS["home"],
+                site.ACTIVITIES_URL + "?a=1", page.replace("//zz", "//z")):
+        assert site._refused_load(url) == "another_address", url
+    for url in (page + "/documents", page + "/", "https://zzzzzzzzz.check24.de/zz/overview",
+                "https://zzzzz.check24.de/zz/123abc45defghi6jk7",
+                "https://zzzzzzzzz.a.check24.de/zz/123abc45defghi6jk7",
+                "https://zzzzzzzzz.check24.com/zz/123abc45defghi6jk7", "http" + page[5:],
+                "https://zzzzzzzzz.check24.de/123abc45defghi6jk7"):
         assert site.contract_of(url) == "", url
+
+
+def test_the_pilot_steps_name_columns_the_index_has():
+    readme = (APP / "README.md").read_text(encoding="utf-8")
+    step = readme.split("4. Then run **Try the newest few first**")[1].split("\n5. ")[0]
+    named = set(re.findall(r"`([^`]+)`", step)) - {"CHECK24 Document Index.csv"}
+    assert named and named <= set(storage.DOCUMENT_INDEX_COLUMNS)

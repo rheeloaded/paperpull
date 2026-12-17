@@ -29,13 +29,18 @@ What the recording does not show, and how each is handled:
   - The two-letter words and the 7-letter one. An address is told by its
     known words and its shape (ACTIVITIES_API_RE, CONTRACT_PATH_RE,
     DOCUMENT_PATH_RE), never by a guess at the missing one.
-  - Other products. The recording opened one contract. An insurance, an
-    energy or a mobile contract may have another page. An activity whose page
-    does not ask for a documents list of the known kind is passed over,
-    counted by why, and the run ends as one whose list was not read whole.
-  - Whether the link in the list is the address the person's press opened. An
-    activity with no link, or with one that leads off check24.de or whose
-    words name an action, is passed over the same way.
+  - Other products. The recording opened one contract, and only a page of
+    exactly that shape is opened, host, path and query (_refused_load). Any
+    other activity is passed over, counted by why and with the shape of its
+    address as counts, and the run ends as one whose list was not read whole.
+  - Whether the link in the list is the address the person's press opened. If
+    it is another, the failure file shows its shape.
+  - Whether a contract's page works without its query, which may name the
+    session. It is kept as the activity gives it, names and values held to
+    the recorded forms.
+  - Whether a long list of documents comes in parts. The recording shows no
+    sign of it. A question with a query, a part of the answer this file does
+    not know or a control that brings more makes the list one not read whole.
   - How a date is written in datetime_changed. 2026-03-31 and 31.03.2026 are
     read, with or without a time. Otherwise the activity's own date stands.
   - Whether a document's address lasts. Its last part is ten digits, as a
@@ -57,11 +62,11 @@ SAFETY. A portal of contracts, where a press can cancel a contract, switch a
 tariff or a provider, take out a new contract, change how one is paid, or
 report a claim.
   Strictly READ-ONLY. No function here clicks, types, selects, submits a
-  form or confirms a dialog. The navigations are the Kundenbereich, the
-  activities page and an activity's own link, each in a tab this run opened
-  itself. While the list is read every page load of that tab, a redirect's
-  next step too, is held until its address is checked: https, check24.de or a
-  host under it, a plain GET, and no word of an action in it (_Tab). The
+  form or confirms a dialog. Two kinds of page are opened, the activities and
+  a contract's, each in a tab this run opened itself. Every page load of that
+  tab, a redirect's next step too, is held until its address is found to be
+  one of the two, exactly as recorded, and no contract but the one asked for
+  (_Guard). No word of an action may be in it either, as a second check. The
   guard below is what Record marks each control a person pressed against.
   What a page does inside itself is CHECK24's own traffic (SECURITY.md).
 """
@@ -72,9 +77,10 @@ import logging
 import os
 import re
 import time
+import weakref
 from collections import namedtuple
 from typing import List, Optional
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from paperpull_core import delivery, intake, tabs
 from paperpull_core.closing_tabs import close_tab
@@ -318,19 +324,18 @@ def detect_security_challenge(page) -> Optional[str]:
     return None
 
 
-def open_sign_in(page) -> bool:
-    """CHECK24's Kundenbereich, opened in a tab this run opened itself.
-    Never in a tab of the person's, which is left where they put it. True
-    when the tab ended on the site."""
-    if not is_safe_url(URLS["login"]):
+def open_activities(page) -> bool:
+    """The Kundenbereich's page of activities, opened in a tab this run
+    opened itself, each load of it checked as every other is (_Tab). Never in
+    a tab of the person's, which is left where they put it. True when the tab
+    is on the page. Signed out, CHECK24 sends it to a sign-in, which is
+    refused before it is asked, so this is False."""
+    if not tabs.is_own(page):
         return False
     try:
-        page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
-    except Exception as e:
-        log.info("sign-in page failed: %s", type(e).__name__)
-    try:
-        return is_safe_url(page.url or "")
-    except Exception:
+        with _Tab(page) as tab:
+            return not tab.open(ACTIVITIES_URL)
+    except ListStopped:
         return False
 
 
@@ -340,10 +345,21 @@ def open_sign_in(page) -> bool:
 # The one call the activities page's list comes from, on the page's own host.
 # The first part is a word of two letters in the recording, not known here.
 ACTIVITIES_API_RE = re.compile(r"/[A-Za-z]{2,20}/api/activities/?")
-# A contract's page, a word of two letters and an id of 18 letters and
-# digits in the recording. The id has to hold a digit, so a page with a
-# name is not taken for a contract.
-CONTRACT_PATH_RE = re.compile(r"/[A-Za-z]{2,20}/((?=[A-Za-z]*\d)[0-9A-Za-z]{8,64})/?")
+# The only other page the run's tab may load, a contract's, held to what the
+# recording shows of it. Its host is one name of 9 letters under check24.de,
+# and its path a word of two letters and an id of 18 letters and digits, both
+# among them, with nothing after it.
+CONTRACT_HOST_RE = re.compile(r"[a-z]{9}\.check24\.de")
+CONTRACT_PATH_RE = re.compile(
+    r"/[A-Za-z]{2}/((?=[A-Za-z]*\d)(?=\d*[A-Za-z])[0-9A-Za-z]{18})")
+# Its query has three names in the recording, one of 8 letters, one of 9 and
+# one of 6 before _holding_session_id, with a digit, nothing and a digit. The
+# page may not work without them, which the recording cannot tell, so they
+# are kept as the activity gives them. Fewer are let through, and no other
+# name, no name twice, and no value but digits.
+QUERY_NAMES = (re.compile(r"[A-Za-z]{8}"), re.compile(r"[A-Za-z]{9}"),
+               re.compile(r"[A-Za-z]{6}_holding_session_id"))
+QUERY_VALUE_RE = re.compile(r"[0-9]{0,20}")
 # A document's address, the word of 7 letters and the length of each part
 # loosened a little, the kind of character not.
 DOCUMENT_PATH_RE = re.compile(
@@ -351,17 +367,16 @@ DOCUMENT_PATH_RE = re.compile(
 # The fields of one document's row, all in the recording by name.
 ROW_KEYS = ("type", "name", "description", "datetime_changed", "download_url")
 
-# The words of an action in an address. An activity's link or a redirect that
-# holds one is never opened, since some sites act on an address alone. Whole
-# parts of the address, or their beginning, so a page about a switch of power
-# provider is refused here too, which only passes it over and counts it.
-_ACTION_STARTS = (
+# The words of an action in an address, a second check behind the shape of
+# it. The long ones are looked for anywhere in a word, so a compound such as
+# Vertragskuendigung is one too, and the short ones as whole words.
+_ACTION_PARTS = (
     "kuendig", "kündig", "cancel", "storn", "widerruf", "wechsel", "abschliess", "abschließ",
     "abschluss", "beantrag", "bestellen", "buchen", "bezahl", "zahlen", "checkout", "delet",
     "loesch", "lösch", "remov", "logout", "logoff", "signout", "abmeld", "aender", "änder",
     "bearbeit", "verlaenger", "verlänger", "renew", "switch", "submit", "confirm", "bestaetigen",
     "bestätigen", "activat", "deactivat", "aktivier", "deaktivier", "subscrib", "unsubscrib",
-    "upgrade", "archiv", "revoke", "terminat")
+    "upgrade", "archiv", "revoke", "terminat", "zahlung")
 _ACTION_WORDS = frozenset(("pay", "payment", "edit", "update", "change", "buy", "book", "end",
                            "close", "hide", "sign", "accept"))
 
@@ -372,6 +387,9 @@ LOAD_MS = 30000
 # how long one that does not look like a contract's is given to become one.
 ANSWER_MS = 15000
 OTHER_PAGE_MS = 5000
+# How long a contract's page is given to draw its documents, to be looked at
+# for a control that brings more of them.
+DRAWN_MS = 2000
 STEP_MS = 250
 # A pause between two contracts.
 PAUSE_MS = 1000
@@ -478,13 +496,16 @@ def names_an_action(url: str) -> bool:
     text = re.sub(r"(?<=[a-zäöüß])(?=[A-ZÄÖÜ])", " ", text)
     for word in re.split(r"[^0-9A-Za-zÄÖÜäöüß]+", text):
         word = word.lower()
-        if word in _ACTION_WORDS or word.startswith(_ACTION_STARTS):
+        if word in _ACTION_WORDS or any(part in word for part in _ACTION_PARTS):
             return True
     return False
 
 
-def _refused_load(url: str, method: str = "GET") -> str:
-    """Why a page load is not let go, in this file's own words, or ""."""
+def _refused_load(url: str, method: str = "GET", asked: str = "") -> str:
+    """Why a page load is not let go, in this file's own words, or "". Only
+    two kinds of page are, the activities and a contract's, each of exactly
+    the recorded shape, and while the contract `asked` is opened no other
+    contract's. Anything else is refused, whatever its words are."""
     if not is_safe_url(url):
         # CHECK24's sign-in may be on another site than check24.de.
         return "sent_to_a_sign_in" if sign_in_address(url) else "left_check24"
@@ -492,16 +513,65 @@ def _refused_load(url: str, method: str = "GET") -> str:
         return "not_a_plain_load"
     if names_an_action(url):
         return "names_an_action"
+    if url == ACTIVITIES_URL:
+        return ""
+    contract = contract_of(url)
+    if not contract or not _query_known(url) or "#" in url:
+        return "sent_to_a_sign_in" if sign_in_address(url) else "another_address"
+    if asked and _id_of(contract) != asked:
+        return "another_contract"
     return ""
+
+
+def _query_known(url: str) -> bool:
+    """Whether an address's query holds only names and values of the forms
+    the recording shows of a contract's page, each name at most once."""
+    try:
+        query = urlsplit(url).query
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True) if query else []
+    except ValueError:
+        return False
+    forms = [next((i for i, form in enumerate(QUERY_NAMES) if form.fullmatch(name)), None)
+             if QUERY_VALUE_RE.fullmatch(value) else None for name, value in pairs]
+    return None not in forms and len(set(forms)) == len(forms)
 
 
 def contract_of(url: str) -> str:
     """The contract a page address is of, as its host and path, or "" for an
     address that is not a contract's page."""
-    if not is_safe_url(url):
+    if not is_safe_url(url) or not CONTRACT_HOST_RE.fullmatch(_netloc(url)):
         return ""
-    path = _path(url).rstrip("/")
-    return _netloc(url) + path if CONTRACT_PATH_RE.fullmatch(path) else ""
+    return _netloc(url) + _path(url) if CONTRACT_PATH_RE.fullmatch(_path(url)) else ""
+
+
+def _id_of(contract: str) -> str:
+    return contract.rsplit("/", 1)[-1]
+
+
+def address_shape(url: str) -> dict:
+    """What an address looks like, as counts and this file's own words, so a
+    failure file shows how another product's pages are addressed and holds
+    nothing of the address itself."""
+    try:
+        parts = urlsplit(url or "")
+        host = (parts.hostname or "").split(".")
+        names = [name for name, _ in parse_qsl(parts.query, keep_blank_values=True)]
+    except ValueError:
+        return {"address_readable": False}
+    path = [unquote(p) for p in parts.path.split("/") if p]
+    return {"on_site": is_safe_url(url), "host_labels": len(host),
+            "host_length": len(host[0]), "path_fields": len(path),
+            "path_length": [len(p) for p in path[:8]], "path_holds": [_holds(p) for p in path[:8]],
+            "query_fields": len(names), "query_length": [len(n) for n in names[:8]],
+            "with_fragment": bool(parts.fragment), "names_an_action": names_an_action(url)}
+
+
+def _holds(part: str) -> str:
+    if re.fullmatch(r"[0-9]+", part):
+        return "numbers"
+    if re.fullmatch(r"[^\W\d_]+", part):
+        return "letters"
+    return "both" if re.fullmatch(r"[0-9A-Za-z]+", part) else "other"
 
 
 def document_address(raw, contract: str) -> str:
@@ -530,20 +600,67 @@ def document_address(raw, contract: str) -> str:
 # ---------------------------------------------------------------------------
 # The tab of the run's own that pages are opened in.
 # ---------------------------------------------------------------------------
-class _Tab:
-    """A tab of this run's own, whose page loads are each held until their
-    address is checked, and whose pages' own answers are heard.
+class _Guard:
+    """Holds each page load of one tab of the run's own until its address is
+    checked.
 
     The browser asks this before every page load of the tab, the first, each
     redirect's next step, and any the page starts itself, and one that
-    _refused_load names is ended there, before it is asked for. The person's
-    own tabs are never loaded. Frames inside the page and its background
-    calls are the page's own and are not held."""
+    _refused_load names is ended there, before it is asked for. Frames inside
+    the page and its background calls are the page's own and are not held."""
+
+    def __init__(self, tab):
+        # Why each load was refused and its address, and the contract the
+        # tab is being opened at.
+        self.refused, self.asked = [], ""
+        self._session = tab.context.new_cdp_session(tab)
+        self._session.on("Fetch.requestPaused", self._held)
+        self.find_main()
+        self._session.send("Fetch.enable", {"patterns": [
+            {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]})
+
+    def find_main(self) -> None:
+        self._main = self._session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+
+    def _held(self, event) -> None:
+        held = {"requestId": event["requestId"]}
+        why, url = "", ""
+        if event.get("frameId") == self._main:
+            request = event.get("request") or {}
+            url = (request.get("url") or "") + (request.get("urlFragment") or "")
+            why = _refused_load(url, request.get("method") or "GET", self.asked)
+        try:
+            if why:
+                self.refused.append((why, url))
+                self._session.send("Fetch.failRequest", {**held, "errorReason": "Aborted"})
+            else:
+                self._session.send("Fetch.continueRequest", held)
+        except Exception:
+            # Not let go, so the load never ends and the page is passed over.
+            log.info("a held page load could not be let go")
+
+    def stop_loading(self) -> None:
+        # A page still loading is ended while it is held.
+        self._session.send("Page.stopLoading")
+
+    def close(self) -> None:
+        self._session.detach()      # which ends the holding as well
+
+
+# The guard of each tab the run keeps open, held for as long as the tab is,
+# so a page left open in it cannot send it on unchecked either.
+_KEPT = weakref.WeakKeyDictionary()
+
+
+class _Tab:
+    """A tab of this run's own, whose page loads are each checked (_Guard),
+    and whose pages' own answers are heard. The person's own tabs are never
+    loaded."""
 
     def __init__(self, page):
         self._page = page
-        self.tab, self.refused = None, []
-        self._session, self._main, self._made = None, "", False
+        self.tab, self.guard, self.opened = None, None, False
+        self._made, self._slow = False, False
         self._answers, self._finished = [], []
 
     def __enter__(self):
@@ -553,11 +670,11 @@ class _Tab:
             self.tab = tabs.new_tab(self._page.context, background=True)
             self._made = True
         try:
-            self._session = self.tab.context.new_cdp_session(self.tab)
-            self._session.on("Fetch.requestPaused", self._held)
-            self._find_main()
-            self._session.send("Fetch.enable", {"patterns": [
-                {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]})
+            self.guard = None if self._made else _KEPT.get(self.tab)
+            if self.guard is None:
+                self.guard = _Guard(self.tab)
+                if not self._made:
+                    _KEPT[self.tab] = self.guard
             self.tab.on("response", self._heard)
             self.tab.on("requestfinished", self._done)
         except Exception:
@@ -574,40 +691,23 @@ class _Tab:
                 pass
         if self._made and self.tab is not None:
             close_tab(self.tab)
-        try:
-            if self._session is not None:
-                # A page still loading is ended while it is held.
-                self._session.send("Page.stopLoading")
-        except Exception:
-            pass
-        try:
-            if self._session is not None:
-                self._session.detach()      # which ends the holding as well
-        except Exception:
-            pass
+        for end in ("stop_loading",) + (("close",) if self._made else ()):
+            try:
+                getattr(self.guard, end)()
+            except Exception:
+                pass
         return False
 
-    def _find_main(self) -> None:
-        self._main = self._session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
-
-    def _held(self, event) -> None:
-        held = {"requestId": event["requestId"]}
-        why = ""
-        if event.get("frameId") == self._main:
-            request = event.get("request") or {}
-            why = _refused_load(request.get("url") or "", request.get("method") or "GET")
-        try:
-            if why:
-                self.refused.append(why)
-                self._session.send("Fetch.failRequest", {**held, "errorReason": "Aborted"})
-            else:
-                self._session.send("Fetch.continueRequest", held)
-        except Exception:
-            # Not let go, so the load never ends and the page is passed over.
-            log.info("a held page load could not be let go")
+    @property
+    def refused(self) -> str:
+        """Why the first load refused since the last open was, or ""."""
+        return self.guard.refused[0][0] if self.guard.refused else ""
 
     def _heard(self, response) -> None:
         try:
+            if (response.status == 429 and response.request.is_navigation_request()
+                    and response.frame.parent_frame is None):
+                self._slow = True
             if response.request.method.upper() == "GET" and is_safe_url(response.url or ""):
                 self._answers.append(response)
                 del self._answers[:-400]
@@ -624,8 +724,20 @@ class _Tab:
         except Exception:
             return ""
 
+    def stop_if_slow(self) -> None:
+        """The stop for a page that was itself answered with a 429."""
+        if self._slow:
+            raise _stop("CHECK24 asked PaperPull to slow down. Run again later.", "rate_limit")
+
+    def address(self) -> str:
+        """Where the tab is, or was refused to go."""
+        return self.guard.refused[0][1] if self.guard.refused else self.url()
+
     def open(self, address: str) -> str:
         """Open one address. "" once the page is there, or why it is not."""
+        self.opened = False
+        del self.guard.refused[:], self._answers[:], self._finished[:]
+        self.guard.asked = _id_of(contract_of(address))
         why = _refused_load(address)
         if why:
             return why
@@ -635,16 +747,18 @@ class _Tab:
             self.tab.goto("about:blank", timeout=LOAD_MS)
         except Exception:
             return "load_failed"
-        del self.refused[:], self._answers[:], self._finished[:]
+        del self.guard.refused[:], self._answers[:], self._finished[:]
+        self.opened = True
         try:
-            self._find_main()
+            self.guard.find_main()
             self.tab.goto(address, wait_until="domcontentloaded", timeout=LOAD_MS)
         except Exception as e:
             # A page that sends the tab on at once ends the first load with an
             # error too, so where the tab is says whether it is there.
             log.info("a page load ended early (%s)", type(e).__name__)
+        self.stop_if_slow()
         if self.refused:
-            return self.refused[0]
+            return self.refused
         return "" if is_safe_url(self.url()) else "load_failed"
 
     def answers(self, wanted) -> list:
@@ -657,6 +771,7 @@ class _Tab:
         second one. `wanted` is asked anew each time, since the tab may still
         be sent on. A tab on a page that is no contract's is given less time."""
         for step in range((ms or ANSWER_MS) // STEP_MS):
+            self.stop_if_slow()
             if self.refused:
                 return []
             if self.answers(wanted):
@@ -714,14 +829,16 @@ def _read_activities(tab: "_Tab") -> list:
     """The activities the Kundenbereich's own page asks for, or a stop."""
     why = tab.open(ACTIVITIES_URL)
     answers = [] if why else tab.wait_for(_is_activities_call, ANSWER_MS)
-    why = why or (tab.refused[0] if tab.refused else "")
+    why = why or tab.refused
     if why in ("sent_to_a_sign_in", "left_check24"):
         raise SessionExpired("CHECK24 sent its list of activities to another site, most likely "
                              "its sign-in. Sign in again in the window and run again.",
                              guard="activities_sent_elsewhere")
     if why:
         _count("opened", why)
-        raise _stop("CHECK24's list of activities did not open.", "activities_did_not_open")
+        _facts["activities_page"] = address_shape(tab.address())
+        raise _stop("CHECK24's list of activities did not open. If the window asks for a sign-in, "
+                    "sign in again and run again.", "activities_did_not_open")
     if not answers:
         if detect_security_challenge(tab.tab):
             raise _stop("CHECK24 asks for a code or a check. Answer it yourself in the window, "
@@ -884,6 +1001,7 @@ def _rows_of(body, contract: str, activity: dict) -> Optional[list]:
 def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     """One activity's page opened and its documents read, as (why it was
     passed over, its contract, its rows). `why` is "" when it was read."""
+    asked = _id_of(contract_of(link))
     why = tab.open(link)
     if why:
         return why, "", []
@@ -891,11 +1009,15 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     def wanted(url):
         # The answer to the page's own address with /documents on its end.
         here = contract_of(tab.url())
-        return bool(here) and is_safe_url(url) and _netloc(url) + _path(url) == here + "/documents"
+        return (_id_of(here) == asked and is_safe_url(url)
+                and _netloc(url) + _path(url) == here + "/documents")
     answers = tab.wait_for(wanted)
     if tab.refused:
-        return tab.refused[0], "", []
+        return tab.refused, "", []
     contract = contract_of(tab.url())
+    if contract and _id_of(contract) != asked:
+        # A page can change its own address without a load.
+        return "another_contract", "", []
     if not answers:
         if detect_security_challenge(tab.tab):
             return "code_requested", "", []
@@ -931,7 +1053,71 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     rows = _rows_of(bodies[-1], contract, activity)
     if rows is None:
         return "documents_shape_not_known", "", []
+    # More documents may wait behind a control, or behind a question that
+    # names a page of them, and then these rows are not all.
+    drawn = _drawn(tab) if bodies[-1]["data"] else ""
+    if drawn in ("paging", "not_readable"):
+        _count("contracts", "with_a_paging_control" if drawn == "paging" else "page_not_readable")
+        _count("not_whole", "contracts")
+    if any(urlsplit(a.url or "").query for a in tab.answers(wanted)):
+        _count("contracts", "asked_with_a_query")
+        _count("not_whole", "contracts")
     return "", contract, rows
+
+
+# What a contract's page shows beside its documents, "paging" for a control
+# that brings more of them, "documents" for their links, or "". Words that
+# say it alone count anywhere on the page. One that only says next, or a
+# number, counts beside the documents' own links. No word of the page leaves
+# this.
+_DRAWN_JS = r"""() => {
+  const all = [];
+  const walk = (root) => { for (const e of root.querySelectorAll('*')) {
+    all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
+  walk(document);
+  const up = (e) => e.parentElement || (e.getRootNode().host || null);
+  const chain = (e) => { const out = []; while (e) { out.push(e); e = up(e); } return out; };
+  const shown = (e) => e.getClientRects().length > 0;
+  const strong = new RegExp("(^|\\s)((mehr|weitere|alle|ältere)\\s+(\\d+\\s+)?((dokumente|unterlagen|"
+    + "rechnungen|einträge|ergebnisse|dateien)\\s+)?(laden|anzeigen|ansehen)|(load|show|view)\\s+"
+    + "(more|all)|(nächste|vorherige|next|previous)\\s+(seite|page)|(seite|page)\\s+\\d+)", "i");
+  const weak = /^(weiter|mehr|nächste|next|more|›|»|>|→|\d{1,3})$/i;
+  const links = all.filter((e) => e.matches('a[href*="/document/"]'));
+  let beside = null;
+  if (links.length) {
+    const others = links.slice(1).map((e) => new Set(chain(e)));
+    beside = chain(links[0]).slice(1).find((e) => others.every((o) => o.has(e))) || null;
+    for (let i = 0; beside && i < 2; i++) {
+      const above = up(beside);
+      if (above && above !== document.body && above !== document.documentElement) beside = above;
+    }
+  }
+  for (const e of all) {
+    if (!e.matches('a, button, [role=button], [role=link], [onclick]') || !shown(e)) continue;
+    const words = [e.innerText || '', e.getAttribute('aria-label') || '', e.title || '']
+      .map((w) => w.replace(/\s+/g, ' ').trim());
+    if (words.some((w) => strong.test(w))) return 'paging';
+    const over = chain(e);
+    if (over.some((o) => o.matches('[rel~=next], [class*="pagin" i], [aria-label*="pagin" i]')))
+      return 'paging';
+    if (beside && over.includes(beside) && words.some((w) => weak.test(w))) return 'paging';
+  }
+  return links.length ? 'documents' : '';
+}"""
+
+
+def _drawn(tab: "_Tab") -> str:
+    """What the page shows beside its documents, looked at until it has drawn
+    them, and "not_readable" when the page cannot be looked at."""
+    for _ in range(max(1, DRAWN_MS // STEP_MS)):
+        try:
+            got = tab.tab.evaluate(_DRAWN_JS)
+        except Exception:
+            return "not_readable"
+        if got:
+            return got
+        tab.tab.wait_for_timeout(STEP_MS)
+    return ""
 
 
 def _without_addresses(body):
@@ -941,23 +1127,29 @@ def _without_addresses(body):
     return body
 
 
-def _note_skipped(tab: "_Tab", activity, why: str, opened: bool) -> None:
+def _note_skipped(tab: "_Tab", activity, why: str, link: str = "", read: bool = False) -> None:
     """Why one activity was passed over, for the failure file, as this
-    file's own words and counts, enough to tell what its page was."""
+    file's own words and counts, enough to tell what its page was and how it
+    is addressed. Those that read the same are one note, counted. `read` is
+    for one whose link was handed to the tab just now."""
     _count("skipped", why)
     _count("not_whole", "activities")
-    each = _facts.setdefault("each_skipped", [])
-    if len(each) >= 20:
-        return
     note = {"product": _product(activity) if isinstance(activity, dict) else "other",
             # A failure file keeps words with a space between and no other.
             "why": why.replace("_", " ")}
+    opened = read and tab.opened
+    if link:
+        note.update(address_shape(tab.address() if opened else link))
     if opened:
-        path = _path(tab.url())
         note.update(json_answers=tab.json_answers(), document_answers=tab.document_answers(),
-                    path_fields=len([p for p in path.split("/") if p]),
                     page_known=bool(contract_of(tab.url())))
-    each.append(note)
+    each = _facts.setdefault("each_skipped", [])
+    for earlier in each:
+        if {k: v for k, v in earlier.items() if k != "times"} == note:
+            earlier["times"] += 1
+            return
+    if len(each) < 20:
+        each.append(dict(note, times=1))
 
 
 def _keep_told_apart(found: list) -> list:
@@ -999,28 +1191,28 @@ def list_documents(page) -> List[dict]:
         halted = False
         for activity in activities:
             if not isinstance(activity, dict):
-                _note_skipped(tab, activity, "not_readable", False)
+                _note_skipped(tab, activity, "not_readable")
                 continue
             link = _link_of(activity)
             if not link:
-                _note_skipped(tab, activity, "no_link", False)
+                _note_skipped(tab, activity, "no_link")
                 continue
-            if link in links.values():
+            if link in links.values() or contract_of(link) in links:
                 _count("contracts", "seen_again")
                 continue
             if link in tried:
-                _note_skipped(tab, activity, tried[link], False)
+                _note_skipped(tab, activity, tried[link], link)
                 continue
-            if halted:
-                _note_skipped(tab, activity, "not_opened_after_code", False)
+            if halted and not _refused_load(link):
+                _note_skipped(tab, activity, "not_opened_after_code", link)
                 continue
-            before = facts()
+            before = facts()        # put back for a contract already read
             why, contract, rows = _read_contract(tab, activity, link)
             if why:
                 tried[link] = why
-                _note_skipped(tab, activity, why, True)
+                _note_skipped(tab, activity, why, link, read=True)
                 # Another page could send another code, so no more are opened.
-                halted = why == "code_requested"
+                halted = halted or why == "code_requested"
             elif contract in links:
                 # Two activities of one contract. Its rows are in already.
                 _facts.clear()
@@ -1038,7 +1230,8 @@ def list_documents(page) -> List[dict]:
                     ident == e.get("orderId") for e in extra) else "not_named_by_the_activity")
                 read_at = time.monotonic()
                 found.extend((i, a, d, _Row(a, contract, read_at)) for i, a, d in rows)
-            tab.tab.wait_for_timeout(PAUSE_MS)
+            if tab.opened:
+                tab.tab.wait_for_timeout(PAUSE_MS)
     skipped = _facts.get("skipped", {})
     if not links and skipped and set(skipped) <= set(_SIGN_IN):
         # Every page asked for a sign-in, though the list did not.
@@ -1081,11 +1274,14 @@ def _read_contract_again(page, contract: str) -> list:
         # What was counted of the list stays as the list left it.
         kept = facts()
         try:
-            now = {_link_of(a) for a in _read_activities(tab) if isinstance(a, dict)}
-            same = {a for a in now if a.split("?", 1)[0] == link.split("?", 1)[0]}
-            if link not in same and len(same) == 1:
-                link, = same
+            same = {a for a in (_link_of(a) for a in _read_activities(tab) if isinstance(a, dict))
+                    if contract_of(a) == contract}
+            if same and link not in same:
+                link = sorted(same)[0]
+            _facts.clear()
             why, now, rows = _read_contract(tab, {"date": day}, link)
+            whole = not _facts.get("not_whole") and not any(
+                _facts.get("rows", {}).get(k) for k in _ROWS_LEFT)
         finally:
             _facts.clear()
             _facts.update(kept)
@@ -1098,10 +1294,18 @@ def _read_contract_again(page, contract: str) -> list:
         raise _stop("A contract's page did not show its documents when it was opened again.",
                     "contract_not_read_again")
     read_at = time.monotonic()
-    for ident in [i for i, row in _ROWS.items() if row.contract == contract]:
-        _ROWS[ident] = _ROWS[ident]._replace(address="")
-    taken = {row.address for row in _ROWS.values()}
+    taken = {row.address for row in _ROWS.values() if row.contract != contract}
     fresh = _keep_told_apart_quietly([r for r in rows if r[1] not in taken])
+    if whole and len(fresh) == len(rows):
+        # Every row of the contract is here, so one that is not is gone.
+        for ident in [i for i, row in _ROWS.items() if row.contract == contract]:
+            _ROWS[ident] = _ROWS[ident]._replace(address="")
+    else:
+        # A list that is not whole says nothing of the rows it does not
+        # hold. They stay as they were, and the run ends as one that did not
+        # read the whole list.
+        _count("downloads", "contract_not_whole")
+        _count("not_whole", "documents")
     for ident, address, _ in fresh:
         if ident in _ROWS:
             _ROWS[ident] = _Row(address, contract, read_at)
@@ -1206,9 +1410,12 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
             # on the activities or on the contract's page, and stops the run.
             list_again(lambda: _read_contract_again(page, row.contract), SessionExpired,
                        ListStopped)
-            row = _ROWS[document_id]
+            before, row = row, _ROWS[document_id]
             if not row.address:
                 return gone
+            if row == before:
+                # The contract's list, not whole this time, does not hold it.
+                return NOT_SHOWN
         try:
             data = _fetch(page, row.address)
             break
