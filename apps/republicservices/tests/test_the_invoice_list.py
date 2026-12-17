@@ -98,7 +98,49 @@ def test_an_invoice_in_such_folders_is_taken_like_a_recorded_one(payment_press):
     assert len(client.asked) == 1
     with pytest.raises(site.pressing.Stop) as stopped:
         press(pdf_url(TWO, month="Mar"), own=pdf)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+
+
+def test_in_such_folders_the_payment_service_may_still_name_the_invoice(payment_press):
+    """The digits in the number's place may be a document's own."""
+    press, _, pdf = payment_press
+    url = pdf_url(TWO, month="Mar")
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf
+    url = pdf_url(TWO)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf)
     assert stopped.value.reason == "the tab names another invoice"
+
+
+def _shapes(path):
+    facts = site._pdf_address_facts("https://%s/%s" % (HOST, path), DIGITS, False)
+    return [f["kind"] for f in facts["folder_shapes"]], facts["file_name_shape"]
+
+
+def test_a_month_is_named_only_after_a_year_since_it_may_be_a_persons_name():
+    assert _shapes("pdfs/2026/May/a.pdf")[0] == ["recorded word", "year", "month name"]
+    assert _shapes("May/2026/a.pdf")[0] == ["letters", "year"]
+    assert _shapes("pdfs/Mar/7/a.pdf")[0] == ["recorded word", "letters", "number"]
+
+
+def test_a_long_file_name_keeps_its_end_where_the_number_is():
+    shape = _shapes("pdfs/invoice_f47ac10b-58cc-4372-a567-0e02b2c3d479_%s.pdf" % DIGITS)[1]
+    assert len(shape) == 20
+    assert [r["kind"] for r in shape[-3:]] == ["invoice number", "point", "letters"]
+
+
+def test_a_payment_request_held_for_its_tab_is_counted_once(payment_press):
+    press, _, _ = payment_press
+
+    def once(popup):
+        request = SimpleNamespace(
+            url=PAYMENT_API, is_navigation_request=lambda: False,
+            frame=SimpleNamespace(page=popup, parent_frame=None))
+        for _ in range(2):
+            press.listeners[press.page.context, "request"](request)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(UNFAMILIAR_PDF, hooks=[(0, once)])
+    assert stopped.value.facts["payment_requests_started"] == 1
 
 
 @pytest.mark.parametrize("url", [
@@ -620,6 +662,7 @@ def test_each_address_heard_is_named_by_its_kind_never_by_itself():
             assert words.shape(part) == part, name
 
 
+DIGITS = ONE.replace("-", "")
 UNFAMILIAR_PDF = (
     f"https://{HOST}/pdfs/2026/March/f/Example_Invoices_0320.pdf?signature=abc"
 )
