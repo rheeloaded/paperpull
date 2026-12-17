@@ -31,7 +31,8 @@ PDF viewer. An address in another folder of such storage is taken in two
 cases. In the first, the file name holds the invoice number whole, with its
 dash or as its thirteen digits alone, and no other invoice's number is in
 the address. A number marked by letters, such as one with -R after it, is
-another document and is not taken. If the press was heard to ask Republic's
+another document and is not taken, and the same goes for a file name the
+address asks the storage to give the download. If the press was heard to ask Republic's
 payment service, its answer is waited for, and the run stops when the answer
 names another invoice, cannot be read or does not come. In the second, Republic's own payment service
 names both the invoice and that exact address. PaperPull takes the PDF from

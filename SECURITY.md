@@ -87,7 +87,8 @@ The `.gitignore` already blocks all of the following. Do not override it.
     shape, not yet by its name) that names that same invoice number, at an
     address of such storage in any folder whose file name holds that
     invoice number whole and not marked by letters (as a reversal's is),
-    with no other invoice's number in the address, and only once any
+    with no other invoice's number in the address, nor a download name in
+    it that is another document's, and only once any
     payment request heard from the press is answered without naming another
     invoice, or at
     an address Republic's own payment service, answering that press, names

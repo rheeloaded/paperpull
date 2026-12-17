@@ -31,7 +31,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   dash or as its digits alone, and no other invoice's number is in the
   address. Digits that match only inside a longer number, or only when groups
   are joined, are refused, and so is a number marked by letters, such as one
-  with -R after it. If the press was heard to ask the payment service, its
+  with -R after it, in the file name or in the one the address gives the
+  download. If the press was heard to ask the payment service, its
   answer is waited for, and one that names another invoice, cannot be read or
   does not come stops the run. Otherwise there is no wait. Whether the real file name holds the number whole is
   not known yet. If a run still stops, its failure file now says how the name

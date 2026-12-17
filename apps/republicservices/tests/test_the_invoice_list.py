@@ -797,6 +797,7 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
                                    "inside_a_group": False, "only_together": False},
         "other_listed_invoice_in_address": False,
         "other_invoice_number_in_address": False,
+        "download_name_refused": False,
         "payment_requests": {"seen": 0, "not_finished": 0, "failed": 0,
                              "names_another_invoice": 0, "unreadable": 0},
         "safe_address_shape": True,
@@ -1694,3 +1695,109 @@ def test_a_vouched_address_whose_name_holds_the_number_needs_no_other_answer(pay
     press, _, pdf = payment_press
     assert press(named_pdf(), {"invoiceNumber": ONE, "url": named_pdf()}, own=pdf,
                  hooks=_asks(press, 500)) == pdf
+
+
+# -- the file name a signed address gives the download -------------------------------
+
+def _disposed(value):
+    from urllib.parse import quote
+    return named_pdf(tail="?response-content-disposition=%s&X-Amz-Signature=0a" % quote(value))
+
+
+@pytest.mark.parametrize("value", [
+    'attachment; filename="%s-R.pdf"' % ONE, "inline; filename=%s_CR.PDF" % DIGITS,
+    "attachment; filename*=UTF-8''%s%%2DR.pdf" % ONE,
+    'attachment; filename="%s.pdf"; filename*=UTF-8%s-R.pdf' % (ONE, "''" + ONE),
+    'attachment; filename="%s.pdf"' % UNLISTED, "attachment; filename=%s" % UNLISTED,
+    "attachment; filename=Bill_%s_%s.pdf" % (UNLISTED.replace("-", ""), DIGITS),
+])
+def test_a_download_name_of_another_document_is_refused(payment_press, tmp_path, value):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(_disposed(value), own=pdf)
+    stop = stopped.value
+    assert stop.reason == "the tab is not at a known pdf address"
+    assert stop.facts["download_name_refused"] is True
+    out = app_mod.failure.write_failure(tmp_path, "run", stop.step, stop.reason, extra=stop.facts)
+    contents = Path(out).read_text(encoding="utf-8")
+    assert json.loads(contents)["extra"] == stop.facts
+    for private in (ONE, DIGITS, UNLISTED, UNLISTED.replace("-", ""), "filename", "disposition"):
+        assert private not in contents
+    assert client.asked == []
+
+
+@pytest.mark.parametrize("value", [
+    'attachment; filename="Example_Invoices_0320.pdf"', "inline",
+    'attachment; filename="%s.pdf"' % ONE, "attachment; filename=%s.PDF" % DIGITS,
+    'attachment; filename="%s.pdf"; filename*=UTF-8%s.pdf' % (ONE, "''" + ONE),
+])
+def test_a_download_name_of_this_invoice_or_of_none_is_fine(payment_press, value):
+    press, _, pdf = payment_press
+    assert press(_disposed(value), own=pdf) == pdf
+
+
+def test_a_payment_answer_heard_while_the_tabs_body_is_read_counts_before_the_ask(payment_press):
+    press, client, _ = payment_press
+
+    def own_answer(popup):
+        def body():
+            for _, fire in _asks(press, 0, answer=OTHERS, answers_at=0):
+                fire(None)
+            raise RuntimeError("the body is gone")
+        request = SimpleNamespace(is_navigation_request=lambda: True)
+        press.listeners[press.page.context, "response"](SimpleNamespace(
+            url=named_pdf(), status=200, headers={}, request=request, body=body,
+            frame=SimpleNamespace(page=popup, parent_frame=None)))
+        press.listeners[press.page.context, "requestfinished"](request)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), hooks=[(500, own_answer)])
+    assert stopped.value.reason == "the payment answer names another invoice"
+    assert client.asked == []
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_a_redirected_payment_request_does_not_leave_the_name_to_decide(payment_press, status):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf, hooks=_asks(press, 500, answers_at=3000, status=status))
+    assert stopped.value.reason == "the payment answer could not be read"
+    assert stopped.value.facts["payment_requests"]["unreadable"] == 1
+    assert client.asked == []
+
+
+VOUCHING = {"invoiceNumber": ONE, "url": named_pdf()}
+
+
+def test_an_answer_against_a_named_address_waits_for_one_that_vouches(payment_press):
+    press, _, pdf = payment_press
+    assert press(named_pdf(), own=pdf, hooks=(
+        _asks(press, 250, answer=OTHERS, answers_at=500)
+        + _asks(press, 250, answer=VOUCHING, answers_at=7000))) == pdf
+
+
+@pytest.mark.parametrize("second", [{"answer": MINE, "answers_at": 7000}, {}])
+def test_an_answer_against_a_named_address_stops_it_when_none_vouches(payment_press, second):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf, hooks=(
+            _asks(press, 250, answer=OTHERS, answers_at=500) + _asks(press, 250, **second)))
+    assert stopped.value.reason == "the payment answer names another invoice"
+    assert press.page.waited >= 7000
+    assert client.asked == []
+
+
+def test_an_answer_against_it_while_the_tab_closes_stops_it_beside_a_pending_request(
+        payment_press, monkeypatch):
+    press, _, pdf = payment_press
+    real = site._close_all
+
+    def close(pages):
+        done = real(pages)
+        if (press.page.context, "request") in press.listeners:
+            for _, fire in _asks(press, 0, answer=OTHERS, answers_at=0) + _asks(press, 0):
+                fire(None)
+        return done
+    monkeypatch.setattr(site, "_close_all", close)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf)
+    assert stopped.value.reason == "the payment answer names another invoice"
