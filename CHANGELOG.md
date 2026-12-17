@@ -26,16 +26,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
   not show (#286, thanks @crazyhorse90210).** The 0.79.0 Pilot file showed
   the tab at a PDF on the expected kind of storage, with the invoice's digits
   in its file name, in a folder other than the recorded one. No payment
-  request was made, so waiting for one could not help. Such a PDF is now
+  answer was heard in the ten seconds it waits. Such a PDF is now
   taken when its file name holds the pressed invoice's number whole, with its
-  dash or as its digits alone, and no other listed invoice's number is
-  anywhere in the address. The wait for a payment answer is skipped then, and
-  an answer that gives the address to another invoice still stops the run.
-  Digits that match only inside a longer number, or only when groups are
-  joined, are refused. Whether the real file name holds the number whole is
+  dash or as its digits alone, and no other invoice's number is in the
+  address. Digits that match only inside a longer number, or only when groups
+  are joined, are refused, and so is a number marked by letters, such as one
+  with -R after it. If the press was heard to ask the payment service, its
+  answer is waited for, and one that names another invoice, cannot be read or
+  does not come stops the run. Otherwise there is no wait. Whether the real file name holds the number whole is
   not known yet. If a run still stops, its failure file now says how the name
-  holds the number and the shape of each folder and of the file name, in
-  fixed words and counts. @crazyhorse90210, would you run Try the newest few
+  holds the number, the shape of each folder and of the file name, and how
+  many payment requests were heard and not finished, in fixed words and
+  counts. @crazyhorse90210, would you run Try the newest few
   first again once this is released? Thank you.
 
 ## [0.79.0] - 2026-12-16
