@@ -1109,7 +1109,7 @@ def press_a_mortgage(real, out, first, then):
 def test_a_mortgage_download_asked_for_by_the_press_is_saved(real, tmp_path, how):
     """Slow, and for an address with other data of the page's on its way."""
     out = tmp_path / "s.pdf"
-    assert press_a_mortgage(real, out, "" if how == "a script" else "fetch('/data?wait=2');",
+    assert press_a_mortgage(real, out, "" if how == "a script" else "fetch('/data?wait=1.2');",
                             FILES.get(how, "location.href = '%s';") % "/wait=1.5/file/900000002")
     assert b"statement 900000002" in out.read_bytes()
 
@@ -1162,11 +1162,26 @@ def test_an_answer_that_comes_as_another_is_read_is_no_fault():
     assert answers.may_be_earlier(site._now() + 0.5) is False
 
 
-def test_a_press_waits_as_long_after_it_began_to_listen(monkeypatch):
-    """An answer that came just before was never heard."""
+def test_a_press_waits_after_an_answer_that_came_before_it_listened(real, tmp_path):
+    out = tmp_path / "s.pdf"
+    real.goto(site.BASE + "/mortgage")
+    real.evaluate("() => fetch('/data').then(r => r.text()).then(() => { window.came = performance.now(); })")
+    real.evaluate("() => { window.deliver = () => { window.pressed = performance.now(); %s }; }"
+                  % FILES["a script"] % "/file/900000002")
+    assert site.download_document(real, "E-Statement", "2026-10-31", out, document_id="900000002")
+    assert real.evaluate("window.pressed - window.came") > 1000 and out.exists()
+
+
+@pytest.mark.parametrize("timings", ["full", "unread"])
+def test_a_page_whose_timings_cannot_say_waits_as_long_after_it_began_to_listen(monkeypatch, timings):
     now = [100.0]
     monkeypatch.setattr(site, "_now", lambda: now[0])
-    page = type("Page", (), {"on": lambda *a: None, "remove_listener": lambda *a: None})()
+
+    def evaluate(*a):
+        if timings == "unread":
+            raise RuntimeError
+    page = type("Page", (), {"on": lambda *a: None, "remove_listener": lambda *a: None,
+                             "evaluate": evaluate})()
     with site._Answers(page) as answers:
         assert answers.still() is False
         now[0] += 1.31
@@ -1209,7 +1224,7 @@ def test_a_download_asked_for_before_the_press_is_not_saved_as_it(real, tmp_path
 def test_a_scripts_file_beside_data_asked_for_before_the_press_is_not_saved(real, tmp_path):
     out = tmp_path / "s.pdf"
     with pytest.raises(pressing.NoAnswer) as stop:
-        press_a_mortgage(real, out, "fetch('/data?wait=2');",
+        press_a_mortgage(real, out, "fetch('/data?wait=1.2');",
                          FILES["a script"] % "/wait=1.5/file/900000002")
     assert stop.value.reason == "a download could not be matched to the press" and not out.exists()
 

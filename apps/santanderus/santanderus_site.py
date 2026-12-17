@@ -1846,9 +1846,21 @@ class _Answers:
     def still(self) -> bool:
         """Whether a press now would not be taken for one that came right
         after such an answer. A little over the second may_be_earlier looks
-        back, since it takes the press for no later than it was, and as long
-        since it began to listen, for one that came just before."""
-        return _now() - self.since >= 1.3 and not self.may_be_earlier(_now(), 1.3)
+        back, since it takes the press for no later than it was. One that
+        came before it began to listen is read from the page's own timings."""
+        return not self.may_be_earlier(_now(), 1.3) and not self._came_unheard(1.3)
+
+    def _came_unheard(self, seconds: float) -> bool:
+        """Whether such an answer came in the last `seconds`, as the page's
+        timings say. Where they are full, as they note no new one then, or
+        cannot be read, as long a time since it began to listen is waited."""
+        try:
+            came = self.page.evaluate(_CAME_JS, seconds * 1000)
+        except Exception:
+            came = None
+        if came is None:
+            return _now() - self.since < seconds
+        return any(is_safe_url(url) for url in came)
 
     def may_be_earlier(self, at: float, before: float = 1) -> bool:
         """Whether a file made since the press at `at` may hold what was asked
@@ -1868,6 +1880,17 @@ class _Answers:
             if not re.search(r"html|javascript|css|image|font", kind):
                 return True
         return False
+
+
+# The data the page's own scripts were answered in the last `ms`, or null when
+# the timings are full, 250 being the browser's own number.
+_CAME_JS = """(ms) => {
+  const all = performance.getEntriesByType('resource');
+  if (all.length >= 250) return null;
+  return all.filter(e => ['fetch', 'xmlhttprequest'].includes(e.initiatorType)
+    && performance.now() - e.responseEnd < ms
+    && !/html|javascript|css|image|font/i.test(e.contentType || '')).map(e => e.name);
+}"""
 
 
 def download_document(page, title, date, path, *, document_id="",
