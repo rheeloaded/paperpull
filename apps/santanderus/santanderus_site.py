@@ -107,7 +107,8 @@ class ListStopped(RuntimeError):
 
     def __init__(self, said="", reason="the list stopped partway", twice=()):
         super().__init__(said)
-        self.reason, self.twice = reason, twice
+        self.reason = reason
+        self.twice = twice
 
 
 class NotReadWhole(ListStopped):
