@@ -474,10 +474,12 @@ def test_every_answer_of_a_contract_is_weighed(served, page, monkeypatch, first,
     assert site.list_is_whole() is whole
 
 
-def test_an_answer_still_on_its_way_makes_the_list_not_whole(served, page, monkeypatch):
+@pytest.mark.parametrize("begun", [True, False])
+def test_an_answer_still_on_its_way_makes_the_list_not_whole(served, page, monkeypatch, begun):
+    """The second answer has begun and is not whole, or has not begun."""
     give(served, 1, document(11))
     served.pages["/zz/" + contract_id(1)] = LATE % 0
-    done, seen = site._Tab._done, []
+    done, heard, seen = site._Tab._done, site._Tab._heard, []
 
     def first_only(tab, request):
         if request.url.endswith("/documents"):
@@ -486,6 +488,16 @@ def test_an_answer_still_on_its_way_makes_the_list_not_whole(served, page, monke
                 return
         done(tab, request)
     monkeypatch.setattr(site._Tab, "_done", first_only)
+    if not begun:
+        answers = []
+
+        def first_heard(tab, response):
+            if response.url.endswith("/documents"):
+                answers.append(response)
+                if len(answers) > 1:
+                    return
+            heard(tab, response)
+        monkeypatch.setattr(site._Tab, "_heard", first_heard)
     assert len(site.collect_documents(page)) == 1
     assert len(seen) == 2 and not site.list_is_whole()
 

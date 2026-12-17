@@ -672,7 +672,7 @@ class _Guard:
         # A page still loading is ended while it is held.
         self._session.send("Page.stopLoading")
 
-    def close(self) -> None:
+    def let_go(self) -> None:
         self._session.detach()      # which ends the holding as well
 
 
@@ -697,7 +697,7 @@ def leave_tab(tab, guard=None) -> None:
         return
     if guard is not None:
         try:
-            guard.close()
+            guard.let_go()
         except Exception:
             pass                    # it went with the tab
 
@@ -711,7 +711,7 @@ class _Tab:
         self._page = page
         self.tab, self.guard, self.opened = None, None, False
         self._made, self._slow = False, False
-        self._answers, self._finished = [], []
+        self._asked, self._answers, self._finished = [], [], []
 
     def __enter__(self):
         if tabs.is_own(self._page):
@@ -725,6 +725,7 @@ class _Tab:
                 self.guard = _Guard(self.tab)
                 if not self._made:
                     _KEPT[self.tab] = self.guard
+            self.tab.on("request", self._began)
             self.tab.on("response", self._heard)
             self.tab.on("requestfinished", self._done)
         except Exception:
@@ -734,7 +735,8 @@ class _Tab:
         return self
 
     def __exit__(self, *exc):
-        for name, handler in (("response", self._heard), ("requestfinished", self._done)):
+        for name, handler in (("request", self._began), ("response", self._heard),
+                              ("requestfinished", self._done)):
             try:
                 self.tab.remove_listener(name, handler)
             except Exception:
@@ -753,6 +755,10 @@ class _Tab:
     def refused(self) -> str:
         """Why the first load refused since the last open was, or ""."""
         return self.guard.refused[0][0] if self.guard.refused else ""
+
+    def _began(self, request) -> None:
+        self._asked.append(request)
+        del self._asked[:-800]
 
     def _heard(self, response) -> None:
         try:
@@ -787,7 +793,7 @@ class _Tab:
     def open(self, address: str) -> str:
         """Open one address. "" once the page is there, or why it is not."""
         self.opened = False
-        del self.guard.refused[:], self._answers[:], self._finished[:]
+        del self.guard.refused[:], self._asked[:], self._answers[:], self._finished[:]
         self.guard.asked = _key_of(contract_of(address))
         why = _refused_load(address)
         if why:
@@ -798,7 +804,7 @@ class _Tab:
             self.tab.goto("about:blank", timeout=LOAD_MS)
         except Exception:
             return "load_failed"
-        del self.guard.refused[:], self._answers[:], self._finished[:]
+        del self.guard.refused[:], self._asked[:], self._answers[:], self._finished[:]
         self.opened = True
         try:
             self.guard.find_main()
@@ -818,8 +824,10 @@ class _Tab:
                 and any(r is a.request or r == a.request for r in self._finished)]
 
     def unfinished(self, wanted) -> bool:
-        """Whether an answer `wanted` takes began and has not come whole."""
-        return len([a for a in self._answers if wanted(a.url or "")]) > len(self.answers(wanted))
+        """Whether the page asked for something `wanted` takes whose answer
+        has not come whole."""
+        return any(q.method.upper() == "GET" and wanted(q.url or "")
+                   and not any(r is q or r == q for r in self._finished) for q in self._asked)
 
     def wait_for(self, wanted, ms: int = 0) -> list:
         """The answers `wanted` takes, waited for, then a moment more for a

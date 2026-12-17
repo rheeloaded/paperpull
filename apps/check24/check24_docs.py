@@ -364,8 +364,9 @@ class App:
             # left blank, since the sign-in is the person's to open.
             try:
                 site.open_activities(page)
-            except site.ListStopped as stop:
-                print(f"!! {stop}")
+            except site.ListStopped:
+                # The one stop it raises (open_activities).
+                print("!! CHECK24 asked PaperPull to slow down. Run again later.")
                 self.close()
                 return
         challenge = site.detect_security_challenge(page)
