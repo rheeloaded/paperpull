@@ -48,6 +48,8 @@ class Recorder(http.server.BaseHTTPRequestHandler):
         self.send_response(302 if where else 200)
         if where:
             self.send_header("Location", where)
+        if self.path.split("?")[0] == self.plan.get("pdf"):
+            body = b"%PDF-1.4 invented"
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -142,6 +144,55 @@ def test_a_file_sent_elsewhere_is_never_followed_and_says_where_in_a_word(real, 
     assert got.outcome == site.REFUSED
     assert Recorder.log == [("de.scalable.capital", DOWNLOAD + "a.pdf")]
     assert site.trade_counts()["files"]["redirected_to_" + word] == 1
+
+
+def _asked(real, monkeypatch, path):
+    real.goto(TRADES_URL)
+    Recorder.log.clear()
+    site._heard["details"] = {"T-0001": {"pending": False, "date": "", "days": [], "isin": "",
+                                        "whole": True, "documents": [
+        {"id": "D-0001", "label": "", "path": path}]}}
+    monkeypatch.setattr(site, "_hear_again", lambda page: [{}])
+    return site.trade_document_bytes(real, transaction_id="T-0001", document_id="D-0001",
+                                     account_ref=site.portfolio_ref(PORTFOLIO))
+
+
+def test_a_file_sent_on_to_its_name_is_followed_once(real, monkeypatch):
+    """The address an answer gives holds no file name, and the browser's
+    download history showed one (#170)."""
+    Recorder.plan.update({DOWNLOAD[:-1]: DOWNLOAD + "a.pdf?id=1",
+                          "pdf": DOWNLOAD + "a.pdf"})
+    got = _asked(real, monkeypatch, DOWNLOAD[:-1] + "?id=1")
+    assert got.outcome == site.SAVED and got.data.startswith(b"%PDF-")
+    assert Recorder.log == [("de.scalable.capital", DOWNLOAD[:-1]),
+                            ("de.scalable.capital", DOWNLOAD + "a.pdf")]
+
+
+@pytest.mark.parametrize("second, word", [
+    ("https://evil.example/x.pdf", "other_host"), (DOWNLOAD + "b.pdf?id=1", "same_host"),
+    (DOWNLOAD[:-1] + "?id=1", "same_host")])
+def test_a_second_redirect_of_a_file_is_never_followed(real, monkeypatch, second, word):
+    Recorder.plan.update({DOWNLOAD[:-1]: DOWNLOAD + "a.pdf?id=1", DOWNLOAD + "a.pdf": second})
+    got = _asked(real, monkeypatch, DOWNLOAD[:-1] + "?id=1")
+    assert got.outcome == site.REFUSED
+    assert Recorder.log == [("de.scalable.capital", DOWNLOAD[:-1]),
+                            ("de.scalable.capital", DOWNLOAD + "a.pdf")]
+    assert site.trade_counts()["files"]["redirected_to_" + word] == 1
+
+
+@pytest.mark.parametrize("onward, slow", [
+    ("a.pdf?id=2", False), ("a.pdf", False), ("a.pdf?id=1&id=2", False), ("a.pdf?id=&id=1", False), ("a.pdf?id=1", True)])
+def test_a_file_is_not_followed_to_another_id_or_once_told_to_slow_down(real, monkeypatch,
+                                                                         onward, slow):
+    Recorder.plan.update({DOWNLOAD[:-1]: DOWNLOAD + onward, "pdf": DOWNLOAD + "a.pdf"})
+    leads_to = site.redirects.leads_to
+
+    def then_slow(*a):
+        site._heard["slow_down"] = slow
+        return leads_to(*a)
+    monkeypatch.setattr(site.redirects, "leads_to", then_slow)
+    assert _asked(real, monkeypatch, DOWNLOAD[:-1] + "?id=1").outcome == site.REFUSED
+    assert Recorder.log == [("de.scalable.capital", DOWNLOAD[:-1])]
 
 
 def test_a_body_that_never_ends_is_given_up_at_the_deadline(real, monkeypatch):

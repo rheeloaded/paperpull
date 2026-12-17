@@ -75,6 +75,7 @@ from typing import Callable, List, Optional
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from paperpull_core import intake, redirects
+from paperpull_core.api_census import path_shape
 from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -868,14 +869,18 @@ def file_address(page, path: str) -> str:
     return url
 
 
-def _ask_file(page, url: str, wait_ms: int = 0) -> dict:
+def _ask_file(page, url: str, wait_ms: int = 0, onward: Callable[[], str] = lambda: "") -> dict:
     """One file asked from inside the tab. Raises SessionExpired on a 401, a
     403 or a redirect, its second argument True for a redirect, which the
     caller weighs against its list heard again, and intake.TooLarge for a
-    file over the limit. `wait_ms` is its deadline, 0 for none."""
+    file over the limit. `wait_ms` is its deadline, 0 for none. After a
+    redirect `onward` may give the one address to ask instead, or ""."""
     r = intake.evaluate(page, _FILE_JS, [url, _host(page.url or ""), wait_ms])
     if not isinstance(r, dict):
         return {"status": 0, "b64": ""}
+    named = onward() if r.get("redirected") else ""
+    if named:
+        return _ask_file(page, named, wait_ms)
     if r.get("redirected") or r.get("status") in (401, 403):
         raise SessionExpired("Scalable Capital answered %s" % r.get("status"),
                              bool(r.get("redirected")))
@@ -1085,7 +1090,10 @@ TRANSACTIONS_PATH_RE = re.compile(r"/transactions/?$")
 DATA_PATH_RE = re.compile(r"/(?:api/data|graphql)/?$")
 LIST_OPERATION = "moreTransactions"
 DETAILS_OPERATION = "getTransactionDetails"
-DOWNLOAD_PREFIX = "/broker/api/download/"
+# A details answer gives "./api/download?id=...", as MelleD's read (#170), and
+# the browser's download history showed a file name after it.
+DOWNLOAD_PATH = "/broker/api/download"
+DOWNLOAD_PREFIX = DOWNLOAD_PATH + "/"
 # Which list a document came from, in this install's own records.
 TRADES = "transactions"
 # How long the page may go on loading once its list came, so that a second
@@ -1225,8 +1233,8 @@ def _count(name: str, by: int = 1) -> None:
 
 
 def trade_counts() -> dict:
-    """What the transactions read in this run came to, in fixed words and
-    counts, for the run's output and a failure file. In parts, since a
+    """What the transactions read in this run came to, in fixed words, counts
+    and the folders of one address, for the run's output and a failure file. In parts, since a
     failure file takes twenty names at a level."""
     tally = _tally()
     parts = {"list": {}, "details": {}, "files": {}, "headers": {}}
@@ -1724,17 +1732,22 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
     is whole. The first page is heard as the tab reloads (hear_trades) and
     each later one is asked with the page's own question, only its cursor
     changed, `pause` called before each. Whole means it ended with no cursor,
-    every row was read and the rows number the total every page gave. Raises
+    every row was read and the totals agree. MelleD's list gives the number of
+    rows on each page as its total and not that of the whole list (#170), so
+    either meaning is taken, as long as every page keeps to it. A row listed
+    twice may have pushed another off its page, so it leaves the list not
+    whole whatever the totals say. Raises
     NotThere, SessionExpired or ListStopped."""
     trades = hear_trades(page)
     person, portfolio = trades.person, trades.portfolio
     one = read_list_page(trades.first, portfolio, person)
     total, rows, seen, cursors = one["total"], [], {}, set()
-    bad = twice = 0
-    pages, moved = 0, False
+    bad = twice = again = 0
+    pages, moved, by_page = 0, False, True
     while True:
         pages += 1
         bad += one["bad"]
+        by_page = by_page and one["total"] == len(one["rows"]) + one["bad"]
         moved = moved or one["total"] != total
         fresh = 0
         for r in one["rows"]:
@@ -1742,8 +1755,9 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
                 seen[r["id"]] = r
                 rows.append(r)
                 fresh += 1
-            elif seen[r["id"]]["date"] != r["date"]:
-                twice += 1
+            else:
+                again += 1
+                twice += seen[r["id"]]["date"] != r["date"]
         cursor = one["cursor"]
         if cursor is None:
             break
@@ -1760,10 +1774,11 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
     if bad and not rows:
         raise ListStopped("no transaction on the list had an id and a date this app reads",
                           "no transaction had a date this app reads")
-    whole = not bad and not twice and not moved and len(rows) == total
+    whole = not bad and not again and (by_page or (not moved and len(rows) == total))
     _tally().update({"list.pages": pages, "list.rows": len(rows), "list.total": total,
-                     "list.without_id_or_date": bad, "list.listed_twice": twice,
-                     "list.total_changed": moved, "list.whole": whole})
+                     "list.without_id_or_date": bad, "list.listed_twice": twice, "list.listed_again": again,
+                     "list.total_changed": moved, "list.total_is_of_each_page": by_page,
+                     "list.whole": whole})
     rows.sort(key=lambda r: r["date"], reverse=True)
     return rows, whole
 
@@ -1778,13 +1793,27 @@ def trades_look(page) -> dict:
     return trade_counts()
 
 
+def _document_url(url: str, tab_url: str) -> str:
+    """A document's address against the tab's. The tab's path may end in a
+    slash (TRANSACTIONS_PATH_RE) that a relative address does not count, so
+    one that leads nowhere known with it is read without it."""
+    full = _join(tab_url or "", url.strip())
+    try:
+        at = urlsplit(tab_url or "")
+        if at.path.endswith("/") and not urlsplit(full).path.startswith(DOWNLOAD_PATH):
+            return _join(urlunsplit((at.scheme, at.netloc, at.path.rstrip("/"), "", "")), url.strip())
+    except ValueError:
+        return ""
+    return full
+
+
 def download_path(url, tab_url: str) -> tuple:
     """A document's address as (path and query on the tab's own host, ""),
-    or ("", why not) in a word of ours. Only https, the tab's own host and a
-    path under /broker/api/download/, the address MelleD's browser showed."""
+    or ("", why not) in a word of ours. Only https, the tab's own host and
+    /broker/api/download with an id, or a path under it."""
     if not isinstance(url, str) or not url.strip():
         return "", "missing"
-    full = _join(tab_url or "", url.strip())
+    full = _document_url(url, tab_url)
     try:
         parts = urlsplit(full)
     except ValueError:
@@ -1792,10 +1821,22 @@ def download_path(url, tab_url: str) -> tuple:
     if not full or not is_safe_url(full) or _host(full) != _host(tab_url or ""):
         return "", "other_host"
     path = parts.path or ""
+    if path == DOWNLOAD_PATH:
+        # With no file name, the id is all that says which document.
+        return (path + "?" + parts.query, "") if parse_qs(parts.query).get("id") else ("", "without_id")
     if (not path.startswith(DOWNLOAD_PREFIX) or len(path) <= len(DOWNLOAD_PREFIX)
             or re.search(r"(?:^|/)\.{1,2}(?:/|$)|\\|%2e|%2f|%5c|%00", path, re.I)):
         return "", "other_path"
     return path + ("?" + parts.query if parts.query else ""), ""
+
+
+def _folders_of(url: str) -> list:
+    """An address's path part by part, the one thing a repair needs. A part
+    on the core's word list as itself, and "other" for any that is not."""
+    parts = [p for p in urlsplit(url).path.split("/") if p]
+    shapes = [p for p in path_shape(url).split("/") if p]
+    return [s if s == p and s.isalpha() and s.islower() else "other"
+            for s, p in zip(shapes, parts)]
 
 
 def read_details(item, ident: str, portfolio: str, person: str, tab_url: str) -> dict:
@@ -1827,6 +1868,9 @@ def read_details(item, ident: str, portfolio: str, person: str, tab_url: str) ->
         if why:
             whole = False
             _count("details.address_" + why)
+            if why == "other_path":
+                _tally().setdefault("details.address_path",
+                                    _folders_of(_document_url(d["url"], tab_url)))
             continue
         label = d.get("label")
         documents.append({"id": doc_id, "path": path,
@@ -1881,9 +1925,11 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
                          wanted: Callable[[dict], bool] = lambda found: True) -> Fetched:
     """One transaction's document, at the address this run's own answer for
     that transaction gives it, never one an earlier run kept. `wanted` is
-    asked with what that answer holds (read_details), before the file is. Raises
+    asked with what that answer holds (read_details), before the file is. A
+    redirect is followed once, and only to an address download_path takes with
+    the same id, as the one with the file's name in it may be. Raises
     NotThere, SessionExpired or ListStopped. A file refused with a 401, a 403
-    or a redirect has the page's list heard again (paperpull_core.refused),
+    or any other redirect has the page's list heard again (paperpull_core.refused),
     and a list that still reads leaves the refusal this document's own. A 429
     is FilesTooMany, which stops the run as a question's does."""
     from paperpull_core import refused
@@ -1915,13 +1961,28 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         _count("files.too_many_requests")
         raise FilesTooMany(TOO_MANY)
     _count("files.asked")
-    sent_on = []
+    sent_on, named, asked = [], [], [url]
+
+    def onward():
+        """The address to ask after a redirect, when it is the same
+        document's and nothing has asked the run to slow down."""
+        if not named or _heard.get("slow_down"):
+            return ""
+        _count("files.sent_on_to_a_file")
+        asked.append(named[0])
+        sent_on.clear()
+        return named[0]
 
     def on_response(r):
-        """Where a redirect points, read and never asked, as one word."""
+        """Where a redirect points, as one word, and its address when it is
+        this document's under the download path too."""
         try:
-            if 300 <= r.status < 400 and r.url == url:
-                onward = redirects.leads_to(url, r.headers)
+            if 300 <= r.status < 400 and r.url == asked[-1]:
+                onward = redirects.leads_to(r.url, r.headers)
+                ids = [parse_qs(urlsplit(u).query, keep_blank_values=True).get("id") for u in (url, onward)]
+                if (not named and onward != url and ids[0] == ids[1] and len(ids[0] or ()) == 1
+                        and download_path(onward, page.url or "")[0]):
+                    named.append(onward)
                 sent_on.append("sign_in" if any(m in onward.lower() for m in LOGIN_URL_MARKERS)
                                else "other_host" if not is_safe_url(onward)
                                else "same_host" if _host(onward) == _host(url) else "provider_host")
@@ -1930,7 +1991,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
 
     page.on("response", on_response)
     try:
-        r = _ask_file(page, url, FILE_MS)
+        r = _ask_file(page, url, FILE_MS, onward)
     except intake.TooLarge:
         return Fetched(TOO_LARGE)
     except SessionExpired as e:

@@ -1078,7 +1078,7 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 - ✅ All **one hundred twenty** apps pass their tests, the one hundred one that are
   supported, the seventeen still waiting for a tester and the CIBC and
-  MBNA shells, 62,163 of them
+  MBNA shells, 62,183 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

@@ -144,7 +144,7 @@ class TradesBox(Mailbox):
     def answer(self, route):
         request, url = route.request, urlsplit(route.request.url)
         if url.hostname != HOST or not (url.path in (DATA, TRADES_PATH)
-                                        or url.path.startswith(DOWNLOAD)):
+                                        or url.path.startswith(DOWNLOAD[:-1])):
             return super().answer(route)
         if url.path == DATA:
             items = json.loads(request.post_data)
