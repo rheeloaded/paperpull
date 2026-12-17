@@ -577,7 +577,7 @@ _CAPTURE_JS = r"""
         b => b.maxLength === 1);
       if (boxes.length >= 4) return boxes.length <= 8;
     }
-    const said = ["name", "id", "placeholder", "aria-label"].map(
+    const said = ["name", "id", "placeholder", "aria-label", "title"].map(
       k => el.getAttribute(k) || "");
     for (const l of el.labels || []) said.push((l.textContent || "").slice(0, 200));
     for (const id of (el.getAttribute("aria-labelledby") || "").split(/\s+/)) {
@@ -626,7 +626,8 @@ _CAPTURE_JS = r"""
   const notice = (root) => {
     if (watch) watch.observe(root, { subtree: true, childList: true, characterData: true,
       attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open",
-        "autocomplete", "name", "id", "placeholder", "aria-label", "aria-labelledby"] });
+        "autocomplete", "name", "id", "placeholder", "title", "aria-label",
+        "aria-labelledby"] });
   };
   // Every field, in each open shadow root too.
   const seen = (root) => {
@@ -958,8 +959,9 @@ class Recorder:
             if getattr(frame, "parent_frame", None) is None:
                 frame.evaluate(script, self._binding)
             else:
-                frame.locator("html").evaluate("(el, name) => (%s)(name)" % script.strip(),
-                                               self._binding, timeout=1000)
+                # Its time covers the script itself, as evaluate's does not.
+                frame.wait_for_function(script.strip(), arg=self._binding,
+                                        timeout=1000, polling=100)
         except Exception:
             pass
 

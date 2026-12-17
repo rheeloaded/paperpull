@@ -96,6 +96,8 @@ PAGES = {
     "/digits": "<input placeholder='Enter the one-time 6-digit verification code for your "
                "credit card account'><button id=go "
                "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+    "/titled": "<input name=answer title='One-time code'><button id=go "
+               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     # The button is outside the shadow root that holds the field.
     "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
                 ".remove();send('/api/session')\">Go</button><script>"
@@ -278,7 +280,7 @@ def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
     assert rec.report()["requests"] == [] and rec._sent == {}
 
 
-@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six", "/headed", "/french", "/wrapped", "/fully", "/unique", "/access", "/digits"])
+@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six", "/headed", "/french", "/wrapped", "/fully", "/unique", "/access", "/digits", "/titled"])
 def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, path):
     page, rec = _start(context)
     page.goto(HOST + path)
@@ -466,6 +468,26 @@ def test_a_field_that_becomes_one_for_a_code_is_seen(context, bodies_read, chang
     page.wait_for_timeout(300)
     _unread(rec.stop())
     assert bodies_read == []
+
+
+def test_a_frame_that_stops_answering_midway_does_not_hold_up_the_start():
+    import time
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(headless=True, args=["--site-per-process"])
+        except Exception as e:
+            pytest.skip("no browser to drive: %s" % e)
+        page = browser.new_page()
+        page.route("**/*", lambda r: r.fulfill(
+            status=200, content_type="text/html", body="A page"
+            if "other.example" in r.request.url else "<iframe src=https://other.example/></iframe>"))
+        page.goto(HOST + "/docs")
+        rec = recorder.Recorder(page, is_safe_url=lambda u: True)
+        began = time.monotonic()
+        rec._run_in(page.frames[1], "(name) => { for (;;) {} }")
+        assert time.monotonic() - began < 8
+        browser.close()
 
 
 def test_a_path_the_app_calls_signed_in_is_read_when_reached_later(context, bodies_read):
