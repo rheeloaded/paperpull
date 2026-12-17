@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -200,6 +201,36 @@ def test_the_lists_own_count_is_believed_over_its_arrows(opened, said, whole):
     page = opened(bank_html(statements(20), extra="<p>%s</p>" % said))
     listed = site.collect_documents(page)
     assert len(listed) == 20 and (listed.unread is None) is whole
+
+
+COUNTS = {"below it": ("", "<p>1 - 7 of 7</p>"),
+          "in its pager": ("<div class=pagination><span>Showing 1 to 7 of 7</span></div>", "")}
+
+
+@pytest.mark.parametrize("where", COUNTS)
+@pytest.mark.parametrize("comes", [False, True])
+def test_a_pager_that_counts_a_row_not_shown_is_not_whole(opened, monkeypatch, where, comes):
+    """The last row may still be on its way, so the page is read twice."""
+    above, below = COUNTS[where]
+    page, real = opened(bank_html(statements(7), extra=above).replace(
+        '<div class="foot">', below + '<div class="foot">')), site._documents
+    page.evaluate("() => { const r = document.querySelector('tbody').rows[6]; window.last = r; r.remove(); }")
+    reads = []
+
+    def documents(page, settle=False):
+        if reads and comes:
+            page.evaluate("document.querySelector('tbody').append(window.last)")
+        reads.append(1)
+        return real(page, settle)
+    monkeypatch.setattr(site, "_documents", documents)
+    listed = site.collect_documents(page)
+    assert len(listed) == (7 if comes else 6) and (listed.unread is None) is comes
+
+
+def test_a_mortgage_list_that_counts_a_row_not_shown_is_not_whole(opened):
+    page = opened(page_html().replace("</table>", "</table><p>1 - 4 of 4</p>"))
+    listed = site.collect_documents(page)
+    assert len(listed) == 3 and listed.unread.reason == "the count says there are other statements"
 
 
 def test_a_next_button_of_another_form_is_not_pressed(opened):
@@ -522,7 +553,8 @@ def looks(browser, monkeypatch):
     Looked.looks = []
     on = Shared.on
     monkeypatch.setattr(Shared, "on", lambda self, name, handler: on(
-        self, name, lambda event: handler(dict(event, request=Looked(event["request"])))))
+        self, name, lambda event: handler(dict(event, request=Looked(event["request"]))
+                                          if "request" in event else event)))
     return Looked.looks
 
 
@@ -544,8 +576,8 @@ def test_a_form_sent_in_the_statements_tab_before_the_press_is_not_looked_at(
     try:
         site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
                                listed_account=ACCOUNT)
-    except SystemExit:
-        pass
+    except (SystemExit, site.ListStopped):
+        pass                # the page can leave at any step of it
     assert looks == [] and len([s for s in page.context.sent if s[0] == "POST"]) == sent
 
 
@@ -705,10 +737,18 @@ def real(browser, monkeypatch):
             pass
 
         def do_GET(self):
-            pdf = "/pdf/" in self.path
-            body = pdf_of(self.path.rsplit("/", 1)[-1]) if pdf else bank_html(statements(2)).encode()
+            pdf = "/pdf/" in self.path or "/file/" in self.path
+            body = (pdf_of(self.path.rsplit("/", 1)[-1]) if pdf else b"{}" if "/data" in self.path
+                    else page_html().encode() if "/mortgage" in self.path
+                    else bank_html(statements(2)).encode())
+            time.sleep(float((re.search(r"wait=([\d.]+)", self.path) or [0, 0])[1]))
             self.send_response(200)
-            self.send_header("Content-Type", "application/pdf" if pdf else "text/html; charset=utf-8")
+            if "/data" in self.path:
+                self.send_header("Content-Type", "application/json")
+            if "/file/" in self.path:
+                self.send_header("Content-Disposition", 'attachment; filename="s.pdf"')
+            if "/data" not in self.path:
+                self.send_header("Content-Type", "application/pdf" if pdf else "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -757,6 +797,77 @@ def test_the_browsers_own_session_is_let_go_when_a_press_fails(real, tmp_path, m
         site.download_document(real, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
                                listed_account=ACCOUNT)
     assert real.loads_as_usual() and len(real.context.pages) == 2
+
+
+FILES = {
+    "a link": "const a = document.createElement('a'); a.href = '%s'; a.download = 's.pdf';"
+              " HTMLAnchorElement.prototype.click.call(a);",
+    "a frame": "const f = document.createElement('iframe'); f.src = '%s'; document.body.append(f);",
+    "a script": "fetch('%s').then(r => r.blob()).then(b => { const a = document.createElement('a');"
+                " a.href = URL.createObjectURL(b); a.download = 's.pdf';"
+                " HTMLAnchorElement.prototype.click.call(a); });",
+}
+
+
+def press_a_mortgage(real, out, first, then):
+    """Press one while `first` has been asked for, and `then` is what it does."""
+    real.goto(site.BASE + "/mortgage")
+    real.evaluate("() => { window.deliver = () => { %s }; %s }" % (then, first))
+    return site.download_document(real, "E-Statement", "2026-10-31", out, document_id="900000002")
+
+
+@pytest.mark.parametrize("how", FILES)
+def test_a_mortgage_download_asked_for_by_the_press_is_saved(real, tmp_path, how):
+    """Slow or not, and with other data of the page's on its way."""
+    out = tmp_path / "s.pdf"
+    assert press_a_mortgage(real, out, "fetch('/data?wait=1.2');",
+                            FILES[how] % "/wait=1.5/file/900000002")
+    assert b"statement 900000002" in out.read_bytes()
+
+
+@pytest.mark.parametrize("how", FILES)
+def test_a_download_asked_for_before_the_press_is_not_saved_as_it(real, tmp_path, how):
+    """One still on its way as the statement is pressed, which brings none."""
+    out = tmp_path / "s.pdf"
+    with pytest.raises(pressing.NoAnswer) as stop:
+        press_a_mortgage(real, out, FILES[how] % "/wait=2.5/file/900000001", "")
+    assert stop.value.reason == "a download could not be matched to the press"
+    assert stop.value.facts["other_downloads"] == 1 and not out.exists()
+
+
+def test_a_download_asked_for_before_the_press_is_passed_over_for_its_own(real, tmp_path):
+    out = tmp_path / "s.pdf"
+    assert press_a_mortgage(real, out, FILES["a link"] % "/wait=2.5/file/900000001",
+                            FILES["a link"] % "/wait=3/file/900000002")
+    assert b"statement 900000002" in out.read_bytes()
+
+
+def test_a_blank_tab_opened_before_the_press_gives_no_statement(opened, tmp_path, monkeypatch):
+    """It gets its address only once the statement is pressed."""
+    monkeypatch.setattr(site, "DOWNLOAD_WAIT_MS", 1500)
+    page = opened(bank_html(statements(2)))
+    page.evaluate("() => { window.deliver = () => { window.w.location = '/pdf/9'; }; %s"
+                  " setTimeout(() => { window.w = window.open('about:blank'); }, 500);"
+                  " setTimeout(() => d.remove(), 1500); }" % COVER)
+    before = len(open_tabs(page))
+    stop = press_the_first(page, tmp_path / "s.pdf")
+    assert clicks(page) == ["0"] and len(open_tabs(page)) == before + 1
+    assert (stop.facts["method"], stop.facts["new_tabs"]) == ("", 0)
+    assert sum("/pdf/9" in u for u in page.context.asked) == 1
+
+
+def test_a_form_of_a_mortgage_tab_that_has_loaded_is_not_looked_at(looks, opened, tmp_path, monkeypatch):
+    """One that asks to sign in again, say."""
+    monkeypatch.setattr(site, "DOWNLOAD_WAIT_MS", 2500)
+    page = opened(page_html())
+    page.evaluate("""() => { window.deliver = () => { const w = window.open('/OnlineBanking/again');
+      setTimeout(() => { const d = w.document, f = d.createElement('form'); f.method = 'post';
+        f.action = '/OnlineBanking/again'; f.innerHTML = '<input name=word value=made-up>';
+        d.body.append(f); w.HTMLFormElement.prototype.submit.call(f); }, 900); }; }""")
+    with pytest.raises(pressing.NoAnswer):
+        site.download_document(page, "E-Statement", "2026-10-31", tmp_path / "s.pdf",
+                               document_id="900000002")
+    assert looks == [] and [s[0] for s in page.context.sent].count("POST") == 1
 
 
 def test_a_form_the_statements_tab_itself_would_send_is_held_to_the_same(opened, tmp_path):

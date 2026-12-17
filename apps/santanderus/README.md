@@ -38,7 +38,9 @@ runs one of them once.
   both accounts in one PDF, so they are filed together, as Checking and
   Savings.
 
-A download is kept only when it comes from Santander. The session seems to
+A download is kept only when it comes from Santander and was asked for after
+the statement was pressed. One you began yourself just before is not taken
+for it, and where that cannot be told the run stops. The session seems to
 belong to the tab you signed in with, so keep that tab open. A run stops when
 it is closed and never goes on in another, which may be signed in as somebody
 else. Give each person a config of their own, since a run cannot tell from

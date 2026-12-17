@@ -373,12 +373,28 @@ _READ_JS = r"""(sel) => {
   const off = e => e.closest(':disabled, [aria-disabled=true], [class*=disabled i]') !== null;
   const cellsOf = r => [...r.querySelectorAll(sel.cell)].filter(c => c.closest(sel.row) === r);
   const out = {tables: [], more: false, older: false, turns: [], filtered: false,
-               picker: false, count: null, pages: [], page: null};
+               picker: false, count: null, pages: [], page: null, miscount: false};
   // A menu of the site's own, which says nothing of a list.
   const menu = e => e.closest('header, nav, footer, [role=banner], [role=navigation], ' +
                               '[role=contentinfo]') !== null;
   const PAGES = '[class*=pagin i], [class*=pager i], nav[aria-label*=pag i]';
   let foot = null, apart = null;
+  const COUNT = /\b(\d+)\s*(?:to|-|–)\s*(\d+)\s+of\s+(\d+)\b/i;
+  // Whether a table's own pager, or the text right below it, counts other
+  // rows than the table shows, "1 - 7 of 7" over six say.
+  const miscounts = (table, rows) => {
+    const end = table.getBoundingClientRect().bottom;
+    const said = [...document.querySelectorAll('body *')].filter(e => {
+      if (e.contains(table) || table.contains(e) || /^(script|style)$/.test(e.localName) ||
+          !COUNT.test(e.textContent) || !shown(e) || !COUNT.test(words(e))) return false;
+      const y = e.getBoundingClientRect().top, pager = e.closest(PAGES);
+      return pager ? !pager.contains(table) : y >= end - 2 && y <= end + 250 && !menu(e) &&
+        !e.closest('dialog, [role=dialog]') && ![...document.querySelectorAll('h1, h2, h3, h4, h5, h6, [role=heading]')]
+          .some(h => shown(h) && h.getBoundingClientRect().top >= end - 2 &&
+                     h.getBoundingClientRect().top <= y);
+    }).map(e => words(e).match(COUNT));
+    return said.some(m => +m[1] > 0 && +m[2] <= +m[3] && +m[2] - +m[1] + 1 !== rows);
+  };
   // The elements read, for a press of exactly one of them (_hold).
   const kept = {rows: {}, turns: [], does: does, submits: submits,
                 within: e => [...inside(e), e.closest('label')].some(x => x && submits(x))};
@@ -423,6 +439,7 @@ _READ_JS = r"""(sel) => {
             .replace(/\s*Document (PDF|TXT)"/i, '"');
         }};
       }
+      if (miscounts(table, list.length)) out.miscount = true;
       out.tables.push({kind: 'bank', place: t, columns: names.length, has_status: true, rows: list});
       // What stands below the table or in a pager, for the page arrows.
       foot = table.getBoundingClientRect().bottom;
@@ -499,6 +516,7 @@ _READ_JS = r"""(sel) => {
           ...[at.id, at.date].map(k => now[k] ? words(now[k]) : null)]);
       }};
     }
+    if (miscounts(table, list.length)) out.miscount = true;
     out.tables.push({kind: 'mortgage', place: t, columns: names.length, has_status: at.status >= 0, rows: list});
   }
   // Anything that says the table is not the whole list. A control inside a
@@ -534,6 +552,14 @@ _READ_JS = r"""(sel) => {
     ...(e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map(i => document.getElementById(i)).filter(Boolean).map(words)].join(' ').trim();
   const names = t => ACCOUNT.test(t) || listed.includes(t);
+  // The tabs of one strip by the mortgage list choose a loan, whatever they
+  // are called, unless each names a part of the page, Tax forms say.
+  const PART = /\b(statements?|documents?|tax|forms?|letters?|notices?|overview|details?|summary|payments?|activity|history|transactions?|escrow|messages?|alerts?|settings|profile|offers?|support|help|faqs?|contacts?|loans|mortgages|accounts|home|services?|insurance|rates?|payoff|autopay)\b/i;
+  const loans = e => {
+    const strip = e.closest('[role=tablist]') || e.parentElement;
+    const tabs = [...strip.querySelectorAll('[role=tab]')].filter(shown).map(t => words(t) || called(t));
+    return tabs.length > 1 && !tabs.every(t => PART.test(t));
+  };
   if (out.tables.length) out.picker = [...document.querySelectorAll(
       'select, [role=combobox], [aria-haspopup=listbox], [role=tab], [role=radio], [role=checkbox], ' +
       'input[type=radio], input[type=checkbox], [aria-pressed=true]')].some(e => {
@@ -546,7 +572,8 @@ _READ_JS = r"""(sel) => {
       if (menu(e)) return texts.filter(t => DIGITS.test(t)).length > 1;
       return foot === null || [called(e), ...texts].some(t => names(t) || TIME.test(t));
     }
-    if (role === 'tab') return DIGITS.test(words(e));
+    if (role === 'tab') return DIGITS.test(words(e)) ||
+      foot === null && !menu(e) && !e.closest('dialog, [role=dialog]') && loans(e);
     // A choice made among several, or a tick taken away from one.
     const on = e.checked === true || e.getAttribute('aria-checked') === 'true';
     if (e.hasAttribute('aria-pressed') || role === 'radio' || type === 'radio')
@@ -613,12 +640,14 @@ _GUARD_JS = r"""(s, a) => {
     const ok = !s.ended && path.includes(k.root) && k.say() === k.was &&
       s.kept.does(control) === k.acts[a.nth] && !path.some(x => x.localName && s.kept.submits(x));
     seen.push(ok);
+    if (s.at === undefined) s.at = performance.now();
     if (!ok) { e.stopImmediatePropagation(); e.preventDefault(); }
   };
   const kinds = ['pointerdown', 'mousedown', 'click'];
   for (const kind of kinds) window.addEventListener(kind, look, true);
   s.reached = () => seen.length > 0 && seen.every(Boolean);
   s.let_go = () => { for (const kind of kinds) window.removeEventListener(kind, look, true); };
+  return performance.now();
 }"""
 
 
@@ -628,13 +657,23 @@ class _Held:
 
     def __init__(self, seen, row: Optional[int], nth: int, css: str, what: str):
         self.seen, self.css, self.what, self.was_reached = seen, css, what, False
+        # When the press came, by this machine's clock and never later than
+        # it was. The page's own clock is set against it at each look.
+        self.at, self._ahead = float("inf"), float("-inf")
         at = {"row": row, "nth": nth}
         # Looked at first, so a control that becomes another after it is
         # found plain is seen to have.
-        seen.evaluate(_GUARD_JS, at)
+        self._look(_GUARD_JS, at)
         self.control = seen.evaluate_handle(
             "(s, a) => (a.row === null ? s.kept.turns : s.kept.rows[a.row].controls)[a.nth]",
             at).as_element()
+
+    def _look(self, js: str, arg=None) -> dict:
+        asked = time.monotonic()
+        said = self.seen.evaluate(js, arg)
+        now = said["now"] if isinstance(said, dict) else said
+        self._ahead = max(self._ahead, asked - now / 1000)
+        return said
 
     def plain(self) -> bool:
         """Whether a press of it, or of anything in it, submits no form and
@@ -649,7 +688,10 @@ class _Held:
         """Whether a press has reached it, and each as it was read. A page
         that cannot say any more is taken as it last said."""
         try:
-            self.was_reached = self.seen.evaluate("(s) => s.reached()") is True
+            said = self._look("(s) => ({ok: s.reached(), at: s.at ?? null, now: performance.now()})")
+            self.was_reached = said["ok"] is True
+            if said["at"] is not None:
+                self.at = said["at"] / 1000 + self._ahead
         except Exception:
             pass
         return self.was_reached
@@ -730,7 +772,8 @@ def _wait_for_table(page, settle: bool) -> dict:
         except Exception:
             # The page is between two documents. Read it again.
             state = {"tables": [], "more": False, "turns": [], "filtered": False,
-                     "picker": False, "count": None, "older": False, "pages": [], "page": None}
+                     "picker": False, "count": None, "older": False, "pages": [], "page": None,
+                     "miscount": False}
         now = time.monotonic()
         if any(t["rows"] for t in state["tables"]):
             if state != last:
@@ -1069,6 +1112,14 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
 
     def read() -> list:
         found, state = _documents(page, settle=True)
+        if state["miscount"]:
+            # A row may still be on its way, so the page is read once more.
+            page.wait_for_timeout(SETTLE_MS)
+            found, state = _documents(page, settle=True)
+        if state["miscount"]:
+            out.unread = out.unread or NotReadWhole(
+                "The statements list counts other rows than it shows, so it is not read whole.",
+                "the count says there are other statements")
         if state["count"]:
             totals.add(state["count"]["total"])
         if state["older"]:
@@ -1273,10 +1324,15 @@ class _Watched:
 
     `own` gives the control as it is held (_Held). With `take` the first load
     of the one tab the press opened is canceled and kept in `held`. A tab
-    that loads before the press is the page's own and is let be. With two
+    that opened before the press is none of its own, however late it loads,
+    and is let be. With two
     tabs it cannot be told which is the statement's, so both go on, and
     `unknown` counts them. `children` holds every tab the press opened, to
-    the end of the cleanup."""
+    the end of the cleanup.
+
+    Every download of an address comes by here as a load too, a link's with
+    a download attribute included, so `brought` tells one the press asked for
+    from one asked for before it and only answered now."""
 
     def __init__(self, page, step: str, own=None, take: bool = False):
         self.page, self.step, self.own, self.take = page, step, own, take
@@ -1284,6 +1340,8 @@ class _Watched:
         self.held, self.off_site, self.refused = [], [], []
         self.unknown = self.unanswered = 0
         self.session, self.mine, self.before = None, "", set()
+        self.born = {}                  # when each tab opened
+        self.sent, self.loads = {}, {}  # when each load was, by its id and its address
 
     def __enter__(self):
         try:
@@ -1293,6 +1351,8 @@ class _Watched:
             finally:
                 own.detach()
             self.session = self.page.context.browser.new_browser_cdp_session()
+            self.session.on("Target.targetCreated", self._born)
+            self.session.send("Target.setDiscoverTargets", {"discover": True})
             self.before = {t["targetId"] for t in self._tabs()}
             self.session.on("Fetch.requestPaused", self._answer)
             self.session.send("Fetch.enable", {"patterns": [
@@ -1346,10 +1406,39 @@ class _Watched:
         """The tabs the press opened, as the browser lists them."""
         if self.session is None:
             return []
-        found = [t for t in self._tabs()
-                 if t["targetId"] not in self.before and t.get("openerId") == self.mine]
+        found = [t for t in self._tabs() if self._is_own(t)]
         self.children.update(t["targetId"] for t in found)
         return found
+
+    def _born(self, event) -> None:
+        self.born.setdefault(event["targetInfo"]["targetId"], time.monotonic())
+
+    def _since(self) -> float:
+        """When the press reached its control, or never."""
+        if self.own is None:
+            return float("-inf")
+        held = self.own()
+        return held.at if held.was_reached or held.reached() else float("inf")
+
+    def _is_own(self, tab) -> bool:
+        """Whether the statements tab opened this one, and after the press."""
+        if tab["targetId"] in self.before or tab.get("openerId") != self.mine:
+            return False
+        return self.born.setdefault(tab["targetId"], time.monotonic()) >= self._since()
+
+    def _note(self, event, came: float) -> None:
+        """Keep when a load was asked for, a redirect's as its first one's."""
+        first = self.sent.get(event.get("redirectedRequestId"),
+                              self.sent.get(event.get("networkId"), came))
+        self.sent[event["requestId"]] = first
+        if event.get("networkId"):
+            self.sent[event["networkId"]] = first
+        self.loads.setdefault(event["request"]["url"].split("#")[0], []).append(first)
+
+    def brought(self, url: str) -> bool:
+        """Whether an address was asked for, and only since the press."""
+        times = self.loads.get(url.split("#")[0], [])
+        return bool(times) and min(times) >= self._since()
 
     def until_ended(self, find):
         """`find`, which finds nothing more to press once the watch ended."""
@@ -1367,11 +1456,11 @@ class _Watched:
             self.own().end()
 
     def _answer(self, event) -> None:
-        go_on, keep = True, None
+        go_on, keep, came = True, None, time.monotonic()
         # A tab that was there before waits for nothing that is asked first.
         if event.get("frameId") == self.mine or event.get("frameId") not in self.before:
             try:
-                go_on, keep = self._may_load(event)
+                go_on, keep = self._may_load(event, came)
             except Exception as e:
                 self.unknown += 1
                 log.info("a load could not be told from another (%s)", type(e).__name__)
@@ -1396,21 +1485,22 @@ class _Watched:
         if keep:
             self.held.append(keep)
 
-    def _may_load(self, event) -> tuple:
+    def _may_load(self, event, came: float) -> tuple:
         """(whether a paused load goes on, what to keep of it once it is
-        canceled). Whose it is, when a new tab's came and its address are
-        looked at in that order, and what it holds only after, for the one
-        new tab."""
+        canceled). Whose it is, when its tab opened and its address are
+        looked at in that order, and what it holds only for the first load
+        of the one new tab, where that is to be taken."""
         frame, tab = event.get("frameId"), None
         if frame != self.mine:
-            tab = next((t for t in self.opened() if t["targetId"] == frame), None)
+            tab = next((t for t in self._tabs() if t["targetId"] == frame), None)
             if tab is None:
-                # Another tab's, or a frame in a page, a chat window say.
+                # A frame in a page, a chat window or a download's say.
+                self._note(event, came)
                 return True, None
-            if self.own and not self.own().reached():
-                self.before.add(frame)
-                self.children.discard(frame)
+            if not self._is_own(tab):
                 return True, None
+            self.opened()
+        self._note(event, came)
         # The statements tab cannot be asked about the press while its own
         # load waits, so its loads are held to these two whenever they come.
         request = event["request"]
@@ -1425,6 +1515,10 @@ class _Watched:
         if len(self.children) != 1 or self.held:
             self.unknown += 1
             return True, None
+        if not self.take or tab.get("url") not in (None, "", "about:blank"):
+            return True, None
+        if method != "GET" and not (method == "POST" and url.startswith(BASE + "/")):
+            return self._refuse("the press would send a form to another host", url, method)
         kind, body = "", b""
         if method != "GET":
             sent = request.get("postDataEntries") or []
@@ -1435,10 +1529,6 @@ class _Watched:
                 return self._refuse("what the press would send could not be read", url, method)
             if any(names_action(name) for name in _field_names(kind, body)):
                 return self._refuse("the press would send a form to an action", url, method)
-        if not self.take or tab.get("url") not in (None, "", "about:blank"):
-            return True, None
-        if method != "GET" and not (method == "POST" and url.startswith(BASE + "/")):
-            return self._refuse("the press would send a form to another host", url, method)
         return False, {"url": url, "method": method, "type": kind,
                        "body": base64.b64encode(body).decode()}
 
@@ -1473,6 +1563,54 @@ class _Watched:
                 "path": path_shape(first[0]["url"]) if first else ""}
 
 
+class _Answers:
+    """The answers the page's own scripts get while a statement is pressed,
+    for a PDF a script makes into a file, whose address says nothing of where
+    it came from. Only when each was asked for and came is kept."""
+
+    def __init__(self, page):
+        self.page, self.asked, self.came = page, {}, {}
+
+    def __enter__(self):
+        self.page.on("request", self._ask)
+        self.page.on("requestfinished", self._come)
+        return self
+
+    def __exit__(self, *_):
+        self.page.remove_listener("request", self._ask)
+        self.page.remove_listener("requestfinished", self._come)
+
+    def _ask(self, request) -> None:
+        self.asked[request] = time.monotonic()
+
+    def _come(self, request) -> None:
+        self.came[request] = time.monotonic()
+
+    def may_be_earlier(self, at: float) -> bool:
+        """Whether a file made since the press at `at` may hold what was asked
+        for before it. A PDF that was still on its way then may, and any other
+        data only where none asked for since the press has come. One that came
+        in the second before the press counts, as a script may still be at it."""
+        late, fresh = [], False
+        for request, came in self.came.items():
+            if request.resource_type not in ("xhr", "fetch") or not is_safe_url(request.url):
+                continue
+            since = self.asked.get(request, float("-inf")) >= at
+            if not since and came < at - 1:
+                continue
+            try:
+                kind = (request.response().headers.get("content-type") or "").lower()
+            except Exception:
+                kind = ""
+            if re.search(r"html|javascript|css|image|font", kind):
+                continue
+            if since:
+                fresh = True
+            else:
+                late.append(kind)
+        return any(re.search(r"pdf|octet-stream", kind) for kind in late) or bool(late) and not fresh
+
+
 def download_document(page, title, date, path, *, document_id="", listed_account="") -> bool:
     """Press one statement's own ID, or its own PDF icon, once and save the
     PDF. A mortgage's ID begins a download. A bank statement's icon opens a
@@ -1484,12 +1622,15 @@ def download_document(page, title, date, path, *, document_id="", listed_account
     own = _link_of(page, wanted)
     if own is None:
         return False        # the page has it turned off
-    downloads = []
+    downloads, strays = [], []
 
     def on_download(download):
-        # One the page began before the press is not the statement's.
-        if own.reached() and not watched.ended:
-            downloads.append(download)
+        # One asked for before the press is not the statement's, however late
+        # it comes. A script's own file is looked into before it is saved.
+        if watched.ended or not own.reached():
+            return
+        made = not re.match(r"https?:", download.url or "")
+        (downloads if made or watched.brought(download.url) else strays).append(download)
 
     def find():
         nonlocal own
@@ -1504,7 +1645,7 @@ def download_document(page, title, date, path, *, document_id="", listed_account
     watched = _Watched(page, "save the statement", own=lambda: own, take=not document_id)
     page.on("download", on_download)
     try:
-        with watched:
+        with _Answers(page) as answers, watched:
             try:
                 pressing.click_when_clear(page, own.control, watched.until_ended(find), css=own.css, what=own.what,
                                           words=words_for("Santander Bank"),
@@ -1521,14 +1662,17 @@ def download_document(page, title, date, path, *, document_id="", listed_account
                 page.wait_for_timeout(200)
             page.wait_for_timeout(SECOND_WAIT_MS)
             tabs = [t.get("url") for t in watched.opened()]
+        if downloads and not re.match(r"https?:", downloads[0].url or "") and (
+                answers.may_be_earlier(own.at)):
+            strays.append(downloads.pop(0))
         # No tab waits for an answer any more, so this may take its time.
-        return _save(page, path, watched, downloads, tabs)
+        return _save(page, path, watched, downloads, strays, tabs)
     finally:
         own.let_go()
         page.remove_listener("download", on_download)
 
 
-def _save(page, path, watched, downloads, tabs) -> bool:
+def _save(page, path, watched, downloads, strays, tabs) -> bool:
     """Save the one PDF a press brought, or stop and say what came instead."""
     status, held = 0, watched.held
     if len(downloads) + len(held) == 1 and not (
@@ -1561,6 +1705,8 @@ def _save(page, path, watched, downloads, tabs) -> bool:
         reason = "a new tab could not be canceled"
     elif watched.unknown or len(watched.children) > 1:
         reason = "a new tab could not be matched to the press"
+    elif strays:
+        reason = "a download could not be matched to the press"
     stop = pressing.no_answer(
         "save the statement", reason,
         "Pressing the statement did not bring one PDF, so nothing was saved."
@@ -1570,8 +1716,10 @@ def _save(page, path, watched, downloads, tabs) -> bool:
            "so it was let alone." if watched.unknown else "")
         + (" It opened %d tabs, and it could not be told which was the statement's."
            % len(watched.children) if len(watched.children) > 1 else "")
+        + (" A download came that may have been asked for before this press, so it was not "
+           "saved. Wait for it to end, then run this again." if strays else "")
         + (" That was answered %d." % status if status else ""))
-    stop.facts = {"downloads": len(downloads), "new_tabs": len(watched.children), "dialogs": _dialogs(page),
+    stop.facts = {"downloads": len(downloads), "other_downloads": len(strays), "new_tabs": len(watched.children), "dialogs": _dialogs(page),
                   "status": status, **watched.facts()}
     raise stop
 

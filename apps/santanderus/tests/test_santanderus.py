@@ -106,15 +106,21 @@ class Shared:
 
     def __init__(self, browser):
         self.real, self.app = browser.new_browser_cdp_session(), None
-        self.pages, self.waiting = {}, {}
+        self.pages, self.waiting, self.others = {}, {}, []
         self.real.on("Fetch.requestPaused", self.paused)
         self.real.send("Fetch.enable", {"patterns": [{"urlPattern": "http*"}]})
 
     def on(self, name, handler):
-        self.app = handler
+        if name == "Fetch.requestPaused":
+            self.app = handler
+        else:
+            self.others.append((name, handler))
+            self.real.on(name, handler)
 
     def detach(self):
         self.app = None
+        while self.others:
+            self.real.remove_listener(*self.others.pop())
 
     def send(self, method, params=None):
         if method == "Fetch.enable":
@@ -527,6 +533,8 @@ LOANS = "<select aria-label='Mortgage'><option>Loan *1111</option><option>Loan *
 @pytest.mark.parametrize("extra", [
     LOANS, "<button aria-haspopup='listbox'>Mortgage *1111</button>",
     "<button role='tab'>Loan *1111</button><button role='tab'>Loan *2222</button>",
+    "<div role='tablist'><button role='tab'>Primary home</button><button role='tab'>Rental property</button></div>",
+    "<div><a role='tab' href='#'>12 Elm Street</a><a role='tab' href='#'>The cabin</a></div>",
     "<nav>%s</nav>" % LOANS, "<header><button aria-haspopup='listbox'>Loan ending in 1111</button></header>"])
 def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, extra):
     page = opened(page_html(extra=extra))
@@ -544,7 +552,11 @@ def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, 
     "<select><option>10</option><option>25</option></select>",
     "<select><option>All loans</option><option>Loan *1111</option></select>",
     "<header><select><option>English</option><option>Spanish</option></select></header>",
-    "<nav><button aria-haspopup='listbox'>Accounts</button></nav>", "<button aria-haspopup='listbox'>Language</button>"])
+    "<nav><button aria-haspopup='listbox'>Accounts</button></nav>",
+    "<nav role='tablist'><a role='tab' href='#'>Move money</a><a role='tab' href='#'>Cards</a></nav>",
+    "<div role='tablist'><button role='tab'>Statements</button><button role='tab'>Tax forms</button></div>",
+    "<div role='tablist'><button role='tab'>Primary home</button></div>",
+    "<button aria-haspopup='listbox'>Language</button>"])
 def test_what_is_no_choice_of_a_loan(opened, extra):
     listed = site.collect_documents(opened(page_html(extra=extra)))
     assert len(listed) == 3 and not listed.unread
