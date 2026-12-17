@@ -1,51 +1,97 @@
-"""CHECK24's site, as far as this first shell knows it.
+"""CHECK24's Kundenbereich, its activities and each contract's documents.
 
 When the site changes, repair this file only.
 
-STATUS, NOT BUILT (#290). This is the shell a tester signs in with and
-Records in. It opens CHECK24's Kundenbereich in a browser profile of its
-own, the person signs in there themselves, and Record and Diagnose watch the
-tab they leave open. Which page lists documents, whether each contract has
-its own documents or one place holds them all, how an insurance, an energy
-and a mobile contract are told apart, and how a document's PDF arrives are
-not known, and nothing here guesses at them. Discover and every download
-raise NotBuilt, which says to Record one trip to a document, since a
-recording is what the real app is written from (docs/testing-a-provider.md).
+STATUS (#290). Built from one recording of a tester's own trip to two
+documents of one contract, and not yet run against the live site. Record
+keeps only the words on PaperPull's own list and writes any other as its
+shape, so several words of CHECK24's addresses are not known here, only how
+long they are. What the recording shows, and what this file holds to:
+  - The Kundenbereich's page of activities is /user/account/activities.html
+    on a check24.de host with a name of 13 letters, which is how long
+    kundenbereich is, the host the request names. It asks for
+    /??/api/activities on its own host, where ?? is a word of two letters
+    the recording does not name. The answer holds "activities", a list, each
+    with an id, a date, a product (key, label, productGroupKey) and a link,
+    whose own "link" is taken for the address of its page.
+  - One activity's details opened a page on another check24.de host, at
+    /??/<id>, again with a word of two letters. That page asked for its own
+    address with /documents on the end, answered as {success, data: [{type,
+    name, description, datetime_changed, download_url}]}, 11 of them.
+  - Pressing two of them opened a tab each, which downloaded a PDF from
+    /ajax/<7 letters>/document/<64 characters>/<32 characters>/<10 digits> on
+    the contract page's own host.
+  - So nothing is pressed. The activities page and then each activity's own
+    link is opened by its address, in a tab of the run's own, the answer each
+    page asks for itself is heard, and each document is asked for once at
+    the address its own row gives, with the signed-in window's cookies.
+What the recording does not show, and how each is handled:
+  - The two-letter words and the 7-letter one. An address is told by its
+    known words and its shape (ACTIVITIES_API_RE, CONTRACT_PATH_RE,
+    DOCUMENT_PATH_RE), never by a guess at the missing one.
+  - Other products. The recording opened one contract. An insurance, an
+    energy or a mobile contract may have another page. An activity whose page
+    does not ask for a documents list of the known kind is passed over,
+    counted by why, and the run ends as one whose list was not read whole.
+  - Whether the link in the list is the address the person's press opened. An
+    activity with no link, or with one that leads off check24.de or whose
+    words name an action, is passed over the same way.
+  - How a date is written in datetime_changed. 2026-03-31 and 31.03.2026 are
+    read, with or without a time. Otherwise the activity's own date stands.
+  - Whether a document's address lasts. Its last part is ten digits, as a
+    time is written, so an address read more than a few minutes ago is read
+    again from its contract before it is used, and so is a refused one, once.
+  - Whether the answer of activities is all of them. Nothing in it says how
+    many there are, and any part of it this file does not know makes the list
+    one that was not read whole.
 
-What this shell does know is how to tell a sign-in page, by the usual words
-of a sign-in address or a password field. The request names only the
-Kundenbereich's address, kundenbereich.check24.de, whose root shows a
-sign-in or the person's contracts alike and so says nothing by itself. It
-knows no shape of a signed-in page, so it never says a session is signed
-in. That waits for the recording.
+How documents are told apart. A document is known by a hash of its
+contract's host and id and its own row's type, name, description and
+datetime_changed, never by its address, which may be another on each visit.
+A row is only ever taken from the answer the contract's page asked for at
+its own address, and its PDF only from that page's own host. Two rows of a
+contract that are the same in all four, or any two rows that give one
+address, cannot be told apart, so neither is taken and they are counted.
 
 SAFETY. A portal of contracts, where a press can cancel a contract, switch a
 tariff or a provider, take out a new contract, change how one is paid, or
 report a claim.
-  Strictly READ-ONLY, and in this shell nothing is pressed at all. No
-  function here clicks, types, selects, submits a form or confirms a
-  dialog. The one navigation is opening the Kundenbereich, in a tab this
-  run opened itself, when no tab of the person's is on CHECK24's site. The
-  guard below is what Record marks each control a person pressed against,
-  and what the real build will hold every press to. Every host but
-  check24.de and its subdomains is refused.
+  Strictly READ-ONLY. No function here clicks, types, selects, submits a
+  form or confirms a dialog. The navigations are the Kundenbereich, the
+  activities page and an activity's own link, each in a tab this run opened
+  itself. While the list is read every page load of that tab, a redirect's
+  next step too, is held until its address is checked: https, check24.de or a
+  host under it, a plain GET, and no word of an action in it (_Tab). The
+  guard below is what Record marks each control a person pressed against.
+  What a page does inside itself is CHECK24's own traffic (SECURITY.md).
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 import re
+import time
+from collections import namedtuple
 from typing import List, Optional
+from urllib.parse import unquote, urlsplit
 
+from paperpull_core import delivery, intake, tabs
+from paperpull_core.closing_tabs import close_tab
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
+from paperpull_core.dates import checked
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.run_reporting import after_sign_in
+from paperpull_core.refused import list_again
 from paperpull_core.urls import is_safe_url as _host_allows
+from paperpull_core.urls import join as _join
+from paperpull_core.urls import sign_in_address
 
 log = logging.getLogger("check24_docs.site")
 
 # Every host this app will read from. Anything else is refused. The
-# Kundenbereich is on kundenbereich.check24.de, a subdomain, so it is in.
+# Kundenbereich is on kundenbereich.check24.de, a subdomain, and each product
+# keeps its contracts on a subdomain of its own, so they are in.
 ALLOWED_HOSTS = ("check24.de",)
 
 BASE = "https://www.check24.de"
@@ -54,43 +100,34 @@ URLS = {
     # login.bat opens this, the address the request names (#290).
     "login": "https://kundenbereich.check24.de/",
 }
-
-# Diagnose writes this down, so a survey file says it came from a shell.
-NOT_MAPPED = ("CHECK24 is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose.")
-
-
-def not_built_words() -> str:
-    """What Discover, Pilot, Run All and every download say instead of
-    guessing, in the words of where the run is. Plain words, no address,
-    nothing from a page."""
-    return (
-        "CHECK24 is not built yet, so this run lists and downloads "
-        "nothing. This first build opens the site for you to sign in, and "
-        f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
-        "and click your way to one document the way you always do, then stop "
-        "the recording. The recording.json it writes in this provider's "
-        "Diagnostics folder is what the real app is built from. Read it "
-        "through, then attach it to issue #290 on GitHub. Every run but the "
-        "sign-in, Record and the support report stops until it is built.")
+# The page that lists the activities. Not among URLS, whose pages the panel's
+# sign-in watch reads a sign-in by, since the Kundenbereich's root has not
+# been seen to lead here.
+ACTIVITIES_URL = "https://kundenbereich.check24.de/user/account/activities.html"
 
 
-# The words as a terminal reads them, for anything that wants them without
-# asking where the run is.
-NOT_BUILT = not_built_words()
+class ListStopped(RuntimeError):
+    """The list of activities, or a contract read again, could not be read."""
+
+    def __init__(self, message: str, *, guard: str = "contract_not_read_again"):
+        super().__init__(message)
+        # A diagnostic key supplied by the app at the point where it stops.
+        # Only the core's list_again raises this without one, for a contract
+        # read again that did not answer.
+        self.guard = guard
 
 
-class NotBuilt(RuntimeError):
-    """Asked for a list or a document this first build cannot read."""
+class DownloadStopped(RuntimeError):
+    """A document could not be asked for safely. Not a stop of the list: the
+    listing is left as it was, and the run stops with this reason."""
 
-    def __init__(self, what: str = ""):
-        super().__init__(not_built_words())
-        self.what = what
+    def __init__(self, message: str, *, guard: str = "guard_not_named"):
+        super().__init__(message)
+        self.guard = guard
 
 
-class SessionExpired(RuntimeError):
-    """CHECK24 answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+class SessionExpired(ListStopped):
+    """CHECK24 shows its sign-in page, or refuses as it would signed out."""
 
 
 def is_safe_url(url: str) -> bool:
@@ -297,70 +334,924 @@ def open_sign_in(page) -> bool:
         return False
 
 
-# -- what this first build cannot do yet ---------------------------------------
+# ---------------------------------------------------------------------------
+# The addresses the recording shows, by their known words and their shape.
+# ---------------------------------------------------------------------------
+# The one call the activities page's list comes from, on the page's own host.
+# The first part is a word of two letters in the recording, not known here.
+ACTIVITIES_API_RE = re.compile(r"/[A-Za-z]{2,20}/api/activities/?")
+# A contract's page, a word of two letters and an id of 18 letters and
+# digits in the recording. The id has to hold a digit, so a page with a
+# name is not taken for a contract.
+CONTRACT_PATH_RE = re.compile(r"/[A-Za-z]{2,20}/((?=[A-Za-z]*\d)[0-9A-Za-z]{8,64})/?")
+# A document's address, the word of 7 letters and the length of each part
+# loosened a little, the kind of character not.
+DOCUMENT_PATH_RE = re.compile(
+    r"/ajax/[A-Za-z]{2,30}/document/[0-9A-Za-z]{16,128}/[0-9A-Za-z]{8,128}/[0-9]{1,20}/?")
+# The fields of one document's row, all in the recording by name.
+ROW_KEYS = ("type", "name", "description", "datetime_changed", "download_url")
+
+# The words of an action in an address. An activity's link or a redirect that
+# holds one is never opened, since some sites act on an address alone. Whole
+# parts of the address, or their beginning, so a page about a switch of power
+# provider is refused here too, which only passes it over and counts it.
+_ACTION_STARTS = (
+    "kuendig", "kündig", "cancel", "storn", "widerruf", "wechsel", "abschliess", "abschließ",
+    "abschluss", "beantrag", "bestellen", "buchen", "bezahl", "zahlen", "checkout", "delet",
+    "loesch", "lösch", "remov", "logout", "logoff", "signout", "abmeld", "aender", "änder",
+    "bearbeit", "verlaenger", "verlänger", "renew", "switch", "submit", "confirm", "bestaetigen",
+    "bestätigen", "activat", "deactivat", "aktivier", "deaktivier", "subscrib", "unsubscrib",
+    "upgrade", "archiv", "revoke", "terminat")
+_ACTION_WORDS = frozenset(("pay", "payment", "edit", "update", "change", "buy", "book", "end",
+                           "close", "hide", "sign", "accept"))
+
+# The most activities one list may hold.
+MAX_ACTIVITIES = 400
+LOAD_MS = 30000
+# How long a page is given to ask for its own list and have it answered, and
+# how long one that does not look like a contract's is given to become one.
+ANSWER_MS = 15000
+OTHER_PAGE_MS = 5000
+STEP_MS = 250
+# A pause between two contracts.
+PAUSE_MS = 1000
+# A document's address read longer ago than this is read again first.
+FRESH_SECONDS = 240
+
+PDF_TYPES = ("application/pdf", "application/x-pdf")
+
+# One document this run's list holds: its address, the contract it is of and
+# when that was read.
+_Row = namedtuple("_Row", "address contract read_at")
+
+# This run's documents by id, or None when no list was read in this run.
+_ROWS: Optional[dict] = None
+# The link each contract read in this run was opened by and its activity's
+# own date, by the contract.
+_CONTRACTS: dict = {}
+# Documents refused one after another, each right after its list was read
+# again, with none taken between. At this many the run stops.
+REFUSED_IN_A_ROW = 3
+_refused_in_a_row = 0
+# Counts and fixed words about the last read, for Diagnose and a failure
+# file. Never a word of CHECK24's pages.
+_facts: dict = {}
+
+
+def reset() -> None:
+    """Everything this file keeps of an earlier read, forgotten, as in a
+    fresh process. A run starts from it, and so does each test."""
+    global _ROWS, _refused_in_a_row
+    _ROWS, _refused_in_a_row = None, 0
+    _CONTRACTS.clear()
+    _facts.clear()
+
+
+def _count(part: str, word: str, n: int = 1) -> None:
+    box = _facts.setdefault(part, {})
+    box[word] = box.get(word, 0) + n
+
+
+def _stop(message: str, guard: str) -> ListStopped:
+    return ListStopped(message, guard=guard)
+
+
+def _halt(message: str, guard: str) -> DownloadStopped:
+    return DownloadStopped(message, guard=guard)
+
+
+def facts() -> dict:
+    """What the last read and the downloads since came to, as counts and
+    this file's own words, for a failure file or Diagnose."""
+    return {k: (dict(v) if isinstance(v, dict) else list(v)) for k, v in _facts.items()}
+
+
+def list_is_whole() -> bool:
+    """Whether the last read of the list passed over nothing."""
+    return _ROWS is not None and not _facts.get("not_whole")
+
+
+def passed_over() -> dict:
+    """How many activities and documents the last read left, by what a
+    person is told of them."""
+    skipped = _facts.get("skipped", {})
+    rows = _facts.get("rows", {})
+    return {"activities": sum(skipped.values()),
+            "no_list": skipped.get("no_documents_asked", 0) + skipped.get("another_page", 0),
+            "sign_in": sum(skipped.get(k, 0) for k in _SIGN_IN + ("password_field",)),
+            "after_code": skipped.get("not_opened_after_code", 0)
+            + skipped.get("code_requested", 0),
+            "alike": rows.get("same_rows", 0) + rows.get("address_shared", 0),
+            "documents": sum(rows.get(k, 0) for k in _ROWS_LEFT)}
+
+
+# Why an activity was passed over that says the sign-in is at fault.
+_SIGN_IN = ("sign_in_page", "sent_to_a_sign_in", "documents_refused")
+# The counts of a contract's rows that were not taken.
+_ROWS_LEFT = ("not_readable", "no_name", "address_not_known", "no_date", "same_rows",
+              "address_shared")
+
+
+def _netloc(url: str) -> str:
+    try:
+        return (urlsplit(url or "").netloc or "").lower()
+    except ValueError:
+        return ""
+
+
+def _path(url: str) -> str:
+    try:
+        return urlsplit(url or "").path
+    except ValueError:
+        return ""
+
+
+def names_an_action(url: str) -> bool:
+    """Whether an address holds a word of an action, in its path, its query
+    or its fragment. One that cannot be read does."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return True
+    text = unquote(" ".join((parts.path, parts.query, parts.fragment)))
+    # changeTariff is two words, as change-tariff is.
+    text = re.sub(r"(?<=[a-zäöüß])(?=[A-ZÄÖÜ])", " ", text)
+    for word in re.split(r"[^0-9A-Za-zÄÖÜäöüß]+", text):
+        word = word.lower()
+        if word in _ACTION_WORDS or word.startswith(_ACTION_STARTS):
+            return True
+    return False
+
+
+def _refused_load(url: str, method: str = "GET") -> str:
+    """Why a page load is not let go, in this file's own words, or ""."""
+    if not is_safe_url(url):
+        # CHECK24's sign-in may be on another site than check24.de.
+        return "sent_to_a_sign_in" if sign_in_address(url) else "left_check24"
+    if (method or "GET").upper() != "GET":
+        return "not_a_plain_load"
+    if names_an_action(url):
+        return "names_an_action"
+    return ""
+
+
+def contract_of(url: str) -> str:
+    """The contract a page address is of, as its host and path, or "" for an
+    address that is not a contract's page."""
+    if not is_safe_url(url):
+        return ""
+    path = _path(url).rstrip("/")
+    return _netloc(url) + path if CONTRACT_PATH_RE.fullmatch(path) else ""
+
+
+def document_address(raw, contract: str) -> str:
+    """The address one row gives for its PDF, checked, or "" with why counted.
+    https, the contract page's own host exactly, the recorded path, and no
+    query or fragment."""
+    if not isinstance(raw, str) or not raw.strip():
+        _count("addresses", "missing")
+        return ""
+    address = _join("https://" + contract, raw.strip())
+    if not is_safe_url(address):
+        _count("addresses", "not_check24")
+        return ""
+    if _netloc(address) != contract.split("/", 1)[0]:
+        _count("addresses", "another_host")
+        return ""
+    if not DOCUMENT_PATH_RE.fullmatch(_path(address)):
+        _count("addresses", "another_path")
+        return ""
+    if "?" in address or "#" in address:
+        _count("addresses", "with_a_query")
+        return ""
+    return address
+
+
+# ---------------------------------------------------------------------------
+# The tab of the run's own that pages are opened in.
+# ---------------------------------------------------------------------------
+class _Tab:
+    """A tab of this run's own, whose page loads are each held until their
+    address is checked, and whose pages' own answers are heard.
+
+    The browser asks this before every page load of the tab, the first, each
+    redirect's next step, and any the page starts itself, and one that
+    _refused_load names is ended there, before it is asked for. The person's
+    own tabs are never loaded. Frames inside the page and its background
+    calls are the page's own and are not held."""
+
+    def __init__(self, page):
+        self._page = page
+        self.tab, self.refused = None, []
+        self._session, self._main, self._made = None, "", False
+        self._answers, self._finished = [], []
+
+    def __enter__(self):
+        if tabs.is_own(self._page):
+            self.tab = self._page
+        else:
+            self.tab = tabs.new_tab(self._page.context, background=True)
+            self._made = True
+        try:
+            self._session = self.tab.context.new_cdp_session(self.tab)
+            self._session.on("Fetch.requestPaused", self._held)
+            self._find_main()
+            self._session.send("Fetch.enable", {"patterns": [
+                {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]})
+            self.tab.on("response", self._heard)
+            self.tab.on("requestfinished", self._done)
+        except Exception:
+            self.__exit__()
+            raise _stop("A tab for CHECK24's pages could not be guarded, so nothing was "
+                        "opened in it.", "tab_not_checked") from None
+        return self
+
+    def __exit__(self, *exc):
+        for name, handler in (("response", self._heard), ("requestfinished", self._done)):
+            try:
+                self.tab.remove_listener(name, handler)
+            except Exception:
+                pass
+        if self._made and self.tab is not None:
+            close_tab(self.tab)
+        try:
+            if self._session is not None:
+                # A page still loading is ended while it is held.
+                self._session.send("Page.stopLoading")
+        except Exception:
+            pass
+        try:
+            if self._session is not None:
+                self._session.detach()      # which ends the holding as well
+        except Exception:
+            pass
+        return False
+
+    def _find_main(self) -> None:
+        self._main = self._session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+
+    def _held(self, event) -> None:
+        held = {"requestId": event["requestId"]}
+        why = ""
+        if event.get("frameId") == self._main:
+            request = event.get("request") or {}
+            why = _refused_load(request.get("url") or "", request.get("method") or "GET")
+        try:
+            if why:
+                self.refused.append(why)
+                self._session.send("Fetch.failRequest", {**held, "errorReason": "Aborted"})
+            else:
+                self._session.send("Fetch.continueRequest", held)
+        except Exception:
+            # Not let go, so the load never ends and the page is passed over.
+            log.info("a held page load could not be let go")
+
+    def _heard(self, response) -> None:
+        try:
+            if response.request.method.upper() == "GET" and is_safe_url(response.url or ""):
+                self._answers.append(response)
+                del self._answers[:-400]
+        except Exception:
+            pass
+
+    def _done(self, request) -> None:
+        self._finished.append(request)
+        del self._finished[:-800]
+
+    def url(self) -> str:
+        try:
+            return self.tab.url or ""
+        except Exception:
+            return ""
+
+    def open(self, address: str) -> str:
+        """Open one address. "" once the page is there, or why it is not."""
+        why = _refused_load(address)
+        if why:
+            return why
+        try:
+            # The page before is left first, so nothing it still asks for can
+            # be taken for an answer to this one.
+            self.tab.goto("about:blank", timeout=LOAD_MS)
+        except Exception:
+            return "load_failed"
+        del self.refused[:], self._answers[:], self._finished[:]
+        try:
+            self._find_main()
+            self.tab.goto(address, wait_until="domcontentloaded", timeout=LOAD_MS)
+        except Exception as e:
+            # A page that sends the tab on at once ends the first load with an
+            # error too, so where the tab is says whether it is there.
+            log.info("a page load ended early (%s)", type(e).__name__)
+        if self.refused:
+            return self.refused[0]
+        return "" if is_safe_url(self.url()) else "load_failed"
+
+    def answers(self, wanted) -> list:
+        """The finished answers whose address `wanted` takes."""
+        return [a for a in self._answers if wanted(a.url or "")
+                and any(r is a.request or r == a.request for r in self._finished)]
+
+    def wait_for(self, wanted, ms: int = 0) -> list:
+        """The answers `wanted` takes, waited for, then a moment more for a
+        second one. `wanted` is asked anew each time, since the tab may still
+        be sent on. A tab on a page that is no contract's is given less time."""
+        for step in range((ms or ANSWER_MS) // STEP_MS):
+            if self.refused:
+                return []
+            if self.answers(wanted):
+                self.tab.wait_for_timeout(2 * STEP_MS)
+                return self.answers(wanted)
+            if ms == 0 and step * STEP_MS >= OTHER_PAGE_MS and not contract_of(self.url()):
+                return []
+            self.tab.wait_for_timeout(STEP_MS)
+        return []
+
+    def json_answers(self) -> int:
+        """How many of the page's own answers were JSON, a count only."""
+        return sum(1 for a in self._answers if _kind(a) == "json")
+
+    def document_answers(self) -> int:
+        """How many of the page's own calls have a document's word in their
+        path, a count only."""
+        return sum(1 for a in self._answers if re.search(
+            r"dokument|document|unterlagen|postfach|rechnung|invoice", _path(a.url or ""), re.I))
+
+
+def _kind(response) -> str:
+    """The kind of an answer, in this file's own words."""
+    try:
+        kind = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    except Exception:
+        return "unreadable"
+    if kind in PDF_TYPES:
+        return "pdf"
+    if "json" in kind:
+        return "json"
+    if kind in ("text/html", "application/xhtml+xml"):
+        return "page"
+    if not kind or kind in ("application/octet-stream", "binary/octet-stream",
+                            "application/force-download", "application/download"):
+        return "generic"
+    return "other"
+
+
+def _shows_sign_in(tab: "_Tab") -> bool:
+    """Whether the run's tab is on a sign-in page, asked only once it did not
+    bring what it was opened for."""
+    return sign_in_address(tab.url()) or looks_signed_out(tab.tab)
+
+
+# ---------------------------------------------------------------------------
+# The activities, and each one's documents.
+# ---------------------------------------------------------------------------
+def _is_activities_call(url: str) -> bool:
+    return (is_safe_url(url) and _netloc(url) == _netloc(ACTIVITIES_URL)
+            and bool(ACTIVITIES_API_RE.fullmatch(_path(url))))
+
+
+def _read_activities(tab: "_Tab") -> list:
+    """The activities the Kundenbereich's own page asks for, or a stop."""
+    why = tab.open(ACTIVITIES_URL)
+    answers = [] if why else tab.wait_for(_is_activities_call, ANSWER_MS)
+    why = why or (tab.refused[0] if tab.refused else "")
+    if why in ("sent_to_a_sign_in", "left_check24"):
+        raise SessionExpired("CHECK24 sent its list of activities to another site, most likely "
+                             "its sign-in. Sign in again in the window and run again.",
+                             guard="activities_sent_elsewhere")
+    if why:
+        _count("opened", why)
+        raise _stop("CHECK24's list of activities did not open.", "activities_did_not_open")
+    if not answers:
+        if detect_security_challenge(tab.tab):
+            raise _stop("CHECK24 asks for a code or a check. Answer it yourself in the window, "
+                        "then run again.", "challenge_shown")
+        if _shows_sign_in(tab):
+            raise SessionExpired("CHECK24 shows its sign-in page. Sign in again in the window "
+                                 "and run again.", guard="activities_sign_in")
+        _facts["activities_page"] = {"json_answers": tab.json_answers()}
+        raise _stop("CHECK24's page of activities asked for no list this app knows.",
+                    "activities_not_answered")
+    answer = answers[-1]
+    if answer.status in (401, 403):
+        raise SessionExpired("CHECK24 refused its list of activities. Sign in again in the "
+                             "window and run again.", guard="activities_refused")
+    if answer.status == 429:
+        raise _stop("CHECK24 asked PaperPull to slow down. Run again later.", "rate_limit")
+    if answer.status != 200 or _kind(answer) != "json":
+        raise _stop("CHECK24's list of activities was not answered with a list.",
+                    "activities_not_a_list")
+    try:
+        body = intake.json_of(answer)
+    except Exception:
+        raise _stop("CHECK24's list of activities could not be read.",
+                    "activities_unreadable") from None
+    found = body.get("activities") if isinstance(body, dict) else None
+    if not isinstance(found, list):
+        raise _stop("CHECK24's list of activities has no shape this app reads.",
+                    "activities_shape_not_known")
+    _count("activities", "listed", len(found))
+    if len(found) > MAX_ACTIVITIES:
+        raise _stop("CHECK24 lists more activities than this app reads.", "too_many_activities")
+    # Beside them the recording shows one more list, of a key and a label
+    # each, the page's own filter by its look. Its name is not known. Any
+    # other part may be a count or a next page, so the list is not called
+    # whole with one, and nor is one asked for with a query.
+    for key, value in body.items():
+        if key == "activities":
+            continue
+        if not (isinstance(value, list) and all(
+                isinstance(v, dict) and set(v) <= {"key", "label"} for v in value)):
+            _count("activities", "fields_not_known")
+            _count("not_whole", "activities")
+    if urlsplit(answer.url or "").query:
+        _count("activities", "asked_with_a_query")
+        _count("not_whole", "activities")
+    return found
+
+
+# A product's kind for a failure file, in this file's own words and never
+# CHECK24's, by what its key, group or label holds.
+_PRODUCTS = (
+    ("insurance", r"versicherung|insurance|haftpflicht|hausrat|rechtsschutz|\bkfz|krankenkasse"),
+    ("energy", r"strom|\bgas|energ|power|oekostrom|heiz"),
+    ("mobile", r"handy|mobil|\bsim\b|phone"),
+    ("internet", r"internet|\bdsl|kabel|glasfaser|broadband"),
+    ("loan", r"kredit|loan|finanz|\bbau"),
+    ("bank", r"konto|\bbank|karte|tagesgeld|festgeld|depot"),
+    ("travel", r"reise|flug|hotel|urlaub|mietwagen|travel|flight|ferien"),
+    ("purchase", r"shopping|\bshop|kauf|bestell|produkt"),
+)
+
+
+def _product(activity: dict) -> str:
+    product = activity.get("product")
+    text = " ".join(str(product.get(k) or "") for k in ("key", "productGroupKey", "label")) \
+        if isinstance(product, dict) else str(product or "")
+    for word, pattern in _PRODUCTS:
+        if re.search(pattern, text, re.I):
+            return word
+    return "other"
+
+
+def _link_of(activity: dict) -> str:
+    """The address of an activity's own page, resolved and not yet checked,
+    or ""."""
+    link = activity.get("link")
+    link = link.get("link") if isinstance(link, dict) else link
+    if not isinstance(link, str) or not link.strip():
+        return ""
+    return _join(ACTIVITIES_URL, link.strip())
+
+
+_ISO_RE = re.compile(r"\s*(\d{4})-(\d{2})-(\d{2})(?!\d)")
+_GERMAN_RE = re.compile(r"\s*(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\d)")
+
+
+def _day(value) -> str:
+    """The day a date of CHECK24's begins with, or "". The two ways of
+    writing one that are read are counted by the caller's own words."""
+    if not isinstance(value, str):
+        return ""
+    found = _ISO_RE.match(value)
+    if found:
+        return checked("-".join(found.groups()), "")
+    found = _GERMAN_RE.match(value)
+    if found:
+        day, month, year = found.groups()
+        return checked("%s-%02d-%02d" % (year, int(month), int(day)), "")
+    return ""
+
+
+def _line(value, most: int = 200) -> str:
+    return re.sub(r"\s+", " ", value).strip()[:most] if isinstance(value, str) else ""
+
+
+def _account(activity: dict, contract: str) -> str:
+    """The name a contract's documents are filed under, its product's label
+    and the last four of its id, so two contracts of one product stay apart."""
+    product = activity.get("product")
+    label = _line(product.get("label"), 40) if isinstance(product, dict) else ""
+    return "%s %s" % (label or "Vertrag", contract.rsplit("/", 1)[-1][-4:].upper())
+
+
+def _document_id(contract: str, row: dict) -> str:
+    """What a document is known by, its contract and its own row, never its
+    address. Letters and digits of a hash, so nothing of CHECK24's shows."""
+    told = [contract] + [str(row.get(k) if row.get(k) is not None else "")
+                         for k in ROW_KEYS if k != "download_url"]
+    return hashlib.sha256("\x1f".join(told).encode("utf-8")).hexdigest()[:32]
+
+
+def _rows_of(body, contract: str, activity: dict) -> Optional[list]:
+    """The documents of one contract's answer, or None when the answer is not
+    the known kind. Each is (id, address, the document as it is listed)."""
+    if not isinstance(body, dict) or body.get("success") is not True or not isinstance(
+            body.get("data"), list):
+        return None
+    if set(body) - {"success", "data"}:
+        # A part this app does not know may be a next page.
+        _count("contracts", "with_fields_not_known")
+        _count("not_whole", "contracts")
+    out = []
+    for row in body["data"]:
+        _count("rows", "listed")
+        if not isinstance(row, dict) or "download_url" not in row:
+            _count("rows", "not_readable")
+            continue
+        title = _line(row.get("name")) or _line(row.get("description"))
+        if not title:
+            _count("rows", "no_name")
+            continue
+        address = document_address(row.get("download_url"), contract)
+        if not address:
+            _count("rows", "address_not_known")
+            continue
+        date = _day(row.get("datetime_changed"))
+        _count("dates", "from_the_document" if date else "document_date_not_read")
+        if not date:
+            date = _day(activity.get("date"))
+            _count("dates", "from_the_activity" if date else "activity_date_not_read")
+        if not date:
+            _count("rows", "no_date")
+            continue
+        out.append((_document_id(contract, row), address, {
+            "title": title, "date": date, "category": "", "account": _account(activity, contract),
+            "hints": [_line(row.get("description")), _line(row.get("type"))]}))
+    return out
+
+
+def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
+    """One activity's page opened and its documents read, as (why it was
+    passed over, its contract, its rows). `why` is "" when it was read."""
+    why = tab.open(link)
+    if why:
+        return why, "", []
+
+    def wanted(url):
+        # The answer to the page's own address with /documents on its end.
+        here = contract_of(tab.url())
+        return bool(here) and is_safe_url(url) and _netloc(url) + _path(url) == here + "/documents"
+    answers = tab.wait_for(wanted)
+    if tab.refused:
+        return tab.refused[0], "", []
+    contract = contract_of(tab.url())
+    if not answers:
+        if detect_security_challenge(tab.tab):
+            return "code_requested", "", []
+        if sign_in_address(tab.url()):
+            return "sign_in_page", "", []
+        if contract:
+            return "no_documents_asked", "", []
+        # A page may keep a sign-in form out of sight, so this is its own word
+        # and proves no sign-out.
+        return ("password_field" if looks_signed_out(tab.tab) else "another_page"), "", []
+    bodies = []
+    for answer in answers:
+        if answer.status == 429:
+            raise _stop("CHECK24 asked PaperPull to slow down. Run again later.",
+                        "rate_limit")
+        if answer.status in (401, 403):
+            return "documents_refused", "", []
+        if answer.status != 200:
+            return "documents_not_answered", "", []
+        if _kind(answer) != "json":
+            return "documents_not_json", "", []
+        try:
+            bodies.append(intake.json_of(answer))
+        except Exception:
+            return "documents_unreadable", "", []
+    if any(body != bodies[0] for body in bodies):
+        # The addresses may differ from one answer to the next, and which is
+        # the page's own is not known, so only the same rows count as one.
+        if len({repr(_without_addresses(body)) for body in bodies}) != 1:
+            return "documents_answered_twice", "", []
+    if not contract or contract_of(tab.url()) != contract:
+        return "page_moved", "", []
+    rows = _rows_of(bodies[-1], contract, activity)
+    if rows is None:
+        return "documents_shape_not_known", "", []
+    return "", contract, rows
+
+
+def _without_addresses(body):
+    if isinstance(body, dict) and isinstance(body.get("data"), list):
+        return [dict(row, download_url="") if isinstance(row, dict) else row
+                for row in body["data"]]
+    return body
+
+
+def _note_skipped(tab: "_Tab", activity, why: str, opened: bool) -> None:
+    """Why one activity was passed over, for the failure file, as this
+    file's own words and counts, enough to tell what its page was."""
+    _count("skipped", why)
+    _count("not_whole", "activities")
+    each = _facts.setdefault("each_skipped", [])
+    if len(each) >= 20:
+        return
+    note = {"product": _product(activity) if isinstance(activity, dict) else "other",
+            # A failure file keeps words with a space between and no other.
+            "why": why.replace("_", " ")}
+    if opened:
+        path = _path(tab.url())
+        note.update(json_answers=tab.json_answers(), document_answers=tab.document_answers(),
+                    path_fields=len([p for p in path.split("/") if p]),
+                    page_known=bool(contract_of(tab.url())))
+    each.append(note)
+
+
+def _keep_told_apart(found: list) -> list:
+    """The rows that can be told apart from every other: no other has the
+    same id, and no other gives the same address. The rest are counted."""
+    ids, addresses = {}, {}
+    for ident, address, _, _ in found:
+        ids[ident] = ids.get(ident, 0) + 1
+        addresses[address] = addresses.get(address, 0) + 1
+    kept = []
+    for row in found:
+        if ids[row[0]] > 1:
+            _count("rows", "same_rows")
+        elif addresses[row[1]] > 1:
+            _count("rows", "address_shared")
+        else:
+            kept.append(row)
+    return kept
+
+
+def list_documents(page) -> List[dict]:
+    """Every document of every activity's contract that can be read, or a
+    stop when the activities themselves cannot be. What was passed over is
+    counted, and list_is_whole says whether anything was."""
+    global _ROWS
+    reset()
+    if not tabs.is_own(page):
+        if not is_safe_url(page.url or ""):
+            raise _stop("Open CHECK24 in the signed-in window.", "outside_check24")
+        if detect_security_challenge(page):
+            raise _stop("CHECK24 asks for a code or a check. Answer it yourself in the window, "
+                        "then run again.", "challenge_shown")
+        if looks_signed_out(page):
+            raise SessionExpired("CHECK24 shows its sign-in page. Sign in again in the window "
+                                 "and run again.", guard="signed_out")
+    found, links, days, tried = [], {}, {}, {}
+    with _Tab(page) as tab:
+        activities = _read_activities(tab)
+        halted = False
+        for activity in activities:
+            if not isinstance(activity, dict):
+                _note_skipped(tab, activity, "not_readable", False)
+                continue
+            link = _link_of(activity)
+            if not link:
+                _note_skipped(tab, activity, "no_link", False)
+                continue
+            if link in links.values():
+                _count("contracts", "seen_again")
+                continue
+            if link in tried:
+                _note_skipped(tab, activity, tried[link], False)
+                continue
+            if halted:
+                _note_skipped(tab, activity, "not_opened_after_code", False)
+                continue
+            before = facts()
+            why, contract, rows = _read_contract(tab, activity, link)
+            if why:
+                tried[link] = why
+                _note_skipped(tab, activity, why, True)
+                # Another page could send another code, so no more are opened.
+                halted = why == "code_requested"
+            elif contract in links:
+                # Two activities of one contract. Its rows are in already.
+                _facts.clear()
+                _facts.update(before)
+                _count("contracts", "seen_again")
+            else:
+                links[contract], days[contract] = link, activity.get("date")
+                _count("contracts", "read")
+                _count("contracts_read_by_product", _product(activity))
+                if not rows:
+                    _count("contracts", "without_documents")
+                ident = contract.rsplit("/", 1)[-1]
+                extra = [v for v in activity.values() if isinstance(v, dict)]
+                _count("contracts", "named_by_the_activity" if ident == activity.get("id") or any(
+                    ident == e.get("orderId") for e in extra) else "not_named_by_the_activity")
+                read_at = time.monotonic()
+                found.extend((i, a, d, _Row(a, contract, read_at)) for i, a, d in rows)
+            tab.tab.wait_for_timeout(PAUSE_MS)
+    skipped = _facts.get("skipped", {})
+    if not links and skipped and set(skipped) <= set(_SIGN_IN):
+        # Every page asked for a sign-in, though the list did not.
+        raise SessionExpired("CHECK24 asks for a sign-in on each contract's page. Sign in again "
+                             "in the window, open one contract, then run again.",
+                             guard="contracts_sign_in")
+    kept = _keep_told_apart(found)
+    if any(_facts.get("rows", {}).get(k) for k in _ROWS_LEFT):
+        _count("not_whole", "documents")
+    _count("rows", "taken", len(kept))
+    _CONTRACTS.update({contract: (links[contract], days[contract]) for contract in links})
+    _ROWS = {ident: row for ident, _, _, row in kept}
+    return [dict(document, id=ident) for ident, _, document, _ in kept]
+
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """Every document the contracts list. Not built, so this refuses rather
-    than read a page it does not know."""
-    raise NotBuilt("the list of documents")
+    return [{"title": row["title"], "date": row["date"], "category": row["category"],
+             "account": row["account"], "hints": row["hints"], "document_id": row["id"]}
+            for row in list_documents(page) if keep is None or keep(row["date"])]
 
 
-def download_document(page, *args, **kwargs) -> bool:
-    """Save one document. Not built, so this refuses rather than press or
-    fetch anything."""
-    raise NotBuilt("a document's PDF")
+def shown() -> Optional[set]:
+    """The ids of the documents this run's list holds, or None when no list
+    was read in this run."""
+    return None if _ROWS is None else set(_ROWS)
+
+
+def _read_contract_again(page, contract: str) -> list:
+    """One contract's documents, read again, since a document's address may
+    not last. The activities are read first. They tell a session that ended
+    from one contract's own trouble, and give the contract's link as it is
+    now, since the one the recording shows carries an id of the session in
+    its query. The ids the contract holds now, or a stop. Rows of any other
+    contract are left as they are."""
+    link, day = _CONTRACTS.get(contract) or ("", "")
+    _count("downloads", "contract_read_again")
+    with _Tab(page) as tab:
+        # What was counted of the list stays as the list left it.
+        kept = facts()
+        try:
+            now = {_link_of(a) for a in _read_activities(tab) if isinstance(a, dict)}
+            same = {a for a in now if a.split("?", 1)[0] == link.split("?", 1)[0]}
+            if link not in same and len(same) == 1:
+                link, = same
+            why, now, rows = _read_contract(tab, {"date": day}, link)
+        finally:
+            _facts.clear()
+            _facts.update(kept)
+    if why in _SIGN_IN or why == "password_field":
+        _count("downloads", "contract_" + why)
+        raise SessionExpired("CHECK24 asks for a sign-in on a contract's page. Sign in again in "
+                             "the window and run again.", guard="contract_sign_in")
+    if why or now != contract:
+        _count("downloads", "contract_" + (why or "page_moved"))
+        raise _stop("A contract's page did not show its documents when it was opened again.",
+                    "contract_not_read_again")
+    read_at = time.monotonic()
+    for ident in [i for i, row in _ROWS.items() if row.contract == contract]:
+        _ROWS[ident] = _ROWS[ident]._replace(address="")
+    taken = {row.address for row in _ROWS.values()}
+    fresh = _keep_told_apart_quietly([r for r in rows if r[1] not in taken])
+    for ident, address, _ in fresh:
+        if ident in _ROWS:
+            _ROWS[ident] = _Row(address, contract, read_at)
+    return [ident for ident, _, _ in fresh]
+
+
+def _keep_told_apart_quietly(rows: list) -> list:
+    ids = [r[0] for r in rows]
+    addresses = [r[1] for r in rows]
+    return [r for r in rows if ids.count(r[0]) == 1 and addresses.count(r[1]) == 1]
+
+
+# What download_document gives for a document the list does not hold now.
+# After a list read whole it is gone. After one that was not it may be of a
+# contract that was passed over, so nothing is said of it.
+NOT_LISTED = "not listed"
+NOT_SHOWN = "not shown this time"
+
+
+def _fetch(page, address: str) -> Optional[bytes]:
+    """The bytes of the PDF at one checked address, asked for once with the
+    window's cookies, following no redirect. None when this document alone
+    could not be had. SessionExpired for an answer that a sign-in that ended
+    or an address that no longer holds would give."""
+    response = None
+    try:
+        response = page.context.request.get(address, max_redirects=0, timeout=60000)
+        status, kind = response.status, _kind(response)
+        if status == 429:
+            # CHECK24 asks for a pause, so no further document is asked.
+            raise _halt("CHECK24 asked PaperPull to slow down. Run again later.",
+                        "rate_limit")
+        if 300 <= status < 400 or status in (401, 403, 404, 410) or kind == "page":
+            _count("downloads", "answered_with_a_page" if kind == "page" and status == 200
+                   else "sent_elsewhere" if 300 <= status < 400
+                   else "not_there" if status in (404, 410) else "refused")
+            raise SessionExpired("CHECK24 did not give a document. Sign in again in the window "
+                                 "and run again.", guard="document_refused")
+        if status != 200:
+            _count("downloads", "another_status")
+            return None
+        if kind in ("json", "other"):
+            _count("downloads", "not_a_pdf")
+            return None
+        try:
+            data = intake.body(response)
+        except intake.TooLarge:
+            # Said by the core already. This document alone.
+            _count("downloads", "too_large")
+            return None
+        if not data.startswith(b"%PDF"):
+            _count("downloads", "not_a_pdf")
+            return None
+        if b"%%EOF" not in data.rstrip()[-2048:]:
+            _count("downloads", "truncated")
+            return None
+        _count("downloads", "whole_pdf")
+        return data
+    except (ListStopped, DownloadStopped):
+        raise
+    except Exception as e:
+        _count("downloads", "no_answer")
+        log.info("the document could not be asked for (%s)", type(e).__name__)
+        return None
+    finally:
+        if response is not None:
+            try:
+                response.dispose()
+            except Exception:
+                pass
+
+
+def download_document(page, title, date, path, *, occurrence=0, account="",
+                      document_id="", counts=True):
+    """The PDF of the one document whose id is `document_id`, asked for at the
+    address its own row gives and saved at `path`. Nothing is pressed. False
+    when this document alone could not be had, NOT_LISTED or NOT_SHOWN when
+    the list does not hold it, and a stop for anything that is not about this
+    document alone. One that failed on an earlier run does not count
+    (`counts`) toward the stop for documents refused one after another, so
+    that stop never falls on the same few run after run."""
+    global _refused_in_a_row
+    if not document_id:
+        raise _halt("No document id was recorded for this CHECK24 document.",
+                    "document_id_not_recorded")
+    if _ROWS is None:
+        # No list was read in this run, a Resume say, so one is read now.
+        list_documents(page)
+    row = _ROWS.get(document_id)
+    gone = NOT_LISTED if list_is_whole() else NOT_SHOWN
+    if row is None:
+        return gone
+    # A file is never written over. The caller names a path no file has.
+    if os.path.exists(path):
+        raise _halt("A file is already where the document would be saved.", "file_already_there")
+
+    data, refused = None, False
+    old = not row.address or time.monotonic() - row.read_at > FRESH_SECONDS
+    for fresh in ((True,) if old else (False, True)):
+        if fresh:
+            # Its address is old, or was refused. A sign-in that ended shows
+            # on the activities or on the contract's page, and stops the run.
+            list_again(lambda: _read_contract_again(page, row.contract), SessionExpired,
+                       ListStopped)
+            row = _ROWS[document_id]
+            if not row.address:
+                return gone
+        try:
+            data = _fetch(page, row.address)
+            break
+        except SessionExpired:
+            # Refused right after its list answered, it is this document's
+            # alone, until several are refused one after another.
+            refused = fresh
+    if refused:
+        _count("downloads", "refused_again_though_listed")
+        _refused_in_a_row += int(counts)
+        if _refused_in_a_row >= REFUSED_IN_A_ROW:
+            raise _halt("CHECK24 refused several documents one after another, so no more are "
+                        "asked for.", "documents_refused_in_a_row")
+    if data is None:
+        return False
+    _refused_in_a_row = 0
+    return delivery.place(data, path).ok
 
 
 # ---------------------------------------------------------------------------
 # Diagnose survey. Read-only and on the page the person left open. Nothing
-# is followed, pressed or downloaded, no screenshot is taken, and every word
-# goes through the redactor and then the word list that writes the file.
+# is followed, pressed or downloaded, no screenshot is taken, and nothing
+# of the page is written but counts and yes or no.
 # ---------------------------------------------------------------------------
 def _page_summary(page) -> dict:
-    out = {"url": "", "title": ""}
+    """The open page as counts and yes or no only. No address, title,
+    heading or control's words are read into it, shaped or not, so a name
+    on the page cannot reach a file a tester sends."""
+    out = {}
     try:
-        url = page.url or ""
-        out["on_site"] = is_safe_url(url)
-        # The path only. A query string or a fragment can carry a session
-        # or an account's id.
-        out["url"] = (redact(re.split(r"[?#]", url, maxsplit=1)[0]) if out["on_site"]
-                      else "(not on check24.de)")
+        out["on_site"] = is_safe_url(page.url or "")
     except Exception:
         out["on_site"] = False
     if not out["on_site"]:
         # Nothing is read off a page of another site.
         return out
     try:
-        out["title"] = redact(page.title() or "")
+        out["headings"] = page.locator("h1, h2, h3").count()
     except Exception:
         pass
-    try:
-        heads = page.locator("h1, h2, h3").all_inner_texts()
-        out["headings"] = [redact(h.strip())[:80] for h in heads if h.strip()][:30]
-    except Exception:
-        out["headings"] = []
-    controls = []
     for role in ("link", "button", "tab", "menuitem"):
         try:
-            loc = page.get_by_role(role)
-            for i in range(min(loc.count(), 80)):
-                el = loc.nth(i)
-                try:
-                    text = (el.inner_text(timeout=300) or "").strip()
-                except Exception:
-                    text = ""
-                if not text:
-                    try:
-                        text = (el.get_attribute("aria-label") or "").strip()
-                    except Exception:
-                        text = ""
-                if not text:
-                    continue
-                controls.append({"role": role, "text": redact(text)[:60],
-                                 "safe": is_safe_control(text)})
+            out[role + "s"] = page.get_by_role(role).count()
         except Exception:
             pass
-    out["controls"] = controls
     try:
         out["password_fields"] = page.locator("input[type='password']").count()
     except Exception:
@@ -371,7 +1262,7 @@ def _page_summary(page) -> dict:
 def survey(page, dwell_ms: int = 2000) -> dict:
     """What the page the person left open looks like, without following,
     pressing or downloading anything."""
-    report = {"pages": [], "responses": [], "mapped": False}
+    report = {"pages": [], "responses": [], "mapped": True}
     try:
         page.wait_for_timeout(dwell_ms)
     except Exception:

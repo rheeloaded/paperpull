@@ -24,9 +24,10 @@ DOCUMENT_INDEX_COLUMNS = [
 # The kinds the request lists (#290), contracts and their confirmations,
 # insurance policies, invoices, loan documents, and what the portal's own
 # mailbox may hold. Which kinds the Kundenbereich really sorts its documents
-# into waits on the recording. They are all here from the first build
-# because an install keeps the document_types it was set up with, and a kind
-# added later would be left out of every run. The core knows "Statement",
+# into is not known. The recording shows a type, a name and a description for
+# each, and no word of them. They are all here from the first build because
+# an install keeps the document_types it was set up with, and a kind added
+# later would be left out of every run. The core knows "Statement",
 # "Tax Document" and "Insurance Document". The folders carry German names,
 # as the other German apps' do.
 CONTRACT = "Contract Information"
