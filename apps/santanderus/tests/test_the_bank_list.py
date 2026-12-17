@@ -2225,7 +2225,7 @@ def test_a_row_an_early_version_wrote_down_with_no_status_is_read_again(opened, 
     assert len(pdfs(run)) == 4 and "(no status)" not in written(run) + written(run, "discovery.json")
 
 
-def test_a_row_with_no_status_is_kept_when_the_list_cannot_be_noted_as_not_whole(opened, run, monkeypatch):
+def test_a_row_with_no_status_stops_the_run_when_the_list_cannot_be_noted_as_not_whole(opened, run, monkeypatch):
     page = opened(with_blank("E-Statement"))
     assert run(page, "--discover") == 0
     known = json.loads(written(run, "discovery.json"))
@@ -2234,8 +2234,12 @@ def test_a_row_with_no_status_is_kept_when_the_list_cannot_be_noted_as_not_whole
     known[key] = dict(record, title="(no status)", category="Other Document")
     (run.out / "discovery.json").write_text(json.dumps(known), encoding="utf-8")
     monkeypatch.setattr(docs.listing, "_note", lambda app, whole, **more: False)
-    run(page, "--verify")
+    for mode in (["--resume"], ["--resume", "--type", "Statement"], ["--verify"]):
+        with pytest.raises(SystemExit) as stop:
+            run(page, *mode)
+        assert "could not write to its output folder" in str(stop.value.code)
     assert key in json.loads(written(run, "discovery.json"))
+    assert "by_hand" not in (written(run) if (run.out / "progress.json").exists() else "")
 
 
 @pytest.mark.parametrize("key, old", [("2026-12-01:(no status):Unnamed:900000004", True),
@@ -2291,6 +2295,15 @@ def test_a_list_whose_own_answer_is_an_error_is_not_a_missing_one(opened, run, c
     said = capsys.readouterr().out
     assert (says_to_take_out("mortgage") in said) is could
     assert ("could not be read" in said) is not could and len(pdfs(run)) == (2 if could else 0)
+
+
+def test_a_list_shown_beside_a_failed_request_for_it_is_not_read_whole(opened, run, capsys):
+    asked = "/api/v1/mortgages/1/statements"
+    page, at = two(opened, mortgage=page_html() + "<script>fetch('%s')</script>" % asked)
+    at[asked] = (503, "application/json", b"{}", {})
+    with pytest.raises(ListNotRead):
+        run(page, "--discover", pages=BOTH)
+    assert "could not be read" in capsys.readouterr().out and listing_note(run)["complete"] is False
 
 
 def test_a_prompt_beside_the_list_stops_before_it_is_read(opened, run, capsys):

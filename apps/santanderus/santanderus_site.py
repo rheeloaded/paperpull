@@ -918,9 +918,10 @@ def open_list(page, kind: str, again: bool = False) -> None:
     finally:
         page.remove_listener("response", on_response)
         page.remove_listener("requestfailed", on_failed)
-    if failed is None:
+    refused = any(status >= 400 for status in answers.values())
+    if failed is None and not refused:
         return
-    if failed or any(status >= 400 for status in answers.values()):
+    if failed or refused:
         raise ListStopped("The %s statements page opened and its list could not be read. Look at it "
                           "in the browser, then run this again." % FILED_UNDER[kind].lower(),
                           "the page could not be read")
