@@ -297,6 +297,12 @@ def test_a_pager_by_numbers_or_not_understood_is_not_called_whole(opened, pager,
     ("%s <b aria-current=page aria-label='Page 1 of 5'>1</b> <a href='#' title='Page 2 of 5'><i></i>&bull;</a> %s",
      False),
     ("%s <a href='#' aria-label='Go to page 2'>2</a> %s", False),
+    ("%s Page 1 of 2 %s", False),
+    ("%s Page <b>1</b> of <b>2</b> %s", False),
+    ("%s <span>1 / 2</span> %s", False),
+    ("%s <b aria-current=page aria-label='Page 1 of 2'>1</b> %s", False),
+    ("%s Page 2 of 2 %s", True),
+    ("%s <span>20 per page</span> <span>12/2026</span> %s", True),
     ("<a href='#' aria-label='Previous page'>&lt;</a> <a href='#' aria-label='Go to page 1'>1</a>"
      " <b aria-current=page>2 (current)</b> %s", True),
     ("%s %s", True),
@@ -1324,6 +1330,9 @@ def test_a_tab_on_santanders_other_host_is_asked_for_once(opened, tmp_path, monk
         def body(self):
             return pdf_of("0")
 
+        def dispose(self):
+            asked.append("let go")
+
     def get(client, url, guard, *, hops, timeout):
         asked.append((url, hops, guard("https://vendor.invalid/")))
         answer = Answer()
@@ -1344,7 +1353,7 @@ def test_a_tab_on_santanders_other_host_is_asked_for_once(opened, tmp_path, monk
             site.download_document(page, "DD Combined Statement", "2026-12-01", out,
                                    listed_account=ACCOUNT)
         assert not out.exists()
-    assert asked == [(address, 0, False)]
+    assert asked == [(address, 0, False), "let go"]
 
 
 def test_a_tab_of_another_site_is_refused_and_named(opened, tmp_path):
@@ -1499,6 +1508,65 @@ def test_a_statement_listed_twice_is_passed_over_until_it_is_one_again(opened, r
     assert clicks(page) == ["1"]            # the other is saved
     assert run(page, "--all", "--start-date", "2026-12-01") == 0
     assert clicks(page) == ["1", "0"]
+
+
+def straddling(n=22):
+    """The twentieth statement twice, the last of a page and the first of the next."""
+    rows = statements(n)
+    return [*rows[:20], *rows[19:]]
+
+
+def test_a_second_one_on_the_next_page_since_the_list_was_read_stops_a_resume(opened, run, capsys):
+    rows = statements(22)
+    when = site.parse_date(rows[19][2])
+    assert run(opened(bank_html(rows)), "--discover") == 0
+    page = opened(bank_html(straddling()))
+    with pytest.raises(ListNotRead):
+        run(page, "--resume", "--start-date", when, "--end-date", when)
+    assert clicks(page) == []
+    assert "Two statements have the same date, name and account" in capsys.readouterr().out
+    # With no other beside it, the first and the last of a page are saved.
+    page = opened(bank_html(rows))
+    assert run(page, "--all", "--start-date", when, "--end-date", when) == 0
+    assert clicks(page) == ["19"]
+
+
+@pytest.mark.parametrize("rows, pressed", [(straddling(), []), (statements(22), ["20"])])
+def test_a_second_one_on_the_page_before_is_seen_too(opened, tmp_path, rows, pressed):
+    page = opened(bank_html(rows))
+    assert site._turn(page, "next")
+    wanted = "DD Combined Statement", site.parse_date(rows[20][2]), tmp_path / "s.pdf"
+    if pressed:
+        assert site.download_document(page, *wanted, listed_account=ACCOUNT)
+    else:
+        with pytest.raises(site.ListStopped) as stop:
+            site.download_document(page, *wanted, listed_account=ACCOUNT)
+        assert stop.value.twice
+    assert clicks(page) == pressed
+
+
+def test_a_resume_is_not_complete_for_a_list_never_read(opened, run, capsys):
+    page = both(opened, **{"/statements-and-documents/statements": bank_html(statements(2))})
+    since = ("--start-date", "2026-11-01")
+    assert run(page, "--all", "--only", "bank", *since, pages=BOTH) == 0
+    with pytest.raises(ListNotRead):
+        run(page, "--resume", *since, pages=BOTH)
+    assert run(page, "--all", *since, pages=BOTH) == 0
+    assert run(page, "--resume", *since, pages=BOTH) == 0
+    assert "everything in scope is complete" in capsys.readouterr().out
+
+
+def test_a_resume_is_not_complete_for_a_list_added_to_the_config(opened, run, capsys):
+    page = both(opened, **{"/statements-and-documents/statements": bank_html(statements(2))})
+    assert run(page, "--all", pages=["bank"]) == 0
+    assert run(page, "--resume", pages=["bank"]) == 0
+    capsys.readouterr()
+    with pytest.raises(ListNotRead):
+        run(page, "--resume", pages=BOTH)
+    said = capsys.readouterr().out
+    assert "No run has read the list for mortgage yet" in said and "is complete" not in said
+    assert run(page, "--all", pages=BOTH) == 0
+    assert run(page, "--resume", pages=BOTH) == 0
 
 
 def test_only_reads_one_page(opened, run, capsys):

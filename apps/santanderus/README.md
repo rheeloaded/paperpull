@@ -64,7 +64,10 @@ numbered pages or page controls PaperPull does not know, when it has a filter
 that does not stand at All, and when the mortgage page has a control that
 chooses what it lists, one of several loans say. The mortgage documents are
 then left out, since a row does not say which loan it belongs to. `--only`
-reads one page, so it does not clear the note of an earlier run that stopped.
+reads one page, so it does not clear the note of an earlier run that stopped,
+and a Resume does not call the job complete while a list in the config has
+never been read. With a `default_start_date` set it cannot tell that of a list
+you added to the config later, so use Pilot or Run All then, not Resume.
 
 A statement found earlier and not saved yet is never forgotten. When the list
 no longer shows it, the run says how many are missing, saves the others and
@@ -73,7 +76,9 @@ over. That goes on for as long as the list does not show it, also when
 Santander has taken it away for good. When the list shows two statements that
 cannot be told apart, the run stops, and Resume passes over that one until a
 list read to its end shows it as one again. A Resume that passes over any says
-how many and does not call the job complete. A document that is not a
+how many and does not call the job complete. If Santander then takes away the
+one that was saved, the other is not saved, since it looks the same as the one
+PaperPull has, so download that one by hand. A document that is not a
 statement or a tax form is left for you to download by hand, and each run
 says so. Downloading may mark a document
 read at the bank.

@@ -383,7 +383,7 @@ _READ_JS = r"""(sel) => {
   const off = e => e.closest(':disabled, [aria-disabled=true], [class*=disabled i]') !== null;
   const cellsOf = r => [...r.querySelectorAll(sel.cell)].filter(c => c.closest(sel.row) === r);
   const out = {tables: [], more: false, older: false, turns: [], filtered: false,
-               picker: false, count: null, pages: [], page: null, miscount: false};
+               picker: false, count: null, pages: [], page: null, further: false, miscount: false};
   // A menu of the site's own, which says nothing of a list.
   const menu = e => e.closest('header, nav, footer, [role=banner], [role=navigation], ' +
                               '[role=contentinfo]') !== null;
@@ -494,6 +494,20 @@ _READ_JS = r"""(sel) => {
           '[class*=selected i]')].filter(e => shown(e) && !table.contains(e) && !e.contains(table) &&
           number(e) !== null && (pager(e) || top(e) >= foot - 2 && top(e) <= foot + 250))
         .map(number)[0] || null;
+      // "Page 1 of 2" or "1 / 2" in or below the pager, as text and not as a
+      // control's. How many rows show of how many is no count of pages.
+      const press = 'a, button, select, [role=button]';
+      out.further = [...document.querySelectorAll('body *')].some(e => {
+        if (table.contains(e) || e.contains(table) || !(pager(e) || !apart(e) && top(e) >= foot - 2 && top(e) <= foot + 250)
+            || !shown(e) || e.closest(press) && !e.hasAttribute('aria-current')) return false;
+        const own = [...e.childNodes].map(n => n.nodeType === 3 ? n.data :
+          n.nodeType === 1 && shown(n) && !n.matches(press) && !n.querySelector(press) ? words(n) : '').join(' ');
+        return [own, e.getAttribute('aria-label'), e.getAttribute('title')].some(t => {
+          const said = (t || '').replace(/\s+/g, ' '), of = /(?<!per )\bpage (\d{1,3}) ?(?:of|\/) ?(\d{1,3})\b/i.exec(said);
+          const m = of || /^\W*(\d{1,3}) ?(?:of|\/) ?(\d{1,3})\W*$/i.exec(said);
+          return !!m && +m[1] > 0 && +m[1] < +m[2] && (!!of || +m[1] === 1 || +m[1] !== list.length);
+        });
+      });
       // "21 - 40 of 60", only where it counts the rows this table shows.
       for (const m of words(document.body).matchAll(/\b(\d+)\s*(?:to|-|–)\s*(\d+)\s+of\s+(\d+)\b/gi))
         if (!out.count && +m[1] > 0 && +m[2] <= +m[3] && +m[2] - +m[1] + 1 === list.length)
@@ -981,6 +995,8 @@ def _pages_beyond(state) -> Optional[bool]:
     """Whether a pager gives a page after the one that shows, or None when it
     holds a control that is not understood, a number with no telling which
     page shows say. With no arrow back to press, the first page shows."""
+    if state["further"]:
+        return True
     numbers = [p["number"] for p in state["pages"] if p["number"] is not None]
     if state["page"]:
         if any(n > state["page"] for n in numbers):
@@ -1039,8 +1055,8 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
                                "leads to it, so the list is not read whole.",
                                "the count says there is another page")
         if beyond:
-            raise NotReadWhole("The statements list gives a further page by its number, which "
-                               "this app does not press, so the list is not read whole.",
+            raise NotReadWhole("The statements list gives a further page by its number, and no "
+                               "arrow leads to it, so the list is not read whole.",
                                "the pages go on after this one")
         if len(these) == 1 or count and way == "next":
             return False        # turned off or counted, so the list ends here
@@ -1117,6 +1133,24 @@ def _find(page, wanted: dict) -> None:
         if wanted["document_id"]:
             break
     raise ListStopped("The statement is no longer in the list as it was read.")
+
+
+def _stop_for_a_twin(page, wanted: dict) -> None:
+    """Stop when the next page or the one before shows the statement too, as
+    one that came to the list since it was read can. Statements of one date
+    stand together, so a page is turned only where the last or the first row
+    has its date, and only by an arrow that can be pressed."""
+    for way, back in (("next", "prev"), ("prev", "next")):
+        found, state = _documents(page)
+        if (wanted["document_id"] or found[-1 if way == "next" else 0][1]["date"] != wanted["date"]
+                or [arrow["off"] for arrow in _arrows(state, way)] != [False]
+                or not _turn(page, way, sure=False)):
+            continue
+        if any(doc == wanted for _, doc in _documents(page)[0]):
+            raise ListStopped("Two statements have the same date, name and account.",
+                              "a statement shows on two pages", [wanted])
+        if not _turn(page, back, sure=False):
+            raise ListStopped("The statements list did not turn back to its page.")
 
 
 def leaves_alone(title: str) -> bool:
@@ -1228,10 +1262,13 @@ def from_santander(url) -> bool:
     return is_safe_url(url)
 
 
-def _link_of(page, wanted: dict) -> Optional[_Held]:
+def _link_of(page, wanted: dict, first: bool = True) -> Optional[_Held]:
     """The one control of one document on the page that shows, every check
-    made, or None when it is turned off."""
+    made, or None when it is turned off. Only the `first` look at it turns to
+    the pages beside it."""
     _find(page, wanted)
+    if first:
+        _stop_for_a_twin(page, wanted)
     if not is_safe_control(wanted["title"]):
         raise ListStopped("The statement's row does not read like a statement.")
     # The row is found by what it says in the same look its control is taken
@@ -1305,7 +1342,10 @@ def _ask(page, held: dict):
             return b"", 0
         answer = redirects.get(page.context.request, held["url"], is_safe_url, hops=0,
                                timeout=30000)
-        return intake.body(answer), int(answer.status)
+        try:
+            return intake.body(answer), int(answer.status)
+        finally:
+            answer.dispose()        # or the browser keeps every PDF
     except intake.TooLarge:
         raise
     except Exception as e:
@@ -1693,7 +1733,7 @@ def download_document(page, title, date, path, *, document_id="", listed_account
     def find():
         nonlocal own
         own.let_go()
-        again = _link_of(page, wanted)
+        again = _link_of(page, wanted, first=False)
         if again is None:
             return None
         own = again
