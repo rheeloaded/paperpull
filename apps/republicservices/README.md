@@ -40,7 +40,8 @@ written another way. Its name has to be digits, _ and - alone before .pdf,
 with the invoice number whole in it once, with its dash or as its thirteen
 digits. The folders may hold nothing like an invoice number, nor the address
 another listed invoice's, and a name the storage gives the download has to
-keep the same rule if it holds as many digits as an invoice number has. A
+keep the same rule if it holds as many digits as an invoice number has, and
+may not call it a credit, a reversal or the like. A
 letter can mark a reversal or a credit, so a file name with one, or such a
 download name with one, is left alone and the run stops. The viewer's frames inside the tab are not where the tab went,
 so only the tab's own address is weighed. The tab is closed

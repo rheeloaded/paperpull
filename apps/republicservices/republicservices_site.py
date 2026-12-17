@@ -368,27 +368,35 @@ def _number_in_name(name: str, number: str) -> dict:
 
 def _names_invoice(name: str, number: str) -> bool:
     """Whether a file name is digits, _ and - alone and holds the invoice's
-    number whole and once, and nothing else shaped like one."""
+    number whole and once, and no other group of digits long enough to hold
+    one."""
     held = _number_in_name(name, number)
     return (bool(re.fullmatch(r"[0-9_-]+\.pdf", name))
             and (held["whole"] or held["with_separator"])
-            and _invoice_numbers(name) == [_digits(number)])
+            and _invoice_numbers(name) == [_digits(number)]
+            and all(len(g) < len(_digits(number)) or g == _digits(number)
+                    for g in re.findall(r"[0-9]+", name)))
 
 
 _DISPOSITION_RE = re.compile(
     r"""\s*(?:attachment|inline)(?:\s*;\s*(?:filename\s*=\s*(?:"[0-9_-]+\.pdf"|[0-9_-]+\.pdf)"""
     r"""|filename\*\s*=\s*utf-8''[0-9_-]+\.pdf)){1,2}\s*""")
+# A word for a document that is not the invoice.
+_ANOTHER_KIND_RE = re.compile(r"credit|memo|revers|adjust|void|cancel|correct|refund")
 
 
 def _refused_download_name(value: str, number: str) -> bool:
     """Whether a Content-Disposition may name another document. One with
     fewer digits than an invoice's number has cannot hold one and is fine,
     unless it holds an encoded word ("=?") or a percent sign once decoded,
-    which could hide one. Any other must be, as a whole, attachment or
-    inline and file names that each name this invoice (_names_invoice). The
-    value is weighed here and goes nowhere else."""
+    which could hide one, or a word for another kind of document. Any other
+    must be, as a whole, attachment or inline and file names that each name
+    this invoice (_names_invoice). The value is weighed here and goes nowhere
+    else."""
     value = unquote(value).lower()
-    return "=?" in value or "%" in value or len(_digits(value)) >= len(_digits(number)) and not (
+    if "=?" in value or "%" in value or _ANOTHER_KIND_RE.search(value):
+        return True
+    return len(_digits(value)) >= len(_digits(number)) and not (
         _DISPOSITION_RE.fullmatch(value)
         and all(_names_invoice(n, number) for n in re.findall(r"[0-9_-]+\.pdf", value)))
 
@@ -412,10 +420,10 @@ def _holds_a_listed(url, others) -> bool:
 # The four folders recorded, /pdfs/<year>/<Month name>/<batch>/, where the
 # first word and the month may be written otherwise and the batch folder keeps
 # its recorded shape. Another folder could be one of credits or reversals.
-NAMED_FOLDERS_RE = re.compile(
+BATCH_FOLDER = r"[0-9]{4}_[A-Za-z]_[A-Za-z][0-9]{11}_pdf_images[0-9]{4}"
+NAMED_FOLDERS_RE = re.compile((
     r"/(?i:pdfs?|invoices?)/20[0-9]{2}/(?:(?i:%s|%s|sept)|0?[1-9]|1[0-2])/"
-    r"[0-9]+(?:_[A-Za-z0-9]+)*_pdf_images[0-9]*"
-    % ("|".join(_MONTH_NAMES), "|".join(m[:3] for m in _MONTH_NAMES)))
+    + BATCH_FOLDER) % ("|".join(_MONTH_NAMES), "|".join(m[:3] for m in _MONTH_NAMES)))
 
 
 def _named_pdf_url(url, number: str, others=(), given=()) -> bool:
@@ -1019,7 +1027,7 @@ def _folder_shape(text: str) -> dict:
              ("month name", "|".join(_MONTH_NAMES)),
              ("month in three letters", "(?i:%s)" % "|".join(m[:3] for m in _MONTH_NAMES)),
              ("month number", r"0?[1-9]|1[0-2]"), ("number", r"[0-9]+"),
-             ("recorded shape", r"[0-9]+(?:_[A-Za-z0-9]+)*_pdf_images[0-9]*"),
+             ("recorded shape", BATCH_FOLDER),
              ("letters", r"[A-Za-z]+"), ("empty", r""))
     return {"kind": next((k for k, rx in kinds if re.fullmatch(rx, text)), "other"),
             "length": len(text), "numbers": len(re.findall(r"[0-9]", text)),

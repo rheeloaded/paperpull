@@ -1301,7 +1301,7 @@ def _refused(payment_press, url=None, *args, **kw):
 @pytest.mark.parametrize("url", [
     named_pdf(), named_pdf("%s.pdf" % DIGITS), named_pdf("%s.pdf" % ONE),
     named_pdf("301234567890-%s-20260315.pdf" % ONE), named_pdf(folder="PDFs/2026/march/" + BATCH),
-    named_pdf(folder="invoices/2026/03/1_pdf_images"),
+    named_pdf(folder="invoices/2026/03/" + BATCH),
 ])
 def test_a_file_name_that_holds_the_number_decides_after_the_whole_wait(payment_press, url):
     press, client, pdf = payment_press
@@ -1355,6 +1355,12 @@ def test_a_second_invoice_number_in_the_file_name_is_refused_listed_or_not(payme
     assert facts["invoice_numbers_in_name"] == 2
 
 
+def test_a_longer_number_beside_the_invoices_own_is_refused(payment_press):
+    """A padded number of an invoice the page no longer lists, say."""
+    name = "000%s_%s.pdf" % (UNLISTED.replace("-", ""), DIGITS)
+    assert _refused(payment_press, named_pdf(name))["invoice_number_in_name"]["whole"] is True
+
+
 @pytest.mark.parametrize("folder", [
     "docs/%s-R" % ONE, "docs/%s" % ONE, "docs/%s" % DIGITS, "docs/%s/f" % UNLISTED,
     "docs/x%s/f" % UNLISTED.replace("-", "")])
@@ -1363,7 +1369,7 @@ def test_an_invoice_number_in_a_folder_is_refused_this_one_too(payment_press, fo
 
 
 @pytest.mark.parametrize("folder", [
-    "credit-memos", "docs/2026/03/" + BATCH, "credits/2026/Mar/" + BATCH,
+    "credit-memos", "pdfs/2026/03/2026_credit_memos_pdf_images2026", "docs/2026/03/" + BATCH, "credits/2026/Mar/" + BATCH,
     "pdfs/2026/Mar/credit-memos", "pdfs/2026/Mar/reversals/" + BATCH, "pdfs/2026/Mar",
     "pdfs/2026/13/" + BATCH, "pdfs/0412/03/" + BATCH, "pdfs/2026/Mar/%s-R" % BATCH,
     "archive/%s" % UNLISTED.replace("-", "/"), "docs/%s-R" % ONE.replace("-", "/"),
@@ -1414,6 +1420,8 @@ OTHER_NAMES = [
         (UNLISTED.replace("-", "")[7:10], UNLISTED.replace("-", "")[10:]))),
     # A percent sign of the name's own, which a second decoding would eat digits with.
     "attachment; filename*=UTF-8''Credit_%%25%s.pdf" % UNLISTED,
+    # Another kind of document, with no number at all.
+    'inline; filename="Credit_Memo.pdf"', "attachment; filename=Reversal_0320.pdf",
     # An encoded word, whatever it holds.
     'attachment; filename="=?utf-8?B?MDQxMi0wMDEyMzQ1NjctUsOpdmlzaW9uLnBkZg==?="',
 ]
