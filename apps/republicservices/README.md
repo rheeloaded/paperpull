@@ -27,21 +27,20 @@ recording hid, and will be pinned once a run on an account shows it. That
 the digits in the file name are the invoice number is read from the
 recording's shape too, and the first Pilot confirms it. It makes no
 difference whether your browser downloads PDFs or shows them in its own
-PDF viewer. An address in another folder of such storage is taken in two
-cases. In the first, the file name holds only digits, _ and - before its
-.pdf, with the invoice number whole in it once, with its dash or as its
-thirteen digits alone, and no other invoice's number is in the address. A
-letter anywhere in the name can mark a reversal or a credit, so such a name
-is refused. The storage can also give the download a name of its own, and
-one with another invoice's number, or with a letter beside this one's, is
-refused too. If the press was heard to ask Republic's payment service, its
-answer is waited for. When the answer names another invoice, cannot be read
-or does not come, only the second case is left. In the second, Republic's own payment service
-names both the invoice and that exact address. PaperPull takes the PDF from
-the browser's copy, or when the browser holds none it can read, asks that
-one address once more without following a redirect and keeps only a body
-that starts as a PDF (the saved file is checked again when it is
-delivered). The viewer's frames inside the tab are not where the tab went,
+PDF viewer. When the file name does not carry the invoice number and
+Republic's own payment service names both the invoice and that exact
+address, PaperPull takes the PDF from the browser's copy, or when the
+browser holds none it can read, asks that one address once more without
+following a redirect and keeps only a body that starts as a PDF (the
+saved file is checked again when it is delivered). When ten seconds pass
+and the payment service was neither asked nor answered at all, the file
+name decides as a last resort, in whatever folder it is. It has to be
+digits, _ and - alone before its .pdf, with the invoice number whole in it
+once, with its dash or as its thirteen digits. No folder may hold anything
+like an invoice number, nor the address another listed invoice's, and a
+name the storage gives the download has to keep the same rule if it holds
+an invoice number. A letter can mark a reversal or a credit, so a name with
+one is left alone and the run stops. The viewer's frames inside the tab are not where the tab went,
 so only the tab's own address is weighed. The tab is closed
 again, and a download the browser starts with it is canceled. The file the
 browser wrote for it in PaperPull's own download folder is deleted, whether
@@ -119,16 +118,15 @@ container and start, change or stop service. The one control PaperPull
 ever presses is an invoice's own link, whose words must be exactly that
 invoice's number. Nothing is typed, chosen or submitted. Pages are read
 only on `republicservices.com`, and a PDF is taken only from an Amazon S3
-address the tab opened by the press went to. That address has the recorded
-shape and names its invoice, or its file name is digits, _ and - alone
-with that invoice's number whole in it and nothing names another document,
-or Republic's own
-payment service, answering that press, names both that invoice (as shown on
-the page, or its digits alone) and that exact address. No address is
-taken on its file name alone when the payment service names another invoice
-for the press.
-PaperPull cannot tell by itself that the storage belongs to Republic
-Services. It knows it by its shape and by the press that led there. The one
+address of the recorded shape that names its invoice. Two exceptions. When
+the file name does not carry the invoice number, an address is taken only if
+Republic's own payment service, answering that press, names both that
+invoice (as shown on the page, or its digits alone) and that exact address,
+and the tab opened by the press went there. When that service was neither
+asked nor answered, an address is taken only if its file name is digits, _
+and - alone and holds that invoice's number, as told above. That service,
+or the press that led there, is trusted for the address: PaperPull cannot
+tell by itself that the storage belongs to Republic Services. The one
 request PaperPull then makes to that address
 follows no redirect and carries none of your Republic Services cookies. Login
 opens the site in a tab of its own only when no tab of yours is on it, and

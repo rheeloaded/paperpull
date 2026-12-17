@@ -479,40 +479,25 @@ def test_an_unvouched_unfamiliar_pdf_is_never_asked_again(tab):
     assert "vouched_ask" not in tab.state
 
 
-def test_a_pdf_in_another_folder_whose_name_holds_the_number_is_taken(tab, tmp_path):
-    # #286 (0.79.0): no payment request, a folder the recording never
-    # showed, and the pressed invoice's number whole in the file name.
-    number = ROWS[1][0]
-    url = ("https://%s/docs/2026/03/f/301234567890_%s_20260315.pdf?X-Amz-Signature=0a"
-           % (BUCKET_HOST, number.replace("-", "")))
-    tab.load(page_html(opens={number: url}))
-    data = site.take_invoice(tab, number, "2026-02-15", staged=True)
-    _delivered(data, tmp_path, number)
-    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
-
-
-@pytest.mark.parametrize("names,reason", [
-    (ROWS[1][0], None), (ROWS[0][0], "the payment answer names another invoice"),
-    (None, "the payment answer did not finish")])
-def test_a_named_pdf_waits_for_the_payment_answer_the_press_asked_for(
-        tab, tmp_path, monkeypatch, names, reason):
-    import json
-    monkeypatch.setattr(site, "PAYMENT_FINISH_WAIT_MS", 4000)
+@pytest.mark.parametrize("payment", [False, "early"])
+def test_a_file_name_decides_only_when_the_payment_service_is_silent(
+        tab, tmp_path, monkeypatch, payment):
+    # #286 (0.79.0): a folder the recording never showed, and the pressed
+    # invoice's number whole in the file name.
+    monkeypatch.setattr(site, "PAYMENT_FINISH_WAIT_MS", 1500)
     number = ROWS[1][0]
     url = ("https://%s/docs/2026/03/f/301234567890_%s_20260315.pdf?X-Amz-Signature=0a"
            % (BUCKET_HOST, number.replace("-", "")))
     tab.state["payment"] = "held"
-    tab.state["payment_body"] = json.dumps({"data": {"invoiceNumber": names, "url": UNFAMILIAR}})
-    tab.load(page_html(payment="early", opens={number: url}))
-    if names:
-        _release_after(tab, 3000)
-    if reason is None:
-        _delivered(site.take_invoice(tab, number, "2026-02-15", staged=True), tmp_path, number)
-    else:
+    tab.load(page_html(payment=payment, opens={number: url}))
+    if payment:
+        # Asked, and never answered.
         with pytest.raises(pressing.Stop) as stop:
             site.take_invoice(tab, number, "2026-02-15", staged=True)
-        assert stop.value.reason == reason
-        assert stop.value.facts["payment_requests"]["seen"] == 1
+        assert stop.value.reason == "the tab is not at a known pdf address"
+        assert stop.value.facts["payment_seen"] == 1
+    else:
+        _delivered(site.take_invoice(tab, number, "2026-02-15", staged=True), tmp_path, number)
     assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
 
 
