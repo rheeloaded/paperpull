@@ -512,24 +512,21 @@ def test_nothing_looks_for_a_field_once_the_recording_is_over(context):
     assert page.evaluate("window.walks") == 0
 
 
-def test_a_later_recording_of_the_same_document_hears_it_again(tmp_path, bodies_read):
+def test_a_later_recording_of_the_same_document_hears_it_again(tmp_path_factory, bodies_read):
     """As it is done, each one attached to the same open browser anew."""
-    import socket
+    from paperpull_core import browser as browser_launcher, testkit
     pw = pytest.importorskip("playwright.sync_api")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    with pw.sync_playwright() as driver:
-        try:
-            own = driver.chromium.launch_persistent_context(
-                str(tmp_path), headless=True, args=["--remote-debugging-port=%d" % port])
-        except Exception as e:
-            pytest.skip("no browser to drive: %s" % e)
-        own.route("**/*", _route)
-        own.pages[0].goto(HOST + "/docs")
+    found = browser_launcher.browser_candidates(mode=browser_launcher.BUNDLED)
+    if not found:
+        pytest.skip("no browser to drive")
+    with testkit.drawn_browser(found[0][1], lambda: tmp_path_factory.mktemp("profile"),
+                               only_tab=True) as url, pw.sync_playwright() as driver:
         for turn in range(2):
-            browser = driver.chromium.connect_over_cdp("http://127.0.0.1:%d" % port)
+            browser = driver.chromium.connect_over_cdp(url)
             page = browser.contexts[0].pages[0]
+            page.context.route("**/*", _route)
+            if not turn:
+                page.goto(HOST + "/docs")
             rec = recorder.Recorder(page, provider="Testco", is_safe_url=lambda u: True)
             rec.start()
             page.click("#list")
@@ -541,7 +538,6 @@ def test_a_later_recording_of_the_same_document_hears_it_again(tmp_path, bodies_
             assert [s["action"] for s in report["steps"]] == ["click"], turn
             assert bool(report["dropped"].get("sign_in_seen")) is bool(turn)
             browser.close()
-        own.close()
 
 
 def test_a_request_sent_before_the_recording_is_not_called_a_sign_in(context):
