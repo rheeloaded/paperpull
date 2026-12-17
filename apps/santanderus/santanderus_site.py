@@ -546,7 +546,7 @@ _READ_JS = r"""(sel) => {
       return (on || e.hasAttribute('aria-pressed')) && !/^\s*all\b/i.test(words(e) || called(e)) &&
         names(words(e) || called(e));
     if (role === 'checkbox' || type === 'checkbox') return !on && names(words(e) || called(e));
-    const text = words(e) || (e.localName === 'input' && type !== 'password' ? e.value : '') || '';
+    const text = words(e) || (e.localName === 'input' && /^(text|search)?$/.test(type || '') ? e.value : '') || '';
     if (/\ball\b/i.test(text) || /^\d{1,3}$/.test(text)) return false;
     return menu(e) ? DIGITS.test(text) : [text, called(e)].some(t => names(t) || TIME.test(t));
   });

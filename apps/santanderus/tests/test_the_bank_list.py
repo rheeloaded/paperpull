@@ -787,6 +787,18 @@ def test_two_records_that_swap_keys_are_both_kept(monkeypatch):
     assert {k: r["listed_account"] for k, r in records.items()} == {"b": "a", "a": "b"}
 
 
+def test_a_record_that_has_to_stay_is_not_replaced_by_the_next_one(monkeypatch):
+    """The third goes to the second's key, which the first keeps it from leaving."""
+    other = {"first": "elsewhere", "second": "a", "third": "b"}
+    monkeypatch.setattr(docs.Document, "key", property(lambda d: other[d.listed_account]))
+    monkeypatch.setattr(docs.Document, "old_keys", property(
+        lambda d: {"second": {"b"}, "third": {"c"}}.get(d.listed_account, set())))
+    records = {"c": saved("third"), "b": saved("second"), "a": saved("first")}
+    docs.move_cut_keys(records)
+    assert {k: r["listed_account"] for k, r in records.items()} == {
+        "a": "first", "b": "second", "c": "third"}
+
+
 def test_a_record_another_one_stands_in_the_way_of_stays_where_it_is():
     new = docs.Document.from_dict(saved("A/B")).key
     records = {"2026-12-01:T:AB:": saved("A/B"), new: saved("something else")}
