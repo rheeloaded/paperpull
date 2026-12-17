@@ -272,3 +272,218 @@ def test_every_guard_reaches_the_failure_file_as_written(guard):
     kept = words.shape_tree(failure._only_safe({guard: True}),
                             words.words_for("norisbank"))
     assert kept == {guard: True}
+
+
+# -- the run opens the mailbox itself, and the account in paths (#294) -------
+
+SPA = """
+<meta charset="utf-8">
+<script>
+window.opened = [];
+function rows(count) {
+  for (let i = document.querySelectorAll('cirrus-file-row').length; i < count; i++) {
+    const unread = i === 0;
+    document.body.insertAdjacentHTML('beforeend',
+      '<cirrus-file-row><db-list-row onclick="window.opened.push(' + i + ')">' +
+      '<div class="file-row__title" data-test="name">Kontoauszug ' + i + '</div>' +
+      '<div data-test="date">01.11.2026</div>' +
+      (unread ? '<div data-test="unreadBadge">Ungelesen</div>' : '') +
+      '</db-list-row></cirrus-file-row>');
+  }
+}
+function route() {
+  if (!location.hash.startsWith('#/messages/postbox/dashboard')) return;
+  setTimeout(() => rows(1), 300);
+  setTimeout(() => rows(3), 800);
+}
+window.addEventListener('hashchange', route);
+route();
+</script>
+"""
+
+
+def _spa_page(playwright, start):
+    browser = playwright.chromium.launch(args=[
+        "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",
+    ])
+    page = browser.new_page()
+    page.route("**/*", lambda route: route.fulfill(
+        content_type="text/html; charset=utf-8", body=SPA))
+    page.goto(site.BASE + start)
+    return browser, page
+
+
+@pytest.mark.parametrize("start", ["/#/overview", "/olb/start#/overview"])
+def test_a_tab_on_the_site_is_sent_to_the_mailbox_and_its_rows_are_waited_for(start):
+    with sync_playwright() as playwright:
+        browser, page = _spa_page(playwright, start)
+        try:
+            site.open_postbox(page)
+            assert site.is_postbox(page)
+            # The rows come in two steps and the list is read only when still.
+            assert len(site.list_documents(page)) == 3
+            # Nothing was pressed, and the unread row was not opened.
+            assert page.evaluate("window.opened") == []
+        finally:
+            browser.close()
+
+
+def test_a_tab_already_on_the_mailbox_is_not_sent_again():
+    page = Mock(url=site.BASE + "/#" + site.POSTBOX + "x")
+    site.open_postbox(page)
+    page.goto.assert_not_called()
+
+
+@pytest.mark.parametrize("address", [
+    "https://example.test/#/overview",
+    site.BASE + "/",
+    site.BASE + "/#/login",
+])
+def test_a_tab_that_is_off_the_site_or_signed_out_is_never_moved(address):
+    page = Mock(url=address)
+    page.locator.return_value.count.return_value = 0
+    with pytest.raises(site.ListStopped) as stopped:
+        site.open_postbox(page)
+    assert stopped.value.guard == "postbox_not_signed_in"
+    page.goto.assert_not_called()
+
+
+def test_a_tab_with_a_password_field_or_a_code_prompt_is_never_moved(monkeypatch):
+    page = Mock(url=site.BASE + "/#/overview")
+    page.title.return_value = ""
+    page.locator.return_value.count.return_value = 1
+    with pytest.raises(site.ListStopped):
+        site.open_postbox(page)
+    page.goto.assert_not_called()
+    page.locator.return_value.count.return_value = 0
+    page.locator.return_value.inner_text.return_value = "Bitte Bestätigungscode eingeben"
+    with pytest.raises(site.ListStopped):
+        site.open_postbox(page)
+    page.goto.assert_not_called()
+
+
+def test_a_mailbox_that_does_not_open_keeps_the_present_stop():
+    page = Mock(url=site.BASE + "/#/overview")
+    page.title.return_value = ""
+    page.locator.return_value.count.return_value = 0
+    page.locator.return_value.inner_text.return_value = ""
+    page.goto.side_effect = RuntimeError("Example private text")
+    with pytest.raises(site.ListStopped) as stopped:
+        site.open_postbox(page)
+    assert stopped.value.guard == "postbox_not_signed_in"
+    assert "private" not in str(stopped.value)
+
+
+def test_a_mailbox_that_shows_no_rows_ends_the_wait_at_its_deadline(monkeypatch):
+    monkeypatch.setattr(site, "POSTBOX_WAIT_MS", 600)
+    with sync_playwright() as playwright:
+        browser, page = _page_with(playwright, "")
+        try:
+            page.goto(site.BASE + "/#/overview")
+            site.open_postbox(page)
+            with pytest.raises(site.ListStopped) as stopped:
+                site.list_documents(page)
+            assert stopped.value.guard == "no_visible_rows"
+        finally:
+            browser.close()
+
+
+def test_a_list_that_keeps_growing_is_not_taken_for_whole(monkeypatch):
+    monkeypatch.setattr(site, "POSTBOX_WAIT_MS", 600)
+    monkeypatch.setattr(site, "SETTLE_MS", 5000)
+    with sync_playwright() as playwright:
+        browser, page = _spa_page(playwright, "/#/overview")
+        try:
+            with pytest.raises(site.ListStopped) as stopped:
+                site.open_postbox(page)
+            assert stopped.value.guard == "postbox_list_still_loading"
+        finally:
+            browser.close()
+
+
+def test_the_run_opens_the_mailbox_for_discover(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Example", "output_dir": str(tmp_path),
+        "profile_dir": str(tmp_path / "profile"), "delay_min_seconds": 0,
+        "delay_max_seconds": 0,
+    }), encoding="utf-8")
+    with sync_playwright() as playwright:
+        browser, page = _spa_page(playwright, "/#/overview")
+        try:
+            monkeypatch.setattr(norisbank_docs.App, "page", lambda self: page)
+            assert norisbank_docs.main(["--config", str(cfg), "--discover"]) == 0
+            assert site.is_postbox(page)
+            assert page.evaluate("window.opened") == []
+        finally:
+            browser.close()
+
+
+# The account is part of a document's identity. Only its name in a path changes.
+def _app(tmp_path, accounts, aliases=None):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Example", "output_dir": str(tmp_path),
+        "profile_dir": str(tmp_path / "profile"),
+        "filename_pattern": "{account}/{date:yyyy-mm-dd} {summary}",
+        **({"account_aliases": aliases} if aliases else {}),
+    }), encoding="utf-8")
+    (tmp_path / "discovery.json").write_text("{}", encoding="utf-8")
+    app = norisbank_docs.App(norisbank_docs.build_parser().parse_args(["--config", str(cfg)]))
+    for number, account in enumerate(accounts):
+        app.discovery.update(str(number), {"account": account}, save=False)
+    app._name_accounts()
+    return app
+
+
+def _folder(app, account):
+    doc = norisbank_docs.Document(title="Kontoauszug", date="2026-11-01", summary="Kontoauszug",
+                                  account=account)
+    return build_name(doc).folder
+
+
+def build_name(doc):
+    return norisbank_docs.build_pdf_filename(doc.date, doc.summary, "", record=doc)
+
+
+def test_the_currency_is_left_off_the_folder_and_the_identity_is_not(tmp_path):
+    app = _app(tmp_path, ["Girokonto 1234 EUR"])
+    doc = norisbank_docs.Document(title="Kontoauszug", date="2026-11-01",
+                                  summary="Kontoauszug", account="Girokonto 1234 EUR")
+    assert build_name(doc).folder == "Girokonto 1234"
+    assert doc.key == "2026-11-01:Kontoauszug:Girokonto 1234 EUR:0"
+    # A record read back from progress.json is named the same way, so Rename agrees.
+    assert doc.to_dict()["account"] == "Girokonto 1234 EUR"
+
+
+def test_accounts_that_differ_only_in_currency_keep_it(tmp_path):
+    app = _app(tmp_path, ["Konto 1234 EUR", "Konto 1234 USD", "Girokonto 99 EUR"])
+    assert _folder(app, "Konto 1234 EUR") == "Konto 1234 EUR"
+    assert _folder(app, "Konto 1234 USD") == "Konto 1234 USD"
+    assert _folder(app, "Girokonto 99 EUR") == "Girokonto 99"
+
+
+def test_an_account_and_the_same_with_a_currency_are_not_mixed(tmp_path):
+    app = _app(tmp_path, ["Konto 1234", "Konto 1234 EUR"])
+    assert _folder(app, "Konto 1234") == "Konto 1234"
+    assert _folder(app, "Konto 1234 EUR") == "Konto 1234 EUR"
+
+
+def test_a_name_the_person_gave_an_account_wins(tmp_path):
+    app = _app(tmp_path, ["Konto 1234 EUR"], aliases={"Konto 1234 EUR": "Mein Konto"})
+    assert _folder(app, "Konto 1234 EUR") == "Mein Konto"
+
+
+@pytest.mark.parametrize(("account", "shown"), [
+    ("Girokonto 1234 EUR", "Girokonto 1234"),
+    ("Konto CHF", "Konto"),
+    ("EUR", "EUR"),
+    ("Konto EURO", "Konto EURO"),
+    ("Konto 1234EUR", "Konto 1234EUR"),
+    ("Konto eur", "Konto eur"),
+    ("Konto DKB", "Konto DKB"),
+    ("", ""),
+])
+def test_only_a_currency_code_standing_alone_at_the_end_is_left_off(account, shown):
+    from storage import without_currency
+    assert without_currency(account) == shown

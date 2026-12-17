@@ -246,13 +246,64 @@ def _shows_more(page) -> bool:
 
 
 def is_postbox(page):
-    return is_safe_url(page.url) and urlsplit(page.url).fragment.startswith(POSTBOX)
+    if not is_safe_url(page.url):
+        return False
+    route = urlsplit(page.url).fragment
+    # The mailbox's own address has no slash at its end, and a row's page has more after it.
+    return route == POSTBOX.rstrip("/") or route.startswith(POSTBOX)
+
+
+NOT_THERE = "Open Nachrichten in the signed-in norisbank window."
+# How long the mailbox may take to show its rows once it is asked for, and
+# how long the count must then hold still before the list is read.
+POSTBOX_WAIT_MS = 20000
+SETTLE_MS = 1000
+_POLL_MS = 250
+
+
+def open_postbox(page) -> None:
+    """Send a signed-in norisbank tab that is on the site but not on the
+    mailbox to Nachrichten by its address, then wait for its rows. Nothing
+    on the page is pressed and no document is opened, which would mark an
+    unread one read. A tab already on the mailbox is left as it is. A tab
+    off the site, showing a sign-in page or a password field, or asking for
+    a code is never moved, and the run stops as it did before."""
+    if is_postbox(page):
+        return
+    if looks_signed_out(page) or detect_security_challenge(page):
+        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
+    try:
+        page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=15000)
+    except Exception:
+        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in") from None
+    # The route is in the address fragment, so this may have changed only
+    # the hash, and the rows come after the page's own request.
+    deadline = time.monotonic() + POSTBOX_WAIT_MS / 1000
+    last, since = None, 0.0
+    while True:
+        if looks_signed_out(page):
+            raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
+        now = time.monotonic()
+        shown = page.locator(ROWS).count()
+        if shown:
+            if shown != last:
+                last, since = shown, now
+            elif now - since >= SETTLE_MS / 1000:
+                return
+            if now >= deadline:
+                raise ListStopped("The norisbank Postfach list kept changing, so it was not read.",
+                                  guard="postbox_list_still_loading")
+        elif now >= deadline:
+            break
+        page.wait_for_timeout(_POLL_MS)
+    if detect_security_challenge(page) or not is_postbox(page):
+        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
+    # The mailbox is open and shows no rows, which list_documents says.
 
 
 def list_documents(page):
     if not is_postbox(page) or page.locator(PASSWORD_FIELD).count():
-        raise ListStopped("Open Nachrichten in the signed-in norisbank window.",
-                          guard="postbox_not_signed_in")
+        raise ListStopped(NOT_THERE, guard="postbox_not_signed_in")
     records = page.locator(ROWS).evaluate_all(r"""rows => rows.map(row => {
         const text = sel => row.querySelector(sel)?.textContent?.trim() || "";
         return {title: text('[data-test="name"]'), date: text('[data-test="date"]'),

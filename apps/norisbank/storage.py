@@ -7,6 +7,8 @@ To repair norisbank's *page* behavior, edit `norisbank_site.py` instead.
 """
 from __future__ import annotations
 
+import re
+from collections import Counter
 from pathlib import Path
 
 from paperpull_core import storage as _core
@@ -87,3 +89,42 @@ from paperpull_core.storage import (  # noqa: E402  (must follow bind)
     backup_file, build_pdf_filename, ensure_owner, load_config, now_iso,
     sanitize_component, set_filename_owner, title_case, unique_path,
 )
+
+
+# The ISO currency codes a norisbank account's name may end in. Only what is
+# shown in a file's path loses it. The account itself, which is part of a
+# document's identity, is never changed.
+CURRENCIES = frozenset(
+    "EUR USD GBP CHF JPY CAD AUD NZD SEK NOK DKK PLN CZK HUF RON BGN TRY CNY "
+    "HKD SGD ZAR AED".split())
+_ENDS_IN_CURRENCY = re.compile(r"^(.*\S)\s+([A-Z]{3})$")
+
+
+def without_currency(account: str) -> str:
+    """The account without a currency code standing alone at its end."""
+    found = _ENDS_IN_CURRENCY.match(account or "")
+    return found.group(1) if found and found.group(2) in CURRENCIES else account
+
+
+def names_in_paths(accounts, own: dict) -> dict:
+    """What {account} shows for each account, by account name, as
+    naming.account_aliases takes it. `own` is the person's own
+    account_aliases, which always win.
+
+    The currency is left off. It stays for two accounts that would then
+    share a folder, and for one whose short name a person's alias already
+    uses, so no two accounts are mixed in one folder."""
+    full = sorted({name for name in map(_core.account_name, accounts) if name})
+    short = {account: without_currency(account) for account in full}
+    count = Counter(name.casefold() for name in short.values())
+    taken = {alias.casefold() for alias in own.values()}
+    shown = {}
+    for account in full:
+        if account in own:
+            continue
+        name = short[account]
+        if (count[name.casefold()] > 1 or name.casefold() in taken
+                or _core.account_folder_name(name) != name):
+            name = account
+        shown[account] = name
+    return shown

@@ -30,6 +30,21 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **norisbank opens Nachrichten itself, and a file's folder no longer carries the currency (#294, thanks @MelleD).**
+  A signed-in norisbank tab that is on the site but not on Nachrichten is
+  sent there by its address, and the run waits for the rows to arrive and
+  hold still before it reads them. Nothing is pressed, no document is opened,
+  and a tab that shows a sign-in page, a password field or a code prompt, or
+  is on another site, is never moved. Where the mailbox still cannot be
+  reached the run stops as before. In a folder or file name that uses
+  `{account}`, a currency code standing alone at the end of the account, such
+  as EUR, is left off. Only the name in paths changes. What a document is
+  known by is untouched, so nothing already saved is downloaded again, and
+  files already saved stay where they are until you run Rename, which shows a
+  preview first. Two accounts that would share a folder once the code is off
+  keep it, and a name you gave an account in `account_aliases` wins. Not yet
+  tested on a real account.
+
 - **Strike accepts a European account's statement CSV (#305).** Thanks to
   @OberstK for the header. A euro account's CSV names its money columns
   Amount EUR and Fee EUR, and every month was refused for it. Now that header
