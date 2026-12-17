@@ -1142,6 +1142,37 @@ def test_a_press_waits_until_the_page_has_its_answers(real, tmp_path, monkeypatc
     assert b"statement 900000002" in out.read_bytes() and clicks(real) == ["900000002"]
 
 
+class Asked:
+    """A request as _Answers reads one, whose answer lets another in."""
+    resource_type, url, redirected_from = "fetch", site.BASE + "/data", None
+
+    def __init__(self, then=lambda: None):
+        self.then = then
+
+    def response(self):
+        self.then()
+        return type("Said", (), {"status": 200, "headers": {"content-type": "text/css"}})
+
+
+def test_an_answer_that_comes_as_another_is_read_is_no_fault():
+    answers = site._Answers(None)
+    first = Asked(lambda: answers._come(Asked()))
+    answers._ask(first)
+    answers._come(first)
+    assert answers.may_be_earlier(site._now() + 0.5) is False
+
+
+def test_a_press_waits_as_long_after_it_began_to_listen(monkeypatch):
+    """An answer that came just before was never heard."""
+    now = [100.0]
+    monkeypatch.setattr(site, "_now", lambda: now[0])
+    page = type("Page", (), {"on": lambda *a: None, "remove_listener": lambda *a: None})()
+    with site._Answers(page) as answers:
+        assert answers.still() is False
+        now[0] += 1.31
+        assert answers.still() is True
+
+
 @pytest.mark.parametrize("cover", ["", COVER])
 def test_the_control_is_checked_again_after_the_wait(real, tmp_path, monkeypatch, cover):
     """The answer it waits for may draw the list anew."""
@@ -2095,6 +2126,28 @@ def test_a_document_left_by_hand_waits_for_its_page_too(opened, run, capsys, sta
     assert "1 document(s) found there earlier stay pending" in capsys.readouterr().out
     done = json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
     assert len(done) == 2 and not [k for k in done if "900000004" in k]
+
+
+def test_a_dry_run_notes_nothing_for_a_document_left_by_hand(opened, run, capsys):
+    page, _ = two(opened, mortgage=page_html(rows=[("Payment Notice", "900000004", "Dec 1, 2026")]))
+    assert run(page, "--discover", pages=BOTH) == 0
+    before = {f: f.read_bytes() for f in run.out.rglob("*") if f.suffix in (".json", ".csv")}
+    assert run(page, "--resume", "--dry-run", pages=BOTH) == 0
+    assert "would be left for a download by hand" in capsys.readouterr().out
+    done = run.out / "progress.json"
+    assert not done.exists() or "900000004" not in done.read_text(encoding="utf-8")
+    assert all("900000004" not in f.read_text(encoding="utf-8")
+               for f in run.out.rglob("*.csv") if f not in before)
+
+
+def test_a_list_whose_request_lost_its_connection_is_not_a_missing_one(opened, run, capsys):
+    asked = "/api/v1/mortgages/1/statements"
+    page, at = two(opened, mortgage=page_html(rows=[]) + "<script>fetch('%s').catch(() => 0)</script>" % asked)
+    page.context.route("**" + asked, lambda route: route.abort("connectionreset"))
+    with pytest.raises(ListNotRead):
+        run(page, "--all", pages=BOTH)
+    said = capsys.readouterr().out
+    assert says_to_take_out("mortgage") not in said and "could not be read" in said
 
 
 @pytest.mark.parametrize("asked, could", [("/api/v1/mortgages/1/statements", False),

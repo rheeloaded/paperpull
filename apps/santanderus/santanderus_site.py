@@ -897,17 +897,27 @@ def open_list(page, kind: str, again: bool = False) -> None:
         raise ListStopped("The statements address is not Santander's, so it was not opened.")
     answers = {}
 
-    def on_response(response):
+    def note(request, status: int) -> None:
         # The page's own request for its list, by its address without the query.
-        path = response.url.split("?", 1)[0]
-        if (response.request.resource_type in ("xhr", "fetch") and is_safe_url(path)
+        path = request.url.split("?", 1)[0]
+        if (request.resource_type in ("xhr", "fetch") and is_safe_url(path)
                 and re.search(r"/statements?(/|$)", path, re.I)):
-            answers[path] = response.status
+            answers[path] = status
+
+    def on_response(response):
+        note(response.request, response.status)
+
+    def on_failed(request):
+        # One the page itself gave up is no failure of the site's.
+        if "ERR_ABORTED" not in (request.failure or ""):
+            note(request, 599)
     page.on("response", on_response)
+    page.on("requestfailed", on_failed)
     try:
         failed = _load_list(page, kind, address)
     finally:
         page.remove_listener("response", on_response)
+        page.remove_listener("requestfailed", on_failed)
     if failed is None:
         return
     if failed or any(status >= 400 for status in answers.values()):
@@ -1796,9 +1806,10 @@ class _Answers:
     it came from. Only when each was asked for and came is kept."""
 
     def __init__(self, page):
-        self.page, self.asked, self.came = page, {}, {}
+        self.page, self.asked, self.came, self.since = page, {}, {}, float("inf")
 
     def __enter__(self):
+        self.since = _now()
         self.page.on("request", self._ask)
         self.page.on("requestfinished", self._come)
         return self
@@ -1818,15 +1829,16 @@ class _Answers:
     def still(self) -> bool:
         """Whether a press now would not be taken for one that came right
         after such an answer. A little over the second may_be_earlier looks
-        back, since it takes the press for no later than it was."""
-        return not self.may_be_earlier(_now(), 1.3)
+        back, since it takes the press for no later than it was, and as long
+        since it began to listen, for one that came just before."""
+        return _now() - self.since >= 1.3 and not self.may_be_earlier(_now(), 1.3)
 
     def may_be_earlier(self, at: float, before: float = 1) -> bool:
         """Whether a file made since the press at `at` may hold what was asked
         for before it, as any data does that was still on its way then. What
         came in the second before the press counts, as a script may still be
         at it."""
-        for request, came in self.came.items():
+        for request, came in list(self.came.items()):     # response() can bring another
             if (request.resource_type not in ("xhr", "fetch") or not is_safe_url(request.url)
                     or came < at - before or self.asked.get(request, float("-inf")) >= at):
                 continue

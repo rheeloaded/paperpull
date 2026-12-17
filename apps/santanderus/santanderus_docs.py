@@ -694,7 +694,10 @@ class App:
                 self.stats["skipped_completed"] += 1
                 continue
             if site.leaves_alone(doc.title):
-                self._leave_by_hand(doc)
+                if dry_run:
+                    print("  DRY RUN - would be left for a download by hand.")
+                else:
+                    self._leave_by_hand(doc)
                 continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
