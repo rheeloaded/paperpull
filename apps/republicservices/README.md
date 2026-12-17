@@ -36,8 +36,8 @@ saved file is checked again when it is delivered). When ten seconds pass
 and the payment service was neither asked nor answered at all, the file
 name decides as a last resort, up to four folders deep. It has to be
 digits, _ and - alone before its .pdf, with the invoice number whole in it
-once, with its dash or as its thirteen digits. No folder may hold anything
-like an invoice number, nor the address another listed invoice's, and a
+once, with its dash or as its thirteen digits. The folders may hold nothing
+like an invoice number, this one's split over two of them included, nor the address another listed invoice's, and a
 name the storage gives the download has to keep the same rule if it holds
 as many digits as an invoice number has. A letter can mark a reversal or a
 credit, so a file name with one, or such a download name with one, is left

@@ -1397,6 +1397,8 @@ OTHER_NAMES = [
     'inline; filename="%s-%s-R.pdf"' % (DIGITS[:7], "-".join((DIGITS[7:10], DIGITS[10:]))),
     'inline; filename="%s-%s-R.pdf"' % (UNLISTED.replace("-", "")[:7], "-".join(
         (UNLISTED.replace("-", "")[7:10], UNLISTED.replace("-", "")[10:]))),
+    # A percent sign of the name's own, which a second decoding would eat digits with.
+    "attachment; filename*=UTF-8''Credit_%%25%s.pdf" % UNLISTED,
     # An encoded word, whatever it holds.
     'attachment; filename="=?utf-8?B?MDQxMi0wMDEyMzQ1NjctUsOpdmlzaW9uLnBkZg==?="',
 ]
@@ -1441,6 +1443,7 @@ def test_a_download_name_of_this_invoice_or_of_none_is_fine(payment_press, value
 
 @pytest.mark.parametrize("name,taken", [
     ("%s-R.pdf" % ONE, False), ("%s.pdf" % UNLISTED, False), ("Bill_%s.pdf" % DIGITS, False),
+    ("Credit_%%%s.pdf" % UNLISTED, False),
     ("%s.pdf" % ONE, True), ("301234567890_%s_20260315.pdf" % DIGITS, True),
     ("Example_Invoices_0320.pdf", True), ("", True),
 ])

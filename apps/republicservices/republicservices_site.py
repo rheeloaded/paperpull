@@ -114,7 +114,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
 from typing import List, Optional
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from paperpull_core import intake, pressing, redirects
 from paperpull_core.closing_tabs import close_tab
@@ -381,14 +381,12 @@ _DISPOSITION_RE = re.compile(
 def _refused_download_name(value: str, number: str) -> bool:
     """Whether a Content-Disposition may name another document. One with
     fewer digits than an invoice's number has cannot hold one and is fine,
-    unless it holds an encoded word ("=?"), which could hide one. Any other
-    must be, as a whole, attachment or inline and file names that each name
-    this invoice (_names_invoice). The value is weighed here and goes
-    nowhere else."""
-    while value != unquote(value):
-        value = unquote(value)
-    value = value.lower()
-    return "=?" in value or len(_digits(value)) >= len(_digits(number)) and not (
+    unless it holds an encoded word ("=?") or a percent sign once decoded,
+    which could hide one. Any other must be, as a whole, attachment or
+    inline and file names that each name this invoice (_names_invoice). The
+    value is weighed here and goes nowhere else."""
+    value = unquote(value).lower()
+    return "=?" in value or "%" in value or len(_digits(value)) >= len(_digits(number)) and not (
         _DISPOSITION_RE.fullmatch(value)
         and all(_names_invoice(n, number) for n in re.findall(r"[0-9_-]+\.pdf", value)))
 
@@ -1453,7 +1451,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             """The names the answers and the browser's download gave it."""
             return [(r.headers or {}).get("content-disposition") or ""
                     for r in own_answers() + asked] + [
-                'attachment; filename="%s"' % name for name in suggested]
+                'attachment; filename="%s"' % quote(name) for name in suggested]
 
         def by_name() -> bool:
             return not payment_seen and _named_pdf_url(url, number, others, given())
