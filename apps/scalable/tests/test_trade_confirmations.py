@@ -585,6 +585,36 @@ def test_a_list_that_does_not_number_its_total_is_not_whole(home, total):
     assert not home.listed_whole() and "The list itself was not whole" in said
 
 
+def test_a_total_of_each_page_alone_is_whole_too(home):
+    """MelleD's list says 50 for each page of 50 and fewer on the last."""
+    home.box.change_list = lambda item, v: dict(item, total=len(item["transactions"]))
+    home.show()
+    assert home.run_all()[0] == 0 and home.filed() == ALL
+    assert home.listed_whole()
+
+
+def test_a_page_that_is_short_of_its_own_total_is_not_whole(home):
+    def short(item, v):
+        total = len(item["transactions"])
+        if v["input"].get("cursor") == "3":
+            item["transactions"] = item["transactions"][:-1]
+        return dict(item, total=total)
+    home.box.change_list = short
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead) and not home.listed_whole()
+
+
+def test_an_address_of_another_path_gives_its_folders_and_nothing_of_the_file(home):
+    home.box.trades[0]["docs"] = [("D-0007", LABEL, "/broker/api/files/Kauf-Geheimfonds.pdf?id=D-0007")]
+    home.show()
+    home.stops("--all", "--yes")
+    said = home.failure()
+    folders = json.loads(said)["extra"]["details"]["address_path"]
+    assert folders == ["other", "api", "files", "other"]
+    home.nothing_private(said, ["Geheimfonds", "D-0007", "Kauf"])
+
+
 @pytest.mark.parametrize("asked", [{"type": ["BUY"]}, {"status": ["SETTLED"]}, {"searchTerm": "x"},
                                    {"fromDate": "2023-01-01"},
                                    {"includeReinvestmentSubtypes": False}])

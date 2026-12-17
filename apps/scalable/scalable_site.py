@@ -75,6 +75,7 @@ from typing import Callable, List, Optional
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from paperpull_core import intake, redirects
+from paperpull_core.api_census import path_shape
 from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -1225,8 +1226,8 @@ def _count(name: str, by: int = 1) -> None:
 
 
 def trade_counts() -> dict:
-    """What the transactions read in this run came to, in fixed words and
-    counts, for the run's output and a failure file. In parts, since a
+    """What the transactions read in this run came to, in fixed words, counts
+    and the folders of one address, for the run's output and a failure file. In parts, since a
     failure file takes twenty names at a level."""
     tally = _tally()
     parts = {"list": {}, "details": {}, "files": {}, "headers": {}}
@@ -1724,17 +1725,20 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
     is whole. The first page is heard as the tab reloads (hear_trades) and
     each later one is asked with the page's own question, only its cursor
     changed, `pause` called before each. Whole means it ended with no cursor,
-    every row was read and the rows number the total every page gave. Raises
+    every row was read and the totals agree. MelleD's list gives the number of
+    rows on each page as its total and not that of the whole list (#170), so
+    either meaning is taken, as long as every page keeps to it. Raises
     NotThere, SessionExpired or ListStopped."""
     trades = hear_trades(page)
     person, portfolio = trades.person, trades.portfolio
     one = read_list_page(trades.first, portfolio, person)
     total, rows, seen, cursors = one["total"], [], {}, set()
     bad = twice = 0
-    pages, moved = 0, False
+    pages, moved, by_page = 0, False, True
     while True:
         pages += 1
         bad += one["bad"]
+        by_page = by_page and one["total"] == len(one["rows"]) + one["bad"]
         moved = moved or one["total"] != total
         fresh = 0
         for r in one["rows"]:
@@ -1760,10 +1764,11 @@ def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
     if bad and not rows:
         raise ListStopped("no transaction on the list had an id and a date this app reads",
                           "no transaction had a date this app reads")
-    whole = not bad and not twice and not moved and len(rows) == total
+    whole = not bad and not twice and (by_page or (not moved and len(rows) == total))
     _tally().update({"list.pages": pages, "list.rows": len(rows), "list.total": total,
                      "list.without_id_or_date": bad, "list.listed_twice": twice,
-                     "list.total_changed": moved, "list.whole": whole})
+                     "list.total_changed": moved, "list.total_is_of_each_page": by_page,
+                     "list.whole": whole})
     rows.sort(key=lambda r: r["date"], reverse=True)
     return rows, whole
 
@@ -1798,6 +1803,15 @@ def download_path(url, tab_url: str) -> tuple:
     return path + ("?" + parts.query if parts.query else ""), ""
 
 
+def _folders_of(url: str) -> list:
+    """An address's path part by part, the one thing a repair needs. A part
+    on the core's word list as itself, and "other" for any that is not."""
+    parts = [p for p in urlsplit(url).path.split("/") if p]
+    shapes = [p for p in path_shape(url).split("/") if p]
+    return [s if s == p and s.isalpha() and s.islower() else "other"
+            for s, p in zip(shapes, parts)]
+
+
 def read_details(item, ident: str, portfolio: str, person: str, tab_url: str) -> dict:
     """One transaction's answer, bound to the id it was asked with, or
     ListStopped. {pending, documents, date, days, isin, whole}. `days` holds every
@@ -1827,6 +1841,9 @@ def read_details(item, ident: str, portfolio: str, person: str, tab_url: str) ->
         if why:
             whole = False
             _count("details.address_" + why)
+            if why == "other_path":
+                _tally().setdefault("details.address_path", _folders_of(
+                    _join(tab_url or "", d["url"].strip())))
             continue
         label = d.get("label")
         documents.append({"id": doc_id, "path": path,
