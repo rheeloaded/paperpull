@@ -519,25 +519,28 @@ def test_a_later_recording_of_the_same_document_hears_it_again(tmp_path_factory,
     found = browser_launcher.browser_candidates(mode=browser_launcher.BUNDLED)
     if not found:
         pytest.skip("no browser to drive")
-    with testkit.drawn_browser(found[0][1], lambda: tmp_path_factory.mktemp("profile"),
-                               only_tab=True) as url, pw.sync_playwright() as driver:
-        for turn in range(2):
-            browser = driver.chromium.connect_over_cdp(url)
-            page = browser.contexts[0].pages[0]
-            page.context.route("**/*", _route)
-            if not turn:
-                page.goto(HOST + "/docs")
-            rec = recorder.Recorder(page, provider="Testco", is_safe_url=lambda u: True)
-            rec.start()
-            page.click("#list")
-            page.wait_for_timeout(300)
-            if turn:
-                page.evaluate("document.body.insertAdjacentHTML('beforeend', '%s')" % FORM)
-                page.wait_for_timeout(200)
-            report = rec.stop()
-            assert [s["action"] for s in report["steps"]] == ["click"], turn
-            assert bool(report["dropped"].get("sign_in_seen")) is bool(turn)
-            browser.close()
+    try:
+        with testkit.drawn_browser(found[0][1], lambda: tmp_path_factory.mktemp("profile"),
+                                   only_tab=True) as url, pw.sync_playwright() as driver:
+            for turn in range(2):
+                browser = driver.chromium.connect_over_cdp(url)
+                page = browser.contexts[0].pages[0]
+                page.context.route("**/*", _route)
+                if not turn:
+                    page.goto(HOST + "/docs")
+                rec = recorder.Recorder(page, provider="Testco", is_safe_url=lambda u: True)
+                rec.start()
+                page.click("#list")
+                page.wait_for_timeout(300)
+                if turn:
+                    page.evaluate("document.body.insertAdjacentHTML('beforeend', '%s')" % FORM)
+                    page.wait_for_timeout(200)
+                report = rec.stop()
+                assert [s["action"] for s in report["steps"]] == ["click"], turn
+                assert bool(report["dropped"].get("sign_in_seen")) is bool(turn)
+                browser.close()
+    except testkit.NoDebugPort:
+        pytest.skip("the browser opened no debugging port")
 
 
 def test_a_request_sent_before_the_recording_is_not_called_a_sign_in(context):
