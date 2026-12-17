@@ -549,11 +549,11 @@ _CAPTURE_JS = r"""
     "bestell|cvv|cvc|credit.?card|debit.?card|card.?number|promo|coupon|voucher|gift|" +
     "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|country|area.?code");
   // One that is nothing else, whatever it is said to be for.
-  const SURE = new RegExp("(one.?time|einmal)( [a-z]+)?.?(code|pass|pin)|sms.?(code|tan)|" +
-    "usage unique");
+  const SURE = new RegExp("(one.?time|einmal)([ -][a-z]+)?[ -]?" +
+    "(codes?|pass(code|word|wort)?|pin)([^a-z]|$)|sms.?(code|tan)([^a-z]|$)|usage unique");
   const says = (rule, text) => {
     const t = text.replace(/\s+/g, " ").toLowerCase();
-    return rule.test(t) && (SURE.test(t) || !OTHER.test(t));
+    return SURE.test(t) || (rule.test(t) && !OTHER.test(t));
   };
   // The words the page shows in a part of it, when they are few.
   const words = (el, most) => {
