@@ -303,6 +303,20 @@ ITS_OWN = {
         "that cannot be read stops it with the list unread, and a mailbox that still "
         "reads leaves the refusal that document's alone, so one document Scalable "
         "Capital will not give never stops every later run at it",
+    ("scalable", "trade_document_bytes", ("_ask_file",)):
+        "a refusal of one transaction's document, after which the portfolio's page is "
+        "loaded and its list heard again. A sign-out or a list that stops shows there "
+        "and reaches the run, and a list that still reads leaves the refusal that "
+        "document's alone. Three in a row stop the run",
+    ("scalable", "_ask_weighed", ("_ask",)):
+        "a refusal of one question about the transactions, after which the portfolio's "
+        "page is loaded and its list heard again, since a long run can outlive the "
+        "headers it asks with, and the question is asked once more. A sign-out or a "
+        "list that stops shows on the page and reaches the run",
+    ("scalable", "trade_details", ("_ask_weighed", "read_details")):
+        "one transaction whose own answer could not be read, which is counted and leaves "
+        "the list not whole. The third in a row, a request to slow down, a sign-out and "
+        "a tab taken elsewhere reach the run",
     ("anthem", "download_document", ("_fetch_eob",)):
         "a refusal of one EOB's PDF, after which its claim type's list is read again. A "
         "sign-out shows there and reaches the run, and a list that still reads, or one "

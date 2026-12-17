@@ -74,7 +74,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Optional
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-from paperpull_core import intake
+from paperpull_core import intake, redirects
 from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -861,15 +861,15 @@ def file_address(page, path: str) -> str:
 
 def _ask_file(page, url: str) -> dict:
     """One file asked from inside the tab. Raises SessionExpired on a 401, a
-    403 or a redirect, which document_bytes weighs against the mailbox heard
-    again, and intake.TooLarge for a file over the limit."""
+    403 or a redirect, its second argument True for a redirect, which the
+    caller weighs against its list heard again, and intake.TooLarge for a
+    file over the limit."""
     r = intake.evaluate(page, _FILE_JS, [url, _host(page.url or "")])
     if not isinstance(r, dict):
         return {"status": 0, "b64": ""}
     if r.get("redirected") or r.get("status") in (401, 403):
-        refusal = SessionExpired("Scalable Capital answered %s" % r.get("status"))
-        refusal.redirected = bool(r.get("redirected"))
-        raise refusal
+        raise SessionExpired("Scalable Capital answered %s" % r.get("status"),
+                             bool(r.get("redirected")))
     return r
 
 
@@ -1316,9 +1316,8 @@ class _Guard:
         if event.get("frameId") != self.frame or not (
                 isinstance(status, int) and 300 <= status < 400):
             return True
-        where = next((str(h.get("value", "")) for h in event.get("responseHeaders") or []
-                      if str(h.get("name", "")).lower() == "location"), "")
-        onward = _join((event.get("request") or {}).get("url") or "", where) if where else ""
+        onward = redirects.leads_to((event.get("request") or {}).get("url") or "",
+                                    event.get("responseHeaders"))
         if any(m in onward.lower() for m in LOGIN_URL_MARKERS):
             self.sign_in = True
             return False
@@ -1702,13 +1701,13 @@ def trade_details(page, ident: str) -> Optional[dict]:
         found = read_details(item, ident, trades.portfolio, trades.person, page.url or "")
     except TooMany:
         raise
-    except ListStopped as e:
+    except ListStopped:
         _count("details.unread")
         _heard["unread_in_a_row"] = _heard.get("unread_in_a_row", 0) + 1
         if _heard["unread_in_a_row"] >= UNREAD_IN_A_ROW:
             _heard["unread_in_a_row"] = 0
             raise
-        log.info("a transaction was not read: %s", e.reason)
+        log.info("a transaction was not read")
         return None
     _heard["unread_in_a_row"] = 0
     _count("details.read")
@@ -1751,7 +1750,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str,
         """Where a redirect points, read and never asked, as one word."""
         try:
             if 300 <= r.status < 400 and r.url == url:
-                onward = _join(url, r.headers.get("location") or "")
+                onward = redirects.leads_to(url, r.headers)
                 sent_on.append("sign_in" if any(m in onward.lower() for m in LOGIN_URL_MARKERS)
                                else "other_host" if not is_safe_url(onward)
                                else "same_host" if _host(onward) == _host(url) else "provider_host")
@@ -1764,7 +1763,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str,
     except intake.TooLarge:
         return Fetched(TOO_LARGE)
     except SessionExpired as e:
-        if getattr(e, "redirected", False):
+        if e.args[1:] == (True,):
             _count("files.redirected_to_" + (sent_on[0] if sent_on else "unknown"))
         else:
             _count("files.refused")
