@@ -33,6 +33,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
   reads none while Record runs. A code's field is told by how the page marks
   or words it, so one worded in a way Record does not know may be missed.
 
+- **Republic Services takes an invoice's PDF from folders written a little
+  differently than recorded (#286, thanks @crazyhorse90210).** The 0.79.0
+  Pilot file showed the tab at a PDF on the expected kind of storage, with
+  the invoice's digits in its file name, under folders that did not start as
+  recorded. The first word and the month may now be written other ways, such
+  as a short month or a number. The batch folder and the file name still have
+  to be as recorded, with the pressed invoice's number in its place. Whether
+  the real address is like that is not known yet. If a run still stops at an
+  address it does not know, its failure file now gives the shape of each
+  folder and of the file name, and how many payment requests were started,
+  in fixed words and counts.
+
 ## [0.79.0] - 2026-12-16
 
 AOK becomes an app that reads the Postfach, ready for its first try on a
