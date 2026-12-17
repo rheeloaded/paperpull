@@ -1184,6 +1184,9 @@ _FILENAME_OWNER = ""
 
 # The file naming pattern this run uses, or "" for the default of its kind.
 _FILENAME_PATTERN = ""
+# Optional per-kind overrides (kind_filename_patterns in config.json, #340),
+# keyed by casefolded raw category/document_type.
+_FILENAME_PATTERNS_BY_KIND: dict = {}
 _PATTERN_WARNED = set()
 # The account holder's name for a pattern that asks for {owner}. Under the
 # default the name appears only when owner_in_filename is on, as before,
@@ -1197,11 +1200,14 @@ def set_filename_patterns(config: dict) -> str:
     An app's own filename_pattern wins, then the one for its kind,
     filename_pattern_receipts or filename_pattern_statements, then the
     default, which is exactly how names were built before patterns
-    existed. A pattern that cannot be used is reported once and the
-    default is used instead, because a typo in a setting must never be
-    the reason a download run stops. Returns the pattern chosen."""
+    existed. A config may also set kind_filename_patterns (#340), a map
+    from document kind/category (case-insensitive, e.g. "Tax Document",
+    "Letter") to a pattern that overrides the main pattern for documents
+    of that kind. A pattern that cannot be used is reported once and the
+    fallback is used instead, because a typo in a setting must never be
+    the reason a download run stops. Returns the main pattern chosen."""
     from . import naming
-    global _FILENAME_PATTERN, _PATTERN_OWNER
+    global _FILENAME_PATTERN, _FILENAME_PATTERNS_BY_KIND, _PATTERN_OWNER
     _PATTERN_OWNER = str((config or {}).get("owner") or "").strip()
     receipts = spec().kind == RECEIPT if _SPEC is not None else False
     chosen = ""
@@ -1221,6 +1227,42 @@ def set_filename_patterns(config: dict) -> str:
                       "so files keep their usual names. %s" % problem)
             chosen = ""
     _FILENAME_PATTERN = chosen
+    by_kind = {}
+    raw_by_kind = (config or {}).get("kind_filename_patterns")
+    if raw_by_kind is not None:
+        if not isinstance(raw_by_kind, dict):
+            warn_key = ("kind_filename_patterns", type(raw_by_kind).__name__)
+            if warn_key not in _PATTERN_WARNED:
+                _PATTERN_WARNED.add(warn_key)
+                print("kind_filename_patterns in config.json must be a mapping of "
+                      "document kinds to patterns, so files keep their usual names.")
+        else:
+            for kind_key, pat_value in raw_by_kind.items():
+                if not isinstance(kind_key, str) or not kind_key.strip():
+                    continue
+                if pat_value is None or (isinstance(pat_value, str) and not pat_value.strip()):
+                    continue
+                if not isinstance(pat_value, str):
+                    warn_key = ("kind_filename_patterns", kind_key.strip().casefold(),
+                                type(pat_value).__name__)
+                    if warn_key not in _PATTERN_WARNED:
+                        _PATTERN_WARNED.add(warn_key)
+                        print("The file naming pattern for %r in kind_filename_patterns "
+                              "must be text, so those files keep their usual names."
+                              % kind_key.strip())
+                    continue
+                pat = pat_value.strip()
+                problem = naming.check(pat, allow_fixed_folders=True)
+                if problem:
+                    warn_key = ("kind_filename_patterns", kind_key.strip().casefold(), pat)
+                    if warn_key not in _PATTERN_WARNED:
+                        _PATTERN_WARNED.add(warn_key)
+                        print("The file naming pattern for %r in kind_filename_patterns "
+                              "cannot be used, so those files keep their usual names. %s"
+                              % (kind_key.strip(), problem))
+                    continue
+                by_kind[kind_key.strip().casefold()] = pat
+    _FILENAME_PATTERNS_BY_KIND = by_kind
     return chosen
 
 
@@ -2172,6 +2214,19 @@ def _one_folder(a, b) -> bool:
         return False
 
 
+def _document_kind(record, document_type: str = "", *, receipts: bool = False) -> str:
+    """The raw, un-aliased kind/category of a document being named."""
+    kind = (document_type or "").strip()
+    if not kind and record is not None:
+        attrs = ("document_type", "category") if receipts else ("category", "document_type")
+        for attr in attrs:
+            raw = record.get(attr) if isinstance(record, dict) else getattr(record, attr, None)
+            if raw not in (None, ""):
+                kind = str(raw).strip()
+                break
+    return kind
+
+
 def build_pdf_filename(purchase_date: str, summary: str,
                        document_type: str = "Receipt",
                        part: Optional[tuple] = None, owner=None,
@@ -2193,7 +2248,12 @@ def build_pdf_filename(purchase_date: str, summary: str,
     summary = title_case(summary or "Purchase")
     who_name = _FILENAME_OWNER if owner is None else owner
     receipts = spec().kind == RECEIPT
-    chosen = pattern or _FILENAME_PATTERN or (
+    kind_override = ""
+    if not pattern and _FILENAME_PATTERNS_BY_KIND:
+        raw_kind = _document_kind(record, document_type, receipts=receipts)
+        if raw_kind:
+            kind_override = _FILENAME_PATTERNS_BY_KIND.get(raw_kind.casefold(), "")
+    chosen = pattern or kind_override or _FILENAME_PATTERN or (
         naming.DEFAULT_RECEIPTS if receipts else naming.DEFAULT_STATEMENTS)
     fields = naming.fields_of(record, date=date, summary=summary,
                               kind=document_type, provider=spec().provider,
