@@ -16,7 +16,7 @@ import pytest
 from playwright.sync_api import Error
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_santanderus import (Shared, browser, opened, page_html, pdf_of, quick, run,  # noqa: E402,F401
+from test_santanderus import (ROWS, Shared, browser, opened, page_html, pdf_of, quick, run,  # noqa: E402,F401
                               site)
 import santanderus_docs as docs  # noqa: E402
 from paperpull_core import delivery, failure, intake, pressing, testkit  # noqa: E402
@@ -2116,20 +2116,98 @@ def test_a_resume_stopped_after_it_missed_a_page_is_not_complete(opened, run, mo
     assert listing_note(run)["complete"] is dry
 
 
-@pytest.mark.parametrize("later", ["E-Statement", "<i></i>"])
-def test_a_status_that_was_not_read_is_read_again_before_it_is_given_up(opened, run, capsys, later):
-    row = ("900000004", "Dec 1, 2026")
-    page, at = two(opened, mortgage=page_html(rows=[("<i></i>",) + row]))
-    assert run(page, "--discover", pages=BOTH) == 0
-    at[ADDRESS["mortgage"]] = page_html(rows=[(later,) + row])
+BLANK = ("900000004", "Dec 1, 2026")
+
+
+def with_blank(status="<i></i>", extra=""):
+    """The mortgage page with one more row, whose STATUS says nothing."""
+    return page_html(rows=[(status, *BLANK), *ROWS], extra=extra)
+
+
+def written(run, name="progress.json"):
+    path = run.out / name
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def test_a_status_whose_words_come_late_is_waited_for(opened, run):
+    late = ("<script>setTimeout(() => {document.querySelector('td i').textContent = 'E-Statement'}, 1200)"
+            "</script>")
+    page = opened(with_blank(extra=late))
+    assert run(page, "--all") == 0
+    assert len(pdfs(run)) == 4 and listing_note(run)["complete"] is True
+
+
+@pytest.mark.parametrize("types", [None, ["Statement"]])
+@pytest.mark.parametrize("args", [("--pilot",), ("--all",), ("--all", "--type", "Statement"),
+                                  ("--all", "--year", "2026")])
+def test_a_row_with_no_status_is_no_document_and_the_list_is_not_whole(
+        opened, run, capsys, tmp_path, types, args):
+    if types:
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({**json.loads(cfg.read_text(encoding="utf-8")),
+                                   "document_types": types}), encoding="utf-8")
+    page, at = two(opened, mortgage=with_blank())
     with pytest.raises(ListNotRead):
-        run(page, "--resume", pages=BOTH)
-    done = (run.out / "progress.json").read_text(encoding="utf-8")
-    assert len(pdfs(run)) == 2 and "900000004" not in done and listing_note(run)["complete"] is False
-    assert "1 document(s) had no STATUS" in capsys.readouterr().out
+        run(page, *args, pages=BOTH)
+    assert "1 document(s) in the mortgage list show no STATUS" in capsys.readouterr().out
+    assert len(pdfs(run)) == 5 and listing_note(run)["complete"] is False
+    failed = next((run.out / "Diagnostics").glob("failure-*.json")).read_text(encoding="utf-8")
+    assert "a row showed no status" in failed
+    for mode in (["--resume"], ["--resume", "--type", "Statement"]):
+        with pytest.raises(ListNotRead):
+            run(page, *mode, pages=BOTH)
+        assert "everything in scope is complete" not in capsys.readouterr().out
+    assert BLANK[0] not in written(run) + written(run, "discovery.json")
+    at[ADDRESS["mortgage"]] = with_blank("E-Statement")
     assert run(page, "--all", pages=BOTH) == 0
-    assert len(pdfs(run)) == (3 if later == "E-Statement" else 2)
-    assert ("by_hand" in (run.out / "progress.json").read_text(encoding="utf-8")) or later == "E-Statement"
+    assert len(pdfs(run)) == 6 and listing_note(run)["complete"] is True
+
+
+@pytest.mark.parametrize("dates", [("--year", "2025"), ("--end-date", "2026-11-30")])
+def test_a_row_with_no_status_outside_the_dates_is_not_waited_for(opened, run, monkeypatch, dates):
+    page = opened(page_html(rows=[("<i></i>", *BLANK), *ROWS, ("E-Statement", "900000009", "Dec 31, 2025")]))
+    monkeypatch.setattr(site, "LIST_WAIT_MS", 60000)
+    began = time.monotonic()
+    assert run(page, "--all", *dates) == 0
+    assert time.monotonic() - began < 50 and BLANK[0] not in written(run, "discovery.json")
+    assert len(pdfs(run)) == (1 if "2025" in dates else 4)
+
+
+def test_a_statement_found_earlier_that_shows_no_status_now_does_not_stop_the_rest(opened, run):
+    page, at = two(opened, mortgage=with_blank("E-Statement"))
+    assert run(page, "--discover", pages=BOTH) == 0
+    at[ADDRESS["mortgage"]] = with_blank()
+    with pytest.raises(ListNotRead):
+        run(page, "--all", pages=BOTH)
+    assert len(pdfs(run)) == 5 and BLANK[0] in written(run, "discovery.json")
+    at[ADDRESS["mortgage"]] = with_blank("E-Statement")
+    assert run(page, "--all", pages=BOTH) == 0 and len(pdfs(run)) == 6
+
+
+@pytest.mark.parametrize("left", [False, True])
+@pytest.mark.parametrize("first", [(), ("--discover", "--year", "2025")])
+def test_a_row_an_early_version_wrote_down_with_no_status_is_read_again(opened, run, capsys, left, first):
+    page = opened(with_blank("E-Statement"))
+    assert run(page, "--all", "--end-date", "2026-11-30") == 0
+    assert run(page, "--discover") == 0
+    known = json.loads(written(run, "discovery.json"))
+    record = known.pop(next(k for k in known if BLANK[0] in k))
+    key = f"{record['date']}:(no status):Unnamed:{BLANK[0]}"
+    record.update(title="(no status)", category="Other Document")
+    known[key] = record
+    (run.out / "discovery.json").write_text(json.dumps(known), encoding="utf-8")
+    if left:
+        done = json.loads(written(run))
+        done[key] = {**record, "by_hand": True, "state": docs.State.NO_RECEIPT_AVAILABLE.value}
+        (run.out / "progress.json").write_text(json.dumps(done), encoding="utf-8")
+    if first:
+        run(page, *first)
+    for mode in (["--resume", "--type", "Statement"], ["--resume"]):
+        with pytest.raises(ListNotRead):
+            run(page, *mode)
+    assert "everything in scope is complete" not in capsys.readouterr().out
+    assert run(page, "--all") == 0
+    assert len(pdfs(run)) == 4 and "(no status)" not in written(run) + written(run, "discovery.json")
 
 
 def test_a_document_left_by_hand_waits_for_its_page_too(opened, run, capsys):

@@ -1002,8 +1002,10 @@ def _documents_of(state) -> list:
         if row["id"] in seen:
             raise ListStopped("A statement ID shows twice.")
         seen.add(row["id"])
-        found.append((row["place"], {"title": row["status"] or NO_STATUS, "date": date,
-                                     "document_id": row["id"], "listed_account": ""}))
+        # One with no STATUS is no document yet, and collect_documents says so.
+        if row["status"]:
+            found.append((row["place"], {"title": row["status"], "date": date,
+                                         "document_id": row["id"], "listed_account": ""}))
     return found
 
 
@@ -1244,11 +1246,6 @@ def _stop_for_a_twin(page, wanted: dict) -> None:
             raise ListStopped("The statements list did not turn back to its page.")
 
 
-# What a row is called whose STATUS could not be read, as its icon was still
-# on its way, say.
-NO_STATUS = "(no status)"
-
-
 def leaves_alone(title: str) -> bool:
     """Whether a document is left for the person to download by hand, as its
     STATUS is not one known to be a statement or a tax form, or reads like an
@@ -1266,12 +1263,13 @@ class Listed(list):
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None,
-                      turn_pages: bool = True) -> Listed:
+                      turn_pages: bool = True, asked=lambda date: True) -> Listed:
     """Every statement of the list the tab shows, the bank list page by page,
     or with `turn_pages` false only the page that shows, with nothing
     pressed. A part that cannot be read is noted in `unread` and the rest is
     kept. A download reads the list again, and still stops when its row no
-    longer matches."""
+    longer matches. `keep` may go by whole years, and `asked` says whether a
+    date is one asked for to the day."""
     out, totals = Listed(), set()
     # Told once the table holds still, since one drawn anew is empty a moment.
     bank = any(t["kind"] == BANK for t in _wait_for_table(page, settle=True)["tables"] if t["rows"])
@@ -1285,13 +1283,27 @@ def collect_documents(page, keep=None, config: Optional[dict] = None,
         return state["miscount"] or turn_pages and (
             bar["first"] != len(out) + 1 if bar else any(bars))
 
+    def blank(state) -> int:
+        """How many mortgage rows of the dates asked for show no STATUS."""
+        return sum(t["kind"] == MORTGAGE and not row["status"] and asked(parse_date(row["date"]))
+                   for t in state["tables"] for row in t["rows"])
+
     def read() -> list:
         found, state = _documents(page, settle=True)
+        deadline = time.monotonic() + LIST_WAIT_MS / 1000
+        while blank(state) and time.monotonic() < deadline:
+            # Its icon may still be on its way.
+            found, state = _documents(page, settle=True)
         if astray(state):
             # A row may still be on its way, so the page is read once more.
             page.wait_for_timeout(SETTLE_MS)
             found, state = _documents(page, settle=True)
         bars.append(state["bar"])
+        if blank(state):
+            out.unread = NotReadWhole(
+                "%d document(s) in the mortgage list show no STATUS this app can read, so they "
+                "were left out and the list is not read whole." % blank(state),
+                "a row showed no status")
         if astray(state):
             out.unread = out.unread or NotReadWhole(
                 "The statements list counts other rows than it shows, so it is not read whole.",
@@ -2045,7 +2057,7 @@ def table_shape(page) -> dict:
                 rows_with_one_link=sum(r["links"] == 1 for r in t["rows"]),
                 status_unread=sum(not r["status"] for r in t["rows"]),
                 status_cell=next((r["built"] for r in t["rows"] if r["built"]), []),
-                left_by_hand=sum(leaves_alone(r["status"]) for r in t["rows"]))
+                left_by_hand=sum(bool(r["status"]) and leaves_alone(r["status"]) for r in t["rows"]))
         tables.append(shape)
     return {"more": state["more"], "filtered": state["filtered"], "picker": state["picker"],
             "count_read": state["count"] is not None or state["bar"] is not None,

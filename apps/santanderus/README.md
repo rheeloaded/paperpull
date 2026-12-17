@@ -76,10 +76,11 @@ the page arrow for certain, when a full last page has no next arrow and no
 count says the list ends there, when the list's own count says there are
 other statements or does not go on from the page before, when a show-more control stands by the list, when it has
 numbered pages or page controls PaperPull does not know, when it has a filter
-that does not stand at All, and when the mortgage page has a control that
-chooses what it lists, one of several loans say. The mortgage documents are
-then left out, since a row does not say which loan it belongs to. `--only`
-reads one page, so it does not clear the note of an earlier run that stopped,
+that does not stand at All, when a mortgage row in the dates you asked for
+still shows no STATUS after a wait of some seconds, and when the mortgage
+page has a control that chooses what it lists, one of several loans say. With
+such a control the mortgage documents are left out, since a row does not say
+which loan it belongs to. `--only` reads one page, so it does not clear the note of an earlier run that stopped,
 and a Resume does not call the job complete after nothing but `--only` runs.
 A later run of another year or other dates can clear that note, so read every
 list once without them before you rely on a Resume.

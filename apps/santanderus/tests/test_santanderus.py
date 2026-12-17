@@ -310,9 +310,10 @@ def test_a_status_shown_as_an_icon_is_read_by_its_label(opened, cell):
 
 def test_a_status_that_says_nothing_is_described_without_a_value(opened):
     page = opened(page_html(rows=[('<i class="icon-secret"></i>', i, d) for _, i, d in ROWS]))
-    assert site.collect_documents(page)[0]["title"] == "(no status)"
+    listed = site.collect_documents(page)
+    assert not listed and listed.unread.reason == "a row showed no status"
     table = site.table_shape(page)["tables"][0]
-    assert table["status_unread"] == 3 and table["status_cell"] == ["i class"]
+    assert table["status_unread"] == 3 and table["left_by_hand"] == 0 and table["status_cell"] == ["i class"]
 
 
 # -- one PDF -----------------------------------------------------------------
@@ -517,8 +518,9 @@ def test_an_unknown_status_is_left_by_hand_and_the_rest_are_saved(opened, run, c
 
 def test_statements_listed_before_their_status_was_read_are_taken_once(opened, run, capsys):
     blank = opened(page_html(rows=[("<i></i>", i, d) for _, i, d in ROWS]))
-    assert run(blank, "--pilot", "--max-docs", "1") == 0
-    assert "3 of them have a STATUS" in capsys.readouterr().out
+    with pytest.raises(ListNotRead):
+        run(blank, "--pilot", "--max-docs", "1")
+    assert "3 document(s) in the mortgage list show no STATUS" in capsys.readouterr().out
     page = opened(page_html(rows=[(ICONS["alt"], i, d) for _, i, d in ROWS]))
     assert run(page, "--pilot", "--max-docs", "1") == 0
     assert page.evaluate("window.clicks") == ["900000003"]

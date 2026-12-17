@@ -161,6 +161,16 @@ def move_cut_keys(records: dict) -> int:
     return moved
 
 
+def drop_unread(records: dict) -> int:
+    """Take out what an early version wrote down for a row whose STATUS it
+    could not read. Such a row is no document until a list read again shows
+    what it is."""
+    unread = [key for key in records if ":(no status):" in key]
+    for key in unread:
+        del records[key]
+    return len(unread)
+
+
 def own_key(record) -> str:
     """The key a record's own words make, or "" for one that does not hold
     them all, as a history moved with --minimal does not."""
@@ -214,8 +224,12 @@ class App:
         if any(another_is_there(store, own_key(record)) for store in stores
                for held in stores for record in held.data.values()):
             raise SystemExit(TWO_IN_ONE_PLACE)
-        for store, n in zip(stores, moved):
-            if n:
+        unread = [drop_unread(store.data) for store in stores]
+        if any(unread):
+            # So no Resume calls the job complete, also after a run of one year.
+            listing._note(self, False, **{listing.WHOLE_AT: listing._whole_at(self)})
+        for store, *changed in zip(stores, moved, unread):
+            if any(changed):
                 store.save(backup=True)
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
@@ -409,12 +423,16 @@ class App:
             return False
         if a.type and doc.category.lower() != a.type.lower():
             return False
-        if a.year and not (doc.date or "").startswith(str(a.year)):
+        return self._in_dates(doc.date)
+
+    def _in_dates(self, date: str) -> bool:
+        a = self.args
+        if a.year and not (date or "").startswith(str(a.year)):
             return False
         floor = a.start_date or self.config.get("default_start_date")
-        if floor and (not doc.date or doc.date < floor):
+        if floor and (not date or date < floor):
             return False
-        if a.end_date and (not doc.date or doc.date > a.end_date):
+        if a.end_date and (not date or date > a.end_date):
             return False
         return True
 
@@ -472,13 +490,13 @@ class App:
                              '"bank" or both.')
         return [k for k in known if k in asked]
 
-    def _count_missing(self, kind: str, listed: List[Document], keep) -> int:
+    def _count_missing(self, kind: str, listed: List[Document]) -> int:
         """How many statements found earlier and not saved yet a list read to
         its end does not show. Each stays written down, since a page may have
         been passed over, and is marked so that no run looks for it, and
         stops there, until a list shows it again. Only one written down with
-        a STATUS that could not be read gives way to the same ID and date
-        under its name, since that is the statement itself."""
+        a STATUS this app does not know gives way to the same ID and date
+        under another, since that is the statement itself."""
         now, missing = {doc.key for doc in listed}, 0
         shown = {(doc.date, doc.document_id) for doc in listed if doc.document_id}
         for key, record in list(self.discovery.data.items()):
@@ -486,7 +504,7 @@ class App:
             done = self.progress.get(key) or {}
             if key not in now and site.leaves_alone(doc.title) and (doc.date, doc.document_id) in shown:
                 self.discovery.data.pop(key)
-            elif (doc.listing == kind and key not in now and (keep is None or keep(doc.date))
+            elif (doc.listing == kind and key not in now and self._in_dates(doc.date)
                     and doc_types.wanted(doc.category, self.config)
                     and not done.get("downloaded_ok") and done.get("state") not in (
                         State.COMPLETED.value, State.PDF_VERIFIED.value,
@@ -510,7 +528,8 @@ class App:
             for kind in self._pages():
                 if not self._shows_its_list(page, kind):
                     continue
-                listed = site.collect_documents(page, keep=keep, config=self.config)
+                listed = site.collect_documents(page, keep=keep, config=self.config,
+                                                asked=self._in_dates)
                 print(f"{site.FILED_UNDER[kind]}: {len(listed)} document(s) in the dates asked for.")
                 lists.append((kind, listed))
                 if listed.unread:
@@ -528,7 +547,10 @@ class App:
                for store in (self.progress, self.discovery)):
             self._stop_listing(site.ListStopped(TWO_IN_ONE_PLACE, "two statements share one key"))
         for kind, listed, found in lists:
-            missing = 0 if listed.unread else self._count_missing(kind, found, keep)
+            # The mortgage list is one page, so what it does not show now would
+            # only stop the run as it is looked for, also when a part is unread.
+            missing = 0 if listed.closed or listed.unread and kind == site.BANK else (
+                self._count_missing(kind, found))
             if missing:
                 print(f"!! {missing} document(s) found earlier and not saved yet are not in the list "
                       f"for {site.FILED_UNDER[kind].lower()} now, so it is not known to be read "
@@ -902,12 +924,7 @@ class App:
         def take(left):
             # One page's documents and then the other's, as _select has them,
             # so what the first page gave is saved before the tab moves on.
-            before, unread = 0, []
-            if not self.args.dry_run:
-                # Only a list read again can say whether one is a statement,
-                # and a Resume reads none, so it is not given up here.
-                unread = [d for d in left if d.title == site.NO_STATUS]
-                left = [d for d in left if d.title != site.NO_STATUS]
+            before = 0
             for kind in dict.fromkeys(d.listing for d in left):
                 its = [d for d in left if d.listing == kind]
                 if self.args.dry_run or self._opens_for_resume(kind):
@@ -915,9 +932,6 @@ class App:
                 before += len(its)
             if self._missing:
                 self._stop_if_cut_short()
-            if unread:
-                listing.read_again_stopped(self, "%d document(s) had no STATUS when the list was read, "
-                                           "so the list has to be read again for them." % len(unread))
         listing.resume(self, docs, take)
 
     def _opens_for_resume(self, kind: str) -> bool:
