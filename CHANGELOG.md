@@ -9,6 +9,25 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **CHECK24, each contract's documents (#290, thanks @OberstK for the
+  recording and @GiuseppeGroth for the request).** The first shell is now an
+  app that lists and downloads the documents of the contracts in the
+  Kundenbereich. You sign in and leave the window open. The app opens your
+  page of activities and then each contract's own page by its address, in a
+  tab of its own, listens to the documents list that page asks for, and asks
+  for each PDF at the address its row gives. Nothing is pressed, and every
+  page load is refused before it is asked unless it is the page of activities
+  or a contract's page of exactly the recorded form. A document is known by its contract and its own row, so one
+  contract's PDF is not filed as another's, and two rows that cannot be told
+  apart are left and counted. The recording shows one contract, and other
+  products may have other pages. Such a contract is passed over and counted,
+  the rest is saved, and the run ends as one that did not read the whole
+  list, with a failure file that says why in counts. Untested. @OberstK and
+  @GiuseppeGroth, would you run Diagnose and then a Pilot, and send the
+  Diagnose files and any failure file here? Thank you.
+
 ### Fixed
 
 - **Strike accepts a European account's statement CSV (#305).** Thanks to

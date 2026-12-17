@@ -1,13 +1,10 @@
-"""This first build of CHECK24 reads nothing and presses nothing.
+"""CHECK24's sign-in, Login, Record and Diagnose.
 
-Discover, Pilot, Run All and Resume say it is not built yet, to Record
-instead, and stop as a run that stopped, never as a clean run that found
-nothing. Discover attaches to the browser as every app's does and asks it
-for no tab, and Resume, with nothing listed, never reaches it. Login names a
-sign-in page or a check and otherwise says it cannot tell, and never says a
-session is signed in. Diagnose reads the page the person left open and
-follows, presses and fetches nothing. The sign-in window says to record one
-trip, in the panel's words under the panel.
+Login names a sign-in page or a check and otherwise says it cannot tell, and
+never says a session is signed in. It loads a page only in a tab this run
+opened and whose loads it can check, and moves no tab of the person's. The
+survey reads the page the person left open as counts and follows, presses and
+fetches nothing. The activities and the contracts are in test_contracts.py.
 
 No browser is started. The page is a stand-in that writes down everything
 asked of it, and every address and title in it is invented.
@@ -25,7 +22,6 @@ import check24_docs as app_mod
 import check24_site as site
 from paperpull_core import run_reporting
 from paperpull_core.recorder import Recorder
-from paperpull_core.run_reporting import PREFIX
 
 # What a page can be asked that does something rather than read.
 PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "set_checked", "fill", "type",
@@ -122,72 +118,8 @@ def _config(tmp_path):
 
 
 @pytest.fixture
-def no_browser(monkeypatch):
-    """Discover attaches to the browser as every app's does, and asks it for
-    no tab. The attach is counted, and asking for a tab fails the test."""
-    attached = []
-
-    def attach(self):
-        attached.append(self)
-
-    def no_tab(self):
-        raise AssertionError("a tab was asked for")
-    monkeypatch.setattr(app_mod.App, "browser", attach)
-    monkeypatch.setattr(app_mod.App, "page", no_tab)
-    return attached
-
-
-@pytest.fixture
 def in_a_terminal(monkeypatch):
     monkeypatch.delenv(run_reporting.MARK_ENV, raising=False)
-
-
-@pytest.mark.parametrize("command", ["--discover", "--pilot", "--all", "--resume", "--dry-run"])
-def test_a_run_says_it_is_not_built_and_stops(command, tmp_path, capsys, no_browser, in_a_terminal):
-    cfg = _config(tmp_path)
-    with pytest.raises(SystemExit) as stop:
-        app_mod.main([command, "--config", str(cfg)])
-    assert stop.value.code == 0
-    out = capsys.readouterr().out
-    said = " ".join(out.split())
-    if command == "--resume":
-        # Resume reads no list, and none was ever read, which the core says
-        # in its own words, pointing at Pilot.
-        assert "have been listed yet" in said and "Pilot" in said
-        assert not no_browser
-    else:
-        assert "CHECK24 is not built yet" in said
-        assert "then run record," in said and "issue #290" in said
-        assert len(no_browser) == 1
-    result = [line for line in out.splitlines() if line.startswith(PREFIX)]
-    assert result, out
-    payload = result[-1][len(PREFIX):]
-    # The panel's mark comes first when the panel started the run.
-    got = json.loads(payload if payload.startswith("{") else payload.split(" ", 1)[1])
-    assert got["stopped"] == 1 and got["new_files"] == 0, got
-    out_dir = tmp_path / "out"
-    assert not list(out_dir.rglob("*.pdf"))
-    discovery = out_dir / "discovery.json"
-    assert not discovery.exists() or json.loads(discovery.read_text(encoding="utf-8")) in ({}, [])
-
-
-def test_under_the_panel_a_run_names_the_panels_record_button(tmp_path, capsys, no_browser,
-                                                               monkeypatch):
-    monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
-    with pytest.raises(SystemExit):
-        app_mod.main(["--pilot", "--config", str(_config(tmp_path))])
-    said = " ".join(capsys.readouterr().out.split())
-    assert "then press Record steps (More, then Get help), and click" in said
-    assert "run record" not in said
-
-
-@pytest.mark.parametrize("command", ["--discover", "--pilot"])
-def test_a_listing_is_never_noted_whole(command, tmp_path, capsys, no_browser):
-    cfg = _config(tmp_path)
-    with pytest.raises(SystemExit):
-        app_mod.main([command, "--config", str(cfg)])
-    note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
-    assert note["complete"] is False
 
 
 def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, capsys, monkeypatch,
@@ -216,31 +148,6 @@ def test_with_no_browser_open_discover_says_to_sign_in_first(tmp_path, capsys, m
     assert "Run login.bat first" in capsys.readouterr().err
     note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
     assert note["complete"] is False
-
-
-def test_the_site_refuses_a_list_and_a_document():
-    page = Page("https://www.check24.de/a")
-    with pytest.raises(site.NotBuilt):
-        site.collect_documents(page)
-    with pytest.raises(site.NotBuilt):
-        site.download_document(page, "Rechnung", "2026-03-31", Path("x.pdf"))
-    assert not page.asked
-
-
-def test_a_document_already_listed_stops_the_run_and_nothing_is_pressed(tmp_path, capsys, monkeypatch):
-    cfg = _config(tmp_path)
-    args = app_mod.build_parser().parse_args(["--pilot", "--config", str(cfg)])
-    app = app_mod.App(args)
-    page = Page("https://www.check24.de/a")
-    monkeypatch.setattr(app, "_on_its_site", lambda: page)
-    doc = app_mod.Document(title="Rechnung", category="Statement", summary="Rechnung",
-                           date="2026-03-31", account="Strom 1111")
-    with pytest.raises(SystemExit) as stop:
-        app.process([doc])
-    assert stop.value.code == 0
-    assert "CHECK24 is not built yet" in " ".join(capsys.readouterr().out.split())
-    assert not [a for a in page.asked if a[0] in PRESSES or a[0] == "goto"], page.asked
-    assert not list((tmp_path / "out").rglob("*.pdf"))
 
 
 def _login(tmp_path, monkeypatch, page, own):
@@ -280,10 +187,13 @@ def test_login_names_a_sign_in_page(page, tmp_path, capsys, monkeypatch):
     assert not page.asked.did("goto")
 
 
-def test_login_opens_the_sign_in_page_only_in_a_tab_it_opened(tmp_path, capsys, monkeypatch):
+def test_login_loads_nothing_in_a_tab_whose_loads_it_cannot_check(tmp_path, capsys, monkeypatch):
+    """The stand-in has no DevTools session, so no load of it could be held.
+    A load that is held is in test_contracts.py, in a browser."""
     page = Page("about:blank")
     _login(tmp_path, monkeypatch, page, own=True)
-    assert page.asked.did("goto") == [("goto", "https://kundenbereich.check24.de/")]
+    assert not page.asked.did("goto")
+    assert "no tab is on check24.de" in " ".join(capsys.readouterr().out.split())
 
 
 def test_login_never_moves_a_tab_of_the_persons(tmp_path, capsys, monkeypatch):
@@ -363,8 +273,8 @@ def _app(tmp_path, *argv):
     return app_mod.App(args)
 
 
-def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_path, capsys,
-                                                                         monkeypatch):
+def test_the_sign_in_window_opens_the_request_address_and_names_the_next_step(
+        tmp_path, capsys, monkeypatch):
     opened = []
 
     def open_signin_browser(profile, port, url, prefer_real=False, mode="auto"):
@@ -377,8 +287,8 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_pat
     app.cmd_open_browser()
     assert opened == [("9339", "https://kundenbereich.check24.de/", True)]
     said = " ".join(capsys.readouterr().out.split())
-    assert "press Record steps (More, then Get help), and click your way to one document" in said
-    assert "pilot" not in said.lower() and "newest few" not in said
+    assert "Sign in, keep the window OPEN on CHECK24's page" in said
+    assert "Record steps" not in said and "not built" not in said
 
 
 def test_a_sign_in_window_that_never_opened_says_so_to_the_panel(tmp_path, monkeypatch):
@@ -410,7 +320,8 @@ def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkey
     app = app_mod.App(args)
     page = Page("https://www.check24.de/a", title="Bill Grant - Kundenbereich")
     monkeypatch.setattr(app_mod.App, "page", lambda self: page)
-    monkeypatch.setattr(site, "survey", lambda p, dwell_ms=0: {"pages": [site._page_summary(p)]})
+    monkeypatch.setattr(site, "collect_documents", lambda *a, **k: [
+        {"title": "Bill Grant", "date": "2026-01-01", "account": "Bill 1", "document_id": "x"}])
     app.cmd_diagnose()
     written = (tmp_path / "out" / "Diagnostics" / "diagnose-documents.json").read_text(encoding="utf-8")
     assert "Bill" not in written and "Grant" not in written
@@ -422,27 +333,22 @@ def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
     page = Page("https://www.check24.de/a/b?accountId=12345#top")
     report = site.survey(page, dwell_ms=0)
     assert not [a for a in page.asked if a[0] in PRESSES or a[0] in ("goto", "on")], page.asked
-    summary = report["pages"][0]
-    assert summary["on_site"] is True
-    assert "account" not in summary["url"] and "12345" not in summary["url"]
-    # The fragment too, which the redactor leaves and a page may route by.
-    assert summary["url"] == "https://www.check24.de/a/b"
-    assert {c["safe"] for c in summary["controls"]} == {True, False}
-    assert report["mapped"] is False
+    # Counts and yes or no only, no address, title or words of the page.
+    assert report["pages"] == [{"on_site": True, "headings": 1, "links": 2, "buttons": 2,
+                                "tabs": 2, "menuitems": 2, "password_fields": 0}]
+    assert report["mapped"] is True
 
 
 def test_the_survey_reads_nothing_off_a_page_of_another_site():
     page = Page("https://www.elsewhere.test/private", title="Someone's page")
     summary = site.survey(page, dwell_ms=0)["pages"][0]
-    assert summary["on_site"] is False
-    assert summary["title"] == "" and "controls" not in summary
-    assert "elsewhere" not in summary["url"]
+    assert summary == {"on_site": False}
 
 
 def test_the_sign_in_watch_is_given_nothing_to_call_signed_in():
     """The window opens at the Kundenbereich's root, which shows a sign-in
-    or the person's contracts alike, and no page of the account is named,
-    so the panel's sign-in watch has no plan to read a sign-in by
+    or the person's contracts alike, and the page of activities is not named
+    among the app's pages, so the panel's sign-in watch has no plan to read a sign-in by
     (core/tests/test_signin_watch.py CANNOT_TELL)."""
     from paperpull_core import signin_watch as watch
     assert watch.plan_for(site.URLS["login"], site.URLS, site.LOGIN_URL_MARKERS) is None
