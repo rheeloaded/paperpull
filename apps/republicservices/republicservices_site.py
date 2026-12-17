@@ -45,6 +45,17 @@ RECORDED
     more, exactly that address, no redirect followed and only a body that
     starts as a PDF kept (_exactly, _pdf_bytes). Playwright's context request sends the
     context's cookies for that host only, none of Republic's.
+  * SEEN ON A TESTER'S FAILURE FILE (0.79.0). A Pilot's tab went to one
+    address on a host of the recorded shape, five path segments, a file name
+    ending in .pdf that held the invoice number's digits, and a folder that
+    does not begin /pdfs/<year>/<Month name>/. No payment request was made,
+    so no answer could vouch for it. Such an address is now taken when its
+    file name holds the pressed invoice's number whole and no other listed
+    invoice's number is anywhere in it (_named_pdf_url). That the number was
+    whole there is NOT SHOWN, since that file's fact joined the digit groups.
+    A failure file now says how the name holds it and the shape of each
+    path segment and of the file name, in fixed words and counts
+    (_number_in_name, _path_shape, _name_shape).
   * The 13 digits are as many as the invoice number's own. That they ARE
     the invoice number without its dash is INFERRED, not shown, since the
     recording masks digits. This app reads them so (PDF_PATH_RE), and an
@@ -87,8 +98,9 @@ service to start, change or stop.
   downloads are pointed at this app's own folder, and a download the press
   begins is canceled and its file deleted. The PDF is read from the tab the
   press opened, or its exact address asked once more with no redirect
-  followed, and only at a recorded or payment-service-confirmed S3 PDF
-  address. Pages are read only on republicservices.com and its
+  followed, and only at an S3 PDF address of the recorded shape, one the
+  payment service confirmed, or one whose file name holds the invoice's
+  number whole. Pages are read only on republicservices.com and its
   subdomains (is_safe_url).
 """
 from __future__ import annotations
@@ -101,7 +113,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
 from typing import List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from paperpull_core import intake, pressing, redirects
 from paperpull_core.closing_tabs import close_tab
@@ -326,6 +338,50 @@ def _vouched_pdf_url(url) -> bool:
 
 def _digits(number: str) -> str:
     return re.sub(r"[^0-9]", "", number)
+
+
+def _number_in_name(url, number: str) -> dict:
+    """How the file name of `url` holds the invoice's number, each a yes or
+    no. "whole" is its digits as one complete group, "with_separator" the number
+    as the page shows it, neither with a digit on either side. The other
+    two name nothing, its digits inside a longer group of digits
+    ("inside_a_group") and its digits found only when groups are joined
+    ("only_together"). The words here and in the shapes below are ones the
+    failure file's word list keeps."""
+    parts = _url_parts(url)
+    name = parts.path.rsplit("/", 1)[-1] if parts else ""
+    digits = _digits(number)
+    if not digits:
+        return {"whole": False, "with_separator": False, "inside_a_group": False,
+                "only_together": False}
+
+    def alone(text: str) -> bool:
+        return bool(re.search(r"(?<![0-9])%s(?![0-9])" % re.escape(text), name))
+    whole = alone(digits)
+    with_dash = "-" in number and alone(number)
+    inside = any(digits in g and g != digits for g in re.findall(r"[0-9]+", name))
+    return {"whole": whole, "with_separator": with_dash, "inside_a_group": inside,
+            "only_together": digits in _digits(name) and not (whole or with_dash or inside)}
+
+
+def _names_another(url, others) -> bool:
+    """Whether the number of any invoice in `others` is in the path or the
+    query of `url`, its digit groups joined, so that no way of writing it is
+    missed. Reading too much here only refuses."""
+    parts = _url_parts(url)
+    if parts is None:
+        return False
+    held = _digits(unquote(parts.path + "?" + parts.query))
+    return any(_digits(n) and _digits(n) in held for n in others)
+
+
+def _named_pdf_url(url, number: str, others=()) -> bool:
+    """A safe S3 PDF address (the rules of _vouched_pdf_url) whose file name
+    holds the pressed invoice's number whole, with no other listed
+    invoice's number (`others`) anywhere in the address (#286)."""
+    held = _number_in_name(url, number)
+    return (_vouched_pdf_url(url) and (held["whole"] or held["with_separator"])
+            and not _names_another(url, others))
 
 
 def is_invoice_pdf_url(url, number: str = "") -> bool:
@@ -863,7 +919,8 @@ def _payment_check(answers: list, url: str, digits: str, finished=None, number: 
     answers = list(answers)
     got = {"seen": len(answers), "ok_status": 0, "unread": 0, "readable": 0, "data": 0,
            "invoice_matches": 0, "invoice_same_number_other_form": 0,
-           "address_matches": 0, "address_matches_without_query": 0, "vouched": False}
+           "address_matches": 0, "address_matches_without_query": 0,
+           "address_for_another_invoice": 0, "vouched": False}
     for response in answers:
         if _status(response) != 200:
             continue
@@ -894,6 +951,8 @@ def _payment_check(answers: list, url: str, digits: str, finished=None, number: 
         got["address_matches"] += address_ok
         if isinstance(said, str) and said.split("?", 1)[0] == url.split("?", 1)[0]:
             got["address_matches_without_query"] += 1
+            got["address_for_another_invoice"] += (
+                isinstance(invoice, str) and bool(invoice.strip()) and not invoice_ok)
         if invoice_ok and address_ok:
             got["vouched"] = True
     return got
@@ -908,8 +967,72 @@ PDF_FINISH_WAIT_MS = 5000
 PDF_LATE_WAIT_MS = 15000
 
 
-def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[dict] = None,
-                       heard: Optional[dict] = None, control: Optional[dict] = None) -> dict:
+def _counts(text: str) -> dict:
+    digits = len(re.findall(r"[0-9]", text))
+    letters = len(re.findall(r"[A-Za-z]", text))
+    return {"length": len(text), "numbers": digits, "letters": letters,
+            "other": len(text) - digits - letters}
+
+
+def _path_shape(path: str, number: str) -> list:
+    """Each folder of a path as one fixed word and counts, never its text,
+    for a failure file. The file name is told by _name_shape."""
+    months = [m.lower() for m in _MONTH_NAMES]
+    out = []
+    for text in path.split("/")[1:-1]:
+        low = text.lower()
+        if not text:
+            kind = "empty"
+        elif text == "pdfs":
+            kind = "recorded word"
+        elif text in (number, _digits(number)):
+            kind = "invoice number"
+        elif re.fullmatch(r"20[0-9]{2}", text):
+            kind = "year"
+        elif text in _MONTH_NAMES:
+            kind = "month name"
+        elif low in months:
+            kind = "month name other letters"
+        elif low in [m[:3] for m in months]:
+            kind = "month in three letters"
+        elif re.fullmatch(r"0?[1-9]|1[0-2]", text):
+            kind = "month number"
+        elif re.fullmatch(r"[0-9]+", text):
+            kind = "number"
+        elif re.fullmatch(r"[A-Za-z]+", text):
+            kind = "letters"
+        else:
+            kind = "other"
+        out.append(dict({"kind": kind}, **_counts(text)))
+    return out[:20]
+
+
+_MARKS = {"_": "underline", "-": "minus", ".": "point", "%": "percent"}
+
+
+def _name_shape(name: str, digits: str) -> list:
+    """A file name as its runs in order, each one fixed word and a length,
+    never its text. A failure file keeps twenty."""
+    out = []
+    for text in re.findall(r"[0-9]+|[A-Za-z]+|[^0-9A-Za-z]", name):
+        if text == digits:
+            kind = "invoice number"
+        elif re.fullmatch(r"[0-9]+", text):
+            kind = "number"
+        elif re.fullmatch(r"[A-Za-z]+", text):
+            kind = "letters"
+        else:
+            kind = _MARKS.get(text, "other")
+        out.append({"kind": kind, "length": len(text)})
+    return out[:20]
+
+
+def _pdf_address_facts(url: str, number: str, vouched: bool, payment: Optional[dict] = None,
+                       heard: Optional[dict] = None, control: Optional[dict] = None,
+                       others=()) -> dict:
+    """The address in yes or no, counts and fixed words, for a failure
+    file. Never the address or any part of it."""
+    digits = _digits(number)
     parts = _url_parts(url)
     path = parts.path if parts else ""
     name = path.rsplit("/", 1)[-1]
@@ -920,6 +1043,11 @@ def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[d
         "path_segments": sum(bool(segment) for segment in path.split("/")),
         "file_name_ends_pdf": name.endswith(".pdf"),
         "file_name_has_invoice_number": digits in _digits(name),
+        "invoice_number_in_name": _number_in_name(url, number),
+        "other_listed_invoice_in_address": _names_another(url, others),
+        "safe_address_shape": _vouched_pdf_url(url),
+        "folder_shapes": _path_shape(path, number),
+        "file_name_shape": _name_shape(name, digits),
         "payment_response_matches": vouched,
         "payment_answer": {k: v for k, v in (payment or {}).items() if k != "vouched"},
         "payment_requests_seen": dict(heard or {}),
@@ -927,32 +1055,34 @@ def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[d
     }
 
 
-def _exactly(want: str, vouched: bool = False):
+def _exactly(want: str, matched: bool = False):
     """Allows only `want`, the one address the caller has matched to the
     invoice, and that only when it is of the recorded shape or, with
-    `vouched` (this press's payment answer named this invoice and exactly
-    this address), a safe S3 PDF address. An S3-shaped address alone never
+    `matched` (this press's payment answer named this invoice and exactly
+    this address, or its file name holds this invoice's number whole,
+    _named_pdf_url), a safe S3 PDF address. An S3-shaped address alone never
     gets here."""
     def guard(url) -> bool:
         return isinstance(url, str) and url == want and (
-            bool(invoice_of_pdf_url(url)) or (vouched and _vouched_pdf_url(url)))
+            bool(invoice_of_pdf_url(url)) or (matched and _vouched_pdf_url(url)))
     return guard
 
 
-def _ask_again(page, url: str, vouched: bool = False):
+def _ask_again(page, url: str, matched: bool = False):
     """That exact address asked once more through the browser's own
     request context, with no redirect followed (hops=0)."""
-    return redirects.get(page.context.request, url, _exactly(url, vouched), hops=0,
+    return redirects.get(page.context.request, url, _exactly(url, matched), hops=0,
                          timeout=60000)
 
 
-def _pdf_bytes(page, url: str, heard: list, finished=None, vouched: bool = False,
+def _pdf_bytes(page, url: str, heard: list, finished=None, matched: bool = False,
                ask: bool = True) -> bytes:
     """The PDF at `url`: the body of the tab's own answer when Playwright
     can read it, else that exact address asked once more with no redirect
     followed (_ask_again), only for an address of the recorded shape or one
-    this press's payment answer vouched for (`vouched`, which the caller
-    sets only after the answer named this invoice and exactly this address).
+    the caller matched to this invoice (`matched`, set only after this
+    press's payment answer named this invoice and exactly this address, or
+    when the file name holds this invoice's number whole, _named_pdf_url).
     The address is the very one the person's browser already opened in the
     tab, and only a body that starts as a PDF is kept (delivery validates the
     file). Nothing is asked when `ask` is off. Never the file of a download.
@@ -976,10 +1106,10 @@ def _pdf_bytes(page, url: str, heard: list, finished=None, vouched: bool = False
             body = b""
         if body[:5] == b"%PDF-":
             return body
-    if not ask or not (invoice_of_pdf_url(url) or (vouched and _vouched_pdf_url(url))):
+    if not ask or not (invoice_of_pdf_url(url) or (matched and _vouched_pdf_url(url))):
         return b""
     try:
-        resp = _ask_again(page, url, vouched)
+        resp = _ask_again(page, url, matched)
     except Exception as e:
         log.info("asking the invoice's address again failed (%s)", type(e).__name__)
         return b""
@@ -1028,9 +1158,12 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     on the page or such a tab, which is observation only (counted, canceled
     and its file deleted, nothing of it read). Taken only when exactly one
     tab opened, at most one download began, every address heard is the
-    same, and it is a recorded S3 address naming this invoice's number or a
+    same, and it is a recorded S3 address naming this invoice's number, a
     safe S3 PDF address named for this invoice by the payment service's
-    answer to the press. The tab is closed before anything is kept.
+    answer to the press, or a safe S3 PDF address whose file name holds
+    this invoice's number whole and which names no other listed invoice
+    (_named_pdf_url), unless a payment answer to the press gave that
+    address to another invoice. The tab is closed before anything is kept.
     Anything else stops the run.
 
     Whatever the press wrote in the app's own download folder `dl_dir`, the
@@ -1041,7 +1174,9 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
     the invoice is left for the next run while the run goes on."""
     if not staged:
         raise ListStopped("the browser's download folder could not be set, so nothing is pressed")
-    _find(read_listing(page), number, date)
+    listing = read_listing(page)
+    _find(listing, number, date)
+    others = tuple(i.number for i in listing.invoices if i.number != number)
     link = page.get_by_role("button", name=number, exact=True)
     try:
         if link.count() != 1 or not link.is_visible():
@@ -1259,11 +1394,34 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             except Exception:
                 raise _stop("The invoices' tab could not be read after the press, so nothing "
                             "was taken.", "the tab could not be read")
+            if not recorded and _named_pdf_url(there, number, others):
+                # The name is enough without an answer, never against one.
+                said = _payment_check(payment_answers, there, digits, payment_finished, number)
+                if said["address_for_another_invoice"]:
+                    raise _stop("Republic Services' payment service gave the tab's address to "
+                                "another invoice, so nothing was taken.",
+                                "the payment answer names another invoice",
+                                address_facts(there, said))
             return there, recorded
 
+        def address_facts(there: str, payment: dict) -> dict:
+            held_payment = 0
+            for handler, event in list(held):
+                try:
+                    held_payment += bool(_payment_pdf_response(event))
+                except Exception:
+                    pass
+            return _pdf_address_facts(
+                there, number, payment["vouched"], payment,
+                dict(payment_heard, elsewhere=payment_heard["elsewhere"] + held_payment),
+                control, others)
+
         url, recorded_invoice = judge()
+        # The file name holds the number whole, so no payment answer is
+        # waited for. One that comes anyway is still weighed by judge().
+        named = not recorded_invoice and _named_pdf_url(url, number, others)
         vouched = False
-        if not recorded_invoice:
+        if not recorded_invoice and not named:
             # The payment service may answer after the tab has settled. One
             # deadline for it, and an answer heard after it does not count.
             waited_more = 0
@@ -1272,7 +1430,8 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
                                           number)["vouched"]):
                 page.wait_for_timeout(POLL_MS)
                 waited_more += POLL_MS
-        payment_closed[0] = True
+            payment_closed[0] = True
+
         def own_answers() -> list:
             return [r for r in list(heard) if (r.url or "") == url]
 
@@ -1292,24 +1451,14 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         if again != url:
             raise _stop("The invoice's tab went to more than one address, so nothing was "
                         "taken.", "the tab did not go to one address")
-        if not recorded_invoice:
+        if not recorded_invoice and not named:
             payment = _payment_check(payment_answers, url, digits, payment_finished, number)
             vouched = payment["vouched"] and _vouched_pdf_url(url)
             if not vouched:
-                held_payment = 0
-                for handler, event in list(held):
-                    try:
-                        held_payment += bool(_payment_pdf_response(event))
-                    except Exception:
-                        pass
                 raise _stop("The invoice's tab is not at an invoice PDF address this app knows, so "
                             "nothing was taken.", "the tab is not at a known pdf address",
-                            _pdf_address_facts(url, digits, payment["vouched"], payment,
-                                               dict(payment_heard,
-                                                    elsewhere=payment_heard["elsewhere"]
-                                                    + held_payment),
-                                               control))
-        data = _pdf_bytes(page, url, own_answers(), payment_finished, vouched)
+                            address_facts(url, payment))
+        data = _pdf_bytes(page, url, own_answers(), payment_finished, vouched or named)
         if not data:
             # Asking again gave nothing, as when the address has run out. The
             # tab may still be taking the first answer, or have just finished

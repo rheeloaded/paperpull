@@ -792,11 +792,26 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
         "path_segments": 5,
         "file_name_ends_pdf": True,
         "file_name_has_invoice_number": False,
+        "invoice_number_in_name": {"whole": False, "with_separator": False,
+                                   "inside_a_group": False, "only_together": False},
+        "other_listed_invoice_in_address": False,
+        "safe_address_shape": True,
+        "folder_shapes": [
+            {"kind": "recorded word", "length": 4, "numbers": 0, "letters": 4, "other": 0},
+            {"kind": "year", "length": 4, "numbers": 4, "letters": 0, "other": 0},
+            {"kind": "month name", "length": 5, "numbers": 0, "letters": 5, "other": 0},
+            {"kind": "letters", "length": 1, "numbers": 0, "letters": 1, "other": 0}],
+        "file_name_shape": [
+            {"kind": "letters", "length": 7}, {"kind": "underline", "length": 1},
+            {"kind": "letters", "length": 8}, {"kind": "underline", "length": 1},
+            {"kind": "number", "length": 4}, {"kind": "point", "length": 1},
+            {"kind": "letters", "length": 3}],
         "payment_response_matches": False,
         "payment_answer": {"seen": 0, "ok_status": 0, "unread": 0, "readable": 0, "data": 0,
                            "invoice_matches": 0, "invoice_same_number_other_form": 0,
                            "address_matches": 0,
-                           "address_matches_without_query": 0},
+                           "address_matches_without_query": 0,
+                           "address_for_another_invoice": 0},
         "payment_requests_seen": {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0},
         "control": {},
     }
@@ -834,7 +849,8 @@ def test_failure_facts_say_how_far_the_payment_answer_got_and_hold_no_address(
     facts = stopped.value.facts
     assert facts["payment_answer"] == {
         "seen": 1, "ok_status": 1, "unread": 0, "readable": 1, "data": 1, "invoice_matches": 1,
-        "invoice_same_number_other_form": 0, "address_matches": 0, "address_matches_without_query": 1}
+        "invoice_same_number_other_form": 0, "address_matches": 0, "address_matches_without_query": 1,
+        "address_for_another_invoice": 0}
     assert facts["payment_requests_seen"] == {"tab": 0, "inner_frame": 1, "elsewhere": 0,
                                               "unknown": 0}
     out = app_mod.failure.write_failure(tmp_path, "run", "save the invoice",
@@ -1232,3 +1248,229 @@ def test_the_kind_of_control_pressed_is_counted_for_a_failure_file(read, want):
     link = SimpleNamespace(evaluate=lambda js: read)
     assert site._control_facts(link) == want
     assert site._control_facts(SimpleNamespace()) == {}
+
+
+# -- an address whose file name holds the number whole (#286, 0.79.0) ----------------
+
+DIGITS = ONE.replace("-", "")
+TWO_ROWS = state([ONE, "03/15/2026", "$123.45"], [TWO, "02/15/2026", "$118.20"])
+
+
+def named_pdf(name="Bill_%s_0320.pdf" % DIGITS, folder="docs/2026/03/f", host=HOST,
+              tail="?X-Amz-Signature=0a1b2c"):
+    """An address in a folder the recording never showed, as many path
+    segments as the tester's."""
+    return "https://%s/%s/%s%s" % (host, folder, name, tail)
+
+
+@pytest.mark.parametrize("url", [
+    named_pdf(),
+    named_pdf("%s.pdf" % DIGITS),
+    named_pdf("Bill_%s.pdf" % ONE),
+    named_pdf("301234567890-%s-20260315.pdf" % ONE),
+    named_pdf("301234567890_%s_20260315.pdf" % DIGITS, folder="pdfs/2026/03/f"),
+    named_pdf(folder="pdfs/2026/Mar/f"),
+])
+def test_a_number_whole_in_the_file_name_is_enough_in_any_folder(payment_press, url):
+    press, client, pdf = payment_press
+    assert not site.invoice_of_pdf_url(url)
+    press.page.states = [TWO_ROWS]
+    assert press(url) == pdf
+    # Asked once, that exact address, and no redirect followed.
+    assert [(u, kw["max_redirects"]) for u, kw in client.asked] == [(url, 0)]
+    # None of the ten seconds for a payment answer is spent.
+    assert press.page.waited < site.PAYMENT_FINISH_WAIT_MS
+
+
+def test_a_named_address_is_read_from_the_tabs_own_answer_first(payment_press):
+    press, client, pdf = payment_press
+    assert press(named_pdf(), own=pdf) == pdf
+    assert client.asked == []
+
+
+@pytest.mark.parametrize("name,how", [
+    ("Bill_9%s.pdf" % DIGITS, "inside_a_group"),
+    ("Bill_%s0.pdf" % DIGITS, "inside_a_group"),
+    ("Bill_9%s.pdf" % ONE, "only_together"),
+    ("Bill_%s0.pdf" % ONE, "only_together"),
+    ("Bill_%s.pdf" % ONE.replace("-", "_"), "only_together"),
+    ("Bill_%s_%s.pdf" % (DIGITS[:6], DIGITS[6:]), "only_together"),
+    ("Bill_0320.pdf", None),
+])
+def test_a_number_not_whole_in_the_file_name_is_refused_and_told_apart(
+        payment_press, name, how):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(name), own=pdf)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    held = stopped.value.facts["invoice_number_in_name"]
+    assert [k for k, v in held.items() if v] == ([how] if how else [])
+    assert client.asked == []
+
+
+def test_a_number_whole_only_in_a_folder_is_refused(payment_press):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf("Bill_0320.pdf", folder="docs/%s" % DIGITS), own=pdf)
+    assert stopped.value.facts["folder_shapes"][1]["kind"] == "invoice number"
+    assert client.asked == []
+
+
+@pytest.mark.parametrize("url", [
+    named_pdf("Bill_%s_%s.pdf" % (DIGITS, TWO.replace("-", ""))),
+    named_pdf("Bill_%s_%s.pdf" % (DIGITS, TWO)),
+    named_pdf(folder="docs/%s" % TWO),
+    named_pdf(folder="docs/%s/%s" % tuple(TWO.split("-"))),
+    named_pdf(tail="?name=%s&X-Amz-Signature=0a" % TWO),
+    named_pdf(tail="?name=0412%2D001234568&X-Amz-Signature=0a"),
+])
+def test_an_address_that_holds_another_listed_invoices_number_is_refused(payment_press, url):
+    press, client, pdf = payment_press
+    press.page.states = [TWO_ROWS]
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, own=pdf)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.facts["other_listed_invoice_in_address"] is True
+    assert client.asked == []
+
+
+@pytest.mark.parametrize("url", [
+    named_pdf(host="example.test"),
+    named_pdf(host=HOST + ".example.net"),
+    named_pdf(host=HOST.replace(".s3.us-east-1.", ".s3.us-west-2.")),
+    named_pdf(host=HOST + ":443"),
+    named_pdf(host="user:pass@" + HOST),
+    named_pdf().replace("https:", "http:"),
+    named_pdf() + "#page=2",
+    named_pdf("Bill_%s.html" % DIGITS),
+    named_pdf("Bill %s.pdf" % DIGITS),
+    named_pdf("Bill%%20%s.pdf" % DIGITS),
+    named_pdf(folder="docs/../f"),
+    named_pdf(folder="a/b/c/d/e"),
+])
+def test_the_number_whole_is_not_enough_off_a_safe_address(payment_press, url):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, own=pdf)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.facts["safe_address_shape"] is False
+    assert client.asked == []
+
+
+def test_a_second_address_after_a_named_one_stops_the_run(payment_press):
+    press, client, pdf = payment_press
+
+    def elsewhere(popup):
+        popup.url = named_pdf("Bill_%s_0321.pdf" % DIGITS)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf, own_finishes=4000, hooks=[(3000, elsewhere)])
+    assert stopped.value.reason == "the tab did not go to one address"
+    assert client.asked == []
+
+
+def test_a_second_address_while_a_named_one_is_asked_again_discards_the_pdf(payment_press):
+    press, client, pdf = payment_press
+    real_get = client.get
+
+    def get(url, **kw):
+        press.listeners[press.page.context, "request"](SimpleNamespace(
+            url=named_pdf("Bill_%s_0321.pdf" % DIGITS), is_navigation_request=lambda: True,
+            frame=None))
+        return real_get(url, **kw)
+    client.get = get
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf())
+    assert stopped.value.reason == "the tab did not go to one address"
+
+
+@pytest.mark.parametrize("answer", [
+    (302, named_pdf("Bill_%s_0321.pdf" % DIGITS)), (302, "https://example.test/elsewhere"),
+    (200, b"<html>not a pdf</html>"), (403, b"")])
+def test_a_redirect_or_no_pdf_from_a_named_address_gives_nothing(payment_press, caplog, answer):
+    press, client, _ = payment_press
+    client.answers[:] = [answer]
+    with caplog.at_level("DEBUG"), pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf())
+    assert stopped.value.reason == "the answer the browser had could not be read"
+    assert [(u, kw["max_redirects"]) for u, kw in client.asked] == [(named_pdf(), 0)]
+    told = caplog.text + str(stopped.value) + repr(stopped.value.facts)
+    for private in (HOST, "X-Amz", "0a1b2c", DIGITS):
+        assert private not in told
+
+
+def test_an_error_of_the_one_re_ask_never_says_the_address(payment_press, caplog):
+    press, client, _ = payment_press
+
+    def get(url, **kw):
+        raise RuntimeError("could not get " + url)
+    client.get = get
+    with caplog.at_level("DEBUG"), pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf())
+    assert "asking the invoice's address again failed" in caplog.text
+    for private in (HOST, "X-Amz", "0a1b2c", DIGITS):
+        assert private not in caplog.text + str(stopped.value)
+
+
+@pytest.mark.parametrize("spelled", [TWO, ONE + "-R"])
+def test_a_payment_answer_that_gives_a_named_address_to_another_invoice_wins(
+        payment_press, tmp_path, spelled):
+    press, client, pdf = payment_press
+    for said in (named_pdf(), named_pdf(tail="?X-Amz-Signature=ff")):
+        with pytest.raises(site.pressing.Stop) as stopped:
+            press(named_pdf(), {"invoiceNumber": spelled, "url": said}, own=pdf)
+        stop = stopped.value
+        assert stop.reason == "the payment answer names another invoice"
+        assert stop.facts["payment_answer"]["address_for_another_invoice"] == 1
+    out = app_mod.failure.write_failure(tmp_path, "run", stop.step, stop.reason, extra=stop.facts)
+    assert json.loads(Path(out).read_text(encoding="utf-8"))["reason"] == stop.reason
+    assert client.asked == []
+
+
+def test_a_payment_answer_for_another_invoice_is_weighed_after_the_wait_too(payment_press):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), {"invoiceNumber": TWO, "url": named_pdf()}, own=pdf,
+              own_finishes=4000, later=3000)
+    assert stopped.value.reason == "the payment answer names another invoice"
+    assert client.asked == []
+
+
+def test_a_payment_answer_about_another_address_does_not_stop_a_named_one(payment_press):
+    press, _, pdf = payment_press
+    assert press(named_pdf(), {"invoiceNumber": TWO, "url": UNFAMILIAR_PDF}, own=pdf) == pdf
+
+
+def test_the_same_pdf_at_a_named_address_is_never_kept_for_two_invoices(payment_press):
+    import hashlib
+    press, _, pdf = payment_press
+    site._KEPT[hashlib.sha256(pdf).hexdigest()] = TWO
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(named_pdf(), own=pdf)
+    assert stopped.value.reason == "the pdf is another invoice's"
+
+
+def test_the_failure_file_keeps_every_shape_word_and_no_value(tmp_path):
+    from paperpull_core.words import shape_tree, words_for
+    folders = ["", "pdfs", "2026", "March", "march", "Mar", "03", "77123", "secretword",
+               "Acme-77", ONE, DIGITS]
+    names = ["Customer_%s-20260315.a%%b.pdf" % DIGITS, "Customer.%s.pdf" % ONE,
+             "9%s.pdf" % DIGITS, "%s_%s.pdf" % (DIGITS[:4], DIGITS[4:])]
+    kinds = set()
+    for name in names:
+        facts = site._pdf_address_facts(
+            "https://%s/%s/%s?X-Amz-Signature=0a1b2c" % (HOST, "/".join(folders), name),
+            ONE, False, site._payment_check([], "", DIGITS), {"tab": 0}, {"link": True}, (TWO,))
+        assert shape_tree(facts, words_for("Republic Services"), full_list=True) == facts
+        out = app_mod.failure.write_failure(tmp_path, "run", "save the invoice",
+                                            "the tab is not at a known pdf address",
+                                            provider="Republic Services", extra=facts)
+        contents = Path(out).read_text(encoding="utf-8")
+        assert json.loads(contents)["extra"] == facts
+        for private in ("77123", "secretword", "Acme", "Customer", ONE, DIGITS, "20260315",
+                        HOST, "X-Amz", "0a1b2c"):
+            assert private not in contents
+        kinds |= {p["kind"] for p in facts["folder_shapes"] + facts["file_name_shape"]}
+    assert kinds == {
+        "empty", "recorded word", "year", "month name", "month name other letters",
+        "month in three letters", "month number", "number", "letters", "other",
+        "invoice number", "underline", "minus", "point", "percent"}

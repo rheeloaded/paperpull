@@ -479,6 +479,18 @@ def test_an_unvouched_unfamiliar_pdf_is_never_asked_again(tab):
     assert "vouched_ask" not in tab.state
 
 
+def test_a_pdf_in_another_folder_whose_name_holds_the_number_is_taken(tab, tmp_path):
+    # #286 (0.79.0): no payment request, a folder the recording never
+    # showed, and the pressed invoice's number whole in the file name.
+    number = ROWS[1][0]
+    url = ("https://%s/docs/2026/03/f/301234567890_%s_20260315.pdf?X-Amz-Signature=0a"
+           % (BUCKET_HOST, number.replace("-", "")))
+    tab.load(page_html(opens={number: url}))
+    data = site.take_invoice(tab, number, "2026-02-15", staged=True)
+    _delivered(data, tmp_path, number)
+    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
+
+
 def test_the_request_context_sends_another_host_none_of_republics_cookies(browser):
     """What context.request sends to another host, here a local server. The
     app sets no extra headers on a context, and Playwright sends a context's
