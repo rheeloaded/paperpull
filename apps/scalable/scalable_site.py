@@ -1482,7 +1482,8 @@ def hear_trades(page, wait_ms: Optional[int] = None) -> Trades:
                 answers = body if isinstance(body, list) else [body]
                 if len(answers) != len(items):
                     raise ValueError("batch")
-                lists.append((item, answers[i], r.url, req.headers))
+                lists.append((item, answers[i], r.url, _carried(req.headers)))
+                _tally_headers(req.headers)
             except Exception:
                 got["unread"] = True
 
@@ -1534,8 +1535,7 @@ def hear_trades(page, wait_ms: Optional[int] = None) -> Trades:
             or not item["variables"]["personId"]):
         raise ListStopped("the page's own list question was not one this app knows",
                           "the list question was not in a known shape")
-    _tally_headers(headers)
-    trades = Trades(host, portfolio, url, _carried(headers), item, answer)
+    trades = Trades(host, portfolio, url, headers, item, answer)
     _tally()["details.question_from_page"] = bool(_heard.get("details_question"))
     _heard["trades"] = trades
     return trades
@@ -1555,7 +1555,7 @@ def _pass_over_rows(page) -> None:
         for tenths in range(3, 10):
             page.mouse.move(wide / 2, high * tenths / 10)
             page.wait_for_timeout(HOVER_MS)
-            if _heard.get("details_question"):
+            if _heard.get("details_question") or _heard.get("slow_down"):
                 return
     except Exception as e:
         log.info("the pointer could not be moved: %s", type(e).__name__)
@@ -1850,10 +1850,10 @@ def trade_details(page, ident: str) -> Optional[dict]:
 
 
 def trade_document_bytes(page, *, transaction_id: str, document_id: str, account_ref: str,
-                         wanted: Callable[[str], bool] = lambda day: True) -> Fetched:
+                         wanted: Callable[[dict], bool] = lambda found: True) -> Fetched:
     """One transaction's document, at the address this run's own answer for
     that transaction gives it, never one an earlier run kept. `wanted` is
-    asked with the day that answer gives, before the file is. Raises
+    asked with what that answer holds (read_details), before the file is. Raises
     NotThere, SessionExpired or ListStopped. A file refused with a 401, a 403
     or a redirect has the page's list heard again (paperpull_core.refused),
     and a list that still reads leaves the refusal this document's own. A 429
@@ -1869,7 +1869,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
     if found is None:
         _count("files.not_read")
         return Fetched(NOT_READ)
-    if not wanted(found["date"]):
+    if not wanted(found):
         return Fetched(OUT_OF_DATES)
     document = next((d for d in found["documents"] if d["id"] == document_id), None)
     if document is None and not found["whole"]:

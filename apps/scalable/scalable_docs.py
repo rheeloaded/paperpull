@@ -264,14 +264,31 @@ class App:
             # matches "provider.com.phish.example".
             live = [p for p in ctx.pages if not p.is_closed()]
             mine = [p for p in live if site.is_safe_url(p.url or "")]
-            mine = ([p for p in mine if self.reads_trades and site.on_transactions(p)]
-                    or [p for p in mine if site.on_mailbox(p)] or mine)
+            mine = ([p for p in mine if site.on_mailbox(p)
+                     or self.reads_trades and site.on_transactions(p)] or mine)
+            if self.reads_trades:
+                self._stop_if_two_lists_are_open(ctx, mine)
             self._work_page = tabs.pick(ctx, mine,
                                         site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
         self.requests
         return self._work_page
+
+    def _stop_if_two_lists_are_open(self, ctx, mine) -> None:
+        """The tab used last says which list is meant. When the browser does
+        not say which that is, tabs.pick goes by the order it is given them
+        in, so it is asked in both orders, and two answers of different lists
+        stop the run rather than guess."""
+        if len({site.listed_portfolio(p)[1] for p in mine}) < 2:
+            return
+        one, other = (tabs.pick(ctx, given, site.looks_signed_out, self.config.get("cdp_url"))
+                      for given in (mine, mine[::-1]))
+        if site.listed_portfolio(one)[1] != site.listed_portfolio(other)[1]:
+            tabs.stop(self, [
+                "More than one list is open, the mailbox or a portfolio's Transaktionen",
+                "page, each in a tab of its own, and the browser does not say which you",
+                "used last. Leave only the one you want open, then run this again."])
 
     def close(self):
         try:
@@ -852,9 +869,9 @@ class App:
                      State.NO_RECEIPT_AVAILABLE.value, State.CANCELED.value):
             return True
         # a review copy counts only if its PDF is still present and valid,
-        # a quarantined / failed one should be retried, and so is one that
-        # names another security, which Scalable may put right.
-        if state == State.NEEDS_MANUAL_REVIEW.value and not rec.get("wrong_security"):
+        # a quarantined / failed one should be retried, and so is a
+        # transaction's that was not its own, which Scalable may put right.
+        if state == State.NEEDS_MANUAL_REVIEW.value and not rec.get("ask_again"):
             p = rec.get("pdf_path", "")
             return receipt_pdf.copy_still_valid(p, self.config["min_pdf_bytes"])
         return False
@@ -1010,7 +1027,7 @@ class App:
             if doc.source == site.TRADES:
                 got = site.trade_document_bytes(
                     page, transaction_id=doc.transaction_id, account_ref=doc.account_ref,
-                    wanted=lambda day: self._wanted_on(doc, day),
+                    wanted=lambda found: self._still_wanted(doc, found),
                     document_id=doc.document_id[len("tx:%s:" % doc.transaction_id):])
             else:
                 got = site.document_bytes(page, document_id=doc.document_id, date=doc.date,
@@ -1029,10 +1046,7 @@ class App:
                 note, failed = self._NOT_SAVED_TRADE.get(got.outcome, (note, failed))
             print("  %s." % note)
             if got.outcome == site.NOT_READ:
-                # What its transaction holds is not known, so the list is
-                # not whole, whatever an earlier reading said.
-                self._not_whole = True
-                listing.started(self)
+                self._note_not_whole()
             if not failed:
                 # Left as it was listed, for the run that can take it.
                 self.stats["waiting"] = self.stats.get("waiting", 0) + 1
@@ -1112,10 +1126,20 @@ class App:
             self.stats["other"] += 1
         print(f"  Saved: {out_path.name}")
 
-    def _wanted_on(self, doc: Document, day: str) -> bool:
+    def _note_not_whole(self) -> None:
+        """What one transaction holds is not all known, so the list is not
+        whole, whatever an earlier reading said."""
+        if not self._not_whole:
+            self._not_whole = True
+            listing.started(self)
+
+    def _still_wanted(self, doc: Document, found: dict) -> bool:
         """Whether a document is still in the dates asked for on the day its
-        transaction has now, which one not saved yet takes, in its record and
-        its file's name."""
+        transaction's answer gives now, which one not saved yet takes, in its
+        record and its file's name."""
+        if not found["whole"]:
+            self._note_not_whole()
+        day = found["date"]
         if day and day != doc.date and not self._saved_before(doc.key):
             doc.date = day
             self.discovery.update(doc.key, {"date": day})
@@ -1136,22 +1160,22 @@ class App:
                else "The document does not print the day the mailbox lists it for")
         strict = bool(self.config.get("refuse_wrong_documents", False))
         wrong = day in (site.NOT_ITS_DAY, site.NOT_ITS_SECURITY)
-        doc.wrong_security = day == site.NOT_ITS_SECURITY
-        kept_before = (self.progress.get(doc.key) or {}) if doc.wrong_security else {}
-        again = bool(kept_before.get("wrong_security") and receipt_pdf.copy_still_valid(
-            kept_before.get("pdf_path", ""), self.config["min_pdf_bytes"]))
-        if again:
-            # Wrong again on a later run. The copy kept then is enough.
-            doc.pdf_path, doc.pdf_filename = kept_before["pdf_path"], kept_before["pdf_filename"]
-        elif not (strict and wrong):
-            review = unique_path(self.paths.manual_review, filename,
-                                 self.config["max_path_length"])
-            kept = delivery.place(data, review, journal=self.journal, strict=False)
-            if kept.ok:
-                doc.pdf_path, doc.pdf_filename = str(review), review.name
-        self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
+        kept = self.progress.get(doc.key) or {}
+        again = (wrong and kept.get("ask_again") is True
+                 and kept.get("state") == State.NEEDS_MANUAL_REVIEW.value and receipt_pdf.copy_still_valid(
+            kept.get("pdf_path", ""), self.config["min_pdf_bytes"]))
+        # Wrong again on a later run, the record and the copy it names stay.
         if not again:
-            self._write_row(doc, "Not its security" if doc.wrong_security
+            if not (strict and wrong):
+                review = unique_path(self.paths.manual_review, filename,
+                                     self.config["max_path_length"])
+                placed = delivery.place(data, review, journal=self.journal, strict=False)
+                if placed.ok:
+                    doc.pdf_path, doc.pdf_filename = str(review), review.name
+            if doc.source == site.TRADES:
+                doc.ask_again = wrong
+            self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
+            self._write_row(doc, "Not its security" if day == site.NOT_ITS_SECURITY
                             else "Day not checked", "Needs Manual Review")
         self.stats["manual_review"] += 1
         if wrong:
@@ -1162,7 +1186,7 @@ class App:
                                else "the document does not print its day",
                                extra=dict({"day": dict(report or {})}, **(
                                    site.trade_counts() if doc.source == site.TRADES else {})))
-        print("  %s. %s" % (why, "It is in Manual Review, not filed." if doc.pdf_filename
+        print("  %s. %s" % (why, "It is in Manual Review, not filed." if again or doc.pdf_filename
                             else "Nothing was kept."))
 
     # -- records -----------------------------------------------------------
@@ -1276,15 +1300,26 @@ class App:
         if self.reads_trades:
             self._on_its_list()
             self._say_elsewhere()
-            if not listing.last(self):
-                # The shared Resume weighs the other lists' documents too.
-                run = listing._whole_run(self)
-                print("Nothing to continue here, since no run has read %s yet. Run"
-                      % ("this portfolio's transactions" if self._list_ref else "the mailbox"))
-                print("%s, which read the list first." % run)
-                raise ListNotRead(run)
+        # No note says no run has read this list whole. One limited by dates
+        # may still have listed some of it, which is taken before that is said.
+        unread = self.reads_trades and not listing.last(self)
+        if unread and not any(map(self._of_this_list, map(
+                Document.from_dict, self.discovery.data.values()))):
+            self._stop_unread()
         docs = [d for d in self._select() if not self._already_done(d)]
         listing.resume(self, docs, self._resume_from_the_mailbox)
+        if unread:
+            self._stop_unread()
+
+    def _stop_unread(self) -> None:
+        run = listing._whole_run(self)
+        for line in textwrap.wrap(
+                "No run has read the whole list of %s yet, so there may be documents this app has "
+                "not seen. Run %s, which read the list first." % (
+                    "this portfolio's transactions" if self._list_ref else "the mailbox", run),
+                width=72):
+            print(line)
+        raise ListNotRead(run)
 
     def _say_elsewhere(self) -> None:
         """Say how many documents wait in the lists the tab does not show."""

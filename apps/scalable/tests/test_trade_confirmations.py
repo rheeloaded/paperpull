@@ -32,6 +32,7 @@ from test_a_mailbox_run import Home, chromium  # noqa: F401  the browser of the 
 pw_api = pytest.importorskip("playwright.sync_api")
 
 LABEL = "Wertpapierabrechnung"
+PAGE = docs.App.page  # the real one, which the stand-in home takes the place of
 PRIVATE = [ACCOUNT_ID, PORTFOLIO, "T-000", "D-000", ISIN, "Geheimfonds", "/standin/"]
 
 
@@ -355,7 +356,7 @@ def test_a_resume_of_a_list_never_read_says_so(home):
     home.run("--discover")
     home.show(ORIGIN + MAILBOX)
     stop, said = home.stops("--resume")
-    assert isinstance(stop, ListNotRead) and "no run has read the mailbox yet" in said
+    assert isinstance(stop, ListNotRead) and "No run has read the whole list of the mailbox yet" in said
     assert home.box.downloads() == []
 
 
@@ -398,7 +399,7 @@ def test_a_resume_with_nothing_listed_goes_by_the_open_lists_own_note(home):
     home.show()
     stop, said = home.stops("--resume")
     assert isinstance(stop, ListNotRead)
-    assert "no run has read this portfolio's transactions yet" in " ".join(said.split())
+    assert "No run has read the whole list of this portfolio's transactions yet" in " ".join(said.split())
 
 
 def test_a_resume_of_the_mailbox_does_not_go_by_an_empty_portfolios_note(home):
@@ -407,7 +408,7 @@ def test_a_resume_of_the_mailbox_does_not_go_by_an_empty_portfolios_note(home):
     home.run_all()
     home.show(ORIGIN + MAILBOX)
     stop, said = home.stops("--resume")
-    assert isinstance(stop, ListNotRead) and "no run has read the mailbox yet" in said
+    assert isinstance(stop, ListNotRead) and "No run has read the whole list of the mailbox yet" in said
 
 
 def test_max_docs_counts_the_open_portfolios_documents_only(home):
@@ -421,6 +422,62 @@ def test_max_docs_counts_the_open_portfolios_documents_only(home):
     home.show()
     home.run("--resume", "--max-docs", "1")
     assert home.filed() == ["D-0007"]
+
+
+@pytest.mark.parametrize("mailbox", [False, True])
+def test_a_resume_after_a_first_run_limited_by_dates_takes_what_it_listed(home, mailbox):
+    home.box.docs = [doc("M-0003", "2023-03-03")]
+    home.show(ORIGIN + MAILBOX if mailbox else TRADES_URL)
+    home.run("--discover", "--year", "2023")
+    stop, said = home.stops("--resume", "--year", "2023")
+    assert home.filed() == (["M-0003"] if mailbox else ["D-0005", "D-0006", "D-0007", "D-0066"])
+    assert isinstance(stop, ListNotRead) and "No run has read the whole list" in said
+
+
+def handed_over(home, monkeypatch, used):
+    """The tab the app's own page() picks from a mailbox tab and a portfolio's,
+    with the browser saying they were last used in the order `used`."""
+    import io
+    from paperpull_core import browser as core_browser
+    other = home.context.new_page()
+    other.goto(ORIGIN + MAILBOX)
+    both = {"portfolio": home.page, "mailbox": other}
+
+    def ident(tab):
+        session = home.context.new_cdp_session(tab)
+        return session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+    listed = [{"type": "page", "id": ident(both[name])} for name in used]
+
+    def open_local(url, timeout=0):
+        if not used:
+            raise OSError("no list")
+        return io.BytesIO(json.dumps(listed).encode())
+    monkeypatch.setattr(core_browser, "open_local", open_local)
+    app = docs.App(docs.build_parser().parse_args(["--config", str(home.cfg), "--discover"]))
+    app._cdp_mode = True
+    got = PAGE(app)
+    return next(name for name, tab in both.items() if tab is got)
+
+
+@pytest.mark.parametrize("used", [("mailbox", "portfolio"), ("portfolio", "mailbox")])
+def test_of_two_lists_open_the_one_used_last_is_read(home, monkeypatch, used):
+    home.show()
+    assert handed_over(home, monkeypatch, used) == used[0]
+
+
+def test_two_lists_open_and_no_word_of_the_last_used_stops_the_run(home, monkeypatch):
+    home.show()
+    home.capsys.readouterr()
+    with pytest.raises(SystemExit):
+        handed_over(home, monkeypatch, ())
+    assert "Leave only the one you want open" in home.capsys.readouterr().out
+
+
+def test_with_the_setting_off_the_mailbox_tab_is_taken_without_asking(home, monkeypatch):
+    home.config["read_trade_confirmations"] = False
+    home.write_config()
+    home.show()
+    assert handed_over(home, monkeypatch, ()) == "mailbox"
 
 
 # -- what is pending, and what cannot be read -----------------------------------------
@@ -667,6 +724,29 @@ def test_slow_down_in_answer_to_the_pages_own_hover_stops_the_run(home):
     assert home.box.sent and all("x-standin" in h for h in home.box.sent)
 
 
+def test_the_pointer_stops_at_the_first_slow_down(home, monkeypatch):
+    monkeypatch.setattr(site, "HOVER_MS", 300)
+    home.box.hover = True
+    for n in range(1, 8):
+        home.box.details_status["T-000%d" % n] = 429
+    home.box.size = 7
+    home.show()
+    home.stops("--discover")
+    assert len(home.box.details_asked()) == 1
+
+
+def test_only_the_named_headers_are_held_once_the_list_is_heard(home, monkeypatch):
+    home.show()
+    held = []
+    real = site._filters
+    monkeypatch.setattr(site, "_filters", lambda item: held.append(
+        sys._getframe(1).f_locals.get("lists")) or real(item))
+    site.forget()
+    site.hear_trades(home.page)
+    lists = next(x for x in held if x)
+    assert all(set(h) <= set(site._CARRIED_HEADERS) for _item, _answer, _url, h in lists)
+
+
 def test_slow_down_to_one_of_two_first_lists_stops_the_run(home):
     home.page.add_init_script("""addEventListener("DOMContentLoaded", () => fetch("/broker/api/data",
       {method: "POST", body: JSON.stringify([{operationName: "moreTransactions",
@@ -833,6 +913,45 @@ def test_a_known_document_with_no_address_to_use_is_not_read_and_never_gone(home
     assert "no longer names this document" not in said
     assert '"not_read": 1' in home.failure()
     assert home.filed() == [d for d in ALL if d != "D-0007"]
+
+
+def test_a_download_again_that_is_wrong_is_kept_beside_the_right_one(home):
+    wrong = (200, "application/pdf", trade_pdf("D-0007", "2023-03-07", OTHER_ISIN), {})
+    home.box.files["D-0007"] = wrong
+    home.show()
+    home.run_all()
+    home.box.files = {}
+    home.run_all()
+    kept = home.store("progress.json")["id:tx:T-0007:D-0007"]
+    home.box.files["D-0007"] = wrong
+    home.run_all("--redownload")
+    assert len(home.in_review()) == 2
+    assert home.store("progress.json")["id:tx:T-0007:D-0007"]["pdf_path"] == kept["pdf_path"]
+
+
+def test_a_document_beside_one_that_cannot_be_read_is_saved_and_the_list_is_not_whole(home):
+    home.show()
+    home.run("--discover")
+    assert home.listed_whole()
+    home.box.trades[0]["docs"] = [("D-0007", LABEL), ("D-0077", LABEL, "")]
+    stop, said = home.stops("--resume")
+    assert isinstance(stop, ListNotRead) and home.filed() == ALL and not home.listed_whole()
+
+
+def test_a_pdf_kept_for_its_day_is_asked_for_again_until_it_fits(home):
+    home.box.files["D-0007"] = (200, "application/pdf", trade_pdf("D-0007", "2023-01-01"), {})
+    home.show()
+    home.run_all()
+    for _ in range(2):
+        home.clear()
+        assert home.run_all()[0] == 1 and home.box.downloads() == ["D-0007"]
+        assert len(home.in_review()) == 1
+    # The same PDF, once the transaction's history says its day.
+    home.box.trades[0]["history"] = ["2023-01-01T09:00:00Z"]
+    home.clear()
+    assert home.run_all()[0] == 0 and home.filed() == ALL
+    home.clear()
+    assert home.run_all()[0] == 0 and home.box.downloads() == []
 
 
 def test_a_document_its_transaction_no_longer_names_is_gone(home):

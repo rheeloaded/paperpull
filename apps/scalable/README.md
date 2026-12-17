@@ -144,25 +144,29 @@ What is saved already is not downloaded again.
 
 The mailbox and each portfolio keep a note of their own of whether the whole
 list was read. A run looks at which page your tab shows before it does
-anything else, and then touches that list alone. A Resume carries on with it
-and only says how many documents wait in the others. A document not saved
-yet takes the new day when its transaction's day changes. One already saved
-stays as it is.
+anything else, and then touches that list alone. With both open in tabs of
+their own it takes the one you used last, and when the browser does not say
+which that is, it stops and asks you to leave only one open. A Resume
+carries on with it and only says how many documents wait in the others. A
+document not saved yet takes the new day when its transaction's day changes.
+One already saved stays as it is. When the new day crosses the edge of the
+dates you chose, the document may wait for a run without those dates.
 
 **What it files.** A document is asked for only at the address this run was
 given for its own transaction, only under `/broker/api/download/` on the
 page's own host, with no redirect followed. It is filed only when it prints
 a day of its transaction, the day the list gives or one from the
 transaction's history, and it goes to Manual Review when it names only
-another security (ISIN) than its transaction's. One kept there for that is
-asked for again on each later run, until Scalable gives the right one. If
-Scalable itself gave the PDF of another trade in the same security on the
-same day, nothing here would show it. It goes with the securities documents,
-unless its name says it is a tax document. Each is noted for its portfolio,
-as "Portfolio" and the last four characters of the portfolio's id, which
-`{account}` and `account_aliases` use as they do an account's tag. A pending
-transaction is left for a later run. Cash movements are asked about like any
-other, since some have a document.
+another security (ISIN) than its transaction's. One kept there because it
+prints no day of its transaction or names another security is asked for
+again on each later run, until it fits. If Scalable itself gave the PDF of
+another trade in the same security on the same day, nothing here would show
+it. It goes with the securities documents, unless its name says it is a tax
+document. Each is noted for its portfolio, as "Portfolio" and the last four
+characters of the portfolio's id, which `{account}` and `account_aliases`
+use as they do an account's tag. A pending transaction is left for a later
+run. Cash movements are asked about like any other, since some have a
+document.
 
 **When something cannot be read.** It is counted, the rest is saved, and the
 run ends by saying it did not read the whole list, with a failure file of
