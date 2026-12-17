@@ -290,6 +290,7 @@ BATCH_FOLDER = r"[0-9]{4}_[A-Za-z]_[A-Za-z][0-9]{11}_pdf_images[0-9]{4}"
 # name could be one of credits.
 NEAR_PATH_PREFIX = r"/(?i:pdfs?|invoices?)/20[0-9]{2}/(?:(?i:%s|%s|sept)|0?[1-9]|1[0-2])/" % (
     "|".join(_MONTH_NAMES), "|".join(m[:3] for m in _MONTH_NAMES))
+MONTH_PLACE_RE = re.compile(r"/(?i:pdfs?|invoices?)/20[0-9]{2}/")
 PDF_PATH_RE = re.compile(
     r"(?:" + PDF_PATH_PREFIX + r"[A-Za-z0-9_.-]{1,128}|" + NEAR_PATH_PREFIX + BATCH_FOLDER + r")/"
     r"(?P<name>[0-9]{12}_(?P<number>[0-9]{13})_[0-9]{8}\.pdf)")
@@ -926,11 +927,12 @@ PDF_LATE_WAIT_MS = 15000
 
 def _folder_shape(text: str, month: bool) -> dict:
     """One folder of a path as a fixed word and counts, never its text. A
-    month is named as one only where it follows a year (`month`), since May
-    or Mar anywhere else could be a person's name."""
+    month is named as one only in the recorded month's place (`month`), since
+    May or Mar anywhere else could be a person's name."""
     kinds = (("recorded word", r"pdfs"), ("year", r"20[0-9]{2}"),
              *((("month name", "|".join(_MONTH_NAMES)),
                 ("month in three letters", "(?i:%s)" % "|".join(m[:3] for m in _MONTH_NAMES)),
+                ("month in other letters", "(?i:%s|sept)" % "|".join(_MONTH_NAMES)),
                 ("month number", r"0?[1-9]|1[0-2]")) if month else ()),
              ("number", r"[0-9]+"),
              ("recorded shape", BATCH_FOLDER), ("letters", r"[A-Za-z]+"), ("empty", r""))
@@ -946,7 +948,7 @@ def _name_shape(name: str, digits: str) -> list:
     marks = {"_": "underline", "-": "minus", ".": "point", "%": "percent"}
     return [{"kind": ("invoice number" if t == digits else "number" if t[0] in "0123456789"
                       else "letters" if re.match(r"[A-Za-z]", t) else marks.get(t, "other")),
-             "length": len(t)} for t in re.findall(r"[0-9]+|[A-Za-z]+|[^0-9A-Za-z]", name)][-20:]
+             "length": len(t)} for t in re.findall(r"[0-9]+|[A-Za-z]+|[^0-9A-Za-z]", name[-400:])][-20:]
 
 
 def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[dict] = None,
@@ -962,8 +964,8 @@ def _pdf_address_facts(url: str, digits: str, vouched: bool, payment: Optional[d
         "path_segments": sum(bool(segment) for segment in path.split("/")),
         "file_name_ends_pdf": name.endswith(".pdf"),
         "file_name_has_invoice_number": digits in _digits(name),
-        "folder_shapes": [_folder_shape(t, bool(re.fullmatch(r"20[0-9]{2}", before)))
-                          for before, t in zip(path.split("/"), path.split("/")[1:-1])],
+        "folder_shapes": [_folder_shape(t, i == 2 and bool(MONTH_PLACE_RE.match(path)))
+                          for i, t in enumerate(path.split("/", 21)[1:-1])],
         "file_name_shape": _name_shape(name, digits),
         "payment_response_matches": vouched,
         "payment_answer": {k: v for k, v in (payment or {}).items() if k != "vouched"},
@@ -1200,7 +1202,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         if not armed[0]:
             return
         try:
-            if is_safe_url(request.url) and PAYMENT_PDF_PATH_RE.fullmatch(
+            if request.method == "GET" and is_safe_url(request.url) and PAYMENT_PDF_PATH_RE.fullmatch(
                     urlsplit(request.url).path) and not any(r is request for r in payment_begun):
                 payment_begun.append(request)     # for the failure file, answered or not
         except Exception:
@@ -1297,10 +1299,9 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             if is_safe_url(there) and any(m in there.lower() for m in LOGIN_URL_MARKERS):
                 raise SessionExpired("the invoice's tab landed on the sign-in page")
             recorded = invoice_of_pdf_url(there)
-            if recorded not in ("", digits) and not re.match(PDF_PATH_PREFIX, urlsplit(there).path):
-                # In the other spellings, what stands in the number's place is
-                # known only when it is this invoice's. Else the payment
-                # service decides, as for any address not known.
+            if recorded and not re.match(PDF_PATH_PREFIX, urlsplit(there).path):
+                # In the other spellings the payment service is heard first,
+                # as for any address not known.
                 recorded = ""
             if recorded and recorded != digits:
                 raise _stop("The invoice's tab is another invoice's PDF address, so nothing was "
@@ -1321,18 +1322,25 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
 
         url, recorded_invoice = judge()
         vouched = False
+        # An address in the other spellings that names this invoice. It needs
+        # no payment answer once the tab has its PDF.
+        named = not recorded_invoice and is_invoice_pdf_url(url, number)
+
+        def own_answers() -> list:
+            return [r for r in list(heard) if (r.url or "") == url]
+
         if not recorded_invoice:
             # The payment service may answer after the tab has settled. One
             # deadline for it, and an answer heard after it does not count.
             waited_more = 0
             while (waited_more < PAYMENT_FINISH_WAIT_MS
+                   and not (named and own_answers()
+                            and all(payment_finished(r) for r in own_answers()))
                    and not _payment_check(payment_answers, url, digits, payment_finished,
                                           number)["vouched"]):
                 page.wait_for_timeout(POLL_MS)
                 waited_more += POLL_MS
         payment_closed[0] = True
-        def own_answers() -> list:
-            return [r for r in list(heard) if (r.url or "") == url]
 
         def wait_for_own(most: int) -> None:
             """The tab's own PDF answer is read only once it has finished."""
@@ -1353,7 +1361,7 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
         if not recorded_invoice:
             payment = _payment_check(payment_answers, url, digits, payment_finished, number)
             vouched = payment["vouched"] and _vouched_pdf_url(url)
-            if not vouched:
+            if not vouched and not named:
                 held_payment = 0
                 for handler, event in list(held):
                     try:

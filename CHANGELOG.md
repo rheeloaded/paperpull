@@ -29,9 +29,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   recorded. The first word and the month may now be written other ways, such
   as a short month or a number. The batch folder and the file name still have
   to be as recorded, with the pressed invoice's number in its place. Whether
-  the real address is like that is not known yet. If a run still stops, its
-  failure file now gives the shape of each folder and of the file name, and
-  how many payment requests were started, in fixed words and counts.
+  the real address is like that is not known yet. If a run still stops at an
+  address it does not know, its failure file now gives the shape of each
+  folder and of the file name, and how many payment requests were started,
+  in fixed words and counts.
 
 ## [0.79.0] - 2026-12-16
 

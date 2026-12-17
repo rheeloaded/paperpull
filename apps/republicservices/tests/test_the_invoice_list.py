@@ -117,7 +117,32 @@ def _shapes(path):
     return [f["kind"] for f in facts["folder_shapes"]], facts["file_name_shape"]
 
 
-def test_a_month_is_named_only_after_a_year_since_it_may_be_a_persons_name():
+def test_a_slow_tab_in_such_folders_still_hears_the_payment_service(payment_press):
+    """The tab's own PDF comes 2.2 seconds after the press and the payment
+    answer at 2.5, and the address asked again gives nothing."""
+    press, client, pdf = payment_press
+    client.answers = [(403, b"")] * 3
+    url = pdf_url(month="Mar")
+
+    def own_answer(popup):
+        request = SimpleNamespace(is_navigation_request=lambda: True)
+        press.listeners[press.page.context, "response"](SimpleNamespace(
+            url=url, status=200, headers={}, request=request, body=lambda: pdf,
+            frame=SimpleNamespace(page=popup, parent_frame=None)))
+        press.listeners[press.page.context, "requestfinished"](request)
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, later=2500,
+                 hooks=[(2200, own_answer)]) == pdf
+
+
+def test_a_huge_address_is_described_in_few_words():
+    facts = site._pdf_address_facts("https://%s/%s" % (HOST, "a/" * 50000 + "1_" * 50000),
+                                    DIGITS, False)
+    assert len(facts["folder_shapes"]) <= 20 and len(facts["file_name_shape"]) <= 20
+
+
+def test_a_month_is_named_only_in_its_place_since_it_may_be_a_persons_name():
+    assert _shapes("accounts/2048/May/a.pdf")[0] == ["letters", "year", "letters"]
+    assert _shapes("pdfs/2026/MARCH/a.pdf")[0][2] == "month in other letters"
     assert _shapes("pdfs/2026/May/a.pdf")[0] == ["recorded word", "year", "month name"]
     assert _shapes("May/2026/a.pdf")[0] == ["letters", "year"]
     assert _shapes("pdfs/Mar/7/a.pdf")[0] == ["recorded word", "letters", "number"]
@@ -134,7 +159,7 @@ def test_a_payment_request_held_for_its_tab_is_counted_once(payment_press):
 
     def once(popup):
         request = SimpleNamespace(
-            url=PAYMENT_API, is_navigation_request=lambda: False,
+            url=PAYMENT_API, method="GET", is_navigation_request=lambda: False,
             frame=SimpleNamespace(page=popup, parent_frame=None))
         for _ in range(2):
             press.listeners[press.page.context, "request"](request)
