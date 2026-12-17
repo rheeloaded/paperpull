@@ -70,6 +70,10 @@ PAGES = {
     "/boxes": "<div><p>Enter your verification code</p>" + "<input maxlength=1>" * 6 + "</div>"
               "<button id=go onclick=\"this.previousSibling.remove();send('/api/session')\">"
               "Go</button>",
+    "/hcode": "<h1>Bitte geben Sie den Code ein</h1><input name=code><button id=go "
+              "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+    "/scode": "<p>Enter the code we sent to your phone.</p><input type=text><button id=go "
+              "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     # The button is outside the shadow root that holds the field.
     "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
                 ".remove();send('/api/session')\">Go</button><script>"
@@ -252,7 +256,7 @@ def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
     assert rec.report()["requests"] == [] and rec._sent == {}
 
 
-@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside"])
+@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode"])
 def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, path):
     page, rec = _start(context)
     page.goto(HOST + path)
@@ -297,6 +301,9 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
     "<label>Booking confirmation code <input></label>",
     "<div>Trip lookup, enter the confirmation code from your flight <input></div>",
     "<label>Security code (CVV) <input></label>",
+    "<label>Promo code <input name=code></label>",
+    "<div>Enter your ZIP code <input></div>",
+    "<iframe src=/welcome width=0 height=0 style='border:0'></iframe>",
     "<div><a>Change PIN</a> <input placeholder=Search></div>",
     "<input type=password style='width:0;height:0;border:0;padding:0'>"])
 def test_a_field_that_is_no_sign_in_costs_nothing(context, bodies_read, field):
@@ -328,6 +335,63 @@ def test_a_signed_in_page_kept_under_signin_is_read(context, bodies_read):
     page, rec = _start(context, "/accounts/signin/home", looks_signed_out=lambda p: False)
     _press(page, page, "#list")
     assert "post_keys" in rec.stop()["requests"][0]
+
+
+def test_a_sign_in_the_page_goes_to_by_its_hash_is_not_read(context, bodies_read):
+    page, rec = _start(context, "/accounts/signin/home", looks_signed_out=lambda p: False)
+    page.evaluate("location.hash = '#/signon'")
+    _press(page, page, "#list")
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
+def test_a_path_the_app_calls_signed_in_is_read_when_reached_later(context, bodies_read):
+    page, rec = _start(context, signed_in_paths=("/accounts/signin/",))
+    page.goto(HOST + "/accounts/signin/home")
+    _press(page, page, "#list")
+    assert "post_keys" in rec.stop()["requests"][0]
+
+
+def test_nothing_looks_for_a_field_once_the_recording_is_over(context):
+    page, rec = _start(context)
+    rec.stop()
+    page.evaluate("""() => { window.walks = 0; const real = document.createTreeWalker;
+      document.createTreeWalker = function () { window.walks++; return real.apply(this, arguments); };
+      for (let i = 0; i < 5; i++) document.body.append(document.createElement('p')); }""")
+    page.wait_for_timeout(200)
+    assert page.evaluate("window.walks") == 0
+
+
+def test_a_later_recording_of_the_same_document_hears_it_again(tmp_path, bodies_read):
+    """As it is done, each one attached to the same open browser anew."""
+    import socket
+    pw = pytest.importorskip("playwright.sync_api")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    with pw.sync_playwright() as driver:
+        try:
+            own = driver.chromium.launch_persistent_context(
+                str(tmp_path), headless=True, args=["--remote-debugging-port=%d" % port])
+        except Exception as e:
+            pytest.skip("no browser to drive: %s" % e)
+        own.route("**/*", _route)
+        own.pages[0].goto(HOST + "/docs")
+        for turn in range(2):
+            browser = driver.chromium.connect_over_cdp("http://127.0.0.1:%d" % port)
+            page = browser.contexts[0].pages[0]
+            rec = recorder.Recorder(page, provider="Testco", is_safe_url=lambda u: True)
+            rec.start()
+            page.click("#list")
+            page.wait_for_timeout(300)
+            if turn:
+                page.evaluate("document.body.insertAdjacentHTML('beforeend', '%s')" % FORM)
+                page.wait_for_timeout(200)
+            report = rec.stop()
+            assert [s["action"] for s in report["steps"]] == ["click"], turn
+            assert bool(report["dropped"].get("sign_in_seen")) is bool(turn)
+            browser.close()
+        own.close()
 
 
 def test_a_request_sent_before_the_recording_is_not_called_a_sign_in(context):

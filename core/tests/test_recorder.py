@@ -244,8 +244,9 @@ def test_a_signed_in_provider_page_is_allowed():
 def test_the_capture_script_listens_for_nothing_that_could_see_a_keystroke():
     """Not filtered afterwards. There is no listener to filter."""
     listened = set(re.findall(r'addEventListener\("(\w+)"', _CAPTURE_JS))
-    # focusin says which field the person is in, and no key (#350).
-    assert listened == {"click", "change", "submit", "focusin"}, listened
+    # focusin and resize say when to look for a sign-in field, and no key
+    # (#350).
+    assert listened == {"click", "change", "submit", "focusin", "resize"}, listened
     for never in ("keydown", "keyup", "keypress", "input", "beforeinput", "paste"):
         assert never not in listened
 

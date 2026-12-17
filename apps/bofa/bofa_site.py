@@ -349,6 +349,9 @@ SECURITY_CHALLENGE_MARKERS = [
 # sign-in form this misses.
 LOGIN_URL_MARKERS = ["/login/sign-in/"]
 
+# So Record does not take that overview for a sign-in by its address either.
+SIGNED_IN_PATHS = ("/myaccounts/signin/",)
+
 RATE_LIMIT_MARKERS = ["too many requests", "rate limit", "try again later",
                       "temporarily unavailable", "unusual traffic", "http error 429"]
 

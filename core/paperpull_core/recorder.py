@@ -208,9 +208,13 @@ _SHAPE_MAX_STEPS = 80
 # text beyond the control's own label, and no input value ever leaves it.
 _CAPTURE_JS = r"""
 (bindingName) => {
-  if (window.__ppRecorderInstalled) return "already";
+  if (window.__ppRecorderInstalled) {
+    // The same document in a later recording, which looks for itself.
+    if (window.__ppRecorderOver && window.__ppRecorderAgain) window.__ppRecorderAgain();
+    return "already";
+  }
   window.__ppRecorderInstalled = true;
-  const post = window[bindingName];
+  let post = window[bindingName];
 
   // An id a build generates, which changes with every deploy. The framework
   // prefixes count only at the start. Anywhere in the value they took
@@ -535,11 +539,13 @@ _CAPTURE_JS = r"""
     "(verification|security|authentication|confirmation|sicherheits|best.{1,2}tigungs).?code";
   const CODE = new RegExp("passw|kennwort|" + PHRASE +
     "|(^|[^a-z])(otp(code)?|totp|mfa|2fa|pin|tan)([^a-z]|$)");
-  const NEAR = new RegExp(PHRASE + "|(^|[^a-z])(pin|tan)([^a-z].{0,20})?.eingeben|" +
-    "enter.{1,20}[^a-z]pin([^a-z]|$)");
+  const NEAR = new RegExp(PHRASE + "|(^|[^a-z])(pin|tan|code)([^a-z].{0,20})?.ein(geben)?([^a-z]|$)|" +
+    "enter.{1,20}[^a-z]pin([^a-z]|$)|enter (the|your|this)( [a-z0-9-]+)? code|" +
+    "code (that )?(we|was|has been).{0,20}sent|sent.{1,30}[^a-z]code([^a-z]|$)|digit code");
   // A trip's or an order's own code, and the one on the back of a card.
-  const OTHER = new RegExp("booking|reservation|trip|flight|order|buchung|bestell|" +
-    "cvv|cvc|credit.?card|debit.?card|card.?number");
+  const OTHER = new RegExp("booking|reservation|[^a-z]trip|flight|order(?! to)|buchung|" +
+    "bestell|cvv|cvc|credit.?card|debit.?card|card.?number|promo|coupon|voucher|gift|" +
+    "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|country|area.?code");
   const says = (rule, text) => {
     const t = text.toLowerCase();
     return rule.test(t) && !OTHER.test(t);
@@ -556,7 +562,10 @@ _CAPTURE_JS = r"""
       const l = id && el.getRootNode().getElementById && el.getRootNode().getElementById(id);
       if (l) said.push((l.textContent || "").slice(0, 200));
     }
-    if (says(CODE, said.join(" "))) return true;
+    const own = said.join(" ");
+    if (says(CODE, own)) return true;
+    if ((said[0].toLowerCase() === "code" || said[1].toLowerCase() === "code") &&
+        !OTHER.test(own.toLowerCase())) return true;
     // Words beside it that no label ties to it, while they are few and no
     // other field is among them but the boxes of one code.
     let at = el.parentElement;
@@ -565,7 +574,7 @@ _CAPTURE_JS = r"""
       if (boxes.length > 1 && (boxes.length > 8 ||
           Array.from(boxes).some(b => b.maxLength !== 1))) break;
       const text = at.textContent || "";
-      if (text.length > 200) break;
+      if (text.length > 400) break;
       if (says(NEAR, text)) return true;
     }
     return false;
@@ -576,6 +585,8 @@ _CAPTURE_JS = r"""
   };
   // Every field, in each open shadow root too.
   const seen = (root) => {
+    // A frame the page keeps and never shows.
+    if (window.innerWidth < 1 || window.innerHeight < 1) return false;
     const walk = document.createTreeWalker(root, 1);
     while (walk.nextNode()) {
       const el = walk.currentNode;
@@ -584,7 +595,9 @@ _CAPTURE_JS = r"""
     }
     return false;
   };
+  let watch = null;
   const look = () => {
+    if (window.__ppRecorderOver) { told = true; if (watch) watch.disconnect(); }
     if (told) return;
     try {
       if (!seen(document)) return;
@@ -595,6 +608,7 @@ _CAPTURE_JS = r"""
   window.addEventListener("focusin", look, true);
   window.addEventListener("click", look, true);
   window.addEventListener("submit", look, true);
+  window.addEventListener("resize", look, true);
   // At once when the page changes, and then at most every 50 ms.
   let resting = false, again = false;
   const changed = () => {
@@ -608,10 +622,17 @@ _CAPTURE_JS = r"""
     }, 50);
   };
   try {
-    new MutationObserver(changed).observe(document, { subtree: true, childList: true,
-      attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open"] });
+    watch = new MutationObserver(changed);
   } catch (e) {}
-  look();
+  const begin = () => {
+    post = window[bindingName];
+    window.__ppRecorderOver = told = false;
+    if (watch) watch.observe(document, { subtree: true, childList: true,
+      attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open"] });
+    look();
+  };
+  window.__ppRecorderAgain = begin;
+  begin();
 
   document.addEventListener("submit", (ev) => {
     const el = ev.target;
@@ -742,6 +763,11 @@ _CODE_FIELD = "input[autocomplete~='one-time-code' i]:visible"
 _MOST_UNANSWERED = 1000
 
 
+def _path_of(url) -> str:
+    from urllib.parse import urlsplit
+    return urlsplit(_without_query(url)).path.lower()
+
+
 def _without_query(url) -> str:
     return re.split(r"[?#]", str(url or ""), maxsplit=1)[0]
 
@@ -754,7 +780,8 @@ class Recorder:
                  looks_signed_out: Optional[Callable] = None,
                  is_safe_control: Optional[Callable[[str], bool]] = None,
                  provider: str = "", words=None, include_html: bool = False,
-                 password_field: str = PASSWORD_FIELD, json_depth: int = 3):
+                 password_field: str = PASSWORD_FIELD, json_depth: int = 3,
+                 signed_in_paths=()):
         self.page = page
         self._is_safe_url = is_safe_url
         self._looks_signed_out = looks_signed_out
@@ -787,6 +814,7 @@ class Recorder:
         # since what a sign-in gives may be handed from one to another.
         self._sign_in_seen = False
         self._began_at = None
+        self._signed_in_paths = tuple(signed_in_paths)
         self._started = False
         self._stopping = False
         self._stopped = False
@@ -874,14 +902,16 @@ class Recorder:
         init script alone would not reach. It is idempotent."""
         self._install_in(self.page)
 
+    def _frames_of(self, page) -> list:
+        try:
+            return list(page.frames)
+        except Exception:
+            return [page]
+
     def _install_in(self, page) -> None:
         """In each frame the page already holds, since a sign-in may open in
         one, and an init script reaches only the documents to come."""
-        try:
-            frames = list(page.frames)
-        except Exception:
-            frames = [page]
-        for frame in frames:
+        for frame in self._frames_of(page):
             try:
                 frame.evaluate(_CAPTURE_JS, self._binding)
             except Exception:
@@ -905,23 +935,25 @@ class Recorder:
                     pass
             # Its capture script is told to stop posting too, or a tab the
             # provider opened keeps talking to a recording that has ended.
-            try:
-                watched.evaluate("() => { window.__ppRecorderPost = () => {}; }")
-            except Exception:
-                pass
+            self._end_in(watched)
         try:
             self.page.context.remove_listener("page", self._on_new_tab)
         except Exception:
             pass
         # The page keeps its listeners until it navigates, so they are told
         # to stop posting. Nothing is left running in the user's browser.
-        try:
-            self.page.evaluate("() => { window.__ppRecorderPost = () => {}; }")
-        except Exception:
-            pass
+        self._end_in(self.page)
         self._stopped = True
         self._sent.clear()
         return self.report()
+
+    def _end_in(self, page) -> None:
+        for frame in self._frames_of(page):
+            try:
+                frame.evaluate("() => { window.__ppRecorderPost = () => {};"
+                               " window.__ppRecorderOver = true; }")
+            except Exception:
+                pass
 
     # -- what comes back from the page ------------------------------------
 
@@ -1355,7 +1387,9 @@ class Recorder:
             while frame is not None:
                 fields = "%s, %s" % (self._password_field, _CODE_FIELD)
                 if frame.locator(fields).count() > 0:
-                    if frame.locator("%s, %s" % (DRAWN_PASSWORD_FIELD, _CODE_FIELD)).count() > 0:
+                    # A frame's own field may be in one the page never shows.
+                    if frame.parent_frame is None and frame.locator(
+                            "%s, %s" % (DRAWN_PASSWORD_FIELD, _CODE_FIELD)).count() > 0:
                         self._sign_in_seen = True
                     return True
                 frame = frame.parent_frame
@@ -1365,9 +1399,17 @@ class Recorder:
 
     def _page_at_sign_in(self, url) -> bool:
         """Whether a page is at a sign-in's address. The one this began on is
-        not, since it was signed in, whatever its address says. Bank of
-        America keeps its overview under signin."""
-        return sign_in_address(url) and _without_query(url) != self._began_at
+        not, since it was signed in, whatever its path says, and neither is
+        one under a path its app names as signed in. What follows a # still
+        counts, since a page may go to its sign-in by that alone."""
+        if not sign_in_address(url):
+            return False
+        url = str(url or "")
+        if sign_in_address("#" + url.partition("#")[2]):
+            return True
+        path = _path_of(url)
+        return not (_without_query(url) == self._began_at
+                    or any(path.startswith(p) for p in self._signed_in_paths))
 
     def _is_sign_in(self, request, held) -> bool:
         """Whether a request and its answer are left unread. One that was
@@ -1977,6 +2019,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
                    is_safe_control=getattr(site, "is_safe_control", None),
                    provider=provider, words=words, include_html=include_html,
                    password_field=getattr(site, "PASSWORD_FIELD", PASSWORD_FIELD),
+                   signed_in_paths=getattr(site, "SIGNED_IN_PATHS", ()),
                    json_depth=json_depth)
     why = rec.refusal()
     if why:
