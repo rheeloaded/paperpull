@@ -535,7 +535,7 @@ _CAPTURE_JS = r"""
   // once and before it can be sent. No key and nothing typed or filled in is
   // seen. It is not a step.
   let told = false;
-  const PHRASE = "passcode|(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)|" +
+  const PHRASE = "passcode|usage unique|(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)|" +
     "(verification|security|authentication|authorization|confirmation|sicherheits|best.{1,2}tigungs).?code|" +
     "code (de|d.)? ?(v.{1,2}rification|s.{1,2}curit|acc.{1,2}s|confirmation)";
   const CODE = new RegExp("passw|kennwort|" + PHRASE +
@@ -549,7 +549,8 @@ _CAPTURE_JS = r"""
     "bestell|cvv|cvc|credit.?card|debit.?card|card.?number|promo|coupon|voucher|gift|" +
     "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|country|area.?code");
   // One that is nothing else, whatever it is said to be for.
-  const SURE = new RegExp("(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)");
+  const SURE = new RegExp("(one.?time|einmal)( [a-z]+)?.?(code|pass|pin)|sms.?(code|tan)|" +
+    "usage unique");
   const says = (rule, text) => {
     const t = text.replace(/\s+/g, " ").toLowerCase();
     return rule.test(t) && (SURE.test(t) || !OTHER.test(t));
@@ -621,7 +622,8 @@ _CAPTURE_JS = r"""
   let watch = null;
   const notice = (root) => {
     if (watch) watch.observe(root, { subtree: true, childList: true,
-      attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open"] });
+      attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open",
+        "autocomplete", "name", "id", "placeholder", "aria-label", "aria-labelledby"] });
   };
   // Every field, in each open shadow root too.
   const seen = (root) => {

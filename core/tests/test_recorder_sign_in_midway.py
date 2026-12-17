@@ -86,6 +86,11 @@ PAGES = {
     "/wrapped": "<label>One-time\n   code for your credit card account <input name=challenge>"
                 "</label><button id=go onclick=\"this.previousSibling.remove();"
                 "send('/api/session')\">Go</button>",
+    "/fully": "<label>One-time verification code for your credit card account <input></label>"
+              "<button id=go onclick=\"this.previousSibling.remove();send('/api/session')\">"
+              "Go</button>",
+    "/unique": "<label>Code à usage unique <input></label><button id=go "
+               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
     # The button is outside the shadow root that holds the field.
     "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
                 ".remove();send('/api/session')\">Go</button><script>"
@@ -268,7 +273,7 @@ def test_nothing_is_taken_up_once_the_recording_is_stopping(context):
     assert rec.report()["requests"] == [] and rec._sent == {}
 
 
-@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six", "/headed", "/french", "/wrapped"])
+@pytest.mark.parametrize("path", ["/label", "/shadow", "/quick", "/beside", "/boxes", "/outside", "/hcode", "/scode", "/six", "/headed", "/french", "/wrapped", "/fully", "/unique"])
 def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, path):
     page, rec = _start(context)
     page.goto(HOST + path)
@@ -431,6 +436,18 @@ def test_a_code_field_that_comes_and_goes_in_a_shadow_root_is_seen(context, bodi
       r.innerHTML = '<input autocomplete=one-time-code>';
       setTimeout(() => { r.innerHTML = ''; send('/api/session'); }, 150); }""")
     page.wait_for_timeout(600)
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
+def test_a_field_that_becomes_one_for_a_code_is_seen(context, bodies_read):
+    page, rec = _start(context)
+    page.evaluate("""() => { const f = document.createElement('input'); f.id = 'pin';
+      document.body.append(f); f.focus(); }""")
+    page.evaluate("document.getElementById('pin').setAttribute('aria-label', 'One-time code')")
+    page.wait_for_timeout(150)
+    page.evaluate("document.getElementById('pin').remove(); send('/api/session')")
+    page.wait_for_timeout(300)
     _unread(rec.stop())
     assert bodies_read == []
 
