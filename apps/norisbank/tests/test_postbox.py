@@ -397,8 +397,14 @@ def test_a_mailbox_that_shows_no_rows_ends_the_wait_at_its_deadline(monkeypatch)
 
 
 def test_a_list_that_keeps_growing_is_not_taken_for_whole(monkeypatch):
-    monkeypatch.setattr(site, "POSTBOX_WAIT_MS", 600)
-    monkeypatch.setattr(site, "SETTLE_MS", 5000)
+    """One more row every 300 ms for as long as it is looked at, so it is
+    still growing however late a slow computer looks first."""
+    monkeypatch.setattr(site, "POSTBOX_WAIT_MS", 5000)
+    monkeypatch.setattr(site, "SETTLE_MS", 2000)
+    growing = SPA.replace("setTimeout(() => rows(3), 800);",
+                          "let n = 1; setInterval(() => rows(++n), 300);")
+    assert growing != SPA
+    monkeypatch.setitem(globals(), "SPA", growing)
     with sync_playwright() as playwright:
         browser, page = _spa_page(playwright, "/#/overview")
         try:
