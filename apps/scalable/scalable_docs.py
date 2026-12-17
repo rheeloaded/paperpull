@@ -663,7 +663,8 @@ class App:
                     or kept.get("account_ref") != ref):
                 continue
             day = days.get(kept.get("transaction_id"))
-            if day and day != kept.get("date") and not self._saved_before(key):
+            if day and day != kept.get("date") and not self._saved_before(
+                    Document.from_dict(kept)):
                 self.discovery.update(key, {"date": day}, save=False)
 
     def _day_in_scope(self, day: str) -> bool:
@@ -847,19 +848,15 @@ class App:
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
 
-    def _already_done(self, doc: Document) -> bool:
+    def _already_done(self, doc: Document, again: bool = False) -> bool:
         """Skip documents already handled. A document that was successfully
         downloaded once is done FOR GOOD - it is not re-downloaded even if you
         later delete the PDF (e.g. after importing it into paperless-ngx). Use
-        --redownload to override and fetch everything in scope again."""
-        if getattr(self.args, "redownload", False):
+        --redownload to override and fetch everything in scope again,
+        which `again` leaves out of it."""
+        if getattr(self.args, "redownload", False) and not again:
             return False
-        return self._saved_before(doc.key)
-
-    def _saved_before(self, key: str) -> bool:
-        """Whether an earlier run is done with the document, whatever this
-        one was asked for."""
-        rec = self.progress.get(key)
+        rec = self.progress.get(doc.key)
         if not rec:
             return False
         if rec.get("downloaded_ok"):
@@ -877,6 +874,11 @@ class App:
             p = rec.get("pdf_path", "")
             return receipt_pdf.copy_still_valid(p, self.config["min_pdf_bytes"])
         return False
+
+    def _saved_before(self, doc: Document) -> bool:
+        """Whether an earlier run is done with the document, whatever this
+        one was asked for."""
+        return self._already_done(doc, again=True)
 
     # -- processing --------------------------------------------------------
 
@@ -1144,7 +1146,7 @@ class App:
             # Nor is the answer an earlier run kept, so the next one asks.
             self.transactions.update("tx:" + doc.transaction_id, {"settled": False})
         day = found["date"]
-        if day and day != doc.date and not self._saved_before(doc.key):
+        if day and day != doc.date and not self._saved_before(doc):
             doc.date = day
             self.discovery.update(doc.key, {"date": day})
         return self._in_scope(doc)
