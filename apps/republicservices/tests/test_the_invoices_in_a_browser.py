@@ -479,28 +479,6 @@ def test_an_unvouched_unfamiliar_pdf_is_never_asked_again(tab):
     assert "vouched_ask" not in tab.state
 
 
-@pytest.mark.parametrize("payment", [False, "early"])
-def test_a_file_name_decides_only_when_the_payment_service_is_silent(
-        tab, tmp_path, monkeypatch, payment):
-    # #286 (0.79.0): a folder the recording never showed, and the pressed
-    # invoice's number whole in the file name.
-    monkeypatch.setattr(site, "PAYMENT_FINISH_WAIT_MS", 1500)
-    number = ROWS[1][0]
-    url = ("https://%s/pdfs/2026/03/2026_x_x12345678901_pdf_images2026/301234567890_%s_20260315.pdf?X-Amz-Signature=0a"
-           % (BUCKET_HOST, number.replace("-", "")))
-    tab.state["payment"] = "held"
-    tab.load(page_html(payment=payment, opens={number: url}))
-    if payment:
-        # Asked, and never answered.
-        with pytest.raises(pressing.Stop) as stop:
-            site.take_invoice(tab, number, "2026-02-15", staged=True)
-        assert stop.value.reason == "the tab is not at a known pdf address"
-        assert stop.value.facts["payment_seen"] == 1
-    else:
-        _delivered(site.take_invoice(tab, number, "2026-02-15", staged=True), tmp_path, number)
-    assert [p for p in tab.context.pages if not p.is_closed()] == [tab]
-
-
 def test_the_request_context_sends_another_host_none_of_republics_cookies(browser):
     """What context.request sends to another host, here a local server. The
     app sets no extra headers on a context, and Playwright sends a context's

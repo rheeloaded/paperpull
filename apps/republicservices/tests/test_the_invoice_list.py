@@ -63,6 +63,44 @@ def test_the_recorded_address_names_its_invoice():
     assert not site.is_invoice_pdf_url(pdf_url(TWO), ONE)
 
 
+@pytest.mark.parametrize("start", [
+    "pdfs/2026/Mar", "pdfs/2026/mar", "pdfs/2026/MARCH", "pdfs/2026/03", "pdfs/2026/3",
+    "PDFs/2026/March", "pdf/2026/Sept", "Invoices/2026/12"])
+def test_the_first_word_or_the_month_may_be_written_another_way(start):
+    url = pdf_url().replace("pdfs/2026/March", start)
+    assert site.is_invoice_pdf_url(url, ONE)
+    assert not site.is_invoice_pdf_url(url, TWO)
+
+
+@pytest.mark.parametrize("start", [
+    "pdfs/2026/13", "pdfs/2026/00", "pdfs/0412/03", "credits/2026/03", "pdfs/credits/2026/03",
+    "credit-memos/2026/March", "pdfs/2026/03/credits", "pdfs/03/2026", "pdfs/2026"])
+def test_folders_of_another_kind_are_not_an_invoices(start):
+    assert site.invoice_of_pdf_url(pdf_url().replace("pdfs/2026/March", start)) == ""
+
+
+@pytest.mark.parametrize("old,new", [
+    ("2026_x_x12345678901_pdf_images2026", "2026_credit_memos_pdf_images2026"),
+    ("2026_x_x12345678901_pdf_images2026", "credits"),
+    ("301234567890_", "Credit_"), ("_20260315.pdf", "_20260315-R.pdf"),
+    ("_20260315.pdf", "-R_20260315.pdf"), ("301234567890_", "0000412001234568_"),
+])
+def test_in_the_other_spellings_the_rest_is_exactly_as_recorded(old, new):
+    url = pdf_url(month="Mar")
+    assert site.invoice_of_pdf_url(url) and old in url
+    assert site.invoice_of_pdf_url(url.replace(old, new)) == ""
+
+
+def test_an_invoice_in_such_folders_is_taken_like_a_recorded_one(payment_press):
+    press, client, pdf = payment_press
+    assert press(pdf_url(month="Mar"), own=pdf) == pdf
+    assert press(pdf_url(month="Mar")) == pdf          # asked for once more
+    assert len(client.asked) == 1
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(pdf_url(TWO, month="Mar"), own=pdf)
+    assert stopped.value.reason == "the tab names another invoice"
+
+
 @pytest.mark.parametrize("url", [
     pdf_url().replace("https://", "http://"),
     pdf_url(host="abc-docs-billing-us-east-1.s3.us-east-1.amazonaws.com"),
@@ -792,14 +830,6 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
         "path_segments": 5,
         "file_name_ends_pdf": True,
         "file_name_has_invoice_number": False,
-        "invoice_number_in_name": {"whole": False, "with_separator": False,
-                                   "inside_a_group": False, "only_together": False},
-        "invoice_numbers_in_name": 0,
-        "invoice_numbers_before_name": 0,
-        "path_like_recorded": False,
-        "other_listed_invoice_in_address": False,
-        "download_name_refused": False,
-        "safe_address_shape": True,
         "folder_shapes": [
             {"kind": "recorded word", "length": 4, "numbers": 0, "letters": 4},
             {"kind": "year", "length": 4, "numbers": 4, "letters": 0},
@@ -810,13 +840,13 @@ def test_unfamiliar_pdf_without_an_answer_writes_only_safe_address_facts(payment
             {"kind": "letters", "length": 8}, {"kind": "underline", "length": 1},
             {"kind": "number", "length": 4}, {"kind": "point", "length": 1},
             {"kind": "letters", "length": 3}],
-        "payment_seen": 0,
         "payment_response_matches": False,
         "payment_answer": {"seen": 0, "ok_status": 0, "unread": 0, "readable": 0, "data": 0,
                            "invoice_matches": 0, "invoice_same_number_other_form": 0,
                            "address_matches": 0,
                            "address_matches_without_query": 0},
         "payment_requests_seen": {"tab": 0, "inner_frame": 0, "elsewhere": 0, "unknown": 0},
+        "payment_requests_started": 0,
         "control": {},
     }
     for private in (url, HOST, BUCKET, "Example_Invoices_0320.pdf", ONE, ONE.replace("-", "")):
@@ -1251,461 +1281,3 @@ def test_the_kind_of_control_pressed_is_counted_for_a_failure_file(read, want):
     link = SimpleNamespace(evaluate=lambda js: read)
     assert site._control_facts(link) == want
     assert site._control_facts(SimpleNamespace()) == {}
-
-
-# -- the last resort, an address matched by its file name (#286, 0.79.0) -------------
-
-DIGITS = ONE.replace("-", "")
-UNLISTED = "0412-001230000"
-TWO_ROWS = state([ONE, "03/15/2026", "$123.45"], [TWO, "02/15/2026", "$118.20"])
-UNKNOWN = "the tab is not at a known pdf address"
-
-
-BATCH = "2026_x_x12345678901_pdf_images2026"
-
-
-def named_pdf(name="301234567890_%s_20260315.pdf" % DIGITS, folder="pdfs/2026/Mar/" + BATCH, host=HOST,
-              tail="?X-Amz-Signature=0a1b2c"):
-    """An address in a folder the recording never showed, as many path
-    segments as the tester's."""
-    return "https://%s/%s/%s%s" % (host, folder, name, tail)
-
-
-def _disposed(value):
-    from urllib.parse import quote
-    return named_pdf(tail="?response-content-disposition=%s&X-Amz-Signature=0a" % quote(value))
-
-
-def _refused(payment_press, url=None, *args, **kw):
-    """The press stops as it does on an address it does not know. Its facts,
-    once the failure file has kept every word of them and no value."""
-    import tempfile
-    press, _, pdf = payment_press
-    press.page.states = [TWO_ROWS]
-    kw.setdefault("own", pdf)
-    with pytest.raises(site.pressing.Stop) as stopped:
-        press(url or named_pdf(), *args, **kw)
-    stop = stopped.value
-    assert stop.reason == UNKNOWN
-    with tempfile.TemporaryDirectory() as folder:
-        out = app_mod.failure.write_failure(Path(folder), "run", stop.step, stop.reason,
-                                            provider="Republic Services", extra=stop.facts)
-        contents = Path(out).read_text(encoding="utf-8")
-    assert json.loads(contents)["extra"] == stop.facts
-    for private in (HOST, "X-Amz", "0a1b2c", ONE, DIGITS, TWO, UNLISTED, "20260315", "Bill",
-                    "ACME", "filename"):
-        assert private not in contents + str(stop)
-    return stop.facts
-
-
-@pytest.mark.parametrize("url", [
-    named_pdf(), named_pdf("%s.pdf" % DIGITS), named_pdf("%s.pdf" % ONE),
-    named_pdf("301234567890-%s-20260315.pdf" % ONE), named_pdf(folder="PDFs/2026/march/" + BATCH),
-    named_pdf(folder="invoices/2026/03/" + BATCH),
-])
-def test_a_file_name_that_holds_the_number_decides_after_the_whole_wait(payment_press, url):
-    press, client, pdf = payment_press
-    press.page.states = [TWO_ROWS]
-    assert press(url, own=pdf) == pdf
-    assert press.page.waited >= site.PAYMENT_FINISH_WAIT_MS
-    assert client.asked == []
-    # The browser's answer is not to be had, so that exact address is asked
-    # once more, no redirect followed.
-    assert press(url) == pdf
-    assert [(u, kw["max_redirects"]) for u, kw in client.asked] == [(url, 0)]
-
-
-@pytest.mark.parametrize("name,how,runs", [
-    ("Bill_%s_20260315.pdf" % DIGITS, "whole",
-     ["letters", "underline", "invoice number", "underline", "number"]),
-    ("Bill_%s_20261216-R.pdf" % DIGITS, "whole",
-     ["letters", "underline", "invoice number", "underline", "number", "minus", "letters"]),
-    ("30_REV_%s.pdf" % DIGITS, "whole",
-     ["number", "underline", "letters", "underline", "invoice number"]),
-    ("%s_R_20260315.pdf" % DIGITS, "whole",
-     ["invoice number", "underline", "letters", "underline", "number"]),
-    ("%s_reversal.pdf" % DIGITS, "whole", ["invoice number", "underline", "letters"]),
-    ("%s-R.pdf" % ONE, "with_separator", ["number", "minus", "number", "minus", "letters"]),
-    ("%sR.pdf" % DIGITS, "whole", ["invoice number", "letters"]),
-    ("R%s.pdf" % DIGITS, "whole", ["letters", "invoice number"]),
-    ("%s.1.pdf" % DIGITS, "whole", ["invoice number", "point", "number"]),
-    ("30_9%s.pdf" % DIGITS, "inside_a_group", ["number", "underline", "number"]),
-    ("30_%s0.pdf" % DIGITS, "inside_a_group", ["number", "underline", "number"]),
-    ("9%s.pdf" % ONE, "only_together", ["number", "minus", "number"]),
-    ("%s0.pdf" % ONE, "only_together", ["number", "minus", "number"]),
-    ("%s.pdf" % ONE.replace("-", "_"), "only_together", ["number", "underline", "number"]),
-    ("%s_%s.pdf" % (DIGITS[:6], DIGITS[6:]), "only_together",
-     ["number", "underline", "number"]),
-    ("301234567890_0320.pdf", None, ["number", "underline", "number"]),
-    ("%s_%s.pdf" % (DIGITS, DIGITS), "whole", ["invoice number", "underline", "invoice number"]),
-])
-def test_any_other_file_name_is_refused_and_the_file_shows_its_shape(
-        payment_press, name, how, runs):
-    facts = _refused(payment_press, named_pdf(name))
-    assert [k for k, v in facts["invoice_number_in_name"].items() if v] == ([how] if how else [])
-    assert [p["kind"] for p in facts["file_name_shape"]] == runs + ["point", "letters"]
-    assert sum(p["length"] for p in facts["file_name_shape"]) == len(name)
-    assert payment_press[1].asked == []
-
-
-@pytest.mark.parametrize("other", [
-    UNLISTED, UNLISTED.replace("-", ""), UNLISTED.replace("-", "_"), TWO])
-def test_a_second_invoice_number_in_the_file_name_is_refused_listed_or_not(payment_press, other):
-    facts = _refused(payment_press, named_pdf("%s_%s.pdf" % (other, DIGITS)))
-    assert facts["invoice_numbers_in_name"] == 2
-
-
-def test_a_longer_number_beside_the_invoices_own_is_refused(payment_press):
-    """A padded number of an invoice the page no longer lists, say."""
-    name = "000%s_%s.pdf" % (UNLISTED.replace("-", ""), DIGITS)
-    assert _refused(payment_press, named_pdf(name))["invoice_number_in_name"]["whole"] is True
-
-
-@pytest.mark.parametrize("folder", [
-    "docs/%s-R" % ONE, "docs/%s" % ONE, "docs/%s" % DIGITS, "docs/%s/f" % UNLISTED,
-    "docs/x%s/f" % UNLISTED.replace("-", "")])
-def test_an_invoice_number_in_a_folder_is_refused_this_one_too(payment_press, folder):
-    assert _refused(payment_press, named_pdf(folder=folder))["invoice_numbers_before_name"] == 1
-
-
-@pytest.mark.parametrize("folder", [
-    "credit-memos", "pdfs/2026/03/2026_credit_memos_pdf_images2026", "docs/2026/03/" + BATCH, "credits/2026/Mar/" + BATCH,
-    "pdfs/2026/Mar/credit-memos", "pdfs/2026/Mar/reversals/" + BATCH, "pdfs/2026/Mar",
-    "pdfs/2026/13/" + BATCH, "pdfs/0412/03/" + BATCH, "pdfs/2026/Mar/%s-R" % BATCH,
-    "archive/%s" % UNLISTED.replace("-", "/"), "docs/%s-R" % ONE.replace("-", "/"),
-    "docs/%s" % UNLISTED.replace("-", "/2026/"), "0000%s" % UNLISTED.replace("-", "")])
-def test_folders_unlike_the_recorded_four_are_refused(payment_press, folder):
-    assert _refused(payment_press, named_pdf(folder=folder))["path_like_recorded"] is False
-    assert payment_press[1].asked == []
-
-
-@pytest.mark.parametrize("url", [
-    named_pdf(folder="docs/%s/%s" % tuple(TWO.split("-"))),
-    named_pdf(tail="?name=%s&X-Amz-Signature=0a" % TWO),
-    named_pdf(tail="?name=0412%2D001234568&X-Amz-Signature=0a"),
-])
-def test_another_listed_invoices_number_anywhere_is_refused(payment_press, url):
-    assert _refused(payment_press, url)["other_listed_invoice_in_address"] is True
-
-
-@pytest.mark.parametrize("url", [
-    named_pdf(host="example.test"), named_pdf(host=HOST + ".example.net"),
-    named_pdf(host=HOST.replace(".s3.us-east-1.", ".s3.us-west-2.")),
-    named_pdf(host=HOST + ":443"), named_pdf(host="user:pass@" + HOST),
-    named_pdf().replace("https:", "http:"), named_pdf() + "#page=2",
-    named_pdf("%s.html" % DIGITS), named_pdf("30 %s.pdf" % DIGITS),
-    named_pdf("30%%20%s.pdf" % DIGITS), named_pdf(folder="docs/../f"),
-    named_pdf(folder="a/b/c/d/e"),
-])
-def test_a_file_name_decides_nothing_off_a_safe_address(payment_press, url):
-    assert _refused(payment_press, url)["safe_address_shape"] is False
-    assert payment_press[1].asked == []
-
-
-OTHER_NAMES = [
-    'attachment; filename="%s-R.pdf"' % ONE, "inline; filename=%s_CR.PDF" % DIGITS,
-    'attachment; filename="%s-Attachment.pdf"' % ONE, "inline; filename=%s-inline.pdf" % ONE,
-    "attachment; filename*=UTF-8''%s%%2DR.pdf" % ONE,
-    "attachment; filename=\"%s.pdf\"; filename*=UTF-8''%s-R.pdf" % (ONE, ONE),
-    'attachment; filename="ACME \\"North\\" %s-R.pdf"' % ONE,
-    'attachment; filename="Bill_%s_20261216-R.pdf"' % DIGITS,
-    'attachment; filename*0="%s"; filename*1="-R.pdf"' % ONE,
-    'attachment; filename="%s.pdf"; name=R' % ONE, 'attachment; filename="%s"' % ONE,
-    'attachment; filename="%s.pdf"' % UNLISTED, "attachment; filename=%s" % UNLISTED,
-    'attachment; filename="%s.pdf"' % UNLISTED.replace("-", " "),
-    "attachment; filename=%s_%s.pdf" % (UNLISTED.replace("-", ""), DIGITS), ONE,
-    # The number's digits in another grouping.
-    'inline; filename="%s-%s-R.pdf"' % (DIGITS[:7], "-".join((DIGITS[7:10], DIGITS[10:]))),
-    'inline; filename="%s-%s-R.pdf"' % (UNLISTED.replace("-", "")[:7], "-".join(
-        (UNLISTED.replace("-", "")[7:10], UNLISTED.replace("-", "")[10:]))),
-    # A percent sign of the name's own, which a second decoding would eat digits with.
-    "attachment; filename*=UTF-8''Credit_%%25%s.pdf" % UNLISTED,
-    # Another kind of document, with no number at all.
-    'inline; filename="Credit_Memo.pdf"', "attachment; filename=Reversal_0320.pdf",
-    # An encoded word, whatever it holds.
-    'attachment; filename="=?utf-8?B?MDQxMi0wMDEyMzQ1NjctUsOpdmlzaW9uLnBkZg==?="',
-]
-FINE_NAMES = [
-    'attachment; filename="Example_Invoices_0320.pdf"', "inline", "attachment",
-    'attachment; filename="%s.pdf"' % ONE, "Attachment;filename=%s.PDF" % DIGITS,
-    'attachment; filename="301234567890_%s_20260315.pdf"' % DIGITS,
-    "attachment; filename=\"%s.pdf\"; filename*=UTF-8''%s.pdf" % (ONE, ONE),
-]
-
-
-def _client_says(client, value):
-    real = client.get
-
-    def get(url, **kw):
-        resp = real(url, **kw)
-        resp.headers = {"content-disposition": value}
-        return resp
-    client.get = get
-
-
-@pytest.mark.parametrize("value", OTHER_NAMES)
-def test_a_download_name_that_may_be_another_documents_is_refused(payment_press, value):
-    _, client, pdf = payment_press
-    # In the signed query, in the tab's own answer, and in the one asked again.
-    for url, kw in ((_disposed(value), {}),
-                    (named_pdf(), {"own_headers": {"content-disposition": value}})):
-        assert _refused(payment_press, url, **kw)["download_name_refused"] is True
-    assert client.asked == []
-    _client_says(client, value)
-    assert _refused(payment_press, own=None)["download_name_refused"] is True
-    assert len(client.asked) == 1
-
-
-@pytest.mark.parametrize("value", FINE_NAMES)
-def test_a_download_name_of_this_invoice_or_of_none_is_fine(payment_press, value):
-    press, client, pdf = payment_press
-    assert press(_disposed(value), own=pdf, own_headers={"content-disposition": value}) == pdf
-    _client_says(client, value)
-    assert press(named_pdf()) == pdf
-
-
-@pytest.mark.parametrize("name,taken", [
-    ("%s-R.pdf" % ONE, False), ("%s.pdf" % UNLISTED, False), ("Bill_%s.pdf" % DIGITS, False),
-    ("Credit_%%%s.pdf" % UNLISTED, False),
-    ("%s.pdf" % ONE, True), ("301234567890_%s_20260315.pdf" % DIGITS, True),
-    ("Example_Invoices_0320.pdf", True), ("", True),
-])
-def test_the_name_the_browser_gives_the_download_is_weighed_too(payment_press, name, taken):
-    press, _, pdf = payment_press
-
-    def began(popup):
-        press.listeners[popup, "download"](SimpleNamespace(
-            cancel=lambda: None, delete=lambda: None, suggested_filename=name))
-    if taken:
-        assert press(named_pdf(), own=pdf, hooks=[(0, began)]) == pdf
-    else:
-        facts = _refused(payment_press, hooks=[(0, began)])
-        assert facts["download_name_refused"] is True
-        # The recorded and the vouched way do not look at it.
-        assert press(pdf_url(), own=pdf, hooks=[(0, began)]) == pdf
-        assert press(named_pdf(), {"invoiceNumber": ONE, "url": named_pdf()}, own=pdf,
-                     hooks=[(0, began)]) == pdf
-
-
-def _own_answer(press, popup, value, body=b""):
-    request = SimpleNamespace(is_navigation_request=lambda: True)
-    press.listeners[press.page.context, "response"](SimpleNamespace(
-        url=named_pdf(), status=200, headers={"content-disposition": value}, request=request,
-        body=lambda: body, frame=SimpleNamespace(page=popup, parent_frame=None)))
-
-
-def _while_asked(payment_press, then):
-    """`then(popup)` happens while the address is asked again."""
-    press, client, _ = payment_press
-    real, tabs = client.get, []
-
-    def get(url, **kw):
-        then(tabs[0])
-        return real(url, **kw)
-    client.get = get
-    return {"own": None, "hooks": [(0, tabs.append)]}
-
-
-def test_a_tabs_answer_heard_while_the_address_is_asked_again_is_weighed(payment_press):
-    press = payment_press[0]
-    kw = _while_asked(payment_press,
-                      lambda popup: _own_answer(press, popup, OTHER_NAMES[0]))
-    assert _refused(payment_press, **kw)["download_name_refused"] is True
-
-
-def _payment_events(press, *events, url=PAYMENT_API, method="GET", status=200, data=None,
-                    navigation=False, page=None, frameless=False, raw=None):
-    """Fires `events` of one payment request, each by its Playwright name."""
-    class Event(SimpleNamespace):
-        @property
-        def frame(self):
-            if frameless:
-                raise RuntimeError("a service worker's has no frame")
-            return SimpleNamespace(page=page or press.page, parent_frame=object())
-    request = Event(method=method, url=url, is_navigation_request=lambda: navigation)
-    response = Event(url=url, status=status, request=request, headers={}, body=lambda: (
-        raw or json.dumps({"data": data}).encode()))
-    for event in events:
-        press.listeners[press.page.context, event](
-            response if event == "response" else request)
-
-
-HELD = SimpleNamespace()
-TRAFFIC = {
-    "asked and never answered": (["request"], {}),
-    "asked for by a service worker": (["request"], {"frameless": True}),
-    "answered for an older ask, its body still to come": (["response"], {}),
-    "finished for an older answer": (["requestfinished"], {}),
-    "failed for an older ask": (["requestfailed"], {}),
-    "answered with nothing about an invoice": (["request", "response", "requestfinished"], {}),
-    "answered for this invoice at another address": (
-        ["request", "response", "requestfinished"], {"data": {"invoiceNumber": ONE, "url": "x"}}),
-    "answered for another invoice": (
-        ["request", "response", "requestfinished"], {"data": {"invoiceNumber": TWO, "url": "x"}}),
-    "answered for another invoice with an error": (
-        ["response", "requestfinished"], {"status": 409, "data": {"invoiceNumber": TWO}}),
-    "another invoice at the top of the answer": (
-        ["response", "requestfinished"],
-        {"raw": json.dumps({"invoiceNumber": TWO}).encode()}),
-    "answered with a redirect": (["request", "response", "requestfinished"], {"status": 302}),
-    "answered in a frame's navigation": (["request", "response"], {"navigation": True}),
-    "posted": (["request"], {"method": "POST"}),
-    "asked with a slash after it": (["request"], {"url": PAYMENT_API + "/"}),
-    "asked by another tab": (["request"], {"page": SimpleNamespace(opener=lambda: None)}),
-    "asked by a tab held for its page event": (["request"], {"page": HELD}),
-}
-
-
-@pytest.mark.parametrize("sign", sorted(TRAFFIC))
-@pytest.mark.parametrize("late", [False, True])
-def test_any_sign_of_the_payment_service_leaves_the_name_nothing_to_decide(
-        payment_press, sign, late):
-    press, client, _ = payment_press
-    HELD.opener = lambda: press.page
-    events, kw = TRAFFIC[sign]
-
-    def fire(popup):
-        _payment_events(press, *events, **kw)
-    if late:
-        # While the address is asked again, after the name had decided.
-        facts = _refused(payment_press, **_while_asked(payment_press, fire))
-    else:
-        facts = _refused(payment_press, hooks=[(500, fire)])
-        assert client.asked == []
-    assert facts["payment_seen"] >= 1
-
-
-def test_a_payment_request_heard_while_the_tab_closes_is_weighed(payment_press, monkeypatch):
-    press = payment_press[0]
-    real = site._close_all
-
-    def close(pages):
-        done = real(pages)
-        if (press.page.context, "request") in press.listeners:
-            _payment_events(press, "request")
-        return done
-    monkeypatch.setattr(site, "_close_all", close)
-    assert _refused(payment_press)["payment_seen"] == 1
-
-
-def test_a_second_tab_while_the_tab_closes_stops_a_named_address(payment_press, monkeypatch):
-    press, _, pdf = payment_press
-    real = site._close_all
-
-    def close(pages):
-        done = real(pages)
-        if len(pages) == 1 and (press.page.context, "page") in press.listeners:
-            press.listeners[press.page.context, "page"](SimpleNamespace(
-                opener=lambda: press.page, is_closed=lambda: True, on=lambda *a: None,
-                url=named_pdf()))
-        return done
-    monkeypatch.setattr(site, "_close_all", close)
-    with pytest.raises(site.pressing.Stop) as stopped:
-        press(named_pdf(), own=pdf)
-    assert stopped.value.reason == "the press did not open one tab"
-
-
-@pytest.mark.parametrize("asked_again", [False, True])
-def test_a_second_address_after_a_named_one_stops_the_run(payment_press, asked_again):
-    press, client, pdf = payment_press
-
-    def elsewhere(popup):
-        popup.url = named_pdf("%s_2.pdf" % DIGITS)
-        press.listeners[press.page.context, "request"](SimpleNamespace(
-            url=popup.url if not asked_again else named_pdf("%s_3.pdf" % DIGITS),
-            is_navigation_request=lambda: True, frame=None))
-    kw = _while_asked(payment_press, elsewhere) if asked_again else {
-        "own": pdf, "own_finishes": 13000, "hooks": [(12000, elsewhere)]}
-    with pytest.raises(site.pressing.Stop) as stopped:
-        press(named_pdf(), **kw)
-    assert stopped.value.reason == "the tab did not go to one address"
-
-
-@pytest.mark.parametrize("answer", [
-    (302, named_pdf("%s_2.pdf" % DIGITS)), (302, "https://example.test/elsewhere"),
-    (200, b"<html>not a pdf</html>"), (403, b""), None])
-def test_a_named_address_asked_again_gives_a_pdf_or_nothing_and_is_never_said(
-        payment_press, caplog, answer):
-    press, client, _ = payment_press
-    client.answers[:] = [answer] if answer else []
-    if answer is None:
-        def get(url, **kw):
-            client.asked.append((url, kw))
-            raise RuntimeError("could not get " + url)
-        client.get = get
-    with caplog.at_level("DEBUG"), pytest.raises(site.pressing.Stop) as stopped:
-        press(named_pdf())
-    assert stopped.value.reason == "the answer the browser had could not be read"
-    assert [(u, kw["max_redirects"]) for u, kw in client.asked] == [(named_pdf(), 0)]
-    for private in (HOST, "X-Amz", "0a1b2c", DIGITS):
-        assert private not in caplog.text + str(stopped.value) + repr(stopped.value.facts)
-
-
-def test_the_same_pdf_at_a_named_address_is_never_kept_for_two_invoices(payment_press):
-    import hashlib
-    press, _, pdf = payment_press
-    site._KEPT[hashlib.sha256(pdf).hexdigest()] = TWO
-    with pytest.raises(site.pressing.Stop) as stopped:
-        press(named_pdf(), own=pdf)
-    assert stopped.value.reason == "the pdf is another invoice's"
-
-
-def test_every_shape_word_is_one_the_failure_file_keeps():
-    from paperpull_core.words import shape_tree, words_for
-    folders = ["", "pdfs", "2026", "March", "Mar", "03", "77123", "word", "a-7"]
-    facts = site._pdf_address_facts(
-        "https://%s/%s/a_%s-1.b%%c.pdf" % (HOST, "/".join(folders), DIGITS), ONE, False)
-    assert shape_tree(facts, words_for("Republic Services"), full_list=True) == facts
-    assert [f["kind"] for f in facts["folder_shapes"]] == [
-        "empty", "recorded word", "year", "month name", "month in three letters", "month number",
-        "number", "letters", "other"]
-    assert {p["kind"] for p in facts["file_name_shape"]} == {
-        "letters", "underline", "invoice number", "minus", "number", "point", "percent"}
-
-
-# -- the recorded and the vouched way are as they were -------------------------------
-
-@pytest.mark.parametrize("url,headers", [
-    (named_pdf(), {}), (UNFAMILIAR_PDF, {}),
-    (named_pdf(), {"content-disposition": 'attachment; filename="Invoice-%s.pdf"' % ONE}),
-    (named_pdf("Bill_%s-R.pdf" % ONE), {"content-disposition": OTHER_NAMES[0]}),
-])
-def test_a_vouching_answer_is_taken_when_it_comes_whatever_the_names_say(
-        payment_press, url, headers):
-    press, client, pdf = payment_press
-    assert press(url, {"invoiceNumber": ONE, "url": url}, own=pdf, own_headers=headers,
-                 later=3000) == pdf
-    assert press.page.waited == 3000
-    assert client.asked == []
-
-
-def test_an_early_answer_for_another_invoice_leaves_a_later_one_to_vouch(payment_press):
-    press, _, pdf = payment_press
-    good = {"invoiceNumber": ONE, "url": named_pdf()}
-    assert press(named_pdf(), {"invoiceNumber": TWO, "url": named_pdf()}, own=pdf, hooks=[
-        (3000, lambda _p: _payment_events(press, "request", "response", "requestfinished",
-                                          data=good))]) == pdf
-    assert press.page.waited == 3000
-
-
-@pytest.mark.parametrize("url", [UNFAMILIAR_PDF, named_pdf()])
-def test_an_answer_heard_in_time_still_vouches_when_it_finishes_during_the_pdfs_wait(
-        payment_press, url):
-    press, _, pdf = payment_press
-    request = SimpleNamespace(method="GET", url=PAYMENT_API, is_navigation_request=lambda: False)
-    response = SimpleNamespace(
-        url=PAYMENT_API, status=200, request=request, headers={},
-        frame=SimpleNamespace(page=press.page, parent_frame=None),
-        body=lambda: json.dumps({"data": {"invoiceNumber": ONE, "url": url}}).encode())
-    context = press.page.context
-    assert press(url, own=pdf, own_finishes=14000, hooks=[
-        (500, lambda _p: press.listeners[context, "response"](response)),
-        (12500, lambda _p: press.listeners[context, "requestfinished"](request))]) == pdf
-    assert press.page.waited == 14000
-
-
-def test_a_recorded_address_waits_for_no_payment_answer(payment_press):
-    press, _, pdf = payment_press
-    assert press(pdf_url(), own=pdf, own_headers={"content-disposition": OTHER_NAMES[0]}, hooks=[
-        (500, lambda _p: _payment_events(press, "request"))]) == pdf
-    assert press.page.waited == site.SECOND_WAIT_MS

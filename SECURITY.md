@@ -84,15 +84,11 @@ The `.gitignore` already blocks all of the following. Do not override it.
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of
     the shape recorded for Republic Services' document storage (matched by
-    shape, not yet by its name) that names that same invoice number, or at
+    shape, not yet by its name, with other spellings of its first folder
+    and of the month) that names that same invoice number, or at
     an address Republic's own payment service, answering that press, names
     together with that invoice and the tab went to (a trust placed in that
-    service, since the storage is matched by shape), or, when that service
-    was neither asked nor answered in ten seconds, at an address of such
-    storage, in folders like the recorded ones, whose file name is digits, _
-    and - alone and holds that invoice number whole and once, with nothing
-    like an invoice number in its folders, no other listed invoice's number in it and no download name of
-    another document, and
+    service, since the storage is matched by shape), and
     closes the tab and deletes the file of any download the press began.
     Best Buy presses only its year menu and a year in it. Discover Bank
     presses only the keep-alive button of Discover's inactivity dialog, a
