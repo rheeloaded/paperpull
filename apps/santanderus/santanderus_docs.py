@@ -172,6 +172,8 @@ class App:
         self._work_page = None
         self._cdp_mode = False
         self._opened = set()    # the lists this run has loaded
+        self._closed = set()    # the lists none of which this run could read
+        self._cut_short = False # whether any list was not read whole
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -284,7 +286,7 @@ class App:
                 raise SystemExit(0)
 
     def _stop_listing(self, error: site.ListStopped) -> None:
-        self.write_failure("read the documents list", "the list stopped partway")
+        self.write_failure("read the documents list", error.reason)
         listing.read_again_stopped(self, str(error))
 
     # -- commands ----------------------------------------------------------
@@ -353,22 +355,22 @@ class App:
             return False
         return True
 
-    def _record_document(self, d: dict) -> int:
-        """Record one listed document and return 1 if it is new."""
+    def _document(self, d: dict) -> Document:
         title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Statement"
-        if doc_types.should_skip(title, self.rules):
-            self.stats["skipped_out_of_scope"] += 1
-            return 0
         category, summary, confidence = doc_types.classify_document(title, self.rules)
-        if not doc_types.wanted(category, self.config):
+        return Document(title=title, category=category, summary=summary,
+                        date=(d.get("date") or "").strip(), confidence=confidence,
+                        document_id=d["document_id"],
+                        listed_account=d["listed_account"],
+                        account=site.FILED_UNDER[site.MORTGAGE if d["document_id"]
+                                                 else site.BANK])
+
+    def _record_document(self, doc: Document) -> int:
+        """Record one listed document and return 1 if it is new."""
+        if (doc_types.should_skip(doc.title, self.rules)
+                or not doc_types.wanted(doc.category, self.config)):
             self.stats["skipped_out_of_scope"] += 1
             return 0
-        doc = Document(title=title, category=category, summary=summary,
-                       date=(d.get("date") or "").strip(), confidence=confidence,
-                       document_id=d["document_id"],
-                       listed_account=d["listed_account"],
-                       account=site.FILED_UNDER[site.MORTGAGE if d["document_id"]
-                                                else site.BANK])
         is_new = self.discovery.get(doc.key) is None
         self.discovery.update(doc.key, doc.to_dict(), save=False)
         return int(is_new)
@@ -390,50 +392,89 @@ class App:
                              '"bank" or both.')
         return [k for k in known if k in asked]
 
-    def _drop_renamed(self, raw: List[dict]) -> None:
-        """Forget a listed statement that was written down under another
-        STATUS and never saved, so one statement is not listed twice."""
-        now = {d["document_id"]: d["title"] for d in raw if d["document_id"]}
+    def _drop_unlisted(self, kind: str, listed: List[Document], keep) -> None:
+        """Forget what was written down from this list and never saved, where
+        the list, read whole, no longer shows it under that name. Santander
+        took it away or renamed it, and a run that went looking for it would
+        stop there every time."""
+        now = {doc.key for doc in listed}
         for key, record in list(self.discovery.data.items()):
-            title = now.get(record.get("document_id"))
-            if title and title != record.get("title") and not (
-                    self.progress.get(key) or {}).get("pdf_path"):
+            doc = Document.from_dict(record)
+            done = self.progress.get(key) or {}
+            saved = done.get("downloaded_ok") or done.get("state") in (
+                State.COMPLETED.value, State.PDF_VERIFIED.value)
+            if doc.listing == kind and key not in now and not saved and (
+                    keep is None or keep(doc.date)):
                 self.discovery.data.pop(key, None)
 
     def cmd_discover(self, quiet: bool = False) -> int:
+        known = listing.last(self)
         listing.started(self)
+        keep = scope.period_filter(self.args, self.config)
+        docs, n_new = [], 0
         try:
             page = self.page()
-            raw = []
+            lists = []
             for kind in self._pages():
                 self._open(page, kind)
-                listed = site.collect_documents(page,
-                                                keep=scope.period_filter(self.args, self.config),
-                                                config=self.config)
+                listed = site.collect_documents(page, keep=keep, config=self.config)
                 print(f"{site.FILED_UNDER[kind]}: {len(listed)} document(s) in the dates asked for.")
-                raw += listed
+                lists.append((kind, listed))
+                if listed.unread:
+                    # What was read is kept and the run goes on, and stops
+                    # at its end rather than finish (_stop_if_cut_short).
+                    print(f"!! {listed.unread}")
+                    self._cut_short = True
+                    self.write_failure("read the documents list", listed.unread.reason)
+                if listed.closed:
+                    self._closed.add(kind)
         except site.ListStopped as error:
             self._stop_listing(error)
-        n_new = 0
-        self._drop_renamed(raw)
-        for document in raw:
-            n_new += self._record_document(document)
-        print(f"{len(raw)} document(s) listed, {n_new} new.")
-        by_hand = sum(site.leaves_alone(d["title"]) for d in raw)
+        for kind, listed in lists:
+            found = [self._document(d) for d in listed]
+            if not listed.unread:
+                self._drop_unlisted(kind, found, keep)
+            docs += found
+        if len({doc.key for doc in docs}) != len(docs):
+            self._stop_listing(site.ListStopped(
+                "Two statements cannot be told apart by their date, name and account.",
+                "two statements share one key"))
+        for doc in docs:
+            n_new += self._record_document(doc)
+        print(f"{len(docs)} document(s) listed, {n_new} new.")
+        by_hand = sum(site.leaves_alone(doc.title) for doc in docs)
         if by_hand:
             print(f"  {by_hand} of them have a STATUS this app does not know, so they will be "
                   "left for a download by hand.")
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
+        # from it call the run finished (paperpull_core.listing). One page
+        # asked for by --only says nothing of the other, so it does not
+        # clear the note of a run that stopped.
+        if not self._cut_short and (not self._one_page_only() or known == listing.COMPLETE
+                                    or listing.scoped(self)):
+            listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
         return n_new
+
+    def _one_page_only(self) -> bool:
+        """Whether --only leaves out a page the config asks for."""
+        only = getattr(self.args, "only", None)
+        return bool(only) and self.config.get("statement_pages") != [only]
+
+    def _stop_if_cut_short(self) -> None:
+        """A run that did not read the whole list did not finish, and must
+        not read as a clean one, once it has used what came."""
+        if self._cut_short:
+            print("\nNot all of Santander's statements list was read, so this run stops here "
+                  "rather than finish.")
+            print("Everything it saved is kept. Run it again later to read the rest.")
+            raise SystemExit(0)
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
-        pages = self._pages()
+        pages = [k for k in self._pages() if k not in self._closed]
         docs = [d for d in docs if d.listing in pages]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
@@ -645,10 +686,12 @@ class App:
         docs = self._select(limit=limit)
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
+            self._stop_if_cut_short()
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        self._stop_if_cut_short()
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -685,6 +728,7 @@ class App:
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        self._stop_if_cut_short()
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -830,10 +874,11 @@ class App:
             try:
                 # The kinds and years a run asks for, from the same config and
                 # command line, so a report lists what a run lists
-                # (test_every_diagnose_lists_as_its_discover_does).
+                # (test_every_diagnose_lists_as_its_discover_does). Only the
+                # page that shows, since turning one is a press.
                 info["collected"] = len(site.collect_documents(
                     page, keep=scope.period_filter(self.args, self.config),
-                    config=self.config))
+                    config=self.config, turn_pages=False))
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
                 # report made on a sign-in page reads as one that collected
@@ -862,7 +907,7 @@ class App:
         pages = sv.get("pages", [])
         print(f"Pages surveyed: {len(pages)}   "
               f"on rolb.santanderbank.com: {sum(1 for p in pages if p.get('on_site'))}")
-        print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
+        print(f"Documents listed on the page that shows: {shape_tree(info.get('collected', '?'), words)}")
         # Fixed words, as the census of what Diagnose prints reads any
         # answer of a core function as a page's.
 
@@ -976,6 +1021,7 @@ def main(argv=None):
         elif args.discover:
             app.stats["mode"] = "discover"
             app.cmd_discover()
+            app._stop_if_cut_short()
         elif args.pilot:
             app.cmd_pilot()
         elif args.all:

@@ -102,12 +102,17 @@ def opened(browser):
     def open_page(html=None, at=None):
         context = browser.new_context(accept_downloads=True)
         contexts.append(context)
-        context.given = []
+        context.given, context.asked = [], []
         page = context.new_page()
 
         def answer(route):
             url = route.request.url
-            if url.startswith(("https://elsewhere.invalid/", "https://apiint.santanderbank.com/")):
+            context.asked.append(url)
+            if "/away/" in url:
+                route.fulfill(status=302, headers={"Location": "https://elsewhere.invalid/f/1"})
+            elif "/stall/" in url:
+                pass        # never answered
+            elif url.startswith(("https://elsewhere.invalid/", "https://apiint.santanderbank.com/")):
                 route.fulfill(status=200, body=pdf_of(url.rsplit("/", 1)[-1]), headers={
                     "Content-Type": "application/pdf",
                     "Content-Disposition": 'attachment; filename="s.pdf"'})
@@ -293,6 +298,37 @@ def test_a_turned_off_link_is_left(opened, tmp_path, monkeypatch):
     assert page.evaluate("window.clicks") == []
 
 
+@pytest.mark.parametrize("address", ["/away/1", "https://elsewhere.invalid/f/1"])
+def test_the_statements_tab_never_loads_another_site(opened, tmp_path, address):
+    """By its first address or by a redirect, which no Playwright route sees."""
+    page, out = opened(), tmp_path / "s.pdf"
+    page.evaluate("u => { window.deliver = () => { location.href = u; }; }", address)
+    with pytest.raises(pressing.NoAnswer) as stop:
+        take(page, out)
+    assert stop.value.reason == "the press opened another site"
+    assert stop.value.facts["off_site"] == 1 and not out.exists()
+    assert not any("elsewhere" in url for url in page.context.asked)
+    assert site.shows_statements(page)
+
+
+def test_a_mortgage_tab_to_another_site_is_not_loaded(opened, tmp_path):
+    page, out = opened(), tmp_path / "s.pdf"
+    page.evaluate("() => { window.deliver = () => { window.open('https://elsewhere.invalid/f/1'); }; }")
+    with pytest.raises(pressing.NoAnswer):
+        take(page, out)
+    assert not any("elsewhere" in url for url in page.context.asked)
+
+
+def test_an_id_that_would_submit_a_form_is_not_pressed(opened, tmp_path):
+    page = opened()
+    page.evaluate("""() => { const a = document.querySelector('[data-id="900000002"]');
+      a.outerHTML = '<form action="/x"><button data-id="900000002">900000002</button></form>'; }""")
+    with pytest.raises(site.ListStopped) as stop:
+        take(page, tmp_path / "s.pdf")
+    assert stop.value.reason == "the statement control is no plain control"
+    assert page.evaluate("window.clicks") == []
+
+
 # -- the guard ---------------------------------------------------------------
 
 @pytest.mark.parametrize("label", [
@@ -402,6 +438,49 @@ def test_diagnose_writes_no_id_or_date(opened, run):
     text = "".join(p.read_text(encoding="utf-8") for p in (run.out / "Diagnostics").glob("*.json"))
     assert '"dates_read": 3' in text
     assert not re.search(r"90000000\d", text) and "Dana" not in text
+
+
+LOANS = "<select aria-label='Mortgage'><option>Loan *1111</option><option>Loan *2222</option></select>"
+
+
+@pytest.mark.parametrize("extra", [
+    LOANS, "<button aria-haspopup='listbox'>Mortgage *1111</button>",
+    "<button role='tab'>Loan *1111</button><button role='tab'>Loan *2222</button>"])
+def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, extra):
+    page = opened(page_html(extra=extra))
+    with pytest.raises(SystemExit):
+        run(page, "--all")
+    assert "Not all of Santander's statements list was read" in capsys.readouterr().out
+    assert page.evaluate("window.clicks") == []
+    note = json.loads(next(run.out.rglob("last-listing.json")).read_text(encoding="utf-8"))
+    assert note["complete"] is False
+    text = next((run.out / "Diagnostics").glob("failure-*.json")).read_text(encoding="utf-8")
+    assert "the mortgage list has a picker" in text and "1111" not in text
+
+
+@pytest.mark.parametrize("extra", [
+    "<select><option>10</option><option>25</option></select>",
+    "<select><option>All loans</option><option>Loan *1111</option></select>",
+    "<header>%s</header>" % LOANS, "<button aria-haspopup='listbox'>Language</button>"])
+def test_what_is_no_choice_of_a_loan(opened, extra):
+    listed = site.collect_documents(opened(page_html(extra=extra)))
+    assert len(listed) == 3 and not listed.unread
+
+
+def test_a_statement_taken_away_or_renamed_does_not_block_the_rest(opened, run):
+    old = page_html(rows=[("E-Statement", "900000009", "Dec 31, 2026"), *ROWS])
+    assert run(opened(old), "--discover") == 0
+    page = opened()
+    assert run(page, "--discover", "--year", "2025") == 0
+    assert len(known(run)) == 4         # another year's list says nothing of this one
+    assert run(page, "--discover") == 0
+    assert len(known(run)) == 3
+    assert run(page, "--resume") == 0
+    assert len(list((run.out / "Statements").iterdir())) == 3
+
+
+def known(run):
+    return json.loads((run.out / "discovery.json").read_text(encoding="utf-8"))
 
 
 # -- facts that must not drift -----------------------------------------------

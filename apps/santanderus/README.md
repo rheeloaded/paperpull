@@ -27,6 +27,8 @@ runs one of them once.
   Santander opens that PDF in a new tab. PaperPull cancels that
   tab's request, asks for the same address once from the list, and closes
   the tab, so each statement shows as a tab that opens and closes again.
+  Only a tab the browser says the statements page opened is read or closed.
+  Your other tabs are let alone.
   The date in a file's name is the DATE SENT. A combined statement holds
   both accounts in one PDF, so they are filed together, as Checking and
   Savings.
@@ -35,9 +37,20 @@ A download is kept only when it comes from Santander. The session seems to
 belong to the tab you signed in with, so keep that tab open.
 
 The run stops, rather than guess, when no list shows, when the filter is not
-at All, when it cannot tell the page arrow or the PDF icon for certain, when
-a row does not read as expected, or when a press does not begin exactly one
-download. A document that is not a statement or a tax form is left for you
+at All, when it cannot tell the PDF icon for certain, when a row does not
+read as expected or changes as it is pressed, when a control would submit a
+form, or when a press does not begin exactly one download.
+
+When only a part of the list cannot be read, the run saves the rest and says
+at its end that the list was not read whole. That is so when it cannot tell
+the page arrow for certain, when the list's own count says there is another
+page, and when the mortgage page has a control that chooses what it lists,
+one of several loans say. The mortgage documents are then left out, since a
+row does not say which loan it belongs to. `--only` reads one page, so it
+does not clear the note of an earlier run that stopped.
+
+A statement Santander has taken off its list before it was saved is
+forgotten the next time the list is read whole. A document that is not a statement or a tax form is left for you
 to download by hand, and each run says so. Downloading may mark a document
 read at the bank.
 
@@ -53,6 +66,9 @@ read at the bank.
 
 The run moves the signed-in tab to the statements pages, so leave nothing
 unfinished in it.
+
+`paperpull santanderus diagnose` reads the page that shows and presses
+nothing, so of a long list it counts the first page alone.
 
 A run that fails leaves a `failure-*.json` in `Diagnostics`, as counts and
 states. Read it through before you send it to anybody.

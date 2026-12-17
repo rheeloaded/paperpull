@@ -1,5 +1,6 @@
 """Santander Bank's checking and savings statements, twenty a page with two
 icons a row, in a real offline Chromium. Invented statements only."""
+import ast
 import json
 import re
 import sys
@@ -10,7 +11,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_santanderus import (browser, opened, page_html, pdf_of, quick, run,  # noqa: E402,F401
                               site)
-from paperpull_core import pressing  # noqa: E402
+from paperpull_core import failure, pressing  # noqa: E402
+from paperpull_core.words import shape_tree, words_for  # noqa: E402
 
 HEADS = ("STATUS", "DOCUMENTS", "ACCOUNT", "DATE SENT", "ACTIONS")
 ACCOUNT = "SIMPLY RIGHT CHECKING - *4821"
@@ -118,8 +120,71 @@ def test_a_full_page_with_an_unknown_arrow_is_not_called_whole(opened):
     page = opened(bank_html())
     page.evaluate("document.querySelectorAll('[data-turn]').forEach(a => {"
                   " a.removeAttribute('aria-label'); a.textContent = 'o'; })")
-    with pytest.raises(site.ListStopped, match="not read whole"):
-        site.collect_documents(page)
+    listed = site.collect_documents(page)
+    assert len(listed) == 20 and "not read whole" in str(listed.unread)
+    assert listed.unread.reason == "no next page control was known"
+
+
+TWICE = """() => { const b = document.querySelector('tbody');
+  new MutationObserver(() => { const on = b.querySelector('[data-n="20"]'), was = document.querySelector('.twin');
+    if (on && !was) document.querySelector('.foot').insertAdjacentHTML('beforeend',
+      '<a href="#" class="twin" aria-label="Next page">n</a>');
+    if (!on && was) was.remove(); }).observe(b, {childList: true}); }"""
+
+
+def test_a_middle_page_with_two_next_arrows_is_not_the_end(opened, run, capsys):
+    page = opened(bank_html() + "<script>(%s)()</script>" % TWICE)
+    with pytest.raises(SystemExit):
+        run(page, "--discover")
+    assert "Not all of Santander's statements list was read" in capsys.readouterr().out
+    assert len(json.loads((run.out / "discovery.json").read_text(encoding="utf-8"))) == 40
+    assert listing_note(run)["complete"] is False
+    text = next((run.out / "Diagnostics").glob("failure-*.json")).read_text(encoding="utf-8")
+    assert "several next page controls" in text
+
+
+def listing_note(run):
+    return json.loads(next(run.out.rglob("last-listing.json")).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("said, whole", [("1 - 20 of 45", False), ("1 - 20 of 20", True),
+                                         ("1 - 3 of 5", True)])
+def test_the_lists_own_count_is_believed_over_its_arrows(opened, said, whole):
+    """A count of something else on the page says nothing of this list."""
+    page = opened(bank_html(statements(20), extra="<p>%s</p>" % said))
+    listed = site.collect_documents(page)
+    assert len(listed) == 20 and (listed.unread is None) is whole
+
+
+def test_a_next_button_of_another_form_is_not_pressed(opened):
+    form = '<form onsubmit="window.sent = 1; return false"><button aria-label="Next">Next</button></form>'
+    page = opened(bank_html(statements(20)))
+    page.evaluate("f => { document.querySelector('.foot').outerHTML = f; }", form)
+    listed = site.collect_documents(page)
+    assert listed.unread and page.evaluate("[window.clicks, window.sent]") == [[], None]
+
+
+def test_an_arrow_that_would_submit_is_not_pressed(opened):
+    """The whole page in one form, as some sites build it."""
+    page = opened(bank_html())
+    page.evaluate("""() => { const f = document.createElement('form');
+      f.append(...document.querySelectorAll('table, .foot')); document.body.append(f);
+      document.querySelector('[data-turn="1"]').outerHTML =
+        '<button data-turn="1" aria-label="Next page">n</button>'; }""")
+    listed = site.collect_documents(page)
+    assert listed.unread.reason == "the page control is no plain control"
+    assert page.evaluate("window.turns") == 0
+
+
+def test_a_pdf_button_that_would_submit_is_not_pressed(opened, tmp_path):
+    page = opened(bank_html(statements(2)))
+    page.evaluate("""() => { const a = document.querySelector('tr[data-n="0"] .pdf');
+      a.outerHTML = '<form action="/x"><button>Download PDF</button></form>'; }""")
+    with pytest.raises(site.ListStopped) as stop:
+        site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
+                               listed_account=ACCOUNT)
+    assert stop.value.reason == "the statement control is no plain control"
+    assert page.evaluate("window.clicks") == []
 
 
 def test_a_filter_not_at_all_stops(opened):
@@ -212,6 +277,91 @@ def test_a_tab_that_gives_no_pdf_is_asked_once_and_says_what_came(opened, tmp_pa
     assert len(page.context.given) == 1
 
 
+ELSEWHERE = {
+    "a form sent": "const f = document.createElement('form'); f.method = 'post';"
+                   " f.action = '/once/post/0'; f.innerHTML = '<input name=word value=made-up>';"
+                   " document.body.append(f); f.submit();",
+    "a link followed": "location.href = '/pdf/0';",
+    "a tab opened": "window.open('/pdf/0');",
+}
+
+
+@pytest.mark.parametrize("what", ELSEWHERE)
+def test_another_tab_is_never_read_replayed_or_closed(opened, tmp_path, what):
+    """A sign-in sent in another tab of the same browser while a statement is
+    waited for, a PDF opened there, and a tab that one opens."""
+    other = "<h1>Other</h1><script>addEventListener('storage', () => { %s });</script>" % ELSEWHERE[what]
+    page = opened(bank_html(statements(2)), at={"/other": other})
+    theirs = page.context.new_page()
+    theirs.goto("https://rolb.santanderbank.com/other")
+    page.evaluate("() => { window.deliver = () => localStorage.setItem('go', Math.random()); }")
+    with pytest.raises(pressing.NoAnswer) as stop:
+        site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
+                               listed_account=ACCOUNT)
+    facts = stop.value.facts
+    assert (facts["post"], facts["new_tabs"], facts["unknown_tabs"]) == (False, 0, 0)
+    assert not (tmp_path / "s.pdf").exists() and not theirs.is_closed()
+    # It went where it was going, once, and a tab it opened is still there.
+    assert sum("/post/0" in u or "/pdf/0" in u for u in page.context.asked) == 1
+    assert len(page.context.pages) == (3 if what == "a tab opened" else 2)
+
+
+def test_a_tab_that_cannot_be_tied_to_the_press_is_let_alone(opened, tmp_path, monkeypatch):
+    def unread(self):
+        raise RuntimeError("no list")
+    monkeypatch.setattr(site._NewTabs, "_tabs", unread)
+    page = opened(bank_html(statements(2)))
+    page.evaluate("() => { window.deliver = n => { window.open('/once/post/' + n); }; }")
+    with pytest.raises(pressing.NoAnswer) as stop:
+        site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
+                               listed_account=ACCOUNT)
+    assert stop.value.reason == "a new tab could not be matched to the press"
+    assert stop.value.facts["unknown_tabs"] == 1 and not (tmp_path / "s.pdf").exists()
+
+
+def test_an_answer_that_stalls_ends(opened, tmp_path, monkeypatch):
+    monkeypatch.setattr(site, "ASK_MS", 500, raising=False)
+    page = opened(bank_html(statements(2)))
+    page.evaluate("() => { window.deliver = n => { window.open('/stall/' + n); }; }")
+    before = open_tabs(page)
+    with pytest.raises(pressing.NoAnswer):
+        site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
+                               listed_account=ACCOUNT)
+    assert open_tabs(page) == before
+
+
+TWO = [("DD Combined Statement", "CHECKING - *1111", "12/01/2026"),
+       ("DD Combined Statement", "SAVINGS - *2222", "12/01/2026")]
+MOVES = {
+    "rows swap places": "() => { const b = document.querySelector('tbody'); b.append(b.rows[0]); }",
+    "rows are drawn anew": "() => { const [a, b] = document.querySelectorAll('tbody tr');"
+                           " const h = a.cells[2].textContent; a.cells[2].textContent ="
+                           " b.cells[2].textContent; b.cells[2].textContent = h;"
+                           " a.dataset.n = 1; b.dataset.n = 0; }",
+}
+
+
+@pytest.mark.parametrize("how", MOVES)
+def test_a_list_that_moves_before_the_press_files_no_other_accounts_pdf(
+        opened, tmp_path, monkeypatch, how):
+    page, real = opened(bank_html(TWO)), pressing.click_when_clear
+
+    def press(page, *args, **kwargs):
+        page.evaluate(MOVES[how])
+        return real(page, *args, **kwargs)
+    monkeypatch.setattr(pressing, "click_when_clear", press)
+    out = tmp_path / "s.pdf"
+
+    def get():
+        return site.download_document(page, TWO[0][0], "2026-12-01", out, listed_account=TWO[0][1])
+    if how == "rows swap places":
+        assert get() and b"statement 0" in out.read_bytes()
+        return
+    with pytest.raises(pressing.NoAnswer) as stop:
+        get()
+    assert stop.value.reason == "the row changed as it was pressed" and not out.exists()
+
+
 LONG = ["SANTANDER PREMIER PLUS MONEY MARKET SAVINGS %s - *4821" % word for word in ("FIRST", "SECOND")]
 
 
@@ -278,7 +428,8 @@ def test_a_tab_of_another_site_is_refused_and_named(opened, tmp_path):
     with pytest.raises(pressing.NoAnswer) as stop:
         site.download_document(page, "DD Combined Statement", "2026-12-01", tmp_path / "s.pdf",
                                listed_account=ACCOUNT)
-    assert "vendor.invalid" in stop.value.lines[0]
+    assert "vendor.invalid" in stop.value.lines[0] and stop.value.facts["off_site"] == 1
+    assert not any("vendor.invalid" in url for url in page.context.asked)
     assert not (tmp_path / "s.pdf").exists()
 
 
@@ -406,6 +557,27 @@ def test_only_reads_one_page(opened, run, capsys):
     assert page.url.endswith("/statements-and-documents/statements")
 
 
+def test_one_page_alone_does_not_clear_a_stopped_run(opened, run, capsys):
+    page = both(opened, **{"/mortgages/statements/loans-tax-forms": HOME})
+    with pytest.raises(SystemExit):
+        run(page, "--discover", pages=BOTH)
+    assert run(page, "--all", "--only", "bank", "--max-docs", "1", pages=BOTH) == 0
+    assert listing_note(run)["complete"] is False
+    page = both(opened)
+    assert run(page, "--discover", pages=BOTH) == 0
+    assert listing_note(run)["complete"] is True
+    assert run(page, "--discover", "--only", "bank", pages=BOTH) == 0
+    assert listing_note(run)["complete"] is True
+
+
+def test_a_list_left_out_does_not_stop_the_other(opened, run):
+    loans = "<select><option>Loan *1111</option><option>Loan *2222</option></select>"
+    page = both(opened, **{"/mortgages/statements/loans-tax-forms": page_html(extra=loans)})
+    with pytest.raises(SystemExit):
+        run(page, "--all", "--start-date", "2026-11-01", pages=BOTH)
+    assert len(list((run.out / "Statements").iterdir())) == 2
+
+
 def test_a_page_with_no_list_stops_and_says_which_setting(opened, run, capsys):
     page = both(opened, **{"/mortgages/statements/loans-tax-forms": HOME})
     with pytest.raises(SystemExit):
@@ -420,8 +592,23 @@ def test_a_page_that_asks_to_sign_in_stops(opened, run, capsys):
     assert "sign-in page" in capsys.readouterr().out
 
 
+def test_every_reason_reaches_the_failure_file_in_words():
+    """A word off PaperPull's fixed list is written as its shape, so a reason
+    holding one would not say which check failed."""
+    words = words_for("Santander Bank", site)
+    tree = ast.parse(Path(site.__file__).read_text(encoding="utf-8"))
+    said = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
+            and isinstance(n.value, str) and re.fullmatch(r"[a-z]+( [a-z]+){3,}", n.value)}
+    assert {"the mortgage list has a picker", "several next page controls"} <= said
+    for reason in said - {"save the statement"}:
+        if "'" not in reason:
+            assert shape_tree(failure._step(reason), words, full_list=True) == reason
+
+
 def test_diagnose_describes_the_icons_and_arrows_without_the_account(opened, run):
-    assert run(opened(bank_html()), "--diagnose") == 0
+    page = opened(bank_html())
+    assert run(page, "--diagnose") == 0
+    assert page.evaluate("window.turns") == 0
     text = "".join(p.read_text(encoding="utf-8") for p in (run.out / "Diagnostics").glob("*.json"))
     assert '"rows_with_one_pdf": 20' in text and "below_the_list" in text
     assert "4821" not in text and not re.search(r"SIMPLY", text, re.I)
