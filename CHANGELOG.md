@@ -19,11 +19,40 @@ All notable changes to PaperPull are recorded here. Versioning follows
   statement's own PDF icon and the list's page arrows. A tab that shows a PDF
   is read and closed only when the browser says the statements page opened
   it, and a form that would go to a payment or another action is not let
-  through. The safety checks added in review have not run against the bank
-  yet. The `santander` app is still the German card. @ae-17, would you run
-  Diagnose, then a Pilot, and attach any failure file here? Thank you.
+  through. With the checks added in review the mortgage documents have run on
+  their account. The PDFs of checking and savings were stopped by a check
+  that is corrected here, and have not run since. The `santander` app is
+  still the German card. @ae-17, would you run a Pilot again, and attach any
+  failure file here? Thank you.
+- **CHECK24, each contract's documents (#290, thanks @OberstK for the
+  recording and @GiuseppeGroth for the request).** The first shell is now an
+  app that lists and downloads the documents of the contracts in the
+  Kundenbereich. You sign in and leave the window open. The app opens your
+  page of activities and then each contract's own page by its address, in a
+  tab of its own, listens to the documents list that page asks for, and asks
+  for each PDF at the address its row gives. Nothing is pressed, and every
+  page load is refused before it is asked unless it is the page of activities
+  or a contract's page of exactly the recorded form. A document is known by its contract and its own row, so one
+  contract's PDF is not filed as another's, and two rows that cannot be told
+  apart are left and counted. The recording shows one contract, and other
+  products may have other pages. Such a contract is passed over and counted,
+  the rest is saved, and the run ends as one that did not read the whole
+  list, with a failure file that says why in counts. Untested. @OberstK and
+  @GiuseppeGroth, would you run Diagnose and then a Pilot, and send the
+  Diagnose files and any failure file here? Thank you.
 
 ### Fixed
+
+- **Strike accepts a European account's statement CSV (#305).** Thanks to
+  @OberstK for the header. A euro account's CSV names its money columns
+  Amount EUR and Fee EUR, and every month was refused for it. Now that header
+  is accepted as well as the dollar one, and no other. Every row is still
+  checked for its width, its date and its month or year. No euro row has been
+  seen yet, so its date is read the way a dollar row's is, and a row that does
+  not read fails with the check named "date" and no value from the row.
+  A dollar or euro file with a quote out of place, or cut short inside a
+  quoted note, is now refused, since that note could hide a row of another
+  month.
 
 - **Record leaves a sign-in alone when the session ends while it runs
   (#350).** Record never starts on a page with a password field, but one
@@ -35,6 +64,36 @@ All notable changes to PaperPull are recorded here. Versioning follows
   left unread too, and counted. An app's own watch over the page's answers
   reads none while Record runs. A code's field is told by how the page marks
   or words it, so one worded in a way Record does not know may be missed.
+
+- **A download is never put over a file that appeared meanwhile, and half a
+  PDF is never filed (#333).** An app picks a free file name before it asks
+  for a document. If a sync client or another run put a file under that name
+  while the document was on its way, the download replaced it. Now that file
+  is left as it is, the document counts as failed, and the next run asks for
+  it again and saves it under a free name. A PDF that was cut short got its
+  final name, was noted as saved and only then went to Manual Review, so a
+  program watching the folder could pick it up. Now it is not kept, the run
+  says it was cut short, and the next run asks for it again. One cut short
+  after an earlier end marker of its own cannot be told from a whole one and
+  still goes to Manual Review that way. A PDF that is whole but cannot be
+  opened here, one with a password say, still goes to Manual Review. A run
+  stopped with Ctrl+C in the middle of a download leaves no unfinished file
+  behind, and what a killed run leaves is cleared by a run a day or more
+  later. Bank of America and Scalable Capital no longer say a document is in
+  Manual Review when it could not be put there. This covers the 20 apps whose
+  downloads go through the shared delivery code, for PayPal its business
+  statements and for Vanguard its workplace statements alone.
+- **Republic Services takes an invoice's PDF from folders written a little
+  differently than recorded (#286, thanks @crazyhorse90210).** The 0.79.0
+  Pilot file showed the tab at a PDF on the expected kind of storage, with
+  the invoice's digits in its file name, under folders that did not start as
+  recorded. The first word and the month may now be written other ways, such
+  as a short month or a number. The batch folder and the file name still have
+  to be as recorded, with the pressed invoice's number in its place. Whether
+  the real address is like that is not known yet. If a run still stops at an
+  address it does not know, its failure file now gives the shape of each
+  folder and of the file name, and how many payment requests were started,
+  in fixed words and counts.
 
 ## [0.79.0] - 2026-12-16
 

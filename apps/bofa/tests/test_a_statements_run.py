@@ -613,6 +613,19 @@ def test_a_file_the_bank_names_for_another_day_is_never_filed(tmp_path, bank, ca
     assert got["wrong_document"] == 4 and got["new_files"] == 0
 
 
+def test_a_file_named_for_another_day_that_could_not_be_kept_is_a_failed_capture(tmp_path, bank, capsys,
+                                                                                 monkeypatch):
+    """It was said to be in Manual Review, with nothing there (#333)."""
+    bank.pdf_disposition = 'attachment; filename="eStmt_2024-11-30.pdf"'
+    monkeypatch.setattr(delivery, "place", lambda *a, **kw: delivery.Delivery(delivery.CUT_SHORT))
+    run(tmp_path, "--pilot")
+    said = capsys.readouterr().out
+    got = result(said)
+    assert got["failed"] == 4 and got["wrong_document"] == 0 and got["manual_review"] == 0
+    assert "in Manual Review" not in said and "cut short" in said
+    assert {r["state"] for r in records(tmp_path).values()} == {"Failed"}
+
+
 def test_with_refuse_wrong_documents_set_a_file_named_for_another_day_is_not_kept(tmp_path, bank, capsys):
     bank.pdf_disposition = 'attachment; filename="eStmt_2024-11-30.pdf"'
     run(tmp_path, "--pilot", refuse_wrong_documents=True)
