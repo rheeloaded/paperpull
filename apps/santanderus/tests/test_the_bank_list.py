@@ -289,6 +289,28 @@ def test_a_pager_by_numbers_or_not_understood_is_not_called_whole(opened, pager,
     assert len(listed) == 7 and (listed.unread is None) is whole
 
 
+@pytest.mark.parametrize("pager, whole", [
+    ("%s <a href='#'>1</a> <a href='#'>2</a> %s", False),
+    ("<a href='#'>1</a> <a href='#'>2</a> %s", False),
+    ("<a href='#' aria-label='Previous page'>&lt;</a> <a href='#'>1</a> <a href='#'>2</a> %s", True),
+    ("%s %s", True),
+    ("%s %s <a href='#' aria-label='Last page'>&raquo;</a>", True)])
+def test_a_numbered_page_beats_an_arrow_turned_off(opened, pager, whole):
+    """On a full page of a pager that does not say which page shows."""
+    page = opened(bank_html(statements(20)))
+    off = "<a href='#' class=disabled aria-label='%s page'>%s</a>"
+    arrows = [off % ("Previous", "&lt;"), off % ("Next", "&gt;")][-pager.count("%s"):]
+    page.evaluate("f => { document.querySelector('.foot').outerHTML = `<div class=pagination>${f}</div>`; }",
+                  pager % tuple(arrows))
+    state, _ = site._hold(page)
+    assert len(site._arrows(state, "next")) == 1
+    if whole:
+        assert site._turn(page, "next") is False
+    else:
+        with pytest.raises(site.NotReadWhole):
+            site._turn(page, "next")
+
+
 @pytest.mark.parametrize("pick, whole", [
     ("<div role=combobox tabindex=0>SIMPLY RIGHT CHECKING - *4821</div>", False),
     ("<label>Account <input role=combobox value='Everyday'></label>", False),
@@ -739,6 +761,14 @@ def real(browser, monkeypatch):
             pass
 
         def do_GET(self):
+            if self.path.startswith("/on/"):
+                time.sleep(1.2)
+                self.send_response(302)
+                self.send_header("Location", self.path[3:])
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             pdf = "/pdf/" in self.path or "/file/" in self.path
             body = (pdf_of(self.path.rsplit("/", 1)[-1]) if pdf else b"{}" if "/data" in self.path
                     else page_html().encode() if "/mortgage" in self.path
@@ -860,6 +890,79 @@ def test_two_downloads_since_the_press_stop_whichever_came_first(real, tmp_path,
         press_a_mortgage(real, out, FILES[how] % ("/turn=%d/file/900000001" % theirs),
                          FILES[how] % ("/turn=%d/file/900000002" % own))
     assert not out.exists() and stop.value.facts["downloads"] == 2
+
+
+PERSON = {
+    "a press of another row": lambda p: p.get_by_text("900000001", exact=True).click(),
+    "a key on another row": lambda p: p.get_by_text("900000001", exact=True).press("Enter"),
+    "a second press of the row": lambda p: p.get_by_text("900000002", exact=True).click(),
+    "a press in a frame": lambda p: p.frame_locator("#near").locator("h1").click(),
+    "a press in another site's frame": lambda p: p.frame_locator("#far").locator("h1").click(),
+}
+
+
+@pytest.mark.parametrize("how", [*PERSON, "nothing"])
+def test_a_press_of_the_persons_while_a_statement_is_taken_stops_it(real, tmp_path, monkeypatch, how):
+    """The statement brings none, and the other row or the frame does."""
+    out, press = tmp_path / "s.pdf", pressing.click_when_clear
+    real.goto(site.BASE + "/mortgage")
+    # A frame in a sandbox is to the page one of another site.
+    real.evaluate("""() => { for (const id of ['near', 'far']) {
+      const f = document.createElement('iframe'); f.id = id; f.src = '/list';
+      if (id === 'far') f.sandbox = 'allow-scripts'; document.body.append(f); } }""")
+    for name in ("#near", "#far"):
+        real.frame_locator(name).locator("h1").wait_for()
+    brings = "n => n === '%s' && (location.href = '/file/' + n)" % (
+        "900000002" if "frame" in how or how == "nothing" else "900000001")
+    real.evaluate("() => { window.deliver = %s; }" % brings)
+
+    def then(page, *args, **kwargs):
+        said = press(page, *args, **kwargs)
+        PERSON.get(how, lambda p: None)(real)
+        return said
+    monkeypatch.setattr(pressing, "click_when_clear", then)
+
+    def take():
+        return site.download_document(real, "E-Statement", "2026-10-31", out, document_id="900000002")
+    if how == "nothing":
+        assert take() and b"statement 900000002" in out.read_bytes()
+        return
+    with pytest.raises(pressing.NoAnswer) as stop:
+        take()
+    assert stop.value.reason == "the page was pressed while a statement was saved"
+    assert "Leave the window alone while a statement is taken" in " ".join(stop.value.lines)
+    assert not out.exists()
+
+
+def test_data_asked_for_before_the_press_and_sent_on_since_is_an_earlier_one(real, tmp_path):
+    """The answer that sends it on calls itself a page."""
+    out = tmp_path / "s.pdf"
+    with pytest.raises(pressing.NoAnswer) as stop:
+        press_a_mortgage(real, out, FILES["a script"] % "/on/wait=1.5/file/900000001", "")
+    assert stop.value.reason == "a download could not be matched to the press" and not out.exists()
+
+
+def test_a_download_that_comes_in_the_cleanup_is_judged_too(real, tmp_path, monkeypatch):
+    out = tmp_path / "s.pdf"
+    monkeypatch.setattr(site, "DOWNLOAD_WAIT_MS", 300)
+    monkeypatch.setattr(site, "SECOND_WAIT_MS", 1)
+    leaves = site._Watched.__exit__
+
+    def slow(self, *error):
+        self.page.wait_for_timeout(3000)
+        return leaves(self, *error)
+    monkeypatch.setattr(site._Watched, "__exit__", slow)
+    with pytest.raises(pressing.NoAnswer) as stop:
+        press_a_mortgage(real, out, FILES["a frame"] % "/wait=2/file/900000001", "")
+    assert stop.value.reason == "a download could not be matched to the press"
+    assert stop.value.facts["downloads"] == 1 and not out.exists()
+
+
+def test_a_tab_that_closed_at_once_is_counted(real, tmp_path):
+    with pytest.raises(pressing.NoAnswer) as stop:
+        press_a_mortgage(real, tmp_path / "s.pdf", "", "window.open('about:blank').close();"
+                         " setTimeout(() => { window.open('/wait=1/list'); }, 100);")
+    assert stop.value.facts["new_tabs"] == 2
 
 
 def test_an_earlier_download_of_the_same_address_is_not_vouched_for(real, tmp_path):

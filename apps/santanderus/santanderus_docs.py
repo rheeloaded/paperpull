@@ -73,6 +73,8 @@ class Document:
         # Left for a download by hand, since its STATUS is not one known to be
         # a statement or a tax form. Said on every run and never pressed, and no failure.
         self.by_hand = kw.get("by_hand", False)
+        # Found earlier, and not in the list when it was last read to its end.
+        self.unlisted = kw.get("unlisted", False)
         self.href = href
         self.row_index = row_index
         self.confidence = confidence
@@ -444,20 +446,28 @@ class App:
                              '"bank" or both.')
         return [k for k in known if k in asked]
 
-    def _drop_unlisted(self, kind: str, listed: List[Document], keep) -> None:
-        """Forget what was written down from this list and never saved, where
-        the list, read whole, no longer shows it under that name. Santander
-        took it away or renamed it, and a run that went looking for it would
-        stop there every time."""
-        now = {doc.key for doc in listed}
+    def _count_missing(self, kind: str, listed: List[Document], keep) -> int:
+        """How many statements found earlier and not saved yet a list read to
+        its end does not show. Each stays written down, since a page may have
+        been passed over, and is marked so that no run looks for it, and
+        stops there, until a list shows it again. Only one written down with
+        a STATUS that could not be read gives way to the same ID and date
+        under its name, since that is the statement itself."""
+        now, missing = {doc.key for doc in listed}, 0
+        shown = {(doc.date, doc.document_id) for doc in listed if doc.document_id}
         for key, record in list(self.discovery.data.items()):
             doc = Document.from_dict(record)
             done = self.progress.get(key) or {}
-            saved = done.get("downloaded_ok") or done.get("state") in (
-                State.COMPLETED.value, State.PDF_VERIFIED.value)
-            if doc.listing == kind and key not in now and not saved and (
-                    keep is None or keep(doc.date)):
-                self.discovery.data.pop(key, None)
+            if key not in now and site.leaves_alone(doc.title) and (doc.date, doc.document_id) in shown:
+                self.discovery.data.pop(key)
+            elif (doc.listing == kind and key not in now and (keep is None or keep(doc.date))
+                    and doc_types.wanted(doc.category, self.config)
+                    and not done.get("downloaded_ok") and done.get("state") not in (
+                        State.COMPLETED.value, State.PDF_VERIFIED.value,
+                        State.NO_RECEIPT_AVAILABLE.value, State.CANCELED.value)):
+                self.discovery.update(key, {"unlisted": True}, save=False)
+                missing += 1
+        return missing
 
     def cmd_discover(self, quiet: bool = False, finish: bool = True) -> int:
         # With finish=False the caller downloads what was read first, and
@@ -491,8 +501,13 @@ class App:
                for store in (self.progress, self.discovery)):
             self._stop_listing(site.ListStopped(TWO_IN_ONE_PLACE, "two statements share one key"))
         for kind, listed, found in lists:
-            if not listed.unread:
-                self._drop_unlisted(kind, found, keep)
+            missing = 0 if listed.unread else self._count_missing(kind, found, keep)
+            if missing:
+                print(f"!! {missing} document(s) found earlier and not saved yet are not in the list "
+                      f"for {site.FILED_UNDER[kind].lower()} now, so it is not known to be read "
+                      "whole. They stay noted and are passed over until the list shows them again.")
+                self._cut_short = True
+                self.write_failure("read the documents list", "earlier statements are missing from the list")
             docs += found
         if len({doc.key for doc in docs}) != len(docs):
             self._stop_listing(site.ListStopped(
@@ -539,7 +554,7 @@ class App:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
         pages = [k for k in self._pages() if k not in self._closed]
-        docs = [d for d in docs if d.listing in pages]
+        docs = [d for d in docs if d.listing in pages and not d.unlisted]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         docs = docs[:limit] if limit else docs

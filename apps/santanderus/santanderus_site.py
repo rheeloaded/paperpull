@@ -574,7 +574,7 @@ _READ_JS = r"""(sel) => {
       return foot === null || [called(e), ...texts].some(t => names(t) || TIME.test(t));
     }
     if (role === 'tab') return DIGITS.test(words(e)) ||
-      foot === null && !menu(e) && !e.closest('dialog, [role=dialog]') && loans(e);
+      foot === null && !e.closest('dialog, [role=dialog]') && loans(e);
     // A choice made among several, or a tick taken away from one.
     const on = e.checked === true || e.getAttribute('aria-checked') === 'true';
     if (e.hasAttribute('aria-pressed') || role === 'radio' || type === 'radio')
@@ -634,20 +634,38 @@ _GUARD_JS = r"""(s, a) => {
   const k = a.row === null ? {root: document, controls: s.kept.turns, say: () => '', was: '', acts: s.kept.acts}
     : s.kept.rows[a.row];
   const control = k.controls[a.nth];
-  const seen = [];
+  const seen = [], times = {pointerdown: 0, mousedown: 0, click: 0}, off = new AbortController();
+  // A press or a key since the run's own press is the person's.
+  const other = e => {
+    if (s.at !== undefined && e.isTrusted && (e.type !== 'keydown' || e.key === 'Enter' || e.key === ' ')) s.others = true;
+  };
   const look = e => {
     const path = e.composedPath();
-    if (!path.includes(control)) return;
+    if (!path.includes(control)) return other(e);
+    if (e.isTrusted && times[e.type]++) other(e);
     const ok = !s.ended && path.includes(k.root) && k.say() === k.was &&
       s.kept.does(control) === k.acts[a.nth] && !path.some(x => x.localName && s.kept.submits(x));
     seen.push(ok);
     if (s.at === undefined) s.at = performance.now();
     if (!ok) { e.stopImmediatePropagation(); e.preventDefault(); }
   };
-  const kinds = ['pointerdown', 'mousedown', 'click'];
-  for (const kind of kinds) window.addEventListener(kind, look, true);
+  const listen = (w, kind, f) => w.addEventListener(kind, f, {capture: true, signal: off.signal});
+  for (const kind in times) listen(window, kind, look);
+  listen(window, 'keydown', other);
+  // A frame of another site cannot be listened in, but a press there takes
+  // the focus from the page.
+  listen(window, 'blur', e => {
+    if (e.target === window && document.hasFocus() && /^i?frame$/i.test(document.activeElement?.localName)) other(e);
+  });
+  const within = w => {
+    for (let i = 0; i < w.frames.length; i++) {
+      try { for (const kind of ['keydown', ...Object.keys(times)]) listen(w.frames[i], kind, other); } catch { continue; }
+      within(w.frames[i]);
+    }
+  };
+  within(window);
   s.reached = () => seen.length > 0 && seen.every(Boolean);
-  s.let_go = () => { for (const kind of kinds) window.removeEventListener(kind, look, true); };
+  s.let_go = () => off.abort();
   return performance.now();
 }"""
 
@@ -696,6 +714,14 @@ class _Held:
         except Exception:
             pass
         return self.was_reached
+
+    def alone(self) -> bool:
+        """Whether nothing else was pressed in the tab or its frames since
+        the press. A page that cannot say is one the press was not alone in."""
+        try:
+            return self.seen.evaluate("(s) => !s.others") is True
+        except Exception:
+            return False
 
     def end(self) -> None:
         """Keep every further press of it from the page."""
@@ -945,13 +971,13 @@ def _arrows(state, way: str) -> list:
 def _pages_beyond(state) -> Optional[bool]:
     """Whether a pager gives a page after the one that shows, or None when it
     holds a control that is not understood, a number with no telling which
-    page shows say."""
+    page shows say. With no arrow back to press, the first page shows."""
     numbers = [int(p["said"]) for p in state["pages"] if re.fullmatch(r"\d{1,4}", p["said"])]
     if state["page"]:
         if any(n > state["page"] for n in numbers):
             return True
     elif any(n > 1 for n in numbers):
-        return None
+        return None if any(not t["off"] for t in _arrows(state, "prev")) else True
     for p in state["pages"]:
         said = p["said"] or p["named"]
         if not (re.fullmatch(r"\d{1,4}", p["said"]) or is_page_turn(said, "prev", icon=not p["said"])
@@ -1343,7 +1369,7 @@ class _Watched:
         self.held, self.off_site, self.refused = [], [], []
         self.unknown = self.unanswered = 0
         self.session, self.mine, self.before = None, "", set()
-        self.born = {}                  # when each tab opened
+        self.born, self.new = {}, []    # when each tab opened, and what it was
         self.sent, self.names = {}, {}  # when each load began, by its id and its file's name
 
     def __enter__(self):
@@ -1410,11 +1436,12 @@ class _Watched:
         if self.session is None:
             return []
         found = [t for t in self._tabs() if self._is_own(t)]
-        self.children.update(t["targetId"] for t in found)
+        self.children.update(t["targetId"] for t in found + self.new if self._is_own(t))
         return found
 
     def _born(self, event) -> None:
         self.born.setdefault(event["targetInfo"]["targetId"], time.monotonic())
+        self.new += [event["targetInfo"]] * (event["targetInfo"].get("type") == "page")
 
     def _since(self) -> float:
         """When the press reached its control, or never."""
@@ -1607,7 +1634,9 @@ class _Answers:
         self.page.remove_listener("requestfinished", self._come)
 
     def _ask(self, request) -> None:
-        self.asked[request] = time.monotonic()
+        # A redirect was asked for when its first request was.
+        first = request.redirected_from
+        self.asked[request] = self.asked.get(first, float("-inf")) if first else time.monotonic()
 
     def _come(self, request) -> None:
         self.came[request] = time.monotonic()
@@ -1622,7 +1651,9 @@ class _Answers:
                     or came < at - 1 or self.asked.get(request, float("-inf")) >= at):
                 continue
             try:
-                kind = (request.response().headers.get("content-type") or "").lower()
+                said = request.response()
+                # A redirect is no page, whatever kind it gives.
+                kind = "" if 300 <= said.status < 400 else (said.headers.get("content-type") or "").lower()
             except Exception:
                 kind = ""
             if not re.search(r"html|javascript|css|image|font", kind):
@@ -1635,7 +1666,8 @@ def download_document(page, title, date, path, *, document_id="", listed_account
     PDF. A mortgage's ID begins a download. A bank statement's icon opens a
     new tab, whose request is canceled and made once from the list (_ask).
     False when the page has the control turned off. A press that does not
-    bring exactly one PDF from Santander stops the run."""
+    bring exactly one PDF from Santander stops the run, and so does anything
+    the person presses in the tab meanwhile."""
     wanted = {"title": title, "date": date, "document_id": document_id,
               "listed_account": listed_account}
     own = _link_of(page, wanted)
@@ -1659,43 +1691,45 @@ def download_document(page, title, date, path, *, document_id="", listed_account
 
     # A mortgage's download may begin in a tab of its own, so that is let load.
     watched = _Watched(page, "save the statement", own=lambda: own, take=not document_id)
-    page.on("download", on_download)
     try:
-        with _Answers(page) as answers, watched:
-            try:
-                pressing.click_when_clear(page, own.control, watched.until_ended(find), css=own.css, what=own.what,
-                                          words=words_for("Santander Bank"),
-                                          step="save the statement", limit_ms=LOADING_MS)
-            except pressing.TurnedOff:
-                return False
-            if not own.reached():
-                raise pressing.no_answer(
-                    "save the statement", "the row changed as it was pressed",
-                    "The statement's row changed as it was pressed, so the press was kept from "
-                    "the page and nothing was saved.")
-            deadline = time.monotonic() + DOWNLOAD_WAIT_MS / 1000
-            while not (downloads or watched.done()) and time.monotonic() < deadline:
-                page.wait_for_timeout(200)
-            page.wait_for_timeout(SECOND_WAIT_MS)
-            tabs = [t.get("url") for t in watched.opened()]
-            # One asked for before the press is not the statement's, however
-            # late it comes. A file a script made has no load to tell it by.
-            stray = len(downloads) == 1 and (
-                not watched.brought(downloads[0]) if re.match(r"https?:", downloads[0].url or "")
-                else answers.may_be_earlier(own.at))
-        # No tab waits for an answer any more, so this may take its time.
-        return _save(page, path, watched, downloads, stray, tabs)
+        page.on("download", on_download)
+        try:
+            with _Answers(page) as answers, watched:
+                try:
+                    pressing.click_when_clear(page, own.control, watched.until_ended(find), css=own.css, what=own.what,
+                                              words=words_for("Santander Bank"),
+                                              step="save the statement", limit_ms=LOADING_MS)
+                except pressing.TurnedOff:
+                    return False
+                if not own.reached():
+                    raise pressing.no_answer(
+                        "save the statement", "the row changed as it was pressed",
+                        "The statement's row changed as it was pressed, so the press was kept from "
+                        "the page and nothing was saved.")
+                deadline = time.monotonic() + DOWNLOAD_WAIT_MS / 1000
+                while not (downloads or watched.done()) and time.monotonic() < deadline:
+                    page.wait_for_timeout(200)
+                page.wait_for_timeout(SECOND_WAIT_MS)
+                tabs = [t.get("url") for t in watched.opened()]
+        finally:
+            page.remove_listener("download", on_download)
+        # Judged once, on all that came to the end of the cleanup, when nothing
+        # more can come and no tab waits for an answer. One asked for before
+        # the press is not the statement's, however late it comes. A file a
+        # script made has no load to tell it by.
+        stray = any(not watched.brought(d) if re.match(r"https?:", d.url or "")
+                    else answers.may_be_earlier(own.at) for d in downloads)
+        return _save(page, path, watched, downloads, stray, not own.alone(), tabs)
     finally:
         own.let_go()
-        page.remove_listener("download", on_download)
 
 
-def _save(page, path, watched, downloads, stray, tabs) -> bool:
+def _save(page, path, watched, downloads, stray, used, tabs) -> bool:
     """Save the one PDF a press brought, or stop and say what came instead."""
     status, held = 0, watched.held
     if len(downloads) + len(held) == 1 and not (
             watched.off_site or watched.refused or watched.unknown or watched.unanswered
-            or len(watched.children) > 1 or stray):
+            or len(watched.children) > 1 or stray or used):
         if downloads:
             if not from_santander(downloads[0].url):
                 raise pressing.no_answer(
@@ -1717,6 +1751,8 @@ def _save(page, path, watched, downloads, stray, tabs) -> bool:
     reason = "the press did not begin one download"
     if watched.off_site:
         reason = "the press opened another site"
+    elif used:
+        reason = "the page was pressed while a statement was saved"
     elif watched.refused:
         reason = watched.refused[0]["reason"]
     elif watched.unanswered:
@@ -1727,7 +1763,10 @@ def _save(page, path, watched, downloads, stray, tabs) -> bool:
         reason = "a download could not be matched to the press"
     stop = pressing.no_answer(
         "save the statement", reason,
-        "Pressing the statement did not bring one PDF, so nothing was saved."
+        ("Something else was pressed in the statements tab, or the tab left its page, while the "
+         "statement was taken, so nothing was saved. Leave the window alone while a statement is "
+         "taken, then run this again." if used else
+         "Pressing the statement did not bring one PDF, so nothing was saved.")
         + (" It opened a page on %s." % ", ".join(hosts) if hosts else "")
         + (" It would have sent a form, which was not let through." if watched.refused else "")
         + (" A new tab began to load, and it could not be told whether it was the statement's, "

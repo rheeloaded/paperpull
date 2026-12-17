@@ -41,7 +41,9 @@ runs one of them once.
 A download is kept only when it comes from Santander and was asked for after
 the statement was pressed. The run stops and saves nothing for that statement
 when a second download comes with it, one you began yourself say, or when it
-cannot tell that the one that came is its own. The session seems to
+cannot tell that the one that came is its own. Leave the window alone while a
+statement is taken. A press or an Enter or Space key of your own in the
+statements tab meanwhile stops the run the same way. The session seems to
 belong to the tab you signed in with, so keep that tab open. A run stops when
 it is closed and never goes on in another, which may be signed in as somebody
 else. Give each person a config of their own, since a run cannot tell from
@@ -64,8 +66,11 @@ chooses what it lists, one of several loans say. The mortgage documents are
 then left out, since a row does not say which loan it belongs to. `--only`
 reads one page, so it does not clear the note of an earlier run that stopped.
 
-A statement Santander has taken off its list before it was saved is
-forgotten the next time the list is read whole. A document that is not a
+A statement found earlier and not saved yet is never forgotten. When the list
+no longer shows it, the run says how many are missing, saves the others and
+ends with the list noted as not read whole, since a page may have been passed
+over. That goes on for as long as the list does not show it, also when
+Santander has taken it away for good. A document that is not a
 statement or a tax form is left for you to download by hand, and each run
 says so. Downloading may mark a document
 read at the bank.

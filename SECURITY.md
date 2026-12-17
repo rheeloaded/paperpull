@@ -96,7 +96,8 @@ The `.gitignore` already blocks all of the following. Do not override it.
     sends is never read. A press that opens more than one tab stops the run.
     A tab that opened before the press, and a download asked for before it,
     are never taken for the statement's. A press that brings more than one
-    download saves none. To tell a download by its own load, the answer to a
+    download saves none, and so does one during which the person presses
+    anything else in the statements tab or its frames. To tell a download by its own load, the answer to a
     load in the statements tab, in a tab it opened or in a frame, when it is
     no page, is given a file name made up for it. Nothing else in it is
     changed, and no address is kept for this. A page arrow has to stand in

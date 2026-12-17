@@ -549,6 +549,7 @@ LOANS = "<select aria-label='Mortgage'><option>Loan *1111</option><option>Loan *
     "<div role='tablist'><button role='tab'>Primary Home</button><button role='tab'>Vacation Home</button></div>",
     "<div role='tablist'><button role='tab'>Home loan details</button><button role='tab'>Statements</button></div>",
     "<div><a role='tab' href='#'>12 Elm Street</a><a role='tab' href='#'>The cabin</a></div>",
+    "<nav role='tablist'><a role='tab' href='#'>Primary Home</a><a role='tab' href='#'>Rental Property</a></nav>",
     "<nav>%s</nav>" % LOANS, "<header><button aria-haspopup='listbox'>Loan ending in 1111</button></header>"])
 def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, extra):
     page = opened(page_html(extra=extra))
@@ -567,7 +568,7 @@ def test_a_list_of_one_loan_of_several_is_not_called_whole(opened, run, capsys, 
     "<select><option>All loans</option><option>Loan *1111</option></select>",
     "<header><select><option>English</option><option>Spanish</option></select></header>",
     "<nav><button aria-haspopup='listbox'>Accounts</button></nav>",
-    "<nav role='tablist'><a role='tab' href='#'>Move money</a><a role='tab' href='#'>Cards</a></nav>",
+    "<nav role='tablist'><a role='tab' href='#'>Statements</a><a role='tab' href='#'>Payments</a></nav>",
     "<div role='tablist'><button role='tab'>Statements</button><button role='tab'>Tax forms</button></div>",
     "<div role='tablist'><button role='tab'>Loans / Tax Forms</button><button role='tab'>Payment history</button></div>",
     "<div role='tablist'><button role='tab'>Primary home</button></div>",
@@ -616,16 +617,32 @@ def test_records_signed_in_pages_are_no_sign_in():
     assert not [u for u in site.URLS.values() if sign_in_address(u)]
 
 
-def test_a_statement_taken_away_or_renamed_does_not_block_the_rest(opened, run):
+def test_an_unsaved_statement_the_list_no_longer_shows_stays_pending(opened, run, capsys):
+    """Taken away, renamed, or on a page that was passed over."""
     old = page_html(rows=[("E-Statement", "900000009", "Dec 31, 2026"), *ROWS])
     assert run(opened(old), "--discover") == 0
     page = opened()
     assert run(page, "--discover", "--year", "2025") == 0
-    assert len(known(run)) == 4         # another year's list says nothing of this one
-    assert run(page, "--discover") == 0
-    assert len(known(run)) == 3
-    assert run(page, "--resume") == 0
+    assert "found earlier" not in capsys.readouterr().out   # another year's list says nothing of it
+    with pytest.raises(ListNotRead):
+        run(page, "--all")
+    assert "1 document(s) found earlier and not saved yet are not in the list" in capsys.readouterr().out
+    assert len(known(run)) == 4 and not listed_whole(run)
+    # It does not block the rest, in this run or a Resume.
     assert len(list((run.out / "Statements").iterdir())) == 3
+    with pytest.raises(ListNotRead):
+        run(page, "--resume")
+    text = "".join(p.read_text(encoding="utf-8") for p in (run.out / "Diagnostics").glob("failure-*.json"))
+    assert "earlier statements are missing from the list" in text and "900000009" not in text
+    # The list shows it again, so it is saved and the list is whole.
+    assert run(opened(old), "--all") == 0
+    assert len(list((run.out / "Statements").iterdir())) == 4 and listed_whole(run)
+    # A saved one may leave the list.
+    assert run(page, "--all") == 0 and listed_whole(run)
+
+
+def listed_whole(run):
+    return json.loads(next(run.out.rglob("last-listing.json")).read_text(encoding="utf-8"))["complete"]
 
 
 def test_the_owners_name_is_private_in_every_file_to_share(opened, run, tmp_path):
