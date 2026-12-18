@@ -386,6 +386,18 @@ def test_a_load_that_renders_and_never_settles_with_no_list_still_counts_the_pag
     assert extra["after_reload"] == dict(COUNTS, dialog_shown=False)
 
 
+def test_a_reload_that_timed_out_before_any_answer_counts_nothing_of_the_old_page(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, "--discover")
+    page = Page(answers=[], idle=False, status=None, counts=COUNTS)
+    monkeypatch.setattr(app, "page", lambda: page)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    extra = the_failure_file(tmp_path)[0]["extra"]
+    assert extra["network_not_idle"] is True and extra["reload_answer"] == {"not_seen": True}
+    assert "after_reload" not in extra
+
+
 def test_more_than_twenty_named_parameters_keep_twenty_and_count_the_rest_as_written(
         tmp_path, monkeypatch):
     names = list(site.NAMED_QUERY_PARAMS)

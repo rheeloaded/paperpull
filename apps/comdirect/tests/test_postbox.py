@@ -2077,6 +2077,21 @@ def test_the_no_list_stop_reaches_the_discover_failure_file(browser, tmp_path, m
     assert "Neu bei uns" not in text and "Willkommen" not in text
 
 
+def test_a_key_the_page_adds_to_the_no_list_counts_never_reaches_the_file(
+        browser, tmp_path, monkeypatch, asked):
+    monkeypatch.setattr(site, "_SHAPE_JS",
+                        "(arg) => Object.assign((%s)(arg), {code: 47123, extra_47123: 7, "
+                        "table_rows_shown: 4711000})" % site._SHAPE_JS)
+    with pytest.raises(run_reporting.ListNotRead):
+        _run_on(browser, START_PAGE, tmp_path, monkeypatch, "--discover")
+    (path,) = list((tmp_path / "out").rglob("*failure*.json"))
+    text = path.read_text(encoding="utf-8")
+    extra = json.loads(text)["extra"]
+    assert extra == {"no_list_with_notice": True, "tables_shown": 0, "row_links_shown": 0,
+                     "row_menus_shown": 0, "dialogs_shown": 1}
+    assert "47123" not in text and "4711000" not in text
+
+
 def test_the_no_list_stop_reaches_both_diagnose_files(browser, tmp_path, monkeypatch, asked):
     monkeypatch.setattr(site, "detect_security_challenge",
                         lambda p: pytest.fail("the page's words were read"))

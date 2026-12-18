@@ -1379,12 +1379,13 @@ def _reload(page, guard, before: str) -> list:
             # still waiting and the shape of what has answered.
             _facts["list_calls_pending"] = list_calls_pending(page)
             _remember_finished(page, heard)
-            if not heard:
+            # The page's own load was answered before the rest did not settle,
+            # which is worth knowing when it stops here. When it was not, the
+            # tab may still show the page from before, so nothing of it is
+            # counted as the result of the reload.
+            _facts["reload_answer"] = {_answer_word(guard.main_status): True}
+            if guard.main_status is not None and not heard:
                 _facts["after_reload"] = _after_reload(page)
-            if guard.main_status is not None:
-                # The page's own load was answered before the rest did not
-                # settle, which is worth knowing when it stops here.
-                _facts["reload_answer"] = {_answer_word(guard.main_status): True}
             raise _stop("The AOK postbox did not settle after it was loaded again.",
                         "network_not_idle") from None
     _facts["reload_answer"] = {_answer_word(guard.main_status): True}

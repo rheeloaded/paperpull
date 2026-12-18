@@ -527,16 +527,7 @@ def dialog_facts(page) -> dict:
         after = page.url or ""
         if after != before or not is_safe_url(after):
             return {}
-        if not isinstance(got, dict):
-            return {}
-        # Only this app's own keys, each read by name and bounded, so
-        # nothing else the page returns can reach a file.
-        out = {}
-        for key in _DIALOG_FACT_KEYS:
-            value = got.get(key)
-            if type(value) is int and 0 <= value <= _DIALOG_FACT_MAX:
-                out[key] = value
-        return out
+        return _counts_of(got, _DIALOG_FACT_KEYS)
     except Exception:
         return {}
 
@@ -1043,6 +1034,19 @@ _SHAPE_JS = r"""(parts) => {
 }"""
 
 
+_SHAPE_FACT_KEYS = ("tables_shown", "table_rows_shown", "row_links_shown", "row_menus_shown",
+                    "dialogs_shown")
+
+
+def _counts_of(got, keys) -> dict:
+    """Only the app's own keys, each read by name and kept when it is a whole
+    number from 0 to 1000, so nothing else a page returns reaches a file."""
+    if not isinstance(got, dict):
+        return {}
+    return {k: got[k] for k in keys
+            if type(got.get(k)) is int and 0 <= got[k] <= _DIALOG_FACT_MAX}
+
+
 def shape_facts(page) -> dict:
     """Counts of the parts of a PostBox row that the page shows, and nothing
     else of it. Empty when the page cannot say, and when the tab is not on
@@ -1056,7 +1060,7 @@ def shape_facts(page) -> dict:
         after = page.url or ""
         if after != before or not is_safe_url(after) or not is_safe_url(str(got.get("href"))):
             return {}
-        return {str(k): int(v) for k, v in got.items() if k != "href"}
+        return _counts_of(got, _SHAPE_FACT_KEYS)
     except Exception:
         return {}
 

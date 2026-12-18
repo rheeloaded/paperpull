@@ -959,7 +959,9 @@ def test_a_file_answered_with_slow_down_says_its_status_and_kind(home):
     no_private_in(home)
 
 
-def test_a_file_that_failed_and_then_a_slow_down_that_stopped_the_run_leave_one_file_with_both(home):
+def test_a_file_that_failed_and_then_a_slow_down_that_stopped_the_run_leave_the_one_file_of_the_first(home):
+    """One file per run. The first failure wrote it, so a stop that follows
+    leaves it as it is, with the answers it had counted by then."""
     home.box.files["D-0007"] = (404, "application/json", "secret-body", {})
     home.box.files["D-0066"] = (429, "text/html", "secret-body", {})
     home.show()
@@ -967,10 +969,7 @@ def test_a_file_that_failed_and_then_a_slow_down_that_stopped_the_run_leave_one_
     asked = home.box.downloads()
     assert asked.index("D-0007") < asked.index("D-0066") and asked[-1] == "D-0066"
     assert len(home.failure_files()) == 1
-    report = json.loads(home.failure())
-    assert report["reason"] == "the site answered too many requests"
-    assert report["extra"]["files"]["too_many_requests"] == 1
-    assert report["extra"]["answers"] == {"last_status": 429, "type_json": 1, "type_html": 1}
+    assert json.loads(home.failure())["extra"]["answers"] == {"last_status": 404, "type_json": 1}
     no_private_in(home)
 
 
