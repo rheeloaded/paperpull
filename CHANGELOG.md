@@ -17,6 +17,25 @@ All notable changes to PaperPull are recorded here. Versioning follows
   trip to a document, which is what the real app is built from later. Each
   one only opens the provider's own site, presses nothing and lists or
   downloads nothing yet.
+- **Santander Bank in the United States (#354, #353, thanks @ae-17).** A new
+  app, `santanderus`, for mortgage statements and tax forms and for checking
+  and savings statements, contributed by @ae-17 and run in full on their own
+  account. You sign in, and a run opens the two statements pages by address
+  in that tab. It presses only a mortgage statement's own ID, a bank
+  statement's own PDF icon and the list's page arrows. A tab that shows a PDF
+  is read and closed only when the browser says the statements page opened
+  it, and a form that would go to a payment or another action is not let
+  through. With the checks added in review, all 40 documents on their account
+  were saved, 14 mortgage statements, two tax forms and 24 checking and
+  savings statements, and a second Run All skipped every one. One press had
+  stopped a run because Santander's page had only just finished its work, and
+  a press of a mortgage document now waits until the page is still. When one of the two pages shows no list, as it may for somebody with no
+  such account, the run saves what the other lists and says at its end how to
+  leave that page out. That part has not been seen on a real account. A run
+  takes checking and savings first and the mortgage last, since a tester was
+  signed out when the checking and savings page was opened after about a
+  minute and a half of mortgage downloads, and the other order was not.
+  The `santander` app is still the German card.
 
 ### Fixed
 
