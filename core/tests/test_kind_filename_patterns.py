@@ -34,6 +34,7 @@ INDEX_COLUMNS = [
 
 @pytest.fixture(autouse=True)
 def clean_naming_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["testco_docs.py"])
     spec = AppSpec(
         provider="Testco",
         project_dir=tmp_path,
@@ -50,9 +51,31 @@ def clean_naming_state(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "_PATTERN_WARNED", set())
     storage.set_filename_patterns({})
     naming.set_kind_aliases({})
+    naming.set_kind_filename_patterns({})
     yield
     storage.set_filename_patterns({})
     naming.set_kind_aliases({})
+    naming.set_kind_filename_patterns({})
+
+
+def _load_cfg(tmp_path: Path, kind_patterns=None, *, kind_folders: bool = False,
+              **extra) -> dict:
+    out = tmp_path / "out"
+    docs = tmp_path / "docs"
+    out.mkdir(parents=True, exist_ok=True)
+    docs.mkdir(parents=True, exist_ok=True)
+    cfg = {
+        "output_dir": str(out),
+        "documents_dir": str(docs),
+        "kind_folders": kind_folders,
+        "filename_pattern_statements": YEARLY,
+    }
+    if kind_patterns is not None:
+        cfg["kind_filename_patterns"] = kind_patterns
+    cfg.update(extra)
+    cfg_path = out / "config.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    return storage.load_config(cfg_path)
 
 
 # -- validation ----------------------------------------------------------------
@@ -93,51 +116,70 @@ def test_bad_per_kind_patterns_are_refused(pattern, says):
     assert problem and says in problem, problem
 
 
-def test_bad_entry_warns_once_and_falls_back_without_breaking_valid_entries(capsys):
-    cfg = {
-        "filename_pattern_statements": YEARLY,
-        "kind_filename_patterns": {
-            "Tax Document": "Tax Documents/{date} {merchant}",
-            "Letter": FLAT_LETTER,
-        },
-    }
-    storage.set_filename_patterns(cfg)
-    out = capsys.readouterr().out
-    assert 'no field called "merchant"' in out
+def test_fixed_folder_is_refused_when_kind_folders_is_true(tmp_path):
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(tmp_path, {"Tax Document": FLAT_TAX}, kind_folders=True)
+    msg = str(stopped.value)
+    assert "kind_filename_patterns" in msg
+    assert "kind_folders" in msg
+    assert "twice" in msg
+    assert naming.kind_filename_patterns() == {}
 
-    # Bad entry falls back to filename_pattern_statements.
+
+def test_non_fixed_per_kind_pattern_is_allowed_when_kind_folders_is_true(tmp_path):
+    _load_cfg(
+        tmp_path,
+        {"Tax Document": "{date:yyyy-mm-dd}[ {kind}][ ({part})]"},
+        kind_folders=True,
+    )
     tax = storage.build_pdf_filename(
         "2025-01-31", "1099-DIV", "", record={"category": "Tax Document"},
     )
-    assert tax == "2025-01-31 Tax Document.pdf" and folder_of(tax) == "2025"
+    assert tax == "2025-01-31 Tax Document.pdf" and folder_of(tax) == ""
 
-    # Valid sibling entry still works.
-    letter = storage.build_pdf_filename(
-        "2025-03-10", "Rate Notice", "", record={"category": "Letter"},
+
+@pytest.mark.parametrize("bad_map,says", [
+    (["not", "a", "dict"], "not a mapping"),
+    ({"Tax Document": "Tax Documents/{date} {merchant}"}, 'no field called "merchant"'),
+    ({"Tax Document": 123}, "not text"),
+    ({"": FLAT_TAX}, "names no kind"),
+    ({"Tax\nDocument": FLAT_TAX}, "control character"),
+    ({"Tax Document": "Tax Documents/{date}\n"}, "control character"),
+    ({"Tax Document": FLAT_TAX, "tax  document": "{date:yyyy-mm-dd} {summary}"},
+     "same kind as entry 1"),
+])
+def test_bad_kind_filename_patterns_stops_a_run(tmp_path, bad_map, says):
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(tmp_path, bad_map, kind_folders=False)
+    assert says in str(stopped.value)
+    assert naming.kind_filename_patterns() == {}
+
+
+def test_identical_duplicate_kind_with_same_pattern_is_accepted(tmp_path):
+    _load_cfg(tmp_path, {"Tax Document": FLAT_TAX, "tax document": FLAT_TAX})
+    assert naming.kind_filename_pattern_of("Tax Document") == FLAT_TAX
+
+
+def test_refused_map_still_lets_login_and_diagnose_run(tmp_path, monkeypatch, capsys):
+    for flag in ("--login", "--diagnose"):
+        monkeypatch.setattr(sys, "argv", ["testco_docs.py", flag])
+        _load_cfg(tmp_path, ["not-a-dict"], kind_folders=False)
+        assert "not a mapping" in capsys.readouterr().out
+        assert naming.kind_filename_patterns() == {}
+
+
+def test_unused_kind_in_map_does_not_stop_a_run(tmp_path):
+    _load_cfg(tmp_path, {"Future Category": "Future/{date:yyyy-mm-dd} {summary}"})
+    stmt = storage.build_pdf_filename(
+        "2025-01-31", "Monthly Statement", "", record={"category": "Statement"},
     )
-    assert letter == "2025-03-10 Letter.pdf" and folder_of(letter) == "Letters"
-
-    # Reloading the same bad entry does not spam the warning.
-    storage.set_filename_patterns(cfg)
-    assert capsys.readouterr().out == ""
-
-
-def test_non_dict_kind_filename_patterns_warns_once_and_falls_back(capsys):
-    storage.set_filename_patterns({
-        "filename_pattern_statements": YEARLY,
-        "kind_filename_patterns": ["not", "a", "dict"],
-    })
-    assert "must be a mapping" in capsys.readouterr().out
-    tax = storage.build_pdf_filename(
-        "2025-01-31", "1099-INT", "", record={"category": "Tax Document"},
-    )
-    assert folder_of(tax) == "2025"
+    assert stmt == "2025-01-31 Statement.pdf" and folder_of(stmt) == "2025"
 
 
 # -- naming behavior -----------------------------------------------------------
 
-def test_omitted_kind_filename_patterns_changes_nothing():
-    storage.set_filename_patterns({"filename_pattern_statements": YEARLY})
+def test_omitted_kind_filename_patterns_changes_nothing(tmp_path):
+    _load_cfg(tmp_path, None)
     tax = storage.build_pdf_filename(
         "2025-01-31", "1099-INT", "", record={"category": "Tax Document"},
     )
@@ -148,14 +190,11 @@ def test_omitted_kind_filename_patterns_changes_nothing():
     assert stmt == "2025-01-31 Statement.pdf" and folder_of(stmt) == "2025"
 
 
-def test_kind_filename_patterns_matches_any_kind_case_insensitively():
-    storage.set_filename_patterns({
-        "filename_pattern_statements": YEARLY,
-        "kind_filename_patterns": {
-            "tax document": FLAT_TAX,
-            "Letter": FLAT_LETTER,
-            "Trade Confirmation": "Confirmations/{date:yyyy-mm-dd} {summary}",
-        },
+def test_kind_filename_patterns_matches_any_kind_case_insensitively(tmp_path):
+    _load_cfg(tmp_path, {
+        "  tax   document ": FLAT_TAX,
+        "Letter": FLAT_LETTER,
+        "Trade Confirmation": "Confirmations/{date:yyyy-mm-dd} {summary}",
     })
     tax = storage.build_pdf_filename(
         "2025-01-31", "1099-INT", "", record={"category": "Tax Document"},
@@ -176,33 +215,30 @@ def test_kind_filename_patterns_matches_any_kind_case_insensitively():
     assert stmt == "2025-01-31 Statement.pdf" and folder_of(stmt) == "2025"
 
 
-def test_statement_can_also_live_in_kind_filename_patterns():
-    storage.set_filename_patterns({
-        "kind_filename_patterns": {
-            "Statement": YEARLY,
-            "Tax Document": FLAT_TAX,
-        },
-    })
+def test_unmapped_kinds_keep_existing_pattern_fallback_order(tmp_path):
+    # filename_pattern wins over filename_pattern_statements for unmapped kinds.
+    _load_cfg(
+        tmp_path,
+        {"Tax Document": FLAT_TAX},
+        filename_pattern="{year}/{date:yyyy-mm-dd} {provider} {kind}",
+        filename_pattern_statements=YEARLY,
+    )
     stmt = storage.build_pdf_filename(
         "2025-01-31", "Monthly Statement", "", record={"category": "Statement"},
     )
     tax = storage.build_pdf_filename(
         "2025-01-31", "1099-INT", "", record={"category": "Tax Document"},
     )
-    other = storage.build_pdf_filename(
-        "2025-01-31", "Policy Notice", "", record={"category": "Notice"},
-    )
-    assert stmt == "2025-01-31 Statement.pdf" and folder_of(stmt) == "2025"
+    assert stmt == "2025-01-31 Testco Statement.pdf" and folder_of(stmt) == "2025"
     assert tax == "2025-01-31 Tax Document.pdf" and folder_of(tax) == "Tax Documents"
-    assert other == "2025-01-31 Testco Policy Notice.pdf" and folder_of(other) == ""
 
 
-def test_kind_filename_patterns_works_with_kind_aliases():
-    naming.set_kind_aliases({"tax document": "Tax"})
-    storage.set_filename_patterns({
-        "filename_pattern_statements": YEARLY,
-        "kind_filename_patterns": {"Tax Document": FLAT_TAX},
-    })
+def test_kind_filename_patterns_works_with_kind_aliases(tmp_path):
+    _load_cfg(
+        tmp_path,
+        {"Tax Document": FLAT_TAX},
+        kind_aliases={"Tax Document": "Tax"},
+    )
     tax = storage.build_pdf_filename(
         "2025-01-31", "1099-INT", "", record={"category": "Tax Document"},
     )
@@ -213,11 +249,11 @@ def test_kind_filename_patterns_works_with_kind_aliases():
 def test_receipt_apps_can_also_override_by_kind(tmp_path, monkeypatch):
     receipt_spec = AppSpec(provider="Shopco", project_dir=tmp_path, kind=RECEIPT)
     monkeypatch.setattr(storage, "_SPEC", receipt_spec)
-    storage.set_filename_patterns({
-        "kind_filename_patterns": {
-            "Invoice": "Invoices/{date:yyyy-mm-dd} {summary}",
-        },
-    })
+    _load_cfg(
+        tmp_path,
+        {"Invoice": "Invoices/{date:yyyy-mm-dd} {summary}"},
+        filename_pattern_statements="",
+    )
     inv = storage.build_pdf_filename("2025-01-31", "Widget", "Invoice")
     rec = storage.build_pdf_filename("2025-01-31", "Widget", "Receipt")
     assert inv == "2025-01-31 Widget.pdf" and folder_of(inv) == "Invoices"
@@ -234,17 +270,8 @@ class _FlatBrokerage:
         self.docs = tmp_path / "docs"
         self.out.mkdir()
         self.docs.mkdir()
-        cfg = {
-            "output_dir": str(self.out),
-            "documents_dir": str(self.docs),
-            "kind_folders": False,
-            "filename_pattern": YEARLY,
-            "filename_pattern_statements": YEARLY,
-        }
-        cfg_path = self.out / "config.json"
-        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
-        self.config = storage.load_config(cfg_path)
-        self.config["max_path_length"] = max(240, len(str(self.docs)) + 120)
+        self.cfg_path = self.out / "config.json"
+        self._write_and_load({})
         self.paths = storage.Paths(self.out)
         self.paths.ensure()
         backups = self.out / "Backups"
@@ -255,6 +282,23 @@ class _FlatBrokerage:
         self.progress.load()
         self.discovery.load()
         self.docs_by_key = {}
+
+    def _write_and_load(self, kind_patterns: dict) -> None:
+        cfg = {
+            "output_dir": str(self.out),
+            "documents_dir": str(self.docs),
+            "kind_folders": False,
+            "filename_pattern": YEARLY,
+            "filename_pattern_statements": YEARLY,
+        }
+        if kind_patterns:
+            cfg["kind_filename_patterns"] = kind_patterns
+        self.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.config = storage.load_config(self.cfg_path)
+        self.config["max_path_length"] = max(240, len(str(self.docs)) + 120)
+
+    def set_kind_patterns(self, kind_patterns: dict) -> None:
+        self._write_and_load(kind_patterns)
 
     def saved(self, key: str, date: str, category: str, summary: str) -> Path:
         rec = {"date": date, "category": category, "summary": summary,
@@ -328,13 +372,9 @@ def test_rename_moves_mapped_kinds_and_prunes_only_truly_empty_years(tmp_path):
     }
 
     # Enable kind_filename_patterns for Tax Document and Letter.
-    storage.set_filename_patterns({
-        "filename_pattern": YEARLY,
-        "filename_pattern_statements": YEARLY,
-        "kind_filename_patterns": {
-            "Tax Document": FLAT_TAX,
-            "Letter": FLAT_LETTER,
-        },
+    app.set_kind_patterns({
+        "Tax Document": FLAT_TAX,
+        "Letter": FLAT_LETTER,
     })
 
     # Preview moves nothing and creates no new folders.
@@ -380,11 +420,7 @@ def test_rename_never_overwrites_an_existing_file_in_target_folder(tmp_path):
     existing_file = existing_dir / "2025-02-15 Tax Document.pdf"
     existing_file.write_bytes(b"%PDF-1.4\n%% someone-elses-file\n")
 
-    storage.set_filename_patterns({
-        "filename_pattern": YEARLY,
-        "filename_pattern_statements": YEARLY,
-        "kind_filename_patterns": {"Tax Document": FLAT_TAX},
-    })
+    app.set_kind_patterns({"Tax Document": FLAT_TAX})
 
     code, said = app.rename(apply_changes=True)
     assert code == 0, said
