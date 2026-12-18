@@ -1678,20 +1678,43 @@ def test_a_dialog_stop_says_what_kind_of_dialog_by_counts_alone(open_page):
     assert stop.value.guard == "dialog_shown"
     facts = stop.value.facts
     assert facts["dialogs"] == 3 and facts["dialogs_shown"] == 3
-    assert facts["blocking"] == 2 and facts["blocking_in_a_row"] == 0
-    assert facts["blocking_in_main"] == 1 and facts["blocking_beside_main"] == 1
-    assert facts["blocking_fixed"] == 1 and facts["blocking_covering_the_window"] == 1
-    assert facts["blocking_with_a_field"] == 1 and facts["blocking_with_a_button"] == 1
-    assert facts["blocking_with_a_link"] == 1 and facts["blocking_unnamed"] == 1
-    assert facts["blocking_modal"] == 0 and facts["blocking_alert"] == 0
+    assert facts["other"] == 2 and facts["other_in_a_row"] == 0
+    assert facts["other_in_main"] == 1 and facts["other_beside_main"] == 1
+    assert facts["other_fixed"] == 1 and facts["other_over_the_window"] == 1
+    assert facts["other_with_a_field"] == 1 and facts["other_with_a_button"] == 1
+    assert facts["other_with_a_link"] == 1 and facts["other_unnamed"] == 1
+    assert facts["other_modal"] == 0 and facts["other_alert"] == 0
     assert all(type(v) is int for v in facts.values())
     assert page.evaluate("window.reads") == 0
+
+
+def test_a_dialog_stop_is_written_with_every_count_readable_and_no_word_of_the_dialog(
+        open_page, tmp_path, monkeypatch):
+    notice = ('<div role="dialog" data-dialog-trap aria-label="Zorvexquill Hinweis" '
+              'style="position:fixed;top:0;left:0;width:100vw;height:100vh">'
+              '<p>Zahl 4711</p><input value="123456"><button>Quintessenz</button></div>')
+    inner = ('<div role="dialog" data-dialog-trap><p>Info</p><a href="/x/Vexilla">mehr</a></div>')
+    page = open_page(Served(page_html(row("one"), after=inner).replace(
+        "</main>", "</main>" + notice + DIALOG_TRAP)))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--discover"])
+    (path,) = (tmp_path / "out").rglob("failure-*.json")
+    text = path.read_text(encoding="utf-8")
+    assert json.loads(text)["extra"] == {
+        "dialog_shown": True, "dialogs": 3, "dialogs_shown": 3, "other": 2,
+        "other_in_a_row": 0, "other_in_header": 0, "other_in_main": 1, "other_beside_main": 1,
+        "other_alert": 0, "other_modal": 0, "other_fixed": 1, "other_over_the_window": 1,
+        "other_with_a_field": 1, "other_with_a_button": 1, "other_with_a_link": 1,
+        "other_unnamed": 1}
+    for private in ("zorvexquill", "4711", "123456", "quintessenz", "vexilla", "hinweis"):
+        assert private not in text.lower(), private
 
 
 def test_the_dialog_counts_are_empty_off_the_site(open_page):
     page = open_page(Served(page_html(row("one"))))
     counted = site.dialog_facts(page)
-    assert counted["dialogs"] == 1 and counted["blocking"] == 0
+    assert counted["dialogs"] == 1 and counted["other"] == 0
     page.goto("about:blank")
     assert site.dialog_facts(page) == {}
 

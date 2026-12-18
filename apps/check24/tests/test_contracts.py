@@ -314,8 +314,8 @@ def test_an_activity_of_another_kind_is_passed_over_and_the_rest_is_read(served,
         "product": "travel", "why": "another address", "times": 1, "on_site": True,
         "host_labels": 4, "host_length": 3, "path_fields": 2, "path_length": [5, 12],
         "path_holds": ["letters", "other"], "query_fields": 0, "query_length": [],
-        "with_fragment": False, "names_an_action": False, "host_form": True,
-        "path_form": False, "query_form": True, "id_at": 0}
+        "with_fragment": False, "names_an_action": False,
+        "forms": {"host_form": True, "path_form": False, "query_form": True, "id_at": 0}}
     assert served.elsewhere == []
 
 
@@ -1046,8 +1046,8 @@ def test_a_run_that_passed_a_contract_over_saves_the_rest_and_ends_not_whole(
         "product": "insurance", "why": "another address", "times": 2, "on_site": True,
         "host_labels": 4, "host_length": 3, "path_fields": 2, "path_length": [12, 12],
         "path_holds": ["letters", "other"], "query_fields": 0, "query_length": [],
-        "with_fragment": False, "names_an_action": False, "host_form": True,
-        "path_form": False, "query_form": True, "id_at": 0}]
+        "with_fragment": False, "names_an_action": False,
+        "forms": {"host_form": True, "path_form": False, "query_form": True, "id_at": 0}}]
     assert extra["rows"]["taken"] == 1 and extra["downloads"] == {"whole_pdf": 1}
     text = written.read_text(encoding="utf-8")
     for word in ("Zorvex", "Quint", contract_id(1), "Rechnung", "127.0.0.1", "Strom"):
@@ -1335,10 +1335,11 @@ def test_a_link_of_a_deeper_path_says_which_form_it_lacks():
     the recorded kind with a longer path, a host of another length, and a
     path that holds a number. None is opened, and each says what it lacks."""
     deeper = site.address_shape("https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/123abc45defghi6jk7")
-    assert deeper["host_form"] and not deeper["path_form"] and deeper["id_at"] == 5
+    assert deeper["forms"]["host_form"] and not deeper["forms"]["path_form"]
+    assert deeper["forms"]["id_at"] == 5
     assert deeper["path_fields"] == 5 and deeper["query_fields"] == 0
     other_host = site.address_shape("https://zzzz.zzzzzzzzzzzzz.check24.de/zzzzz/12345678/zzzzzzz")
-    assert not other_host["host_form"] and other_host["id_at"] == 0
+    assert not other_host["forms"]["host_form"] and other_host["forms"]["id_at"] == 0
     assert site._refused_load("https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/123abc45defghi6jk7"
                               ) == "another_address"
     assert site._refused_load("https://zzzz.zzzzzzzzzzzzz.check24.de/zzzzz/12345678/zzzzzzz"
@@ -1346,15 +1347,47 @@ def test_a_link_of_a_deeper_path_says_which_form_it_lacks():
 
 
 @pytest.mark.parametrize("url, where, which, entry", [
-    ("https://a.check24.de/zz/zzz/vertrag/kuendigen", "path", "in_a_word", 1),
-    ("https://a.check24.de/zz?do=cancelContract", "query_value", "in_a_word", 3),
-    ("https://a.check24.de/zz?end=1", "query_name", "whole_words", 8),
-    ("https://a.check24.de/zz?x=1#/widerruf", "fragment", "in_a_word", 5),
-    ("https://a.check24.de/zz/pay/1", "path", "whole_words", 1)])
+    ("https://a.check24.de/zz/zzz/vertrag/kuendigen", "path", "in a word", 1),
+    ("https://a.check24.de/zz?do=cancelContract", "query value", "in a word", 3),
+    ("https://a.check24.de/zz?end=1", "query name", "whole words", 8),
+    ("https://a.check24.de/zz?x=1#/widerruf", "fragment", "in a word", 5),
+    ("https://a.check24.de/zz/pay/1", "path", "whole words", 1)])
 def test_a_link_that_names_an_action_says_which_list_and_where(url, where, which, entry):
     """Only the app's own list and the place come out, never the word."""
     shape = site.address_shape(url)
     assert shape["names_an_action"]
-    assert (shape["action_in"], shape["action_list"], shape["action_entry"]) == (where, which, entry)
-    assert site.names_an_action(url) and "action_in" not in site.address_shape("https://a.check24.de/zz/1")
+    forms = shape["forms"]
+    assert (forms["action_in"], forms["action_list"], forms["action_entry"]) == (where, which, entry)
+    assert site.names_an_action(url) and "action_in" not in site.address_shape(
+        "https://a.check24.de/zz/1")["forms"]
     assert site._action_in(url)[1] == which
+
+
+def test_a_failure_file_says_where_a_link_that_names_an_action_does_and_keeps_every_earlier_field(
+        served, page, tmp_path, monkeypatch):
+    """The file as it is written and read back. A contract's page that sends
+    on to an action's address has the longest record, and none of its older
+    fields may be pushed out by the new ones."""
+    give(served, 1, document(11))
+    give(served, 2)
+    served.pages["/zz/" + contract_id(2)] = ("redirect", "/vertrag/zorvexquill?do=cancelContract")
+    app = run(tmp_path, monkeypatch, page, "--pilot")
+    with pytest.raises(ListNotRead):
+        app.cmd_pilot()
+    written, = (tmp_path / "out" / "Diagnostics").glob("failure-*.json")
+    text = written.read_text(encoding="utf-8")
+    (each,) = json.loads(text)["extra"]["each_skipped"]
+    for earlier in ("product", "why", "times", "on_site", "host_labels", "host_length",
+                    "path_fields", "path_length", "path_holds", "query_fields", "query_length",
+                    "with_fragment", "names_an_action", "json_answers", "document_answers",
+                    "page_known"):
+        assert earlier in each, earlier
+    assert each["why"] == "names an action" and each["times"] == 1
+    forms = each["forms"]
+    assert forms["host_form"] is True and forms["path_form"] is False
+    assert forms["action_in"] == "query value" and forms["action_list"] == "in a word"
+    assert forms["action_entry"] == 3 and forms["id_at"] == 0 and forms["query_form"] is False
+    assert all(v is not None and "a" * 3 not in str(v) for v in forms.values())
+    for private in ("zorvexquill", "cancelContract", "Zorvex", contract_id(2), contract_id(1),
+                    "127.0.0.1", "kuendigen"):
+        assert private.lower() not in text.lower(), private

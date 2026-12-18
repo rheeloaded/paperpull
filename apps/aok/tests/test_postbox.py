@@ -315,25 +315,62 @@ def test_a_list_nobody_heard_stops_and_so_do_two_different_ones():
     assert site.list_documents(Page(answers=[served_list(), twin])) == []
 
 
+COUNTS = {"script": 2, "script_with_an_address": 1, "style_links": 1, "images": 0,
+          "headings": 1, "forms": 0, "frames": 0, "body_children": 3,
+          "title_has_words": True, "noscript_notice": False}
+
+
+def the_failure_file(tmp_path):
+    (written,) = (tmp_path / "out").rglob("failure-*.json")
+    text = written.read_text(encoding="utf-8")
+    return json.loads(text), text
+
+
 @pytest.mark.parametrize("status, word", [
     (200, "ok"), (403, "client_error"), (404, "client_error"),
-    (503, "server_error"), (None, "not_seen")])
+    (503, "site_error"), (None, "not_seen")])
 def test_a_load_that_heard_no_list_says_what_it_was_answered_with_and_holds(status, word):
     # The failure a tester sent on 0.79.0 (#303): the tab was still at the
     # Postfach's address and no list call came, on a page of two links.
-    counts = {"scripts": 0, "scripts_with_an_address": 0, "stylesheets": 1, "images": 0,
-              "headings": 1, "forms": 0, "frames": 0, "body_children": 3,
-              "title_has_words": True, "noscript_notice": False}
-    page = Page(answers=[], status=status, counts=counts)
+    page = Page(answers=[], status=status, counts=COUNTS)
     with pytest.raises(site.ListStopped) as stop:
         site.list_documents(page)
     assert stop.value.guard == "list_not_found"
     facts = site.shape_facts()
     assert facts["list_answers"] == 0 and facts["reload_answer"] == {word: True}
     held = facts["after_reload"]
-    assert held["dialog_shown"] is False and held["stylesheets"] == 1
-    assert held["title_has_words"] is True and held["scripts"] == 0
+    assert held["dialog_shown"] is False and held["style_links"] == 1
+    assert held["title_has_words"] is True and held["script"] == 2
     assert all(isinstance(v, (bool, int)) for v in held.values())
+
+
+@pytest.mark.parametrize("status, word", [(200, "ok"), (503, "site_error"),
+                                          (418, "client_error"), (None, "not_seen")])
+def test_what_the_failure_file_says_of_a_load_that_heard_no_list_as_it_is_written(
+        status, word, tmp_path, monkeypatch):
+    app = _app(tmp_path, "--discover")
+    page = Page(answers=[], status=status, counts=COUNTS)
+    monkeypatch.setattr(app, "page", lambda: page)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    report, text = the_failure_file(tmp_path)
+    extra = report["extra"]
+    assert extra["list_not_found"] is True and extra["reload_answer"] == {word: True}
+    assert extra["after_reload"] == dict(COUNTS, dialog_shown=False)
+
+
+def test_a_load_answered_and_then_not_settling_keeps_how_it_was_answered(tmp_path, monkeypatch):
+    for n, (status, word) in enumerate(((200, "ok"), (503, "site_error"))):
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        app = _app(folder, "--discover")
+        page = Page(answers=[served_list()], idle=False, status=status, counts=COUNTS)
+        monkeypatch.setattr(app, "page", lambda page=page: page)
+        with pytest.raises(SystemExit):
+            app.cmd_discover(quiet=True)
+        report, _ = the_failure_file(folder)
+        assert report["extra"]["network_not_idle"] is True
+        assert report["extra"]["reload_answer"] == {word: True}
 
 
 def test_a_page_that_cannot_be_counted_after_the_load_still_stops_as_before():
@@ -349,9 +386,34 @@ def test_an_unexplained_query_names_only_what_is_on_the_fixed_list():
     stops(page, "list_query_unknown")
     facts = site.shape_facts()
     assert facts["query_params"] == 7 and facts["query_unexplained"] == 4
-    assert facts["query_unexplained_by_name"] == {"filter": "word", "type": "number",
-                                                  "pagenumber": "number"}
+    assert facts["query_named"] == [
+        {"entry": site.NAMED_QUERY_PARAMS.index("filter") + 1, "kind": "word"},
+        {"entry": site.NAMED_QUERY_PARAMS.index("type") + 1, "kind": "number"},
+        {"entry": site.NAMED_QUERY_PARAMS.index("pagenumber") + 1, "kind": "number"}]
     assert "secret" not in repr(facts) and "Zk9x" not in repr(facts)
+
+
+@pytest.mark.parametrize("query, named", [
+    ("filter=true&tenant=7", [("filter", "yes or no"), ("tenant", "number")]),
+    ("q=&folder=sent&token=0f3a9c1d-aaaa-4bbb-8ccc-123456789abc",
+     [("q", "empty"), ("folder", "word"), ("token", "id code")]),
+    ("Zk9x=hunter2&year=2026-x1", [("year", "other")])])
+def test_the_failure_file_says_which_listed_parameter_with_what_kind_of_value_as_written(
+        query, named, tmp_path, monkeypatch):
+    app = _app(tmp_path, "--discover")
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?page=0&size=10&" + query
+    page = Page(answers=[Resp(url, listing())])
+    monkeypatch.setattr(app, "page", lambda: page)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    report, text = the_failure_file(tmp_path)
+    extra = report["extra"]
+    assert extra["list_query_unknown"] is True
+    assert extra["query_named"] == [
+        {"entry": site.NAMED_QUERY_PARAMS.index(name) + 1, "kind": kind} for name, kind in named]
+    for private in ("hunter2", "Zk9x", "zk9x", "0f3a9c1d", "123456789abc", "sent", "tenant",
+                    "2026-x1", "folder"):
+        assert private not in text, private
 
 
 def test_calls_that_are_not_the_list_are_not_heard():

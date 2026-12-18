@@ -24,16 +24,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   down, and its failure file now says why (#305, thanks @OberstK).** The
   monthly CSV is accepted since 0.80.0, but the annual one has 11 columns
   where the monthly one has 12, so its header is not yet known. It is still
-  refused, as any header that is not Strike's is. The failure file now names
-  which of Strike's own column names its first line holds and where, and at
-  which positions the other cells are, with no cell of the file told.
+  refused, as any header that is not Strike's is. When the
+  first line looks like a Strike header, the failure file now says which of
+  Strike's own column names each of its cells is, by its place in the app's
+  own list of those names, and which cells are none of them. It never writes
+  a cell's text, so no value of the file is told.
 - **A Scalable Capital trade confirmation that cannot be had now says how, in
   the failure file (#170, thanks @MelleD).** On a real account the first
   document of Try the newest few first was not taken, and the failure file
   only said it failed. It now adds the status the site answered with as a
   number, the kind of file it said it was (pdf, json, html, other or none),
-  whether the body was empty, and for a request that threw, the kind of
-  error. It still never holds an address, an id, a header or any text of the
+  whether the body was empty or could not be read, and for a request that
+  threw, the kind of error as one of a few fixed words. A refusal and a
+  request to slow down are counted too. It still never holds an address, an id, a header or any text of the
   answer. Nothing about what is asked for or where changed, so a run that
   failed this way still fails until that answer is understood.
 - **CHECK24 says why it passed over a contract's link (#290, thanks @OberstK
@@ -46,7 +49,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   host, its path and its query have the recorded forms, which part of its path
   looks like a contract's number, and, for one that names an action, whether
   it was in the path, a query name, a query value or the fragment, and which
-  entry of the app's own word lists matched, never a word of the link. A
+  entry of the app's own word lists matched, never a word of the link. These
+  come in one record of their own, so no older field of a passed over link is
+  lost. A
   recording of one contract each of travel, energy and internet is what
   settles the forms.
 - **PayPal reads a business statement's dates written with a two-digit year**
@@ -59,9 +64,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   was answered, as ok, redirect, client error, server error or not seen, and
   counts of what the page held, such as scripts, stylesheets, headings and
   whether a dialog shows, with no text from the page. When a list call is
-  refused for a parameter this app cannot explain, the file also names that
-  parameter if it is on a fixed list of names, with the kind of its value and
-  never the value. No fix is made yet, since the cause is not clear from the
+  refused for a parameter this app cannot explain, the file also says which
+  entry of a fixed list of names that parameter is, with the kind of its value
+  and never the value. No fix is made yet, since the cause is not clear from the
   files. @OberstK, please run it again and attach the new failure file.
 - **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**
   On 0.79.0 a run stopped on a dialog although the PostBox's 11 rows were

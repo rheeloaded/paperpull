@@ -536,12 +536,11 @@ _CSV_CHECKS = {
 def csv_facts(data: bytes, why: str) -> dict:
     """What a rejected statement CSV looked like, for a failure file, and
     nothing a person could be identified by. Which check failed, as one of
-    our words, and how many cells its first record has. Nothing else of
-    the first record is told, not even which cells match a column of
-    Strike's, since a headerless export's first record is a transaction
-    and a cell of it may read like one. The header's own words are asked
-    of the tester, whose export it is (#305), unless the record looks like
-    a Strike header, which _header_facts tells by Strike's own words."""
+    our words, and how many cells its first record has. Of a first record that
+    looks like a Strike header, _header_facts tells which of Strike's own
+    column names each cell is by its place in a fixed list (#305). Nothing
+    else of the first record is told, since a headerless export's first
+    record is a transaction and a cell of it may read like one."""
     facts = {"check": _CSV_CHECKS.get(why, "other")}
     try:
         first = next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), None)
@@ -554,20 +553,29 @@ def csv_facts(data: bytes, why: str) -> dict:
     return facts
 
 
+# Strike's own column names in one fixed order, which a failure file counts
+# from 1. Nothing but a place in this list is ever written for a cell.
+_KNOWN_NAMES = tuple(dict.fromkeys(name for header in CSV_HEADERS for name in header))
+
+# A failure file keeps at most this many cells of a first record.
+_MAX_HEADER_CELLS = 20
+
+
 def _header_facts(first: list) -> dict:
-    """For a first record that has the look of a Strike header, which of
-    Strike's own column names it holds and where, and at which positions
-    there are cells that are none of them. Only words from CSV_HEADERS are
-    ever told, each one only when a cell is exactly it, and never a cell
-    that is not. A first record without both "Reference" and "Date & Time
-    (UTC)" is told nothing more, since a headerless export's first record
-    is a transaction (#305)."""
-    cells = [c.strip() for c in first]
-    if not {"Reference", "Date & Time (UTC)"} <= set(cells):
+    """For a first record that has the look of a Strike header, which place
+    in this app's own list of Strike's column names each cell holds, counted
+    from 1, and 0 for a cell that is none of them. The look is that the first
+    cell is exactly "Reference" and more than half of the cells are exactly
+    one of the names. A cell's own text is never written, only a place in
+    the list, so a transaction's first record, which a headerless export
+    starts with, cannot leave a word of itself (#305)."""
+    if not first or len(first) > _MAX_HEADER_CELLS or first[0].strip() != "Reference":
         return {}
-    known = {name for header in CSV_HEADERS for name in header}
-    return {"known": [[c, i] for i, c in enumerate(cells) if c in known],
-            "unknown_at": [i for i, c in enumerate(cells) if c not in known]}
+    places = [_KNOWN_NAMES.index(c.strip()) + 1 if c.strip() in _KNOWN_NAMES else 0
+              for c in first]
+    if sum(1 for p in places if p) * 2 <= len(places):
+        return {}
+    return {"names_at": places}
 
 
 # How far past each edge of its month (or year) a row's UTC time may fall.

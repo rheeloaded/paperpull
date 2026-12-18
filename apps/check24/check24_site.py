@@ -510,16 +510,18 @@ def _path(url: str) -> str:
 def _action_in(url: str):
     """Where an address holds a word of an action and which entry of this
     file's lists it is, as (where, list, entry counted from 1), or None for no
-    word. One that cannot be read is ("not_readable", "no_list", 0). Only
-    this file's own words come out, never a word of the address."""
+    word. One that cannot be read is ("not readable", "no list", 0). Only
+    this file's own words come out, never a word of the address, and they
+    are spelled with a space between, which is how a failure file keeps a
+    word of ours."""
     try:
         parts = urlsplit(url or "")
     except ValueError:
-        return "not_readable", "no_list", 0
+        return "not readable", "no list", 0
     fields = [("path", parts.path)]
     for pair in parts.query.split("&"):
         name, _, value = pair.partition("=")
-        fields += [("query_name", name), ("query_value", value)]
+        fields += [("query name", name), ("query value", value)]
     fields.append(("fragment", parts.fragment))
     for where, text in fields:
         text = unquote(text)
@@ -528,10 +530,10 @@ def _action_in(url: str):
         for word in re.split(r"[^0-9A-Za-zÄÖÜäöüß]+", text):
             word = word.lower()
             if word in _ACTION_WORDS:
-                return where, "whole_words", _ACTION_WORDS.index(word) + 1
+                return where, "whole words", _ACTION_WORDS.index(word) + 1
             for index, part in enumerate(_ACTION_PARTS):
                 if part in word:
-                    return where, "in_a_word", index + 1
+                    return where, "in a word", index + 1
     return None
 
 
@@ -610,20 +612,21 @@ def address_shape(url: str) -> dict:
     # path part, counting from 1, looks like a contract's id (0 for none), so
     # a failure file says which form a page lacks. A file keeps no number
     # below nought, and an entry of a list is counted from 1 for the same
-    # reason.
-    form = {"host_form": bool(CONTRACT_HOST_RE.fullmatch(parts.netloc.lower())),
-            "path_form": bool(CONTRACT_PATH_RE.fullmatch(parts.path)),
-            "query_form": _query_known(url),
-            "id_at": next((i for i, p in enumerate(path, 1) if CONTRACT_ID_RE.fullmatch(p)), 0)}
+    # reason. They are one record of their own, since a file keeps only the
+    # first 20 fields of a record and a skipped link's already has 16.
+    forms = {"host_form": bool(CONTRACT_HOST_RE.fullmatch(parts.netloc.lower())),
+             "path_form": bool(CONTRACT_PATH_RE.fullmatch(parts.path)),
+             "query_form": _query_known(url),
+             "id_at": next((i for i, p in enumerate(path, 1) if CONTRACT_ID_RE.fullmatch(p)), 0)}
     if found:
-        form.update(action_in=found[0], action_list=found[1], action_entry=found[2])
-    return dict({"on_site": is_safe_url(url), "host_labels": len(host),
-                 "host_length": len(host[0]), "path_fields": len(path),
-                 "path_length": [len(p) for p in path[:8]],
-                 "path_holds": [_holds(p) for p in path[:8]],
-                 "query_fields": len(names), "query_length": [len(n) for n in names[:8]],
-                 "with_fragment": bool(parts.fragment), "names_an_action": found is not None},
-                **form)
+        forms.update(action_in=found[0], action_list=found[1], action_entry=found[2])
+    return {"on_site": is_safe_url(url), "host_labels": len(host),
+            "host_length": len(host[0]), "path_fields": len(path),
+            "path_length": [len(p) for p in path[:8]],
+            "path_holds": [_holds(p) for p in path[:8]],
+            "query_fields": len(names), "query_length": [len(n) for n in names[:8]],
+            "with_fragment": bool(parts.fragment), "names_an_action": found is not None,
+            "forms": forms}
 
 
 def _holds(part: str) -> str:

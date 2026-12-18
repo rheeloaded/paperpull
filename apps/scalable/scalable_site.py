@@ -882,6 +882,9 @@ def _ask_file(page, url: str, wait_ms: int = 0, onward: Callable[[], str] = lamb
     if named:
         return _ask_file(page, named, wait_ms)
     if r.get("redirected") or r.get("status") in (401, 403):
+        # What was answered, for a failure file's counts, which a caller that
+        # only weighs the refusal does not look at.
+        _heard["refused_answer"] = r
         raise SessionExpired("Scalable Capital answered %s" % r.get("status"),
                              bool(r.get("redirected")))
     return r
@@ -1237,7 +1240,7 @@ def trade_counts() -> dict:
     and the folders of one address, for the run's output and a failure file. In parts, since a
     failure file takes twenty names at a level."""
     tally = _tally()
-    parts = {"list": {}, "details": {}, "files": {}, "headers": {}}
+    parts = {"list": {}, "details": {}, "files": {}, "answers": {}, "headers": {}}
     for key in sorted(tally):
         part, _, name = key.partition(".")
         if part in parts and name:
@@ -1999,6 +2002,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
             _count("files.redirected_to_" + (sent_on[0] if sent_on else "unknown"))
         else:
             _count("files.refused")
+        _count_answer(_heard.pop("refused_answer", None))
         refused.list_again(lambda: _hear_again(page), SessionExpired, NotHeardAgain,
                            stops=(NotThere, TooMany))
         log.info("a document was refused while the transactions still read")
@@ -2006,7 +2010,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
     except Exception as e:
         log.info("a document could not be asked for: %s", type(e).__name__)
         _count("files.failed")
-        _count("files.error_" + _class_word(e))
+        _count("answers.error_" + _error_word(e))
         return Fetched(FAILED)
     finally:
         try:
@@ -2015,6 +2019,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
             pass
     if r.get("status") == 429:
         _count("files.too_many_requests")
+        _count_answer(r)
         raise FilesTooMany(TOO_MANY)
     if r.get("timeout"):
         _count("files.timeout")
@@ -2026,10 +2031,15 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
     return got
 
 
-def _class_word(e: BaseException) -> str:
-    """An exception's class name, lowercased, and nothing of its message, as one word."""
-    name = re.sub(r"[^A-Za-z0-9]", "", type(e).__name__)[:30].lower()
-    return name or "unknown"
+def _error_word(e: BaseException) -> str:
+    """What kind of error stopped a file's question, as one of this file's
+    words and never its class name or its message."""
+    names = {c.__name__ for c in type(e).__mro__}
+    return ("timeout" if "TimeoutError" in names
+            else "closed" if any("Closed" in n for n in names)
+            else "network" if "OSError" in names
+            else "value" if names & {"ValueError", "TypeError", "KeyError"}
+            else "other")
 
 
 def _type_word(content_type) -> str:
@@ -2041,21 +2051,26 @@ def _type_word(content_type) -> str:
             else "other")
 
 
-def _count_answer(r: dict) -> None:
-    """What a file's answer that was no PDF looked like, as counts of fixed
+def _count_answer(r) -> None:
+    """What a file's answer that gave no PDF looked like, as counts of fixed
     words: its status as a number, its content type as a known word, and
     whether its body was empty or could not be decoded. Never an address,
-    an id, a header's value or any text of the body."""
+    an id, a header's value or any text of the body. They are counted apart
+    from the files' own, since a failure file takes twenty names at a level."""
+    if not isinstance(r, dict):
+        return
     status = r.get("status")
     # A number is a value here, since a failure file's names lose their digits.
-    _tally()["files.last_status"] = status if isinstance(status, int) and 0 <= status <= 599 else 0
-    _count("files.type_" + _type_word(r.get("ct")))
+    _tally()["answers.last_status"] = (
+        status if isinstance(status, int) and not isinstance(status, bool) and 0 <= status <= 599
+        else 0)
+    _count("answers.type_" + _type_word(r.get("ct")))
     b64 = r.get("b64")
     if status == 200:
         if not b64:
-            _count("files.body_empty")
+            _count("answers.body_empty")
         elif not isinstance(b64, str) or not _decodes(b64):
-            _count("files.body_undecodable")
+            _count("answers.body_invalid")
 
 
 def _decodes(b64: str) -> bool:

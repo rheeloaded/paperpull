@@ -471,11 +471,11 @@ _DIALOG_FACTS_JS = r"""(sel) => {
     && getComputedStyle(el).visibility !== 'hidden';
   const all = Array.from(document.body.querySelectorAll(
     '[role="dialog"], [role="alertdialog"], dialog[open]'));
-  const none = {dialogs: all.length, dialogs_shown: 0, blocking: 0, blocking_in_a_row: 0,
-    blocking_in_header: 0, blocking_in_main: 0, blocking_beside_main: 0, blocking_alert: 0,
-    blocking_modal: 0, blocking_fixed: 0, blocking_covering_the_window: 0,
-    blocking_with_a_field: 0, blocking_with_a_button: 0, blocking_with_a_link: 0,
-    blocking_unnamed: 0};
+  const none = {dialogs: all.length, dialogs_shown: 0, other: 0, other_in_a_row: 0,
+    other_in_header: 0, other_in_main: 0, other_beside_main: 0, other_alert: 0,
+    other_modal: 0, other_fixed: 0, other_over_the_window: 0,
+    other_with_a_field: 0, other_with_a_button: 0, other_with_a_link: 0,
+    other_unnamed: 0};
   const out = Object.assign({}, none);
   const area = window.innerWidth * window.innerHeight;
   for (const d of all) {
@@ -486,22 +486,22 @@ _DIALOG_FACTS_JS = r"""(sel) => {
     const own = !!row && d.getAttribute('role') === 'dialog' && d.tagName !== 'DIALOG'
       && Array.from(row.querySelectorAll(%r)).some(b => b.id && ids.includes(b.id));
     if (own) continue;
-    out.blocking += 1;
+    out.other += 1;
     const box = d.getBoundingClientRect();
     const modal = d.getAttribute('aria-modal') === 'true' || (d.tagName === 'DIALOG' && d.matches(':modal'));
     const add = (name, yes) => { if (yes) out[name] += 1; };
-    add('blocking_in_a_row', !!row);
-    add('blocking_in_header', !!d.closest('header, nav'));
-    add('blocking_in_main', !!d.closest('main'));
-    add('blocking_beside_main', !d.closest('main'));
-    add('blocking_alert', d.getAttribute('role') === 'alertdialog');
-    add('blocking_modal', modal);
-    add('blocking_fixed', getComputedStyle(d).position === 'fixed');
-    add('blocking_covering_the_window', area > 0 && box.width * box.height >= area / 2);
-    add('blocking_with_a_field', !!d.querySelector('input, select, textarea'));
-    add('blocking_with_a_button', !!d.querySelector('button, [role="button"]'));
-    add('blocking_with_a_link', !!d.querySelector('a[href]'));
-    add('blocking_unnamed', !d.getAttribute('aria-label') && !d.getAttribute('aria-labelledby'));
+    add('other_in_a_row', !!row);
+    add('other_in_header', !!d.closest('header, nav'));
+    add('other_in_main', !!d.closest('main'));
+    add('other_beside_main', !d.closest('main'));
+    add('other_alert', d.getAttribute('role') === 'alertdialog');
+    add('other_modal', modal);
+    add('other_fixed', getComputedStyle(d).position === 'fixed');
+    add('other_over_the_window', area > 0 && box.width * box.height >= area / 2);
+    add('other_with_a_field', !!d.querySelector('input, select, textarea'));
+    add('other_with_a_button', !!d.querySelector('button, [role="button"]'));
+    add('other_with_a_link', !!d.querySelector('a[href]'));
+    add('other_unnamed', !d.getAttribute('aria-label') && !d.getAttribute('aria-labelledby'));
   }
   return out;
 }""" % ROW_MENU

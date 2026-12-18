@@ -693,8 +693,9 @@ def _known_keys(boxes) -> None:
                     "and types only.", "list_keys_unknown")
 
 
-# Names a list call's query may hold that this app does not explain, written
-# in a failure file only when the name is on this fixed list, with the kind of
+# Names a list call's query may hold that this app does not explain. A failure
+# file says which one it was only by its place in this list, counted from 1
+# (a file keeps a word off its own list as a row of letters), with the kind of
 # its value and never the value. Any other name is only counted.
 NAMED_QUERY_PARAMS = (
     "filter", "filters", "type", "types", "entrytype", "entry_type", "status", "read", "unread",
@@ -713,9 +714,9 @@ def _value_kind(value: str) -> str:
     if value.isdigit():
         return "number"
     if value.lower() in ("true", "false"):
-        return "true_or_false"
+        return "yes or no"
     if UUID_RE.fullmatch(value):
-        return "id"
+        return "id code"
     if re.fullmatch(r"[A-Za-z_.,:+-]{1,40}", value):
         return "word"
     return "other"
@@ -723,11 +724,12 @@ def _value_kind(value: str) -> str:
 
 def _unexplained_names(url: str) -> dict:
     """The unexplained query parameters of a list call that are on the fixed
-    list of names, each with the kind of its value."""
+    list of names, as {"entry": its place in the list from 1, "kind": the kind
+    of its value}, one for each name, in the order of the call."""
     try:
         pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
     except ValueError:
-        return {}
+        return []
     named = {}
     for key, value in pairs:
         name = key.lower()
@@ -736,14 +738,15 @@ def _unexplained_names(url: str) -> dict:
                      or (name in SORT_PARAMS and SORT_VALUE_RE.fullmatch(value)))
         if not explained and name in NAMED_QUERY_PARAMS:
             named.setdefault(name, _value_kind(value))
-    return named
+    return [{"entry": NAMED_QUERY_PARAMS.index(name) + 1, "kind": kind}
+            for name, kind in named.items()]
 
 
 def _query_check(url: str) -> None:
     explained, unexplained = _query_facts(url)
     _facts.update(query_params=explained + unexplained, query_unexplained=unexplained)
     if unexplained:
-        _facts["query_unexplained_by_name"] = _unexplained_names(url)
+        _facts["query_named"] = _unexplained_names(url)
     if unexplained:
         raise _stop("AOK's list was asked for with a parameter this app cannot explain.",
                     "list_query_unknown")
@@ -1369,6 +1372,10 @@ def _reload(page, guard, before: str) -> list:
             # still waiting and the shape of what has answered.
             _facts["list_calls_pending"] = list_calls_pending(page)
             _remember_finished(page, heard)
+            if guard.main_status is not None:
+                # The page's own load was answered before the rest did not
+                # settle, which is worth knowing when it stops here.
+                _facts["reload_answer"] = {_answer_word(guard.main_status): True}
             raise _stop("The AOK postbox did not settle after it was loaded again.",
                         "network_not_idle") from None
     _facts["reload_answer"] = {_answer_word(guard.main_status): True}
@@ -1389,15 +1396,15 @@ def _answer_word(status) -> str:
         return "redirect"
     if 400 <= status < 500:
         return "client_error"
-    return "server_error" if 500 <= status < 600 else "other"
+    return "site_error" if 500 <= status < 600 else "other"
 
 
 # What the page holds after it was loaded again, as counts only, for a run
 # that heard no list call. Nothing of its words is read.
 _AFTER_RELOAD_JS = r"""() => ({
-  scripts: document.scripts.length,
-  scripts_with_an_address: document.querySelectorAll('script[src]').length,
-  stylesheets: document.querySelectorAll('link[rel~="stylesheet"]').length,
+  script: document.scripts.length,
+  script_with_an_address: document.querySelectorAll('script[src]').length,
+  style_links: document.querySelectorAll('link[rel~="stylesheet"]').length,
   images: document.images.length,
   headings: document.querySelectorAll('h1, h2, h3').length,
   forms: document.forms.length,
@@ -1408,7 +1415,7 @@ _AFTER_RELOAD_JS = r"""() => ({
 })"""
 
 
-_AFTER_RELOAD_KEYS = ("scripts", "scripts_with_an_address", "stylesheets", "images", "headings",
+_AFTER_RELOAD_KEYS = ("script", "script_with_an_address", "style_links", "images", "headings",
                       "forms", "frames", "body_children", "title_has_words", "noscript_notice")
 
 
@@ -1545,7 +1552,7 @@ def shape_facts() -> dict:
                      "list_entry_counts",
                      "list_entry_types", "query_params", "query_unexplained", "entries",
                      "unread_mark_unclear", "list_values_not_understood", "list_status",
-                     "query_unexplained_by_name", "reload_answer", "after_reload",
+                     "query_named", "reload_answer", "after_reload",
                      "list_calls_pending", "entries_need_own_page", "read_values_unknown",
                      "entries_with_other_attachment_keys", "attachments_with_own_address",
                      "entries_only_own_address",
