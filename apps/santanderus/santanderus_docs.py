@@ -428,14 +428,14 @@ class App:
             return False
         return self._in_dates(doc.date)
 
-    def _in_dates(self, date: str) -> bool:
+    def _in_dates(self, day: str) -> bool:
         a = self.args
-        if a.year and not (date or "").startswith(str(a.year)):
+        if a.year and not (day or "").startswith(str(a.year)):
             return False
         floor = a.start_date or self.config.get("default_start_date")
-        if floor and (not date or date < floor):
+        if floor and (not day or day < floor):
             return False
-        if a.end_date and (not date or date > a.end_date):
+        if a.end_date and (not day or day > a.end_date):
             return False
         return True
 
