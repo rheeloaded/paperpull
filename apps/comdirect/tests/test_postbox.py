@@ -1663,6 +1663,39 @@ def test_a_dialogs_words_are_never_read(open_page, call):
     assert page.evaluate("window.reads") == 0
 
 
+def test_a_dialog_stop_says_what_kind_of_dialog_by_counts_alone(open_page):
+    # The PostBox's rows show and a dialog that is no row's panel does too
+    # (#259). The stop says how many there are and how they are laid out,
+    # and reads no word of them and no field.
+    notice = ('<div role="dialog" data-dialog-trap aria-label="Hinweis" '
+              'style="position:fixed;top:0;left:0;width:100vw;height:100vh">'
+              '<p>Zahl 47</p><input value="123456"><button>Ok</button></div>')
+    inner = ('<div role="dialog" data-dialog-trap><p>Info</p><a href="/x">mehr</a></div>')
+    page = open_page(Served(page_html(row("one"), after=inner).replace(
+        "</main>", "</main>" + notice + DIALOG_TRAP)))
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "dialog_shown"
+    facts = stop.value.facts
+    assert facts["dialogs"] == 3 and facts["dialogs_shown"] == 3
+    assert facts["blocking"] == 2 and facts["blocking_in_a_row"] == 0
+    assert facts["blocking_in_main"] == 1 and facts["blocking_beside_main"] == 1
+    assert facts["blocking_fixed"] == 1 and facts["blocking_covering_the_window"] == 1
+    assert facts["blocking_with_a_field"] == 1 and facts["blocking_with_a_button"] == 1
+    assert facts["blocking_with_a_link"] == 1 and facts["blocking_unnamed"] == 1
+    assert facts["blocking_modal"] == 0 and facts["blocking_alert"] == 0
+    assert all(type(v) is int for v in facts.values())
+    assert page.evaluate("window.reads") == 0
+
+
+def test_the_dialog_counts_are_empty_off_the_site(open_page):
+    page = open_page(Served(page_html(row("one"))))
+    counted = site.dialog_facts(page)
+    assert counted["dialogs"] == 1 and counted["blocking"] == 0
+    page.goto("about:blank")
+    assert site.dialog_facts(page) == {}
+
+
 def test_diagnose_reads_nothing_of_a_page_showing_a_dialog(browser, tmp_path, monkeypatch, asked):
     dialog = '<div role="dialog" data-dialog-trap><p>Zahl 47</p></div>'
     context = browser.new_context()

@@ -54,6 +54,28 @@ All notable changes to PaperPull are recorded here. Versioning follows
   (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were
   refused before, and the run stopped.
 
+- **AOK's failure file says what the Postfach held when a run heard no list (#303, thanks @OberstK).**
+  On 0.79.0 a run stopped with no list call heard, on a page of two links
+  and a few words, while Diagnose a minute earlier had read the list. The
+  file could not say what that page was. It now keeps how the page's own load
+  was answered, as ok, redirect, client error, server error or not seen, and
+  counts of what the page held, such as scripts, stylesheets, headings and
+  whether a dialog shows, with no text from the page. When a list call is
+  refused for a parameter this app cannot explain, the file also names that
+  parameter if it is on a fixed list of names, with the kind of its value and
+  never the value. No fix is made yet, since the cause is not clear from the
+  files. @OberstK, please run it again and attach the new failure file.
+
+- **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**
+  On 0.79.0 a run stopped on a dialog although the PostBox's 11 rows were
+  showing, and the file could not say which dialog it was. It now keeps counts
+  of the dialogs on the page and how the ones that are no row's own menu
+  are laid out, such as inside the main part of the page or beside it, fixed
+  in place, covering the window, and holding a field, a button or a link.
+  It keeps no word of a dialog and presses nothing in it. No fix is made yet,
+  since an unknown dialog is never answered. @OberstK, please run it again
+  and attach the new failure file.
+
 ## [0.80.0] - 2026-12-17
 
 CHECK24 becomes an app that lists and downloads documents, ready for its first

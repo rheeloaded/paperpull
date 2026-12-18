@@ -461,6 +461,70 @@ def dialog_shown(page) -> bool:
     except Exception:
         return True
 
+# What the dialogs a stop is about look like, as counts and no word of them
+# (#259). A tester's PostBox showed its rows and a dialog that was no row's
+# own panel, and the failure file could not say which kind it was. Nothing is
+# read of a dialog but its attributes and where it is laid out, never its
+# words or what is in its fields, and nothing is pressed.
+_DIALOG_FACTS_JS = r"""(sel) => {
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    && getComputedStyle(el).visibility !== 'hidden';
+  const all = Array.from(document.body.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], dialog[open]'));
+  const none = {dialogs: all.length, dialogs_shown: 0, blocking: 0, blocking_in_a_row: 0,
+    blocking_in_header: 0, blocking_in_main: 0, blocking_beside_main: 0, blocking_alert: 0,
+    blocking_modal: 0, blocking_fixed: 0, blocking_covering_the_window: 0,
+    blocking_with_a_field: 0, blocking_with_a_button: 0, blocking_with_a_link: 0,
+    blocking_unnamed: 0};
+  const out = Object.assign({}, none);
+  const area = window.innerWidth * window.innerHeight;
+  for (const d of all) {
+    if (!shown(d)) continue;
+    out.dialogs_shown += 1;
+    const row = d.closest(sel);
+    const ids = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    const own = !!row && d.getAttribute('role') === 'dialog' && d.tagName !== 'DIALOG'
+      && Array.from(row.querySelectorAll(%r)).some(b => b.id && ids.includes(b.id));
+    if (own) continue;
+    out.blocking += 1;
+    const box = d.getBoundingClientRect();
+    const modal = d.getAttribute('aria-modal') === 'true' || (d.tagName === 'DIALOG' && d.matches(':modal'));
+    const add = (name, yes) => { if (yes) out[name] += 1; };
+    add('blocking_in_a_row', !!row);
+    add('blocking_in_header', !!d.closest('header, nav'));
+    add('blocking_in_main', !!d.closest('main'));
+    add('blocking_beside_main', !d.closest('main'));
+    add('blocking_alert', d.getAttribute('role') === 'alertdialog');
+    add('blocking_modal', modal);
+    add('blocking_fixed', getComputedStyle(d).position === 'fixed');
+    add('blocking_covering_the_window', area > 0 && box.width * box.height >= area / 2);
+    add('blocking_with_a_field', !!d.querySelector('input, select, textarea'));
+    add('blocking_with_a_button', !!d.querySelector('button, [role="button"]'));
+    add('blocking_with_a_link', !!d.querySelector('a[href]'));
+    add('blocking_unnamed', !d.getAttribute('aria-label') && !d.getAttribute('aria-labelledby'));
+  }
+  return out;
+}""" % ROW_MENU
+
+
+def dialog_facts(page) -> dict:
+    """Counts of the dialogs on the page and how the ones that are no row's
+    own panel are laid out, and nothing else of them. Empty when the page
+    cannot say, and when the tab is not on comdirect's site before the
+    count, after it, or moved during it."""
+    try:
+        before = page.url or ""
+        if not is_safe_url(before):
+            return {}
+        got = page.evaluate(_DIALOG_FACTS_JS, ROWS)
+        after = page.url or ""
+        if after != before or not is_safe_url(after):
+            return {}
+        return {str(k): int(v) for k, v in got.items()}
+    except Exception:
+        return {}
+
+
 DATE = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4})$")
 
 # Every row the selector finds, in its order, with what this app reads of
@@ -997,7 +1061,8 @@ def list_documents(page) -> List[dict]:
     if seen.get("dialog"):
         # Nothing in it is read. A sign-in or a code asked again shows as one.
         raise ListStopped("comdirect shows a dialog over the PostBox. Answer or close it "
-                          "yourself, then run again.", guard="dialog_shown")
+                          "yourself, then run again.", guard="dialog_shown",
+                          facts=dialog_facts(page))
     rows = seen["rows"]
     if not rows:
         raise ListStopped("No comdirect PostBox rows were found on the open page.",

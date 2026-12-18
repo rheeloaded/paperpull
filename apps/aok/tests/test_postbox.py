@@ -107,13 +107,14 @@ class Session:
 
     def __init__(self):
         self.sent = []
+        self.handlers = {}
 
     def send(self, name, params=None):
         self.sent.append((name, params))
         return {"frameTree": {"frame": {"id": "main"}}}
 
     def on(self, name, handler):
-        pass
+        self.handlers[name] = handler
 
     def detach(self):
         self.sent.append(("detach", None))
@@ -124,13 +125,17 @@ class Page:
     through the listener the app put on it."""
 
     def __init__(self, url=PAGE_URL, answers=(), served=None, dialog=False, after=None,
-                 password=0, idle=True):
+                 password=0, idle=True, status=None, counts=None):
         self.url, self.answers, self.dialog, self.after = url, list(answers), dialog, after
         self.password, self.idle = password, idle
+        # The status the page's own load is answered with, and what the page
+        # holds when counted after it.
+        self.status, self.counts = status, counts
         self.listeners, self.asked = [], []
+        self.session = Session()
         self.context = type("Context", (), {})()
         self.context.request = Request(served or {})
-        self.context.new_cdp_session = lambda page: Session()
+        self.context.new_cdp_session = lambda page: self.session
 
     def on(self, name, handler):
         self.listeners.append((name, handler))
@@ -143,6 +148,9 @@ class Page:
 
     def reload(self, **kw):
         self.asked.append(("reload", kw.get("wait_until")))
+        if self.status is not None:
+            self.session.handlers["Fetch.requestPaused"](
+                {"requestId": "r", "frameId": "main", "responseStatusCode": self.status})
         for response in self.answers:
             for name, handler in self.listeners:
                 if name == "response":
@@ -158,6 +166,8 @@ class Page:
         pass
 
     def evaluate(self, js, *a):
+        if js is site._AFTER_RELOAD_JS and self.counts is not None:
+            return self.counts
         return self.dialog
 
     def locator(self, selector):
@@ -303,6 +313,45 @@ def test_a_list_nobody_heard_stops_and_so_do_two_different_ones():
     # Two replies that carry the same entries are one list.
     twin = Resp(LIST_URL + "&sort=createdAt", listing())
     assert site.list_documents(Page(answers=[served_list(), twin])) == []
+
+
+@pytest.mark.parametrize("status, word", [
+    (200, "ok"), (403, "client_error"), (404, "client_error"),
+    (503, "server_error"), (None, "not_seen")])
+def test_a_load_that_heard_no_list_says_what_it_was_answered_with_and_holds(status, word):
+    # The failure a tester sent on 0.79.0 (#303): the tab was still at the
+    # Postfach's address and no list call came, on a page of two links.
+    counts = {"scripts": 0, "scripts_with_an_address": 0, "stylesheets": 1, "images": 0,
+              "headings": 1, "forms": 0, "frames": 0, "body_children": 3,
+              "title_has_words": True, "noscript_notice": False}
+    page = Page(answers=[], status=status, counts=counts)
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "list_not_found"
+    facts = site.shape_facts()
+    assert facts["list_answers"] == 0 and facts["reload_answer"] == {word: True}
+    held = facts["after_reload"]
+    assert held["dialog_shown"] is False and held["stylesheets"] == 1
+    assert held["title_has_words"] is True and held["scripts"] == 0
+    assert all(isinstance(v, (bool, int)) for v in held.values())
+
+
+def test_a_page_that_cannot_be_counted_after_the_load_still_stops_as_before():
+    page = Page(answers=[], counts=None)
+    stops(page, "list_not_found")
+    assert site.shape_facts()["after_reload"] == {"dialog_shown": False}
+
+
+def test_an_unexplained_query_names_only_what_is_on_the_fixed_list():
+    url = ("https://api.aok.de/in-and-outbox/postbox-entries?page=0&size=10&"
+           "filter=anything&Zk9x=secret&sort=createdAt,desc&type=7&pageNumber=2")
+    page = Page(answers=[Resp(url, listing())])
+    stops(page, "list_query_unknown")
+    facts = site.shape_facts()
+    assert facts["query_params"] == 7 and facts["query_unexplained"] == 4
+    assert facts["query_unexplained_by_name"] == {"filter": "word", "type": "number",
+                                                  "pagenumber": "number"}
+    assert "secret" not in repr(facts) and "Zk9x" not in repr(facts)
 
 
 def test_calls_that_are_not_the_list_are_not_heard():
