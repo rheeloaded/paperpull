@@ -106,7 +106,7 @@ read at the bank.
 ## Running it
 
 1. `paperpull santanderus login`. Sign in yourself and leave the window
-   open. It uses port 9343.
+   open. It uses port 9346.
 2. `paperpull santanderus discover` lists what it found and downloads
    nothing.
 3. `paperpull santanderus pilot --max-docs 1` saves the newest one. Open it
