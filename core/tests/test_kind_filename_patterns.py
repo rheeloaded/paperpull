@@ -105,6 +105,11 @@ def test_fixed_folders_are_still_refused_for_normal_patterns():
     ("../{date}", "cannot be used"),
     ("./{date}", "cannot be used"),
     ("CON/{date}", "cannot be used"),
+    ("COM1/{date}", "cannot be used"),
+    ("LPT¹/{date}", "cannot be used"),
+    ("NUL.txt/{date}", "cannot be used"),
+    ("Tax\u202eDocs/{date}", "cannot be used"),
+    ("T" * (storage.FOLDER_MAX + 1) + "/{date}", "cannot be used"),
     ("Tax:Docs/{date}", "cannot be used"),
     (".hidden/{date}", "cannot be used"),
     ("[Tax Documents]/{date}", "optional section with no field"),
@@ -124,6 +129,45 @@ def test_fixed_folder_is_refused_when_kind_folders_is_true(tmp_path):
     assert "kind_folders" in msg
     assert "twice" in msg
     assert naming.kind_filename_patterns() == {}
+
+
+def test_fixed_folder_is_refused_when_kind_folders_is_omitted(tmp_path):
+    """kind_folders defaults to true, so omitting it still refuses fixed folders."""
+    out = tmp_path / "out"
+    docs = tmp_path / "docs"
+    out.mkdir()
+    docs.mkdir()
+    cfg_path = out / "config.json"
+    cfg_path.write_text(json.dumps({
+        "output_dir": str(out),
+        "documents_dir": str(docs),
+        "filename_pattern_statements": YEARLY,
+        "kind_filename_patterns": {"Tax Document": FLAT_TAX},
+    }), encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        storage.load_config(cfg_path)
+    assert "kind_folders" in str(stopped.value)
+    assert naming.kind_filename_patterns() == {}
+
+
+def test_one_bad_entry_refuses_the_whole_map(tmp_path):
+    """A map with one valid entry and one invalid entry is refused whole."""
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(tmp_path, {
+            "Tax Document": FLAT_TAX,
+            "Letter": "Letters/{date} {unknown}",
+        }, kind_folders=False)
+    assert "Entry 2 of kind_filename_patterns" in str(stopped.value)
+    assert naming.kind_filename_patterns() == {}
+
+
+def test_filename_pattern_tax_is_not_a_setting(tmp_path):
+    """Only kind_filename_patterns overrides by kind; filename_pattern_tax is ignored."""
+    _load_cfg(tmp_path, None, filename_pattern_tax=FLAT_TAX)
+    tax = storage.build_pdf_filename(
+        "2025-01-31", "1099-INT", "", record={"category": "Tax Document"},
+    )
+    assert tax == "2025-01-31 Tax Document.pdf" and folder_of(tax) == "2025"
 
 
 def test_non_fixed_per_kind_pattern_is_allowed_when_kind_folders_is_true(tmp_path):
@@ -216,7 +260,7 @@ def test_kind_filename_patterns_matches_any_kind_case_insensitively(tmp_path):
 
 
 def test_unmapped_kinds_keep_existing_pattern_fallback_order(tmp_path):
-    # filename_pattern wins over filename_pattern_statements for unmapped kinds.
+    # 1. filename_pattern wins over filename_pattern_statements for unmapped kinds.
     _load_cfg(
         tmp_path,
         {"Tax Document": FLAT_TAX},
@@ -231,6 +275,25 @@ def test_unmapped_kinds_keep_existing_pattern_fallback_order(tmp_path):
     )
     assert stmt == "2025-01-31 Testco Statement.pdf" and folder_of(stmt) == "2025"
     assert tax == "2025-01-31 Tax Document.pdf" and folder_of(tax) == "Tax Documents"
+
+    # 2. Without filename_pattern, filename_pattern_statements is used.
+    _load_cfg(tmp_path, {"Tax Document": FLAT_TAX}, filename_pattern_statements=YEARLY)
+    stmt = storage.build_pdf_filename(
+        "2025-01-31", "Monthly Statement", "", record={"category": "Statement"},
+    )
+    assert stmt == "2025-01-31 Statement.pdf" and folder_of(stmt) == "2025"
+
+    # 3. With neither set (under kind_folders=True), the built-in default is used.
+    _load_cfg(
+        tmp_path,
+        {"Tax Document": "{date:yyyy-mm-dd} {summary}"},
+        kind_folders=True,
+        filename_pattern_statements="",
+    )
+    stmt = storage.build_pdf_filename(
+        "2025-01-31", "Monthly Statement", "", record={"category": "Statement"},
+    )
+    assert stmt == "2025-01-31 Testco Monthly Statement.pdf" and folder_of(stmt) == ""
 
 
 def test_kind_filename_patterns_works_with_kind_aliases(tmp_path):
@@ -427,4 +490,69 @@ def test_rename_never_overwrites_an_existing_file_in_target_folder(tmp_path):
     # The pre-existing file is untouched.
     assert existing_file.read_bytes() == b"%PDF-1.4\n%% someone-elses-file\n"
     # Our tax document and its ledgers still agree and hold our bytes.
+    app.assert_ledgers_match()
+
+
+def test_rename_keeps_preexisting_empty_year_and_finder_icon_folders(tmp_path):
+    """Only folders emptied by the rename itself are removed; a pre-existing
+    empty folder and a folder holding a Finder Icon\\r file are left alone."""
+    app = _FlatBrokerage(tmp_path)
+    # 2021/ was already empty before rename ran -> must NOT be removed.
+    preexisting_empty = app.docs / "2021"
+    preexisting_empty.mkdir()
+    # 2023/ holds only a tax doc -> removed when rename empties it.
+    app.saved("tax-2023", "2023-02-15", "Tax Document", "1099-DIV")
+    # 2022/ holds a tax doc + Finder Icon\r (on POSIX where \r is valid in names).
+    icon_file = None
+    if sys.platform != "win32":
+        tax_2022 = app.saved("tax-2022", "2022-02-15", "Tax Document", "1099-DIV")
+        icon_file = tax_2022.parent / "Icon\r"
+        icon_file.write_bytes(b"finder-icon")
+
+    # Include an unused kind in the map to verify it does not block rename.
+    app.set_kind_patterns({
+        "Tax Document": FLAT_TAX,
+        "Unused Future Kind": "Future/{date:yyyy-mm-dd} {summary}",
+    })
+
+    code, said = app.rename(apply_changes=True)
+    assert code == 0, said
+    app.assert_ledgers_match()
+    assert preexisting_empty.is_dir(), "a folder already empty before rename stays"
+    assert not (app.docs / "2023").exists(), "a folder emptied by rename goes"
+    if icon_file is not None:
+        assert (app.docs / "2022").is_dir()
+        assert icon_file.read_bytes() == b"finder-icon"
+
+
+def test_rename_rolls_back_tax_move_when_index_cannot_be_written(tmp_path, monkeypatch):
+    """A file moves only when its record and the index move with it."""
+    app = _FlatBrokerage(tmp_path)
+    app.saved("tax-2023", "2023-02-15", "Tax Document", "1099-DIV")
+    app.saved("letter-2023", "2023-03-01", "Letter", "Account Notice")
+    before = app.pdfs()
+
+    app.set_kind_patterns({
+        "Tax Document": FLAT_TAX,
+        "Letter": FLAT_LETTER,
+    })
+
+    real = storage.atomic_write_text
+
+    def refuse(path, text, encoding="utf-8", **how):
+        if Path(path).name == INDEX:
+            raise PermissionError("%s stayed locked." % path)
+        return real(path, text, encoding, **how)
+
+    monkeypatch.setattr(storage, "atomic_write_text", refuse)
+    monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
+    monkeypatch.setattr(storage, "free_to_write", lambda *_a, **_kw: True)
+    monkeypatch.setattr(renaming, "free_to_write", lambda *_a, **_kw: True)
+
+    code, said = app.rename(apply_changes=True)
+    assert code == 1, said
+    assert "every file was put back under the name it had" in said, said
+    assert app.pdfs() == before
+    assert not (app.docs / "Letters").exists(), "a new folder made for nothing goes"
+    monkeypatch.setattr(storage, "atomic_write_text", real)
     app.assert_ledgers_match()
