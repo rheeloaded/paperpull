@@ -9,7 +9,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
-PayPal's business statement list reads a date range written with a two digit year, such as 10/31/26 - 11/30/26, so those statements are no longer refused as an unread period. Thanks to @jpfieber for the report in #368.
+### Fixed
+
+- **PayPal reads a business statement's dates written with a two-digit year**
+  (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were
+  refused before, and the run stopped.
 
 ## [0.80.0] - 2026-12-17
 
