@@ -11,6 +11,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Progressive, Office Depot and Sam's Club, first shells for a tester (#369,
+  #370, #371, thanks @JaymeCurtiss).** Add one from the panel, sign in with
+  Open sign-in window, and press Record steps (More, then Get help) for one
+  trip to a document, which is what the real app is built from later. Each
+  one only opens the provider's own site, presses nothing and lists or
+  downloads nothing yet.
 - **Santander Bank in the United States (#354, #353, thanks @ae-17).** A new
   app, `santanderus`, for mortgage statements and tax forms and for checking
   and savings statements, contributed by @ae-17 and run in full on their own
@@ -30,6 +36,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   signed out when the checking and savings page was opened after about a
   minute and a half of mortgage downloads, and the other order was not.
   The `santander` app is still the German card.
+
+### Fixed
+
+- **PayPal reads a business statement's dates written with a two-digit year**
+  (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were
+  refused before, and the run stopped.
 
 ## [0.80.0] - 2026-12-17
 
@@ -57,11 +69,13 @@ updates from the panel.
   ISIN, does not name only another on its first five pages. What cannot be
   read is counted, and the run then says it did not read the whole list. A
   later run asks only about transactions that are new, changed, pending, under
-  30 days old or whose PDFs have not been saved. Built from @MelleD's
-  recordings and notes and untested on a real account. @MelleD, would you turn
-  it on, open Transaktionen, run Try the newest few first, and tell us whether
-  the PDFs are the right ones? Please attach the failure file if one is
-  written.
+  30 days old or whose PDFs have not been saved. On @MelleD's account a first
+  version read the list and found the documents, but refused them all for the
+  form of their address, and took the whole list for part of one. Both are
+  corrected from what @MelleD sent, and no document has been saved on a real
+  account yet. @MelleD, would you turn it on, open Transaktionen, run Try the
+  newest few first, and tell us whether the PDFs are the right ones? Please
+  attach the failure file if one is written.
 - **CHECK24, each contract's documents (#290, thanks @OberstK for the
   recording and @GiuseppeGroth for the request).** The first shell is now an
   app that lists and downloads the documents of the contracts in the

@@ -550,6 +550,8 @@ def test_an_answer_not_bound_to_what_was_asked_saves_nothing_of_it(home, ident):
     ("http://de.scalable.capital/broker/api/download/x.pdf?id=D-0007", "address_other_host"),
     ("/broker/api/orders/x.pdf?id=D-0007", "address_other_path"),
     ("/broker/api/download/%2e%2e/orders?id=D-0007", "address_other_path"),
+    ("../broker/api/download", "address_without_id"),
+    ("../broker/api/download?id=", "address_without_id"),
     ("", "address_missing")])
 def test_an_address_off_the_download_path_is_never_asked_for(home, url, word):
     home.box.trades[0]["docs"] = [("D-0007", LABEL, url)]
@@ -558,6 +560,25 @@ def test_an_address_off_the_download_path_is_never_asked_for(home, url, word):
     assert "D-0007" not in home.filed() and len(home.filed()) == 5
     assert isinstance(stop, ListNotRead) and '"%s": 1' % word in home.failure()
     assert all("orders" not in p and h == "de.scalable.capital" for m, h, p, o in home.box.requests)
+
+
+@pytest.mark.parametrize("tab", ["/broker/transactions?portfolioId=x", "/broker/transactions/"])
+def test_the_address_melled_read_is_taken(tab):
+    here = "https://de.scalable.capital" + tab
+    assert site.download_path("./api/download?id=u1uXXXX", here) == (
+        "/broker/api/download?id=u1uXXXX", "")
+    assert site.download_path("../api/download/a.pdf?id=1", "https://de.scalable.capital/broker/transactions/") == (
+        "/broker/api/download/a.pdf?id=1", "")
+    assert site.download_path("./api/downloads?id=1", here) == ("", "other_path")
+    if not tab.endswith("/"):
+        assert site.download_path("../api/download?id=1", here) == ("", "other_path")
+
+
+def test_documents_with_no_file_name_in_their_address_are_saved(home):
+    for t in home.box.trades:
+        t["docs"] = [(d[0], d[1], "../broker/api/download?id=%s" % d[0]) for d in t["docs"]]
+    home.show()
+    assert home.run_all()[0] == 0 and home.filed() == ALL
 
 
 def test_a_file_name_with_a_space_or_an_umlaut_in_its_address_is_taken():
@@ -583,6 +604,53 @@ def test_a_list_that_does_not_number_its_total_is_not_whole(home, total):
     stop, said = home.stops("--all", "--yes")
     assert isinstance(stop, ListNotRead) and home.filed() == ALL
     assert not home.listed_whole() and "The list itself was not whole" in said
+
+
+def test_a_total_of_each_page_alone_is_whole_too(home):
+    """MelleD's list says 50 for each page of 50 and fewer on the last."""
+    home.box.change_list = lambda item, v: dict(item, total=len(item["transactions"]))
+    home.show()
+    assert home.run_all()[0] == 0 and home.filed() == ALL
+    assert home.listed_whole()
+
+
+def test_a_page_that_is_short_of_its_own_total_is_not_whole(home):
+    def short(item, v):
+        total = len(item["transactions"])
+        if v["input"].get("cursor") == "3":
+            item["transactions"] = item["transactions"][:-1]
+        return dict(item, total=total)
+    home.box.change_list = short
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead) and not home.listed_whole()
+
+
+@pytest.mark.parametrize("how", ["one row", "the whole page"])
+def test_a_row_on_two_pages_leaves_such_a_list_not_whole(home, how):
+    """It may have pushed another row off its page, which nothing counts."""
+    def shifted(item, v):
+        if how == "the whole page" and v["input"].get("cursor"):
+            return dict(item, transactions=last, total=3, cursor=None)
+        if v["input"].get("cursor") == "3":
+            item["transactions"][0] = last[0]
+        last[:] = item["transactions"][0 if how == "the whole page" else -1:]
+        return dict(item, total=len(item["transactions"]))
+    last = []
+    home.box.change_list = shifted
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert isinstance(stop, ListNotRead) and not home.listed_whole()
+
+
+def test_an_address_of_another_path_gives_its_folders_and_nothing_of_the_file(home):
+    home.box.trades[0]["docs"] = [("D-0007", LABEL, "/broker/api/files/Kauf-Geheimfonds.pdf?id=D-0007")]
+    home.show()
+    home.stops("--all", "--yes")
+    said = home.failure()
+    folders = json.loads(said)["extra"]["details"]["address_path"]
+    assert folders == ["other", "api", "files", "other"]
+    home.nothing_private(said, ["Geheimfonds", "D-0007", "Kauf"])
 
 
 @pytest.mark.parametrize("asked", [{"type": ["BUY"]}, {"status": ["SETTLED"]}, {"searchTerm": "x"},

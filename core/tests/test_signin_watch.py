@@ -146,8 +146,11 @@ def test_a_provider_with_no_way_to_tell_has_no_plan():
 # names, which shows a sign-in or the person's contracts alike (#290).
 # AOK's opens at Meine AOK's root, the only address its request names, which
 # shows a sign-in or the person's overview alike (#303).
+# The Progressive, Office Depot and Sam's Club shells open the site's own
+# front page, the only address their requests name, so they name no page to
+# tell a sign-in by until a recording shows where it is drawn (#369, #370, #371).
 CANNOT_TELL = {"aok", "applecard", "bofa", "check24", "cibc", "cloudflare", "fairfaxwater", "mypay", "paylocity",
-               "raisin", "republicservices", "ukg"}
+               "officedepot", "progressive", "raisin", "republicservices", "samsclub", "ukg"}
 # What each provider's own documents address reads as, of the ones with one,
 # when it is not an account page.
 DOCUMENTS_NOT_AN_ACCOUNT_PAGE = {"ibkr", "simmons"}
@@ -249,7 +252,7 @@ def test_the_first_shells_here_say_nothing_to_watch(providers, monkeypatch, caps
     """Every app whose site says it is not mapped yet, through announce
     itself with that app's own site the one imported."""
     shells = sorted(n for n, s in providers.items() if getattr(s, "NOT_MAPPED", ""))
-    assert {"cibc", "mbna"} <= set(shells)
+    assert {"cibc", "mbna", "officedepot", "progressive", "samsclub"} <= set(shells)
     monkeypatch.setenv("PAPERPULL_RUN_MARK", "ab" * 16)
     for name in shells:
         site = providers[name]
@@ -269,7 +272,8 @@ def test_every_first_shell_is_one_the_panel_knows(providers):
     assert sorted(cards) == sorted(providers)
     shells = {n for n, s in providers.items() if getattr(s, "NOT_MAPPED", "")}
     marked = {slug for slug, card in cards.items() if card.get("shell") is True}
-    assert {"cibc", "mbna"} <= shells and marked == shells
+    assert {"cibc", "mbna", "officedepot", "progressive", "samsclub"} <= shells
+    assert marked == shells
     assert all(card.get("shell", False) in (True, False) for card in cards.values())
     assert all(cards[slug].get("tested", True) is False for slug in marked)
 

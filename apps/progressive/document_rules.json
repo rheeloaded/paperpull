@@ -1,0 +1,45 @@
+{
+  "_comment": "Editable rules mapping Progressive document titles to filename summaries. Case-insensitive regexes matched against the title, checked in order: tax, then insurance, then statement. An insurer's claims, policy documents, ID cards and letters. Repair once the app is built from a recording of a real documents page (#369).",
+  "tax_rules": [],
+  "insurance_rules": [
+    {
+      "pattern": "id\\s+cards?|insurance\\s+cards?|proof\\s+of\\s+insurance",
+      "summary": "Insurance ID Card"
+    },
+    {
+      "pattern": "declarations?|dec\\s+page",
+      "summary": "Declarations Page"
+    },
+    {
+      "pattern": "claims?",
+      "summary": "Claim Document"
+    },
+    {
+      "pattern": "renewal",
+      "summary": "Renewal Notice"
+    },
+    {
+      "pattern": "policy\\s+(document|packet|contract|jacket)|\\bpolicy\\b",
+      "summary": "Policy Document"
+    },
+    {
+      "pattern": "endorsement|amendment",
+      "summary": "Policy Endorsement"
+    },
+    {
+      "pattern": "cancellation|non-?renewal|reinstatement",
+      "summary": "Policy Notice"
+    },
+    {
+      "pattern": "\\bletters?\\b|notice",
+      "summary": "Insurance Letter"
+    }
+  ],
+  "statement_rules": [],
+  "skip_patterns": [
+    "privacy\\s+(notice|policy)",
+    "terms\\s+(of\\s+service|and\\s+conditions)",
+    "marketing",
+    "\\boffers?\\b"
+  ]
+}

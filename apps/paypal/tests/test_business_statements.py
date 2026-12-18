@@ -755,3 +755,64 @@ def test_the_business_diagnose_keeps_no_word_off_the_list(business, tmp_path, mo
     assert links[0]["path"].startswith("/reports/apis/")
     assert fake.pressed == [] and fake.flags == []
     assert fake.nothing_got_past_the_router()
+
+
+# -- a duration written with a two digit year (#368) --------------------------
+
+SHORT_YEAR = [
+    # (id, written duration, the table's own words, statement text, file name)
+    ("1", "10/31/26 - 11/30/26 Until 5:59 PM", "10/31/26 - 11/30/26\nUntil 5:59 PM",
+     B.statement("10/31/2026", "11/30/2026", "10/30/2026",
+                 (("11/03/2026", "Payment received"), ("11/17/2026", "Fee")), "12/25/2026",
+                 kind="Custom account statement"),
+     "2026-11-30 PayPal Statement.pdf"),
+    ("2", "9/1/26 - 9/30/26", "9/1/26 - 9/30/26",
+     B.statement("09/01/2026", "09/30/2026", "08/31/2026",
+                 (("09/03/2026", "Payment received"), ("09/17/2026", "Fee")), "10/25/2026"),
+     "2026-09-30 PayPal Monthly Statement.pdf"),
+    ("3", "8/31/26 - 9/30/26\nUntil 6:59 PM", "8/31/26 - 9/30/26\nUntil 6:59 PM",
+     B.statement("08/31/2026", "09/30/2026", "08/30/2026",
+                 (("09/05/2026", "Payment received"), ("09/20/2026", "Fee")), "10/25/2026",
+                 kind="Custom account statement"),
+     "2026-09-30 PayPal Statement.pdf"),
+]
+
+
+def _short_year_list(fake, which):
+    fake.pages = [[B.row(B.ACCOUNT_ID + i, written, created="2026-12-01T10:15:00Z")
+                   for i, written, _t, _p, _n in which]]
+    fake.shown = {B.ACCOUNT_ID + i: B.shown(table, "Dec 1, 2026", "PDF", "Ready", "download")
+                  for i, _w, table, _p, _n in which}
+    fake.served = {B.ACCOUNT_ID + i: pdf for i, _w, _t, pdf, _n in which}
+
+
+def test_a_list_writing_its_days_with_a_two_digit_year_is_saved(
+        business, tmp_path, monkeypatch, capsys):
+    """A tester's business account wrote its Date range as 10/31/26 -
+    11/30/26 with a second line "Until 5:59 PM", and every such row was
+    refused as an unread period, so nothing was saved (#368)."""
+    fake, context = business
+    _short_year_list(fake, SHORT_YEAR[:2])
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
+    assert B.statements(tmp_path) == {name: pdf for *_x, pdf, name in SHORT_YEAR[:2]}, said
+    assert sorted(fake.pressed) == sorted(B.ACCOUNT_ID + i for i, *_r in SHORT_YEAR[:2])
+    assert fake.flags == []
+    assert result and result["new_files"] == 2 and not result["stopped"], said
+    assert not result["manual_review"] and not result["wrong_document"]
+    assert not result["failed"] and "unread" not in said
+
+
+def test_two_statements_ending_the_same_day_with_a_two_digit_year_lose_neither(
+        business, tmp_path, monkeypatch, capsys):
+    """The tester's on-demand 9/1/26 - 9/30/26 and scheduled 8/31/26 - 9/30/26
+    end on the same day. The September statement names 8/31, the other's
+    first day, as plainly as its own, so it waits in Manual Review as the
+    same case does with four digit years. Both are kept and neither is
+    filed as the other."""
+    fake, context = business
+    _short_year_list(fake, SHORT_YEAR[1:])
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
+    assert B.statements(tmp_path) == {SHORT_YEAR[2][4]: SHORT_YEAR[2][3]}, said
+    held = list(B.statements(tmp_path, "Manual Review").values())
+    assert held == [SHORT_YEAR[1][3]], said
+    assert result["manual_review"] == 1 and not result["wrong_document"]

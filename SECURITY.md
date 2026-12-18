@@ -209,9 +209,10 @@ The `.gitignore` already blocks all of the following. Do not override it.
     client gives its name and version. Every other header is left out. A
     text that is not one query under one of those two names is never sent,
     so no mutation can be. Each answer must name the account, the portfolio
-    and the transaction it was asked for. A document is asked for only under
-    `/broker/api/download/` on the tab's own host, with no redirect
-    followed. The headers' values stay in memory for the run, go to the
+    and the transaction it was asked for. A document is asked for only
+    at `/broker/api/download` with an id, or under it, on the tab's own host,
+    and one redirect is followed, only to another such address with the same id.
+    The headers' values stay in memory for the run, go to the
     tab's own host alone, and are never written or logged. A failure file
     says which of the five were there and how many others, and nothing of
     what they held. Every question and every confirmation's file is given up
@@ -265,9 +266,9 @@ The `.gitignore` already blocks all of the following. Do not override it.
     American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
-    NetBenefits, NW Natural, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
-    Raisin, Renault Bank direkt,
-    Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
+    NetBenefits, NW Natural, Office Depot, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
+    Progressive, Raisin, Renault Bank direkt,
+    Sam's Club, Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
     Verizon Mobile and Ziply Fiber) open the provider's
     pages by their address and read them, or ask for the same lists and
     files the provider's own page asks for, from inside the signed-in page or
