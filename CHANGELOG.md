@@ -28,11 +28,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   leave that page out. That part has not been seen on a real account. A run
   takes checking and savings first and the mortgage last, since a tester was
   signed out when the checking and savings page was opened after about a
-  minute and a half of mortgage downloads, and the other order was not. A
-  Resume that saves what a stopped run left, without reading the list again,
-  now says that the documents left are all saved and that a run that reads
-  the list will confirm it, where it said only that the list was not read to
-  its end. The `santander` app is still the German card.
+  minute and a half of mortgage downloads, and the other order was not.
+  The `santander` app is still the German card.
 
 ## [0.80.0] - 2026-12-17
 
