@@ -92,6 +92,7 @@ _ACCOUNT_ALIASES: dict = {}
 # stops a second download stay as they were, and Rename moves each file
 # to its new name.
 KIND_ALIASES_KEY = "kind_aliases"
+KIND_FILENAME_PATTERNS_KEY = "kind_filename_patterns"
 
 # The "(1 of 3)" that marks one file of several for a document. Rename reads
 # it back from a file name (renaming._part_of), so a name of the person's own
@@ -99,6 +100,7 @@ KIND_ALIASES_KEY = "kind_aliases"
 # part and add another.
 PART_MARKER = re.compile(r"\((\d+) of (\d+)\)", re.IGNORECASE)
 _KIND_ALIASES: dict = {}
+_KIND_FILENAME_PATTERNS: dict = {}
 KIND_NAMES_CLASH = "files of the two kinds could not be told apart"
 # Every name Windows keeps for a device, which an alias may not be, with or
 # without an ending (read_account_aliases).
@@ -589,6 +591,79 @@ def read_kind_aliases(raw) -> tuple:
         place[kind] = n
         taken[folded] = kind
     return aliases, 0, ""
+
+
+def set_kind_filename_patterns(patterns) -> None:
+    """The per-kind file naming patterns for this run (#340), as
+    read_kind_filename_patterns took them, {} for none. load_config sets
+    them for every config it reads."""
+    global _KIND_FILENAME_PATTERNS
+    _KIND_FILENAME_PATTERNS = dict(patterns or {})
+
+
+def kind_filename_patterns() -> dict:
+    """The per-kind file naming patterns this run uses."""
+    return dict(_KIND_FILENAME_PATTERNS)
+
+
+def kind_filename_pattern_of(kind: str, patterns: Optional[dict] = None) -> str:
+    """The pattern `kind_filename_patterns` gives `kind`, compared without
+    case and around spaces, or "" when the map does not name it."""
+    mapped = _KIND_FILENAME_PATTERNS if patterns is None else patterns
+    if not kind or not mapped:
+        return ""
+    return mapped.get(_kind_key(kind), "")
+
+
+def read_kind_filename_patterns(raw, *, allow_fixed_folders: bool = False) -> tuple:
+    """kind_filename_patterns as a config holds them, read for naming (#340).
+
+    Returns (patterns, entry, why) as read_kind_aliases does: `patterns`
+    maps each kind, compared without case and around spaces, to its file
+    naming pattern, and is {} for none and for a map that cannot be used;
+    `entry` is the 1-based place of the first entry that keeps the map from
+    being used, 0 for the map as a whole, and `why` says why.
+
+    Every entry has to be usable, or none is used. Fixed-text folders (such
+    as "Tax Documents/...") are allowed only when `allow_fixed_folders` is
+    true (i.e. kind_folders is false), and each fixed folder is held to the
+    same rules as an alias (_alias_problem). One kind named twice with two
+    different patterns is refused, as the pattern used would depend on the
+    map's order."""
+    if raw is None or raw == {}:
+        return {}, 0, ""
+    if not isinstance(raw, dict):
+        return {}, 0, "it is not a mapping of kinds to file naming patterns"
+    from .run_reporting import on_one_line
+    patterns: dict = {}
+    place: dict = {}
+    for n, (key, value) in enumerate(raw.items(), 1):
+        if not isinstance(key, str) or not on_one_line(key):
+            return {}, n, "its kind holds a line break or another control character"
+        kind = _kind_key(key)
+        if not kind:
+            return {}, n, "it names no kind"
+        if not isinstance(value, str):
+            return {}, n, "its pattern is not text"
+        if not on_one_line(value):
+            return {}, n, "its pattern holds a line break or another control character"
+        pat = value.strip()
+        problem = check(pat, allow_fixed_folders=allow_fixed_folders)
+        if problem:
+            if not allow_fixed_folders and check(pat, allow_fixed_folders=True) is None:
+                return {}, n, (
+                    "%s; with kind_folders on, files are already inside their kind's "
+                    "folder, so a fixed folder would nest them inside it twice" % problem
+                )
+            return {}, n, problem
+        if kind in patterns:
+            if patterns[kind] != pat:
+                return {}, n, ("it names the same kind as entry %d, with another pattern"
+                               % place[kind])
+            continue
+        patterns[kind] = pat
+        place[kind] = n
+    return patterns, 0, ""
 
 
 def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",
