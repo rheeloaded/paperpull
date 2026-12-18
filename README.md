@@ -1084,7 +1084,7 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 - ✅ All **one hundred twenty-three** apps pass their tests, the one hundred one that are
   supported, the seventeen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot and Sam's Club shells, 63,447 of them
+  Progressive, Office Depot and Sam's Club shells, 63,451 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

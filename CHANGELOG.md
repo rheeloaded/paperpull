@@ -20,6 +20,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Strike's annual transactions CSV from a European account is still turned
+  down, and its failure file now says why (#305, thanks @OberstK).** The
+  monthly CSV is accepted since 0.80.0, but the annual one has 11 columns
+  where the monthly one has 12, so its header is not yet known. It is still
+  refused, as any header that is not Strike's is. The failure file now names
+  which of Strike's own column names its first line holds and where, and at
+  which positions the other cells are, with no cell of the file told.
+
 - **PayPal reads a business statement's dates written with a two-digit year**
   (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were
   refused before, and the run stopped.

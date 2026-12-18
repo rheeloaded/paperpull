@@ -540,7 +540,8 @@ def csv_facts(data: bytes, why: str) -> dict:
     the first record is told, not even which cells match a column of
     Strike's, since a headerless export's first record is a transaction
     and a cell of it may read like one. The header's own words are asked
-    of the tester, whose export it is (#305)."""
+    of the tester, whose export it is (#305), unless the record looks like
+    a Strike header, which _header_facts tells by Strike's own words."""
     facts = {"check": _CSV_CHECKS.get(why, "other")}
     try:
         first = next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), None)
@@ -548,7 +549,25 @@ def csv_facts(data: bytes, why: str) -> dict:
         return facts
     if first is not None:
         facts["columns"] = len(first)
+        if facts["check"] == "header":
+            facts.update(_header_facts(first))
     return facts
+
+
+def _header_facts(first: list) -> dict:
+    """For a first record that has the look of a Strike header, which of
+    Strike's own column names it holds and where, and at which positions
+    there are cells that are none of them. Only words from CSV_HEADERS are
+    ever told, each one only when a cell is exactly it, and never a cell
+    that is not. A first record without both "Reference" and "Date & Time
+    (UTC)" is told nothing more, since a headerless export's first record
+    is a transaction (#305)."""
+    cells = [c.strip() for c in first]
+    if not {"Reference", "Date & Time (UTC)"} <= set(cells):
+        return {}
+    known = {name for header in CSV_HEADERS for name in header}
+    return {"known": [[c, i] for i, c in enumerate(cells) if c in known],
+            "unknown_at": [i for i, c in enumerate(cells) if c not in known]}
 
 
 # How far past each edge of its month (or year) a row's UTC time may fall.
