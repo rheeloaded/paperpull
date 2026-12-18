@@ -1375,3 +1375,34 @@ def test_a_shape_that_never_reached_the_control_says_it_was_cut():
     got = clean_structure(_shape({"tag": "body", "children": [
         {"tag": "div"}]}))
     assert got["truncated"] is True
+
+
+def test_a_stop_pressed_while_the_recording_starts_is_not_lost(tmp_path, monkeypatch):
+    """The panel's Stop writes .stop-recording, and it may be pressed before
+    start() has returned. Only a stop left by an earlier recording is
+    cleared, and that is done before starting."""
+    stop_file = tmp_path / ".stop-recording"
+    stop_file.write_text("old", encoding="utf-8")
+    page = FakePage()
+    page.url = "https://bank.example/documents"
+
+    class Site:
+        is_safe_url = staticmethod(safe)
+
+    real_start = Recorder.start
+    seen = {}
+
+    def start_then_stop(self):
+        seen["stale_cleared"] = not stop_file.exists()
+        real_start(self)
+        stop_file.write_text("stop", encoding="utf-8")
+
+    monkeypatch.setattr(Recorder, "start", start_then_stop)
+    monkeypatch.setattr(
+        recorder, "_wait_for_stop",
+        lambda page, stop, say: seen.update(waiting_with_stop=stop.exists()))
+    record_session(page, Site, tmp_path, provider="Testco", owner="",
+                   say=lambda *a: None)
+
+    assert seen["stale_cleared"]
+    assert seen["waiting_with_stop"]

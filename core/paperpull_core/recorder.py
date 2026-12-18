@@ -2114,6 +2114,13 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
             " written as its shape anyway, unless it is also an ordinary"
             " word, like Bill or May. Look for one when you read the file.")
         say("")
+    # A stop left from an earlier recording goes before this one starts, so a
+    # Stop pressed while it starts is still there when the wait begins.
+    stop_file = Path(diagnostics_dir) / ".stop-recording"
+    try:
+        stop_file.unlink()
+    except OSError:
+        pass
     # An app's own watch over the page's answers reads none of them meanwhile.
     api_census.pause(True)
     try:
@@ -2121,11 +2128,6 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
     except BaseException:
         api_census.pause(False)
         raise
-    stop_file = Path(diagnostics_dir) / ".stop-recording"
-    try:
-        stop_file.unlink()
-    except OSError:
-        pass
     try:
         _wait_for_stop(page, stop_file, say)
     except KeyboardInterrupt:

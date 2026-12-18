@@ -23,6 +23,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **PayPal reads a business statement's dates written with a two-digit year**
   (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were
   refused before, and the run stopped.
+- **A Stop pressed while the recording itself starts is no longer lost
+  (#373).** The recording used to clear the stop request after it had started,
+  which could delete one made in between, and then wait for a Stop that never
+  came.
 
 ## [0.80.0] - 2026-12-17
 
