@@ -1,0 +1,12 @@
+{
+  "_comment": "Editable rules mapping Office Depot document titles to filename summaries. Case-insensitive regexes matched against the title. Receipts for store and online purchases. The core's classifier files every title under Other Document, so a receipt rule would need a kind of its own, which waits on the recording (#370). Repair once the app is built from a recording of a real receipts page.",
+  "tax_rules": [],
+  "insurance_rules": [],
+  "statement_rules": [],
+  "skip_patterns": [
+    "privacy\\s+(notice|policy)",
+    "terms\\s+(of\\s+service|and\\s+conditions)",
+    "marketing",
+    "\\boffers?\\b"
+  ]
+}

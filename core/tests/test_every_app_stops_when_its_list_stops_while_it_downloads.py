@@ -420,6 +420,15 @@ NOT_A_LIST = {
     ("mbna", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
+    ("progressive", "NotBuilt"):
+        "a first shell, which lists and downloads nothing until it is built, so no list "
+        "read again changes it",
+    ("officedepot", "NotBuilt"):
+        "a first shell, which lists and downloads nothing until it is built, so no list "
+        "read again changes it",
+    ("samsclub", "NotBuilt"):
+        "a first shell, which lists and downloads nothing until it is built, so no list "
+        "read again changes it",
     ("check24", "DownloadStopped"):
         "a rate limit, a document with no id or a file already there, while one document "
         "is asked for at its own address. The list is left as it was, and the run stops "
