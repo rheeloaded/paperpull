@@ -877,7 +877,10 @@ document.addEventListener('keydown', e => {
 // -- runs -------------------------------------------------------------------------
 const RUN = {state: 'idle'};
 let es = null;
-let recordingApp = null, recordingAccount = 'primary';
+// recordingRun is the id the panel gave this recording, which its Stop sends
+// back so it can never end a later one. A Stop pressed before the id has
+// come is held until it does.
+let recordingApp = null, recordingAccount = 'primary', recordingRun = null, stopHeld = false;
 let failureApp = null, failureAccount = 'primary';
 const RUN_ACTIONS_WITH_DATES = ['pilot', 'all', 'resume', 'discover'];
 // Said when a run that downloads again ends before it is through. Continue
@@ -977,6 +980,8 @@ function startRun(r, action, opts) {
   // person's recording waits in their own folder.
   recordingApp = (action === 'record') ? app : null;
   recordingAccount = account;
+  recordingRun = null;
+  stopHeld = false;
   // Review Names carries what the person typed, in a body to its own address.
   es = opts.review ? postRun({ app, account, answers: opts.review }, '/api/review-names/apply')
      : again ? postRun(Object.assign({ app, account, action, redownload: true, confirmed: true },
@@ -984,6 +989,7 @@ function startRun(r, action, opts) {
      : new EventSource(`/api/run?${q.toString()}`);
   es.addEventListener('result', e => { try { RUN.result = JSON.parse(e.data); } catch (x) { RUN.result = null; } });
   es.addEventListener('saved', e => { try { RUN.saved = JSON.parse(e.data); } catch (x) { RUN.saved = []; } });
+  es.addEventListener('recording', e => recordingStarted(e.data));
   es.onmessage = e => onLine(e.data);
   // A run the server would not start says why as a refused event, after the
   // same words as a line, so the page reads it as one that did not start.
@@ -1057,10 +1063,20 @@ async function stopRecording() {
   if (!recordingApp) return;
   const b = $('stoprec');
   if (b) { b.disabled = true; b.textContent = 'Stopping…'; }
+  if (!recordingRun) { stopHeld = true; return; }
+  await sendStop();
+}
+function recordingStarted(run) {
+  recordingRun = run;
+  if (stopHeld) sendStop();
+}
+async function sendStop() {
+  stopHeld = false;
+  if (!recordingApp || !recordingRun) return;
   try {
     await fetch('/api/record/stop', { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ app: recordingApp, account: recordingAccount }) });
+      body: JSON.stringify({ app: recordingApp, account: recordingAccount, run: recordingRun }) });
   } catch (e) { /* the run's own end says what happened */ }
 }
 // streamed: the refusal's words already came as a line of the run.

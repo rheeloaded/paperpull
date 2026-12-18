@@ -344,7 +344,7 @@ def test_stop_uses_the_app_the_recording_started_on():
     be selected, and the recording, watching its own folder, would never
     end."""
     js = app_module.HTML
-    assert "body: JSON.stringify({ app: recordingApp, account: recordingAccount })" in js
+    assert "body: JSON.stringify({ app: recordingApp, account: recordingAccount, run: recordingRun })" in js
     assert "body: JSON.stringify({ app: $('app').value })" not in js
     assert "recordingApp = (action === 'record') ? app : null;" in js
     assert "recordingAccount = account;" in js

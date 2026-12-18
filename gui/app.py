@@ -35,6 +35,7 @@ import mimetypes
 import os
 from datetime import date, datetime, timedelta
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -5100,6 +5101,25 @@ def api_aside_download(app: str = "", account: str = "primary"):
     return StreamingResponse(chunks(), media_type="application/zip", headers=_attachment(named))
 
 
+# A recording run is told its id in this, the name paperpull_core.recorder
+# reads, and acts only on a stop file that carries it.
+RECORDING_ENV = "PAPERPULL_RECORDING_ID"
+STOP_FILE = ".stop-recording"
+
+
+def _clear_stop(meta: dict, account: str) -> None:
+    """Remove a stop file left by an earlier recording, before the next one
+    starts. The recorder never removes one, so a Stop pressed while it
+    starts is still there when it begins to wait. One that cannot be
+    removed is left, and names another run, so it ends nothing."""
+    try:
+        folder = _diagnostics_of(meta, account)
+        server_mode.hold_in_data(folder)
+        (folder / STOP_FILE).unlink()
+    except (OSError, ValueError):
+        pass
+
+
 @app.post("/api/record/stop", dependencies=[Depends(_same_origin_only), Depends(_terms_first)])
 async def api_record_stop(request: Request):
     """End a recording that is waiting on us.
@@ -5112,14 +5132,23 @@ async def api_record_stop(request: Request):
     apps = discover_apps()
     if name not in apps:
         raise HTTPException(404, "That account is no longer here. Reload the page.")
+    account = _account_named(apps[name], (body or {}).get("account"))
     try:
-        target = _diagnostics_of(apps[name], _account_named(apps[name], (body or {}).get("account")))
+        target = _diagnostics_of(apps[name], account)
     except ValueError:
         raise HTTPException(404, "PaperPull cannot find this account's folder. Check its config.json, "
                                  "or remove the provider and add it again.")
+    # The file names the recording it is for, the one the panel is running
+    # now. A Stop the page sent for an earlier one, arriving late while the
+    # next starts, writes nothing, so it can neither end that one nor
+    # replace its own Stop.
+    recording = (_RUNS.get((name, account)) or {}).get("recording")
+    run = str((body or {}).get("run") or "")
+    if run and run != recording:
+        return {"app": name, "stopping": False}
     try:
         _make_folder(target)
-        _write_text(target / ".stop-recording", "stop\n")
+        _write_text(target / STOP_FILE, (recording or "stop") + "\n")
     except OSError as e:
         raise HTTPException(500, "Could not stop the recording (%s). Press Stop recording again." % e)
     return {"app": name, "stopping": True}
@@ -5799,6 +5828,7 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
             root = None
         _RUNS[(app, account)] = {"action": action,
                                  "started": datetime.now().isoformat(timespec="seconds")}
+        recording = secrets.token_hex(8) if action == "record" else None
         if action == "login":
             # What to watch is this sign-in's from now, or nothing, and a
             # wait for an earlier one ends (api_sign_in_wait).
@@ -5837,6 +5867,12 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
             if review is not None:
                 handed = _hand_over(review)
                 env[REVIEW_ANSWERS_ENV] = str(handed / HANDED)
+            if recording is not None:
+                # Cleared before the id is the account's, so no Stop for
+                # this run can be written before it and removed by it.
+                _clear_stop(meta, account)
+                _RUNS[(app, account)]["recording"] = recording
+                env[RECORDING_ENV] = recording
             proc = subprocess.Popen(
                 cmd, cwd=meta["dir"],
                 # No stdin. The panel cannot answer a prompt, so an app must
@@ -5887,6 +5923,9 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
         result = None
         read_all = False
         try:
+            if recording is not None:
+                # What the page's Stop sends back, so it can only end this run.
+                yield _event(recording, "recording")
             while True:
                 # readline blocks, so it goes to a worker thread rather than
                 # stalling the event loop for every other request.
