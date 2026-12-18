@@ -355,15 +355,42 @@ def _folders_problem(nodes, *, allow_fixed_folders: bool = False) -> Optional[st
         return ("a pattern can put files at most %d folders deep, and this one has %d "
                 "folders, one for each /" % (MOST_FOLDERS, len(pieces) - 1))
     for i, piece in enumerate(pieces):
-        if _A_FIELD in piece:
-            continue
-        words = "".join(c for c in piece if isinstance(c, str)).strip()
         if i == len(pieces) - 1:
+            if _A_FIELD in piece:
+                continue
+            words = "".join(c for c in piece if isinstance(c, str)).strip()
             if not words:
                 return ("a / at the end of the pattern would leave files with no name, so "
                         "end it with the file's own name, as in {provider}/{date} {summary}")
             return ('the name after the last /, "%s", names no field, so every file in a '
                     "folder would get that one name" % words)
+        depth = 0
+        required_text = []
+        has_required_field = False
+        for item in piece:
+            if item is _OPENS:
+                depth += 1
+            elif item is _CLOSES:
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                if item is _A_FIELD:
+                    has_required_field = True
+                elif isinstance(item, str):
+                    required_text.append(item)
+        required_words = "".join(required_text).strip()
+        if _A_FIELD in piece:
+            # A folder whose only fields are optional (or whose fixed text is a
+            # Windows device name) collapses to `required_words` when those
+            # fields are empty (e.g. LPT¹[ {part}] on a one-part document).
+            if required_words and (
+                not has_required_field
+                or required_words.split(".")[0].strip().upper() in _DEVICE_NAMES
+            ):
+                problem = _fixed_folder_problem(required_words)
+                if problem:
+                    return problem
+            continue
+        words = "".join(c for c in piece if isinstance(c, str)).strip()
         if not words:
             if i == 0:
                 return ("a / at the start of the pattern would make a folder with no name, "
@@ -372,18 +399,46 @@ def _folders_problem(nodes, *, allow_fixed_folders: bool = False) -> Optional[st
         if allow_fixed_folders:
             if _OPENS in piece or _CLOSES in piece:
                 return ('the folder "%s" has an optional section with no field in it' % words)
-            import unicodedata
-            from .run_reporting import on_one_line
-            if not on_one_line(words):
-                return ('the folder "%s" holds a line break or another control character' % words)
-            problem = _alias_problem(unicodedata.normalize("NFC", words))
+            problem = _fixed_folder_problem(words)
             if problem:
-                return ('the folder "%s" cannot be used: %s' % (words, problem))
+                return problem
             continue
         return ('the folder "%s" names no field. Every folder has to name one, as '
                 "{provider} or {year} does, since files are already filed in a folder "
                 "of their kind" % words)
     return None
+
+
+def _fixed_folder_problem(words: str) -> Optional[str]:
+    """Why `words`, a folder name with no required field, cannot be used, or None."""
+    import unicodedata
+    from .run_reporting import on_one_line
+    if not on_one_line(words):
+        return ('the folder "%s" holds a line break or another control character' % words)
+    problem = _alias_problem(unicodedata.normalize("NFC", words))
+    if problem:
+        return ('the folder "%s" cannot be used: %s' % (words, problem))
+    return None
+
+
+def fixed_folder_prefix(pattern: str) -> str:
+    """The normalized, casefolded leading fixed-text folder of `pattern`,
+    or '' when the pattern has no folder or its first folder names a field."""
+    try:
+        nodes = parse(pattern)
+    except PatternError:
+        return ""
+    pieces = [[]]
+    for item in _flat(nodes):
+        if item == "/":
+            pieces.append([])
+        else:
+            pieces[-1].append(item)
+    if len(pieces) < 2 or _A_FIELD in pieces[0]:
+        return ""
+    import unicodedata
+    words = "".join(c for c in pieces[0] if isinstance(c, str)).strip()
+    return unicodedata.normalize("NFC", words).casefold() if words else ""
 
 
 def set_account_aliases(aliases) -> None:

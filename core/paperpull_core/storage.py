@@ -718,6 +718,35 @@ def set_kind_filename_patterns(cfg: dict, path) -> Dict[str, str]:
     allow_fixed = not kind_folders_for(cfg.get("output_dir") or ".")
     patterns, entry, why = naming.read_kind_filename_patterns(
         raw, allow_fixed_folders=allow_fixed)
+    if not why and allow_fixed and patterns:
+        need = fields_telling_kinds_apart() or []
+        if need:
+            seen_fixed = {}
+            for idx, (raw_key, _) in enumerate(raw.items(), 1):
+                kind_key = naming._kind_key(raw_key)
+                pat = patterns[kind_key]
+                missing = [f for f in need if not pattern_shows(pat, f)]
+                if not missing:
+                    continue
+                fixed = naming.fixed_folder_prefix(pat)
+                if not fixed:
+                    entry = idx
+                    why = (
+                        "with kind_folders false it does not carry %s (or a fixed folder "
+                        "of its own), so two kinds could want the same file name"
+                        % _listed_kinds(["{%s}" % f for f in need])
+                    )
+                    break
+                if fixed in seen_fixed and seen_fixed[fixed][0] != kind_key:
+                    entry = idx
+                    why = (
+                        'it shares the fixed folder "%s" with entry %d without carrying '
+                        "%s, so two kinds could want the same file name"
+                        % (fixed, seen_fixed[fixed][1],
+                           _listed_kinds(["{%s}" % f for f in need]))
+                    )
+                    break
+                seen_fixed.setdefault(fixed, (kind_key, idx))
     if why:
         name = Path(path).name if path else "config.json"
         which = ("Entry %d of kind_filename_patterns in %s" % (entry, name) if entry
