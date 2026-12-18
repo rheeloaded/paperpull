@@ -2306,6 +2306,53 @@ def test_a_list_shown_beside_a_failed_request_for_it_is_not_read_whole(opened, r
     assert "could not be read" in capsys.readouterr().out and listing_note(run)["complete"] is False
 
 
+API = "/api/v1/accounts/1/statements"
+
+
+def fetches(path, after_ms=0, on_turn=False):
+    """A script that asks for `path` as the page's own does, a while after it
+    loads or as a page of the list is turned."""
+    if on_turn:
+        return ("<script>document.addEventListener('click', e => {"
+                " if (e.target.closest('[data-turn]')) fetch('%s').catch(() => 0); }, true)</script>" % path)
+    return "<script>setTimeout(() => fetch('%s').catch(() => 0), %d)</script>" % (path, after_ms)
+
+
+@pytest.mark.parametrize("how", ["while it settles", "as the bank list turns", "and then answers"])
+def test_a_request_for_the_list_that_fails_as_it_is_read_leaves_it_unread(
+        opened, run, capsys, monkeypatch, how):
+    if how == "while it settles":
+        monkeypatch.setattr(site, "SETTLE_MS", 1500)
+        page, at = two(opened, mortgage=page_html(extra=fetches(API, 600)))
+    elif how == "as the bank list turns":
+        page, at = two(opened, bank=bank_html(statements(22), extra=fetches(API, on_turn=True)))
+    else:
+        later = "<script>fetch('%s?a=1').then(() => fetch('%s?b=2'))</script>" % (API, API)
+        page, at = two(opened, mortgage=page_html(extra=later))
+        at[API + "?b"] = (200, "application/json", b"{}", {})
+    at[API] = (503, "application/json", b"{}", {})
+    with pytest.raises(ListNotRead):
+        run(page, "--discover", pages=BOTH)
+    said = capsys.readouterr().out
+    assert "asked Santander for its statements" in said or "could not be read" in said
+    assert listing_note(run)["complete"] is False
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_another_request_that_fails_as_the_list_is_read_is_no_fault(opened, run, monkeypatch, lost):
+    monkeypatch.setattr(site, "SETTLE_MS", 1500)
+    other = "/api/v1/accounts/1/summary"
+    page, at = two(opened, mortgage=page_html(extra=fetches(other, 600)))
+    if lost:
+        page.context.route("**" + other, lambda route: route.abort("connectionreset"))
+    else:
+        at[other] = (503, "application/json", b"{}", {})
+    # Listed only, since data answered by the page as a statement is pressed
+    # keeps that press from saving its file, as it should.
+    assert run(page, "--discover", pages=BOTH) == 0
+    assert listing_note(run)["complete"] is True
+
+
 def test_a_prompt_beside_the_list_stops_before_it_is_read(opened, run, capsys):
     page, _ = two(opened, mortgage=page_html(extra="<p>Enter the code we sent you.</p>"))
     with pytest.raises(ListNotRead):

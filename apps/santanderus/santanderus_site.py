@@ -895,33 +895,11 @@ def open_list(page, kind: str, again: bool = False) -> None:
     address = URLS[kind]
     if not is_safe_url(address):
         raise ListStopped("The statements address is not Santander's, so it was not opened.")
-    answers = {}
-
-    def note(request, status: int) -> None:
-        # The page's own request for its list, by its address without the query.
-        path = request.url.split("?", 1)[0]
-        if (request.resource_type in ("xhr", "fetch") and is_safe_url(path)
-                and re.search(r"/statements?(/|$)", path, re.I)):
-            answers[path] = status
-
-    def on_response(response):
-        note(response.request, response.status)
-
-    def on_failed(request):
-        # One the page itself gave up is no failure of the site's.
-        if "ERR_ABORTED" not in (request.failure or ""):
-            note(request, 599)
-    page.on("response", on_response)
-    page.on("requestfailed", on_failed)
-    try:
+    with _ListRequests(page) as heard:
         failed = _load_list(page, kind, address)
-    finally:
-        page.remove_listener("response", on_response)
-        page.remove_listener("requestfailed", on_failed)
-    refused = any(status >= 400 for status in answers.values())
-    if failed is None and not refused:
+    if failed is None and not heard.failed:
         return
-    if failed or refused:
+    if failed or heard.failed:
         raise ListStopped("The %s statements page opened and its list could not be read. Look at it "
                           "in the browser, then run this again." % FILED_UNDER[kind].lower(),
                           "the page could not be read")
@@ -929,6 +907,39 @@ def open_list(page, kind: str, again: bool = False) -> None:
         "The %s statements page opened and showed no list. If you have no such account, take "
         "\"%s\" out of \"statement_pages\" in config.json." % (FILED_UNDER[kind].lower(), kind),
         "the page showed no list")
+
+
+class _ListRequests:
+    """The page's own requests for its list while it is opened or read, as a
+    with block. `failed` holds once one was answered with an error or lost,
+    whatever comes after it."""
+
+    def __init__(self, page):
+        self.page, self.failed = page, False
+
+    def __enter__(self):
+        self.page.on("response", self._answered)
+        self.page.on("requestfailed", self._lost)
+        return self
+
+    def __exit__(self, *_):
+        self.page.remove_listener("response", self._answered)
+        self.page.remove_listener("requestfailed", self._lost)
+
+    def _judge(self, request, status: int) -> None:
+        # The page's own request for its list, by its address without the query.
+        path = request.url.split("?", 1)[0]
+        if (request.resource_type in ("xhr", "fetch") and is_safe_url(path)
+                and re.search(r"/statements?(/|$)", path, re.I) and status >= 400):
+            self.failed = True
+
+    def _answered(self, response) -> None:
+        self._judge(response.request, response.status)
+
+    def _lost(self, request) -> None:
+        # One the page itself gave up is no failure of the site's.
+        if "ERR_ABORTED" not in (request.failure or ""):
+            self._judge(request, 599)
 
 
 def _load_list(page, kind: str, address: str) -> Optional[bool]:
@@ -1265,6 +1276,18 @@ class Listed(list):
 
 def collect_documents(page, keep=None, config: Optional[dict] = None,
                       turn_pages: bool = True, asked=lambda date: True) -> Listed:
+    """_collect, with the page's own requests for its list heard to the end,
+    as the rows settle and the pages turn. One that failed leaves it unread."""
+    with _ListRequests(page) as heard:
+        out = _collect(page, keep, config, turn_pages, asked)
+    if heard.failed:
+        out.unread = out.unread or NotReadWhole(
+            "The statements list asked Santander for its statements while it was read, and that "
+            "failed, so the list is not read whole.", "the page could not be read")
+    return out
+
+
+def _collect(page, keep, config, turn_pages, asked) -> Listed:
     """Every statement of the list the tab shows, the bank list page by page,
     or with `turn_pages` false only the page that shows, with nothing
     pressed. A part that cannot be read is noted in `unread` and the rest is
