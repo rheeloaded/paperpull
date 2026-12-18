@@ -107,6 +107,10 @@ class Document:
         # of this date and kind. More than one cannot be told apart, and the
         # download refuses it even when it can only see one of them.
         self.rows = kw.get("rows", 1)
+        # The statement time period of the page discovery last found the
+        # document in. The download chooses it before looking for the row.
+        # It is not part of the key.
+        self.listed_in = kw.get("listed_in", "")
 
     @property
     def key(self) -> str:
@@ -206,6 +210,9 @@ class App:
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
 
+        self._listing_cut_short = False
+        self._period_counts = (0, 0)
+        self._period_evidence = []
         self._pw = None
         self._browser = None
         self._context = None
@@ -473,7 +480,8 @@ class App:
             summary = f"{summary} - {account}"
         doc = Document(title=title, category=category, summary=summary,
                        date=date, confidence=confidence, source_url=source_url,
-                       rows=rows, account=account)
+                       rows=rows, account=account,
+                       listed_in=getattr(r, "period", "") or "")
         # What this listing listed, for drop_unaccounted.
         if isinstance(getattr(self, "_listed", None), list):
             self._listed.append(doc)
@@ -484,10 +492,13 @@ class App:
             return 1
         # refresh which page the doc's download link lives on, and how many
         # rows it was found in this time
-        self.discovery.update(doc.key, {"source_url": source_url, "rows": rows}, save=False)
+        self.discovery.update(doc.key, {"source_url": source_url, "rows": rows,
+                                        "listed_in": doc.listed_in}, save=False)
         return 0
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, alone: bool = False) -> int:
+        # `alone` is a Discover on its own, which says at its end what was not
+        # read. A run that downloads says it after its downloads.
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -502,7 +513,15 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         self.check_session(page)
-        docs = site.collect_download_docs(page, only=self._only_accounts())
+        try:
+            docs = site.collect_download_docs(page, only=self._only_accounts())
+        except pressing.Stop as stop:
+            # What was found before the stop is kept.
+            self._listed = []
+            for found in getattr(stop, "partial", ()):
+                self._record_rawdoc(found, site.BILLING_URL)
+            self.discovery.save()
+            raise
         self._listed = []
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
@@ -519,7 +538,14 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
+        # A period that showed nothing, with nothing saying it has none, may
+        # be one that did not load. Everything found is kept and downloaded,
+        # the list is not called whole, and the run says so at its end.
+        self._period_counts = site.unproven_periods(docs)
+        self._period_evidence = list(getattr(docs, "evidence", []))
+        self._listing_cut_short = any(self._period_counts)
+        if not self._listing_cut_short:
+            listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:
@@ -540,6 +566,8 @@ class App:
                 print(f"  Date range: {dates[0]} .. {dates[-1]}")
             if self.stats["skipped_out_of_scope"]:
                 print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
+        if alone:
+            self._stop_if_cut_short()
         return n_new
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
@@ -643,10 +671,14 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         trace: list = []
+        signed_out = saved = False
         try:
             saved = site.download_bill(page, self._dl_dir, doc.date, out_path,
                                        title=doc.title, trace=trace, rows=doc.rows,
-                                       account=doc.account, only=only)
+                                       account=doc.account, only=only,
+                                       period=getattr(doc, "listed_in", ""))
+        except site.SessionEnded:
+            signed_out = True
         except site.PickerMoved:
             # Nothing was taken. The document waits for the next run, and the
             # run stops, since a picker that moved by itself makes every next
@@ -655,6 +687,17 @@ class App:
             self._write_row(doc, "Capture failed", State.FAILED.value)
             self.stats["failed"] += 1
             raise
+        if signed_out:
+            # Signed out while a page was opened again. The run ends here with
+            # nothing recorded for the document. It does not wait for a new
+            # sign-in and go on, since that may be another person's, and the
+            # next run lists first.
+            print("\n!! Wells Fargo appears to have signed you out.")
+            print("Please sign in again in the open browser window first.")
+            # A run that lists again, never Resume, which would look for the
+            # documents of this list in whatever account is signed in by then.
+            listing.started(self)
+            raise listing.say_unread(self)
         # A capture that failed must not leave a convincing empty file behind.
         # A ZIP the capture took stays, for the branch below that opens it.
         if out_path.exists() and not (saved and receipt_pdf.is_zip(out_path)) and (
@@ -690,7 +733,7 @@ class App:
                 print(f"  !! {opened.reason}. Marked for manual review.")
                 return
             out_path = opened.pdf
-            log.info("Opened the ZIP for %s", doc.title)
+            log.info("Opened a ZIP of a document")
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
         self._record(doc, State.PDF_SAVED)
@@ -768,6 +811,34 @@ class App:
 
     # -- modes -------------------------------------------------------------
 
+    def _stop_if_cut_short(self) -> None:
+        """A run that found statement periods it could not read, or that
+        showed nothing with nothing saying they have none, has used what it
+        found, and now says so and leaves as a list not read to its end, so
+        it does not read as a complete run and the panel offers Get new."""
+        if not self._listing_cut_short:
+            return
+        empty, failed, unread = self._period_counts
+        mode = self.stats.get("mode")
+        print()
+        for count, words in ((empty, "showed no statements and nothing on the page said "
+                                     "they have none"),
+                             (failed, "failed to load"),
+                             (unread, "could not be read")):
+            if count:
+                print("%d statement period%s %s." % (count, "" if count == 1 else "s", words))
+        if mode in ("discover", "dry-run"):
+            print("Nothing was downloaded by this run. The list is not known to be whole.")
+        elif mode == "pilot":
+            print("The documents this test chose were downloaded. The list is not known to be whole.")
+        else:
+            print("Everything found was downloaded. The list is not known to be whole.")
+        self.write_failure("read the statement periods", "a statement period was not read whole",
+                           extra={"periods_showed_nothing": empty, "periods_failed_to_load": failed,
+                                  "periods_not_read": unread,
+                                  "messages": list(self._period_evidence)})
+        raise listing.say_unread(self)
+
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
@@ -775,10 +846,12 @@ class App:
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
+            self._stop_if_cut_short()
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        self._stop_if_cut_short()
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -822,6 +895,7 @@ class App:
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        self._stop_if_cut_short()
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -1199,7 +1273,7 @@ def main(argv=None):
             app.cmd_login()
         elif args.discover:
             app.stats["mode"] = "discover"
-            app.cmd_discover()
+            app.cmd_discover(alone=True)
         elif args.pilot:
             app.cmd_pilot()
         elif args.all:
