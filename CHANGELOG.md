@@ -49,11 +49,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   entry of the app's own word lists matched, never a word of the link. A
   recording of one contract each of travel, energy and internet is what
   settles the forms.
-
 - **PayPal reads a business statement's dates written with a two-digit year**
   (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were
   refused before, and the run stopped.
-
 - **AOK's failure file says what the Postfach held when a run heard no list (#303, thanks @OberstK).**
   On 0.79.0 a run stopped with no list call heard, on a page of two links
   and a few words, while Diagnose a minute earlier had read the list. The
@@ -65,7 +63,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
   parameter if it is on a fixed list of names, with the kind of its value and
   never the value. No fix is made yet, since the cause is not clear from the
   files. @OberstK, please run it again and attach the new failure file.
-
 - **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**
   On 0.79.0 a run stopped on a dialog although the PostBox's 11 rows were
   showing, and the file could not say which dialog it was. It now keeps counts
