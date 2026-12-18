@@ -20,9 +20,63 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Strike's annual transactions CSV from a European account is still turned
+  down, and its failure file now says why (#305, thanks @OberstK).** The
+  monthly CSV is accepted since 0.80.0, but the annual one has 11 columns
+  where the monthly one has 12, so its header is not yet known. It is still
+  refused, as any header that is not Strike's is. When the
+  first line looks like a Strike header, the failure file now says which of
+  Strike's own column names each of its cells is, by its place in the app's
+  own list of those names, and which cells are none of them. It never writes
+  a cell's text, so no value of the file is told.
+- **A Scalable Capital trade confirmation that cannot be had now says how, in
+  the failure file (#170, thanks @MelleD).** On a real account the first
+  document of Try the newest few first was not taken, and the failure file
+  only said it failed. It now adds the status the site answered with as a
+  number, the kind of file it said it was (pdf, json, html, other or none),
+  whether the body was empty or could not be read, and for a request that
+  threw, the kind of error as one of a few fixed words. A refusal and a
+  request to slow down are counted too. It still never holds an address, an id, a header or any text of the
+  answer. Nothing about what is asked for or where changed, so a run that
+  failed this way still fails until that answer is understood.
+- **CHECK24 says why it passed over a contract's link (#290, thanks @OberstK
+  and @GiuseppeGroth).** On 0.80.0 a real account listed 9 activities and the
+  run passed over all 9, 7 for another address and 2 for naming an action. The
+  failure file showed the shapes of the links, but not which rule refused
+  them, and those shapes are not enough to tell whether the pages are
+  contracts' document pages, so the accepted forms are unchanged and nothing
+  more is opened. The file now says, for each link passed over, whether its
+  host, its path and its query have the recorded forms, which part of its path
+  looks like a contract's number, and, for one that names an action, whether
+  it was in the path, a query name, a query value or the fragment, and which
+  entry of the app's own word lists matched, never a word of the link. These
+  come in one record of their own, so no older field of a passed over link is
+  lost. A
+  recording of one contract each of travel, energy and internet is what
+  settles the forms.
 - **PayPal reads a business statement's dates written with a two-digit year**
   (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were
   refused before, and the run stopped.
+- **AOK's failure file says what the Postfach held when a run heard no list (#303, thanks @OberstK).**
+  On 0.79.0 a run stopped with no list call heard, on a page of two links
+  and a few words, while Diagnose a minute earlier had read the list. The
+  file could not say what that page was. It now keeps how the page's own load
+  was answered, as ok, redirect, client error, server error or not seen, and
+  counts of what the page held, such as scripts, stylesheets, headings and
+  whether a dialog shows, with no text from the page. When a list call is
+  refused for a parameter this app cannot explain, the file also says which
+  entry of a fixed list of names that parameter is, with the kind of its value
+  and never the value, for up to 20 of them and a count of any more. No fix is made yet, since the cause is not clear from the
+  files. @OberstK, please run it again and attach the new failure file.
+- **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**
+  On 0.79.0 a run stopped on a dialog although the PostBox's 11 rows were
+  showing, and the file could not say which dialog it was. It now keeps counts
+  of the dialogs on the page and how the ones that are no row's own menu
+  are laid out, such as inside the main part of the page or beside it, fixed
+  in place, covering the window, and holding a field, a button or a link.
+  It keeps no word of a dialog and presses nothing in it. No fix is made yet,
+  since an unknown dialog is never answered. @OberstK, please run it again
+  and attach the new failure file.
 
 ## [0.80.0] - 2026-12-17
 

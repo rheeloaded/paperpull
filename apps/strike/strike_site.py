@@ -536,19 +536,51 @@ _CSV_CHECKS = {
 def csv_facts(data: bytes, why: str) -> dict:
     """What a rejected statement CSV looked like, for a failure file, and
     nothing a person could be identified by. Which check failed, as one of
-    our words, and how many cells its first record has. Nothing else of
-    the first record is told, not even which cells match a column of
-    Strike's, since a headerless export's first record is a transaction
-    and a cell of it may read like one. The header's own words are asked
-    of the tester, whose export it is (#305)."""
+    our words, and how many cells its first record has. Of a first record that
+    looks like a Strike header, _header_facts tells which of Strike's own
+    column names each cell is by its place in a fixed list (#305). Nothing
+    else of the first record is told, since a headerless export's first
+    record is a transaction and a cell of it may read like one."""
     facts = {"check": _CSV_CHECKS.get(why, "other")}
     try:
-        first = next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), None)
+        first = next(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")), None)
     except (UnicodeDecodeError, csv.Error, AttributeError):
         return facts
     if first is not None:
         facts["columns"] = len(first)
+        if facts["check"] == "header":
+            facts.update(_header_facts(first))
     return facts
+
+
+# Strike's own column names in one fixed order, which a failure file counts
+# from 1. Nothing but a place in this list is ever written for a cell.
+_KNOWN_NAMES = tuple(dict.fromkeys(name for header in CSV_HEADERS for name in header))
+
+# A failure file keeps at most this many cells of a first record.
+_MAX_HEADER_CELLS = 20
+# And at least as many as the shorter of Strike's headers has, less two, so a
+# short line that starts with the word, a note before the header, tells none.
+_MIN_HEADER_CELLS = min(len(header) for header in CSV_HEADERS) - 2
+
+
+def _header_facts(first: list) -> dict:
+    """For a first record that has the look of a Strike header, which place
+    in this app's own list of Strike's column names each cell holds, counted
+    from 1, and 0 for a cell that is none of them. The look is that the first
+    cell is exactly "Reference", the line has not far fewer cells than a
+    Strike header, and more than half of the cells are exactly one of the
+    names. A cell's own text is never written, only a place in
+    the list, so a transaction's first record, which a headerless export
+    starts with, cannot leave a word of itself (#305)."""
+    if (not _MIN_HEADER_CELLS <= len(first) <= _MAX_HEADER_CELLS
+            or first[0].strip() != "Reference"):
+        return {}
+    places = [_KNOWN_NAMES.index(c.strip()) + 1 if c.strip() in _KNOWN_NAMES else 0
+              for c in first]
+    if sum(1 for p in places if p) * 2 <= len(places):
+        return {}
+    return {"names_at": places}
 
 
 # How far past each edge of its month (or year) a row's UTC time may fall.
