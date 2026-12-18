@@ -9,6 +9,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **PayPal reads a business statement's dates written with a two-digit year**
+  (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were
+  refused before, and the run stopped.
+
 ## [0.80.0] - 2026-12-17
 
 CHECK24 becomes an app that lists and downloads documents, ready for its first
