@@ -9,6 +9,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Progressive, Office Depot and Sam's Club, first shells for a tester (#369,
+  #370, #371, thanks @JaymeCurtiss).** Add one from the panel, sign in with
+  Open sign-in window, and press Record steps (More, then Get help) for one
+  trip to a document, which is what the real app is built from later. Each
+  one only opens the provider's own site, presses nothing and lists or
+  downloads nothing yet.
+
 ### Fixed
 
 - **PayPal reads a business statement's dates written with a two-digit year**
