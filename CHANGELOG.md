@@ -36,6 +36,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   error. It still never holds an address, an id, a header or any text of the
   answer. Nothing about what is asked for or where changed, so a run that
   failed this way still fails until that answer is understood.
+- **CHECK24 says why it passed over a contract's link (#290, thanks @OberstK
+  and @GiuseppeGroth).** On 0.80.0 a real account listed 9 activities and the
+  run passed over all 9, 7 for another address and 2 for naming an action. The
+  failure file showed the shapes of the links, but not which rule refused
+  them, and those shapes are not enough to tell whether the pages are
+  contracts' document pages, so the accepted forms are unchanged and nothing
+  more is opened. The file now says, for each link passed over, whether its
+  host, its path and its query have the recorded forms, which part of its path
+  looks like a contract's number, and, for one that names an action, whether
+  it was in the path, a query name, a query value or the fragment, and which
+  entry of the app's own word lists matched, never a word of the link. A
+  recording of one contract each of travel, energy and internet is what
+  settles the forms.
 
 - **PayPal reads a business statement's dates written with a two-digit year**
   (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were

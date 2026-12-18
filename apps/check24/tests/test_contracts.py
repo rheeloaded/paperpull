@@ -314,7 +314,8 @@ def test_an_activity_of_another_kind_is_passed_over_and_the_rest_is_read(served,
         "product": "travel", "why": "another address", "times": 1, "on_site": True,
         "host_labels": 4, "host_length": 3, "path_fields": 2, "path_length": [5, 12],
         "path_holds": ["letters", "other"], "query_fields": 0, "query_length": [],
-        "with_fragment": False, "names_an_action": False}
+        "with_fragment": False, "names_an_action": False, "host_form": True,
+        "path_form": False, "query_form": True, "id_at": 0}
     assert served.elsewhere == []
 
 
@@ -1045,7 +1046,8 @@ def test_a_run_that_passed_a_contract_over_saves_the_rest_and_ends_not_whole(
         "product": "insurance", "why": "another address", "times": 2, "on_site": True,
         "host_labels": 4, "host_length": 3, "path_fields": 2, "path_length": [12, 12],
         "path_holds": ["letters", "other"], "query_fields": 0, "query_length": [],
-        "with_fragment": False, "names_an_action": False}]
+        "with_fragment": False, "names_an_action": False, "host_form": True,
+        "path_form": False, "query_form": True, "id_at": 0}]
     assert extra["rows"]["taken"] == 1 and extra["downloads"] == {"whole_pdf": 1}
     text = written.read_text(encoding="utf-8")
     for word in ("Zorvex", "Quint", contract_id(1), "Rechnung", "127.0.0.1", "Strom"):
@@ -1324,3 +1326,35 @@ def test_the_pilot_steps_name_columns_the_index_has():
     step = readme.split("4. Then run **Try the newest few first**")[1].split("\n5. ")[0]
     named = set(re.findall(r"`([^`]+)`", step)) - {"CHECK24 Document Index.csv"}
     assert named and named <= set(storage.DOCUMENT_INDEX_COLUMNS)
+
+
+# -- what a failure file says of a link passed over (#290) ----------------------------------------
+
+def test_a_link_of_a_deeper_path_says_which_form_it_lacks():
+    """The shapes a tester's failure file showed, made up again: a host of
+    the recorded kind with a longer path, a host of another length, and a
+    path that holds a number. None is opened, and each says what it lacks."""
+    deeper = site.address_shape("https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/123abc45defghi6jk7")
+    assert deeper["host_form"] and not deeper["path_form"] and deeper["id_at"] == 5
+    assert deeper["path_fields"] == 5 and deeper["query_fields"] == 0
+    other_host = site.address_shape("https://zzzz.zzzzzzzzzzzzz.check24.de/zzzzz/12345678/zzzzzzz")
+    assert not other_host["host_form"] and other_host["id_at"] == 0
+    assert site._refused_load("https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/123abc45defghi6jk7"
+                              ) == "another_address"
+    assert site._refused_load("https://zzzz.zzzzzzzzzzzzz.check24.de/zzzzz/12345678/zzzzzzz"
+                              ) == "another_address"
+
+
+@pytest.mark.parametrize("url, where, which, entry", [
+    ("https://a.check24.de/zz/zzz/vertrag/kuendigen", "path", "in_a_word", 1),
+    ("https://a.check24.de/zz?do=cancelContract", "query_value", "in_a_word", 3),
+    ("https://a.check24.de/zz?end=1", "query_name", "whole_words", 8),
+    ("https://a.check24.de/zz?x=1#/widerruf", "fragment", "in_a_word", 5),
+    ("https://a.check24.de/zz/pay/1", "path", "whole_words", 1)])
+def test_a_link_that_names_an_action_says_which_list_and_where(url, where, which, entry):
+    """Only the app's own list and the place come out, never the word."""
+    shape = site.address_shape(url)
+    assert shape["names_an_action"]
+    assert (shape["action_in"], shape["action_list"], shape["action_entry"]) == (where, which, entry)
+    assert site.names_an_action(url) and "action_in" not in site.address_shape("https://a.check24.de/zz/1")
+    assert site._action_in(url)[1] == which
