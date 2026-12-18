@@ -925,11 +925,12 @@ _MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(
         r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 # A day, written any of the ways a list or a table might write one. ISO with
 # or without a time after it, eight digits or a fourteen digit stamp,
-# month/day/year, "Aug 31, 2031" and "31 Aug 2031".
+# month/day/year with a four or a two digit year (read as 20YY), "Aug 31, 2031" and "31 Aug 2031".
 _DAY_RE = re.compile(
     r"(?<!\d)(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})(?!\d)"
     r"|(?<!\d)(?P<sy>\d{4})(?P<sm>\d{2})(?P<sd>\d{2})(?:\d{6})?(?!\d)"
     r"|(?<![\d/])(?P<um>\d{1,2})/(?P<ud>\d{1,2})/(?P<uy>\d{4})(?![\d/])"
+    r"|(?<![\d/])(?P<tm>\d{1,2})/(?P<td>\d{1,2})/(?P<ty>\d{2})(?![\d/])"
     r"|(?<![a-z])(?P<nm>" + _MON + r")\.?\s+(?P<nd>\d{1,2}),?\s+(?P<ny>\d{4})(?!\d)"
     r"|(?<!\d)(?P<dd>\d{1,2})\s+(?P<dm>" + _MON + r")\.?,?\s+(?P<dy>\d{4})(?!\d)",
     re.I)
@@ -965,6 +966,8 @@ def days_in(text) -> List[str]:
             day = _day(g["sy"], g["sm"], g["sd"])
         elif g["uy"]:
             day = _day(g["uy"], g["um"], g["ud"])
+        elif g["ty"]:
+            day = _day("20" + g["ty"], g["tm"], g["td"])
         elif g["ny"]:
             day = _day(g["ny"], _MONTHS[g["nm"][:3].lower()], g["nd"])
         else:

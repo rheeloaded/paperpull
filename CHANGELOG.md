@@ -9,6 +9,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+PayPal's business statement list reads a date range written with a two digit year, such as 10/31/26 - 11/30/26, so those statements are no longer refused as an unread period. Thanks to @jpfieber for the report in #368.
+
 ## [0.80.0] - 2026-12-17
 
 CHECK24 becomes an app that lists and downloads documents, ready for its first

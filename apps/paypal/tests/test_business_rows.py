@@ -268,3 +268,33 @@ def test_with_no_download_only_an_address_under_reports_is_asked_for_again(
     assert site.taken_from_the_page(object(), tmp_path / "statement.pdf") is None
     assert bool(calls) is asked, href
     assert site.is_reports_file(href) is asked
+
+
+@pytest.mark.parametrize("written, days", [
+    ("10/31/26 - 11/30/26", ["2026-10-31", "2026-11-30"]),
+    ("10/31/26 - 11/30/26 Until 5:59 PM", ["2026-10-31", "2026-11-30"]),
+    ("9/1/26 - 9/30/26", ["2026-09-01", "2026-09-30"]),
+    ("8/31/26 - 9/30/26\nUntil 6:59 PM", ["2026-08-31", "2026-09-30"]),
+    ("8/31/2026 - 9/30/26", ["2026-08-31", "2026-09-30"]),
+])
+def test_a_two_digit_year_is_read_as_20yy_month_first(written, days):
+    assert site.days_in(written) == days
+
+
+@pytest.mark.parametrize("written", [
+    "2/30/26 - 3/31/26", "13/1/26 - 12/31/26", "1/1/262 - 1/31/262", "1/1/2 - 1/31/2",
+    "1/1/26/1 - 1/31/26", "1/1/26/ - 1/31/26",
+])
+def test_a_two_digit_year_that_is_not_a_day_or_runs_on_is_not_read(written):
+    assert len(site.days_in(written)) < 2
+    assert site.period_of({"duration": written, "createdOn": "2026-12-01"}) is None
+
+
+def test_a_period_written_with_two_digit_years_is_read():
+    assert site.period_of({"duration": "10/31/26 - 11/30/26 Until 5:59 PM"}) == \
+        site.Period("2026-10-31", "2026-11-30")
+    assert site.period_of({"duration": "9/1/26 - 9/30/26"}) == site.Period("2026-09-01", "2026-09-30")
+    assert site.period_of({"duration": "8/31/26 - 9/30/26\nUntil 6:59 PM"}) == \
+        site.Period("2026-08-31", "2026-09-30")
+    assert site.read_row({"fileFormat": "PDF", "reportStatus": "COMPLETED",
+                          "duration": "10/31/26 - 11/30/26 Until 5:59 PM"})[0] == site.READY
