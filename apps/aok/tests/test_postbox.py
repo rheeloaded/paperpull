@@ -328,7 +328,7 @@ def the_failure_file(tmp_path):
 
 @pytest.mark.parametrize("status, word", [
     (200, "ok"), (403, "client_error"), (404, "client_error"),
-    (503, "site_error"), (None, "not_seen")])
+    (503, "site_error"), (None, "not_seen"), (204, "ok")])
 def test_a_load_that_heard_no_list_says_what_it_was_answered_with_and_holds(status, word):
     # The failure a tester sent on 0.79.0 (#303): the tab was still at the
     # Postfach's address and no list call came, on a page of two links.
@@ -338,6 +338,10 @@ def test_a_load_that_heard_no_list_says_what_it_was_answered_with_and_holds(stat
     assert stop.value.guard == "list_not_found"
     facts = site.shape_facts()
     assert facts["list_answers"] == 0 and facts["reload_answer"] == {word: True}
+    if status != 200:
+        # No new document came, so the tab may hold the page from before.
+        assert "after_reload" not in facts
+        return
     held = facts["after_reload"]
     assert held["dialog_shown"] is False and held["style_links"] == 1
     assert held["title_has_words"] is True and held["script"] == 2
@@ -345,7 +349,8 @@ def test_a_load_that_heard_no_list_says_what_it_was_answered_with_and_holds(stat
 
 
 @pytest.mark.parametrize("status, word", [(200, "ok"), (503, "site_error"),
-                                          (418, "client_error"), (None, "not_seen")])
+                                          (418, "client_error"), (None, "not_seen"),
+                                          (204, "ok")])
 def test_what_the_failure_file_says_of_a_load_that_heard_no_list_as_it_is_written(
         status, word, tmp_path, monkeypatch):
     app = _app(tmp_path, "--discover")
@@ -356,7 +361,30 @@ def test_what_the_failure_file_says_of_a_load_that_heard_no_list_as_it_is_writte
     report, text = the_failure_file(tmp_path)
     extra = report["extra"]
     assert extra["list_not_found"] is True and extra["reload_answer"] == {word: True}
-    assert extra["after_reload"] == dict(COUNTS, dialog_shown=False)
+    if status == 200:
+        assert extra["after_reload"] == dict(COUNTS, dialog_shown=False)
+    else:
+        assert "after_reload" not in extra
+
+
+class Closed(Page):
+    """A tab that cannot be read, as one closed during the count."""
+
+    def evaluate(self, js, *a):
+        if self.asked:      # after the reload was asked for
+            raise RuntimeError("the tab is closed")
+        return super().evaluate(js, *a)
+
+
+def test_a_page_that_cannot_be_read_after_the_load_is_not_a_dialog_showing(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, "--discover")
+    page = Closed(answers=[], status=200)
+    monkeypatch.setattr(app, "page", lambda: page)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    extra = the_failure_file(tmp_path)[0]["extra"]
+    assert extra["after_reload"] == {"page_not_readable": True}
 
 
 def test_a_load_answered_and_then_not_settling_keeps_how_it_was_answered(tmp_path, monkeypatch):
@@ -418,7 +446,7 @@ def test_more_than_twenty_named_parameters_keep_twenty_and_count_the_rest_as_wri
 
 
 def test_a_page_that_cannot_be_counted_after_the_load_still_stops_as_before():
-    page = Page(answers=[], counts=None)
+    page = Page(answers=[], counts=None, status=200)
     stops(page, "list_not_found")
     assert site.shape_facts()["after_reload"] == {"dialog_shown": False}
 

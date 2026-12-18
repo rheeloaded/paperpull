@@ -973,6 +973,37 @@ def test_a_file_that_failed_and_then_a_slow_down_that_stopped_the_run_leave_the_
     no_private_in(home)
 
 
+def test_a_file_whose_body_never_ends_says_what_the_tab_saw_of_its_answer(home, monkeypatch):
+    home.show()
+    real = site._ask_file
+
+    def stalled(page, url, *a, **k):
+        real(page, url, *a, **k)        # the tab sees the 200 and its type
+        return {"status": 0, "timeout": True, "redirected": False, "ct": "", "b64": ""}
+    monkeypatch.setattr(site, "_ask_file", stalled)
+    code, said = home.run_all()
+    assert answers_of(home) == {"last_status": 200, "type_pdf": 1}
+    assert json.loads(home.failure())["extra"]["files"]["timeout"] >= 1
+    no_private_in(home)
+
+
+def test_a_redirect_not_followed_says_the_status_and_type_the_tab_saw_as_written(tmp_path):
+    """The page's own request gets no status and no type from a redirect it
+    was told not to follow, and the tab's listener saw both."""
+    import glob
+    from paperpull_core import failure
+    site._heard.pop("tally", None)
+    opaque = {"status": 0, "redirected": True, "ct": "", "b64": ""}
+    site._count_answer(site._as_seen(opaque, {"status": 302, "ct": "text/html; charset=utf-8"}))
+    failure.write_failure(str(tmp_path), "run", "take the document", "refused",
+                          provider="Scalable Capital", extra=site.trade_counts(),
+                          say=lambda *a: None)
+    (path,) = glob.glob(str(tmp_path / "*.json"))
+    text = open(path, encoding="utf-8").read()
+    assert json.loads(text)["extra"]["answers"] == {"last_status": 302, "type_html": 1}
+    assert "charset" not in text
+
+
 def test_a_file_whose_body_cannot_be_decoded_says_so_in_a_word_of_ours(home, monkeypatch):
     home.show()
     real = site._ask_file

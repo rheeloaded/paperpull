@@ -93,3 +93,10 @@ def test_a_header_followed_by_a_row_in_a_file_with_only_carriage_returns_still_s
     report = json.loads(the_file(run_rejected(tmp_path, monkeypatch, data)))
     assert report["extra"] == {"check": "header", "columns": 11,
                                "names_at": [place(c) for c in ANNUAL]}
+
+
+def test_a_short_first_line_that_starts_with_reference_tells_no_names(tmp_path, monkeypatch):
+    for n, cells in enumerate((["Reference", "Note"], ["Reference", "Note", "Amount EUR"])):
+        (tmp_path / str(n)).mkdir()
+        report = written(tmp_path / str(n), monkeypatch, cells)
+        assert report["extra"] == {"check": "header", "columns": len(cells)}

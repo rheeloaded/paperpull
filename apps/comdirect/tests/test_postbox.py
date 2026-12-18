@@ -1726,7 +1726,7 @@ def test_a_key_or_number_the_page_adds_to_the_dialog_counts_never_reaches_the_fi
     (path,) = (tmp_path / "out").rglob("failure-*.json")
     text = path.read_text(encoding="utf-8")
     extra = json.loads(text)["extra"]
-    assert extra["dialogs"] == 2 and "dialogs_shown" not in extra and "code" not in extra
+    assert extra["dialogs"] == 2 and extra["dialogs_shown"] == 1000 and "code" not in extra
     assert not [k for k in extra if "47123" in k or k.startswith("extra")]
     assert "47123" not in text and "4711000" not in text
 
@@ -2087,8 +2087,8 @@ def test_a_key_the_page_adds_to_the_no_list_counts_never_reaches_the_file(
     (path,) = list((tmp_path / "out").rglob("*failure*.json"))
     text = path.read_text(encoding="utf-8")
     extra = json.loads(text)["extra"]
-    assert extra == {"no_list_with_notice": True, "tables_shown": 0, "row_links_shown": 0,
-                     "row_menus_shown": 0, "dialogs_shown": 1}
+    assert extra == {"no_list_with_notice": True, "tables_shown": 0, "table_rows_shown": 1000,
+                     "row_links_shown": 0, "row_menus_shown": 0, "dialogs_shown": 1}
     assert "47123" not in text and "4711000" not in text
 
 

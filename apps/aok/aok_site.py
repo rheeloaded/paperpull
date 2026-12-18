@@ -1384,7 +1384,7 @@ def _reload(page, guard, before: str) -> list:
             # tab may still show the page from before, so nothing of it is
             # counted as the result of the reload.
             _facts["reload_answer"] = {_answer_word(guard.main_status): True}
-            if guard.main_status is not None and not heard:
+            if _new_document(guard.main_status) and not heard:
                 _facts["after_reload"] = _after_reload(page)
             raise _stop("The AOK postbox did not settle after it was loaded again.",
                         "network_not_idle") from None
@@ -1394,6 +1394,14 @@ def _reload(page, guard, before: str) -> list:
         _remember_finished(page, heard)
     _no_list_pending(page)
     return list(heard)
+
+
+def _new_document(status) -> bool:
+    """Whether the reload's own answer brought a new document, which is when
+    what the tab holds is the page the reload gave. An answer without one, a
+    204 or an error, leaves the page from before in the tab."""
+    return (isinstance(status, int) and not isinstance(status, bool)
+            and ((200 <= status < 300 and status != 204) or 300 <= status < 400))
 
 
 def _answer_word(status) -> str:
@@ -1434,9 +1442,10 @@ def _after_reload(page) -> dict:
     shows. Empty values where the page cannot say."""
     out = {}
     try:
-        out["dialog_shown"] = bool(dialog_shown(page))
+        out["dialog_shown"] = bool(is_safe_url(page.url or "") and page.evaluate(_DIALOG_JS))
     except Exception:
-        pass
+        # Not read, which is not the same as a dialog showing.
+        out["page_not_readable"] = True
     try:
         got = page.evaluate(_AFTER_RELOAD_JS)
         if isinstance(got, dict) and is_safe_url(page.url or ""):
@@ -1609,7 +1618,8 @@ def _read_list(page, guard, before: str) -> List[dict]:
     if not answers:
         # Heard nothing, so what the page holds is counted, which says whether
         # it is the postbox that drew no list or another page at its address.
-        _facts["after_reload"] = _after_reload(page)
+        if _new_document(guard.main_status):
+            _facts["after_reload"] = _after_reload(page)
         raise _stop("The AOK Postfach made no list call this app knows.", "list_not_found")
     # A refusal is told first, whatever else answered, since signing in again is
     # what helps then. It always stops, so the order of the bodies is theirs.

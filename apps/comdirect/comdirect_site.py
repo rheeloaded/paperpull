@@ -1040,11 +1040,12 @@ _SHAPE_FACT_KEYS = ("tables_shown", "table_rows_shown", "row_links_shown", "row_
 
 def _counts_of(got, keys) -> dict:
     """Only the app's own keys, each read by name and kept when it is a whole
-    number from 0 to 1000, so nothing else a page returns reaches a file."""
+    number of 0 or more, at most 1000, so nothing else a page returns reaches
+    a file and a large count still shows as a large one."""
     if not isinstance(got, dict):
         return {}
-    return {k: got[k] for k in keys
-            if type(got.get(k)) is int and 0 <= got[k] <= _DIALOG_FACT_MAX}
+    return {k: min(got[k], _DIALOG_FACT_MAX) for k in keys
+            if type(got.get(k)) is int and got[k] >= 0}
 
 
 def shape_facts(page) -> dict:

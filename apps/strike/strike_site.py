@@ -559,17 +559,22 @@ _KNOWN_NAMES = tuple(dict.fromkeys(name for header in CSV_HEADERS for name in he
 
 # A failure file keeps at most this many cells of a first record.
 _MAX_HEADER_CELLS = 20
+# And at least as many as the shorter of Strike's headers has, less two, so a
+# short line that starts with the word, a note before the header, tells none.
+_MIN_HEADER_CELLS = min(len(header) for header in CSV_HEADERS) - 2
 
 
 def _header_facts(first: list) -> dict:
     """For a first record that has the look of a Strike header, which place
     in this app's own list of Strike's column names each cell holds, counted
     from 1, and 0 for a cell that is none of them. The look is that the first
-    cell is exactly "Reference" and more than half of the cells are exactly
-    one of the names. A cell's own text is never written, only a place in
+    cell is exactly "Reference", the line has not far fewer cells than a
+    Strike header, and more than half of the cells are exactly one of the
+    names. A cell's own text is never written, only a place in
     the list, so a transaction's first record, which a headerless export
     starts with, cannot leave a word of itself (#305)."""
-    if not first or len(first) > _MAX_HEADER_CELLS or first[0].strip() != "Reference":
+    if (not _MIN_HEADER_CELLS <= len(first) <= _MAX_HEADER_CELLS
+            or first[0].strip() != "Reference"):
         return {}
     places = [_KNOWN_NAMES.index(c.strip()) + 1 if c.strip() in _KNOWN_NAMES else 0
               for c in first]

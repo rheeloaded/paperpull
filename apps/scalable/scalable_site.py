@@ -1965,7 +1965,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         raise FilesTooMany(TOO_MANY)
     _count("files.asked")
     sent_on, named, asked = [], [], [url]
-    seen = {}       # the status the tab saw for the file's address, a number
+    seen = {}       # what the tab saw of the file's own response, for the counts only
 
     def onward():
         """The address to ask after a redirect, when it is the same
@@ -1983,6 +1983,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         try:
             if r.url == asked[-1] and isinstance(r.status, int):
                 seen["status"] = r.status
+                seen["ct"] = (r.headers or {}).get("content-type", "")
             if 300 <= r.status < 400 and r.url == asked[-1]:
                 onward = redirects.leads_to(r.url, r.headers)
                 ids = [parse_qs(urlsplit(u).query, keep_blank_values=True).get("id") for u in (url, onward)]
@@ -2005,12 +2006,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
             _count("files.redirected_to_" + (sent_on[0] if sent_on else "unknown"))
         else:
             _count("files.refused")
-        answer = _heard.pop("refused_answer", None)
-        if isinstance(answer, dict) and answer.get("redirected") and not answer.get("status"):
-            # A redirect that was not followed reaches the page as no status.
-            # The tab's own listener saw the real one.
-            answer = dict(answer, status=seen.get("status", 0))
-        _count_answer(answer)
+        _count_answer(_as_seen(_heard.pop("refused_answer", None), seen))
         refused.list_again(lambda: _hear_again(page), SessionExpired, NotHeardAgain,
                            stops=(NotThere, TooMany))
         log.info("a document was refused while the transactions still read")
@@ -2027,16 +2023,31 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
             pass
     if r.get("status") == 429:
         _count("files.too_many_requests")
-        _count_answer(r)
+        _count_answer(_as_seen(r, seen))
         raise FilesTooMany(TOO_MANY)
     if r.get("timeout"):
         _count("files.timeout")
     got = _pdf_of(r, found["days"], None)
     _count("files." + ("pdf" if got.outcome == SAVED else got.outcome))
     if got.outcome in (FAILED, NOT_A_PDF):
-        _count_answer(r)
+        _count_answer(_as_seen(r, seen))
     got.isin = found["isin"]
     return got
+
+
+def _as_seen(answer, seen: dict):
+    """An answer as the page's own request gave it, with the status and the
+    content type the tab's listener saw for the file's response where the
+    request gave none, as for a redirect it was told not to follow and for a
+    body that never ended. Only their counted words are ever kept."""
+    if not isinstance(answer, dict) or not seen:
+        return answer
+    out = dict(answer)
+    if not out.get("status"):
+        out["status"] = seen.get("status", 0)
+    if not out.get("ct"):
+        out["ct"] = seen.get("ct", "")
+    return out
 
 
 def _error_word(e: BaseException) -> str:
@@ -2074,7 +2085,7 @@ def _count_answer(r) -> None:
         else 0)
     _count("answers.type_" + _type_word(r.get("ct")))
     b64 = r.get("b64")
-    if status == 200:
+    if status == 200 and not r.get("timeout"):
         if not b64:
             _count("answers.body_empty")
         elif not isinstance(b64, str) or not _decodes(b64):
