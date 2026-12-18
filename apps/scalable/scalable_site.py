@@ -2005,6 +2005,8 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         return Fetched(REFUSED)
     except Exception as e:
         log.info("a document could not be asked for: %s", type(e).__name__)
+        _count("files.failed")
+        _count("files.error_" + _class_word(e))
         return Fetched(FAILED)
     finally:
         try:
@@ -2018,8 +2020,52 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         _count("files.timeout")
     got = _pdf_of(r, found["days"], None)
     _count("files." + ("pdf" if got.outcome == SAVED else got.outcome))
+    if got.outcome in (FAILED, NOT_A_PDF):
+        _count_answer(r)
     got.isin = found["isin"]
     return got
+
+
+def _class_word(e: BaseException) -> str:
+    """An exception's class name, lowercased, and nothing of its message, as one word."""
+    name = re.sub(r"[^A-Za-z0-9]", "", type(e).__name__)[:30].lower()
+    return name or "unknown"
+
+
+def _type_word(content_type) -> str:
+    """A content type as one known word, never the header's own text."""
+    t = str(content_type or "").split(";")[0].strip().lower()
+    return ("none" if not t else "pdf" if t == "application/pdf"
+            else "json" if t == "application/json" or t.endswith("+json")
+            else "html" if t in ("text/html", "application/xhtml+xml")
+            else "other")
+
+
+def _count_answer(r: dict) -> None:
+    """What a file's answer that was no PDF looked like, as counts of fixed
+    words: its status as a number, its content type as a known word, and
+    whether its body was empty or could not be decoded. Never an address,
+    an id, a header's value or any text of the body."""
+    status = r.get("status")
+    # A number is a value here, since a failure file's names lose their digits.
+    _tally()["files.last_status"] = status if isinstance(status, int) and 0 <= status <= 599 else 0
+    _count("files.type_" + _type_word(r.get("ct")))
+    b64 = r.get("b64")
+    if status == 200:
+        if not b64:
+            _count("files.body_empty")
+        elif not isinstance(b64, str) or not _decodes(b64):
+            _count("files.body_undecodable")
+
+
+def _decodes(b64: str) -> bool:
+    try:
+        intake.decode(b64, validate=True)
+    except intake.TooLarge:
+        return True
+    except ValueError:
+        return False
+    return True
 
 
 _ISIN_RE = re.compile(r"\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b")

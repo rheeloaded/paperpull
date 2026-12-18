@@ -27,6 +27,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   refused, as any header that is not Strike's is. The failure file now names
   which of Strike's own column names its first line holds and where, and at
   which positions the other cells are, with no cell of the file told.
+- **A Scalable Capital trade confirmation that cannot be had now says how, in
+  the failure file (#170, thanks @MelleD).** On a real account the first
+  document of Try the newest few first was not taken, and the failure file
+  only said it failed. It now adds the status the site answered with as a
+  number, the kind of file it said it was (pdf, json, html, other or none),
+  whether the body was empty, and for a request that threw, the kind of
+  error. It still never holds an address, an id, a header or any text of the
+  answer. Nothing about what is asked for or where changed, so a run that
+  failed this way still fails until that answer is understood.
 
 - **PayPal reads a business statement's dates written with a two-digit year**
   (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were

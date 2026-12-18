@@ -912,6 +912,39 @@ def test_a_question_or_a_file_that_never_ends_is_unread_after_its_deadline(home,
     assert json.loads(home.failure())["extra"]["files"]["timeout"] == 1
 
 
+@pytest.mark.parametrize("answer, counted", [
+    ((404, "application/json", '{"url": "https://example.test/secret-id"}', {}),
+     {"last_status": 404, "type_json": 1}),
+    ((500, "text/html; charset=utf-8", "<html>secret-body</html>", {}),
+     {"last_status": 500, "type_html": 1}),
+    ((410, "", "", {}), {"last_status": 410, "type_none": 1}),
+    ((200, "application/octet-stream", "", {}),
+     {"last_status": 200, "type_other": 1, "body_empty": 1}),
+    ((200, "application/json", '{"signed": "secret-body"}', {}),
+     {"last_status": 200, "type_json": 1}),
+])
+def test_a_file_that_failed_says_how_in_fixed_words_and_never_what_it_held(home, answer, counted):
+    home.box.files["D-0007"] = answer
+    home.show()
+    code, said = home.run_all()
+    assert home.filed() == [d for d in ALL if d != "D-0007"]
+    files = json.loads(home.failure())["extra"]["files"]
+    assert {k: v for k, v in files.items() if k.startswith(("last_status", "type_", "body_"))} == counted
+    assert "secret" not in home.failure() and "example.test" not in home.failure()
+
+
+def test_a_file_whose_fetch_throws_names_the_exception_class_only(home, monkeypatch):
+    home.show()
+
+    def throws(*a, **k):
+        raise ValueError("secret-body at https://example.test/x?id=D-0007")
+    monkeypatch.setattr(site, "_ask_file", throws)
+    code, said = home.run_all()
+    files = json.loads(home.failure())["extra"]["files"]
+    assert files["failed"] >= 1 and files["error_valueerror"] >= 1
+    assert "secret" not in home.failure() and "example.test" not in home.failure()
+
+
 # -- a day that changes ---------------------------------------------------------------
 
 def test_a_document_not_saved_yet_takes_its_transactions_new_day(home):
