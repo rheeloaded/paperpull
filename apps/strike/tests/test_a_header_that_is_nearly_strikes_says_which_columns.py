@@ -84,3 +84,12 @@ def test_both_known_headers_still_pass_and_a_foreign_one_still_fails():
     data = b"Referenz,Datum,Art\n"
     why = site.csv_problem(data, 2025, None)
     assert why and site.csv_facts(data, why) == {"check": "header", "columns": 3}
+
+
+def test_a_header_followed_by_a_row_in_a_file_with_only_carriage_returns_still_says_its_names(
+        tmp_path, monkeypatch):
+    row = ["r1", "Oct 15 2026 12:00:00"] + ["x"] * 9
+    data = ("\r".join([",".join(ANNUAL), ",".join(row)]) + "\r").encode()
+    report = json.loads(the_file(run_rejected(tmp_path, monkeypatch, data)))
+    assert report["extra"] == {"check": "header", "columns": 11,
+                               "names_at": [place(c) for c in ANNUAL]}

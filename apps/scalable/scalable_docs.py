@@ -377,8 +377,11 @@ class App:
             return ["Scalable Capital answered with a sign-in or a refusal instead of your "
                     "transactions, so the session has most likely ended. Sign in again in the "
                     "open window, open the portfolio's Transaktionen page, and run this again."]
+        # A run that was asked to slow down says so in its one file, even when
+        # an earlier file's failure had written it already.
         self.write_failure(step, getattr(e, "reason", "") or "the transactions did not answer",
-                           extra=site.trade_counts())
+                           extra=site.trade_counts(),
+                           replace=isinstance(e, (site.TooMany, site.FilesTooMany)))
         if isinstance(e, (site.TooMany, site.FilesTooMany)):
             return ["%s, so the run stopped at once. What was read and saved is kept. Wait a "
                     "while, then run this again, and it goes on from there." % e]
@@ -1415,14 +1418,22 @@ class App:
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
-                      postmortem: dict = None, extra: dict = None) -> None:
+                      postmortem: dict = None, extra: dict = None,
+                      replace: bool = False) -> None:
         """What the page looked like when this went wrong, to a file.
 
         Written without anybody having to know to ask for it. One per run,
         taken while the page is still sitting on the thing that broke.
-        `extra` holds only our own words, counts and yes or no."""
+        `extra` holds only our own words, counts and yes or no. `replace` is
+        for the stop that ends the run, which takes the place of a file an
+        earlier failure of the run wrote, so the one file shows it."""
         if self.stats.get("failure_files"):
-            return
+            if not (replace and getattr(self, "_failure_path", "")):
+                return
+            try:
+                Path(self._failure_path).unlink()
+            except OSError:
+                return
         extra = dict(extra or {})
         if postmortem:
             extra["postmortem"] = postmortem
@@ -1444,6 +1455,7 @@ class App:
         if not path:
             return
         self.stats["failure_files"] = 1
+        self._failure_path = str(path)
         try:
             import json as _failure_json
             said = failure.summarize(_failure_json.loads(

@@ -1965,6 +1965,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         raise FilesTooMany(TOO_MANY)
     _count("files.asked")
     sent_on, named, asked = [], [], [url]
+    seen = {}       # the status the tab saw for the file's address, a number
 
     def onward():
         """The address to ask after a redirect, when it is the same
@@ -1980,6 +1981,8 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         """Where a redirect points, as one word, and its address when it is
         this document's under the download path too."""
         try:
+            if r.url == asked[-1] and isinstance(r.status, int):
+                seen["status"] = r.status
             if 300 <= r.status < 400 and r.url == asked[-1]:
                 onward = redirects.leads_to(r.url, r.headers)
                 ids = [parse_qs(urlsplit(u).query, keep_blank_values=True).get("id") for u in (url, onward)]
@@ -2002,7 +2005,12 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
             _count("files.redirected_to_" + (sent_on[0] if sent_on else "unknown"))
         else:
             _count("files.refused")
-        _count_answer(_heard.pop("refused_answer", None))
+        answer = _heard.pop("refused_answer", None)
+        if isinstance(answer, dict) and answer.get("redirected") and not answer.get("status"):
+            # A redirect that was not followed reaches the page as no status.
+            # The tab's own listener saw the real one.
+            answer = dict(answer, status=seen.get("status", 0))
+        _count_answer(answer)
         refused.list_again(lambda: _hear_again(page), SessionExpired, NotHeardAgain,
                            stops=(NotThere, TooMany))
         log.info("a document was refused while the transactions still read")

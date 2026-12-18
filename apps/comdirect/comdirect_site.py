@@ -507,6 +507,13 @@ _DIALOG_FACTS_JS = r"""(sel) => {
 }""" % ROW_MENU
 
 
+_DIALOG_FACT_KEYS = (
+    "dialogs", "dialogs_shown", "other", "other_in_a_row", "other_in_header", "other_in_main",
+    "other_beside_main", "other_alert", "other_modal", "other_fixed", "other_over_the_window",
+    "other_with_a_field", "other_with_a_button", "other_with_a_link", "other_unnamed")
+_DIALOG_FACT_MAX = 1000
+
+
 def dialog_facts(page) -> dict:
     """Counts of the dialogs on the page and how the ones that are no row's
     own panel are laid out, and nothing else of them. Empty when the page
@@ -520,7 +527,16 @@ def dialog_facts(page) -> dict:
         after = page.url or ""
         if after != before or not is_safe_url(after):
             return {}
-        return {str(k): int(v) for k, v in got.items()}
+        if not isinstance(got, dict):
+            return {}
+        # Only this app's own keys, each read by name and bounded, so
+        # nothing else the page returns can reach a file.
+        out = {}
+        for key in _DIALOG_FACT_KEYS:
+            value = got.get(key)
+            if type(value) is int and 0 <= value <= _DIALOG_FACT_MAX:
+                out[key] = value
+        return out
     except Exception:
         return {}
 

@@ -1711,6 +1711,26 @@ def test_a_dialog_stop_is_written_with_every_count_readable_and_no_word_of_the_d
         assert private not in text.lower(), private
 
 
+def test_a_key_or_number_the_page_adds_to_the_dialog_counts_never_reaches_the_file(
+        open_page, tmp_path, monkeypatch):
+    """Only the app's own keys are read, each bounded. A page that adds a key
+    of its own, or makes a count absurd, is left out as written to the file."""
+    monkeypatch.setattr(site, "_DIALOG_FACTS_JS",
+                        "(sel) => Object.assign((%s)(sel), {code: 47123, extra_47123: 7, "
+                        "dialogs_shown: 4711000})" % site._DIALOG_FACTS_JS)
+    notice = '<div role="dialog" data-dialog-trap aria-label="Hinweis"><p>Info</p></div>'
+    page = open_page(Served(page_html(row("one")).replace("</main>", "</main>" + notice + DIALOG_TRAP)))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--discover"])
+    (path,) = (tmp_path / "out").rglob("failure-*.json")
+    text = path.read_text(encoding="utf-8")
+    extra = json.loads(text)["extra"]
+    assert extra["dialogs"] == 2 and "dialogs_shown" not in extra and "code" not in extra
+    assert not [k for k in extra if "47123" in k or k.startswith("extra")]
+    assert "47123" not in text and "4711000" not in text
+
+
 def test_the_dialog_counts_are_empty_off_the_site(open_page):
     page = open_page(Served(page_html(row("one"))))
     counted = site.dialog_facts(page)

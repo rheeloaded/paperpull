@@ -722,6 +722,9 @@ def _value_kind(value: str) -> str:
     return "other"
 
 
+MAX_NAMED = 20
+
+
 def _unexplained_names(url: str) -> dict:
     """The unexplained query parameters of a list call that are on the fixed
     list of names, as {"entry": its place in the list from 1, "kind": the kind
@@ -746,7 +749,11 @@ def _query_check(url: str) -> None:
     explained, unexplained = _query_facts(url)
     _facts.update(query_params=explained + unexplained, query_unexplained=unexplained)
     if unexplained:
-        _facts["query_named"] = _unexplained_names(url)
+        named = _unexplained_names(url)
+        # A failure file keeps 20 of a list, so the rest are counted.
+        _facts["query_named"] = named[:MAX_NAMED]
+        if len(named) > MAX_NAMED:
+            _facts["query_named_left_out"] = len(named) - MAX_NAMED
     if unexplained:
         raise _stop("AOK's list was asked for with a parameter this app cannot explain.",
                     "list_query_unknown")
@@ -1372,6 +1379,8 @@ def _reload(page, guard, before: str) -> list:
             # still waiting and the shape of what has answered.
             _facts["list_calls_pending"] = list_calls_pending(page)
             _remember_finished(page, heard)
+            if not heard:
+                _facts["after_reload"] = _after_reload(page)
             if guard.main_status is not None:
                 # The page's own load was answered before the rest did not
                 # settle, which is worth knowing when it stops here.
@@ -1552,7 +1561,7 @@ def shape_facts() -> dict:
                      "list_entry_counts",
                      "list_entry_types", "query_params", "query_unexplained", "entries",
                      "unread_mark_unclear", "list_values_not_understood", "list_status",
-                     "query_named", "reload_answer", "after_reload",
+                     "query_named", "query_named_left_out", "reload_answer", "after_reload",
                      "list_calls_pending", "entries_need_own_page", "read_values_unknown",
                      "entries_with_other_attachment_keys", "attachments_with_own_address",
                      "entries_only_own_address",

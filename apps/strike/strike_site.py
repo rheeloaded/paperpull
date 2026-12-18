@@ -543,7 +543,7 @@ def csv_facts(data: bytes, why: str) -> dict:
     record is a transaction and a cell of it may read like one."""
     facts = {"check": _CSV_CHECKS.get(why, "other")}
     try:
-        first = next(csv.reader(io.StringIO(data.decode("utf-8-sig"))), None)
+        first = next(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")), None)
     except (UnicodeDecodeError, csv.Error, AttributeError):
         return facts
     if first is not None:

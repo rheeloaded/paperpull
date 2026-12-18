@@ -959,12 +959,18 @@ def test_a_file_answered_with_slow_down_says_its_status_and_kind(home):
     no_private_in(home)
 
 
-def test_a_file_sent_on_to_another_page_says_it_had_no_status_and_no_kind(home):
-    home.box.files["D-0007"] = (302, "text/html", "", {"location": "https://example.test/secret"})
+def test_a_file_that_failed_and_then_a_slow_down_that_stopped_the_run_leave_one_file_with_both(home):
+    home.box.files["D-0007"] = (404, "application/json", "secret-body", {})
+    home.box.files["D-0066"] = (429, "text/html", "secret-body", {})
     home.show()
-    code, said = home.run_all()
-    # A browser hands a redirect it was told not to follow back as status 0.
-    assert answers_of(home) == {"last_status": 0, "type_none": 1}
+    stop, said = home.stops("--all", "--yes")
+    asked = home.box.downloads()
+    assert asked.index("D-0007") < asked.index("D-0066") and asked[-1] == "D-0066"
+    assert len(home.failure_files()) == 1
+    report = json.loads(home.failure())
+    assert report["reason"] == "the site answered too many requests"
+    assert report["extra"]["files"]["too_many_requests"] == 1
+    assert report["extra"]["answers"] == {"last_status": 429, "type_json": 1, "type_html": 1}
     no_private_in(home)
 
 

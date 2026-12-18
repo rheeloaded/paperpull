@@ -373,6 +373,38 @@ def test_a_load_answered_and_then_not_settling_keeps_how_it_was_answered(tmp_pat
         assert report["extra"]["reload_answer"] == {word: True}
 
 
+def test_a_load_that_renders_and_never_settles_with_no_list_still_counts_the_page(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, "--discover")
+    page = Page(answers=[], idle=False, status=200, counts=COUNTS)
+    monkeypatch.setattr(app, "page", lambda: page)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    report, _ = the_failure_file(tmp_path)
+    extra = report["extra"]
+    assert extra["network_not_idle"] is True and extra["reload_answer"] == {"ok": True}
+    assert extra["after_reload"] == dict(COUNTS, dialog_shown=False)
+
+
+def test_more_than_twenty_named_parameters_keep_twenty_and_count_the_rest_as_written(
+        tmp_path, monkeypatch):
+    names = list(site.NAMED_QUERY_PARAMS)
+    pairs = [n for n in names if n not in site.SIZE_PARAMS and n not in site.START_PARAMS
+             and n not in site.SORT_PARAMS][:25]
+    assert len(pairs) == 25
+    app = _app(tmp_path, "--discover")
+    url = ("https://api.aok.de/in-and-outbox/postbox-entries?page=0&size=10&"
+           + "&".join(n + "=7" for n in pairs))
+    page = Page(answers=[Resp(url, listing())])
+    monkeypatch.setattr(app, "page", lambda: page)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    extra = the_failure_file(tmp_path)[0]["extra"]
+    assert len(extra["query_named"]) == 20 and extra["query_named_left_out"] == 5
+    assert [e["entry"] for e in extra["query_named"]] == [
+        site.NAMED_QUERY_PARAMS.index(n) + 1 for n in pairs[:20]]
+
+
 def test_a_page_that_cannot_be_counted_after_the_load_still_stops_as_before():
     page = Page(answers=[], counts=None)
     stops(page, "list_not_found")

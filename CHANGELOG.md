@@ -66,7 +66,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   whether a dialog shows, with no text from the page. When a list call is
   refused for a parameter this app cannot explain, the file also says which
   entry of a fixed list of names that parameter is, with the kind of its value
-  and never the value. No fix is made yet, since the cause is not clear from the
+  and never the value, for up to 20 of them and a count of any more. No fix is made yet, since the cause is not clear from the
   files. @OberstK, please run it again and attach the new failure file.
 - **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**
   On 0.79.0 a run stopped on a dialog although the PostBox's 11 rows were

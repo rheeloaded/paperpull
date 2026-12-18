@@ -1320,12 +1320,19 @@ def _note_skipped(tab: "_Tab", activity, why: str, link: str = "", read: bool = 
         note.update(json_answers=tab.json_answers(), document_answers=tab.document_answers(),
                     page_known=bool(contract_of(tab.url())))
     each = _facts.setdefault("each_skipped", [])
+    # Links of one shape are one entry, as they were before the forms were
+    # told. The forms of the first are kept, and the others whose forms
+    # differ are counted, so a later kind of skip still has its own entry.
+    forms = note.pop("forms", None)
     for earlier in each:
-        if {k: v for k, v in earlier.items() if k != "times"} == note:
+        if {k: v for k, v in earlier.items()
+            if k not in ("times", "forms", "other_forms")} == note:
             earlier["times"] += 1
+            if forms != earlier.get("forms"):
+                earlier["other_forms"] = earlier.get("other_forms", 0) + 1
             return
     if len(each) < 20:
-        each.append(dict(note, times=1))
+        each.append(dict(note, times=1, **({"forms": forms} if forms is not None else {})))
 
 
 def _keep_told_apart(found: list) -> list:

@@ -144,6 +144,9 @@ def test_a_file_sent_elsewhere_is_never_followed_and_says_where_in_a_word(real, 
     assert got.outcome == site.REFUSED
     assert Recorder.log == [("de.scalable.capital", DOWNLOAD + "a.pdf")]
     assert site.trade_counts()["files"]["redirected_to_" + word] == 1
+    # The page is handed a redirect it was told not to follow as no status.
+    # The one the tab saw is told, and the address and its words are not.
+    assert site.trade_counts()["answers"] == {"last_status": 302, "type_none": 1}
 
 
 def _asked(real, monkeypatch, path):

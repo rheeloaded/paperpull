@@ -1391,3 +1391,34 @@ def test_a_failure_file_says_where_a_link_that_names_an_action_does_and_keeps_ev
     for private in ("zorvexquill", "cancelContract", "Zorvex", contract_id(2), contract_id(1),
                     "127.0.0.1", "kuendigen"):
         assert private.lower() not in text.lower(), private
+
+
+def test_links_of_one_shape_with_different_action_words_are_one_entry_and_a_later_kind_still_shows(
+        tmp_path):
+    """Twenty-one links of one shape that name 21 different words of the
+    app's lists must not fill every entry of the failure file. They are one,
+    with the others counted, and a later skip for another reason has its own."""
+    import glob
+    from paperpull_core import failure
+    site.reset()
+
+    class Tab:
+        opened = False
+
+        def address(self):
+            return ""
+
+    for part in site._ACTION_PARTS[:21]:
+        link = "https://abcdefghi.check24.de/zz/" + (part + "z" * 30)[:30]
+        site._note_skipped(Tab(), {"product": {"key": "energy"}}, "names_an_action", link)
+    site._note_skipped(Tab(), {"product": {"key": "energy"}}, "another_address",
+                       "https://abcdefghi.check24.de/zz/zorvexquill0123456789abcd")
+    failure.write_failure(str(tmp_path), "run", "read every contract", "some were passed over",
+                          provider="CHECK24", extra=site.facts(), say=lambda *a: None)
+    (path,) = glob.glob(str(tmp_path / "*.json"))
+    text = open(path, encoding="utf-8").read()
+    each = json.loads(text)["extra"]["each_skipped"]
+    assert [e["why"] for e in each] == ["names an action", "another address"]
+    assert each[0]["times"] == 21 and each[0]["other_forms"] == 20
+    assert each[0]["forms"]["action_list"] == "in a word" and each[1]["forms"]["id_at"] == 0
+    assert "zorvexquill" not in text.lower()
