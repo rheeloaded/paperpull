@@ -107,6 +107,8 @@ def test_fixed_folders_are_still_refused_for_normal_patterns():
     ("CON/{date}", "cannot be used"),
     ("COM1/{date}", "cannot be used"),
     ("LPT¹/{date}", "cannot be used"),
+    ("LPT¹[ {part}]/{date}", "cannot be used"),
+    ("CON[ {account}]/{date}", "cannot be used"),
     ("NUL.txt/{date}", "cannot be used"),
     ("Tax\u202eDocs/{date}", "cannot be used"),
     ("T" * (storage.FOLDER_MAX + 1) + "/{date}", "cannot be used"),
@@ -158,6 +160,43 @@ def test_one_bad_entry_refuses_the_whole_map(tmp_path):
             "Letter": "Letters/{date} {unknown}",
         }, kind_folders=False)
     assert "Entry 2 of kind_filename_patterns" in str(stopped.value)
+    assert naming.kind_filename_patterns() == {}
+
+
+def test_overrides_without_kind_distinction_are_refused_when_kind_folders_is_false(tmp_path):
+    """With kind_folders=false, two kinds sharing a pattern that drops {kind}
+    (and does not separate them into distinct fixed folders) could land on the
+    same path on the same day, so the map must be refused."""
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(tmp_path, {
+            "Statement": "{year}/{date:yyyy-mm-dd}",
+            "Tax Document": "{year}/{date:yyyy-mm-dd}",
+        }, kind_folders=False)
+    assert "kind_filename_patterns" in str(stopped.value)
+    assert naming.kind_filename_patterns() == {}
+
+
+def test_override_without_kind_colliding_with_main_pattern_is_refused(tmp_path):
+    """Even a single override that drops {kind} without a fixed folder of its
+    own can collide with another kind (or an unmapped kind) when kind_folders
+    is false."""
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(tmp_path, {
+            "Tax Document": "{year}/{date:yyyy-mm-dd}",
+        }, kind_folders=False)
+    assert "kind_filename_patterns" in str(stopped.value)
+    assert naming.kind_filename_patterns() == {}
+
+
+def test_two_overrides_with_same_fixed_folder_and_no_kind_are_refused(tmp_path):
+    """Two kinds given the same fixed folder (case-insensitively) without
+    {kind} in the filename would still collide on the same day."""
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(tmp_path, {
+            "Statement": "Archive/{date:yyyy-mm-dd}",
+            "Tax Document": "archive/{date:yyyy-mm-dd}",
+        }, kind_folders=False)
+    assert "kind_filename_patterns" in str(stopped.value)
     assert naming.kind_filename_patterns() == {}
 
 
@@ -555,4 +594,33 @@ def test_rename_rolls_back_tax_move_when_index_cannot_be_written(tmp_path, monke
     assert app.pdfs() == before
     assert not (app.docs / "Letters").exists(), "a new folder made for nothing goes"
     monkeypatch.setattr(storage, "atomic_write_text", real)
+    app.assert_ledgers_match()
+
+
+def test_rename_after_changing_override_moves_to_root_not_inside_old_kind_folder(tmp_path):
+    """With kind_folders=false, a file saved under Tax Documents/{date} {kind}
+    must move to Tax Forms/ at the documents root when the override changes to
+    Tax Forms/{date} {kind}, NOT to Tax Documents/Tax Forms/."""
+    app = _FlatBrokerage(tmp_path)
+    app.set_kind_patterns({"Tax Document": FLAT_TAX})
+    app.saved("tax-2025", "2025-02-15", "Tax Document", "1099-DIV")
+    assert app.pdfs() == {
+        app.docs_by_key["tax-2025"]: "Tax Documents/2025-02-15 Tax Document.pdf",
+    }
+
+    # Change the override from Tax Documents/... to Tax Forms/...
+    app.set_kind_patterns({
+        "Tax Document": "Tax Forms/{date:yyyy-mm-dd}[ {kind}][ ({part})]",
+    })
+
+    code, said = app.rename(apply_changes=False)
+    assert code == 0, said
+    assert "Tax Documents/Tax Forms/" not in said, said
+
+    code, said = app.rename(apply_changes=True)
+    assert code == 0 and "Renamed 1 file(s)." in said, said
+    assert app.pdfs() == {
+        app.docs_by_key["tax-2025"]: "Tax Forms/2025-02-15 Tax Document.pdf",
+    }
+    assert not (app.docs / "Tax Documents" / "Tax Forms").exists()
     app.assert_ledgers_match()
