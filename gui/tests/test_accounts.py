@@ -1021,6 +1021,68 @@ def test_stop_recording_reaches_a_second_persons_own_folder(root):
         assert e.value.status_code == 404
 
 
+RECORDING_STANDIN = r'''
+import json, os
+from pathlib import Path
+here = Path(__file__).resolve().parent
+stop = here / "Diagnostics" / ".stop-recording"
+(here / "seen.json").write_text(json.dumps({
+    "stop_left": stop.exists(),
+    "id": os.environ.get("PAPERPULL_RECORDING_ID", "")}), encoding="utf-8")
+'''
+
+
+def test_a_recording_starts_with_no_stop_left_and_is_told_its_id(base, root):
+    """The panel clears a Stop left from an earlier recording before it
+    starts the next, since the recorder never removes one, and hands the
+    run the id its Stop will carry, which the page is told too."""
+    bank = root / "Bank Statements"
+    (bank / "bank_docs.py").write_text(RECORDING_STANDIN, encoding="utf-8")
+    (bank / "Diagnostics").mkdir()
+    (bank / "Diagnostics" / ".stop-recording").write_text("0123456789abcdef\n", encoding="utf-8")
+    out = run(base, {"app": "Bank Statements", "action": "record"})
+    assert events(out, "done") == ["0"]
+    seen = json.loads((bank / "seen.json").read_text(encoding="utf-8"))
+    assert seen["stop_left"] is False
+    assert seen["id"] and events(out, "recording") == [seen["id"]]
+    assert seen["id"] != "0123456789abcdef"
+
+
+def test_a_stop_names_its_recording_and_a_late_one_for_an_earlier_writes_nothing(root):
+    """A Stop the page sent for the last recording can arrive while the
+    next one runs. It writes nothing, so it neither ends that one nor
+    replaces the Stop the person pressed for it."""
+    stop = lambda body: asyncio.run(app_module.api_record_stop(_Req(body)))  # noqa: E731
+    file = root / "Bank Statements" / "Diagnostics" / ".stop-recording"
+    app_module._RUNS[("Bank Statements", "primary")] = {"action": "record", "recording": "run2"}
+    assert stop({"app": "Bank Statements", "run": "run1"})["stopping"] is False
+    assert not file.exists()
+    assert stop({"app": "Bank Statements", "run": "run2"})["stopping"] is True
+    assert file.read_text(encoding="utf-8") == "run2\n"
+    assert stop({"app": "Bank Statements", "run": "run1"})["stopping"] is False
+    assert file.read_text(encoding="utf-8") == "run2\n"
+
+
+def test_a_stop_pressed_before_the_recording_has_its_id_is_sent_once_it_does(panel):
+    """Stop shows while the run still says Starting, before the panel has
+    said which recording it is. The page holds that Stop and sends it with
+    the id once it comes, rather than drop it or send one for no run."""
+    sent = panel.evaluate("""async () => {
+        const sent = [];
+        window.fetch = async (url, init) => { sent.push([url, JSON.parse(init.body)]); return {}; };
+        recordingApp = 'Bank Statements'; recordingAccount = 'second';
+        recordingRun = null; stopHeld = false;
+        await stopRecording();
+        const before = sent.length;
+        recordingStarted('run2');
+        await new Promise(r => setTimeout(r, 0));
+        return [before, sent];
+    }""")
+    assert sent[0] == 0
+    assert sent[1] == [["/api/record/stop",
+                        {"app": "Bank Statements", "account": "second", "run": "run2"}]]
+
+
 def test_a_second_persons_failure_file_is_offered_for_them(root):
     diag = root / "Bank Statements - second" / "Diagnostics"
     diag.mkdir()

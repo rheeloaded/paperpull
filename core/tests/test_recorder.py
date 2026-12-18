@@ -821,22 +821,16 @@ def test_a_session_refuses_and_writes_nothing_on_a_sign_in_page(tmp_path, monkey
     assert any("Not recording" in s for s in said)
 
 
-def test_a_stale_stop_file_does_not_end_the_next_recording_at_once(tmp_path, monkeypatch):
-    """A recording that was interrupted can leave the sentinel behind. The
-    next one must clear it before it starts waiting, or it ends instantly."""
-    import types
-    from paperpull_core import recorder as mod
-    (tmp_path / ".stop-recording").write_text("stale", encoding="utf-8")
-    seen = {}
-
-    def wait(page, stop, say):
-        seen["existed_when_waiting"] = stop.exists()
-
-    monkeypatch.setattr(mod, "_wait_for_stop", wait)
-    site = types.SimpleNamespace(is_safe_url=safe, looks_signed_out=lambda p: False)
-    mod.record_session(FakePage(), site, tmp_path, provider="B", owner="", say=lambda *a: None)
-    assert seen["existed_when_waiting"] is False
-    assert not (tmp_path / ".stop-recording").exists(), "and it is cleaned up after"
+def test_a_stop_left_by_a_panel_recording_does_not_end_one_at_the_console(tmp_path, monkeypatch):
+    """The recorder never removes the stop file, so the panel's last Stop
+    stays behind, naming its run. A recording started at the console has no
+    id and answers only a file that says stop."""
+    monkeypatch.delenv(recorder.RECORDING_ENV, raising=False)
+    stop = tmp_path / ".stop-recording"
+    stop.write_text("0123456789abcdef\n", encoding="utf-8")
+    page = _TickingPage({2: lambda: stop.write_text("stop", encoding="utf-8")})
+    assert _record(tmp_path, monkeypatch, page) == 2
+    assert stop.exists()
 
 
 def test_a_huge_response_body_is_not_fetched_while_the_person_is_clicking():
@@ -1375,3 +1369,88 @@ def test_a_shape_that_never_reached_the_control_says_it_was_cut():
     got = clean_structure(_shape({"tag": "body", "children": [
         {"tag": "div"}]}))
     assert got["truncated"] is True
+
+
+# -- a Stop from the panel, whenever it comes (#373) -----------------------------
+
+class _TickingPage(FakePage):
+    """A page that counts the recorder's waits, and does what `on_tick`
+    says on a given one. A wait that goes on too long ends the recording as
+    Ctrl+C would, so a test that never stops fails rather than hangs."""
+
+    def __init__(self, on_tick=None):
+        super().__init__("https://bank.example/documents")
+        self.ticks = 0
+        self.on_tick = on_tick or {}
+
+    def wait_for_timeout(self, ms):
+        self.ticks += 1
+        if self.ticks in self.on_tick:
+            self.on_tick[self.ticks]()
+        if self.ticks > 50:
+            raise KeyboardInterrupt
+
+
+def _record(tmp_path, monkeypatch, page, during_start=None):
+    """Record on `page` with no console, as the panel runs it, and say how
+    many waits passed before the recording stopped."""
+    monkeypatch.setattr(recorder, "can_ask", lambda: False)
+    if during_start is not None:
+        real_start = Recorder.start
+
+        def start(self):
+            real_start(self)
+            during_start()
+
+        monkeypatch.setattr(Recorder, "start", start)
+
+    class Site:
+        is_safe_url = staticmethod(safe)
+
+    record_session(page, Site, tmp_path, provider="Testco", owner="",
+                   say=lambda *a: None)
+    return page.ticks
+
+
+def _panel_run(monkeypatch, run="run-2"):
+    monkeypatch.setenv(recorder.RECORDING_ENV, run)
+    return run
+
+
+def test_a_stop_pressed_before_the_recording_starts_ends_it(tmp_path, monkeypatch):
+    run = _panel_run(monkeypatch)
+    stop = tmp_path / ".stop-recording"
+    stop.write_text(run + "\n", encoding="utf-8")
+    assert _record(tmp_path, monkeypatch, _TickingPage()) == 0
+    assert stop.read_text(encoding="utf-8") == run + "\n", "the recorder removes no stop file"
+
+
+def test_a_stop_pressed_while_the_recording_starts_is_not_lost(tmp_path, monkeypatch):
+    """Stop shows while the run still says Starting, and may be pressed
+    before start() has returned. Nothing removes it after."""
+    run = _panel_run(monkeypatch)
+    stop = tmp_path / ".stop-recording"
+    page = _TickingPage()
+    assert _record(tmp_path, monkeypatch, page,
+                   during_start=lambda: stop.write_text(run + "\n", encoding="utf-8")) == 0
+    assert stop.exists()
+
+
+def test_a_stop_pressed_after_the_recording_starts_ends_it(tmp_path, monkeypatch):
+    run = _panel_run(monkeypatch)
+    stop = tmp_path / ".stop-recording"
+    page = _TickingPage({1: lambda: stop.write_text(run + "\n", encoding="utf-8")})
+    assert _record(tmp_path, monkeypatch, page) == 1
+    assert stop.exists()
+
+
+def test_a_late_stop_for_an_earlier_recording_does_not_end_the_next(tmp_path, monkeypatch):
+    """A Stop sent for the last recording can land while the next one
+    starts, or be left from it. It names that one, so this one goes on
+    until its own Stop comes."""
+    run = _panel_run(monkeypatch)
+    stop = tmp_path / ".stop-recording"
+    stop.write_text("run-1\n", encoding="utf-8")
+    page = _TickingPage({3: lambda: stop.write_text(run + "\n", encoding="utf-8")})
+    assert _record(tmp_path, monkeypatch, page,
+                   during_start=lambda: stop.write_text("run-1\n", encoding="utf-8")) == 3

@@ -2008,6 +2008,21 @@ def page_to_watch(page, is_safe_url):
     return best or page
 
 
+# The id the panel gives a recording it starts, which its Stop button writes
+# into the stop file (RECORDING_ENV in gui/app.py). A recording started
+# anywhere else has none and answers a file that says stop.
+RECORDING_ENV = "PAPERPULL_RECORDING_ID"
+
+
+def _stop_is_ours(stop_file, ours: str) -> bool:
+    """Whether the stop file is there and names this recording. A Stop
+    meant for an earlier one names that one, so it never ends this one."""
+    try:
+        return stop_file.read_text(encoding="utf-8").strip() == ours
+    except (OSError, ValueError):
+        return False
+
+
 def _wait_for_stop(page, stop_file, say) -> None:
     """Enter at a console, or the panel's Stop button, whichever comes.
 
@@ -2025,8 +2040,15 @@ def _wait_for_stop(page, stop_file, say) -> None:
     stop. can_ask() decides which, and the prompt is only printed when
     somebody could answer it. input() on a closed stdin raises
     ValueError rather than EOFError, which a live run found, so both are
-    caught."""
+    caught.
+
+    The file is never deleted here. The panel clears a leftover one before
+    it starts the run, so a Stop pressed while this one starts stays, and
+    it carries this run's id, so a late Stop for an earlier one is left
+    alone."""
+    import os
     import threading
+    ours = os.environ.get(RECORDING_ENV, "").strip() or "stop"
     say("")
     done = threading.Event()
     no_console = threading.Event()
@@ -2051,7 +2073,7 @@ def _wait_for_stop(page, stop_file, say) -> None:
     say("Recording. Click through to a document, then press Enter here."
         if console else
         "Recording. Press Stop in the control panel when you are done.")
-    while not done.is_set() and not stop_file.exists():
+    while not done.is_set() and not _stop_is_ours(stop_file, ours):
         try:
             page.wait_for_timeout(400)
         except Exception:
@@ -2114,6 +2136,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
             " written as its shape anyway, unless it is also an ordinary"
             " word, like Bill or May. Look for one when you read the file.")
         say("")
+    stop_file = Path(diagnostics_dir) / ".stop-recording"
     # An app's own watch over the page's answers reads none of them meanwhile.
     api_census.pause(True)
     try:
@@ -2121,11 +2144,6 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
     except BaseException:
         api_census.pause(False)
         raise
-    stop_file = Path(diagnostics_dir) / ".stop-recording"
-    try:
-        stop_file.unlink()
-    except OSError:
-        pass
     try:
         _wait_for_stop(page, stop_file, say)
     except KeyboardInterrupt:
@@ -2133,10 +2151,6 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
     finally:
         report = rec.stop()
         api_census.pause(False)
-        try:
-            stop_file.unlink()
-        except OSError:
-            pass
 
     out = Path(diagnostics_dir) / "recording.json"
     write_shaped(out, report, words, full_list=True)
