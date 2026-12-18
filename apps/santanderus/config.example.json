@@ -17,7 +17,7 @@
   "pilot_count": 5,
   "browser": "auto",
   "statement_pages": [
-    "mortgage",
-    "bank"
+    "bank",
+    "mortgage"
   ]
 }

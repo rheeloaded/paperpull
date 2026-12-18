@@ -15,8 +15,10 @@ against invented pages.
 
 Santander shows a mortgage's documents on one page and checking and savings
 statements on another. A run opens each by its address, in the tab you
-signed in with, and reads both. A Resume takes what is left on one page
-before it opens the other. With only one of the two, take the other out
+signed in with, and reads both. Checking and savings come first and the
+mortgage last, since a mortgage's documents come from another Santander
+address and a run that opened a page after taking them was once signed out.
+A Resume takes what is left on one page before it opens the other. With only one of the two, take the other out
 of `"statement_pages"` in config.json. `--only mortgage` or `--only bank`
 runs one of them once.
 
@@ -86,6 +88,9 @@ A later run of another year or other dates can clear that note, so read every
 list once without them before you rely on a Resume.
 When you add a list to `statement_pages` later, use Pilot or Run All first,
 since a Resume reads no list and does not know of it.
+A Resume that saves what a stopped run left says so and still ends as a run
+that did not read the list, since it reads none. A Run All then confirms the
+list.
 
 A statement found earlier and not saved yet is never forgotten. When the list
 no longer shows it, the run says how many are missing, saves the others and

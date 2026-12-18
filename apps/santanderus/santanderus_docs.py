@@ -8,7 +8,7 @@ from paperpull_core import saved_copy
 from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
-from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
+from paperpull_core.run_reporting import (ListNotRead, NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
                                           after_sign_in, lists_what_it_saved,
                                           not_signed_in, report_run_result)
 
@@ -484,7 +484,7 @@ class App:
 
     def _pages(self) -> List[str]:
         """The statements pages this run opens, --only's one or the config's."""
-        known = (site.MORTGAGE, site.BANK)
+        known = (site.BANK, site.MORTGAGE)
         if getattr(self.args, "only", None):
             return [self.args.only]
         asked = self.config.get("statement_pages")
@@ -935,7 +935,26 @@ class App:
                 before += len(its)
             if self._missing:
                 self._stop_if_cut_short()
-        listing.resume(self, docs, take)
+        try:
+            listing.resume(self, docs, take)
+        except ListNotRead:
+            self._say_what_resume_saved()
+            raise
+
+    def _say_what_resume_saved(self) -> None:
+        """A Resume reads no list, so after a run that stopped it cannot call
+        the list read to its end, even when that run had read all of it and
+        stopped later, say at a sign-out. When nothing is left over it says
+        what happened, so the stop is not read as documents left unsaved."""
+        if self.args.dry_run or self._missing or self._cut_short:
+            return
+        docs = [Document.from_dict(v) for v in self.discovery.data.values()]
+        if any(self._in_scope(d) and d.listing in self._pages() and not self._already_done(d)
+               for d in docs):
+            return
+        print("\nThe documents left from the last run are all saved. This Resume did not "
+              "read the list again, so it cannot say that nothing new is on it. "
+              "%s will check." % listing._whole_run(self))
 
     def _opens_for_resume(self, kind: str) -> bool:
         """Whether a page shows its list, opened before any of its documents

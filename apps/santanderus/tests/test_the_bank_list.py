@@ -2038,7 +2038,7 @@ def test_documents_found_on_a_page_that_shows_no_list_stay_pending(opened, run, 
 
 
 @pytest.mark.parametrize("args, pages, first", [
-    ((), BOTH, "mortgage"), (("--only", "mortgage"), BOTH, "mortgage"), (("--only", "bank"), BOTH, "bank"),
+    ((), BOTH, "bank"), (("--only", "mortgage"), BOTH, "mortgage"), (("--only", "bank"), BOTH, "bank"),
     ((), ["mortgage"], "mortgage"), ((), ["bank"], "bank")])
 def test_a_run_none_of_whose_pages_shows_a_list_stops(opened, run, capsys, args, pages, first):
     page, _ = two(opened, mortgage=HOME, bank=HOME)
@@ -2066,7 +2066,7 @@ def test_only_a_missing_list_is_gone_on_without(opened, run, capsys, shown, mode
         assert run(page, "--discover", pages=BOTH) == 0
         page.goto(site.BASE + "/OnlineBanking/summary")
         capsys.readouterr()
-    at[ADDRESS["mortgage"]] = STOPS[shown]
+    at[ADDRESS["bank"]] = STOPS[shown]
     with pytest.raises(SystemExit):
         run(page, mode, pages=BOTH)
     assert pdfs(run) == [] and "goes on without" not in capsys.readouterr().out
@@ -2085,7 +2085,7 @@ def test_a_resume_takes_one_pages_documents_and_then_opens_the_next(opened, run,
     page.goto(site.BASE + ADDRESS[starts_on])
     openings(page), capsys.readouterr()
     assert run(page, "--resume", pages=BOTH) == 0
-    assert openings(page) == BOTH and len(pdfs(run)) == 5
+    assert openings(page) == ["bank", "mortgage"] and len(pdfs(run)) == 5
     said = capsys.readouterr().out
     assert re.findall(r"\[(\d)/(\d)\]", said) == [(str(n), "5") for n in range(1, 6)]
     assert listing_note(run)["complete"] is True
@@ -2104,15 +2104,15 @@ def test_a_limit_is_for_both_pages_and_opens_only_the_one_it_needs(opened, run):
 def test_a_stop_at_the_second_page_keeps_what_the_first_gave(opened, run, capsys, shown):
     page, at = two(opened)
     assert run(page, "--discover", pages=BOTH) == 0
-    list_of, at[ADDRESS["bank"]] = at[ADDRESS["bank"]], STOPS[shown]
+    list_of, at[ADDRESS["mortgage"]] = at[ADDRESS["mortgage"]], STOPS[shown]
     with pytest.raises(ListNotRead):
         run(page, "--resume", pages=BOTH)
     done = json.loads((run.out / "progress.json").read_text(encoding="utf-8"))
-    assert len(pdfs(run)) == 3 == len(done) and all(
-        r["downloaded_ok"] and r["document_id"] for r in done.values())
+    assert len(pdfs(run)) == 2 == len(done) and all(
+        r["downloaded_ok"] for r in done.values())
     assert listing_note(run)["complete"] is False
     assert "complete" not in capsys.readouterr().out.lower()
-    at[ADDRESS["bank"]] = list_of
+    at[ADDRESS["mortgage"]] = list_of
     page.goto(site.BASE + "/OnlineBanking/summary")
     assert run(page, "--all", pages=BOTH) == 0
     assert len(pdfs(run)) == 5 and listing_note(run)["complete"] is True
@@ -2122,7 +2122,7 @@ def test_a_stop_at_the_second_page_keeps_what_the_first_gave(opened, run, capsys
 def test_a_resume_stopped_after_it_missed_a_page_is_not_complete(opened, run, monkeypatch, dry):
     page, at = two(opened)
     assert run(page, "--discover", pages=BOTH) == 0
-    at[ADDRESS["mortgage"]] = NO_LIST["a message"]
+    at[ADDRESS["bank"]] = NO_LIST["a message"]
 
     def stopped(*a, **kw):
         raise KeyboardInterrupt
@@ -2354,7 +2354,7 @@ def test_another_request_that_fails_as_the_list_is_read_is_no_fault(opened, run,
 
 
 def test_a_prompt_beside_the_list_stops_before_it_is_read(opened, run, capsys):
-    page, _ = two(opened, mortgage=page_html(extra="<p>Enter the code we sent you.</p>"))
+    page, _ = two(opened, bank=bank_html(statements(2), extra="<p>Enter the code we sent you.</p>"))
     with pytest.raises(ListNotRead):
         run(page, "--discover", pages=BOTH)
     said = capsys.readouterr().out
@@ -2367,7 +2367,7 @@ def test_a_list_that_is_gone_after_this_run_read_it_stops_the_run(opened, run, m
 
     def then_gone(*a, **kw):
         got = take(*a, **kw)
-        at[ADDRESS["mortgage"]] = HOME
+        at[ADDRESS["bank"]] = HOME
         page.goto(site.BASE + "/OnlineBanking/summary")
         return got
     monkeypatch.setattr(site, "download_document", then_gone)
@@ -2437,3 +2437,63 @@ def test_a_documents_folder_by_account_in_lowercase(opened, run, tmp_path, monke
     assert run(page, "--rename", "--apply") == 0
     assert [p.relative_to(root).as_posix() for p in root.rglob("*.pdf")] == [
         "mortgage/statements/2026/2026-11-30-santander-mortgage.pdf"]
+
+
+def test_a_run_takes_checking_and_savings_before_the_mortgage(opened, run, capsys):
+    """The mortgage's documents come from another host, so nothing is opened
+    after them, and a sign-out there cannot cost the page after it."""
+    page, _ = two(opened)
+    assert run(page, "--discover", pages=BOTH) == 0
+    said = capsys.readouterr().out
+    assert said.index("Checking and Savings:") < said.index("Mortgage:")
+    page.goto(site.BASE + "/OnlineBanking/summary")
+    openings(page)
+    assert run(page, "--all", pages=BOTH) == 0
+    opened_in = openings(page)
+    assert opened_in[0] == "bank" and opened_in[-1] == "mortgage" and len(pdfs(run)) == 5
+
+
+def test_a_resume_that_saved_what_a_signed_out_run_left_says_so(opened, run, capsys):
+    """Run All listed both pages, then Santander signed the person out on the
+    second. Resume saves the rest and cannot call the list read, which it does
+    not read, so it ends as a run that stopped, in words that say what it did."""
+    page, at = two(opened)
+    take, mortgage = site.download_document, at[ADDRESS["mortgage"]]
+    seen = []
+
+    def then_signed_out(*a, **kw):
+        seen.append(1)
+        got = take(*a, **kw)
+        if len(seen) == 2:
+            at[ADDRESS["mortgage"]] = STOPS["a sign-in page"]
+            page.goto(site.BASE + "/OnlineBanking/summary")
+        return got
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(site, "download_document", then_signed_out)
+        with pytest.raises(ListNotRead):
+            run(page, "--all", pages=BOTH)
+    assert len(pdfs(run)) == 2
+    at[ADDRESS["mortgage"]] = mortgage
+    page.goto(site.BASE + "/OnlineBanking/summary")     # signed in again
+    capsys.readouterr()
+    with pytest.raises(ListNotRead):
+        run(page, "--resume", pages=BOTH)
+    said = capsys.readouterr().out
+    assert len(pdfs(run)) == 5
+    assert "documents left from the last run are all saved" in said
+    assert "did not read the list again" in said and "Pilot or Run All will check" in said
+    assert listing_note(run)["complete"] is False
+    # A Run All reads the list and confirms it.
+    assert run(page, "--all", pages=BOTH) == 0 and listing_note(run)["complete"] is True
+    assert run(page, "--resume", pages=BOTH) == 0
+    assert "documents left from the last run" not in capsys.readouterr().out
+
+
+def test_a_resume_that_leaves_documents_unsaved_does_not_say_all_are_saved(opened, run, capsys):
+    page, at = two(opened)
+    assert run(page, "--discover", pages=BOTH) == 0
+    at[ADDRESS["mortgage"]] = STOPS["a sign-in page"]
+    capsys.readouterr()
+    with pytest.raises(ListNotRead):
+        run(page, "--resume", pages=BOTH)
+    assert "are all saved" not in capsys.readouterr().out

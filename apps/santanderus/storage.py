@@ -56,7 +56,7 @@ SPEC = AppSpec(
     config_defaults={
         "pilot_count": 5,
         # The pages a run opens, as santanderus_site names them.
-        "statement_pages": ["mortgage", "bank"],
+        "statement_pages": ["bank", "mortgage"],
         "document_types": list(ALL_CATEGORIES) + [OTHER],
     },
     base_url="https://rolb.santanderbank.com/OnlineBanking/",
