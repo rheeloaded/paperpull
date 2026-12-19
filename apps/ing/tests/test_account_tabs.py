@@ -305,6 +305,29 @@ def test_two_accounts_with_one_document_alike_each_keep_their_own(home):
     assert home.run_all()[0] == 0 and home.bank.fetched == []
 
 
+def test_two_accounts_same_kind_subject_and_date_in_postbox_and_archive(home):
+    """Same-looking statements stay separate across accounts and list areas."""
+    bank = home.bank
+    bank.accounts = [OWN, MIA]
+    bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    bank.by_account[MIA]["postbox"] = [statement("M1", 1)]
+    bank.by_account[OWN]["archive"] = [statement("O2", 2, 2025)]
+    bank.by_account[MIA]["archive"] = [statement("M2", 2, 2025)]
+
+    assert home.run_all()[0] == 0
+    files = home.files()
+    assert sorted(files.values()) == ["M1", "M2", "O1", "O2"]
+    assert all("/" not in path.removeprefix("Kontoauszuege/")
+               for path, owner in files.items() if owner.startswith("O"))
+    assert all(path.startswith("Kontoauszuege/Mia Muster/")
+               for path, owner in files.items() if owner.startswith("M"))
+    assert len(home.held()) == 4
+    assert sum(key.startswith("@Mia Muster:") for key in home.held()) == 2
+    before = home.files()
+    assert home.run_all()[0] == 0
+    assert home.files() == before and bank.fetched == []
+
+
 def test_documents_saved_before_tabs_are_neither_fetched_again_nor_renamed(home):
     """An install that read only the first account (every run before #169),
     then the same Postbox with the children's tabs beside it."""

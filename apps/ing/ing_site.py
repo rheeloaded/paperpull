@@ -3,16 +3,18 @@
 Read-only reader of the signed-in Postbox, tested on one account. It reads the
 rows the Postbox page shows, the same rows the account holder sees there,
 and fetches each PDF from inside that page with the browser's own session.
-It presses nothing: no filter, no menu, no further page, no button. A page
-it does not recognize stops the list rather than being guessed at.
+By default it presses nothing. With read_max_period enabled, it uses only the
+Post-Box's document-list filter to select the ten-year period; a page it does
+not recognize stops the list rather than being guessed at.
 
 The addresses and selectors were first taken from public descriptions of
 the ING Postbox, then checked on the contributor's own account. A run may
 stop where another account's page differs. Diagnose and Record help map
 the difference.
 
-It never moves money, trades, changes settings, submits forms or confirms
-dialogs. A row the Postbox marks unread is downloaded too unless
+It never moves money, trades, changes account settings or confirms dialogs.
+The optional period filter only changes which documents the list shows.
+A row the Postbox marks unread is downloaded too unless
 include_unread is false. One contributor reports that fetching a document
 leaves it unread in ING (#169), not yet checked after a reload. Record observes the account holder's own
 actions, and Diagnose is passive.
@@ -1469,6 +1471,61 @@ def _rows_again(page, source: str, settings: Optional[dict], tab: str = "") -> l
     return area["rows"]
 
 
+def _max_period(page, source: str, tab: str) -> None:
+    """Choose only the ten-year *document-list* filter, or stop the list.
+
+    This is an opt-in exception to ING's usual no-click rule. No account
+    settings or documents are changed by selecting the list's time range.
+    """
+    if not _on_banking_host(page.url or "") or _list_area(page.url or "") != source:
+        raise ListStopped("the ING period filter is not on its document list")
+    before = account_tabs(page)
+    if before["labels"] and (before["selected"] is None or
+                             before["labels"][before["selected"]] !=
+                             (tab or before["labels"][0])):
+        raise ListStopped("the ING period filter is on another account")
+    try:
+        def period():
+            matches = []
+            selects = page.locator("select")
+            for i in range(min(selects.count(), 12)):
+                select = selects.nth(i)
+                if select.is_visible() and sum(
+                    " ".join(text.split()).casefold() == "max. zeitraum (10 jahre)"
+                    for text in select.locator("option").all_text_contents()
+                ) == 1:
+                    matches.append(select)
+            return matches[0] if len(matches) == 1 else None
+
+        chosen = period()
+        if chosen is None:
+            button = page.get_by_role("button", name="Filter", exact=True)
+            if button.count() != 1:
+                raise ListStopped("the ING document filter is not unambiguous")
+            button.click()
+            chosen = period()
+        if chosen is None:
+            raise ListStopped("the ING ten-year period is not unambiguous")
+        chosen.select_option(label="max. Zeitraum (10 Jahre)")
+        apply = page.get_by_role("button", name="Filter anwenden", exact=True)
+        if apply.count() != 1:
+            raise ListStopped("the ING document filter cannot be applied")
+        apply.click()
+        page.wait_for_timeout(500)
+        if (not _on_banking_host(page.url or "") or _list_area(page.url or "") != source
+                or " ".join(chosen.locator("option:checked").inner_text().split()).casefold()
+                != "max. zeitraum (10 jahre)"):
+            raise ListStopped("the ING ten-year period was not confirmed")
+        after = account_tabs(page)
+        if after["labels"] != before["labels"] or after["selected"] != before["selected"]:
+            raise ListStopped("the ING document filter changed the account shown")
+    except ListStopped:
+        raise
+    except Exception as e:
+        log.info("the ING document filter could not be checked: %s", type(e).__name__)
+        raise ListStopped("the ING ten-year period could not be checked") from None
+
+
 def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool = True,
                scroll: bool = True, again: bool = False, tab: str = "",
                just_opened: bool = False) -> dict:
@@ -1510,6 +1567,8 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
         raise SessionExpired("ING shows its sign-in page")
     elif _list_area(page.url or "") != source:
         raise ListStopped("the page on screen is not the Postbox")
+    if navigate and (config or {}).get("read_max_period") is True:
+        _max_period(page, source, tab)
     seen = _look(page, scroll)
     where = "the Postbox archive" if source == "archive" else "the Postbox"
     if seen["truncated"]:
@@ -1655,7 +1714,8 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     and counted (undated), for Discover to say, as are the rows passed over
     (skipped). A list where no row has a date is not read, and stops."""
     config = config or {}
-    key = (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)))
+    key = (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)),
+           config.get("read_max_period") is True)
     now = _time.monotonic()
     if (navigate and not fresh and _listing.get("rows") is not None
             and _listing.get("key") == key and now - _listing.get("at", 0) < LISTING_SECONDS):
