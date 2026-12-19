@@ -108,17 +108,9 @@ def keep_owner_out_of_names(config: dict) -> List[str]:
             cleaned[key] = ""
             set_aside.append(key)
     current_by_kind = naming.kind_filename_patterns()
-    if current_by_kind:
-        kept_by_kind = {}
-        dropped = False
-        for k, v in current_by_kind.items():
-            if _names_owner(v):
-                dropped = True
-            else:
-                kept_by_kind[k] = v
-        if dropped:
-            naming.set_kind_filename_patterns(kept_by_kind)
-            set_aside.append("kind_filename_patterns")
+    if current_by_kind and any(_names_owner(v) for v in current_by_kind.values()):
+        naming.set_kind_filename_patterns({})
+        set_aside.append("kind_filename_patterns")
     set_filename_patterns(cleaned)
     set_filename_owner("")
     if set_aside:

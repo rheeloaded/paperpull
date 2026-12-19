@@ -1021,6 +1021,8 @@ class App:
             # "doc_id", so a name made from the row left out the id a File
             # names pattern's {number} reads, and Rename offered to add it.
             record = {"title": label, "date": fdate, "document_id": r.get("doc_id", "")}
+            if r.get("folder_attr") == "tax_documents":
+                record["category"] = "Tax Document"
             filename = build_pdf_filename(fdate, label, "", record=record)
             if getattr(self.args, "dry_run", False):
                 print(f"  DRY RUN - would save: {filename}")

@@ -137,3 +137,40 @@ def test_a_first_fetch_put_aside_is_recorded_as_before(build):
     assert after["state"] == State.NEEDS_MANUAL_REVIEW.value
     assert "Manual Review" in after["pdf_path"]
     assert not after.get("downloaded_ok")
+
+
+def test_1095b_tax_form_honors_kind_filename_patterns(tmp_path, monkeypatch):
+    """A 1095-B saved through _save_collected carries category 'Tax Document'
+    so a kind_filename_patterns override for Tax Document takes effect."""
+    from paperpull_core import naming
+    config = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
+    config.update({
+        "owner": "Dana Example",
+        "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"),
+        "cdp_url": "http://127.0.0.1:9",
+        "delay_min_seconds": 0,
+        "delay_max_seconds": 0,
+        "default_start_date": "",
+        "kind_filename_patterns": {"Tax Document": "{date:yyyy-mm-dd} Coverage Form"},
+    })
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
+    try:
+        app = app_mod.App(app_mod.build_parser().parse_args(["--config", str(cfg)]))
+        app._on_its_site = lambda: None
+        tax_row = {
+            "label": "1095-B Health Coverage",
+            "key": "member:900000000000099",
+            "doc_id": "900000000000099",
+            "date": "2026-02-15",
+            "folder_attr": "tax_documents",
+        }
+        app._save_collected("member documents", [tax_row], lambda page, row: opening_pdf())
+        app.progress.save()
+        rec = dict(app.progress.get(tax_row["key"]) or {})
+        assert rec["pdf_filename"] == "2026-02-15 Coverage Form.pdf"
+        assert rec.get("category") == "Tax Document"
+    finally:
+        naming.set_kind_filename_patterns({})
