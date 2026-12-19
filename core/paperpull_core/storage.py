@@ -707,6 +707,18 @@ def set_kind_filename_patterns(cfg: dict, path) -> Dict[str, str]:
     if not why and allow_fixed and patterns:
         need = fields_telling_kinds_apart() or []
         if need:
+            fallback_folders = {}
+            if _FILENAME_PATTERN:
+                sp = spec()
+                for route_kind in sp.routes:
+                    if naming._kind_key(route_kind) in patterns:
+                        continue
+                    rendered = naming.render_path(
+                        _FILENAME_PATTERN, {"kind": naming.kind_alias_of(route_kind)})
+                    if len(rendered) >= 2:
+                        first = _folder_name(rendered[0]).casefold()
+                        if first:
+                            fallback_folders.setdefault(first, route_kind)
             seen_fixed = {}
             for idx, (raw_key, _) in enumerate(raw.items(), 1):
                 kind_key = naming._kind_key(raw_key)
@@ -730,6 +742,16 @@ def set_kind_filename_patterns(cfg: dict, path) -> Dict[str, str]:
                         "%s, so two kinds could want the same file name"
                         % (fixed, seen_fixed[fixed][1],
                            _listed_kinds(["{%s}" % f for f in need]))
+                    )
+                    break
+                if fixed in fallback_folders:
+                    entry = idx
+                    why = (
+                        'it uses the folder "%s" without carrying %s, which unmapped "%s" '
+                        "documents already use under the main pattern, so two kinds could "
+                        "want the same file name"
+                        % (fixed, _listed_kinds(["{%s}" % f for f in need]),
+                           fallback_folders[fixed])
                     )
                     break
                 seen_fixed.setdefault(fixed, (kind_key, idx))

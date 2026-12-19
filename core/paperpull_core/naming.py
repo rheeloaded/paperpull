@@ -303,13 +303,15 @@ def render_path(pattern: str, fields: dict) -> List[str]:
     return _render_all(parts, fields, _FOLDER).split(_FOLDER)
 
 
-def check(pattern: str, *, allow_fixed_folders: bool = False) -> Optional[str]:
+def check(pattern: str, *, allow_fixed_folders: bool = False,
+          strict_folders: bool = False) -> Optional[str]:
     """Why a pattern cannot be used, or None. For the settings page."""
     try:
         nodes = parse(pattern)
     except PatternError as e:
         return str(e)
-    return _folders_problem(nodes, allow_fixed_folders=allow_fixed_folders)
+    return _folders_problem(nodes, allow_fixed_folders=allow_fixed_folders,
+                            strict_folders=strict_folders)
 
 
 # What stands in the pattern for a field, and for each bracket of an
@@ -332,17 +334,22 @@ def _flat(nodes):
             yield _CLOSES
 
 
-def _folders_problem(nodes, *, allow_fixed_folders: bool = False) -> Optional[str]:
+def _folders_problem(nodes, *, allow_fixed_folders: bool = False,
+                     strict_folders: bool = False) -> Optional[str]:
     """What is wrong with the folders a pattern makes, or None.
 
     Every folder has to name a field unless `allow_fixed_folders` is true
-    (for per-kind patterns such as filename_pattern_tax, which may name a
-    fixed folder like "Tax Documents" when kind_folders is false). A folder
-    of fixed text still has to be a single safe folder name. The name after
-    the last / always has to name a field, or every file in a folder would
-    take that one name. A / that starts the pattern, or two with nothing
-    between them, would make a folder with no name at all, and one that
-    ends it a file with none."""
+    (for per-kind patterns such as kind_filename_patterns, which may name a
+    fixed folder like "Tax Documents" when kind_folders is false). When
+    `strict_folders` is true (used for kind_filename_patterns), fixed folder
+    text—including text left behind when optional or empty fields drop out—
+    is held to the same safety rules as an alias (_alias_problem), and a
+    folder whose only fields are optional counts as fixed when
+    `allow_fixed_folders` is false. Plain patterns keep `strict_folders=False`
+    so existing configs behave identically. The name after the last / always
+    has to name a field, or every file in a folder would take that one name.
+    A / that starts the pattern, or two with nothing between them, would make
+    a folder with no name at all, and one that ends it a file with none."""
     pieces = [[]]
     for item in _flat(nodes):
         if item == "/":
@@ -364,6 +371,18 @@ def _folders_problem(nodes, *, allow_fixed_folders: bool = False) -> Optional[st
                         "end it with the file's own name, as in {provider}/{date} {summary}")
             return ('the name after the last /, "%s", names no field, so every file in a '
                     "folder would get that one name" % words)
+        if not strict_folders and not allow_fixed_folders:
+            if _A_FIELD in piece:
+                continue
+            words = "".join(c for c in piece if isinstance(c, str)).strip()
+            if not words:
+                if i == 0:
+                    return ("a / at the start of the pattern would make a folder with no name, "
+                            "so start with a field, as in {provider}/{date} {summary}")
+                return "two / with nothing between them would make a folder with no name"
+            return ('the folder "%s" names no field. Every folder has to name one, as '
+                    "{provider} or {year} does, since files are already filed in a folder "
+                    "of their kind" % words)
         depth = 0
         required_text = []
         has_required_field = False
@@ -379,16 +398,27 @@ def _folders_problem(nodes, *, allow_fixed_folders: bool = False) -> Optional[st
                     required_text.append(item)
         required_words = "".join(required_text).strip()
         if _A_FIELD in piece:
-            # A folder whose only fields are optional (or whose fixed text is a
-            # Windows device name) collapses to `required_words` when those
-            # fields are empty (e.g. LPT¹[ {part}] on a one-part document).
-            if required_words and (
-                not has_required_field
-                or required_words.split(".")[0].strip().upper() in _DEVICE_NAMES
-            ):
-                problem = _fixed_folder_problem(required_words)
-                if problem:
-                    return problem
+            if required_words:
+                if not has_required_field:
+                    if not allow_fixed_folders:
+                        return ('the folder "%s" names no required field. Every folder has '
+                                "to name one, as {provider} or {year} does, since files are "
+                                "already filed in a folder of their kind" % required_words)
+                    problem = _fixed_folder_problem(required_words)
+                    if problem:
+                        return problem
+                else:
+                    # Even with a required field, empty field values leave
+                    # `required_words`, whose cleaned folder name (e.g. after
+                    # stripping a leading dot from ".LPT¹") must not be a
+                    # Windows device name or hold invisible formatting marks.
+                    from .storage import _folder_name
+                    cleaned = _folder_name(required_words)
+                    if cleaned:
+                        problem = _alias_problem(cleaned)
+                        if problem:
+                            return ('the folder "%s" cannot be used: %s'
+                                    % (required_words, problem))
             continue
         words = "".join(c for c in piece if isinstance(c, str)).strip()
         if not words:
@@ -413,11 +443,18 @@ def _fixed_folder_problem(words: str) -> Optional[str]:
     """Why `words`, a folder name with no required field, cannot be used, or None."""
     import unicodedata
     from .run_reporting import on_one_line
+    from .storage import _folder_name
     if not on_one_line(words):
         return ('the folder "%s" holds a line break or another control character' % words)
-    problem = _alias_problem(unicodedata.normalize("NFC", words))
+    normalized = unicodedata.normalize("NFC", words)
+    problem = _alias_problem(normalized)
     if problem:
         return ('the folder "%s" cannot be used: %s' % (words, problem))
+    cleaned = _folder_name(normalized)
+    if cleaned and cleaned != normalized:
+        problem = _alias_problem(cleaned)
+        if problem:
+            return ('the folder "%s" cannot be used: %s' % (words, problem))
     return None
 
 
@@ -703,9 +740,10 @@ def read_kind_filename_patterns(raw, *, allow_fixed_folders: bool = False) -> tu
         if not on_one_line(value):
             return {}, n, "its pattern holds a line break or another control character"
         pat = value.strip()
-        problem = check(pat, allow_fixed_folders=allow_fixed_folders)
+        problem = check(pat, allow_fixed_folders=allow_fixed_folders, strict_folders=True)
         if problem:
-            if not allow_fixed_folders and check(pat, allow_fixed_folders=True) is None:
+            if (not allow_fixed_folders
+                    and check(pat, allow_fixed_folders=True, strict_folders=True) is None):
                 return {}, n, (
                     "%s; with kind_folders on, files are already inside their kind's "
                     "folder, so a fixed folder would nest them inside it twice" % problem

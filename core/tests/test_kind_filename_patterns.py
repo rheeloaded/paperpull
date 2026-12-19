@@ -95,6 +95,14 @@ def test_fixed_folders_are_still_refused_for_normal_patterns():
     assert problem and 'the folder "Tax Documents" names no field' in problem
 
 
+def test_existing_plain_pattern_keeps_main_validation(tmp_path):
+    """Plain filename_pattern keeps main's validation unchanged, even when a
+    folder segment has punctuation cleaned up on save."""
+    pat = "Statements: [ {year}]/{date} {kind}"
+    assert naming.check(pat) is None
+    _load_cfg(tmp_path, None, filename_pattern=pat, kind_folders=False)
+
+
 @pytest.mark.parametrize("pattern,says", [
     ("Tax Documents/{date} {merchant}", 'no field called "merchant"'),
     ("Tax Documents/{date", "{ is never closed"),
@@ -109,6 +117,8 @@ def test_fixed_folders_are_still_refused_for_normal_patterns():
     ("LPT¹/{date}", "cannot be used"),
     ("LPT¹[ {part}]/{date}", "cannot be used"),
     ("CON[ {account}]/{date}", "cannot be used"),
+    (".LPT¹{total}/{date} {kind}", "cannot be used"),
+    (".CON[ {account}]/{date}", "cannot be used"),
     ("NUL.txt/{date}", "cannot be used"),
     ("Tax\u202eDocs/{date}", "cannot be used"),
     ("T" * (storage.FOLDER_MAX + 1) + "/{date}", "cannot be used"),
@@ -148,6 +158,19 @@ def test_fixed_folder_is_refused_when_kind_folders_is_omitted(tmp_path):
     }), encoding="utf-8")
     with pytest.raises(SystemExit) as stopped:
         storage.load_config(cfg_path)
+    assert "kind_folders" in str(stopped.value)
+    assert naming.kind_filename_patterns() == {}
+
+
+def test_optional_field_beside_fixed_folder_is_refused_when_kind_folders_is_true(tmp_path):
+    """An optional field beside a fixed folder collapses to the fixed folder
+    on a one-part document, so it must be refused when kind_folders is true."""
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(
+            tmp_path,
+            {"Tax Document": "Tax Documents[ {part}]/{date}"},
+            kind_folders=True,
+        )
     assert "kind_folders" in str(stopped.value)
     assert naming.kind_filename_patterns() == {}
 
@@ -196,6 +219,20 @@ def test_two_overrides_with_same_fixed_folder_and_no_kind_are_refused(tmp_path):
             "Statement": "Archive/{date:yyyy-mm-dd}",
             "Tax Document": "archive/{date:yyyy-mm-dd}",
         }, kind_folders=False)
+    assert "kind_filename_patterns" in str(stopped.value)
+    assert naming.kind_filename_patterns() == {}
+
+
+def test_override_colliding_with_fallback_pattern_is_refused_when_kind_folders_is_false(tmp_path):
+    """With kind_folders=false and fallback '{kind}/{date}', an override of
+    'Statement/{date}' for Tax Document collides with unmapped Statements."""
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(
+            tmp_path,
+            {"Tax Document": "Statement/{date:yyyy-mm-dd}"},
+            kind_folders=False,
+            filename_pattern="{kind}/{date:yyyy-mm-dd}",
+        )
     assert "kind_filename_patterns" in str(stopped.value)
     assert naming.kind_filename_patterns() == {}
 
