@@ -1010,14 +1010,16 @@ def test_stop_recording_reaches_a_second_persons_own_folder(root):
     """A second person's recording waits in their own folder, so Stop has to
     write there, and only for an account the panel itself found."""
     stop = lambda body: asyncio.run(app_module.api_record_stop(_Req(body)))  # noqa: E731
-    assert stop({"app": "Bank Statements", "account": "second"})["stopping"] is True
-    assert (root / "Bank Statements - second" / "Diagnostics" / ".stop-recording").is_file()
-    assert not (root / "Bank Statements" / "Diagnostics" / ".stop-recording").exists()
-    assert stop({"app": "Bank Statements"})["stopping"] is True
-    assert (root / "Bank Statements" / "Diagnostics" / ".stop-recording").is_file()
+    app_module._RUNS[("Bank Statements", "second")] = {"action": "record", "recording": "0000000000000002"}
+    app_module._RUNS[("Bank Statements", "primary")] = {"action": "record", "recording": "0000000000000001"}
+    assert stop({"app": "Bank Statements", "account": "second", "run": "0000000000000002"})["stopping"] is True
+    assert (root / "Bank Statements - second" / "Diagnostics" / ".stop-recording-0000000000000002").is_file()
+    assert not (root / "Bank Statements" / "Diagnostics").exists()
+    assert stop({"app": "Bank Statements", "run": "0000000000000001"})["stopping"] is True
+    assert (root / "Bank Statements" / "Diagnostics" / ".stop-recording-0000000000000001").is_file()
     for account in ("nobody", "../x", "second/../../x"):
         with pytest.raises(app_module.HTTPException) as e:
-            stop({"app": "Bank Statements", "account": account})
+            stop({"app": "Bank Statements", "account": account, "run": "0000000000000001"})
         assert e.value.status_code == 404
 
 
@@ -1025,42 +1027,39 @@ RECORDING_STANDIN = r'''
 import json, os
 from pathlib import Path
 here = Path(__file__).resolve().parent
-stop = here / "Diagnostics" / ".stop-recording"
 (here / "seen.json").write_text(json.dumps({
-    "stop_left": stop.exists(),
     "id": os.environ.get("PAPERPULL_RECORDING_ID", "")}), encoding="utf-8")
 '''
 
 
-def test_a_recording_starts_with_no_stop_left_and_is_told_its_id(base, root):
-    """The panel clears a Stop left from an earlier recording before it
-    starts the next, since the recorder never removes one, and hands the
-    run the id its Stop will carry, which the page is told too."""
+def test_a_recording_is_told_its_id_and_removes_no_other_stop(base, root):
+    """The panel hands the run the id its Stop will name, which the page is
+    told too. A Stop waiting in the folder for another recording, another
+    account's of the same app say, is left where it is."""
     bank = root / "Bank Statements"
     (bank / "bank_docs.py").write_text(RECORDING_STANDIN, encoding="utf-8")
     (bank / "Diagnostics").mkdir()
-    (bank / "Diagnostics" / ".stop-recording").write_text("0123456789abcdef\n", encoding="utf-8")
+    other = bank / "Diagnostics" / ".stop-recording-00000000000000a1"
+    other.write_text("stop\n", encoding="utf-8")
     out = run(base, {"app": "Bank Statements", "action": "record"})
     assert events(out, "done") == ["0"]
     seen = json.loads((bank / "seen.json").read_text(encoding="utf-8"))
-    assert seen["stop_left"] is False
-    assert seen["id"] and events(out, "recording") == [seen["id"]]
-    assert seen["id"] != "0123456789abcdef"
+    assert re.fullmatch(r"[0-9a-f]{16}", seen["id"])
+    assert events(out, "recording") == [seen["id"]]
+    assert other.read_text(encoding="utf-8") == "stop\n"
 
 
 def test_a_stop_names_its_recording_and_a_late_one_for_an_earlier_writes_nothing(root):
     """A Stop the page sent for the last recording can arrive while the
-    next one runs. It writes nothing, so it neither ends that one nor
-    replaces the Stop the person pressed for it."""
+    next one runs. It writes nothing, so it cannot end that one."""
     stop = lambda body: asyncio.run(app_module.api_record_stop(_Req(body)))  # noqa: E731
-    file = root / "Bank Statements" / "Diagnostics" / ".stop-recording"
-    app_module._RUNS[("Bank Statements", "primary")] = {"action": "record", "recording": "run2"}
-    assert stop({"app": "Bank Statements", "run": "run1"})["stopping"] is False
-    assert not file.exists()
-    assert stop({"app": "Bank Statements", "run": "run2"})["stopping"] is True
-    assert file.read_text(encoding="utf-8") == "run2\n"
-    assert stop({"app": "Bank Statements", "run": "run1"})["stopping"] is False
-    assert file.read_text(encoding="utf-8") == "run2\n"
+    diagnostics = root / "Bank Statements" / "Diagnostics"
+    app_module._RUNS[("Bank Statements", "primary")] = {"action": "record", "recording": "00000000000000b2"}
+    assert stop({"app": "Bank Statements", "run": "00000000000000b1"})["stopping"] is False
+    assert not diagnostics.exists()
+    assert stop({"app": "Bank Statements", "run": "00000000000000b2"})["stopping"] is True
+    assert stop({"app": "Bank Statements", "run": "00000000000000b1"})["stopping"] is False
+    assert sorted(p.name for p in diagnostics.iterdir()) == [".stop-recording-00000000000000b2"]
 
 
 def test_a_stop_pressed_before_the_recording_has_its_id_is_sent_once_it_does(panel):

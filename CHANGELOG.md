@@ -26,9 +26,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **A Stop pressed while the recording itself starts is no longer lost
   (#373).** The recording used to clear the stop request after it had started,
   which could delete one made in between, and then wait for a Stop that never
-  came. The panel now clears a leftover request before it starts a recording,
-  and the recording never deletes one. Each request names the recording it is
-  for, so a late Stop from the previous recording no longer ends the next.
+  came. Each Stop is now a file named for its recording, which that recording
+  removes only once it has acted on it. A late Stop from the previous
+  recording no longer ends the next, nor does one account's Stop end another
+  account's recording in the same folder, and a Stop that names no recording
+  is refused.
 
 ## [0.80.0] - 2026-12-17
 

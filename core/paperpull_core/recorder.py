@@ -2008,18 +2008,31 @@ def page_to_watch(page, is_safe_url):
     return best or page
 
 
-# The id the panel gives a recording it starts, which its Stop button writes
-# into the stop file (RECORDING_ENV in gui/app.py). A recording started
-# anywhere else has none and answers a file that says stop.
+# The id the panel gives a recording it starts (RECORDING_ENV in
+# gui/app.py). Its Stop button writes STOP_FILE-<id>, so a Stop for another
+# recording, an earlier one or another account's in the same folder, is
+# never this one's. A recording started anywhere else has no id and answers
+# STOP_FILE itself.
 RECORDING_ENV = "PAPERPULL_RECORDING_ID"
+STOP_FILE = ".stop-recording"
 
 
-def _stop_is_ours(stop_file, ours: str) -> bool:
-    """Whether the stop file is there and names this recording. A Stop
-    meant for an earlier one names that one, so it never ends this one."""
+def stop_file_for(diagnostics_dir):
+    """The file that ends this recording, in `diagnostics_dir`."""
+    from pathlib import Path
+    import os
+    run = os.environ.get(RECORDING_ENV, "").strip()
+    named = STOP_FILE + "-" + run if re.fullmatch(r"[0-9a-f]{1,64}", run) else STOP_FILE
+    return Path(diagnostics_dir) / named
+
+
+def _stop_pressed(stop_file) -> bool:
+    """Whether a Stop is there. Only a regular file counts, and nothing in
+    it is read, so a FIFO or a device left at that path can never hold the
+    wait."""
     try:
-        return stop_file.read_text(encoding="utf-8").strip() == ours
-    except (OSError, ValueError):
+        return stop_file.is_file()
+    except OSError:
         return False
 
 
@@ -2042,13 +2055,11 @@ def _wait_for_stop(page, stop_file, say) -> None:
     ValueError rather than EOFError, which a live run found, so both are
     caught.
 
-    The file is never deleted here. The panel clears a leftover one before
-    it starts the run, so a Stop pressed while this one starts stays, and
-    it carries this run's id, so a late Stop for an earlier one is left
-    alone."""
-    import os
+    The file is removed only here, once it has ended the wait, and it is
+    this recording's own (stop_file_for), so a Stop pressed while this one
+    starts stays until it is read, and nothing meant for another recording
+    is ever removed."""
     import threading
-    ours = os.environ.get(RECORDING_ENV, "").strip() or "stop"
     say("")
     done = threading.Event()
     no_console = threading.Event()
@@ -2073,13 +2084,18 @@ def _wait_for_stop(page, stop_file, say) -> None:
     say("Recording. Click through to a document, then press Enter here."
         if console else
         "Recording. Press Stop in the control panel when you are done.")
-    while not done.is_set() and not _stop_is_ours(stop_file, ours):
+    while not done.is_set() and not _stop_pressed(stop_file):
         try:
             page.wait_for_timeout(400)
         except Exception:
             # The page is gone, or this is not a real one. Either way
             # there is nothing left to hear.
             time.sleep(0.4)
+    if _stop_pressed(stop_file):
+        try:
+            stop_file.unlink()
+        except OSError:
+            pass
 
 
 def record_session(page, site, diagnostics_dir, provider: str = "",
@@ -2136,7 +2152,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
             " written as its shape anyway, unless it is also an ordinary"
             " word, like Bill or May. Look for one when you read the file.")
         say("")
-    stop_file = Path(diagnostics_dir) / ".stop-recording"
+    stop_file = stop_file_for(diagnostics_dir)
     # An app's own watch over the page's answers reads none of them meanwhile.
     api_census.pause(True)
     try:

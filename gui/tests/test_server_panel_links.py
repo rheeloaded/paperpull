@@ -250,18 +250,28 @@ def test_the_stop_button_never_writes_through_a_link(place):
     (place.install / "config.json").write_text(json.dumps({"output_dir": "."}), encoding="utf-8")
     diagnostics = place.install / "Diagnostics"
     diagnostics.mkdir()
-    os.link(place.canary, diagnostics / ".stop-recording")
-    answer = asyncio.run(app.api_record_stop(Req({"app": "Testco Statements"})))
+    os.link(place.canary, diagnostics / ".stop-recording-00000000000000b2")
+    app._RUNS[("Testco Statements", "primary")] = {"action": "record", "recording": "00000000000000b2"}
+    try:
+        answer = asyncio.run(app.api_record_stop(
+            Req({"app": "Testco Statements", "run": "00000000000000b2"})))
+    finally:
+        app._RUNS.pop(("Testco Statements", "primary"), None)
     assert answer["stopping"] is True
-    assert (diagnostics / ".stop-recording").read_text(encoding="utf-8") == "stop\n"
+    assert (diagnostics / ".stop-recording-00000000000000b2").read_text(encoding="utf-8") == "stop\n"
     assert untouched(place)
 
 
 def test_the_stop_button_never_writes_into_a_folder_linked_out(place):
     (place.install / "config.json").write_text(json.dumps({"output_dir": "."}), encoding="utf-8")
     link_folder(place.elsewhere, place.install / "Diagnostics")
-    with pytest.raises(app.HTTPException) as refused:
-        asyncio.run(app.api_record_stop(Req({"app": "Testco Statements"})))
+    app._RUNS[("Testco Statements", "primary")] = {"action": "record", "recording": "00000000000000b2"}
+    try:
+        with pytest.raises(app.HTTPException) as refused:
+            asyncio.run(app.api_record_stop(
+                Req({"app": "Testco Statements", "run": "00000000000000b2"})))
+    finally:
+        app._RUNS.pop(("Testco Statements", "primary"), None)
     assert refused.value.status_code == 500
     assert untouched(place)
 
