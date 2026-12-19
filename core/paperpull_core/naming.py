@@ -92,6 +92,7 @@ _ACCOUNT_ALIASES: dict = {}
 # stops a second download stay as they were, and Rename moves each file
 # to its new name.
 KIND_ALIASES_KEY = "kind_aliases"
+KIND_FILENAME_PATTERNS_KEY = "kind_filename_patterns"
 
 # The "(1 of 3)" that marks one file of several for a document. Rename reads
 # it back from a file name (renaming._part_of), so a name of the person's own
@@ -99,6 +100,7 @@ KIND_ALIASES_KEY = "kind_aliases"
 # part and add another.
 PART_MARKER = re.compile(r"\((\d+) of (\d+)\)", re.IGNORECASE)
 _KIND_ALIASES: dict = {}
+_KIND_FILENAME_PATTERNS: dict = {}
 KIND_NAMES_CLASH = "files of the two kinds could not be told apart"
 # Every name Windows keeps for a device, which an alias may not be, with or
 # without an ending (read_account_aliases).
@@ -301,13 +303,15 @@ def render_path(pattern: str, fields: dict) -> List[str]:
     return _render_all(parts, fields, _FOLDER).split(_FOLDER)
 
 
-def check(pattern: str) -> Optional[str]:
+def check(pattern: str, *, allow_fixed_folders: bool = False,
+          strict_folders: bool = False) -> Optional[str]:
     """Why a pattern cannot be used, or None. For the settings page."""
     try:
         nodes = parse(pattern)
     except PatternError as e:
         return str(e)
-    return _folders_problem(nodes)
+    return _folders_problem(nodes, allow_fixed_folders=allow_fixed_folders,
+                            strict_folders=strict_folders)
 
 
 # What stands in the pattern for a field, and for each bracket of an
@@ -330,16 +334,22 @@ def _flat(nodes):
             yield _CLOSES
 
 
-def _folders_problem(nodes) -> Optional[str]:
+def _folders_problem(nodes, *, allow_fixed_folders: bool = False,
+                     strict_folders: bool = False) -> Optional[str]:
     """What is wrong with the folders a pattern makes, or None.
 
-    Every folder has to name a field. A folder of fixed text would be one
-    folder for every file, inside the folder its kind is filed in already,
-    and only a field gives a folder a reason to be there. The name after
-    the last / has to name a field too, or every file in a folder would
-    take that one name. A / that starts the pattern, or two with nothing
-    between them, would make a folder with no name at all, and one that
-    ends it a file with none."""
+    Every folder has to name a field unless `allow_fixed_folders` is true
+    (for per-kind patterns such as kind_filename_patterns, which may name a
+    fixed folder like "Tax Documents" when kind_folders is false). When
+    `strict_folders` is true (used for kind_filename_patterns), fixed folder
+    text—including text left behind when optional or empty fields drop out—
+    is held to the same safety rules as an alias (_alias_problem), and a
+    folder whose only fields are optional counts as fixed when
+    `allow_fixed_folders` is false. Plain patterns keep `strict_folders=False`
+    so existing configs behave identically. The name after the last / always
+    has to name a field, or every file in a folder would take that one name.
+    A / that starts the pattern, or two with nothing between them, would make
+    a folder with no name at all, and one that ends it a file with none."""
     pieces = [[]]
     for item in _flat(nodes):
         if item == "/":
@@ -352,24 +362,120 @@ def _folders_problem(nodes) -> Optional[str]:
         return ("a pattern can put files at most %d folders deep, and this one has %d "
                 "folders, one for each /" % (MOST_FOLDERS, len(pieces) - 1))
     for i, piece in enumerate(pieces):
-        if _A_FIELD in piece:
-            continue
-        words = "".join(c for c in piece if isinstance(c, str)).strip()
         if i == len(pieces) - 1:
+            if _A_FIELD in piece:
+                continue
+            words = "".join(c for c in piece if isinstance(c, str)).strip()
             if not words:
                 return ("a / at the end of the pattern would leave files with no name, so "
                         "end it with the file's own name, as in {provider}/{date} {summary}")
             return ('the name after the last /, "%s", names no field, so every file in a '
                     "folder would get that one name" % words)
+        if not strict_folders and not allow_fixed_folders:
+            if _A_FIELD in piece:
+                continue
+            words = "".join(c for c in piece if isinstance(c, str)).strip()
+            if not words:
+                if i == 0:
+                    return ("a / at the start of the pattern would make a folder with no name, "
+                            "so start with a field, as in {provider}/{date} {summary}")
+                return "two / with nothing between them would make a folder with no name"
+            return ('the folder "%s" names no field. Every folder has to name one, as '
+                    "{provider} or {year} does, since files are already filed in a folder "
+                    "of their kind" % words)
+        depth = 0
+        required_text = []
+        has_required_field = False
+        for item in piece:
+            if item is _OPENS:
+                depth += 1
+            elif item is _CLOSES:
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                if item is _A_FIELD:
+                    has_required_field = True
+                elif isinstance(item, str):
+                    required_text.append(item)
+        required_words = "".join(required_text).strip()
+        if _A_FIELD in piece:
+            if required_words:
+                if not has_required_field:
+                    if not allow_fixed_folders:
+                        return ('the folder "%s" names no required field. Every folder has '
+                                "to name one, as {provider} or {year} does, since files are "
+                                "already filed in a folder of their kind" % required_words)
+                    problem = _fixed_folder_problem(required_words)
+                    if problem:
+                        return problem
+                else:
+                    # Even with a required field, empty field values leave
+                    # `required_words`, whose cleaned folder name (e.g. after
+                    # stripping a leading dot from ".LPT¹") must not be a
+                    # Windows device name or hold invisible formatting marks.
+                    from .storage import _folder_name
+                    cleaned = _folder_name(required_words)
+                    if cleaned:
+                        problem = _alias_problem(cleaned)
+                        if problem:
+                            return ('the folder "%s" cannot be used: %s'
+                                    % (required_words, problem))
+            continue
+        words = "".join(c for c in piece if isinstance(c, str)).strip()
         if not words:
             if i == 0:
                 return ("a / at the start of the pattern would make a folder with no name, "
                         "so start with a field, as in {provider}/{date} {summary}")
             return "two / with nothing between them would make a folder with no name"
+        if allow_fixed_folders:
+            if _OPENS in piece or _CLOSES in piece:
+                return ('the folder "%s" has an optional section with no field in it' % words)
+            problem = _fixed_folder_problem(words)
+            if problem:
+                return problem
+            continue
         return ('the folder "%s" names no field. Every folder has to name one, as '
                 "{provider} or {year} does, since files are already filed in a folder "
                 "of their kind" % words)
     return None
+
+
+def _fixed_folder_problem(words: str) -> Optional[str]:
+    """Why `words`, a folder name with no required field, cannot be used, or None."""
+    import unicodedata
+    from .run_reporting import on_one_line
+    from .storage import _folder_name
+    if not on_one_line(words):
+        return ('the folder "%s" holds a line break or another control character' % words)
+    normalized = unicodedata.normalize("NFC", words)
+    problem = _alias_problem(normalized)
+    if problem:
+        return ('the folder "%s" cannot be used: %s' % (words, problem))
+    cleaned = _folder_name(normalized)
+    if cleaned and cleaned != normalized:
+        problem = _alias_problem(cleaned)
+        if problem:
+            return ('the folder "%s" cannot be used: %s' % (words, problem))
+    return None
+
+
+def fixed_folder_prefix(pattern: str) -> str:
+    """The normalized, casefolded leading fixed-text folder of `pattern`,
+    or '' when the pattern has no folder or its first folder names a field."""
+    try:
+        nodes = parse(pattern)
+    except PatternError:
+        return ""
+    pieces = [[]]
+    for item in _flat(nodes):
+        if item == "/":
+            pieces.append([])
+        else:
+            pieces[-1].append(item)
+    if len(pieces) < 2 or _A_FIELD in pieces[0]:
+        return ""
+    import unicodedata
+    words = "".join(c for c in pieces[0] if isinstance(c, str)).strip()
+    return unicodedata.normalize("NFC", words).casefold() if words else ""
 
 
 def set_account_aliases(aliases) -> None:
@@ -577,6 +683,80 @@ def read_kind_aliases(raw) -> tuple:
         place[kind] = n
         taken[folded] = kind
     return aliases, 0, ""
+
+
+def set_kind_filename_patterns(patterns) -> None:
+    """The per-kind file naming patterns for this run (#340), as
+    read_kind_filename_patterns took them, {} for none. load_config sets
+    them for every config it reads."""
+    global _KIND_FILENAME_PATTERNS
+    _KIND_FILENAME_PATTERNS = dict(patterns or {})
+
+
+def kind_filename_patterns() -> dict:
+    """The per-kind file naming patterns this run uses."""
+    return dict(_KIND_FILENAME_PATTERNS)
+
+
+def kind_filename_pattern_of(kind: str, patterns: Optional[dict] = None) -> str:
+    """The pattern `kind_filename_patterns` gives `kind`, compared without
+    case and around spaces, or "" when the map does not name it."""
+    mapped = _KIND_FILENAME_PATTERNS if patterns is None else patterns
+    if not kind or not mapped:
+        return ""
+    return mapped.get(_kind_key(kind), "")
+
+
+def read_kind_filename_patterns(raw, *, allow_fixed_folders: bool = False) -> tuple:
+    """kind_filename_patterns as a config holds them, read for naming (#340).
+
+    Returns (patterns, entry, why) as read_kind_aliases does: `patterns`
+    maps each kind, compared without case and around spaces, to its file
+    naming pattern, and is {} for none and for a map that cannot be used;
+    `entry` is the 1-based place of the first entry that keeps the map from
+    being used, 0 for the map as a whole, and `why` says why.
+
+    Every entry has to be usable, or none is used. Fixed-text folders (such
+    as "Tax Documents/...") are allowed only when `allow_fixed_folders` is
+    true (i.e. kind_folders is false), and each fixed folder is held to the
+    same rules as an alias (_alias_problem). One kind named twice with two
+    different patterns is refused, as the pattern used would depend on the
+    map's order."""
+    if raw is None or raw == {}:
+        return {}, 0, ""
+    if not isinstance(raw, dict):
+        return {}, 0, "it is not a mapping of kinds to file naming patterns"
+    from .run_reporting import on_one_line
+    patterns: dict = {}
+    place: dict = {}
+    for n, (key, value) in enumerate(raw.items(), 1):
+        if not isinstance(key, str) or not on_one_line(key):
+            return {}, n, "its kind holds a line break or another control character"
+        kind = _kind_key(key)
+        if not kind:
+            return {}, n, "it names no kind"
+        if not isinstance(value, str):
+            return {}, n, "its pattern is not text"
+        if not on_one_line(value):
+            return {}, n, "its pattern holds a line break or another control character"
+        pat = value.strip()
+        problem = check(pat, allow_fixed_folders=allow_fixed_folders, strict_folders=True)
+        if problem:
+            if (not allow_fixed_folders
+                    and check(pat, allow_fixed_folders=True, strict_folders=True) is None):
+                return {}, n, (
+                    "%s; with kind_folders on, files are already inside their kind's "
+                    "folder, so a fixed folder would nest them inside it twice" % problem
+                )
+            return {}, n, problem
+        if kind in patterns:
+            if patterns[kind] != pat:
+                return {}, n, ("it names the same kind as entry %d, with another pattern"
+                               % place[kind])
+            continue
+        patterns[kind] = pat
+        place[kind] = n
+    return patterns, 0, ""
 
 
 def fields_of(record, *, date: str = "", summary: str = "", kind: str = "",

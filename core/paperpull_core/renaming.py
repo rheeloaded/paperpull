@@ -332,17 +332,22 @@ class _Homes:
             return home, str(name)
         # A documents folder filed without kind folders (#201) is a home and
         # so is each folder of a kind in it, which a pattern's folder can be
-        # named like, {type} Online or an {account} of any name. A file the
-        # pattern's folders put just where it is, in the outer one, is filed
-        # there, or a Rename would file it a folder deeper every time.
+        # named like, {type} Online, an {account} of any name, or a fixed
+        # folder from kind_filename_patterns (#340) such as "Tax Documents".
+        # A file that the outer flat documents folder holds (filed there
+        # without kind folders), or whose pattern's folders put it just where
+        # it is in the outer one, belongs to the outer home so Rename files
+        # it at the documents root rather than nesting inside the old folder.
         folder = getattr(name, "folder", "")
         real = self._where(path)
-        if folder and real is not None:
+        if real is not None:
             inner = self._where(home)
             for outer, where in self._pairs:
-                if inner is not None and where in inner.parents and \
-                        self._where(where / folder) == real.parent:
-                    return outer, name
+                if inner is not None and where in inner.parents:
+                    if _flat(where) and callable(getattr(where, "holds", None)) and where.holds(real):
+                        return outer, name
+                    if folder and self._where(where / folder) == real.parent:
+                        return outer, name
         return home, name
 
 

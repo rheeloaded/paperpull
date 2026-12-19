@@ -1727,6 +1727,28 @@ def test_the_holders_name_is_found_in_every_spelling_of_a_pattern():
         assert not docs._names_owner(pattern), pattern
 
 
+def test_kind_filename_patterns_with_owner_is_refused_as_a_whole():
+    """If any entry in kind_filename_patterns asks for {owner}, Alpaca refuses
+    the whole map rather than keeping the remaining entries."""
+    from paperpull_core import naming
+    naming.set_kind_filename_patterns({
+        "statement": "{date} {owner}",
+        "other document": "{date} {summary}",
+    })
+    try:
+        set_aside = docs.keep_owner_out_of_names({
+            "owner": LLC,
+            "kind_filename_patterns": {
+                "Statement": "{date} {owner}",
+                "Other Document": "{date} {summary}",
+            },
+        })
+        assert "kind_filename_patterns" in set_aside
+        assert naming.kind_filename_patterns() == {}
+    finally:
+        naming.set_kind_filename_patterns({})
+
+
 def test_nothing_private_leaves_on_runs_that_stop(tmp_path):
     app = make_app(tmp_path, "--all")
     traces = []
