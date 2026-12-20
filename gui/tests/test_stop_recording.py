@@ -19,16 +19,21 @@ const get = id => {
   if (!nodes.has(id)) nodes.set(id, {addEventListener() {}});
   return nodes.get(id);
 };
-let timeout;
+const timers = new Map();
+let timerId = 0, now = 0;
 const realTimeout = globalThis.setTimeout;
 const requests = [];
 const context = {
   reply, assert, requests, AbortController, Response, realTimeout,
   window: {addEventListener() {}},
   document: {addEventListener() {}, getElementById: get, querySelectorAll: () => []},
-  setTimeout(fn) { timeout = fn; return 1; },
-  clearTimeout() { timeout = null; },
-  expire() { if (timeout) timeout(); },
+  setTimeout(fn, ms) { timers.set(++timerId, {fn, at: now + (ms || 0)}); return timerId; },
+  clearTimeout(id) { timers.delete(id); },
+  expire() { for (const [id, t] of [...timers]) { timers.delete(id); t.fn(); } },
+  advance(ms) {
+    now += ms;
+    for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); }
+  },
   async fetch(url, {body, signal}) {
     assert.equal(url, '/api/record/stop');
     requests.push(JSON.parse(body));
@@ -47,8 +52,23 @@ const check = `
     Object.assign(RUN, {state: 'running', action: 'record', app: 'Shop Docs', account: 'primary',
       provider: 'Testco', scope: {}, startedAt: new Date(), lines: []});
     recordingApp = RUN.app;
-    if (reply !== 'no id') recordingStarted('0123456789abcdef');
+    if (reply !== 'no id' && reply !== 'held') recordingStarted('0123456789abcdef');
     const stop = stopRecording();
+    if (reply === 'held') {
+      // The id comes just before the press would time out. The Stop it
+      // releases has ten seconds of its own and is not cut short.
+      advance(9950);
+      assert.equal(requests.length, 0, 'held until the id comes');
+      recordingStarted('0123456789abcdef');
+      assert.equal(requests.length, 1, 'sent when the id comes');
+      advance(100);
+      assert.equal($('stoprec').disabled, true, 'not cut short at the first ten seconds');
+      advance(10000);
+      await stop;
+      await new Promise(resolve => realTimeout(resolve, 0));
+      assert.equal($('stoprec').disabled, false, 'back once its own ten seconds pass');
+      return;
+    }
     assert.equal($('stoprec').disabled, true);
     if (reply === 'no id' || reply === 'no reply') expire();
     await stop;
@@ -83,7 +103,7 @@ vm.runInNewContext(page.slice(0, page.lastIndexOf('\napplyTheme();')) + check, c
 
 
 @pytest.mark.parametrize("reply", ["refused", "write failed", "unknown run", "unreadable",
-                                   "lost", "no reply", "no id"])
+                                   "lost", "no reply", "no id", "held"])
 def test_a_stop_without_confirmation_can_be_pressed_again(reply):
     driver = Path(playwright.__file__).parent / "driver"
     node = driver / ("node.exe" if (driver / "node.exe").is_file() else "node")

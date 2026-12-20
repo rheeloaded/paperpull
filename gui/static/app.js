@@ -1061,15 +1061,21 @@ function stopRun() {
   recordingApp = null;
   finishRun('stopped');
 }
+// The button comes back if no confirmation comes within ten seconds, counted
+// again from when the Stop is sent, so a request has its whole time.
+function timeRecordingStop(stop) {
+  clearTimeout(stop.timer);
+  stop.timer = setTimeout(() => {
+    stop.controller.abort();
+    retryRecordingStop(stop);
+  }, 10000);
+}
 function beginRecordingStop() {
   const stop = {controller: new AbortController()};
   recordingStop = stop;
   recordingStopFailed = false;
   paintRecordingStop();
-  stop.timer = setTimeout(() => {
-    stop.controller.abort();
-    retryRecordingStop(stop);
-  }, 10000);
+  timeRecordingStop(stop);
   return stop;
 }
 async function stopRecording() {
@@ -1086,6 +1092,7 @@ function recordingStarted(run) {
 }
 async function sendStop(stop) {
   stopHeld = false;
+  timeRecordingStop(stop);
   try {
     const r = await fetch('/api/record/stop', { method: 'POST', signal: stop.controller.signal,
       headers: { 'Content-Type': 'application/json' },
