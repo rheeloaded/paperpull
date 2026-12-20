@@ -316,6 +316,47 @@ def test_resume_takes_what_is_left_and_still_stops_until_the_tax_list_answers(
     assert "everything in scope is complete" in capsys.readouterr().out
 
 
+def test_capped_resume_reports_the_statement_left_before_it_stops(tmp_path, monkeypatch, capsys):
+    StrictDelivery().install(monkeypatch)
+    app = make_app(tmp_path, monkeypatch, s_routes())
+    app.cmd_discover(quiet=True)
+    app.discovery.save()
+    capsys.readouterr()
+
+    again = make_app(tmp_path, monkeypatch, s_routes(), "--year", "2026", "--max-docs", "1")
+    done = next(rec for rec in records(again, "Month").values() if rec["month"] == 10)
+    key = app_mod.Document.from_dict(done).key
+    again.progress.update(key, dict(done, state=State.COMPLETED.value, downloaded_ok=True,
+                                    pdf_ok=True, csv_ok=True))
+    with pytest.raises(ListNotRead):
+        again.cmd_resume()
+
+    assert again.taken == [(2026, 9, "pdf"), (2026, 9, "csv")]
+    out = capsys.readouterr().out
+    assert "1 document left for another run" in out
+    assert out.index("1 document left for another run") < out.index("Saved:")
+
+
+def test_capped_resume_leaves_an_unread_tax_form_out_of_the_batch(tmp_path, monkeypatch, capsys):
+    StrictDelivery().install(monkeypatch)
+    app = make_app(tmp_path, monkeypatch, s_routes())
+    form = app_mod.App.tax_doc({"id": "sample-111", "year": 2026, "file_name": "Form-Sample.pdf"})
+    form.category = "Tax Document"
+    app.discovery.update(form.key, form.to_dict())
+    app.cmd_discover(quiet=True)
+    app.discovery.save()
+    capsys.readouterr()
+
+    again = make_app(tmp_path, monkeypatch, s_routes(), "--max-docs", "1")
+    with pytest.raises(ListNotRead):
+        again.cmd_resume()
+
+    assert again.taken == [(2026, 10, "pdf"), (2026, 10, "csv")]
+    assert again.routed.asked == []
+    assert again.progress.get(form.key) is None
+    assert "3 documents left for another run" in capsys.readouterr().out
+
+
 def _whole_then(tmp_path, monkeypatch):
     """A whole Discover that lists orig-111 and saves nothing yet."""
     first = make_app(tmp_path, monkeypatch, s_routes(tax=ONE_FORM))

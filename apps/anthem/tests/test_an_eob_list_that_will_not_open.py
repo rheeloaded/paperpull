@@ -169,6 +169,27 @@ def test_discover_alone_stops(run):
     assert NOT_LISTED in said
 
 
+def test_resume_reports_the_limit_before_eob_processing_stops(run, tmp_path, monkeypatch):
+    docs = [app_mod.Document(title="Explanation of Benefits", category="Insurance Document",
+                             date=date, summary="Explanation of Benefits")
+            for date in ("2026-10-31", "2026-09-30")]
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "discovery.json").write_text(
+        json.dumps({d.key: d.to_dict() for d in docs}), encoding="utf-8")
+
+    def stop(app, batch, **kw):
+        assert len(batch) == 1
+        print("EOB processing stopped.")
+        raise SystemExit(0)
+
+    monkeypatch.setattr(app_mod.App, "process", stop)
+    said, result, ended, _happened = run("--resume", "--max-docs", "1")
+    assert ended == ("exit", 0) and result["stopped"] == 1, said
+    assert "1 document left for another run" in said
+    assert said.index("1 document left for another run") < said.index("EOB processing stopped.")
+
+
 def test_run_all_whose_eob_list_opens_still_finishes_clean(run, tmp_path):
     """The other side, so the stop is the EOB list's and nothing else's.
     An EOB center that opens with no EOB in it is a list read whole."""

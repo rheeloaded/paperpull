@@ -1047,6 +1047,33 @@ def test_a_record_with_no_plan_is_left_for_review_once_the_login_has_several(mon
         State.NEEDS_MANUAL_REVIEW.value
 
 
+def test_capped_resume_passes_a_statement_already_left_for_review_without_a_plan(
+        monkeypatch, tmp_path, capsys):
+    app = app_on(tmp_path, None)
+    app.args.max_docs = 1
+    monkeypatch.setattr(app, "_several_plans", lambda: True)
+    review = docs.Document(title="Quarterly Statement", category="Statement",
+                           date="2026-09-30", summary="Quarterly Statement")
+    pending = docs.Document(title="Quarterly Statement", category="Statement",
+                            date="2026-06-30", summary="Quarterly Statement", plan="sample-plan")
+    for doc in (review, pending):
+        app.discovery.update(doc.key, doc.to_dict())
+    app.process([review])
+    before = dict(app.progress.get(review.key))
+    rows = app.index_csv.read_all()
+    assert before["state"] == State.NEEDS_MANUAL_REVIEW.value and len(rows) == 1
+    capsys.readouterr()
+    taken = []
+    monkeypatch.setattr(app, "download_one", lambda page, doc, filename: taken.append(doc.key))
+
+    app.cmd_resume()
+
+    assert taken == [pending.key]
+    assert app.progress.get(review.key) == before
+    assert app.index_csv.read_all() == rows
+    assert "left for another run" not in capsys.readouterr().out
+
+
 # -- a plan counted covered only by its own statement ----------------------------------
 
 def test_a_plan_with_a_common_name_is_not_covered_by_another_plans_statement(monkeypatch, tmp_path):

@@ -45,15 +45,56 @@ def _app(remaining, tmp_path, known=True, whole_when_read=True):
     return app, calls
 
 
-def _doc():
+def _doc(date="2025-10-31"):
     return etrade_docs.Document(title="Invented Statement", category="Statements",
-                                date="2025-10-31")
+                                date=date)
 
 
 def test_resume_reads_the_lists_before_it_downloads(tmp_path):
     app, calls = _app([_doc()], tmp_path)
     app.cmd_resume()
     assert calls == [("discover", True), ("process", 1)]
+
+
+def test_resume_gives_its_slot_to_the_statement_the_lists_still_show(tmp_path, monkeypatch, capsys):
+    current = _doc()
+    old = etrade_docs.Document(title=current.title, category=current.category,
+                               date=current.date, entry="former shared entry")
+    app, calls = _app([old], tmp_path)
+    app.args.max_docs = 1
+    discover = app.cmd_discover
+
+    def read_again(quiet=False):
+        discover(quiet=quiet)
+        monkeypatch.setattr(etrade_docs.site, "_LISTED_SAME",
+                            {(current.date, current.title.lower(), ""): 1})
+        app._select = lambda limit=None: [old, current]
+
+    app.cmd_discover = read_again
+    picked = []
+    app.process = lambda docs, **kw: picked.extend(d.key for d in docs)
+    app.cmd_resume()
+
+    assert calls == [("discover", True)]
+    assert picked == [current.key]
+    assert "left for another run" not in capsys.readouterr().out
+
+
+def test_resume_reports_the_fresh_limit_count_before_a_download_stops(tmp_path, capsys):
+    app, _calls = _app([_doc(), _doc("2025-09-30")], tmp_path)
+    app.args.max_docs = 1
+
+    def stop(docs, **kw):
+        assert len(docs) == 1
+        print("Download stopped.")
+        raise SystemExit(0)
+
+    app.process = stop
+    with pytest.raises(SystemExit):
+        app.cmd_resume()
+    out = capsys.readouterr().out
+    assert "1 document left for another run" in out
+    assert out.index("1 document left for another run") < out.index("Download stopped.")
 
 
 def test_resume_with_nothing_left_touches_nothing(tmp_path):

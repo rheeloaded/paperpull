@@ -1189,6 +1189,21 @@ class NoLongerListed(unittest.TestCase):
         self.assertEqual(app.stats["failed"], 0)
         self.assertEqual(self.failures(app), files)
 
+    def test_a_capped_resume_with_redownload_excludes_a_bill_no_longer_listed(self):
+        other = billing("08/31/2026", "10000002")
+        self.discover([billing("09/30/2026", "10000001"), other])
+        self.discover([other])
+        app = self.app("--resume", "--redownload", "--max-docs", "1", page=BillPage(rows=[other]))
+        self.assertEqual(self.state(app), (NLL, NLL))
+
+        self.seen = io.StringIO()
+        self.quietly(app.cmd_resume)
+
+        self.assertEqual(self.page.asked, [site.print_url("10000002")])
+        self.assertEqual(app.progress.get("id:10000002")["state"], "Completed")
+        self.assertEqual(self.state(app), (NLL, NLL))
+        self.assertNotIn("left for another run", self.seen.getvalue())
+
     def test_a_discovery_that_lists_it_again_puts_it_back(self):
         self.marked()
         app = self.discover(ROWS)

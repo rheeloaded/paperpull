@@ -67,6 +67,7 @@ PLAN_FIELDS = ("plan", "covers", "text_sha256", "held", "employer")
 # The note on a statement held in Manual Review until a later statement
 # can tell whether it names its plan (App._hold).
 HELD = "held until a later statement can tell its plan"
+NO_PLAN_NOTE = "listed before this login had several plans, so its plan is not known"
 # What App._plan_for answers for a plan the plan list no longer holds.
 PLAN_GONE = object()
 
@@ -581,8 +582,7 @@ class App:
         """A statement listed while the login had one plan, on a login that
         now has several. It is not made, since it would be made for
         whichever plan is open, and is left for review with a note."""
-        self._record(doc, State.NEEDS_MANUAL_REVIEW,
-                     notes="listed before this login had several plans, so its plan is not known")
+        self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=NO_PLAN_NOTE)
         self._write_row(doc, "No plan", "Needs Manual Review")
         self.stats["manual_review"] += 1
         print("  Listed before this login had several plans, so its plan is not known.")
@@ -673,6 +673,11 @@ class App:
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         if pending_for is not None:
+            # A statement already left for review for lack of a plan stays
+            # there while this login has several plans.
+            if self._several_plans():
+                docs = [d for d in docs if d.plan or NO_PLAN_NOTE not in
+                        str((self.progress.get(d.key) or {}).get("notes") or "")]
             docs = pending_for(docs)
         docs = docs[:limit] if limit else docs
         # A login with several plans takes one plan's statements together,

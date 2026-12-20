@@ -159,3 +159,32 @@ def test_every_declared_route_resolves(tmp_path):
     paths = storage.Paths(tmp_path)
     for key in storage.SPEC.routes:
         assert paths.folder_for(key).is_dir()
+
+
+@pytest.mark.parametrize("limit", [[], ["--max-docs", "1"]], ids=["unlimited", "capped"])
+def test_dry_run_resume_previews_a_notice_without_recording_it(tmp_path, capsys, limit):
+    import santander_docs as docs
+
+    out = tmp_path / "out"
+    out.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"owner": "Sample", "output_dir": str(out),
+                               "document_types": ["Statement"], "default_start_date": ""}),
+                   encoding="utf-8")
+    saved = docs.Document(title="Kreditkartenabrechnung", category="Statement",
+                          summary="Statement", date="2026-10-31")
+    notice = docs.Document(title="Änderung der Bedingungen", category="Statement",
+                           summary="Account Notice", date="2026-09-30")
+    discovery = out / "discovery.json"
+    discovery.write_text(json.dumps({d.key: d.to_dict() for d in (saved, notice)}),
+                         encoding="utf-8")
+    progress = out / "progress.json"
+    progress.write_text(json.dumps({saved.key: dict(saved.to_dict(), downloaded_ok=True)}),
+                        encoding="utf-8")
+    before = (discovery.read_bytes(), progress.read_bytes())
+
+    assert docs.main(["--resume", "--dry-run", "--config", str(cfg), *limit]) == 0
+
+    assert (discovery.read_bytes(), progress.read_bytes()) == before
+    assert not storage.Paths(out).document_index_csv.exists()
+    assert "DRY RUN - would be left for a download by hand." in capsys.readouterr().out

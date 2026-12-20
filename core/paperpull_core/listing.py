@@ -555,6 +555,7 @@ def resume(app, remaining, process, noun: str = "documents", *, waiting: int = 0
         print("Nothing to continue, since nothing listed is left to download." if under_panel()
               else "Nothing to resume - everything in scope is complete.")
         return
+    say_waiting(waiting)
     if remaining:
         n = len(remaining)
         print(f"Continuing with {n} {'document' if n == 1 else 'documents'} left." if under_panel()
@@ -562,7 +563,6 @@ def resume(app, remaining, process, noun: str = "documents", *, waiting: int = 0
         process(remaining)
     elif cut_short and not waiting:
         print(f"Nothing left to {'continue' if under_panel() else 'resume'} from the {noun} listed so far.")
-    say_waiting(waiting)
     after_resume(app)
 
 

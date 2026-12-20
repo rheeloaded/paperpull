@@ -1284,12 +1284,12 @@ class App:
         # (paperpull_core.listing).
         listing.before_resume(self, "EOBs")
         docs, waiting = listing.resume_batch(self)
+        listing.say_waiting(waiting)
         if docs:
             print(f"Resuming: {len(docs)} EOB document(s) remaining.")
             self.process(docs, dry_run=self.args.dry_run)
         elif not waiting:
             print("EOBs: nothing to resume.")
-        listing.say_waiting(waiting)
         # A run that stopped after the EOBs must still finish the other surfaces.
         # They are idempotent - each already-downloaded document is skipped - so
         # resume simply re-lists and retries any member document, ID card or
