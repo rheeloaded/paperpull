@@ -61,9 +61,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   are now always read day first, in the list, in a row and in the saved PDF.
   A period still running, written Bis 20:29, is saved as a custom statement as
   the American Until 5:59 PM is, and a row's Herunterladen button is pressed as
-  Download is. A row is chosen by a range of both days, or by the day a report
-  was made, never by a period's last day, and when more than one row fits
-  nothing is pressed. A German statement that prints 01.10.2026 is not taken
+  Download is. A row that shows a range is chosen only when both days fit,
+  and when more than one row fits nothing is pressed. A German report listed
+  with no period is left for you to save, since the day it was made cannot be
+  matched safely. A German statement that prints 01.10.2026 is not taken
   for a report starting on the 10th of January and deleted. What a German
   statement's own text prints has not been seen.
 - **Republic Services accepts the invoice PDF address of an infopro folder

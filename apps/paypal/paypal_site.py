@@ -936,7 +936,7 @@ _MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(
 # runs together, 08.12.202622:41:32, are not cut at 08.12.20.
 _DAY_RE = re.compile(
     r"(?<!\d)(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})"
-    r"(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
     r"|(?<!\d)(?P<sy>\d{4})(?P<sm>\d{2})(?P<sd>\d{2})(?:\d{6})?(?!\d)"
     r"|(?<![\d/])(?P<um>\d{1,2})/(?P<ud>\d{1,2})/(?P<uy>\d{4})(?![\d/])"
     r"|(?<![\d/])(?P<tm>\d{1,2})/(?P<td>\d{1,2})/(?P<ty>\d{2})(?![\d/])"
@@ -1123,17 +1123,13 @@ def split_ranges(text: str) -> Tuple[List[Tuple[str, str]], str]:
 
 def _made_in(iso: str, low: str) -> bool:
     """Whether the words left of a row, once its ranges are out, hold the made
-    day as a day of its own, in any way paypal_variants has it, or day first
-    with a four digit year and a time of day run right on, as a German row
-    shows it, 08.12.202622:41:32."""
-    if any(on_its_own(v, low) for v in paypal_variants(iso)):
-        return True
-    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
-    if not m:
-        return False
-    day, month = int(m.group(3)), int(m.group(2))
-    return any(re.search(r"(?<![\d.,])%s\.%s\.%s\d{2}:\d{2}" % (d, mo, m.group(1)), low)
-               for d in ("%02d" % day, "%d" % day) for mo in ("%02d" % month, "%d" % month))
+    day as a day of its own, in an American or an ISO writing. A dotted day is
+    never a made day. A German row shows its made day beside its time in local
+    time, 08.12.202622:41:32, while the list gives it in UTC, so near midnight
+    it would name the row of the day before. Such a report is left for the
+    person to save (#284)."""
+    return any(on_its_own(v, low) for v in date_variants(iso)
+               if not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", v))
 
 
 @dataclass(frozen=True)

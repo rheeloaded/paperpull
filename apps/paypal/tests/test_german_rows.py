@@ -137,24 +137,18 @@ def test_the_address_of_a_statement_names_no_order():
 MADE = site.Period(created="2026-12-08")
 
 
-def test_a_report_known_by_its_made_day_is_its_own_row_and_not_a_neighbors_range():
-    """Its made day is told by the timestamp 08.12.202622:41:32 and by no
-    range's last day, 08.12.26, so the running report's row is not its row."""
-    running = ROWS[1].replace("08.12.202622", "07.12.202622")
-    rows = [running, "08.12.202622:41:32 Auf Anfrage PDF Bereit Herunterladen"]
-    assert MADE.named_in(rows[0]) == 0
-    assert MADE.named_in(rows[1]) == 2
-    assert site.choose_row(rows, MADE) == (1, 2, "")
-    # With the running report alone, nothing is pressed.
-    assert site.choose_row([running], MADE)[0] == -1
-    # A day with no time after it is no made day.
-    assert MADE.named_in("08.12.2026 - 09.12.2026 PDF Bereit") == 0
-    assert MADE.named_in("8.12.202622:41 PDF") == 2
-
-
-def test_two_rows_made_the_same_day_press_nothing():
-    rows = ["08.12.202622:41:32 PDF Bereit", "08.12.202610:00:00 PDF Bereit"]
-    assert site.choose_row(rows, MADE)[2] == site.MANY_ROWS
+@pytest.mark.parametrize("cell", [
+    "08.12.202622:41:32", "08.12.2026 22:41:32", "08.12.202600:41:32", "8.12.202622:41",
+    "08.12.2026", "08.12.26", "12.08.2026 22:41:32"])
+def test_a_german_row_is_never_chosen_by_the_day_it_was_made(cell):
+    """The list gives a made day in UTC and the row in local time, so near
+    midnight it would be another report's row. The person saves it."""
+    row = cell + " Auf Anfrage PDF Bereit Herunterladen"
+    for day in ("2026-12-07", "2026-12-08", "2026-08-12"):
+        made = site.Period(created=day)
+        assert made.named_in(row) == 0
+        assert site.choose_row([row], made) == (-1, 0, site.NO_ROW)
+    assert MADE.named_in(ROWS[1]) == 0
 
 
 def test_the_american_path_has_no_such_confusion():
@@ -196,8 +190,6 @@ MADE_ROWS = [
     ("US long", "12/08/2026", "10/01/26 - 12/08/26", "12/08/2026 - 12/31/2026", "12/09/2026"),
     ("named month", "Dec 8, 2026", "Oct 1, 2026 - Dec 8, 2026", "Dec 8, 2026 - Dec 31, 2026",
      "Dec 9, 2026"),
-    ("German", "08.12.202622:41:32", "01.10.26 - 08.12.26 Bis 20:29", "08.12.26 - 31.12.26",
-     "09.12.202610:00:00"),
 ]
 
 
@@ -273,15 +265,10 @@ def test_a_range_that_shares_only_the_last_day_is_never_the_period():
     assert nov.named_in("Requested 08.12.26 PDF") == 1
 
 
-def test_a_dotted_made_day_is_read_day_first_only():
-    august_12 = site.Period(created="2026-08-12")
-    december_8 = site.Period(created="2026-12-08")
-    for row in ("08.12.2026 22:41:32 PDF", "08.12.202622:41:32 PDF"):
-        assert december_8.named_in(row) == 2
-        assert august_12.named_in(row) == 0, row
-    assert august_12.named_in("12.08.2026 22:41 PDF") == 2
-    assert site.choose_row(["08.12.2026 22:41:32 PDF", "12.08.2026 10:00:00 PDF"],
-                           december_8) == (0, 2, "")
+@pytest.mark.parametrize("cell", ["Dec. 8, 2026", "8 Dec 2026", "2026-12-08 22:41:32",
+                                  "2026-12-08T22:41:32Z"])
+def test_the_other_writings_of_a_made_day_still_count(cell):
+    assert MADE.named_in(cell + " PDF Ready Download") == 2
 
 
 def test_a_range_in_iso_timestamps_is_a_range_and_its_days_are_no_made_day():
@@ -290,3 +277,12 @@ def test_a_range_in_iso_timestamps_is_a_range_and_its_days_are_no_made_day():
     assert ranges == [("2031-08-01", "2031-08-31")] and "2031-08-31" not in rest
     assert site.Period(created="2031-08-31").named_in(text) == 0
     assert site.Period(created="2031-09-02").named_in(text) == 2
+
+
+@pytest.mark.parametrize("gap", [" - ", "/", " to "])
+def test_a_range_of_times_after_a_space_is_a_range_too(gap):
+    shown = "2026-10-31 00:00:00" + gap + "2026-11-30 23:59:59 PDF Ready Download"
+    assert site.split_ranges(shown)[0] == [("2026-10-31", "2026-11-30")]
+    november = site.Period("2026-11-01", "2026-11-30")
+    assert site.choose_row([shown], november) == (-1, 0, site.NO_ROW)
+    assert site.Period("2026-10-31", "2026-11-30").named_in(shown) == 2

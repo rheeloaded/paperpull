@@ -87,11 +87,15 @@ def test_only_the_wanted_statements_own_row_is_chosen_and_its_pdf_kept(style, fo
     made_only = site.period_of({"duration": "Monthly", "createdOn": "2026-10-31T09:00:00Z"})
     assert made_only == site.Period(created="2026-10-31")
     target_row = "%s PDF Ready Download" % MADE[style](date(2026, 10, 31))
-    # Two rows made that day cannot be told apart, so nothing is pressed.
-    assert site.choose_row(rows + [target_row], made_only)[2] == site.MANY_ROWS
-    # With no other made that day, no range's last day is taken for it.
     fewer = [r for i, r in enumerate(rows) if i != 3]
-    assert site.choose_row(fewer + [target_row], made_only) == (len(fewer), 2, "")
+    if style.startswith("German"):
+        # A German row is never chosen by its made day, which is local time.
+        assert site.choose_row(rows + [target_row], made_only)[0] == -1
+    else:
+        # Two rows made that day cannot be told apart, so nothing is pressed.
+        assert site.choose_row(rows + [target_row], made_only)[2] == site.MANY_ROWS
+        assert site.choose_row(fewer + [target_row], made_only) == (len(fewer), 2, "")
+    # No range's last day is taken for it.
     assert site.choose_row(fewer, made_only)[0] == -1
     # And a PDF is its own statement's and never a neighbor's, checked as the
     # run checks it, against the statements ending on its last day and then
