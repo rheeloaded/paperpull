@@ -119,8 +119,22 @@ CSV_COLUMNS_EUR = ["Reference", "Date & Time (UTC)", "Transaction Type", "Amount
                    "Fee EUR", "Amount BTC", "Fee BTC", "BTC Price", "Destination",
                    "Description", "Transaction Hash", "Note"]
 CSV_HEADERS = (CSV_COLUMNS, CSV_COLUMNS_EUR)
-# The date format of a euro row has not been seen, only its header, so it is
-# taken to be the US one. A row that does not read fails the "date" check.
+# The annual transactions CSV of a European account, as a tester pasted it
+# (#305). It is a different export from the monthly one, with its own names for
+# the id (Transaction ID), the time (Time (UTC)) and the type, a Status column,
+# and 11 cells. Only the euro form has been seen. A dollar twin is not
+# accepted, since nothing shows that a dollar annual export is this one with
+# the money names changed. The monthly files only show that each month's two
+# headers differ in the money columns. It is accepted for the annual entry
+# alone (csv_problem with no month), never for a month.
+CSV_COLUMNS_ANNUAL_EUR = ["Transaction ID", "Time (UTC)", "Status", "Transaction Type",
+                          "Amount EUR", "Fee EUR", "Amount BTC", "Fee BTC",
+                          "Description", "Exchange Rate", "Transaction Hash"]
+CSV_ANNUAL_HEADERS = (CSV_COLUMNS_ANNUAL_EUR,)
+# The column that holds each row's time, by the name each header gives it.
+_CSV_TIME_NAMES = ("Date & Time (UTC)", "Time (UTC)")
+# The date format of a euro row, monthly or annual, has not been seen, only its
+# header, so it is taken to be the US one. A row that does not read fails the "date" check.
 _CSV_DATE_FORMAT = "%b %d %Y %H:%M:%S"
 
 
@@ -482,7 +496,8 @@ def tax_bytes(page, doc_id: str) -> bytes:
 def csv_problem(data: bytes, year: Optional[int] = None,
                 month: Optional[int] = None) -> str:
     """Why these bytes are not the statement CSV asked for, or '' when they
-    are. The header must be one of Strike's two (dollars or euros), every
+    are. The header must be one of Strike's two monthly ones (dollars or euros),
+    or, when no month is asked for, the annual euro one, every
     row as wide as it, and every row dated within the month, or the year for the annual entry, give or
     take a day for time zones (CSV_MARGIN). A month
     with no transactions is a header alone, and is a statement all the
@@ -499,9 +514,9 @@ def csv_problem(data: bytes, year: Optional[int] = None,
     except csv.Error:
         return "its rows cannot be read"
     header = [c.strip() for c in rows[0]] if rows else []
-    if header not in CSV_HEADERS:
+    if header not in CSV_HEADERS and not (month is None and header in CSV_ANNUAL_HEADERS):
         return "its header is not that of a statement"
-    when = header.index("Date & Time (UTC)")
+    when = next(header.index(n) for n in _CSV_TIME_NAMES if n in header)
     for row in rows[1:]:
         if not row:
             continue                  # an empty line
@@ -555,26 +570,29 @@ def csv_facts(data: bytes, why: str) -> dict:
 
 # Strike's own column names in one fixed order, which a failure file counts
 # from 1. Nothing but a place in this list is ever written for a cell.
-_KNOWN_NAMES = tuple(dict.fromkeys(name for header in CSV_HEADERS for name in header))
+_KNOWN_NAMES = tuple(dict.fromkeys(
+    name for header in CSV_HEADERS + CSV_ANNUAL_HEADERS for name in header))
+# The first cell of each header, one of which a first record must start with.
+_FIRST_NAMES = tuple(dict.fromkeys(header[0] for header in CSV_HEADERS + CSV_ANNUAL_HEADERS))
 
 # A failure file keeps at most this many cells of a first record.
 _MAX_HEADER_CELLS = 20
 # And at least as many as the shorter of Strike's headers has, less two, so a
 # short line that starts with the word, a note before the header, tells none.
-_MIN_HEADER_CELLS = min(len(header) for header in CSV_HEADERS) - 2
+_MIN_HEADER_CELLS = min(len(header) for header in CSV_HEADERS + CSV_ANNUAL_HEADERS) - 2
 
 
 def _header_facts(first: list) -> dict:
     """For a first record that has the look of a Strike header, which place
     in this app's own list of Strike's column names each cell holds, counted
     from 1, and 0 for a cell that is none of them. The look is that the first
-    cell is exactly "Reference", the line has not far fewer cells than a
+    cell is exactly "Reference" or "Transaction ID", the line has not far fewer cells than a
     Strike header, and more than half of the cells are exactly one of the
     names. A cell's own text is never written, only a place in
     the list, so a transaction's first record, which a headerless export
     starts with, cannot leave a word of itself (#305)."""
     if (not _MIN_HEADER_CELLS <= len(first) <= _MAX_HEADER_CELLS
-            or first[0].strip() != "Reference"):
+            or first[0].strip() not in _FIRST_NAMES):
         return {}
     places = [_KNOWN_NAMES.index(c.strip()) + 1 if c.strip() in _KNOWN_NAMES else 0
               for c in first]
