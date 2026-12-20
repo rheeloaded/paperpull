@@ -344,6 +344,50 @@ def _discover(tmp_path, monkeypatch, capsys, found):
     return app, " ".join(capsys.readouterr().out.split())
 
 
+@pytest.mark.parametrize("days, cutoffs", [
+    ("6/1/31 - 8/12/31", ("Until 4:10 PM", "Until 5:20 PM")),
+    ("01.06.31 - 12.08.31", ("Bis 16:10", "Bis 17:20")),
+], ids=["US", "German"])
+@pytest.mark.parametrize("time_in_list", [False, True], ids=["drawn", "list"])
+def test_same_dates_with_a_cutoff_leave_the_saved_report_and_warn_about_the_other(
+        tmp_path, monkeypatch, capsys, days, cutoffs, time_in_list):
+    first, second = [dict(READY, id=rid, duration=f"{days}\n{cutoff}" if time_in_list else days)
+                     for rid, cutoff in zip(("r1", "r2"), cutoffs)]
+    page = _Page([] if time_in_list else [f"PDF {days} {cutoffs[0]}"])
+    view = site.Reports(page)
+    view.take([(200, [{"reports": [first], "hasMore": True}])])
+    page.answer = [] if time_in_list else [f"PDF {days}"]
+    view.take([(200, [{"reports": [second], "hasMore": False}])])
+    app = _app(tmp_path, monkeypatch, site.listing_of(view))
+
+    old, = site.listing_of(_view(first))
+    app._record_rawdoc(old, site.REPORTS_PAGE)
+    app.discovery.save()
+    doc, = app._select()
+    saved = app.paths.folder_for(doc.category) / "Saved statement.pdf"
+    saved.write_bytes(b"%PDF- previously saved")
+    doc.pdf_path, doc.pdf_filename = str(saved), saved.name
+    app._record(doc, paypal_docs.State.COMPLETED)
+    paths = app.paths.discovery_json, app.paths.progress_json, saved
+    before = [p.read_bytes() for p in paths]
+    app.args.yes = True
+    monkeypatch.setattr(app, "process", lambda *_a, **_k: pytest.fail("reached downloads"))
+
+    with pytest.raises(SystemExit):
+        app.cmd_run("all")
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert "ready PDF report(s) with the same dates as another" in said
+    assert "save them from PayPal's statements page yourself" in said
+    assert app.stats["failed"] == 1
+    assert app._already_done(doc)
+    assert [p.read_bytes() for p in paths] == before
+    failure, = app.paths.diagnostics.glob("failure-*.json")
+    facts = json.loads(failure.read_text(encoding="utf-8"))["extra"]["postmortem"]
+    assert facts["unread"] == [{"reads_as": "unread same period",
+                               "status": "ready", "type": "pdf", "period": "named"}]
+
+
 def test_when_none_are_ready_discover_says_they_are_made_on_request_and_fails_nothing(
         tmp_path, monkeypatch, capsys):
     found = site.listing_of(_view(PENDING))
@@ -847,6 +891,21 @@ def test_a_matching_reload_that_also_got_an_unreadable_answer_is_not_verified(
         [(200, [{"reports": [PENDING], "hasMore": False}])]) > 0)
     with pytest.raises(site.ReportsCutShort):
         app._whole_reports(_Footer(), _view(READY, more=True))
+
+
+def test_a_reports_list_rechecked_before_download_says_when_two_running_reports_collide(
+        tmp_path, monkeypatch, capsys):
+    app = _app(tmp_path, monkeypatch, [])
+    first = dict(READY, duration="6/1/31 - 8/12/31 Until 4:10 PM")
+    second = dict(first, id="r2", duration="6/1/31 - 8/12/31 Until 5:20 PM")
+    view = _view(first, second)
+    monkeypatch.setattr(site, "open_reports", lambda page: view)
+
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(_AtReports(), view)
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert "ready PDF report(s) with the same dates as another" in said
 
 
 def test_a_span_inside_a_submit_button_in_a_row_is_never_the_download_pressed(monkeypatch):

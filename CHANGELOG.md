@@ -39,6 +39,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **PayPal flags business reports that cover the same dates in a period still
+  running (#384).** The run asks you to save them yourself and keeps any
+  report you already saved.
 - **Strike accepts a European account's annual transactions CSV, and its failure
   file says which names it holds (#305, thanks @OberstK).** The annual CSV
   has 11 columns where the monthly one has 12, and it names its id Transaction

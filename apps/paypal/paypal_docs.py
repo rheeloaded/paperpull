@@ -626,6 +626,11 @@ class App:
             if same:
                 print(f"    That count includes {same} known only by the day PayPal made them,")
                 print("    the same day as another, so which is which could not be told.")
+            repeated = counts.get(site.UNREAD_SAME_RANGE, 0)
+            if repeated:
+                print(f"    That count includes {repeated} ready PDF report(s) with the same dates as another")
+                print("    report for a period still running. To get these reports, save them")
+                print("    from PayPal's statements page yourself.")
         if not found.whole:
             if getattr(found.view, "more", None) is True:
                 print("  PayPal said more of the list follows, and this app could not page")
@@ -956,8 +961,10 @@ class App:
         probe = site.open_reports(page)
         if not probe.listed:
             raise site.why_unlisted(page, probe)
-        if not (probe.listed and site.read_through(page, probe)
-                and not site.listing_of(probe).unread):
+        found = site.listing_of(probe) if site.read_through(page, probe) else None
+        if found is None or found.unread:
+            if found is not None and found.counts.get(site.UNREAD_SAME_RANGE):
+                self._say_business_listing(found)
             raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen)
         again = site.open_reports(page)
         if not again.listed:
