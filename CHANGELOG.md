@@ -14,14 +14,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 Santander Bank in the United States is a new app, contributed and run on a
 real account by a tester, and Progressive, Office Depot and Sam's Club get
 first shells to record steps with. PayPal reads a German business account's
-statements and dates with a two-digit year, Strike takes the annual
-transactions CSV, Republic Services takes the infopro invoice address, and a
-Stop pressed as a recording starts is no longer lost. AOK and comdirect say
-what to do when they cannot read the list, and AOK, comdirect, CHECK24 and
-Scalable Capital say more in their failure files. A Windows copy installed
-with the installer before 0.78.0 takes this version once manually, with
-`PaperPull-0.81.0-setup.exe` from the release page, and one on 0.78.0 or later
-updates from the panel.
+statement rows and dates with a two-digit year, Strike takes a European
+account's annual transactions CSV in euros, and Republic Services takes the
+infopro invoice address. A Stop pressed as a recording starts is no longer
+lost, and a Stop meant for another recording no longer ends this one. AOK and
+comdirect say what to do when they cannot read the list, and AOK, comdirect,
+CHECK24 and Scalable Capital say more in their failure files. A Windows copy
+installed with the installer before 0.78.0 takes this version once manually,
+with `PaperPull-0.81.0-setup.exe` from the release page, and one on 0.78.0 or
+later updates from the panel.
 
 ### Added
 
