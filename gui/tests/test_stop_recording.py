@@ -1,0 +1,86 @@
+"""A Stop that was not confirmed can be pressed again on the Run page."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+playwright = pytest.importorskip("playwright")
+
+PANEL = Path(__file__).resolve().parents[1] / "static" / "app.js"
+
+CHECK = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const [path, reply] = process.argv.slice(1);
+const nodes = new Map();
+const get = id => {
+  if (!nodes.has(id)) nodes.set(id, {addEventListener() {}});
+  return nodes.get(id);
+};
+let timeout;
+const requests = [];
+const context = {
+  reply, assert, requests, AbortController, Response,
+  window: {addEventListener() {}},
+  document: {addEventListener() {}, getElementById: get, querySelectorAll: () => []},
+  setTimeout(fn) { timeout = fn; return 1; },
+  clearTimeout() { timeout = null; },
+  expire() { if (timeout) timeout(); },
+  async fetch(url, {body, signal}) {
+    assert.equal(url, '/api/record/stop');
+    requests.push(JSON.parse(body));
+    if (requests.length > 1 || reply === 'no id') return Response.json({stopping: true});
+    if (reply === 'refused') return Response.json({}, {status: 400});
+    if (reply === 'write failed') return Response.json({}, {status: 500});
+    if (reply === 'unknown run') return Response.json({stopping: false});
+    if (reply === 'unreadable') return new Response('<html>');
+    if (reply === 'lost') throw new TypeError('Failed to fetch');
+    return new Promise((resolve, reject) => signal.addEventListener('abort', reject));
+  },
+};
+const page = fs.readFileSync(path, 'utf8').replace('__SERVER__', 'false');
+const check = `
+  (async () => {
+    Object.assign(RUN, {state: 'running', action: 'record', app: 'Shop Docs', account: 'primary',
+      provider: 'Testco', scope: {}, startedAt: new Date(), lines: []});
+    recordingApp = RUN.app;
+    if (reply !== 'no id') recordingStarted('0123456789abcdef');
+    const stop = stopRecording();
+    assert.equal($('stoprec').disabled, true);
+    if (reply === 'no id' || reply === 'no reply') expire();
+    await stop;
+    assert.equal($('stoprec').disabled, false, 'Stop can be pressed again');
+    assert.match($('stoprec').innerHTML, /Stop recording/);
+    assert.match($('stoprec-status').textContent, /recording .*still be running.*Press Stop recording again/i);
+    assert.equal(RUN.state, 'running');
+    renderRun();
+    assert.match($('r-body').innerHTML, /id="stoprec-status" role="status"/);
+    if (reply === 'no id') {
+      recordingStarted('0123456789abcdef');
+      assert.equal(requests.length, 0, 'the earlier press has timed out');
+    }
+    await stopRecording();
+    expire();
+    assert.equal($('stoprec').disabled, true, 'a confirmed Stop waits for the run to end');
+    assert.equal($('stoprec-status').textContent, '');
+    assert.deepEqual({...requests.at(-1)}, {app: 'Shop Docs', account: 'primary', run: '0123456789abcdef'});
+  })()
+`;
+// Leave out the startup calls so only the Stop request is sent.
+process.exitCode = 1;
+vm.runInNewContext(page.slice(0, page.lastIndexOf('\napplyTheme();')) + check, context)
+  .then(() => { process.exitCode = 0; })
+  .catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+@pytest.mark.parametrize("reply", ["refused", "write failed", "unknown run", "unreadable",
+                                   "lost", "no reply", "no id"])
+def test_a_stop_without_confirmation_can_be_pressed_again(reply):
+    driver = Path(playwright.__file__).parent / "driver"
+    node = driver / ("node.exe" if (driver / "node.exe").is_file() else "node")
+    result = subprocess.run([str(node), "-e", CHECK, str(PANEL), reply],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr or "The Stop check did not finish."
