@@ -1663,6 +1663,82 @@ def test_a_dialogs_words_are_never_read(open_page, call):
     assert page.evaluate("window.reads") == 0
 
 
+def test_a_dialog_stop_says_what_kind_of_dialog_by_counts_alone(open_page):
+    # The PostBox's rows show and a dialog that is no row's panel does too
+    # (#259). The stop says how many there are and how they are laid out,
+    # and reads no word of them and no field.
+    notice = ('<div role="dialog" data-dialog-trap aria-label="Hinweis" '
+              'style="position:fixed;top:0;left:0;width:100vw;height:100vh">'
+              '<p>Zahl 47</p><input value="123456"><button>Ok</button></div>')
+    inner = ('<div role="dialog" data-dialog-trap><p>Info</p><a href="/x">mehr</a></div>')
+    page = open_page(Served(page_html(row("one"), after=inner).replace(
+        "</main>", "</main>" + notice + DIALOG_TRAP)))
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "dialog_shown"
+    facts = stop.value.facts
+    assert facts["dialogs"] == 3 and facts["dialogs_shown"] == 3
+    assert facts["other"] == 2 and facts["other_in_a_row"] == 0
+    assert facts["other_in_main"] == 1 and facts["other_beside_main"] == 1
+    assert facts["other_fixed"] == 1 and facts["other_over_the_window"] == 1
+    assert facts["other_with_a_field"] == 1 and facts["other_with_a_button"] == 1
+    assert facts["other_with_a_link"] == 1 and facts["other_unnamed"] == 1
+    assert facts["other_modal"] == 0 and facts["other_alert"] == 0
+    assert all(type(v) is int for v in facts.values())
+    assert page.evaluate("window.reads") == 0
+
+
+def test_a_dialog_stop_is_written_with_every_count_readable_and_no_word_of_the_dialog(
+        open_page, tmp_path, monkeypatch):
+    notice = ('<div role="dialog" data-dialog-trap aria-label="Zorvexquill Hinweis" '
+              'style="position:fixed;top:0;left:0;width:100vw;height:100vh">'
+              '<p>Zahl 4711</p><input value="123456"><button>Quintessenz</button></div>')
+    inner = ('<div role="dialog" data-dialog-trap><p>Info</p><a href="/x/Vexilla">mehr</a></div>')
+    page = open_page(Served(page_html(row("one"), after=inner).replace(
+        "</main>", "</main>" + notice + DIALOG_TRAP)))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--discover"])
+    (path,) = (tmp_path / "out").rglob("failure-*.json")
+    text = path.read_text(encoding="utf-8")
+    assert json.loads(text)["extra"] == {
+        "dialog_shown": True, "dialogs": 3, "dialogs_shown": 3, "other": 2,
+        "other_in_a_row": 0, "other_in_header": 0, "other_in_main": 1, "other_beside_main": 1,
+        "other_alert": 0, "other_modal": 0, "other_fixed": 1, "other_over_the_window": 1,
+        "other_with_a_field": 1, "other_with_a_button": 1, "other_with_a_link": 1,
+        "other_unnamed": 1}
+    for private in ("zorvexquill", "4711", "123456", "quintessenz", "vexilla", "hinweis"):
+        assert private not in text.lower(), private
+
+
+def test_a_key_or_number_the_page_adds_to_the_dialog_counts_never_reaches_the_file(
+        open_page, tmp_path, monkeypatch):
+    """Only the app's own keys are read, each bounded. A page that adds a key
+    of its own, or makes a count absurd, is left out as written to the file."""
+    monkeypatch.setattr(site, "_DIALOG_FACTS_JS",
+                        "(sel) => Object.assign((%s)(sel), {code: 47123, extra_47123: 7, "
+                        "dialogs_shown: 4711000})" % site._DIALOG_FACTS_JS)
+    notice = '<div role="dialog" data-dialog-trap aria-label="Hinweis"><p>Info</p></div>'
+    page = open_page(Served(page_html(row("one")).replace("</main>", "</main>" + notice + DIALOG_TRAP)))
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    with pytest.raises(comdirect_docs.listing.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--discover"])
+    (path,) = (tmp_path / "out").rglob("failure-*.json")
+    text = path.read_text(encoding="utf-8")
+    extra = json.loads(text)["extra"]
+    assert extra["dialogs"] == 2 and extra["dialogs_shown"] == 1000 and "code" not in extra
+    assert not [k for k in extra if "47123" in k or k.startswith("extra")]
+    assert "47123" not in text and "4711000" not in text
+
+
+def test_the_dialog_counts_are_empty_off_the_site(open_page):
+    page = open_page(Served(page_html(row("one"))))
+    counted = site.dialog_facts(page)
+    assert counted["dialogs"] == 1 and counted["other"] == 0
+    page.goto("about:blank")
+    assert site.dialog_facts(page) == {}
+
+
 def test_diagnose_reads_nothing_of_a_page_showing_a_dialog(browser, tmp_path, monkeypatch, asked):
     dialog = '<div role="dialog" data-dialog-trap><p>Zahl 47</p></div>'
     context = browser.new_context()
@@ -1999,6 +2075,21 @@ def test_the_no_list_stop_reaches_the_discover_failure_file(browser, tmp_path, m
     extra = json.loads(text)["extra"]
     assert extra == {"no_list_with_notice": True, **COUNTS}
     assert "Neu bei uns" not in text and "Willkommen" not in text
+
+
+def test_a_key_the_page_adds_to_the_no_list_counts_never_reaches_the_file(
+        browser, tmp_path, monkeypatch, asked):
+    monkeypatch.setattr(site, "_SHAPE_JS",
+                        "(arg) => Object.assign((%s)(arg), {code: 47123, extra_47123: 7, "
+                        "table_rows_shown: 4711000})" % site._SHAPE_JS)
+    with pytest.raises(run_reporting.ListNotRead):
+        _run_on(browser, START_PAGE, tmp_path, monkeypatch, "--discover")
+    (path,) = list((tmp_path / "out").rglob("*failure*.json"))
+    text = path.read_text(encoding="utf-8")
+    extra = json.loads(text)["extra"]
+    assert extra == {"no_list_with_notice": True, "tables_shown": 0, "table_rows_shown": 1000,
+                     "row_links_shown": 0, "row_menus_shown": 0, "dialogs_shown": 1}
+    assert "47123" not in text and "4711000" not in text
 
 
 def test_the_no_list_stop_reaches_both_diagnose_files(browser, tmp_path, monkeypatch, asked):

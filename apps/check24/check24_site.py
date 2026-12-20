@@ -367,8 +367,8 @@ ACTIVITIES_API_RE = re.compile(r"/[A-Za-z]{2,20}/api/activities/?")
 # and its path a word of two letters and an id of 18 letters and digits, both
 # among them, with nothing after it.
 CONTRACT_HOST_RE = re.compile(r"[a-z]{9}\.check24\.de")
-CONTRACT_PATH_RE = re.compile(
-    r"/[A-Za-z]{2}/((?=[A-Za-z]*\d)(?=\d*[A-Za-z])[0-9A-Za-z]{18})")
+CONTRACT_ID_RE = re.compile(r"(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[0-9A-Za-z]{18}")
+CONTRACT_PATH_RE = re.compile(r"/[A-Za-z]{2}/(" + CONTRACT_ID_RE.pattern + ")")
 # Its query has three names in the recording, one of 8 letters, one of 9 and
 # one of 6 before _holding_session_id, with a digit, nothing and a digit. The
 # page may not work without them, which the recording cannot tell, so they
@@ -394,8 +394,8 @@ _ACTION_PARTS = (
     "bearbeit", "verlaenger", "verlänger", "renew", "switch", "submit", "confirm", "bestaetigen",
     "bestätigen", "activat", "deactivat", "aktivier", "deaktivier", "subscrib", "unsubscrib",
     "upgrade", "archiv", "revoke", "terminat", "zahlung")
-_ACTION_WORDS = frozenset(("pay", "payment", "edit", "update", "change", "buy", "book", "end",
-                           "close", "hide", "sign", "accept"))
+_ACTION_WORDS = ("pay", "payment", "edit", "update", "change", "buy", "book", "end",
+                 "close", "hide", "sign", "accept")
 
 # The most activities one list may hold.
 MAX_ACTIVITIES = 400
@@ -507,21 +507,40 @@ def _path(url: str) -> str:
         return ""
 
 
-def names_an_action(url: str) -> bool:
-    """Whether an address holds a word of an action, in its path, its query
-    or its fragment. One that cannot be read does."""
+def _action_in(url: str):
+    """Where an address holds a word of an action and which entry of this
+    file's lists it is, as (where, list, entry counted from 1), or None for no
+    word. One that cannot be read is ("not readable", "no list", 0). Only
+    this file's own words come out, never a word of the address, and they
+    are spelled with a space between, which is how a failure file keeps a
+    word of ours."""
     try:
         parts = urlsplit(url or "")
     except ValueError:
-        return True
-    text = unquote(" ".join((parts.path, parts.query, parts.fragment)))
-    # changeTariff is two words, as change-tariff is.
-    text = re.sub(r"(?<=[a-zäöüß])(?=[A-ZÄÖÜ])", " ", text)
-    for word in re.split(r"[^0-9A-Za-zÄÖÜäöüß]+", text):
-        word = word.lower()
-        if word in _ACTION_WORDS or any(part in word for part in _ACTION_PARTS):
-            return True
-    return False
+        return "not readable", "no list", 0
+    fields = [("path", parts.path)]
+    for pair in parts.query.split("&"):
+        name, _, value = pair.partition("=")
+        fields += [("query name", name), ("query value", value)]
+    fields.append(("fragment", parts.fragment))
+    for where, text in fields:
+        text = unquote(text)
+        # changeTariff is two words, as change-tariff is.
+        text = re.sub(r"(?<=[a-zäöüß])(?=[A-ZÄÖÜ])", " ", text)
+        for word in re.split(r"[^0-9A-Za-zÄÖÜäöüß]+", text):
+            word = word.lower()
+            if word in _ACTION_WORDS:
+                return where, "whole words", _ACTION_WORDS.index(word) + 1
+            for index, part in enumerate(_ACTION_PARTS):
+                if part in word:
+                    return where, "in a word", index + 1
+    return None
+
+
+def names_an_action(url: str) -> bool:
+    """Whether an address holds a word of an action, in its path, its query
+    or its fragment. One that cannot be read does."""
+    return _action_in(url) is not None
 
 
 def _refused_load(url: str, method: str = "GET", asked: str = "") -> str:
@@ -588,11 +607,26 @@ def address_shape(url: str) -> dict:
     except ValueError:
         return {"address_readable": False}
     path = [unquote(p) for p in parts.path.split("/") if p]
+    found = _action_in(url)
+    # Which of the recorded forms an address has, as yes or no, and which
+    # path part, counting from 1, looks like a contract's id (0 for none), so
+    # a failure file says which form a page lacks. A file keeps no number
+    # below nought, and an entry of a list is counted from 1 for the same
+    # reason. They are one record of their own, since a file keeps only the
+    # first 20 fields of a record and a skipped link's already has 16.
+    forms = {"host_form": bool(CONTRACT_HOST_RE.fullmatch(parts.netloc.lower())),
+             "path_form": bool(CONTRACT_PATH_RE.fullmatch(parts.path)),
+             "query_form": _query_known(url),
+             "id_at": next((i for i, p in enumerate(path, 1) if CONTRACT_ID_RE.fullmatch(p)), 0)}
+    if found:
+        forms.update(action_in=found[0], action_list=found[1], action_entry=found[2])
     return {"on_site": is_safe_url(url), "host_labels": len(host),
             "host_length": len(host[0]), "path_fields": len(path),
-            "path_length": [len(p) for p in path[:8]], "path_holds": [_holds(p) for p in path[:8]],
+            "path_length": [len(p) for p in path[:8]],
+            "path_holds": [_holds(p) for p in path[:8]],
             "query_fields": len(names), "query_length": [len(n) for n in names[:8]],
-            "with_fragment": bool(parts.fragment), "names_an_action": names_an_action(url)}
+            "with_fragment": bool(parts.fragment), "names_an_action": found is not None,
+            "forms": forms}
 
 
 def _holds(part: str) -> str:
@@ -1286,12 +1320,19 @@ def _note_skipped(tab: "_Tab", activity, why: str, link: str = "", read: bool = 
         note.update(json_answers=tab.json_answers(), document_answers=tab.document_answers(),
                     page_known=bool(contract_of(tab.url())))
     each = _facts.setdefault("each_skipped", [])
+    # Links of one shape are one entry, as they were before the forms were
+    # told. The forms of the first are kept, and the others whose forms
+    # differ are counted, so a later kind of skip still has its own entry.
+    forms = note.pop("forms", None)
     for earlier in each:
-        if {k: v for k, v in earlier.items() if k != "times"} == note:
+        if {k: v for k, v in earlier.items()
+            if k not in ("times", "forms", "other_forms")} == note:
             earlier["times"] += 1
+            if forms != earlier.get("forms"):
+                earlier["other_forms"] = earlier.get("other_forms", 0) + 1
             return
     if len(each) < 20:
-        each.append(dict(note, times=1))
+        each.append(dict(note, times=1, **({"forms": forms} if forms is not None else {})))
 
 
 def _keep_told_apart(found: list) -> list:
