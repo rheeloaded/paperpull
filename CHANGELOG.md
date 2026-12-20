@@ -39,6 +39,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Resume with a document limit skips finished documents first (#379).**
+  It takes up to the limit in unfinished documents and says how many the
+  limit leaves for another run.
 - **Strike accepts a European account's annual transactions CSV, and its failure
   file says which names it holds (#305, thanks @OberstK).** The annual CSV
   has 11 columns where the monthly one has 12, and it names its id Transaction
