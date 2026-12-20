@@ -112,6 +112,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   open, it says to check that the page has finished loading. The failure file
   says whether the tab was at the PostBox. The app still opens no address
   itself, never touches the TAN step and closes no notice.
+- **A Stop pressed while the recording itself starts is no longer lost
+  (#373).** The recording used to clear the stop request after it had started,
+  which could delete one made in between, and then wait for a Stop that never
+  came. Each Stop is now a file named for its recording, which that recording
+  removes only once it has acted on it. A late Stop from the previous
+  recording no longer ends the next, nor does one account's Stop end another
+  account's recording in the same folder, and a Stop that names no recording
+  is refused. A recording started from a terminal clears a stop file left by
+  an interrupted run before it starts, so it is not ended at once.
 
 ## [0.80.0] - 2026-12-17
 

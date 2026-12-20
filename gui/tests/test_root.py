@@ -310,9 +310,34 @@ def test_stopping_a_recording_writes_the_file_the_app_waits_for(settings, tmp_pa
     (d / "config.json").write_text(json.dumps({"output_dir": "."}), encoding="utf-8")
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(json.dumps({"apps_root": str(root)}), encoding="utf-8")
-    out = asyncio.run(app_module.api_record_stop(_Req({"app": "Bank Statements"})))
+    monkeypatch.setitem(app_module._RUNS, ("Bank Statements", "primary"),
+                        {"action": "record", "recording": "00000000000000b2"})
+    out = asyncio.run(app_module.api_record_stop(
+        _Req({"app": "Bank Statements", "run": "00000000000000b2"})))
     assert out["stopping"] is True
-    assert (d / "Diagnostics" / ".stop-recording").is_file()
+    assert (d / "Diagnostics" / ".stop-recording-00000000000000b2").is_file()
+
+
+@pytest.mark.parametrize("run", [None, "", 7])
+def test_a_stop_that_names_no_recording_is_refused(settings, tmp_path, monkeypatch, run):
+    """A tab from before the panel named its recordings sends no id, and
+    could otherwise end a recording another tab started since."""
+    root = tmp_path / "installs"
+    d = root / "Bank Statements"
+    d.mkdir(parents=True)
+    (d / "bank_docs.py").write_text("# entry\n", encoding="utf-8")
+    (d / "config.json").write_text(json.dumps({"output_dir": "."}), encoding="utf-8")
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"apps_root": str(root)}), encoding="utf-8")
+    monkeypatch.setitem(app_module._RUNS, ("Bank Statements", "primary"),
+                        {"action": "record", "recording": "00000000000000b2"})
+    body = {"app": "Bank Statements"}
+    if run is not None:
+        body["run"] = run
+    with pytest.raises(app_module.HTTPException) as e:
+        asyncio.run(app_module.api_record_stop(_Req(body)))
+    assert e.value.status_code == 400
+    assert not (d / "Diagnostics").exists()
 
 
 def test_a_recording_stop_follows_the_config_to_another_drive(settings, tmp_path, monkeypatch):
@@ -326,8 +351,11 @@ def test_a_recording_stop_follows_the_config_to_another_drive(settings, tmp_path
                                    encoding="utf-8")
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(json.dumps({"apps_root": str(root)}), encoding="utf-8")
-    asyncio.run(app_module.api_record_stop(_Req({"app": "Bank Statements"})))
-    assert (elsewhere / "Diagnostics" / ".stop-recording").is_file()
+    monkeypatch.setitem(app_module._RUNS, ("Bank Statements", "primary"),
+                        {"action": "record", "recording": "00000000000000b2"})
+    asyncio.run(app_module.api_record_stop(
+        _Req({"app": "Bank Statements", "run": "00000000000000b2"})))
+    assert (elsewhere / "Diagnostics" / ".stop-recording-00000000000000b2").is_file()
 
 
 def test_an_unknown_app_cannot_be_told_to_stop(settings, tmp_path):
@@ -344,7 +372,7 @@ def test_stop_uses_the_app_the_recording_started_on():
     be selected, and the recording, watching its own folder, would never
     end."""
     js = app_module.HTML
-    assert "body: JSON.stringify({ app: recordingApp, account: recordingAccount })" in js
+    assert "body: JSON.stringify({ app: recordingApp, account: recordingAccount, run: recordingRun })" in js
     assert "body: JSON.stringify({ app: $('app').value })" not in js
     assert "recordingApp = (action === 'record') ? app : null;" in js
     assert "recordingAccount = account;" in js
