@@ -1635,7 +1635,7 @@ class Listing(list):
 
 
 # A UTC time as the list may give it, to the minute.
-_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:?00)$")
+_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:[Zz]|\+00:?00)$")
 
 
 def _made_maybe_running(created, last_day: str) -> bool:
