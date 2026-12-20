@@ -53,13 +53,7 @@ def test_the_october_pdf_is_kept_and_a_wrong_months_is_refused_in_us_spelling():
     oct_ = site.period_of({"duration": "10/01/26 - 10/31/26"})
     jan = site.period_of({"duration": "01/10/26 - 01/31/26"})
     nov = site.period_of({"duration": "11/01/26 - 11/30/26"})
-    assert not oct_.dayfirst
     for rivals in ([jan], [nov], [jan, nov]):
         assert check(oct_, rivals, OCT_US) == identity.VERIFIED, rivals
     assert check(oct_, [nov], NOV_US) == identity.REFUSED
-    assert type(oct_.identity()) is identity.Identity           # the US identity is core's own
-
-
-def test_a_us_spelled_pdf_is_not_taken_for_a_day_first_account_by_its_order():
-    oct_ = german("01.10.26 - 31.10.26")
-    assert not any("/" in v and v[:4].isdigit() is False for v in oct_.identity().strong()["start"])
+    assert "10/01/2026" in oct_.identity().strong()["start"]       # core's own slash forms stay

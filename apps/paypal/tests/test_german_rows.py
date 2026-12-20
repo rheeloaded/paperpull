@@ -37,11 +37,19 @@ def test_a_day_first_date_with_a_two_digit_year_is_read(written, days):
 
 
 @pytest.mark.parametrize("written", [
-    CREATED, "08.12.2026 22:41:32", "08.12.2026", "01.10.262", "1.1.2", "1.1.26.1", "1.1.26.5.6",
-    "31.02.26", "32.01.26", "01.13.26", "1.10.2026.",
+    CREATED, "01.10.262", "1.1.2", "1.1.26.1", "1.1.26.5.6", "31.02.26", "32.01.26", "01.13.26",
+    "1.10.20261", "1.1.202",
 ])
 def test_a_four_digit_year_or_a_date_run_on_is_never_cut_into_one(written):
     assert site.days_in(written) == [], written
+
+
+@pytest.mark.parametrize("written, days", [
+    ("08.12.2026 22:41:32", ["2026-12-08"]), ("1.10.2026.", ["2026-10-01"]),
+    ("01.10.2026 - 08.12.2026", ["2026-10-01", "2026-12-08"]),
+])
+def test_a_dotted_date_with_a_four_digit_year_is_read_day_first(written, days):
+    assert site.days_in(written) == days
 
 
 def test_a_full_stop_after_a_date_is_the_end_of_a_sentence():
@@ -63,7 +71,7 @@ def test_a_day_is_read_day_first_never_month_first():
 @pytest.mark.parametrize("written, period", list(zip(DURATIONS, PERIODS)))
 def test_each_of_the_four_durations_is_read(written, period):
     got = site.period_of({"duration": written, "createdOn": "2026-12-08T21:41:32Z"})
-    assert got == period and got.dayfirst
+    assert got == period
 
 
 def test_the_running_period_is_read_as_the_us_one_is():
@@ -72,7 +80,6 @@ def test_the_running_period_is_read_as_the_us_one_is():
     german = site.period_of({"duration": "01.10.26 - 08.12.26 Bis 20:29"})
     us = site.period_of({"duration": "10/01/26 - 12/08/26 Until 8:29 PM"})
     assert german == us == site.Period("2026-10-01", "2026-12-08")
-    assert german.dayfirst and not us.dayfirst
     row = {"fileFormat": "PDF", "reportStatus": "COMPLETED",
            "duration": "01.10.26 - 08.12.26 Bis 20:29"}
     assert site.read_row(row) == (site.READY, german)
@@ -105,7 +112,7 @@ def test_the_overlapping_october_rows_are_told_apart():
 def test_the_created_cell_does_not_stand_for_a_two_digit_year_of_2020():
     """08.12.20 begins the created cell, and a statement ending 08.12.20
     would be named by it if a two digit year were cut out of 2026's."""
-    old = site.Period("2020-10-01", "2020-12-08", dayfirst=True)
+    old = site.Period("2020-10-01", "2020-12-08")
     assert old.named_in(ROWS[1]) == 0
     assert site.choose_row(ROWS, old)[2] == site.NO_ROW
 
@@ -119,14 +126,10 @@ def test_the_german_download_control_is_the_one_pressed():
         assert not site.is_download_control([label], {"shows": label, "named": []}), label
 
 
-def test_the_day_first_flag_is_kept_in_the_address_and_never_in_which_statement_it_is():
-    german = PERIODS[2]
-    assert german.href().endswith("&order=dmy")
-    back = site.business_ref(german.href())
-    assert back == german and back.dayfirst
-    assert not site.business_ref(site.Period("2026-10-01", "2026-10-31").href()).dayfirst
-    assert site.Period("2026-10-01", "2026-10-31", dayfirst=True) == site.Period(
-        "2026-10-01", "2026-10-31")
+def test_the_address_of_a_statement_names_no_order():
+    for period in PERIODS:
+        assert "order" not in period.href()
+        assert site.business_ref(period.href()) == period
 
 
 # -- a report known only by its made day (#284) ------------------------------
@@ -163,7 +166,7 @@ def test_the_american_path_has_no_such_confusion():
     assert made.named_in("12/08/2026 PDF Ready") == 2
     # And the American period is matched as it was.
     us = site.period_of({"duration": "10/01/26 - 12/08/26"})
-    assert not us.dayfirst and us.named_in(ranged) == 2
+    assert us.named_in(ranged) == 2
 
 
 @pytest.mark.parametrize("row", [
@@ -172,7 +175,7 @@ def test_the_american_path_has_no_such_confusion():
 ])
 def test_every_spelling_the_list_is_read_by_is_matched_in_a_row(row):
     period = site.period_of({"duration": "1.9.26 - 30.9.26"})
-    assert period == site.Period("2026-09-01", "2026-09-30") and period.dayfirst
+    assert period == site.Period("2026-09-01", "2026-09-30")
     assert period.named_in(row) == 2
 
 
@@ -246,9 +249,9 @@ def test_the_ranges_of_a_row_are_taken_out_whatever_their_spelling():
 ])
 def test_the_day_order_is_read_from_the_same_values_whatever_the_shape(duration):
     period = site.period_of({"duration": duration})
-    assert period == site.Period("2026-10-01", "2026-10-31") and period.dayfirst
+    assert period == site.Period("2026-10-01", "2026-10-31")
     assert period.named_in("01.10.26 - 31.10.26") == 2
-    assert period.identity().strong()["start"] == site.day_first_variants("2026-10-01")
+    assert period.identity().strong()["start"] == site.paypal_variants("2026-10-01")
 
 
 @pytest.mark.parametrize("duration", [
@@ -257,7 +260,7 @@ def test_the_day_order_is_read_from_the_same_values_whatever_the_shape(duration)
 ])
 def test_an_american_or_iso_structured_duration_is_not_day_first(duration):
     period = site.period_of({"duration": duration})
-    assert period == site.Period("2026-10-01", "2026-10-31") and not period.dayfirst
+    assert period == site.Period("2026-10-01", "2026-10-31")
 
 
 def test_a_range_that_shares_only_the_last_day_is_never_the_period():

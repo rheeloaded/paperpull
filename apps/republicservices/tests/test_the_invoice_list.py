@@ -1554,3 +1554,21 @@ def test_the_older_forms_with_an_odd_file_name_are_left_to_the_payment_answer(pa
     press, _, pdf = payment_press
     url = pdf_url(month="Mar").replace("20260315.pdf", "20260315-R.pdf")
     assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf
+
+
+@pytest.mark.parametrize("path", [
+    "invoices/infopro/2026/3/301234567890_%s_20261215.pdf" % TWO.replace("-", ""),
+    "invoices/infopro/2026/3/301234567890_%s_20261215.pdf" % DIGITS,
+    "invoices/infopro/2026/12/extra/301234567890_%s_20261215.pdf" % TWO.replace("-", ""),
+    "invoices/infopro/20261/12/301234567890_%s_20261215.pdf" % TWO.replace("-", ""),
+    "Invoices/Infopro/2026/12/301234567890_%s_20261215.pdf" % TWO.replace("-", ""),
+    "invoices/infopro/other.pdf",
+])
+def test_anything_under_invoices_infopro_but_the_exact_recorded_address_is_refused(
+        payment_press, path):
+    press, client, pdf = payment_press
+    url = "https://%s/%s?X-Amz-Signature=0" % (HOST, path)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf)
+    assert stopped.value.reason == "the tab names another invoice"
+    assert client.asked == []

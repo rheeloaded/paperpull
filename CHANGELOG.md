@@ -57,16 +57,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   annual CSV saved beside a monthly statement, as the download does.
 - **PayPal reads a German business account's statement rows (#284, thanks
   @OberstK).** The four rows of a German account could not be read, since
-  their days are written day first with a two digit year, such as 01.10.26 -
-  31.10.26. They are now read day first, and a period still running, written
-  Bis 20:29, is saved as a custom statement as the American Until 5:59 PM is.
-  A row's Herunterladen button is pressed as Download is. A report known only
-  by the day it was made is found by that day and never by a period's last
-  day, in a German or an American row, and when more than one row fits nothing
-  is pressed. A German statement that prints 01.10.2026 is checked day first,
-  so it is not taken for a report starting on the 10th of January and
-  deleted. What a German statement's own text prints has not been seen, so its
-  days are taken to be written as the list writes them.
+  their days are written day first, such as 01.10.26 - 31.10.26. Dotted dates
+  are now always read day first, in the list, in a row and in the saved PDF.
+  A period still running, written Bis 20:29, is saved as a custom statement as
+  the American Until 5:59 PM is, and a row's Herunterladen button is pressed as
+  Download is. A row is chosen by a range of both days, or by the day a report
+  was made, never by a period's last day, and when more than one row fits
+  nothing is pressed. A German statement that prints 01.10.2026 is not taken
+  for a report starting on the 10th of January and deleted. What a German
+  statement's own text prints has not been seen.
 - **Republic Services accepts the invoice PDF address of an infopro folder
   (#286, thanks @crazyhorse90210).** An account's invoice PDF opened at an
   address with the folders invoices and infopro before the year and a month
@@ -75,9 +74,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   this invoice's own number. Like the other spellings of the address, it is
   taken by its file name only when no payment answer was heard at all after
   the whole wait, and a payment answer that does not vouch for the invoice
-  still stops it. Any file name there other than exactly this invoice's, another
-  invoice's or one with a suffix, is refused whatever the payment service
-  says. A run that saw no payment request at all
+  still stops it. Anything under that address other than exactly this invoice's
+  recorded form is refused whatever the payment service says. A run that saw no payment request at all
   takes it this way.
 - **A Scalable Capital trade confirmation that cannot be had now says how, in
   the failure file (#170, thanks @MelleD).** On a real account the first
