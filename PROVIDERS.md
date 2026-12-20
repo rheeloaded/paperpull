@@ -10,7 +10,7 @@ telecoms, payroll systems, and retailers real people actually use.
   [provider request](https://github.com/rheeloaded/paperpull/issues/new/choose)
   so someone with that account can pick it up.
 
-## Supported (101, plus seventeen built and waiting for a tester, and five first shells)
+## Supported (102, plus seventeen built and waiting for a tester, and five first shells)
 
 | App | Provider | Country | Documents | Category |
 |-----|----------|---------|-----------|----------|
@@ -100,6 +100,7 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements for the individual, retirement and crypto accounts, tax docs. A statement Robinhood serves only as HTML (seen for three recent months) is left for manual review | Brokerage |
 | [`samsclub`](apps/samsclub) | Sam's Club | United States | Receipts. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, Record one trip to a document and attach the recording to issue #371 | Retail |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank Postbox) | Germany | Card statements and the other PDFs in the Postbox's Alle Dokumente, each taken by its own row's download button once its date, title and card match the list. A Postbox showing a further page or a show-more button stops the list. A download may mark an unread document read at the bank. UNTESTED beyond the contributor's own account, contributed by @MelleD (#177) | Card |
+| [`santanderus`](apps/santanderus) | Santander Bank | United States | Mortgage statements and tax forms, and checking and savings statements, from the two pages that list them, opened by address in the signed-in tab. Each is taken by its own statement ID or its own PDF icon, pressed once. Run in full on one account | Bank |
 | [`sba`](apps/sba) | SBA (MySBA Loan Portal) | United States | Loan statements, 1098. UNTESTED, built without an account. Have an SBA loan? Run Diagnose and attach the file to issue #28 | Government loan servicing |
 | [`scalable`](apps/scalable) | Scalable Capital | Germany | Statements, securities documents, tax certificates and the other documents of the mailbox. UNTESTED, built from @MelleD's recording, whose first run saved documents. A run opens the mailbox itself by the site's own mailbox link and hears the page's own list as it loads, nothing clicked, and each document's file is asked for from inside the signed-in page, on the mailbox's own address only, and filed only when it prints its own day. A document the mailbox shows as unread is never opened, since opening one marks it read, so it waits until you open it in Scalable yourself. One account at a time, the one the mailbox shows. Have an account? Run Login, Diagnose and a Pilot and attach the files to issue #170 | Brokerage |
 | [`schwab`](apps/schwab) | Charles Schwab | United States | Statements, tax forms, letters, trade confirmations | Brokerage |

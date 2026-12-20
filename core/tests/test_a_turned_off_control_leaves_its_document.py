@@ -57,6 +57,9 @@ HELPERS = {"press_once", "click", "check", "click_when_clear"}
 # many presses there are of that, so another press added beside one is not
 # taken for it.
 STOPS = {
+    ("santanderus", "_turn", "click_when_clear", "page the table"): (1,
+        "the page arrow of the bank list, read as turned on before it is pressed, reaches "
+        "the rows of every other page, so a turned off one would leave every document there"),
     ("hanseatic", "collect_documents", "click", "show more documents"): (1,
         "an unavailable history control leaves older documents unread"),
     ("hanseatic", "_reach", "click", "open the postbox"): (1,
@@ -955,6 +958,13 @@ def _santander_row(off):
     )
 
 
+def _santanderus_row(off: bool) -> str:
+    return ('<table><tr><th>STATUS</th><th>STATEMENT ID</th><th>STATEMENT DATE</th></tr>'
+            '<tr><td>E-Statement</td><td><a id="get" class="ctl" href="#"%s '
+            'onclick="window.presses++; return false;">900000001</a></td>'
+            '<td>Jun 30, 2026</td></tr></table>' % (' aria-disabled="true"' if off else ""))
+
+
 def _norisbank_row(off):
     return (
         '<cirrus-file-row><db-list-row>'
@@ -988,6 +998,14 @@ def _how(app: str, function: str, monkeypatch):
             return site.download_document(page, "Abrechnung 06/26", "2026-06-30", out)
 
         return "santander_site", download, _santander_row, "June 30, 2026"
+    if (app, function) == ("santanderus", "download_document"):
+        def take(site, page, out, staging, trace):
+            monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+            monkeypatch.setattr(site, "LOADING_MS", 500)
+            return site.download_document(page, "E-Statement", "2026-06-30", out,
+                                          document_id="900000001")
+
+        return "santanderus_site", take, _santanderus_row, "Jun 30, 2026"
     if (app, function) == ("norisbank", "download_document"):
         def download(site, page, out, staging, trace):
             monkeypatch.setattr(site, "is_postbox", lambda page: True)
