@@ -58,22 +58,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **PayPal reads a German business account's statement rows (#284, thanks
   @OberstK).** The four rows of a German account could not be read, since
   their days are written day first with a two digit year, such as 01.10.26 -
-  31.10.26, or 1.9.26 with no zeros. They are read day first, always, so
-  03.04.26 is the 3rd of April, and a row is found by every spelling the list
-  is read by. A date and time run together, as 08.12.202622:41:32 is, is never
-  cut into a two digit year, and is read as the day a report was made. A
-  report known only by the day it was made is found by that and never by a
-  period's last day, in a German or an American row, and when more than one
-  row could be it nothing is pressed. A period still running, written Bis
-  20:29, is taken as the American Until 5:59 PM is, by its days, and a
-  statement for a period that is not a whole month is saved as a custom
-  statement. A row's Herunterladen control is pressed as Download is, and no
-  other control is. The two October rows that overlap get their own names.
-  The saved PDF is checked against a German account's days written day first
-  too, so an October statement that prints 01.10.2026 is not taken for a
-  report starting on the 10th of January and deleted. A German statement's own
-  text has not been seen, so its dates are taken to be written the way the
-  list writes them.
+  31.10.26. They are now read day first, and a period still running, written
+  Bis 20:29, is saved as a custom statement as the American Until 5:59 PM is.
+  A row's Herunterladen button is pressed as Download is. A report known only
+  by the day it was made is found by that day and never by a period's last
+  day, in a German or an American row, and when more than one row fits nothing
+  is pressed. A German statement that prints 01.10.2026 is checked day first,
+  so it is not taken for a report starting on the 10th of January and
+  deleted. What a German statement's own text prints has not been seen, so its
+  days are taken to be written as the list writes them.
 - **Republic Services accepts the invoice PDF address of an infopro folder
   (#286, thanks @crazyhorse90210).** An account's invoice PDF opened at an
   address with the folders invoices and infopro before the year and a month
@@ -82,7 +75,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   this invoice's own number. Like the other spellings of the address, it is
   taken by its file name only when no payment answer was heard at all after
   the whole wait, and a payment answer that does not vouch for the invoice
-  still stops it. A run that saw no payment request at all takes it this way.
+  still stops it. A file name that holds another invoice's number is refused
+  whatever the payment service says. A run that saw no payment request at all
+  takes it this way.
 - **A Scalable Capital trade confirmation that cannot be had now says how, in
   the failure file (#170, thanks @MelleD).** On a real account the first
   document of Try the newest few first was not taken, and the failure file

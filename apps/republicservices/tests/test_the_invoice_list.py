@@ -1475,7 +1475,7 @@ def test_an_infopro_address_of_another_invoice_is_never_taken(payment_press):
     press, client, pdf = payment_press
     with pytest.raises(site.pressing.Stop) as stopped:
         press(infopro_url(TWO), own=pdf)
-    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert stopped.value.reason == "the tab names another invoice"
     assert client.asked == []
 
 
@@ -1484,8 +1484,7 @@ def test_an_infopro_address_a_payment_answer_speaks_against_is_not_taken(payment
     url = infopro_url()
     with pytest.raises(site.pressing.Stop) as stopped:
         press(url, {"invoiceNumber": TWO.replace("-", ""), "url": url}, own=pdf)
-    assert stopped.value.reason in ("the tab names another invoice",
-                                    "the tab is not at a known pdf address")
+    assert stopped.value.reason == "the tab is not at a known pdf address"
     assert client.asked == []
 
 
@@ -1504,3 +1503,26 @@ def test_the_failure_file_of_an_infopro_address_names_its_shape_only(payment_pre
     text = json.dumps(facts)
     for private in (HOST, BUCKET, DIGITS, "infopro", "invoices"):
         assert private not in text
+
+
+def test_an_infopro_address_naming_another_invoice_is_refused_whatever_the_payment_says(
+        payment_press):
+    """A payment answer that names this invoice and this very address cannot
+    make a file name holding another invoice's number this one's."""
+    press, client, pdf = payment_press
+    url = infopro_url(TWO)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf)
+    assert stopped.value.reason == "the tab names another invoice"
+    with pytest.raises(site.pressing.Stop):
+        press(url, {"invoiceNumber": DIGITS, "url": url})
+    assert client.asked == []
+
+
+def test_the_older_forms_are_still_left_to_the_payment_answer(payment_press):
+    """The recordings of the other spellings show a payment answer naming an
+    invoice that the digits in the file name do not, so only infopro is held
+    to its file name."""
+    press, _, pdf = payment_press
+    url = pdf_url(TWO, month="Mar")
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf

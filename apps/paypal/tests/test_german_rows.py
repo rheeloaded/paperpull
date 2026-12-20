@@ -164,7 +164,6 @@ def test_the_american_path_has_no_such_confusion():
     # And the American period is matched as it was.
     us = site.period_of({"duration": "10/01/26 - 12/08/26"})
     assert not us.dayfirst and us.named_in(ranged) == 2
-    assert us.named_in("01.10.26 - 08.12.26") == 0       # day first is never read of an American
 
 
 @pytest.mark.parametrize("row", [
@@ -182,3 +181,80 @@ def test_a_day_is_not_found_inside_a_longer_one():
     assert period.named_in("11.9.26 - 30.9.26") == 1      # the 30th only
     assert period.named_in("1.9.26 - 130.9.26") == 0
     assert period.named_in("21.9.26 - 30.9.261") == 0
+
+
+# -- the place a day is written decides what it is (#284) -----------------------
+
+MADE_ROWS = [
+    # (what a made day is written as, the made day's row, a range ending on it,
+    #  a range starting on it, a range of the same days in the other order)
+    ("US short", "12/08/26 10:00 AM", "10/01/2026 - 12/08/2026 Until 5:59 PM",
+     "12/08/26 - 12/31/26", "12/09/2026"),
+    ("US long", "12/08/2026", "10/01/26 - 12/08/26", "12/08/2026 - 12/31/2026", "12/09/2026"),
+    ("named month", "Dec 8, 2026", "Oct 1, 2026 - Dec 8, 2026", "Dec 8, 2026 - Dec 31, 2026",
+     "Dec 9, 2026"),
+    ("German", "08.12.202622:41:32", "01.10.26 - 08.12.26 Bis 20:29", "08.12.26 - 31.12.26",
+     "09.12.202610:00:00"),
+]
+
+
+@pytest.mark.parametrize("kind, made_cell, ends, starts, other", MADE_ROWS,
+                         ids=[r[0] for r in MADE_ROWS])
+def test_a_made_day_is_never_taken_from_a_range_and_a_range_never_from_a_made_day(
+        kind, made_cell, ends, starts, other):
+    made = site.Period(created="2026-12-08")
+    target = made_cell + " PDF Ready Download"
+    neighbor_ends = other + " " + ends + " PDF Ready Download"
+    neighbor_starts = other + " " + starts + " PDF Ready Download"
+    assert made.named_in(target) == 2, kind
+    assert made.named_in(neighbor_ends) == 0 and made.named_in(neighbor_starts) == 0, kind
+    # Alone with a neighbor, only the target is chosen, and a neighbor alone presses nothing.
+    for rows in ([target, neighbor_ends], [neighbor_starts, target, neighbor_ends]):
+        index = rows.index(target)
+        assert site.choose_row(rows, made) == (index, 2, ""), (kind, rows)
+    assert site.choose_row([neighbor_ends], made)[0] == -1
+    assert site.choose_row([neighbor_ends, neighbor_starts], made)[0] == -1
+    # A range is found by a range, and the made day's cell is not one.
+    got = site.period_of({"duration": ends.split(" Until")[0].split(" Bis")[0]})
+    assert got.named_in(neighbor_ends) == 2 and got.named_in(target) < 2, kind
+    assert site.choose_row([target, neighbor_ends], got)[:2] == (1, 2), kind
+
+
+def test_two_rows_that_both_hold_the_made_day_press_nothing():
+    made = site.Period(created="2026-12-08")
+    rows = ["12/08/26 10:00 AM PDF", "Dec 8, 2026 PDF"]
+    assert site.choose_row(rows, made)[2] == site.MANY_ROWS
+
+
+def test_the_ranges_of_a_row_are_taken_out_whatever_their_spelling():
+    for text, ranges in [
+        ("a 10/01/26 - 12/08/26 Until 5:59 PM b", [("2026-10-01", "2026-12-08")]),
+        ("a 01.10.26 - 08.12.26 Bis 20:29 b", [("2026-10-01", "2026-12-08")]),
+        ("a Oct 1, 2026 to Dec 8, 2026 b", [("2026-10-01", "2026-12-08")]),
+        ("a 2026-10-01 - 2026-12-08 b", [("2026-10-01", "2026-12-08")]),
+        ("12/08/26 10:00 AM 10/01/2026 - 12/08/2026", [("2026-10-01", "2026-12-08")]),
+    ]:
+        got, rest = site.split_ranges(text)
+        assert got == ranges, text
+        assert "12/08/2026" not in rest and "08.12.26" not in rest and "Until" not in rest, rest
+
+
+@pytest.mark.parametrize("duration", [
+    {"startDate": "01.10.26", "endDate": "31.10.26"}, ["01.10.26", "31.10.26"],
+    {"from": "01.10.26", "to": "31.10.26"}, "01.10.26 - 31.10.26",
+    {"value": "01.10.26 - 31.10.26"},
+])
+def test_the_day_order_is_read_from_the_same_values_whatever_the_shape(duration):
+    period = site.period_of({"duration": duration})
+    assert period == site.Period("2026-10-01", "2026-10-31") and period.dayfirst
+    assert period.named_in("01.10.26 - 31.10.26") == 2
+    assert period.identity().strong()["start"] == site.day_first_variants("2026-10-01")
+
+
+@pytest.mark.parametrize("duration", [
+    {"startDate": "10/01/26", "endDate": "10/31/26"}, ["2026-10-01", "2026-10-31"],
+    "10/01/26 - 10/31/26", {"from": "Oct 1, 2026", "to": "Oct 31, 2026"},
+])
+def test_an_american_or_iso_structured_duration_is_not_day_first(duration):
+    period = site.period_of({"duration": duration})
+    assert period == site.Period("2026-10-01", "2026-10-31") and not period.dayfirst

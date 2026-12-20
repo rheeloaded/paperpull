@@ -950,9 +950,6 @@ _MONTH_ONLY_RE = re.compile(
     re.I)
 
 
-_DAY_FIRST_RE = re.compile(r"(?<![\d./])\d{1,2}\.\d{1,2}\.\d{2}(?!\d|\.\d)")
-
-
 def _day(year, month, day) -> Optional[str]:
     """YYYY-MM-DD for a day that exists in this century, or None."""
     try:
@@ -964,11 +961,12 @@ def _day(year, month, day) -> Optional[str]:
     return _checked_date("%04d-%02d-%02d" % (y, m, d), None)
 
 
-def days_in(text) -> List[str]:
-    """Every day a string names, as YYYY-MM-DD, in the order it names them.
-    Empty when any of them is a day that does not exist, since a value
-    holding one is not read past."""
-    out = []
+def _read_days(text) -> Tuple[List[str], bool]:
+    """Every day a string names, as YYYY-MM-DD, in the order it names them,
+    and whether any was written day first (31.10.26), read from the very
+    matches the days are. Empty days when any of them is a day that does not
+    exist, since a value holding one is not read past."""
+    out, dayfirst = [], False
     for m in _DAY_RE.finditer(str(text or "")):
         g = m.groupdict()
         if g["iy"]:
@@ -980,15 +978,22 @@ def days_in(text) -> List[str]:
         elif g["ty"]:
             day = _day("20" + g["ty"], g["tm"], g["td"])
         elif g["gy"]:
-            day = _day("20" + g["gy"], g["gm"], g["gd"])
+            day, dayfirst = _day("20" + g["gy"], g["gm"], g["gd"]), True
         elif g["ny"]:
             day = _day(g["ny"], _MONTHS[g["nm"][:3].lower()], g["nd"])
         else:
             day = _day(g["dy"], _MONTHS[g["dm"][:3].lower()], g["dd"])
         if day is None:
-            return []
+            return [], False
         out.append(day)
-    return out
+    return out, dayfirst
+
+
+def days_in(text) -> List[str]:
+    """Every day a string names, as YYYY-MM-DD, in the order it names them.
+    Empty when any of them is a day that does not exist, since a value
+    holding one is not read past."""
+    return _read_days(text)[0]
 
 
 def month_in(text) -> Optional[Tuple[int, int]]:
@@ -1025,13 +1030,15 @@ def _holds_digits(value) -> bool:
     return True
 
 
-def _days_of(value, depth: int = 0) -> List[str]:
-    """The days a value of the list's answer names. A string is read for its
-    dates. An object is read for one start and one end, by their keys, and
-    a list of two for one day each. A number names none, since a count of
-    milliseconds says a day only in a time zone the answer does not give."""
+def _read_value(value, depth: int = 0) -> Tuple[List[str], bool]:
+    """The days a value of the list's answer names, and whether they were
+    written day first. A string is read for its dates. An object is read for
+    one start and one end, by their keys, and a list of two for one day each.
+    A number names none, since a count of milliseconds says a day only in a
+    time zone the answer does not give. The order is read from the same
+    strings the days are, a structured duration's included."""
     if isinstance(value, str):
-        return days_in(value)
+        return _read_days(value)
     pair = []
     if depth == 0 and isinstance(value, dict):
         starts = [v for k, v in value.items() if str(k).lower() in _START_KEYS]
@@ -1041,10 +1048,14 @@ def _days_of(value, depth: int = 0) -> List[str]:
     elif depth == 0 and isinstance(value, (list, tuple)) and len(value) == 2:
         pair = list(value)
     if pair:
-        first, last = _days_of(pair[0], 1), _days_of(pair[1], 1)
+        (first, f_dmy), (last, l_dmy) = _read_value(pair[0], 1), _read_value(pair[1], 1)
         if len(first) == 1 and len(last) == 1:
-            return [first[0], last[0]]
-    return []
+            return [first[0], last[0]], f_dmy or l_dmy
+    return [], False
+
+
+def _days_of(value, depth: int = 0) -> List[str]:
+    return _read_value(value, depth)[0]
 
 
 def german_variants(iso: str) -> List[str]:
@@ -1063,10 +1074,6 @@ def german_variants(iso: str) -> List[str]:
             for month in ("%02d" % mo, "%d" % mo):
                 out.append("%s.%s.%s" % (day, month, year))
     return list(dict.fromkeys(out))
-
-
-_NUMERIC_SHORT_RE = re.compile(r"^\d{1,2}[/.]\d{1,2}[/.]\d{2}$")
-_NUMERIC_DOTTED_RE = re.compile(r"^\d{1,2}\.\d{1,2}\.\d{4}$")
 
 
 def day_first_variants(iso: str) -> List[str]:
@@ -1095,21 +1102,48 @@ class DayFirstIdentity(Identity):
         return out
 
 
-def _created_variants(iso: str) -> List[str]:
-    """The ways a report's made day may be written in a row where it is told
-    by its made day alone. Not a printing that is a range's day, a two digit
-    year, and not a dotted day read month first, so a period's last day is
-    never taken for the day a report was made (#284)."""
-    return [v for v in date_variants(iso)
-            if not _NUMERIC_SHORT_RE.match(v) and not _NUMERIC_DOTTED_RE.match(v)]
+_RANGE_GAP_RE = re.compile(r"\s*(?:-|\u2013|\u2014|\bto\b|\bbis\b)\s*", re.I)
+_RANGE_TIME_RE = re.compile(r"\s*(?:until|bis)\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?", re.I)
+
+
+def split_ranges(text: str) -> Tuple[List[Tuple[str, str]], str]:
+    """A row's words as the period ranges they hold, each as its first and
+    last day, and the words with every range taken out, a day, a dash, a day
+    and any Until or Bis time after them, whatever way the days are written
+    (#284). A made day is looked for only in what is left, and a period only
+    in a range, so one is never taken for the other where they share a day."""
+    text = str(text or "")
+    found = list(_DAY_RE.finditer(text))
+    ranges, cut, i = [], [], 0
+    while i + 1 < len(found):
+        a, b = found[i], found[i + 1]
+        if _RANGE_GAP_RE.fullmatch(text[a.end():b.start()]):
+            days = days_in(text[a.start():b.end()])
+            end = b.end()
+            t = _RANGE_TIME_RE.match(text, end)
+            if t:
+                end = t.end()
+            if len(days) == 2:
+                ranges.append((days[0], days[1]))
+            cut.append((a.start(), end))
+            i += 2
+        else:
+            i += 1
+    rest, at = [], 0
+    for start, end in cut:
+        rest.append(text[at:start])
+        at = end
+    rest.append(text[at:])
+    return ranges, " | ".join(rest)
 
 
 def _made_in(iso: str, low: str) -> bool:
-    """Whether a row's words hold the made day as a day of its own, in the
-    forms of _created_variants, or day first with a four digit year and a
-    time of day right after it, as a German row shows it, run together or
-    not, 08.12.202622:41:32. A day that no time follows is no made day."""
-    if any(on_its_own(v, low) for v in _created_variants(iso)):
+    """Whether the words left of a row, once its ranges are out, hold the made
+    day as a day of its own, written any way date_variants has it, or day
+    first with a four digit year and a time of day right after it, as a
+    German row shows it, run together or not, 08.12.202622:41:32. A German
+    day that no time follows is no made day."""
+    if any(on_its_own(v, low) for v in date_variants(iso)):
         return True
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
     if not m:
@@ -1186,7 +1220,8 @@ class Period:
         August 2026 or Aug 2026, never as digits, since July written 07/2031
         is found inside the September day 09/07/2031 and the ISO 2031-07
         begins every ISO day of July."""
-        low = (text or "").lower()
+        ranges, rest = split_ranges(text)
+        low = rest.lower()
 
         def has(variants):
             return any(on_its_own(v, low) for v in variants)
@@ -1196,15 +1231,20 @@ class Period:
 
         if not self.start:
             return 2 if _made_in(self.created, low) else 0
+        if (self.start, self.end) in ranges:
+            return 2
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
-        if any(month_on_its_own(v, low) for v in named):
+        if any(month_on_its_own(v, (text or "").lower()) for v in named):
             return 2
+        # A day named outside a range names the period less plainly than a
+        # range does, as it always did, and a range's own days are looked for
+        # as a range's.
         last = has(written(self.end))
         if last and has(written(self.start)):
             return 2
-        return 1 if last else 0
+        return 1 if last or any(end == self.end for _s, end in ranges) else 0
 
 
 _REF_RE = re.compile(r"^" + re.escape(REPORTS_PATH) + r"#(?:period=(\d{4}-\d{2}-\d{2})\.\."
@@ -1274,12 +1314,6 @@ def _plain(value):
     return value
 
 
-def _day_first_in(text) -> bool:
-    """Whether a duration writes its days the day first way, 01.10.26, which
-    no American duration does."""
-    return isinstance(text, str) and bool(_DAY_FIRST_RE.search(text))
-
-
 def period_of(row: dict) -> Optional[Period]:
     """The days a report covers, by its duration. When the duration names no
     day at all, the day PayPal made it, by its createdOn. None when either
@@ -1288,9 +1322,9 @@ def period_of(row: dict) -> Optional[Period]:
     in an object of its value (_plain)."""
     duration = _plain(row.get("duration"))
     if _holds_digits(duration):
-        days = _days_of(duration)
+        days, dayfirst = _read_value(duration)
         if len(days) == 2 and days[0] <= days[1]:
-            return Period(start=days[0], end=days[1], dayfirst=_day_first_in(duration))
+            return Period(start=days[0], end=days[1], dayfirst=dayfirst)
         if not days and isinstance(duration, str):
             got = month_in(duration)
             if got:
