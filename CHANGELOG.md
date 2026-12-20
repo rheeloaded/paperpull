@@ -39,6 +39,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- If another file takes a name in Manual Review, PaperPull keeps it and puts
+  the incoming document under the next free name (#362).
 - **Strike accepts a European account's annual transactions CSV, and its failure
   file says which names it holds (#305, thanks @OberstK).** The annual CSV
   has 11 columns where the monthly one has 12, and it names its id Transaction

@@ -38,7 +38,7 @@ from pathlib import Path
 
 import pytest
 
-from paperpull_core import receipt_pdf, renaming
+from paperpull_core import receipt_pdf, renaming, shared_folder
 from paperpull_core.models import ONLINE, Item, Purchase, State, ValidationResult
 
 REPO = Path(__file__).resolve().parents[2]
@@ -341,16 +341,16 @@ def test_a_copy_left_where_the_saved_one_was_is_never_vouched_for(app, tmp_path,
     out = tmp_path / "out"
     saved, _before, _found = saved_by_a_first_run(mod, out)
     inst = app_in(mod, out, redownload=True)
-    moving = Path.replace
+    moving = shared_folder._rename_refusing
 
     def refused(self, target):
         if Path(target).parent == inst.paths.manual_review:
             raise OSError("another program holds the file open")
         return moving(self, target)
 
-    monkeypatch.setattr(Path, "replace", refused)
+    monkeypatch.setattr(shared_folder, "_rename_refusing", refused)
     put_aside_after_the_copy_was_deleted(inst, listed(), saved)
-    monkeypatch.setattr(Path, "replace", moving)
+    monkeypatch.setattr(shared_folder, "_rename_refusing", moving)
     assert saved.exists() and saved.stat().st_size < 1000, "the attempt left no copy, so this shows nothing"
     after = inst.progress.get(listed().key)
     assert not after.get("downloaded_ok"), "the record says the attempt's copy is the one saved"

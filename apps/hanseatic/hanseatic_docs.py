@@ -556,7 +556,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -575,7 +576,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -653,7 +655,8 @@ class App:
         aside = unique_path(self.paths.manual_review, path.name,
                             self.config["max_path_length"])
         try:
-            path.replace(aside)
+            aside = receipt_pdf.move_to_review(
+                path, aside, self.config["max_path_length"])
         except OSError:
             aside = path
         doc.pdf_path, doc.pdf_filename = str(aside), aside.name
@@ -695,7 +698,8 @@ class App:
         aside = unique_path(self.paths.manual_review, path.name,
                             self.config["max_path_length"])
         try:
-            path.replace(aside)
+            aside = receipt_pdf.move_to_review(
+                path, aside, self.config["max_path_length"])
         except OSError:
             aside = path
         if str(path) in self.stats["new_files"]:

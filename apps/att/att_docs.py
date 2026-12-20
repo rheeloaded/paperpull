@@ -286,7 +286,8 @@ class App:
                 if p and str(p.stat().st_size) == str(old_size):
                     dest = unique_path(self.paths.manual_review, p.name,
                                        self.config["max_path_length"])
-                    p.replace(dest)
+                    dest = receipt_pdf.move_to_review(
+                        p, dest, self.config["max_path_length"])
                     note = f", the copy was moved to {dest.name} in Manual Review"
             except OSError as e:
                 log.info("could not move the copy for %s: %s", key, e)
@@ -770,7 +771,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name

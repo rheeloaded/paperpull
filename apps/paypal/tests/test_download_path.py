@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import paypal_docs as app_mod
 import paypal_site as site
-from paperpull_core import delivery, identity
+from paperpull_core import delivery, identity, shared_folder
 from paperpull_core.journal import Journal
 from paperpull_core.testkit import StrictDelivery, sample_pdf
 
@@ -249,11 +249,11 @@ def _held(monkeypatch, tmp_path, move=False, copy=False, remove=False):
     """Make moving the statement to Manual Review, copying it there and
     removing it from the archive fail, as each does while a sync client or
     a virus scanner holds a file."""
-    replace, unlink = Path.replace, Path.unlink
-    write = app_mod.shared_folder.write_bytes
+    replace, unlink = shared_folder._rename_refusing, Path.unlink
+    read = shared_folder.open_to_read
 
     def moved(self, target):
-        if move and Path(target).parent == tmp_path / "review":
+        if move and self.parent == tmp_path and Path(target).parent == tmp_path / "review":
             raise OSError("held by another program")
         return replace(self, target)
 
@@ -262,16 +262,20 @@ def _held(monkeypatch, tmp_path, move=False, copy=False, remove=False):
             raise OSError("held by another program")
         return unlink(self, *a, **kw)
 
-    def copied(target, data):
-        # The copy into Manual Review alone, which is written through the
-        # core's shared_folder so no link left there is written through.
-        if copy and Path(target).parent == tmp_path / "review":
-            Path(target).write_bytes(b"%PDF-")
-            raise OSError("held by another program")
-        return write(target, data)
-    monkeypatch.setattr(Path, "replace", moved)
+    def copying(source, mode):
+        f = read(source, mode)
+        if copy and source.parent == tmp_path and source.suffix == ".pdf":
+            read_chunk = f.read
+
+            def partial(size):
+                if f.tell():
+                    raise OSError("held by another program")
+                return read_chunk(min(size, 5))
+            f.read = partial
+        return f
+    monkeypatch.setattr(shared_folder, "_rename_refusing", moved)
     monkeypatch.setattr(Path, "unlink", removed)
-    monkeypatch.setattr(app_mod.shared_folder, "write_bytes", copied)
+    monkeypatch.setattr(shared_folder, "open_to_read", copying)
 
 
 def _record(app):
@@ -293,6 +297,28 @@ def test_a_statement_that_cannot_be_moved_to_review_is_copied_there(
     assert _record(app)["pdf_path"] == str(kept[0])
     said = " ".join(capsys.readouterr().out.split())
     assert "so it was put in Manual Review" in said
+
+
+def test_the_copy_after_a_refused_move_leaves_an_occupied_review_name_alone(tmp_path, monkeypatch):
+    Refused().install(monkeypatch)
+    app, _failures, _pressed = _app(tmp_path, monkeypatch)
+    _held(monkeypatch, tmp_path, move=True)
+    choose = app_mod.unique_path
+    arrived = []
+
+    def racing(folder, *args, **kwargs):
+        path = choose(folder, *args, **kwargs)
+        if path.parent == tmp_path / "review" and not arrived:
+            path.write_bytes(b"already here")
+            arrived.append(path)
+        return path
+
+    monkeypatch.setattr(app_mod, "unique_path", racing)
+    app.process(_docs()[:1])
+    assert arrived[0].read_bytes() == b"already here"
+    kept = Path(_record(app)["pdf_path"])
+    assert kept != arrived[0] and kept.read_bytes().startswith(b"%PDF-")
+    assert not list(tmp_path.glob("*.pdf"))
 
 
 def test_a_statement_that_cannot_be_moved_or_copied_is_never_left_under_its_name(

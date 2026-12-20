@@ -346,7 +346,7 @@ LEFT = {
     "apps/optum/optum_docs.py": 1,
     "apps/optum/optum_site.py": 1,
     "apps/paylocity/paylocity_site.py": 1,
-    "apps/paypal/paypal_docs.py": 5,
+    "apps/paypal/paypal_docs.py": 4,
     "apps/paypal/paypal_site.py": 1,
     "apps/pge/pge_docs.py": 1,
     "apps/pge/pge_site.py": 6,

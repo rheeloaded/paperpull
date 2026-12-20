@@ -35,7 +35,10 @@ APPROVED = ("shared_folder.", "_shared_folder.")
 CORE_REVIEWED = {
     "shared_folder.py:open_to_write:open('?')": "the desktop branch",
     "shared_folder.py:write_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
-    "shared_folder.py:_link_new:os.link": "a second name for delivery's own staged file, never over one taken",
+    "shared_folder.py:_link_new:os.link": "a second name for delivery or Manual Review, never over a taken name",
+    "shared_folder.py:_write_review_copy:os.open(write)": "creates a new file exclusively",
+    "shared_folder.py:_write_review_copy:shutil.copystat": "open handles on POSIX, the exclusively opened output on Windows",
+    "shared_folder.py:_copy_review_file:os.symlink": "carries a desktop link itself to a free name",
     "shared_folder.py:copy_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_trim:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_serve:os.open(write)": "os.devnull",
@@ -64,7 +67,7 @@ CORE_REVIEWED = {
 
 
 # A reviewed write that is there more than once, and how many times.
-CORE_COUNTS = {}
+CORE_COUNTS = {"shared_folder.py:_write_review_copy:shutil.copystat": 2}
 
 
 def _sources(top_folder: Path):

@@ -29,7 +29,6 @@ external service.
 """
 from __future__ import annotations
 
-from paperpull_core import shared_folder
 from paperpull_core import delivery
 from paperpull_core import failure
 from paperpull_core import listing
@@ -1112,7 +1111,8 @@ class App:
         review = unique_path(self.paths.manual_review, out_path.name,
                              self.config["max_path_length"])
         try:
-            out_path.replace(review)
+            review = receipt_pdf.move_to_review(
+                out_path, review, self.config["max_path_length"])
             kept, left = review, False
         except OSError as e:
             log.info("could not move the statement to Manual Review: %s", e)
@@ -1146,20 +1146,13 @@ class App:
         else:
             print("  %s, so it was put in Manual Review rather than filed." % why)
 
-    @staticmethod
-    def _copied(source, review) -> Optional[Path]:
-        """A copy of the statement in Manual Review, for when it could not be
-        moved there, or None when that failed too, with no part of one left."""
+    def _copied(self, source, review) -> Optional[Path]:
+        """A copy in Manual Review when the source could not be moved."""
         try:
-            # Never written through a link left at review on the server.
-            shared_folder.write_bytes(review, shared_folder.read_plain(source))
-            return review
+            return receipt_pdf.move_to_review(source, review, self.config["max_path_length"],
+                                              copy_only=True)
         except OSError as e:
-            log.info("could not copy the statement to Manual Review: %s", e)
-            try:
-                review.unlink(missing_ok=True)
-            except OSError:
-                pass
+            log.info("could not copy the statement to Manual Review: %s", type(e).__name__)
             return None
 
     def download_one(self, page, doc: Document, filename: str):
@@ -1244,7 +1237,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name

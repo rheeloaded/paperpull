@@ -1,0 +1,378 @@
+"""A file that takes a review name while a run is working keeps that name."""
+import errno
+import os
+import stat
+
+import pytest
+
+from paperpull_core import receipt_pdf, shared_folder
+from paperpull_core.storage import unique_path
+
+
+@pytest.fixture
+def files(tmp_path, monkeypatch):
+    monkeypatch.delenv("PAPERPULL_SERVER", raising=False)
+    review = tmp_path / "review"
+    review.mkdir()
+    src = tmp_path / "file.pdf"
+    src.write_bytes(b"the incoming file")
+    return src, review / src.name
+
+
+def drive(monkeypatch, src, kind):
+    """Stand in only for operations the drive cannot do."""
+    native = shared_folder._rename_refusing
+
+    def rename(a, b):
+        if a == src and kind.startswith("across"):
+            raise OSError(errno.EXDEV, "different drives")
+        if kind in ("links", "neither", "across without either"):
+            raise OSError(errno.ENOTSUP, "no refusing rename")
+        native(a, b)
+
+    def no_links(*args):
+        raise OSError(errno.ENOTSUP, "no hard links")
+
+    if os.name == "nt" and kind in ("links", "neither", "across without either"):
+        pytest.skip("the Windows rename refuses taken names")
+    monkeypatch.setattr(shared_folder, "_rename_refusing", rename)
+    if kind in ("neither", "across without either"):
+        monkeypatch.setattr(os, "link", no_links)
+
+
+@pytest.mark.parametrize("kind", ["native", "links", "neither", "across", "across without either"])
+def test_a_name_taken_after_it_was_chosen_is_kept(files, monkeypatch, kind):
+    src, dst = files
+    drive(monkeypatch, src, kind)
+    dst.write_bytes(b"first")
+    chosen = unique_path(dst.parent, dst.name)
+    chosen.write_bytes(b"arrived meanwhile")
+    kept = shared_folder.move_to_review(src, chosen, 259)
+    assert kept.name == "file (3).pdf" and kept.read_bytes() == b"the incoming file"
+    assert dst.read_bytes() == b"first" and chosen.read_bytes() == b"arrived meanwhile"
+    assert not src.exists() and set(dst.parent.iterdir()) == {dst, chosen, kept}
+
+
+def test_the_original_invoice_name_and_distinguisher_are_used_on_retry(files):
+    src, dst = files
+    wanted = "invoice.pdf"
+    dst = dst.with_name(wanted)
+    dst.write_bytes(b"another invoice")
+    kept = shared_folder.move_to_review(src, dst, 259, filename=wanted, distinguisher="AB")
+    assert kept == dst.with_name("invoice AB.pdf")
+    assert kept.read_bytes() == b"the incoming file" and dst.read_bytes() == b"another invoice"
+
+
+def test_an_exact_name_refuses_a_collision_and_keeps_the_source(files):
+    src, dst = files
+    dst.write_bytes(b"already here")
+    with pytest.raises(FileExistsError):
+        shared_folder.move_to_review(src, dst)
+    assert src.read_bytes() == b"the incoming file" and dst.read_bytes() == b"already here"
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_link_or_another_name_of_the_source_takes_the_destination_name(files, broken):
+    src, dst = files
+    if broken:
+        if os.name == "nt":
+            pytest.skip("making symbolic links needs a Windows privilege")
+        dst.symlink_to("missing")
+    else:
+        os.link(src, dst)
+    with pytest.raises(FileExistsError):
+        shared_folder.move_to_review(src, dst)
+    assert src.read_bytes() == b"the incoming file"
+    assert dst.is_symlink() if broken else dst.samefile(src)
+
+
+def test_a_locked_file_stays_and_the_copy_is_not_attempted(files, monkeypatch):
+    src, dst = files
+
+    def locked(*args):
+        raise PermissionError(errno.EACCES, "locked")
+
+    monkeypatch.setattr(shared_folder, "_rename_refusing", locked)
+    with pytest.raises(PermissionError):
+        shared_folder.move_to_review(src, dst, 259)
+    assert src.read_bytes() == b"the incoming file" and not list(dst.parent.iterdir())
+
+
+def test_a_link_is_not_counted_as_a_move_if_the_source_cannot_be_removed(files, monkeypatch):
+    src, dst = files
+    drive(monkeypatch, src, "links")
+    unlink = os.unlink
+
+    def locked(path, *a, **kw):
+        if path == src:
+            raise PermissionError(errno.EACCES, "locked")
+        return unlink(path, *a, **kw)
+
+    monkeypatch.setattr(os, "unlink", locked)
+    with pytest.raises(PermissionError):
+        shared_folder.move_to_review(src, dst)
+    assert src.read_bytes() == b"the incoming file"
+
+
+@pytest.mark.parametrize("entry", ["symbolic link", "hard link", "directory", "pipe"])
+def test_server_refuses_a_linked_or_nonregular_source(files, monkeypatch, entry):
+    src, dst = files
+    monkeypatch.setenv("PAPERPULL_SERVER", "1")
+    monkeypatch.setenv("APPS_ROOT", str(src.parent))
+    other = src.with_name("other")
+    src.rename(other)
+    if entry == "symbolic link":
+        if os.name == "nt":
+            pytest.skip("making symbolic links needs a Windows privilege")
+        src.symlink_to(other)
+    elif entry == "hard link":
+        os.link(other, src)
+    elif entry == "directory":
+        src.mkdir()
+    else:
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("no named pipes on this platform")
+        os.mkfifo(src)
+    with pytest.raises(OSError):
+        shared_folder.move_to_review(src, dst, 259)
+    assert os.path.lexists(src) and not dst.exists()
+    assert other.read_bytes() == b"the incoming file"
+
+
+@pytest.mark.parametrize("kind", ["across", "across without either"])
+def test_the_copy_keeps_permissions_and_needs_no_longer_path(files, monkeypatch, kind):
+    src, dst = files
+    dst = dst.with_name("a.pdf")
+    src.chmod(0o600)
+    mode = stat.S_IMODE(src.stat().st_mode)
+    drive(monkeypatch, src, kind)
+    real = os.open
+
+    def limited(path, *a, **kw):
+        if len(os.fspath(path)) > len(str(dst)):
+            raise OSError(errno.ENAMETOOLONG, "path too long")
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(os, "open", limited)
+    assert shared_folder.move_to_review(src, dst) == dst
+    assert dst.read_bytes() == b"the incoming file" and not src.exists()
+    assert stat.S_IMODE(dst.stat().st_mode) == mode
+
+
+@pytest.mark.parametrize("kind", ["across", "across without either"])
+def test_an_arrival_during_the_copy_keeps_its_bytes_and_permissions(files, monkeypatch, kind):
+    src, dst = files
+    drive(monkeypatch, src, kind)
+    write = shared_folder._write_review_copy
+
+    def arrived(*args, **kwargs):
+        copied = write(*args, **kwargs)
+        if not dst.exists():
+            dst.write_bytes(b"somebody else's file")
+            dst.chmod(0o400)
+        return copied
+
+    monkeypatch.setattr(shared_folder, "_write_review_copy", arrived)
+    with pytest.raises(FileExistsError):
+        shared_folder.move_to_review(src, dst)
+    assert src.read_bytes() == b"the incoming file" and dst.read_bytes() == b"somebody else's file"
+    assert not dst.stat().st_mode & stat.S_IWUSR
+
+
+def test_a_short_copy_keeps_the_source_and_an_unrelated_destination(files, monkeypatch):
+    src, dst = files
+    drive(monkeypatch, src, "across")
+    real = os.fdopen
+
+    class ShortWrite:
+        def __init__(self, fd, mode):
+            self.file = real(fd, mode)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.file.close()
+
+        def write(self, data):
+            dst.write_bytes(b"arrived during the failed copy")
+            return self.file.write(data[:1])
+
+        def flush(self):
+            self.file.flush()
+
+    monkeypatch.setattr(os, "fdopen", ShortWrite)
+    with pytest.raises(OSError):
+        shared_folder.move_to_review(src, dst)
+    assert src.read_bytes() == b"the incoming file"
+    assert dst.read_bytes() == b"arrived during the failed copy" and list(dst.parent.iterdir()) == [dst]
+
+
+def test_a_reused_source_is_left_after_a_checked_copy(files, monkeypatch):
+    src, dst = files
+    drive(monkeypatch, src, "across")
+    move = shared_folder._move_exclusive
+
+    def reused(a, b, staged):
+        moved = move(a, b, staged)
+        if b == dst and moved:
+            later = src.with_name("next")
+            later.write_bytes(b"later file")
+            later.replace(src)
+        return moved
+
+    monkeypatch.setattr(shared_folder, "_move_exclusive", reused)
+    with pytest.raises(OSError):
+        shared_folder.move_to_review(src, dst)
+    assert dst.read_bytes() == b"the incoming file" and src.read_bytes() == b"later file"
+
+
+def test_the_archive_move_checks_a_name_taken_after_the_zip_comparison(files, monkeypatch):
+    src, dst = files
+    archive = dst.with_suffix(".zip")
+    exists = os.path.lexists
+
+    def arrived(path):
+        taken = exists(path)
+        if path == archive and not taken:
+            archive.write_bytes(b"a different archive")
+        return taken
+
+    monkeypatch.setattr(os.path, "lexists", arrived)
+    kept = receipt_pdf._set_aside(src, dst.parent)
+    assert archive.read_bytes() == b"a different archive"
+    assert kept == archive.with_name("file (2).zip") and kept.read_bytes() == b"the incoming file"
+
+
+def test_an_archive_already_at_its_review_name_is_kept(files):
+    src, dst = files
+    archived = dst.with_suffix(".zip")
+    src.rename(archived)
+    assert receipt_pdf._set_aside(archived, dst.parent) == archived
+    assert archived.read_bytes() == b"the incoming file"
+
+
+def test_another_file_at_the_source_is_left_if_a_hard_link_was_made(files, monkeypatch):
+    src, dst = files
+    drive(monkeypatch, src, "links")
+    link = os.link
+
+    def reused(source, target):
+        link(source, target)
+        later = src.with_name("later")
+        later.write_bytes(b"later file")
+        later.replace(src)
+
+    monkeypatch.setattr(os, "link", reused)
+    with pytest.raises(OSError):
+        shared_folder.move_to_review(src, dst)
+    assert src.read_bytes() == b"later file" and dst.read_bytes() == b"the incoming file"
+
+
+def test_a_copy_that_lost_its_name_leaves_the_source(files, monkeypatch):
+    src, dst = files
+    drive(monkeypatch, src, "across")
+    move = shared_folder._move_exclusive
+
+    def replaced(a, b, staged):
+        moved = move(a, b, staged)
+        if moved:
+            other = dst.with_name("other")
+            other.write_bytes(b"new occupant")
+            other.replace(dst)
+        return moved
+
+    monkeypatch.setattr(shared_folder, "_move_exclusive", replaced)
+    with pytest.raises(OSError):
+        shared_folder.move_to_review(src, dst)
+    assert src.read_bytes() == b"the incoming file" and dst.read_bytes() == b"new occupant"
+
+
+def test_the_copy_of_a_held_file_uses_a_free_name_and_leaves_the_original(files):
+    src, dst = files
+    dst.write_bytes(b"already kept")
+    kept = shared_folder.move_to_review(src, dst, 259, copy_only=True)
+    assert kept.name == "file (2).pdf" and kept.read_bytes() == src.read_bytes()
+    assert dst.read_bytes() == b"already kept"
+
+
+def test_the_size_limit_on_the_copy_of_a_held_file_still_stops_cleanup(files, monkeypatch):
+    src, dst = files
+    monkeypatch.setattr(shared_folder, "READ_LIMIT", 1)
+    with pytest.raises(ValueError):
+        shared_folder.move_to_review(src, dst, 259, copy_only=True)
+    assert src.read_bytes() == b"the incoming file" and not dst.exists()
+
+
+def test_a_file_we_did_not_create_is_never_cleaned_up_after_a_copy_failure(files, monkeypatch):
+    src, dst = files
+    drive(monkeypatch, src, "across")
+    open_file = os.open
+    arrived = []
+
+    def occupied(path, flags, *args, **kwargs):
+        if flags & os.O_EXCL and path.parent.parent == dst.parent:
+            path.write_bytes(b"somebody else's file")
+            arrived.append(path)
+        return open_file(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", occupied)
+    with pytest.raises(OSError):
+        shared_folder.move_to_review(src, dst)
+    assert src.read_bytes() == b"the incoming file" and not dst.exists()
+    assert arrived[0].read_bytes() == b"somebody else's file"
+
+
+@pytest.mark.parametrize("changed", ["source", "review copy"])
+def test_archive_deduplication_only_removes_the_source_it_compared(files, monkeypatch, changed):
+    src, dst = files
+    archive = dst.with_suffix(".zip")
+    archive.write_bytes(src.read_bytes())
+    compare = receipt_pdf._same_archive
+
+    def swapped(a, b):
+        same = compare(a, b)
+        if same:
+            new = src.with_name("later")
+            new.write_bytes(b"a later file")
+            new.replace(src if changed == "source" else archive)
+        return same
+
+    monkeypatch.setattr(receipt_pdf, "_same_archive", swapped)
+    kept = receipt_pdf._set_aside(src, dst.parent)
+    if changed == "source":
+        assert kept is None and src.read_bytes() == b"a later file"
+        assert archive.read_bytes() == b"the incoming file"
+    else:
+        assert archive.read_bytes() == b"a later file"
+        assert kept == archive.with_name("file (2).zip") and kept.read_bytes() == b"the incoming file"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_server_copy_stays_a_data_file_owned_by_the_run(files, monkeypatch):
+    src, dst = files
+    monkeypatch.setenv("PAPERPULL_SERVER", "1")
+    monkeypatch.setenv("APPS_ROOT", str(src.parent))
+    src.chmod(0o4700)
+    drive(monkeypatch, src, "across")
+    kept = shared_folder.move_to_review(src, dst)
+    assert kept.read_bytes() == b"the incoming file"
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o600 and not src.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating symbolic links needs a Windows privilege")
+@pytest.mark.parametrize("kind", ["links", "across"])
+def test_a_desktop_move_carries_the_symbolic_link_itself(files, monkeypatch, kind):
+    src, dst = files
+    other = src.with_name("original")
+    src.rename(other)
+    src.symlink_to(other)
+    drive(monkeypatch, src, kind)
+    link = os.link
+
+    def link_as_requested(a, b, *, follow_symlinks=True):
+        link(a.resolve() if follow_symlinks else a, b, follow_symlinks=False)
+    monkeypatch.setattr(os, "link", link_as_requested)
+    assert shared_folder.move_to_review(src, dst) == dst
+    assert dst.is_symlink() and dst.readlink() == other and not os.path.lexists(src)
+    assert other.read_bytes() == b"the incoming file"
