@@ -1062,13 +1062,11 @@ function stopRun() {
   finishRun('stopped');
 }
 // The button comes back if no confirmation comes within ten seconds, counted
-// again from when the Stop is sent, so a request has its whole time.
+// again from when the Stop is sent. The request itself is never cut off, so
+// one the browser still holds in its queue can still arrive and stop it.
 function timeRecordingStop(stop) {
   clearTimeout(stop.timer);
-  stop.timer = setTimeout(() => {
-    stop.controller.abort();
-    retryRecordingStop(stop);
-  }, 10000);
+  stop.timer = setTimeout(() => retryRecordingStop(stop), 10000);
 }
 function beginRecordingStop() {
   const stop = {controller: new AbortController()};

@@ -24,7 +24,7 @@ let timerId = 0, now = 0;
 const realTimeout = globalThis.setTimeout;
 const requests = [];
 const context = {
-  reply, assert, requests, AbortController, Response, realTimeout,
+  reply, assert, requests, AbortController, Response, realTimeout, cutOff: false,
   window: {addEventListener() {}},
   document: {addEventListener() {}, getElementById: get, querySelectorAll: () => []},
   setTimeout(fn, ms) { timers.set(++timerId, {fn, at: now + (ms || 0)}); return timerId; },
@@ -43,7 +43,10 @@ const context = {
     if (reply === 'unknown run') return Response.json({stopping: false});
     if (reply === 'unreadable') return new Response('<html>');
     if (reply === 'lost') throw new TypeError('Failed to fetch');
-    return new Promise((resolve, reject) => signal.addEventListener('abort', reject));
+    return new Promise((resolve, reject) => {
+      context.answerLate = () => resolve(Response.json({stopping: true}));
+      signal.addEventListener('abort', () => { context.cutOff = true; reject(new Error('aborted')); });
+    });
   },
 };
 const page = fs.readFileSync(path, 'utf8').replace('__SERVER__', 'false');
@@ -71,13 +74,21 @@ const check = `
     }
     assert.equal($('stoprec').disabled, true);
     if (reply === 'no id' || reply === 'no reply') expire();
-    await stop;
+    // A Stop with no answer yet is left to arrive, never cut off.
+    if (reply === 'no reply') await new Promise(resolve => realTimeout(resolve, 0));
+    else await stop;
     assert.equal($('stoprec').disabled, false, 'Stop can be pressed again');
     assert.match($('stoprec').innerHTML, /Stop recording/);
     assert.match($('stoprec-status').textContent, /recording .*still be running.*Press Stop recording again/i);
     assert.equal(RUN.state, 'running');
     renderRun();
     assert.match($('r-body').innerHTML, /id="stoprec-status" role="status"/);
+    if (reply === 'no reply') {
+      assert.equal(cutOff, false, 'the request the browser still holds is not cut off');
+      answerLate();
+      await stop;
+      assert.equal(requests.length, 1);
+    }
     if (reply === 'no id') {
       // The press made before the id came is still sent once it comes.
       recordingStarted('0123456789abcdef');
