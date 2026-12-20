@@ -143,7 +143,10 @@ How the app holds to that:
   page it is beyond that, and keeps only counts of the tables, rows, links and
   menu buttons the page shows, and whether the tab is at the address
   /itx/posteingangsuche, and none if the tab is not on comdirect's site. This
-  app opens no address itself, so it never starts the TAN step.
+  app opens no address itself, so it never starts the TAN step. When the tab
+  is already at that address, the run says instead that the page is open but
+  shows no documents, and to check it has finished loading and the TAN was
+  entered.
 - **A list still loading.** The list is read once the page's own
   requests are done, and a page whose requests never settle within five
   seconds stops it. Then reads half a second apart have found the same

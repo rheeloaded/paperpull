@@ -1848,6 +1848,10 @@ def test_a_stop_with_no_rows_says_whether_the_tab_is_at_the_postbox_address(open
     with pytest.raises(site.ListStopped) as stop:
         site.list_documents(page)
     assert stop.value.guard == "no_list_with_notice" and stop.value.facts["on_postbox_address"] == 1
+    # Already at the PostBox, so it is not told to open it or to enter a TAN to get there.
+    assert str(stop.value) == site.OPEN_NO_LIST_WORDS
+    assert "probably not open" not in str(stop.value) and "open the PostBox" not in str(stop.value)
+    assert "finished loading" in str(stop.value) and "TAN" in str(stop.value)
     assert "execution" not in json.dumps(stop.value.facts)
     page.goto(site.BASE + "/itx/posteingangsuche.html")
     assert site.shape_facts(page)["on_postbox_address"] == 0
@@ -2144,3 +2148,25 @@ def test_the_no_list_stop_reaches_both_diagnose_files(browser, tmp_path, monkeyp
                                                               **COUNTS}
     for text in (json.dumps(detailed), survey):
         assert "Neu bei uns" not in text and "Willkommen" not in text
+
+
+def test_an_empty_postbox_at_its_address_is_not_called_closed(open_page):
+    page = open_page(Served(page_html()))
+    page.goto(site.BASE + "/itx/posteingangsuche?execution=e1s1")
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "no_visible_rows"
+    assert str(stop.value) == site.OPEN_NO_ROWS_WORDS
+    assert "probably not open" not in str(stop.value) and "finished loading" in str(stop.value)
+    guard, words, facts = (None, None, None)
+    page2 = open_page(Served(START_PAGE))
+    page2.goto(site.BASE + "/itx/posteingangsuche")
+    guard, words, facts = site.dialog_block(page2)
+    assert guard == "no_list_with_notice" and words == site.OPEN_NO_LIST_WORDS
+    assert facts["on_postbox_address"] == 1
+
+
+def test_the_open_postbox_words_reach_the_failure_file_writer_as_counts_only():
+    from paperpull_core import failure, words
+    facts = {"no_list_with_notice": True, "on_postbox_address": 1, "tables_shown": 1}
+    assert words.shape_tree(failure._only_safe(facts), words.words_for("comdirect")) == facts

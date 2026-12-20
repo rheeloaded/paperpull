@@ -33,8 +33,15 @@ PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "fill", "type", "pres
            "select_option", "dispatch_event", "set_input_files", "route"}
 
 
+# The clock the app reads, moved on only by a stand-in tab's waits, so no test
+# really waits.
+CLOCK = [0.0]
+
+
 @pytest.fixture(autouse=True)
-def _fresh_site():
+def _fresh_site(monkeypatch):
+    CLOCK[0] = 0.0
+    monkeypatch.setattr(site, "_clock", lambda: CLOCK[0])
     # What the site file keeps of one test is never there for the next.
     site.reset()
     yield
@@ -163,7 +170,7 @@ class Page:
             raise RuntimeError("timeout")
 
     def wait_for_timeout(self, ms):
-        pass
+        CLOCK[0] += ms / 1000.0
 
     def evaluate(self, js, *a):
         if js is site._AFTER_RELOAD_JS and self.counts is not None:
@@ -2113,24 +2120,46 @@ def _paged(entries=(), **more):
     return body
 
 
-@pytest.mark.parametrize("query", ["maxResults=10", "per-page=10&page=0", "rows=10", "take=10"])
-def test_another_name_for_a_page_size_is_taken_when_the_answer_says_that_size(query):
-    url = "https://api.aok.de/in-and-outbox/postbox-entries?" + query
-    assert site.list_documents(Page(answers=[Resp(url, _paged())])) == []
-    assert site.shape_facts()["query_unexplained"] == 0
-
-
-@pytest.mark.parametrize("query", ["maxResults=25", "rows=0", "take=x", "count=10&filter=10",
-                                   "filter=10", "folder=10", "page=10", "unknown=10"])
-def test_another_name_for_a_page_size_is_not_taken_unless_the_answer_says_that_size(query):
+@pytest.mark.parametrize("query", ["maxResults=10", "per-page=10", "rows=10", "take=10", "count=10",
+                                   "max=10", "limit=10&count=10", "filter=10"])
+def test_a_name_that_could_cap_the_list_is_never_taken_though_its_value_is_the_answers_size(query):
+    # A value equal to the answer's page size proves nothing of what a name does,
+    # since count or max could cap the list before it is counted (#303).
     url = "https://api.aok.de/in-and-outbox/postbox-entries?" + query
     stops(Page(answers=[Resp(url, _paged())]), "list_query_unknown")
 
 
-def test_a_size_that_no_answer_gives_proves_no_name():
-    url = "https://api.aok.de/in-and-outbox/postbox-entries?maxResults=10"
-    body = {"content": [], "totalElements": 0}
-    stops(Page(answers=[Resp(url, body)]), "list_query_unknown")
+@pytest.mark.parametrize("value", ["%C2%B2", "%C2%B9", "%D9%A3", "%EF%BC%91"])
+@pytest.mark.parametrize("name", ["size", "q", "Zk9x", "page", "limit"])
+def test_a_digit_that_is_not_an_ascii_digit_stops_the_list_and_never_crashes(name, value):
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?%s=%s" % (name, value)
+    stops(Page(answers=[Resp(url, _paged())]), "list_query_unknown")
+    assert "number" not in repr(site.shape_facts().get("query_named", []))
+
+
+def test_a_failure_in_telling_the_parameters_never_takes_the_place_of_the_stop(monkeypatch):
+    def broken(*a, **k):
+        raise ValueError("boom")
+    monkeypatch.setattr(site, "_unexplained_names", broken)
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?filter=x"
+    stops(Page(answers=[Resp(url, _paged())]), "list_query_unknown")
+    assert site.shape_facts()["query_named"] == []
+
+
+def test_a_paging_header_with_a_superscript_digit_stops_and_never_crashes():
+    answer = Resp(LIST_URL, listing())
+    answer.headers["x-total-count"] = "\u00b2"
+    stops(Page(answers=[answer]), "list_not_known_whole")
+
+
+def test_a_name_given_twice_is_recorded_each_time():
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?filter=red&filter=10&size=10"
+    stops(Page(answers=[Resp(url, _paged())]), "list_query_unknown")
+    facts = site.shape_facts()
+    place = site.NAMED_QUERY_PARAMS.index("filter") + 1
+    assert facts["query_unexplained"] == 2
+    assert facts["query_named"] == [{"entry": place, "kind": "word"},
+                                    {"entry": place, "kind": "number", "size": True}]
 
 
 def test_the_failure_file_says_a_value_is_the_answers_own_size_or_page_without_the_value():
@@ -2156,8 +2185,10 @@ class Settling(Page):
 
     def wait_for_timeout(self, ms):
         self.waits += 1
+        super().wait_for_timeout(ms)
         if self.waits == self._after:
             self.url = PAGE_URL
+
 
 
 def test_a_tab_that_comes_to_the_postbox_by_itself_is_read_after_it_does():
@@ -2193,3 +2224,70 @@ def test_a_tab_that_leaves_the_site_while_waited_for_is_not_read():
     page = Leaves("https://meine.aok.de/mein/profil", 99, answers=[served_list()])
     stops(page, "postbox_not_open")
     assert page.waits == 1 and not page.asked
+
+
+def test_a_stalled_tab_ends_the_wait_by_the_clock_and_never_asks_the_page_more():
+    class Stalled(Settling):
+        def wait_for_timeout(self, ms):
+            super().wait_for_timeout(4000)  # a stalled page is slow to answer even a wait
+
+        def evaluate(self, *a):
+            if self.waits:
+                raise AssertionError("the page was asked while waiting")
+            return super().evaluate(*a)
+
+        def title(self):
+            raise AssertionError("the page was asked while waiting")
+
+        def locator(self, selector):
+            if self.waits:
+                raise AssertionError("the page was asked while waiting")
+            return super().locator(selector)
+
+    page = Stalled("https://meine.aok.de/mein/profil", 99, answers=[served_list()])
+    stops(page, "postbox_not_open")
+    assert page.waits == 3 and not page.asked
+
+
+def test_a_tab_that_reaches_the_postfach_and_leaves_for_another_page_is_never_loaded_again():
+    class Leaves(Page):
+        reads = 0
+
+        @property
+        def url(self):
+            Leaves.reads += 1
+            # The Postfach for the first checks, then the profile page.
+            return PAGE_URL if Leaves.reads <= self.stay else "https://meine.aok.de/mein/profil"
+
+        @url.setter
+        def url(self, value):
+            pass
+
+        def reload(self, **kw):
+            self.reloaded_at = getattr(self, "reloaded_at", []) + [self.url]
+            super().reload(**kw)
+
+    for stay in range(1, 12):
+        Leaves.reads, Leaves.stay = 0, stay
+        page = Leaves(answers=[served_list()])
+        try:
+            site.list_documents(page)
+        except site.ListStopped as stop:
+            assert stop.guard in ("postbox_not_open", "postbox_moved", "postbox_not_signed_in",
+                                  "dialog_shown"), stop.guard
+        # Whatever the tab did, a reload is made only at the Postfach.
+        assert set(getattr(page, "reloaded_at", [])) <= {PAGE_URL}, stay
+
+
+def test_the_failure_file_of_a_tab_that_stayed_away_says_the_address_in_counts_as_written(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, "--discover")
+    page = Page("https://meine.aok.de/mein/profil/daten?x=1", answers=[served_list()])
+    monkeypatch.setattr(app, "page", lambda: page)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    report, text = the_failure_file(tmp_path)
+    assert report["extra"]["postbox_not_open"] is True
+    assert report["extra"]["tab_path_segments"] == 3
+    assert report["extra"]["tab_ends_in_inbox"] is False
+    assert "profil" not in text

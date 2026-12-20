@@ -67,6 +67,7 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import datetime
 from typing import List, Optional
 from urllib.parse import parse_qsl, urldefrag, urlsplit
@@ -430,12 +431,6 @@ SIZE_PARAMS = ("size", "pagesize", "limit", "perpage", "per_page", "page_size")
 START_PARAMS = ("page", "pagenumber", "pageindex", "page_number", "offset", "skip", "start",
                 "from")
 SORT_PARAMS = ("sort", "orderby", "order", "direction")
-# Other names for how many entries a page holds. Not taken by name alone, since
-# a name like these could be anything. One is taken only when its value is the
-# page size the answer itself gives, so the answer says what it does.
-SIZE_PROVEN_PARAMS = ("per-page", "page-size", "maxresults", "max_results", "pagelength",
-                      "page_length", "rows", "take", "max", "count", "itemsperpage",
-                      "items_per_page", "entriesperpage", "entries_per_page")
 SORT_VALUE_RE = re.compile(r"[A-Za-z0-9_.,:+ -]{1,40}")
 # How long the tab is watched after it is loaded again, so a page that sends
 # the tab on after a short while is held too.
@@ -655,31 +650,32 @@ def _is_number(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _explained(name: str, value: str, got: dict) -> bool:
-    """Whether one query parameter is positively explained: a page size, a
-    first page or a sort order by its name and the value it may hold, or one
-    of the other names for a page size whose value is the answer's own."""
-    if name in SIZE_PARAMS and value.isdigit() and int(value) > 0:
+def _plain_number(value: str) -> bool:
+    """Whether a value is a short run of the ASCII digits 0 to 9 and nothing
+    else. str.isdigit() also takes a superscript two, which int() refuses."""
+    return value.isascii() and value.isdigit() and len(value) < 10
+
+
+def _explained(name: str, value: str) -> bool:
+    """Whether one query parameter is positively explained, by its name and
+    the value it may hold, as on the first read of this app."""
+    if name in SIZE_PARAMS and _plain_number(value) and int(value) > 0:
         return True
     if name in START_PARAMS and value in ("0", ""):
         return True
-    if name in SORT_PARAMS and SORT_VALUE_RE.fullmatch(value):
-        return True
-    return (name in SIZE_PROVEN_PARAMS and value.isdigit() and len(value) < 10
-            and int(value) > 0 and got.get("size") == int(value))
+    return name in SORT_PARAMS and bool(SORT_VALUE_RE.fullmatch(value))
 
 
-def _query_facts(url: str, boxes=None) -> tuple:
+def _query_facts(url: str) -> tuple:
     """How many of a list call's query parameters this app can positively
     explain, and how many it cannot. Names and values are never kept."""
     try:
         pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
     except ValueError:
         return 0, 1
-    got = _answer_numbers(boxes)
     explained = unexplained = 0
     for key, value in pairs:
-        if _explained(key.lower(), value, got):
+        if _explained(key.lower(), value):
             explained += 1
         else:
             unexplained += 1
@@ -729,7 +725,7 @@ def _value_kind(value: str) -> str:
     """What kind of value a query parameter holds, as a fixed word."""
     if value == "":
         return "empty"
-    if value.isdigit():
+    if value.isascii() and value.isdigit():
         return "number"
     if value.lower() in ("true", "false"):
         return "yes or no"
@@ -761,26 +757,25 @@ def _answer_numbers(boxes) -> dict:
 def _unexplained_names(url: str, boxes=None) -> list:
     """The unexplained query parameters of a list call, as {"entry": its place
     in the fixed list of names counted from 1, or 0 for a name that is not on
-    it, "kind": the kind of its value}, in the order of the call, a name once.
+    it, "kind": the kind of its value}, in the order of the call, one for each
+    time a name is given.
     Never a name off the list and never a value. When the value is a number
     that is the answer's own page size or page number, the entry also says so,
-    with "size" or "page" true, which is proof of what the parameter does that
-    the next fix can rest on."""
+    with "size" or "page" true. That is a fact for the next fix to weigh, and
+    never a reason to take the parameter."""
     try:
         pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
     except ValueError:
         return []
     got = _answer_numbers(boxes)
-    seen = set()
     out = []
     for key, value in pairs:
         name = key.lower()
-        if _explained(name, value, got) or name in seen:
+        if _explained(name, value):
             continue
-        seen.add(name)
         entry = {"entry": NAMED_QUERY_PARAMS.index(name) + 1 if name in NAMED_QUERY_PARAMS else 0,
                  "kind": _value_kind(value)}
-        if value.isdigit() and len(value) < 10:
+        if _plain_number(value):
             for word in ("size", "page"):
                 if word in got and got[word] == int(value):
                     entry[word] = True
@@ -789,10 +784,14 @@ def _unexplained_names(url: str, boxes=None) -> list:
 
 
 def _query_check(url: str, boxes=None) -> None:
-    explained, unexplained = _query_facts(url, boxes)
+    explained, unexplained = _query_facts(url)
     _facts.update(query_params=explained + unexplained, query_unexplained=unexplained)
     if unexplained:
-        named = _unexplained_names(url, boxes)
+        try:
+            named = _unexplained_names(url, boxes)
+        except Exception:
+            # What is said about a parameter never takes the place of the stop.
+            named = []
         # A failure file keeps 20 of a list, so the rest are counted.
         _facts["query_named"] = named[:MAX_NAMED]
         if len(named) > MAX_NAMED:
@@ -838,7 +837,7 @@ def _headers_check(response, shown: int) -> None:
     for name, value in headers.items():
         if name == "accept-ranges" or not any(w in name for w in _PAGING_WORDS):
             continue
-        plain = value.strip().isdigit()
+        plain = value.strip().isascii() and value.strip().isdigit()
         if name == "link" and re.search(r"rel\s*=\s*[\"']?[^,;]*\bnext\b", value, re.I):
             raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
         if name in ("x-total-pages",) and plain and int(value) <= 1:
@@ -1401,6 +1400,9 @@ def _reload(page, guard, before: str) -> list:
         raise _stop("AOK is asking for a code or a check. Answer it yourself in the browser "
                     "window, open the Postfach, then run again.", "challenge_shown")
     guard.expected = before
+    if (page.url or "") != before or not is_postbox(page):
+        # The tab moved since it was checked, so nothing is loaded again.
+        raise _stop(_NOT_OPEN, "postbox_not_open")
     heard = watch_requests(page)
     del heard[:]
     del _HEARD[id(page)][2][:]
@@ -1649,22 +1651,43 @@ def _tab_facts(page) -> None:
         pass
 
 
-def _wait_for_postbox(page) -> bool:
-    """Whether the tab came to the Postfach within a few seconds of its own
-    accord. Only its address is read, and it is never loaded or pressed. Not
-    waited for while a code or a check is asked for."""
+def _url_is_postbox(url: str) -> bool:
+    """Whether an address alone is the Postfach's, with no call to the page."""
     try:
-        if detect_security_challenge(page):
-            return False
-        for _ in range(OPEN_WAIT_MS // OPEN_STEP_MS):
+        parts = urlsplit(url or "")
+        low = (url or "").lower()
+        return (is_safe_url(url or "") and parts.hostname == PAGE_HOST
+                and bool(POSTBOX_PATH_RE.fullmatch(parts.path))
+                and not any(m in low for m in LOGIN_URL_MARKERS))
+    except Exception:
+        return False
+
+
+_clock = time.monotonic
+
+
+def _wait_for_postbox(page) -> bool:
+    """Whether the tab came to the Postfach within OPEN_WAIT_MS of the clock.
+    Only its address, which does not wait for the page, is read in the loop,
+    and the tab is never loaded or pressed. A stalled page ends it as a stop
+    when the time is up, never as a hang."""
+    try:
+        end = _clock() + OPEN_WAIT_MS / 1000.0
+        while _clock() < end:
             page.wait_for_timeout(OPEN_STEP_MS)
-            if looks_signed_out(page) or not is_safe_url(page.url or ""):
+            url = page.url or ""
+            if not is_safe_url(url) or any(m in url.lower() for m in LOGIN_URL_MARKERS):
                 return False
-            if is_postbox(page):
+            if _url_is_postbox(url):
                 return True
     except Exception:
         return False
     return False
+
+
+_NOT_OPEN = ("The AOK window is not on the Postfach. If a run has just ended, AOK's page may "
+             "still be loading, so wait until the Postfach shows in the window, then run "
+             "again. Otherwise open the Postfach yourself first.")
 
 
 def list_documents(page) -> List[dict]:
@@ -1683,15 +1706,16 @@ def list_documents(page) -> List[dict]:
         # is loaded, pressed or moved, and a code or a check that shows is waited
         # for by no one.
         if not _wait_for_postbox(page):
-            raise _stop("The AOK window is not on the Postfach. If a run has just ended, AOK's "
-                        "page may still be loading, so wait until the Postfach shows in the "
-                        "window, then run again. Otherwise open the Postfach yourself first.",
-                        "postbox_not_open")
+            raise _stop(_NOT_OPEN, "postbox_not_open")
         _facts["waited_for_postbox"] = True
     if dialog_shown(page):
         raise _stop("AOK shows a dialog over the Postfach. Answer or close it yourself, "
                     "then run again.", "dialog_shown")
+    # The address the reload is made at is taken from a tab checked as the
+    # Postfach at this moment, and it is checked again just before the reload.
     before = page.url or ""
+    if not is_postbox(page) or (page.url or "") != before:
+        raise _stop(_NOT_OPEN, "postbox_not_open")
     with _Guard(page, before) as guard:
         documents = _read_list(page, guard, before)
         # Asked again before anything is accepted, the tab having been held
