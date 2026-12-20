@@ -993,12 +993,38 @@ def _rows_shown(page) -> bool:
         return True
 
 
-# What a stop says when no document list shows and a dialog does. The page
-# may be the PostBox with a notice over it, an empty PostBox, or another
-# page of comdirect's, and the address of the PostBox is not something the
-# recording settles, so nothing here says which (#259).
-NO_LIST_WORDS = ("No document list is showing, and a notice is on the page. Answer or close "
-                 "the notice yourself, and open the PostBox if it is not open. Then run again.")
+# What a stop says when no document list shows. A tester's failure files
+# (#259) show a run that began on comdirect's page after sign-in, with no
+# document row on it and many dialog elements that are not row panels, and
+# not on the PostBox. comdirect asks for a TAN when the PostBox is opened, not
+# at sign-in, so the person is told to open it and answer that themselves. A
+# notice is named only as a thing to close by hand, since nothing says that
+# one is what stopped the run.
+NO_LIST_WORDS = ("No document list is showing, so the PostBox is probably not open yet. In the "
+                 "comdirect window, open the PostBox yourself and enter the TAN comdirect asks "
+                 "for, then wait until your documents show. If a notice is also on the page, "
+                 "close it yourself. Then run again.")
+NO_ROWS_WORDS = ("No document list is showing, so the PostBox is probably not open yet. In the "
+                 "comdirect window, open the PostBox yourself and enter the TAN comdirect asks "
+                 "for, then wait until your documents show. Then run again.")
+
+# The same stop when the tab is already at the PostBox's address. The page is
+# open then, and it shows no documents, so it is not told to open it again.
+OPEN_NO_LIST_WORDS = ("The PostBox page is open but shows no documents. Check that it has "
+                      "finished loading and that you entered the TAN comdirect asked for. If a "
+                      "notice is also on the page, close it yourself. Then run again.")
+OPEN_NO_ROWS_WORDS = ("The PostBox page is open but shows no documents. Check that it has "
+                      "finished loading and that you entered the TAN comdirect asked for. Then "
+                      "run again.")
+
+
+def _no_list_words(facts: dict, notice: bool) -> str:
+    """What a stop with no document row says, by whether the tab is at the
+    PostBox's address and whether a dialog shows."""
+    at = bool((facts or {}).get("on_postbox_address"))
+    if at:
+        return OPEN_NO_LIST_WORDS if notice else OPEN_NO_ROWS_WORDS
+    return NO_LIST_WORDS if notice else NO_ROWS_WORDS
 
 
 def dialog_block(page):
@@ -1008,7 +1034,8 @@ def dialog_block(page):
     if not dialog_shown(page):
         return None
     if not _rows_shown(page):
-        return ("no_list_with_notice", NO_LIST_WORDS, shape_facts(page))
+        facts = shape_facts(page)
+        return ("no_list_with_notice", _no_list_words(facts, True), facts)
     return ("dialog_shown", "comdirect shows a dialog. Answer or close it yourself.", {})
 
 
@@ -1028,13 +1055,17 @@ _SHAPE_JS = r"""(parts) => {
   const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
     && getComputedStyle(el).visibility !== 'hidden';
   const n = sel => Array.from(document.querySelectorAll(sel)).filter(shown).length;
-  return {href: location.href, tables_shown: n('table'), table_rows_shown: n('tr'),
+  // Only whether the tab is at the PostBox's address, a fixed path and never
+  // a word of the page, so a failure file says which page a run began on.
+  return {href: location.href, on_postbox_address:
+            location.pathname === '/itx/posteingangsuche' ? 1 : 0,
+          tables_shown: n('table'), table_rows_shown: n('tr'),
           row_links_shown: n(parts.link), row_menus_shown: n(parts.menu),
           dialogs_shown: n('[role="dialog"], [role="alertdialog"], dialog[open]')};
 }"""
 
 
-_SHAPE_FACT_KEYS = ("tables_shown", "table_rows_shown", "row_links_shown", "row_menus_shown",
+_SHAPE_FACT_KEYS = ("on_postbox_address", "tables_shown", "table_rows_shown", "row_links_shown", "row_menus_shown",
                     "dialogs_shown")
 
 
@@ -1077,8 +1108,9 @@ def list_documents(page) -> List[dict]:
         # A dialog where no document row shows. That is a notice over the
         # PostBox, an empty one, or another page, and the stop says only
         # what is known.
-        raise ListStopped(NO_LIST_WORDS, guard="no_list_with_notice",
-                          facts=shape_facts(page))
+        facts = shape_facts(page)
+        raise ListStopped(_no_list_words(facts, True), guard="no_list_with_notice",
+                          facts=facts)
     if seen.get("dialog"):
         # Nothing in it is read. A sign-in or a code asked again shows as one.
         raise ListStopped("comdirect shows a dialog over the PostBox. Answer or close it "
@@ -1086,8 +1118,8 @@ def list_documents(page) -> List[dict]:
                           facts=dialog_facts(page))
     rows = seen["rows"]
     if not rows:
-        raise ListStopped("No comdirect PostBox rows were found on the open page.",
-                          guard="no_visible_rows", facts=shape_facts(page))
+        facts = shape_facts(page)
+        raise ListStopped(_no_list_words(facts, False), guard="no_visible_rows", facts=facts)
     if seen["hidden"]:
         # A document row the page does not show may be one the list holds
         # and the person cannot see, so the list is not read without it.
