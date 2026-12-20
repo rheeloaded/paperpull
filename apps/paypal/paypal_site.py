@@ -1634,6 +1634,28 @@ class Listing(list):
         self.on_request = False
 
 
+# A UTC time as the list may give it, to the minute.
+_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:?00)$")
+
+
+def _made_maybe_running(created, last_day: str) -> bool:
+    """Whether a report may have been made before its period's last day
+    ended, in the account's time zone, which the list does not give. The
+    list gives the made day, sometimes with a time, in UTC. The last day
+    ends at the latest at noon UTC the day after (UTC-12), so a report made
+    later than that was made after the period everywhere. Given only a day,
+    one made by the day after the last day may still be from a running
+    period. A made day this app cannot read counts as after, as before."""
+    end = date.fromisoformat(last_day) + timedelta(days=1)
+    plain = _plain(created)
+    timed = _UTC_TIME.match(plain.strip()) if isinstance(plain, str) else None
+    if timed:
+        day = date.fromisoformat(timed.group(1))
+        return (day, int(timed.group(2)), int(timed.group(3))) < (end, 12, 1)
+    made = _days_of(plain)
+    return len(made) == 1 and date.fromisoformat(made[0]) <= end
+
+
 def listing_of(view: Reports) -> Listing:
     """The statements every page of the list read holds, newest first, each
     once. A report of a whole period is kept by its days. Extra reports
@@ -1652,15 +1674,7 @@ def listing_of(view: Reports) -> Listing:
             verdict, period = read_row(row)
             if verdict == READY:
                 if period.start:
-                    # The list gives the made day in UTC. The account's
-                    # time zone can shift it a day either way, so a copy
-                    # made by the day after the last day may be from a
-                    # running period. If all copies were made at least two
-                    # days later, keep one statement.
-                    made = _days_of(_plain(row.get("createdOn")))
-                    if (len(made) == 1
-                            and date.fromisoformat(made[0])
-                            <= date.fromisoformat(period.end) + timedelta(days=1)):
+                    if _made_maybe_running(row.get("createdOn"), period.end):
                         running.add(period)
                 if period in taken:
                     if period.start:

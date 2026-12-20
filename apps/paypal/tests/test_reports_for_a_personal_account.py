@@ -393,8 +393,8 @@ def test_reports_that_may_differ_stop_before_the_table_draws_and_keep_the_saved_
 
 
 @pytest.mark.parametrize("running_first", [True, False])
-@pytest.mark.parametrize("made", ["2031-08-31T23:59:00Z", "2031-09-01T23:59:00Z"],
-                         ids=["last day", "day after"])
+@pytest.mark.parametrize("made", ["2031-08-31T23:59:00Z", "2031-09-01T11:59:00Z", "2031-09-01"],
+                         ids=["last day", "day after before noon UTC", "day after, no time"])
 def test_one_report_made_by_the_day_after_the_period_ends_is_enough_to_stop_the_run(
         tmp_path, monkeypatch, running_first, made):
     running = dict(READY, createdOn=made)
@@ -408,6 +408,33 @@ def test_one_report_made_by_the_day_after_the_period_ends_is_enough_to_stop_the_
         app.cmd_run("all")
 
     assert app.discovery.data == {} and app.stats["failed"] == 1
+
+
+@pytest.mark.parametrize("made, running", [
+    ("2031-08-31", True),
+    ("2031-09-01", True),
+    ("2031-09-02", False),
+    ("2031-09-01T11:59:00Z", True),
+    ("2031-09-01T12:01:00Z", False),
+    ("2031-09-01T18:00:00.000+00:00", False),
+    ({"value": "2031-09-01T19:00:00Z"}, False),
+    ("2031-08-31T23:59:00Z", True),
+    ("unknown", False),
+])
+def test_a_report_counts_as_possibly_running_until_noon_utc_the_day_after(made, running):
+    """The last day ends by noon UTC the day after in every time zone, so a
+    report the list says was made later is a whole period's (the review of
+    the third round). Given only a day, the day after stays uncertain."""
+    assert site._made_maybe_running(made, "2031-08-31") is running
+
+
+@pytest.mark.parametrize("copies", [("2031-09-01T18:00:00Z", "2031-09-01T19:00:00Z"),
+                                    ("2031-09-02", "2031-09-03")])
+def test_whole_period_copies_made_after_it_ended_everywhere_are_one_statement(copies):
+    first = dict(READY, createdOn=copies[0])
+    second = dict(READY, id="r2", createdOn=copies[1])
+    found = site.listing_of(_view(first, second))
+    assert len(found) == 1 and not found.unread
 
 
 def test_two_unsaved_running_reports_must_both_be_saved_by_hand(tmp_path, monkeypatch, capsys):
