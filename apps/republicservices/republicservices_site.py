@@ -290,9 +290,17 @@ BATCH_FOLDER = r"[0-9]{4}_[A-Za-z]_[A-Za-z][0-9]{11}_pdf_images[0-9]{4}"
 # name could be one of credits.
 NEAR_PATH_PREFIX = r"/(?i:pdfs?|invoices?)/20[0-9]{2}/(?:(?i:%s|%s|sept)|0?[1-9]|1[0-2])/" % (
     "|".join(_MONTH_NAMES), "|".join(m[:3] for m in _MONTH_NAMES))
+# A newer address, seen on an account of 2026-12 (#286), has two folders of
+# letters before the year and no batch folder, and its month is two digits.
+# Only these exact folders, in lowercase, are taken. Its file name is the
+# recorded one, holding this invoice's own number, and like the other
+# spellings it is taken only as that file name and the payment service's
+# answer allow (see the press).
+INFOPRO_PATH_PREFIX = r"/invoices/infopro/20[0-9]{2}/(?:0[1-9]|1[0-2])"
 MONTH_PLACE_RE = re.compile(r"/(?i:pdfs?|invoices?)/20[0-9]{2}/")
 PDF_PATH_RE = re.compile(
-    r"(?:" + PDF_PATH_PREFIX + r"[A-Za-z0-9_.-]{1,128}|" + NEAR_PATH_PREFIX + BATCH_FOLDER + r")/"
+    r"(?:" + PDF_PATH_PREFIX + r"[A-Za-z0-9_.-]{1,128}|" + NEAR_PATH_PREFIX + BATCH_FOLDER + r"|"
+    + INFOPRO_PATH_PREFIX + r")/"
     r"(?P<name>[0-9]{12}_(?P<number>[0-9]{13})_[0-9]{8}\.pdf)")
 VOUCHED_PDF_PATH_RE = re.compile(
     r"/(?:(?!\.{1,2}/)[A-Za-z0-9_.-]+/){0,4}[A-Za-z0-9_.-]+\.pdf")

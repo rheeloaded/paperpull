@@ -48,6 +48,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   that overlap get their own names. What a German statement's own text prints
   for its days has not been seen, so the check of a saved file against its
   period has been tested with the American form only.
+- **Republic Services accepts the invoice PDF address of an infopro folder
+  (#286, thanks @crazyhorse90210).** An account's invoice PDF opened at an
+  address with the folders invoices and infopro before the year and a month
+  of two digits, and the run stopped. Exactly that form is now accepted, on
+  the same PDF host and with the same file name as before, which must hold
+  this invoice's own number. Like the other spellings of the address, it is
+  taken by its file name only when no payment answer was heard at all after
+  the whole wait, and a payment answer that does not vouch for the invoice
+  still stops it. A run that saw no payment request at all takes it this way.
 - **A Scalable Capital trade confirmation that cannot be had now says how, in
   the failure file (#170, thanks @MelleD).** On a real account the first
   document of Try the newest few first was not taken, and the failure file
