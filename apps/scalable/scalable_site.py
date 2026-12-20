@@ -882,6 +882,9 @@ def _ask_file(page, url: str, wait_ms: int = 0, onward: Callable[[], str] = lamb
     if named:
         return _ask_file(page, named, wait_ms)
     if r.get("redirected") or r.get("status") in (401, 403):
+        # What was answered, for a failure file's counts, which a caller that
+        # only weighs the refusal does not look at.
+        _heard["refused_answer"] = r
         raise SessionExpired("Scalable Capital answered %s" % r.get("status"),
                              bool(r.get("redirected")))
     return r
@@ -1237,7 +1240,7 @@ def trade_counts() -> dict:
     and the folders of one address, for the run's output and a failure file. In parts, since a
     failure file takes twenty names at a level."""
     tally = _tally()
-    parts = {"list": {}, "details": {}, "files": {}, "headers": {}}
+    parts = {"list": {}, "details": {}, "files": {}, "answers": {}, "headers": {}}
     for key in sorted(tally):
         part, _, name = key.partition(".")
         if part in parts and name:
@@ -1962,6 +1965,7 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         raise FilesTooMany(TOO_MANY)
     _count("files.asked")
     sent_on, named, asked = [], [], [url]
+    seen = {}       # what the tab saw of the file's own response, for the counts only
 
     def onward():
         """The address to ask after a redirect, when it is the same
@@ -1977,6 +1981,9 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
         """Where a redirect points, as one word, and its address when it is
         this document's under the download path too."""
         try:
+            if r.url == asked[-1] and isinstance(r.status, int):
+                seen["status"] = r.status
+                seen["ct"] = (r.headers or {}).get("content-type", "")
             if 300 <= r.status < 400 and r.url == asked[-1]:
                 onward = redirects.leads_to(r.url, r.headers)
                 ids = [parse_qs(urlsplit(u).query, keep_blank_values=True).get("id") for u in (url, onward)]
@@ -1999,12 +2006,15 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
             _count("files.redirected_to_" + (sent_on[0] if sent_on else "unknown"))
         else:
             _count("files.refused")
+        _count_answer(_as_seen(_heard.pop("refused_answer", None), seen))
         refused.list_again(lambda: _hear_again(page), SessionExpired, NotHeardAgain,
                            stops=(NotThere, TooMany))
         log.info("a document was refused while the transactions still read")
         return Fetched(REFUSED)
     except Exception as e:
         log.info("a document could not be asked for: %s", type(e).__name__)
+        _count("files.failed")
+        _count("answers.error_" + _error_word(e))
         return Fetched(FAILED)
     finally:
         try:
@@ -2013,13 +2023,83 @@ def trade_document_bytes(page, *, transaction_id: str, document_id: str, account
             pass
     if r.get("status") == 429:
         _count("files.too_many_requests")
+        _count_answer(_as_seen(r, seen))
         raise FilesTooMany(TOO_MANY)
     if r.get("timeout"):
         _count("files.timeout")
     got = _pdf_of(r, found["days"], None)
     _count("files." + ("pdf" if got.outcome == SAVED else got.outcome))
+    if got.outcome in (FAILED, NOT_A_PDF):
+        _count_answer(_as_seen(r, seen))
     got.isin = found["isin"]
     return got
+
+
+def _as_seen(answer, seen: dict):
+    """An answer as the page's own request gave it, with the status and the
+    content type the tab's listener saw for the file's response where the
+    request gave none, as for a redirect it was told not to follow and for a
+    body that never ended. Only their counted words are ever kept."""
+    if not isinstance(answer, dict) or not seen:
+        return answer
+    out = dict(answer)
+    if not out.get("status"):
+        out["status"] = seen.get("status", 0)
+    if not out.get("ct"):
+        out["ct"] = seen.get("ct", "")
+    return out
+
+
+def _error_word(e: BaseException) -> str:
+    """What kind of error stopped a file's question, as one of this file's
+    words and never its class name or its message."""
+    names = {c.__name__ for c in type(e).__mro__}
+    return ("timeout" if "TimeoutError" in names
+            else "closed" if any("Closed" in n for n in names)
+            else "network" if "OSError" in names
+            else "value" if names & {"ValueError", "TypeError", "KeyError"}
+            else "other")
+
+
+def _type_word(content_type) -> str:
+    """A content type as one known word, never the header's own text."""
+    t = str(content_type or "").split(";")[0].strip().lower()
+    return ("none" if not t else "pdf" if t == "application/pdf"
+            else "json" if t == "application/json" or t.endswith("+json")
+            else "html" if t in ("text/html", "application/xhtml+xml")
+            else "other")
+
+
+def _count_answer(r) -> None:
+    """What a file's answer that gave no PDF looked like, as counts of fixed
+    words: its status as a number, its content type as a known word, and
+    whether its body was empty or could not be decoded. Never an address,
+    an id, a header's value or any text of the body. They are counted apart
+    from the files' own, since a failure file takes twenty names at a level."""
+    if not isinstance(r, dict):
+        return
+    status = r.get("status")
+    # A number is a value here, since a failure file's names lose their digits.
+    _tally()["answers.last_status"] = (
+        status if isinstance(status, int) and not isinstance(status, bool) and 0 <= status <= 599
+        else 0)
+    _count("answers.type_" + _type_word(r.get("ct")))
+    b64 = r.get("b64")
+    if status == 200 and not r.get("timeout"):
+        if not b64:
+            _count("answers.body_empty")
+        elif not isinstance(b64, str) or not _decodes(b64):
+            _count("answers.body_invalid")
+
+
+def _decodes(b64: str) -> bool:
+    try:
+        intake.decode(b64, validate=True)
+    except intake.TooLarge:
+        return True
+    except ValueError:
+        return False
+    return True
 
 
 _ISIN_RE = re.compile(r"\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b")

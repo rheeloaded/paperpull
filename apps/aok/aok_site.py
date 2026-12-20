@@ -693,9 +693,67 @@ def _known_keys(boxes) -> None:
                     "and types only.", "list_keys_unknown")
 
 
+# Names a list call's query may hold that this app does not explain. A failure
+# file says which one it was only by its place in this list, counted from 1
+# (a file keeps a word off its own list as a row of letters), with the kind of
+# its value and never the value. Any other name is only counted.
+NAMED_QUERY_PARAMS = (
+    "filter", "filters", "type", "types", "entrytype", "entry_type", "status", "read", "unread",
+    "readstate", "read_state", "archived", "deleted", "folder", "box", "mailbox", "category",
+    "search", "query", "q", "lang", "language", "locale", "year", "from", "to", "fromdate",
+    "todate", "startdate", "enddate", "since", "until", "before", "after", "cursor", "token",
+    "include", "expand", "fields", "sortby", "sort_by", "sortdirection", "sort_direction",
+    "sort", "order", "orderby", "direction", "page", "pagenumber", "page_number", "pageindex",
+    "size", "pagesize", "page_size", "limit", "offset", "tenant", "insurer", "insured", "person")
+
+
+def _value_kind(value: str) -> str:
+    """What kind of value a query parameter holds, as a fixed word."""
+    if value == "":
+        return "empty"
+    if value.isdigit():
+        return "number"
+    if value.lower() in ("true", "false"):
+        return "yes or no"
+    if UUID_RE.fullmatch(value):
+        return "id code"
+    if re.fullmatch(r"[A-Za-z_.,:+-]{1,40}", value):
+        return "word"
+    return "other"
+
+
+MAX_NAMED = 20
+
+
+def _unexplained_names(url: str) -> dict:
+    """The unexplained query parameters of a list call that are on the fixed
+    list of names, as {"entry": its place in the list from 1, "kind": the kind
+    of its value}, one for each name, in the order of the call."""
+    try:
+        pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+    except ValueError:
+        return []
+    named = {}
+    for key, value in pairs:
+        name = key.lower()
+        explained = ((name in SIZE_PARAMS and value.isdigit() and int(value) > 0)
+                     or (name in START_PARAMS and value in ("0", ""))
+                     or (name in SORT_PARAMS and SORT_VALUE_RE.fullmatch(value)))
+        if not explained and name in NAMED_QUERY_PARAMS:
+            named.setdefault(name, _value_kind(value))
+    return [{"entry": NAMED_QUERY_PARAMS.index(name) + 1, "kind": kind}
+            for name, kind in named.items()]
+
+
 def _query_check(url: str) -> None:
     explained, unexplained = _query_facts(url)
     _facts.update(query_params=explained + unexplained, query_unexplained=unexplained)
+    if unexplained:
+        named = _unexplained_names(url)
+        # A failure file keeps 20 of a list, so the rest are counted.
+        _facts["query_named"] = named[:MAX_NAMED]
+        if len(named) > MAX_NAMED:
+            _facts["query_named_left_out"] = len(named) - MAX_NAMED
     if unexplained:
         raise _stop("AOK's list was asked for with a parameter this app cannot explain.",
                     "list_query_unknown")
@@ -1169,6 +1227,7 @@ class _Guard:
         self.expected = expected
         self._session, self._main = None, ""
         self._waiting = False       # the one load was let out and is not answered
+        self.main_status = None     # the status the one load was answered with
 
     def _answered(self, event) -> None:
         """One document the tab was answered with, held by the browser until
@@ -1176,6 +1235,7 @@ class _Guard:
         held, redirected = {"requestId": event["requestId"]}, False
         if event.get("frameId") == self._main:
             self._waiting = False
+            self.main_status = event.get("responseStatusCode")
             if event.get("responseErrorReason"):
                 if not self.stopped:        # not one this guard aborted itself
                     self.stopped.append("reload_refused")
@@ -1319,13 +1379,83 @@ def _reload(page, guard, before: str) -> list:
             # still waiting and the shape of what has answered.
             _facts["list_calls_pending"] = list_calls_pending(page)
             _remember_finished(page, heard)
+            # The page's own load was answered before the rest did not settle,
+            # which is worth knowing when it stops here. When it was not, the
+            # tab may still show the page from before, so nothing of it is
+            # counted as the result of the reload.
+            _facts["reload_answer"] = {_answer_word(guard.main_status): True}
+            if _new_document(guard.main_status) and not heard:
+                _facts["after_reload"] = _after_reload(page)
             raise _stop("The AOK postbox did not settle after it was loaded again.",
                         "network_not_idle") from None
+    _facts["reload_answer"] = {_answer_word(guard.main_status): True}
     guard.confirm(before)
     if list_calls_pending(page):
         _remember_finished(page, heard)
     _no_list_pending(page)
     return list(heard)
+
+
+def _new_document(status) -> bool:
+    """Whether the reload's own answer brought a new document, which is when
+    what the tab holds is the page the reload gave. An answer without one, a
+    204 or an error, leaves the page from before in the tab."""
+    return (isinstance(status, int) and not isinstance(status, bool)
+            and ((200 <= status < 300 and status != 204) or 300 <= status < 400))
+
+
+def _answer_word(status) -> str:
+    """The kind of answer the page's own load had, as a fixed word."""
+    if not isinstance(status, int) or isinstance(status, bool):
+        return "not_seen"
+    if 200 <= status < 300:
+        return "ok"
+    if 300 <= status < 400:
+        return "redirect"
+    if 400 <= status < 500:
+        return "client_error"
+    return "site_error" if 500 <= status < 600 else "other"
+
+
+# What the page holds after it was loaded again, as counts only, for a run
+# that heard no list call. Nothing of its words is read.
+_AFTER_RELOAD_JS = r"""() => ({
+  script: document.scripts.length,
+  script_with_an_address: document.querySelectorAll('script[src]').length,
+  style_links: document.querySelectorAll('link[rel~="stylesheet"]').length,
+  images: document.images.length,
+  headings: document.querySelectorAll('h1, h2, h3').length,
+  forms: document.forms.length,
+  frames: document.querySelectorAll('iframe, frame').length,
+  body_children: document.body ? document.body.children.length : 0,
+  title_has_words: !!(document.title || '').trim(),
+  noscript_notice: !!document.querySelector('noscript')
+})"""
+
+
+_AFTER_RELOAD_KEYS = ("script", "script_with_an_address", "style_links", "images", "headings",
+                      "forms", "frames", "body_children", "title_has_words", "noscript_notice")
+
+
+def _after_reload(page) -> dict:
+    """Counts of what the tab holds after the reload, and whether a dialog
+    shows. Empty values where the page cannot say."""
+    out = {}
+    try:
+        out["dialog_shown"] = bool(is_safe_url(page.url or "") and page.evaluate(_DIALOG_JS))
+    except Exception:
+        # Not read, which is not the same as a dialog showing.
+        out["page_not_readable"] = True
+    try:
+        got = page.evaluate(_AFTER_RELOAD_JS)
+        if isinstance(got, dict) and is_safe_url(page.url or ""):
+            for key in _AFTER_RELOAD_KEYS:
+                value = got.get(key)
+                if isinstance(value, (bool, int)):
+                    out[key] = value
+    except Exception:
+        pass
+    return out
 
 
 def _remember_finished(page, heard) -> None:
@@ -1441,6 +1571,7 @@ def shape_facts() -> dict:
                      "list_entry_counts",
                      "list_entry_types", "query_params", "query_unexplained", "entries",
                      "unread_mark_unclear", "list_values_not_understood", "list_status",
+                     "query_named", "query_named_left_out", "reload_answer", "after_reload",
                      "list_calls_pending", "entries_need_own_page", "read_values_unknown",
                      "entries_with_other_attachment_keys", "attachments_with_own_address",
                      "entries_only_own_address",
@@ -1485,6 +1616,10 @@ def _read_list(page, guard, before: str) -> List[dict]:
     _facts["list_answers"] = len(answers)
     _read_at["list_url"] = answers[-1].url or "" if answers else ""
     if not answers:
+        # Heard nothing, so what the page holds is counted, which says whether
+        # it is the postbox that drew no list or another page at its address.
+        if _new_document(guard.main_status):
+            _facts["after_reload"] = _after_reload(page)
         raise _stop("The AOK Postfach made no list call this app knows.", "list_not_found")
     # A refusal is told first, whatever else answered, since signing in again is
     # what helps then. It always stops, so the order of the bodies is theirs.

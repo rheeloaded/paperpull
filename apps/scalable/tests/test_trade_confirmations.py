@@ -912,6 +912,129 @@ def test_a_question_or_a_file_that_never_ends_is_unread_after_its_deadline(home,
     assert json.loads(home.failure())["extra"]["files"]["timeout"] == 1
 
 
+ANSWER_KEYS = ("last_status", "type_", "body_", "error_")
+
+
+def answers_of(home) -> dict:
+    """The failure file as it was written and read back, and its answers."""
+    report = json.loads(home.failure())
+    return {k: v for k, v in report["extra"]["answers"].items()}
+
+
+def no_private_in(home, *words):
+    text = home.failure().lower()
+    for word in ("secret", "example.test", "d-0007", "t-0007") + words:
+        assert word not in text, word
+
+
+@pytest.mark.parametrize("answer, counted", [
+    ((404, "application/json", '{"url": "https://example.test/secret-id"}', {}),
+     {"last_status": 404, "type_json": 1}),
+    ((500, "text/html; charset=utf-8", "<html>secret-body</html>", {}),
+     {"last_status": 500, "type_html": 1}),
+    ((410, "", "", {}), {"last_status": 410, "type_none": 1}),
+    ((200, "application/octet-stream", "", {}),
+     {"last_status": 200, "type_other": 1, "body_empty": 1}),
+    ((200, "application/json", '{"signed": "secret-body"}', {}),
+     {"last_status": 200, "type_json": 1}),
+    # A refusal while the list still reads, and a redirect.
+    ((403, "text/html", "secret-body", {}), {"last_status": 403, "type_html": 1}),
+    ((401, "application/json", "secret-body", {}), {"last_status": 401, "type_json": 1}),
+])
+def test_a_file_that_failed_says_how_in_fixed_words_and_never_what_it_held(home, answer, counted):
+    home.box.files["D-0007"] = answer
+    home.show()
+    code, said = home.run_all()
+    assert home.filed() == [d for d in ALL if d != "D-0007"]
+    assert answers_of(home) == counted
+    no_private_in(home)
+
+
+def test_a_file_answered_with_slow_down_says_its_status_and_kind(home):
+    home.box.files["D-0066"] = (429, "text/html", "secret-body", {})
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    assert answers_of(home) == {"last_status": 429, "type_html": 1}
+    assert json.loads(home.failure())["extra"]["files"]["too_many_requests"] == 1
+    no_private_in(home)
+
+
+def test_a_file_that_failed_and_then_a_slow_down_that_stopped_the_run_leave_the_one_file_of_the_first(home):
+    """One file per run. The first failure wrote it, so a stop that follows
+    leaves it as it is, with the answers it had counted by then."""
+    home.box.files["D-0007"] = (404, "application/json", "secret-body", {})
+    home.box.files["D-0066"] = (429, "text/html", "secret-body", {})
+    home.show()
+    stop, said = home.stops("--all", "--yes")
+    asked = home.box.downloads()
+    assert asked.index("D-0007") < asked.index("D-0066") and asked[-1] == "D-0066"
+    assert len(home.failure_files()) == 1
+    assert json.loads(home.failure())["extra"]["answers"] == {"last_status": 404, "type_json": 1}
+    no_private_in(home)
+
+
+def test_a_file_whose_body_never_ends_says_what_the_tab_saw_of_its_answer(home, monkeypatch):
+    home.show()
+    real = site._ask_file
+
+    def stalled(page, url, *a, **k):
+        real(page, url, *a, **k)        # the tab sees the 200 and its type
+        return {"status": 0, "timeout": True, "redirected": False, "ct": "", "b64": ""}
+    monkeypatch.setattr(site, "_ask_file", stalled)
+    code, said = home.run_all()
+    assert answers_of(home) == {"last_status": 200, "type_pdf": 1}
+    assert json.loads(home.failure())["extra"]["files"]["timeout"] >= 1
+    no_private_in(home)
+
+
+def test_a_redirect_not_followed_says_the_status_and_type_the_tab_saw_as_written(tmp_path):
+    """The page's own request gets no status and no type from a redirect it
+    was told not to follow, and the tab's listener saw both."""
+    import glob
+    from paperpull_core import failure
+    site._heard.pop("tally", None)
+    opaque = {"status": 0, "redirected": True, "ct": "", "b64": ""}
+    site._count_answer(site._as_seen(opaque, {"status": 302, "ct": "text/html; charset=utf-8"}))
+    failure.write_failure(str(tmp_path), "run", "take the document", "refused",
+                          provider="Scalable Capital", extra=site.trade_counts(),
+                          say=lambda *a: None)
+    (path,) = glob.glob(str(tmp_path / "*.json"))
+    text = open(path, encoding="utf-8").read()
+    assert json.loads(text)["extra"]["answers"] == {"last_status": 302, "type_html": 1}
+    assert "charset" not in text
+
+
+def test_a_file_whose_body_cannot_be_decoded_says_so_in_a_word_of_ours(home, monkeypatch):
+    home.show()
+    real = site._ask_file
+
+    def broken(page, url, *a, **k):
+        got = real(page, url, *a, **k)
+        return dict(got, b64="!") if "D-0007" in url else got
+    monkeypatch.setattr(site, "_ask_file", broken)
+    code, said = home.run_all()
+    assert answers_of(home) == {"last_status": 200, "type_pdf": 1, "body_invalid": 1}
+    no_private_in(home)
+
+
+@pytest.mark.parametrize("error, word", [
+    (ValueError("secret-body at https://example.test/x?id=D-0007"), "value"),
+    (TimeoutError("secret-body"), "timeout"),
+    (ConnectionResetError("secret-body"), "network"),
+    (LookupError("secret-body"), "other")])
+def test_a_file_whose_fetch_throws_names_a_kind_of_error_of_ours_only(home, monkeypatch, error, word):
+    home.show()
+
+    def throws(*a, **k):
+        raise error
+    monkeypatch.setattr(site, "_ask_file", throws)
+    code, said = home.run_all()
+    report = json.loads(home.failure())["extra"]
+    assert report["files"]["failed"] >= 1 and report["answers"]["error_" + word] >= 1
+    assert all(k.startswith("error_") for k in report["answers"])
+    no_private_in(home, type(error).__name__.lower())
+
+
 # -- a day that changes ---------------------------------------------------------------
 
 def test_a_document_not_saved_yet_takes_its_transactions_new_day(home):
