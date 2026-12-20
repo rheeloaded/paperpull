@@ -381,7 +381,7 @@ def test_reports_that_may_differ_stop_before_the_table_draws_and_keep_the_saved_
 
     said = " ".join(capsys.readouterr().out.split())
     assert "may have been made while the period was still running" in said
-    assert "Save each of them by hand" in said
+    assert "Save each of them manually" in said
     assert app.stats["failed"] == 1
     assert app._already_done(doc)
     assert [p.read_bytes() for p in paths] == before
@@ -446,7 +446,7 @@ def test_two_unsaved_running_reports_must_both_be_saved_by_hand(tmp_path, monkey
         app.cmd_discover()
 
     said = " ".join(capsys.readouterr().out.split())
-    assert "Save each of them by hand from PayPal's statements page" in said
+    assert "Save each of them manually from PayPal's statements page" in said
     assert "this app takes" not in said
     assert app.discovery.data == {}
 
@@ -1031,7 +1031,7 @@ def test_the_download_recheck_stops_for_running_reports_and_says_what_the_failur
         app.cmd_run("all")
 
     said = " ".join(capsys.readouterr().out.split())
-    assert "Save each of them by hand" in said
+    assert "Save each of them manually" in said
     promised = "the file this run writes says what kind of value it was" in said.lower()
     assert promised == (not earlier_failure)
     failure = _file(tmp_path, "failure-all-*.json")

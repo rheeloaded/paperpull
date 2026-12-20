@@ -635,7 +635,7 @@ class App:
             if repeated:
                 print("    Some ready PDF reports cover the same dates, and at least one")
                 print("    may have been made while the period was still running. Save each")
-                print("    of them by hand from PayPal's statements page. Keep any copies")
+                print("    of them manually from PayPal's statements page. Keep any copies")
                 print("    you already saved.")
         if not found.whole:
             if getattr(found.view, "more", None) is True:
