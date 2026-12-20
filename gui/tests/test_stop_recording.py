@@ -20,9 +20,10 @@ const get = id => {
   return nodes.get(id);
 };
 let timeout;
+const realTimeout = globalThis.setTimeout;
 const requests = [];
 const context = {
-  reply, assert, requests, AbortController, Response,
+  reply, assert, requests, AbortController, Response, realTimeout,
   window: {addEventListener() {}},
   document: {addEventListener() {}, getElementById: get, querySelectorAll: () => []},
   setTimeout(fn) { timeout = fn; return 1; },
@@ -58,8 +59,13 @@ const check = `
     renderRun();
     assert.match($('r-body').innerHTML, /id="stoprec-status" role="status"/);
     if (reply === 'no id') {
+      // The press made before the id came is still sent once it comes.
       recordingStarted('0123456789abcdef');
-      assert.equal(requests.length, 0, 'the earlier press has timed out');
+      await new Promise(resolve => realTimeout(resolve, 0));
+      assert.equal(requests.length, 1, 'the earlier press is sent when the id comes');
+      expire();
+      assert.equal($('stoprec').disabled, true, 'a confirmed Stop waits for the run to end');
+      return;
     }
     await stopRecording();
     expire();

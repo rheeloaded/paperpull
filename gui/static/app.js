@@ -1061,8 +1061,7 @@ function stopRun() {
   recordingApp = null;
   finishRun('stopped');
 }
-async function stopRecording() {
-  if (!recordingApp || recordingStop) return;
+function beginRecordingStop() {
   const stop = {controller: new AbortController()};
   recordingStop = stop;
   recordingStopFailed = false;
@@ -1071,12 +1070,19 @@ async function stopRecording() {
     stop.controller.abort();
     retryRecordingStop(stop);
   }, 10000);
+  return stop;
+}
+async function stopRecording() {
+  if (!recordingApp || recordingStop) return;
+  const stop = beginRecordingStop();
+  // A press before the id has come is kept until it comes, even after the
+  // button is back, so a slow start is still stopped once it is known.
   if (!recordingRun) { stopHeld = true; return; }
   await sendStop(stop);
 }
 function recordingStarted(run) {
   recordingRun = run;
-  if (stopHeld && recordingRun) sendStop(recordingStop);
+  if (stopHeld && recordingRun && recordingApp) sendStop(recordingStop || beginRecordingStop());
 }
 async function sendStop(stop) {
   stopHeld = false;
@@ -1095,7 +1101,7 @@ function retryRecordingStop(stop) {
   if (!recordingApp || recordingStop !== stop) return;
   clearTimeout(stop.timer);
   recordingStop = null;
-  stopHeld = false;
+  if (recordingRun) stopHeld = false;
   recordingStopFailed = true;
   paintRecordingStop();
 }
