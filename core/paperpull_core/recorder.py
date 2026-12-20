@@ -2055,10 +2055,11 @@ def _wait_for_stop(page, stop_file, say) -> None:
     ValueError rather than EOFError, which a live run found, so both are
     caught.
 
-    The file is removed only here, once it has ended the wait, and it is
-    this recording's own (stop_file_for), so a Stop pressed while this one
-    starts stays until it is read, and nothing meant for another recording
-    is ever removed."""
+    The file is removed here, once it has ended the wait, and it is this
+    recording's own (stop_file_for), so nothing meant for another recording
+    is ever removed. A panel recording's file is removed nowhere else, so a
+    Stop pressed while it starts stays until it is read. A terminal one
+    also clears a plain file left by an interrupted run before it starts."""
     import threading
     say("")
     done = threading.Event()
@@ -2153,6 +2154,14 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
             " word, like Bill or May. Look for one when you read the file.")
         say("")
     stop_file = stop_file_for(diagnostics_dir)
+    if stop_file.name == STOP_FILE:
+        # A recording with no id was started from a terminal, where no
+        # panel Stop can be waiting for it, so a plain file here is one an
+        # interrupted run left. A panel recording's file is left alone.
+        try:
+            stop_file.unlink()
+        except OSError:
+            pass
     # An app's own watch over the page's answers reads none of them meanwhile.
     api_census.pause(True)
     try:

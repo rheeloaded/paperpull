@@ -1469,6 +1469,29 @@ def test_a_terminal_recording_removes_its_stop_so_the_next_is_not_ended_at_once(
     assert _record(tmp_path, monkeypatch, _TickingPage({4: _press(stop)})) == 4
 
 
+def test_a_terminal_recording_clears_a_stop_left_by_an_interrupted_run(tmp_path, monkeypatch):
+    """A run that was interrupted can leave the plain file behind. A
+    terminal recording has no panel Stop to lose, so it clears that file
+    before it starts and waits for its own Stop, which still counts when it
+    comes during start()."""
+    monkeypatch.delenv(recorder.RECORDING_ENV, raising=False)
+    stop = tmp_path / ".stop-recording"
+    _press(stop)()
+    assert _record(tmp_path, monkeypatch, _TickingPage({3: _press(stop)})) == 3
+    assert not stop.exists()
+    _press(stop)()
+    assert _record(tmp_path, monkeypatch, _TickingPage(), during_start=_press(stop)) == 0
+    assert not stop.exists()
+
+
+def test_a_panel_recording_leaves_a_plain_stop_alone(tmp_path, monkeypatch):
+    plain = tmp_path / ".stop-recording"
+    _press(plain)()
+    stop = tmp_path / _panel_run(monkeypatch)
+    assert _record(tmp_path, monkeypatch, _TickingPage({2: _press(stop)})) == 2
+    assert plain.exists()
+
+
 def test_a_panel_stop_does_not_end_a_terminal_recording(tmp_path, monkeypatch):
     monkeypatch.delenv(recorder.RECORDING_ENV, raising=False)
     panel = tmp_path / ".stop-recording-00000000000000b2"
