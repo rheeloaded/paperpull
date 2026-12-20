@@ -8,6 +8,7 @@ import base64
 import io
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -33,7 +34,6 @@ const LATE = %(late)s;
 const SLOW = %(slow)s;
 const TWICE = %(twice)s;
 const TWICE_ROW = %(twice_row)s;
-const STRAY_AT = %(stray_at)s;
 window.delivered = [];
 window.opens = 0;
 window.askAgain = false;
@@ -75,8 +75,6 @@ function append(title, date, i) {
   document.querySelector('#rows').append(row);
 }
 ROWS.forEach(([title, date], i) => append(title, date, i));
-// A download from before this run, still on its way when the page is read.
-if (STRAY_AT) setTimeout(() => deliver(1), STRAY_AT);
 </script>
 """
 
@@ -109,15 +107,14 @@ def bank():
                 pytest.skip("Playwright Chromium is not installed")
             raise
 
-        def make(rows=THREE, held="none", late=0, slow=0, twice=0, twice_row=0, stray_at=0):
+        def make(rows=THREE, held="none", late=0, slow=0, twice=0, twice_row=0):
             state = {"rows": rows}
 
             def body():
                 return PAGE % {"pdfs": json.dumps([base64.b64encode(p).decode() for p in PDFS]),
                                "rows": json.dumps(state["rows"]), "prompt": PROMPT,
                                "held": held, "late": late, "slow": slow,
-                               "twice": twice, "twice_row": twice_row,
-                               "stray_at": stray_at}
+                               "twice": twice, "twice_row": twice_row}
             page = browser.new_page(accept_downloads=True)
             page.route("**/*", lambda route: route.fulfill(
                 content_type="text/html; charset=utf-8", body=body()))
@@ -161,6 +158,43 @@ def _set_aside(tmp_path):
 def _completed(tmp_path):
     progress = json.loads((tmp_path / "out" / "progress.json").read_text(encoding="utf-8"))
     return sorted(r["date"] for r in progress.values() if r.get("state") == "Completed")
+
+
+# Seconds into the app's listening at which the stray is sent, inside the
+# window these tests give it (conftest.WINDOW, 3). A run that listens for
+# less than this has stopped listening by then.
+STRAY_AFTER = 2.0
+
+
+def _stray_while_listening(monkeypatch, phase):
+    run_phase = getattr(hanseatic_docs.App, phase)
+    listen = site.Catcher.listen
+    sent = False
+
+    def with_stray(catcher, seconds, until=None):
+        wait = catcher.page.wait_for_timeout
+        began = time.monotonic()
+
+        def send_on_poll(ms):
+            nonlocal sent
+            # Late in the app's own window, so a window cut short misses it,
+            # and on a poll of the app's, so a slow machine does not.
+            if not sent and time.monotonic() - began >= STRAY_AFTER:
+                sent = True
+                catcher.page.evaluate("deliver(1)")
+            return wait(ms)
+
+        # The app's own listen hears the download it starts.
+        with monkeypatch.context() as during:
+            during.setattr(catcher.page, "wait_for_timeout", send_on_poll)
+            return listen(catcher, seconds, until=until)
+
+    def in_phase(app, *args):
+        with monkeypatch.context() as during:
+            during.setattr(site.Catcher, "listen", with_stray)
+            return run_phase(app, *args)
+
+    monkeypatch.setattr(hanseatic_docs.App, phase, in_phase)
 
 
 @pytest.mark.parametrize("late,slow", [(800, 0), (2000, 1500)])
@@ -217,10 +251,11 @@ def test_a_late_second_download_taken_for_the_next_document_is_refused(
 
 def test_a_download_after_the_last_save_sets_that_file_aside(
         bank, tmp_path, monkeypatch, capsys):
-    """One row. A download of a document never saved (C's file) arrives
+    """One row. A download of a document never saved arrives
     after A's save with no open waiting, so A's file may hold another
     document. It is set aside in Manual Review and not counted complete."""
-    page, _ = bank(rows=[THREE[0]], stray_at=7000)
+    page, _ = bank(rows=[THREE[0]])
+    _stray_while_listening(monkeypatch, "_after_last_open")
     result = _run(page, tmp_path, monkeypatch, "--all", "--yes")
     assert result == 1
     assert not _each_file_holds_its_own_pdf(tmp_path)
@@ -262,7 +297,8 @@ def test_a_download_on_its_way_before_the_first_open_stops_the_run(
         bank, tmp_path, monkeypatch, capsys):
     """A download from before this run lands while the run listens before
     its first open. Nothing is opened or saved."""
-    page, _ = bank(stray_at=1000)
+    page, _ = bank()
+    _stray_while_listening(monkeypatch, "_catcher")
     result = _run(page, tmp_path, monkeypatch, "--all", "--yes")
     assert result != 0
     assert page.evaluate("window.opens") == 0
