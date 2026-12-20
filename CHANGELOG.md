@@ -35,6 +35,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   failure file still says which of Strike's own column names each of its
   cells is, by its place in the app's own list, now also when the first cell
   is Transaction ID. It never writes a cell's text.
+- **PayPal reads a German business account's statement rows (#284, thanks
+  @OberstK).** The four rows of a German account could not be read, since
+  their days are written day first with a two digit year, such as 01.10.26 -
+  31.10.26. They are read day first, always, so 03.04.26 is the 3rd of April.
+  A date and time run together, as 08.12.202622:41:32 is, is never cut into a
+  two digit year. A period still running, written Bis 20:29, is taken as the
+  American Until 5:59 PM is, by its days, and a statement for a period that
+  is not a whole month is saved as a custom statement. Each row is found by
+  its days in the table, and a row's Herunterladen control is pressed as
+  Download is, and no other control is. The statements of the two October rows
+  that overlap get their own names. What a German statement's own text prints
+  for its days has not been seen, so the check of a saved file against its
+  period has been tested with the American form only.
 - **A Scalable Capital trade confirmation that cannot be had now says how, in
   the failure file (#170, thanks @MelleD).** On a real account the first
   document of Try the newest few first was not taken, and the failure file

@@ -159,7 +159,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"learn\s+more|dismiss)", re.I)
 
 SAFE_DOC_CONTROL_RE = re.compile(
-    r"(download|view|open|print|\bpdf\b|statement|document|all\s+transactions|"
+    r"(download|herunterladen|view|open|print|\bpdf\b|statement|document|all\s+transactions|"
     r"tax\s+(form|document)|1099|history|"
     r"see\s+(more|all|older)|show\s+(more|all|older)|load\s+more)", re.I)
 
@@ -876,7 +876,9 @@ NEXT_PAGE_SELECTOR = ("table tfoot button, table tfoot a, table tfoot [role='but
 
 # A control that downloads one statement, matched whole. The tester's said
 # Download.
-DOWNLOAD_LABEL_RE = re.compile(r"^download(?:\s+(?:pdf|statement|report|file))?$", re.I)
+# A German account's said Herunterladen (#284).
+DOWNLOAD_LABEL_RE = re.compile(
+    r"^(?:download(?:\s+(?:pdf|statement|report|file))?|herunterladen)$", re.I)
 
 # The words a row's status is read by. A status naming any word of the
 # second set is not ready, whatever else it says, so NOT_READY is never
@@ -925,12 +927,18 @@ _MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(
         r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 # A day, written any of the ways a list or a table might write one. ISO with
 # or without a time after it, eight digits or a fourteen digit stamp,
-# month/day/year with a four or a two digit year (read as 20YY), "Aug 31, 2031" and "31 Aug 2031".
+# month/day/year with a four or a two digit year (read as 20YY), "Aug 31, 2031" and "31 Aug 2031",
+# and day.month.year with a two digit year (read as 20YY, always day first,
+# as a German account writes 31.10.26 and a US one never does, #284). The
+# German form needs no digit or point before it and none after it, so the
+# date and time a created cell runs together, 08.12.202622:41:32, are not cut
+# at 08.12.20.
 _DAY_RE = re.compile(
     r"(?<!\d)(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})(?!\d)"
     r"|(?<!\d)(?P<sy>\d{4})(?P<sm>\d{2})(?P<sd>\d{2})(?:\d{6})?(?!\d)"
     r"|(?<![\d/])(?P<um>\d{1,2})/(?P<ud>\d{1,2})/(?P<uy>\d{4})(?![\d/])"
     r"|(?<![\d/])(?P<tm>\d{1,2})/(?P<td>\d{1,2})/(?P<ty>\d{2})(?![\d/])"
+    r"|(?<![\d./])(?P<gd>\d{1,2})\.(?P<gm>\d{1,2})\.(?P<gy>\d{2})(?!\d|\.\d)"
     r"|(?<![a-z])(?P<nm>" + _MON + r")\.?\s+(?P<nd>\d{1,2}),?\s+(?P<ny>\d{4})(?!\d)"
     r"|(?<!\d)(?P<dd>\d{1,2})\s+(?P<dm>" + _MON + r")\.?,?\s+(?P<dy>\d{4})(?!\d)",
     re.I)
@@ -968,6 +976,8 @@ def days_in(text) -> List[str]:
             day = _day(g["uy"], g["um"], g["ud"])
         elif g["ty"]:
             day = _day("20" + g["ty"], g["tm"], g["td"])
+        elif g["gy"]:
+            day = _day("20" + g["gy"], g["gm"], g["gd"])
         elif g["ny"]:
             day = _day(g["ny"], _MONTHS[g["nm"][:3].lower()], g["nd"])
         else:
@@ -1032,6 +1042,16 @@ def _days_of(value, depth: int = 0) -> List[str]:
         if len(first) == 1 and len(last) == 1:
             return [first[0], last[0]]
     return []
+
+
+def german_variants(iso: str) -> List[str]:
+    """The way a German account writes a day in a statement's row, day first
+    with a two digit year, 31.10.26 (#284). Kept here and not in
+    date_variants, which is American orderings only, since 01.02.26 would
+    name both January 2nd and February 1st to an app that read both. This
+    app's rows are read one way each, so it is added for its own rows."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
+    return ["%s.%s.%s" % (m.group(3), m.group(2), m.group(1)[2:])] if m else []
 
 
 @dataclass(frozen=True)
@@ -1099,15 +1119,18 @@ class Period:
         def has(variants):
             return any(on_its_own(v, low) for v in variants)
 
+        def written(iso):
+            return date_variants(iso) + german_variants(iso)
+
         if not self.start:
-            return 2 if has(date_variants(self.created)) else 0
+            return 2 if has(written(self.created)) else 0
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
         if any(month_on_its_own(v, low) for v in named):
             return 2
-        last = has(date_variants(self.end))
-        if last and has(date_variants(self.start)):
+        last = has(written(self.end))
+        if last and has(written(self.start)):
             return 2
         return 1 if last else 0
 
