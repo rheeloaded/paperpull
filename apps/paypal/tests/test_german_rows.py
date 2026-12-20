@@ -22,8 +22,7 @@ ROWS = [  # what each drawn row's words say, as the table runs its cells togethe
 ]
 DURATIONS = ["01.07.26 - 30.09.26", "01.10.26 - 08.12.26 Bis 20:29", "01.10.26 - 31.10.26",
              "01.11.26 - 30.11.26"]
-PERIODS = [site.Period("2026-07-01", "2026-09-30"), site.Period("2026-10-01", "2026-12-08"),
-           site.Period("2026-10-01", "2026-10-31"), site.Period("2026-11-01", "2026-11-30")]
+PERIODS = [site.period_of({"duration": d}) for d in DURATIONS]
 
 
 @pytest.mark.parametrize("written, days", [
@@ -63,7 +62,8 @@ def test_a_day_is_read_day_first_never_month_first():
 
 @pytest.mark.parametrize("written, period", list(zip(DURATIONS, PERIODS)))
 def test_each_of_the_four_durations_is_read(written, period):
-    assert site.period_of({"duration": written, "createdOn": "2026-12-08T21:41:32Z"}) == period
+    got = site.period_of({"duration": written, "createdOn": "2026-12-08T21:41:32Z"})
+    assert got == period and got.dayfirst
 
 
 def test_the_running_period_is_read_as_the_us_one_is():
@@ -72,6 +72,7 @@ def test_the_running_period_is_read_as_the_us_one_is():
     german = site.period_of({"duration": "01.10.26 - 08.12.26 Bis 20:29"})
     us = site.period_of({"duration": "10/01/26 - 12/08/26 Until 8:29 PM"})
     assert german == us == site.Period("2026-10-01", "2026-12-08")
+    assert german.dayfirst and not us.dayfirst
     row = {"fileFormat": "PDF", "reportStatus": "COMPLETED",
            "duration": "01.10.26 - 08.12.26 Bis 20:29"}
     assert site.read_row(row) == (site.READY, german)
@@ -104,7 +105,7 @@ def test_the_overlapping_october_rows_are_told_apart():
 def test_the_created_cell_does_not_stand_for_a_two_digit_year_of_2020():
     """08.12.20 begins the created cell, and a statement ending 08.12.20
     would be named by it if a two digit year were cut out of 2026's."""
-    old = site.Period("2020-10-01", "2020-12-08")
+    old = site.Period("2020-10-01", "2020-12-08", dayfirst=True)
     assert old.named_in(ROWS[1]) == 0
     assert site.choose_row(ROWS, old)[2] == site.NO_ROW
 
@@ -116,3 +117,68 @@ def test_the_german_download_control_is_the_one_pressed():
     # Other German words are not a way to download.
     for label in ("Erstellen", "Herunterladen und löschen", "Löschen", "Bereit", "PDF"):
         assert not site.is_download_control([label], {"shows": label, "named": []}), label
+
+
+def test_the_day_first_flag_is_kept_in_the_address_and_never_in_which_statement_it_is():
+    german = PERIODS[2]
+    assert german.href().endswith("&order=dmy")
+    back = site.business_ref(german.href())
+    assert back == german and back.dayfirst
+    assert not site.business_ref(site.Period("2026-10-01", "2026-10-31").href()).dayfirst
+    assert site.Period("2026-10-01", "2026-10-31", dayfirst=True) == site.Period(
+        "2026-10-01", "2026-10-31")
+
+
+# -- a report known only by its made day (#284) ------------------------------
+
+MADE = site.Period(created="2026-12-08")
+
+
+def test_a_report_known_by_its_made_day_is_its_own_row_and_not_a_neighbors_range():
+    """Its made day is told by the timestamp 08.12.202622:41:32 and by no
+    range's last day, 08.12.26, so the running report's row is not its row."""
+    running = ROWS[1].replace("08.12.202622", "07.12.202622")
+    rows = [running, "08.12.202622:41:32 Auf Anfrage PDF Bereit Herunterladen"]
+    assert MADE.named_in(rows[0]) == 0
+    assert MADE.named_in(rows[1]) == 2
+    assert site.choose_row(rows, MADE) == (1, 2, "")
+    # With the running report alone, nothing is pressed.
+    assert site.choose_row([running], MADE)[0] == -1
+    # A day with no time after it is no made day.
+    assert MADE.named_in("08.12.2026 - 09.12.2026 PDF Bereit") == 0
+    assert MADE.named_in("8.12.202622:41 PDF") == 2
+
+
+def test_two_rows_made_the_same_day_press_nothing():
+    rows = ["08.12.202622:41:32 PDF Bereit", "08.12.202610:00:00 PDF Bereit"]
+    assert site.choose_row(rows, MADE)[2] == site.MANY_ROWS
+
+
+def test_the_american_path_has_no_such_confusion():
+    """A range's last day, 12/08/26, is not a made day of 12/08/2026."""
+    made = site.Period(created="2026-12-08")
+    ranged = "10/01/26 - 12/08/26 Until 8:29 PM PDF Ready Download"
+    assert made.named_in(ranged) == 0
+    assert made.named_in("Dec 8, 2026 PDF Ready Download") == 2
+    assert made.named_in("12/08/2026 PDF Ready") == 2
+    # And the American period is matched as it was.
+    us = site.period_of({"duration": "10/01/26 - 12/08/26"})
+    assert not us.dayfirst and us.named_in(ranged) == 2
+    assert us.named_in("01.10.26 - 08.12.26") == 0       # day first is never read of an American
+
+
+@pytest.mark.parametrize("row", [
+    "1.9.26 - 30.9.26 PDF Bereit", "01.9.26 - 30.9.26", "1.09.26 - 30.09.26",
+    "01.09.26 - 30.09.26", "1.9.2026 - 30.9.2026",
+])
+def test_every_spelling_the_list_is_read_by_is_matched_in_a_row(row):
+    period = site.period_of({"duration": "1.9.26 - 30.9.26"})
+    assert period == site.Period("2026-09-01", "2026-09-30") and period.dayfirst
+    assert period.named_in(row) == 2
+
+
+def test_a_day_is_not_found_inside_a_longer_one():
+    period = site.period_of({"duration": "1.9.26 - 30.9.26"})
+    assert period.named_in("11.9.26 - 30.9.26") == 1      # the 30th only
+    assert period.named_in("1.9.26 - 130.9.26") == 0
+    assert period.named_in("21.9.26 - 30.9.261") == 0

@@ -34,20 +34,27 @@ All notable changes to PaperPull are recorded here. Versioning follows
   first line of a file that is turned down looks like a Strike header, the
   failure file still says which of Strike's own column names each of its
   cells is, by its place in the app's own list, now also when the first cell
-  is Transaction ID. It never writes a cell's text.
+  is Transaction ID. It never writes a cell's text. Verify also refuses an
+  annual CSV saved beside a monthly statement, as the download does.
 - **PayPal reads a German business account's statement rows (#284, thanks
   @OberstK).** The four rows of a German account could not be read, since
   their days are written day first with a two digit year, such as 01.10.26 -
-  31.10.26. They are read day first, always, so 03.04.26 is the 3rd of April.
-  A date and time run together, as 08.12.202622:41:32 is, is never cut into a
-  two digit year. A period still running, written Bis 20:29, is taken as the
-  American Until 5:59 PM is, by its days, and a statement for a period that
-  is not a whole month is saved as a custom statement. Each row is found by
-  its days in the table, and a row's Herunterladen control is pressed as
-  Download is, and no other control is. The statements of the two October rows
-  that overlap get their own names. What a German statement's own text prints
-  for its days has not been seen, so the check of a saved file against its
-  period has been tested with the American form only.
+  31.10.26, or 1.9.26 with no zeros. They are read day first, always, so
+  03.04.26 is the 3rd of April, and a row is found by every spelling the list
+  is read by. A date and time run together, as 08.12.202622:41:32 is, is never
+  cut into a two digit year, and is read as the day a report was made. A
+  report known only by the day it was made is found by that and never by a
+  period's last day, in a German or an American row, and when more than one
+  row could be it nothing is pressed. A period still running, written Bis
+  20:29, is taken as the American Until 5:59 PM is, by its days, and a
+  statement for a period that is not a whole month is saved as a custom
+  statement. A row's Herunterladen control is pressed as Download is, and no
+  other control is. The two October rows that overlap get their own names.
+  The saved PDF is checked against a German account's days written day first
+  too, so an October statement that prints 01.10.2026 is not taken for a
+  report starting on the 10th of January and deleted. A German statement's own
+  text has not been seen, so its dates are taken to be written the way the
+  list writes them.
 - **Republic Services accepts the invoice PDF address of an infopro folder
   (#286, thanks @crazyhorse90210).** An account's invoice PDF opened at an
   address with the folders invoices and infopro before the year and a month

@@ -1205,10 +1205,12 @@ class App:
         # Where each statement's CSV really is, as its record says, since a
         # CSV saved under another name is not the PDF's name with .csv.
         beside_of = {}
+        beside_month = {}
         for rec in self.progress.data.values():
             if (isinstance(rec, dict) and rec.get("kind") == "Month"
                     and rec.get("pdf_path") and self._csv_of(rec)):
                 beside_of[str(rec["pdf_path"])] = self._csv_of(rec)
+                beside_month[str(rec["pdf_path"])] = rec.get("month")
         for row in rows:
             p = row.get("PDF Full Path", "")
             if not p:
@@ -1233,7 +1235,9 @@ class App:
             except OSError:
                 there = False
             if there:
-                problem = self._csv_file_problem(beside)
+                # A monthly statement's CSV is checked as one, so an annual
+                # export saved beside it is refused (#305).
+                problem = self._csv_file_problem(beside, beside_month.get(p) or 1)
                 if problem:
                     bad += 1
                     print(f"  BAD {beside.name}: {problem}")
@@ -1253,9 +1257,10 @@ class App:
         return f if isinstance(f, str) else ""
 
     @staticmethod
-    def _csv_file_problem(path: Path) -> str:
+    def _csv_file_problem(path: Path, month: Optional[int] = None) -> str:
         try:
-            return site.csv_problem(intake.read_file(path, "A saved statement CSV"))
+            return site.csv_problem(intake.read_file(path, "A saved statement CSV"),
+                                    None, month)
         except intake.TooLarge:
             return "the file is larger than a statement CSV can be"
         except OSError:

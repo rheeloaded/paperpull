@@ -83,3 +83,20 @@ def test_a_first_cell_of_transaction_id_with_foreign_cells_tells_nothing():
     data = b"Transaction ID,Zorvexquill,Datum,Art\n"
     facts = site.csv_facts(data, site.csv_problem(data, 2026, None))
     assert facts == {"check": "header", "columns": 4}
+
+
+def test_verify_refuses_an_annual_csv_beside_a_monthly_statement(tmp_path, monkeypatch, capsys):
+    """An annual export saved in a monthly statement's CSV place is a problem
+    to Verify, as the monthly download refuses the same bytes (#305)."""
+    from test_session_and_files import download, make_app, month_csv
+    app = make_app(tmp_path, monkeypatch, month_csv("Oct 15 2026 12:00:00"))
+    rec = download(app)
+    csv = Path(rec["csv_path"])
+    capsys.readouterr()
+    app.cmd_verify()
+    assert "0 problem(s)" in capsys.readouterr().out
+    csv.write_bytes(annual_csv("Oct 15 2026 12:00:00"))
+    app.cmd_verify()
+    out = capsys.readouterr().out
+    assert "BAD " + csv.name in out and "its header is not that of a statement" in out, out
+    assert "1 problem(s)" in out

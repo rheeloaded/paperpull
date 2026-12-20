@@ -69,7 +69,7 @@ import calendar
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 from urllib.parse import unquote, urlparse
@@ -950,6 +950,9 @@ _MONTH_ONLY_RE = re.compile(
     re.I)
 
 
+_DAY_FIRST_RE = re.compile(r"(?<![\d./])\d{1,2}\.\d{1,2}\.\d{2}(?!\d|\.\d)")
+
+
 def _day(year, month, day) -> Optional[str]:
     """YYYY-MM-DD for a day that exists in this century, or None."""
     try:
@@ -1045,13 +1048,76 @@ def _days_of(value, depth: int = 0) -> List[str]:
 
 
 def german_variants(iso: str) -> List[str]:
-    """The way a German account writes a day in a statement's row, day first
-    with a two digit year, 31.10.26 (#284). Kept here and not in
-    date_variants, which is American orderings only, since 01.02.26 would
-    name both January 2nd and February 1st to an app that read both. This
-    app's rows are read one way each, so it is added for its own rows."""
+    """The ways a German account writes a day in a statement's row, day first,
+    31.10.26 or 31.10.2026, and with no zero before a day or a month, 1.9.26
+    (#284), which the list's own reading accepts too (_DAY_RE). Kept here and
+    not in date_variants, which is American orderings only, since 01.02.26
+    would name both January 2nd and February 1st to an app that read both."""
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
-    return ["%s.%s.%s" % (m.group(3), m.group(2), m.group(1)[2:])] if m else []
+    if not m:
+        return []
+    y, mo, d = m.group(1), int(m.group(2)), int(m.group(3))
+    out = []
+    for year in (y[2:], y):
+        for day in ("%02d" % d, "%d" % d):
+            for month in ("%02d" % mo, "%d" % mo):
+                out.append("%s.%s.%s" % (day, month, year))
+    return list(dict.fromkeys(out))
+
+
+_NUMERIC_SHORT_RE = re.compile(r"^\d{1,2}[/.]\d{1,2}[/.]\d{2}$")
+_NUMERIC_DOTTED_RE = re.compile(r"^\d{1,2}\.\d{1,2}\.\d{4}$")
+
+
+def day_first_variants(iso: str) -> List[str]:
+    """The ways a day is printed on an account that writes its days day first.
+    No printing whose order of day and month is a matter of reading it, no
+    month first slash or dash, and no dotted one read month first, is kept,
+    since 01.10.2026 is the 1st of October there and would otherwise be taken
+    for the 10th of January. The ISO forms, the ones with a month's name, and
+    the day first dotted ones are."""
+    kept = [v for v in date_variants(iso)
+            if v[:4].isdigit() or any(c.isalpha() for c in v)]
+    return list(dict.fromkeys(kept + german_variants(iso)))
+
+
+class DayFirstIdentity(Identity):
+    """The identity of a statement listed on an account that writes its days
+    day first, which a saved PDF's dates are then read as (#284). Its first
+    and last day are looked for by day_first_variants and nothing else of
+    Identity differs."""
+
+    def strong(self) -> dict:
+        out = super().strong()
+        for name, iso in (("date", self.date), ("start", self.start)):
+            if name in out:
+                out[name] = day_first_variants(iso)
+        return out
+
+
+def _created_variants(iso: str) -> List[str]:
+    """The ways a report's made day may be written in a row where it is told
+    by its made day alone. Not a printing that is a range's day, a two digit
+    year, and not a dotted day read month first, so a period's last day is
+    never taken for the day a report was made (#284)."""
+    return [v for v in date_variants(iso)
+            if not _NUMERIC_SHORT_RE.match(v) and not _NUMERIC_DOTTED_RE.match(v)]
+
+
+def _made_in(iso: str, low: str) -> bool:
+    """Whether a row's words hold the made day as a day of its own, in the
+    forms of _created_variants, or day first with a four digit year and a
+    time of day right after it, as a German row shows it, run together or
+    not, 08.12.202622:41:32. A day that no time follows is no made day."""
+    if any(on_its_own(v, low) for v in _created_variants(iso)):
+        return True
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
+    if not m:
+        return False
+    day, month = int(m.group(3)), int(m.group(2))
+    return any(re.search(r"(?<![\d.,])%s\.%s\.%s\s*\d{1,2}:\d{2}"
+                         % (d, mo, m.group(1)), low)
+               for d in ("%02d" % day, "%d" % day) for mo in ("%02d" % month, "%d" % month))
 
 
 @dataclass(frozen=True)
@@ -1061,6 +1127,10 @@ class Period:
     start: str = ""
     end: str = ""
     created: str = ""
+    # Whether the list wrote its days day first, as a German account does
+    # (31.10.26). Kept with the statement's address, and never part of which
+    # statement it is.
+    dayfirst: bool = field(default=False, compare=False)
 
     @property
     def date(self) -> str:
@@ -1090,7 +1160,8 @@ class Period:
         """What a record keeps to find this statement again. The page and the
         days, never the report's id, which can carry the account's."""
         if self.start:
-            return f"{REPORTS_PATH}#period={self.start}..{self.end}"
+            return (f"{REPORTS_PATH}#period={self.start}..{self.end}"
+                    + ("&order=dmy" if self.dayfirst else ""))
         return f"{REPORTS_PATH}#created={self.created}"
 
     def identity(self) -> Optional[Identity]:
@@ -1104,7 +1175,8 @@ class Period:
         prints that."""
         if not self.start:
             return None
-        return Identity(date=self.end, start=self.start, kind="statement")
+        cls = DayFirstIdentity if self.dayfirst else Identity
+        return cls(date=self.end, start=self.start, kind="statement")
 
     def named_in(self, text: str) -> int:
         """How plainly a row's words name these days. 2 for the month or
@@ -1120,10 +1192,10 @@ class Period:
             return any(on_its_own(v, low) for v in variants)
 
         def written(iso):
-            return date_variants(iso) + german_variants(iso)
+            return day_first_variants(iso) if self.dayfirst else date_variants(iso)
 
         if not self.start:
-            return 2 if has(written(self.created)) else 0
+            return 2 if _made_in(self.created, low) else 0
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
@@ -1136,7 +1208,7 @@ class Period:
 
 
 _REF_RE = re.compile(r"^" + re.escape(REPORTS_PATH) + r"#(?:period=(\d{4}-\d{2}-\d{2})\.\."
-                     r"(\d{4}-\d{2}-\d{2})|created=(\d{4}-\d{2}-\d{2}))$")
+                     r"(\d{4}-\d{2}-\d{2})(&order=dmy)?|created=(\d{4}-\d{2}-\d{2}))$")
 
 
 def business_ref(href: str) -> Optional[Period]:
@@ -1146,11 +1218,13 @@ def business_ref(href: str) -> Optional[Period]:
     m = _REF_RE.match(href or "")
     if not m:
         return None
-    if m.group(3):
-        made = _checked_date(m.group(3), None)
+    if m.group(4):
+        made = _checked_date(m.group(4), None)
         return Period(created=made) if made else None
     first, last = _checked_date(m.group(1), None), _checked_date(m.group(2), None)
-    return Period(start=first, end=last) if first and last and first <= last else None
+    if first and last and first <= last:
+        return Period(start=first, end=last, dayfirst=bool(m.group(3)))
+    return None
 
 
 def _words_of(value, depth: int = 0) -> str:
@@ -1200,6 +1274,12 @@ def _plain(value):
     return value
 
 
+def _day_first_in(text) -> bool:
+    """Whether a duration writes its days the day first way, 01.10.26, which
+    no American duration does."""
+    return isinstance(text, str) and bool(_DAY_FIRST_RE.search(text))
+
+
 def period_of(row: dict) -> Optional[Period]:
     """The days a report covers, by its duration. When the duration names no
     day at all, the day PayPal made it, by its createdOn. None when either
@@ -1210,7 +1290,7 @@ def period_of(row: dict) -> Optional[Period]:
     if _holds_digits(duration):
         days = _days_of(duration)
         if len(days) == 2 and days[0] <= days[1]:
-            return Period(start=days[0], end=days[1])
+            return Period(start=days[0], end=days[1], dayfirst=_day_first_in(duration))
         if not days and isinstance(duration, str):
             got = month_in(duration)
             if got:
