@@ -87,13 +87,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   entry of a fixed list of names that parameter is, with the kind of its value
   and never the value, for up to 20 of them and a count of any more. What the
   next files showed is told in the entry below.
-- **AOK waits for the Postfach to come back, and says more when it cannot read
-  the list (#303, thanks @OberstK).** AOK's page loads again after a run, and
-  a run started at that moment stopped because the Postfach was not open. The
-  run now watches the tab's address for up to ten seconds first, presses
-  nothing, and reloads only an address it has just checked as the Postfach.
-  Other runs heard the list and stopped on two settings of its request that
-  the app does not know. They still stop it, since one could be leaving
+- **AOK says more when it cannot read the list (#303, thanks @OberstK).**
+  A run started while AOK's page was loading again after the last run stopped
+  because the Postfach was not open. It still stops at once, and now says that
+  the page may still be loading, to wait until the Postfach shows, and run
+  again. Other runs heard the list and stopped on two settings of its request
+  that the app does not know. They still stop it, since one could be leaving
   documents out. The failure file now says what kind of value each has and
   whether it equals the page size or the page number, and never the value.
 - **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**

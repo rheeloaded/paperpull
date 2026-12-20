@@ -67,7 +67,6 @@ import json
 import logging
 import os
 import re
-import time
 from datetime import datetime
 from typing import List, Optional
 from urllib.parse import parse_qsl, urldefrag, urlsplit
@@ -652,16 +651,22 @@ def _is_number(value) -> bool:
 
 def _plain_number(value: str) -> bool:
     """Whether a value is a run of the ASCII digits 0 to 9 and nothing else, no
-    longer than the largest whole number a server keeps (2147483647 is a size
-    for "all of them"). str.isdigit() also takes a superscript two, which
+    longer than the largest whole number a server keeps once its leading zeros
+    are left out (2147483647 is a size for "all of them"). str.isdigit() also takes a superscript two, which
     int() refuses."""
-    return value.isascii() and value.isdigit() and len(value) <= 19
+    return value.isascii() and value.isdigit() and len(value.lstrip("0")) <= 19
+
+
+def _number_of(value: str) -> int:
+    """The number of a value that _plain_number took. The zeros before it are
+    left out first, so a very long run of them is no longer than the number."""
+    return int(value.lstrip("0") or "0")
 
 
 def _explained(name: str, value: str) -> bool:
     """Whether one query parameter is positively explained, by its name and
     the value it may hold, as on the first read of this app."""
-    if name in SIZE_PARAMS and _plain_number(value) and int(value) > 0:
+    if name in SIZE_PARAMS and _plain_number(value) and _number_of(value) > 0:
         return True
     if name in START_PARAMS and value in ("0", ""):
         return True
@@ -779,7 +784,7 @@ def _unexplained_names(url: str, boxes=None) -> list:
                  "kind": _value_kind(value)}
         if _plain_number(value):
             for word in ("size", "page"):
-                if word in got and got[word] == int(value):
+                if word in got and got[word] == _number_of(value):
                     entry[word] = True
         out.append(entry)
     return out
@@ -1402,9 +1407,6 @@ def _reload(page, guard, before: str) -> list:
         raise _stop("AOK is asking for a code or a check. Answer it yourself in the browser "
                     "window, open the Postfach, then run again.", "challenge_shown")
     guard.expected = before
-    if (page.url or "") != before or not is_postbox(page):
-        # The tab moved since it was checked, so nothing is loaded again.
-        raise _stop(_NOT_OPEN, "postbox_not_open")
     heard = watch_requests(page)
     del heard[:]
     del _HEARD[id(page)][2][:]
@@ -1617,7 +1619,7 @@ def shape_facts() -> dict:
                      "list_entry_counts",
                      "list_entry_types", "query_params", "query_unexplained", "entries",
                      "unread_mark_unclear", "tab_path_segments", "tab_ends_in_inbox",
-                     "tab_has_a_query", "waited_for_postbox", "list_values_not_understood", "list_status",
+                     "tab_has_a_query", "list_values_not_understood", "list_status",
                      "query_named", "query_named_left_out", "reload_answer", "after_reload",
                      "list_calls_pending", "entries_need_own_page", "read_values_unknown",
                      "entries_with_other_attachment_keys", "attachments_with_own_address",
@@ -1633,12 +1635,6 @@ def shown_read() -> Optional[set]:
     return None if _SHOWN_READ is None else set(_SHOWN_READ)
 
 
-# How long a tab on AOK's site that is not yet at the Postfach is watched, and
-# the step it is looked at in.
-OPEN_WAIT_MS = 10000
-OPEN_STEP_MS = 500
-
-
 def _tab_facts(page) -> None:
     """How the tab's address looks when it is not the Postfach, as counts and
     yes or no and never a word of it, so a failure file says what page a run
@@ -1651,40 +1647,6 @@ def _tab_facts(page) -> None:
         _facts["tab_has_a_query"] = bool(parts.query)
     except Exception:
         pass
-
-
-def _url_is_postbox(url: str) -> bool:
-    """Whether an address alone is the Postfach's, with no call to the page."""
-    try:
-        parts = urlsplit(url or "")
-        low = (url or "").lower()
-        return (is_safe_url(url or "") and parts.hostname == PAGE_HOST
-                and bool(POSTBOX_PATH_RE.fullmatch(parts.path))
-                and not any(m in low for m in LOGIN_URL_MARKERS))
-    except Exception:
-        return False
-
-
-_clock = time.monotonic
-
-
-def _wait_for_postbox(page) -> bool:
-    """Whether the tab came to the Postfach within OPEN_WAIT_MS of the clock.
-    Only its address, which does not wait for the page, is read in the loop,
-    and the tab is never loaded or pressed. A stalled page ends it as a stop
-    when the time is up, never as a hang."""
-    try:
-        end = _clock() + OPEN_WAIT_MS / 1000.0
-        while _clock() < end:
-            page.wait_for_timeout(OPEN_STEP_MS)
-            url = page.url or ""
-            if not is_safe_url(url) or any(m in url.lower() for m in LOGIN_URL_MARKERS):
-                return False
-            if _url_is_postbox(url):
-                return True
-    except Exception:
-        return False
-    return False
 
 
 _NOT_OPEN = ("The AOK window is not on the Postfach. If a run has just ended, AOK's page may "
@@ -1703,21 +1665,11 @@ def list_documents(page) -> List[dict]:
         raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_signed_in")
     if not is_postbox(page):
         _tab_facts(page)
-        # The page may still be on its way back to the Postfach, as it is after
-        # a run loaded it again, so the tab's address is watched a little. Nothing
-        # is loaded, pressed or moved, and a code or a check that shows is waited
-        # for by no one.
-        if not _wait_for_postbox(page):
-            raise _stop(_NOT_OPEN, "postbox_not_open")
-        _facts["waited_for_postbox"] = True
+        raise _stop(_NOT_OPEN, "postbox_not_open")
     if dialog_shown(page):
         raise _stop("AOK shows a dialog over the Postfach. Answer or close it yourself, "
                     "then run again.", "dialog_shown")
-    # The address the reload is made at is taken from a tab checked as the
-    # Postfach at this moment, and it is checked again just before the reload.
     before = page.url or ""
-    if not is_postbox(page) or (page.url or "") != before:
-        raise _stop(_NOT_OPEN, "postbox_not_open")
     with _Guard(page, before) as guard:
         documents = _read_list(page, guard, before)
         # Asked again before anything is accepted, the tab having been held

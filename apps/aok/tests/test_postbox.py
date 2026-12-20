@@ -33,15 +33,8 @@ PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "fill", "type", "pres
            "select_option", "dispatch_event", "set_input_files", "route"}
 
 
-# The clock the app reads, moved on only by a stand-in tab's waits, so no test
-# really waits.
-CLOCK = [0.0]
-
-
 @pytest.fixture(autouse=True)
-def _fresh_site(monkeypatch):
-    CLOCK[0] = 0.0
-    monkeypatch.setattr(site, "_clock", lambda: CLOCK[0])
+def _fresh_site():
     # What the site file keeps of one test is never there for the next.
     site.reset()
     yield
@@ -170,7 +163,7 @@ class Page:
             raise RuntimeError("timeout")
 
     def wait_for_timeout(self, ms):
-        CLOCK[0] += ms / 1000.0
+        pass
 
     def evaluate(self, js, *a):
         if js is site._AFTER_RELOAD_JS and self.counts is not None:
@@ -2176,29 +2169,6 @@ def test_the_failure_file_says_a_value_is_the_answers_own_size_or_page_without_t
     assert "hello" not in repr(facts) and "Zk9x" not in repr(facts)
 
 
-class Settling(Page):
-    """A tab that is not at the Postfach until `after` waits have passed."""
-
-    def __init__(self, url, after, **kw):
-        super().__init__(url, **kw)
-        self.waits, self._after = 0, after
-
-    def wait_for_timeout(self, ms):
-        self.waits += 1
-        super().wait_for_timeout(ms)
-        if self.waits == self._after:
-            self.url = PAGE_URL
-
-
-
-def test_a_tab_that_comes_to_the_postbox_by_itself_is_read_after_it_does():
-    page = Settling("https://meine.aok.de/postfach/start", 3, answers=[served_list()])
-    assert site.list_documents(page) == []
-    assert site.shape_facts()["waited_for_postbox"] is True
-    assert page.waits >= 3
-    assert [a[0] for a in page.asked] == ["reload"]
-
-
 def test_a_tab_that_stays_elsewhere_stops_with_the_page_it_was_on_in_counts_only():
     page = Page("https://meine.aok.de/mein/profil/daten?x=1", answers=[served_list()])
     stops(page, "postbox_not_open")
@@ -2208,75 +2178,14 @@ def test_a_tab_that_stays_elsewhere_stops_with_the_page_it_was_on_in_counts_only
     assert "profil" not in repr(facts)
 
 
-def test_a_tab_is_not_waited_for_when_it_shows_a_sign_in_or_is_off_the_site():
-    for url in ("https://meine.aok.de/postfach/login", "https://www.aok.de/postfach/inbox"):
-        page = Settling(url, 1, answers=[served_list()])
-        stops(page, "postbox_not_signed_in")
-        assert page.waits == 0
-
-
-def test_a_tab_that_leaves_the_site_while_waited_for_is_not_read():
-    class Leaves(Settling):
+def test_a_tab_that_is_not_the_postfach_stops_at_once_and_is_never_waited_for():
+    class Waits(Page):
         def wait_for_timeout(self, ms):
-            self.waits += 1
-            self.url = "https://www.example.org/x"
+            raise AssertionError("waited")
 
-    page = Leaves("https://meine.aok.de/mein/profil", 99, answers=[served_list()])
+    page = Waits("https://meine.aok.de/mein/profil", answers=[served_list()])
     stops(page, "postbox_not_open")
-    assert page.waits == 1 and not page.asked
-
-
-def test_a_stalled_tab_ends_the_wait_by_the_clock_and_never_asks_the_page_more():
-    class Stalled(Settling):
-        def wait_for_timeout(self, ms):
-            super().wait_for_timeout(4000)  # a stalled page is slow to answer even a wait
-
-        def evaluate(self, *a):
-            if self.waits:
-                raise AssertionError("the page was asked while waiting")
-            return super().evaluate(*a)
-
-        def title(self):
-            raise AssertionError("the page was asked while waiting")
-
-        def locator(self, selector):
-            if self.waits:
-                raise AssertionError("the page was asked while waiting")
-            return super().locator(selector)
-
-    page = Stalled("https://meine.aok.de/mein/profil", 99, answers=[served_list()])
-    stops(page, "postbox_not_open")
-    assert page.waits == 3 and not page.asked
-
-
-def test_a_tab_that_reaches_the_postfach_and_leaves_for_another_page_is_never_loaded_again():
-    class Leaves(Page):
-        reads = 0
-
-        @property
-        def url(self):
-            Leaves.reads += 1
-            # The Postfach for the first checks, then the profile page.
-            return PAGE_URL if Leaves.reads <= self.stay else "https://meine.aok.de/mein/profil"
-
-        @url.setter
-        def url(self, value):
-            pass
-
-        def reload(self, **kw):
-            self.reloaded_at = getattr(self, "reloaded_at", []) + [self.url]
-            super().reload(**kw)
-
-    for stay in range(1, 12):
-        Leaves.reads, Leaves.stay = 0, stay
-        page = Leaves(answers=[served_list()])
-        try:
-            site.list_documents(page)
-        except site.ListStopped as stop:
-            assert stop.guard in ("postbox_not_open", "postbox_moved", "postbox_not_signed_in",
-                                  "dialog_shown"), stop.guard
-        # Whatever the tab did, a reload is made only at the Postfach.
-        assert set(getattr(page, "reloaded_at", [])) <= {PAGE_URL}, stay
+    assert "wait until the Postfach shows" in str(site._NOT_OPEN) and not page.asked
 
 
 def test_the_failure_file_of_a_tab_that_stayed_away_says_the_address_in_counts_as_written(
@@ -2295,6 +2204,7 @@ def test_the_failure_file_of_a_tab_that_stayed_away_says_the_address_in_counts_a
 
 @pytest.mark.parametrize("value, explained", [
     ("10", True), ("2147483647", True), ("9223372036854775807", True),
-    ("0", False), ("\u00b2", False), ("", False), ("9" * 5000, False)])
+    ("0", False), ("\u00b2", False), ("", False), ("9" * 5000, False),
+    ("0" * 5000 + "10", True), ("0" * 5000, False)])
 def test_a_page_size_may_be_the_largest_number_and_never_another_digit(value, explained):
     assert site._explained("size", value) is explained

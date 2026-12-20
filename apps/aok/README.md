@@ -93,21 +93,18 @@ How it stops rather than guess:
   wrote, which says what the list looked like in counts and types only.
 - **A list call's query.** The first page is taken only when each parameter
   of the list call is explained, as a page size, a first page or a sort order
-  by name and the value it may hold, with plain digits 0 to 9 only. Any other,
+  by name and the value it may hold, with plain digits 0 to 9 only, up to 19 once leading zeros are left out. Any other,
   a filter, a folder or a name like count among them, stops the list as
   `list_query_unknown`, since it may show only part of the postbox. The
   failure file says, for each time a name is given, its place on a fixed list
   of names (0 when it is not on it), the kind of its value, and when the value
   is the answer's own page size or page number, that it is. That is a fact and
   never a reason to take it. Never a name off the list or a value.
-- **A tab not yet on the Postfach.** When the window is on meine.aok.de and
-  signed in but not at the Postfach, for up to ten seconds only its address is
-  watched by the clock, since the page may still be on its way back after the
-  last run loaded it again. Nothing is pressed or loaded for it, and the page
-  is not asked. The reload is made only at an address checked as the Postfach
-  just before it. Then the run stops as
-  `postbox_not_open`, with how many parts the address has and whether it ends
-  in inbox, and never a word of it.
+- **A tab not yet on the Postfach.** When the window is not at the Postfach,
+  the run stops at once as `postbox_not_open` and says the page may still be
+  loading after a run, so to wait until the Postfach shows and run again. The
+  failure file says how many parts the tab's address has, whether it ends in
+  inbox and whether it has a query, and never a word of it.
 - **A refusal.** A 401 or 403 stops the run and says to sign in again. A
   redirect is never followed. A 429 stops the run. An answer that is a page
   or not a whole PDF stops it.
