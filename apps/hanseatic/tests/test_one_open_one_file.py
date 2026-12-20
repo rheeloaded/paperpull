@@ -161,8 +161,7 @@ def _completed(tmp_path):
 
 
 # Seconds into the app's listening at which the stray is sent, inside the
-# window these tests give it (conftest.WINDOW, 3). A run that listens for
-# less than this has stopped listening by then.
+# window these tests give it (conftest.WINDOW, 3).
 STRAY_AFTER = 2.0
 
 
@@ -177,9 +176,12 @@ def _stray_while_listening(monkeypatch, phase):
 
         def send_on_poll(ms):
             nonlocal sent
-            # Late in the app's own window, so a window cut short misses it,
-            # and on a poll of the app's, so a slow machine does not.
-            if not sent and time.monotonic() - began >= STRAY_AFTER:
+            # On a poll of the app's own listening, so a slow machine cannot
+            # make it come before the app listens. Two seconds in, or on the
+            # last poll the window has room for, whichever is first, so it
+            # always comes while the app still listens.
+            gone = time.monotonic() - began
+            if not sent and (gone >= STRAY_AFTER or gone + 2 * ms / 1000 >= seconds):
                 sent = True
                 catcher.page.evaluate("deliver(1)")
             return wait(ms)
