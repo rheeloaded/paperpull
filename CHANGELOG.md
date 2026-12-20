@@ -14,7 +14,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 Santander Bank in the United States is a new app, contributed and run on a
 real account by a tester, and Progressive, Office Depot and Sam's Club get
 first shells to record steps with. PayPal reads a German business account's
-statement rows, and any business statement's dates with a two-digit year.
+statement rows, and a business statement's dates written in numbers with a
+two-digit year, such as 10/31/26.
 Strike accepts the header of a European account's annual transactions CSV in
 euros, though no row of one has been seen yet, and Republic Services takes the
 infopro invoice address. A Stop pressed as a recording starts is no longer
