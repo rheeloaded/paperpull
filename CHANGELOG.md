@@ -66,8 +66,29 @@ All notable changes to PaperPull are recorded here. Versioning follows
   whether a dialog shows, with no text from the page. When a list call is
   refused for a parameter this app cannot explain, the file also says which
   entry of a fixed list of names that parameter is, with the kind of its value
-  and never the value, for up to 20 of them and a count of any more. No fix is made yet, since the cause is not clear from the
-  files. @OberstK, please run it again and attach the new failure file.
+  and never the value, for up to 20 of them and a count of any more. What the
+  next files showed is told in the entry below.
+- **AOK's eight stops on a real account are told apart, and the Postfach is
+  given a few seconds to come back (#303, thanks @OberstK).** On 0.80.0 eight
+  tries within two minutes stopped in two ways. Four heard one list answer
+  with 10 entries and five keys, and stopped on a parameter of the list call
+  that the app could not explain, two of its three. Those files keep no name
+  and no value, so which two they are is not known, and no parameter is taken
+  by its name alone. The failure file now says for each one its place on the
+  fixed list of names, or 0 for a name that is not on it, the kind of its
+  value, and whether the value is the answer's own page size or page number.
+  Another name for a page size is taken only when its value is exactly the
+  page size the answer gives. A filter, a folder or any other parameter that
+  could narrow the list still stops it. The other four stopped before any list
+  call because the window was not on the Postfach, and the pages they stood
+  on were not the one the first four read. Each of those came
+  within seconds of the run before it, which fits AOK's page loading again
+  after a run, as the tester describes. The run now watches only the tab's
+  address for up to ten seconds first, never pressing or loading anything, and
+  its failure file says how many parts the address had and whether it ends in
+  inbox. @OberstK, with the next release please run it again and attach the
+  failure file. If it stops on a parameter again, the file will say which
+  one by its place.
 - **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**
   On 0.79.0 a run stopped on a dialog although the PostBox's 11 rows were
   showing, and the file could not say which dialog it was. It now keeps counts

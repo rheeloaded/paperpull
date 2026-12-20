@@ -451,7 +451,7 @@ def test_a_page_that_cannot_be_counted_after_the_load_still_stops_as_before():
     assert site.shape_facts()["after_reload"] == {"dialog_shown": False}
 
 
-def test_an_unexplained_query_names_only_what_is_on_the_fixed_list():
+def test_an_unexplained_query_names_only_what_is_on_the_fixed_list_and_counts_the_rest_as_place_nought():
     url = ("https://api.aok.de/in-and-outbox/postbox-entries?page=0&size=10&"
            "filter=anything&Zk9x=secret&sort=createdAt,desc&type=7&pageNumber=2")
     page = Page(answers=[Resp(url, listing())])
@@ -460,6 +460,7 @@ def test_an_unexplained_query_names_only_what_is_on_the_fixed_list():
     assert facts["query_params"] == 7 and facts["query_unexplained"] == 4
     assert facts["query_named"] == [
         {"entry": site.NAMED_QUERY_PARAMS.index("filter") + 1, "kind": "word"},
+        {"entry": 0, "kind": "word"},
         {"entry": site.NAMED_QUERY_PARAMS.index("type") + 1, "kind": "number"},
         {"entry": site.NAMED_QUERY_PARAMS.index("pagenumber") + 1, "kind": "number"}]
     assert "secret" not in repr(facts) and "Zk9x" not in repr(facts)
@@ -469,7 +470,7 @@ def test_an_unexplained_query_names_only_what_is_on_the_fixed_list():
     ("filter=true&tenant=7", [("filter", "yes or no"), ("tenant", "number")]),
     ("q=&folder=sent&token=0f3a9c1d-aaaa-4bbb-8ccc-123456789abc",
      [("q", "empty"), ("folder", "word"), ("token", "id code")]),
-    ("Zk9x=hunter2&year=2026-x1", [("year", "other")])])
+    ("Zk9x=hunter2&year=2026-x1", [(None, "other"), ("year", "other")])])
 def test_the_failure_file_says_which_listed_parameter_with_what_kind_of_value_as_written(
         query, named, tmp_path, monkeypatch):
     app = _app(tmp_path, "--discover")
@@ -482,7 +483,8 @@ def test_the_failure_file_says_which_listed_parameter_with_what_kind_of_value_as
     extra = report["extra"]
     assert extra["list_query_unknown"] is True
     assert extra["query_named"] == [
-        {"entry": site.NAMED_QUERY_PARAMS.index(name) + 1, "kind": kind} for name, kind in named]
+        {"entry": site.NAMED_QUERY_PARAMS.index(name) + 1 if name else 0, "kind": kind}
+        for name, kind in named]
     for private in ("hunter2", "Zk9x", "zk9x", "0f3a9c1d", "123456789abc", "sent", "tenant",
                     "2026-x1", "folder"):
         assert private not in text, private
@@ -2100,3 +2102,94 @@ def test_a_redirect_that_comes_after_the_run_gave_up_is_never_followed(made_up_p
         finally:
             browser.close()
     assert asked["gets"] == 2 and asked["other"] == 0
+
+
+# -- the parameters of a list call, shown by the answer (#303) ---------------------------
+
+def _paged(entries=(), **more):
+    body = {"content": list(entries), "size": 10, "number": 0, "totalPages": 1,
+            "totalElements": len(entries)}
+    body.update(more)
+    return body
+
+
+@pytest.mark.parametrize("query", ["maxResults=10", "per-page=10&page=0", "rows=10", "take=10"])
+def test_another_name_for_a_page_size_is_taken_when_the_answer_says_that_size(query):
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?" + query
+    assert site.list_documents(Page(answers=[Resp(url, _paged())])) == []
+    assert site.shape_facts()["query_unexplained"] == 0
+
+
+@pytest.mark.parametrize("query", ["maxResults=25", "rows=0", "take=x", "count=10&filter=10",
+                                   "filter=10", "folder=10", "page=10", "unknown=10"])
+def test_another_name_for_a_page_size_is_not_taken_unless_the_answer_says_that_size(query):
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?" + query
+    stops(Page(answers=[Resp(url, _paged())]), "list_query_unknown")
+
+
+def test_a_size_that_no_answer_gives_proves_no_name():
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?maxResults=10"
+    body = {"content": [], "totalElements": 0}
+    stops(Page(answers=[Resp(url, body)]), "list_query_unknown")
+
+
+def test_the_failure_file_says_a_value_is_the_answers_own_size_or_page_without_the_value():
+    url = ("https://api.aok.de/in-and-outbox/postbox-entries?filter=10&Zk9x=0&pageNumber=3"
+           "&q=hello&size=10")
+    stops(Page(answers=[Resp(url, _paged(number=3))]), "list_query_unknown")
+    facts = site.shape_facts()
+    assert facts["query_named"] == [
+        {"entry": site.NAMED_QUERY_PARAMS.index("filter") + 1, "kind": "number", "size": True},
+        {"entry": 0, "kind": "number"},
+        {"entry": site.NAMED_QUERY_PARAMS.index("pagenumber") + 1, "kind": "number",
+         "page": True},
+        {"entry": site.NAMED_QUERY_PARAMS.index("q") + 1, "kind": "word"}]
+    assert "hello" not in repr(facts) and "Zk9x" not in repr(facts)
+
+
+class Settling(Page):
+    """A tab that is not at the Postfach until `after` waits have passed."""
+
+    def __init__(self, url, after, **kw):
+        super().__init__(url, **kw)
+        self.waits, self._after = 0, after
+
+    def wait_for_timeout(self, ms):
+        self.waits += 1
+        if self.waits == self._after:
+            self.url = PAGE_URL
+
+
+def test_a_tab_that_comes_to_the_postbox_by_itself_is_read_after_it_does():
+    page = Settling("https://meine.aok.de/postfach/start", 3, answers=[served_list()])
+    assert site.list_documents(page) == []
+    assert site.shape_facts()["waited_for_postbox"] is True
+    assert page.waits >= 3
+    assert [a[0] for a in page.asked] == ["reload"]
+
+
+def test_a_tab_that_stays_elsewhere_stops_with_the_page_it_was_on_in_counts_only():
+    page = Page("https://meine.aok.de/mein/profil/daten?x=1", answers=[served_list()])
+    stops(page, "postbox_not_open")
+    facts = site.shape_facts()
+    assert facts == {"tab_path_segments": 3, "tab_ends_in_inbox": False, "tab_has_a_query": True}
+    assert not page.asked
+    assert "profil" not in repr(facts)
+
+
+def test_a_tab_is_not_waited_for_when_it_shows_a_sign_in_or_is_off_the_site():
+    for url in ("https://meine.aok.de/postfach/login", "https://www.aok.de/postfach/inbox"):
+        page = Settling(url, 1, answers=[served_list()])
+        stops(page, "postbox_not_signed_in")
+        assert page.waits == 0
+
+
+def test_a_tab_that_leaves_the_site_while_waited_for_is_not_read():
+    class Leaves(Settling):
+        def wait_for_timeout(self, ms):
+            self.waits += 1
+            self.url = "https://www.example.org/x"
+
+    page = Leaves("https://meine.aok.de/mein/profil", 99, answers=[served_list()])
+    stops(page, "postbox_not_open")
+    assert page.waits == 1 and not page.asked

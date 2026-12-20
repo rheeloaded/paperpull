@@ -430,6 +430,12 @@ SIZE_PARAMS = ("size", "pagesize", "limit", "perpage", "per_page", "page_size")
 START_PARAMS = ("page", "pagenumber", "pageindex", "page_number", "offset", "skip", "start",
                 "from")
 SORT_PARAMS = ("sort", "orderby", "order", "direction")
+# Other names for how many entries a page holds. Not taken by name alone, since
+# a name like these could be anything. One is taken only when its value is the
+# page size the answer itself gives, so the answer says what it does.
+SIZE_PROVEN_PARAMS = ("per-page", "page-size", "maxresults", "max_results", "pagelength",
+                      "page_length", "rows", "take", "max", "count", "itemsperpage",
+                      "items_per_page", "entriesperpage", "entries_per_page")
 SORT_VALUE_RE = re.compile(r"[A-Za-z0-9_.,:+ -]{1,40}")
 # How long the tab is watched after it is loaded again, so a page that sends
 # the tab on after a short while is held too.
@@ -649,21 +655,31 @@ def _is_number(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _query_facts(url: str) -> tuple:
+def _explained(name: str, value: str, got: dict) -> bool:
+    """Whether one query parameter is positively explained: a page size, a
+    first page or a sort order by its name and the value it may hold, or one
+    of the other names for a page size whose value is the answer's own."""
+    if name in SIZE_PARAMS and value.isdigit() and int(value) > 0:
+        return True
+    if name in START_PARAMS and value in ("0", ""):
+        return True
+    if name in SORT_PARAMS and SORT_VALUE_RE.fullmatch(value):
+        return True
+    return (name in SIZE_PROVEN_PARAMS and value.isdigit() and len(value) < 10
+            and int(value) > 0 and got.get("size") == int(value))
+
+
+def _query_facts(url: str, boxes=None) -> tuple:
     """How many of a list call's query parameters this app can positively
     explain, and how many it cannot. Names and values are never kept."""
     try:
         pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
     except ValueError:
         return 0, 1
+    got = _answer_numbers(boxes)
     explained = unexplained = 0
     for key, value in pairs:
-        name = key.lower()
-        if name in SIZE_PARAMS and value.isdigit() and int(value) > 0:
-            explained += 1
-        elif name in START_PARAMS and value in ("0", ""):
-            explained += 1
-        elif name in SORT_PARAMS and SORT_VALUE_RE.fullmatch(value):
+        if _explained(key.lower(), value, got):
             explained += 1
         else:
             unexplained += 1
@@ -696,7 +712,9 @@ def _known_keys(boxes) -> None:
 # Names a list call's query may hold that this app does not explain. A failure
 # file says which one it was only by its place in this list, counted from 1
 # (a file keeps a word off its own list as a row of letters), with the kind of
-# its value and never the value. Any other name is only counted.
+# its value and never the value. A name that is not on it is place 0, with the
+# kind of its value, so the file still says how many there were and of what
+# kind.
 NAMED_QUERY_PARAMS = (
     "filter", "filters", "type", "types", "entrytype", "entry_type", "status", "read", "unread",
     "readstate", "read_state", "archived", "deleted", "folder", "box", "mailbox", "category",
@@ -725,36 +743,60 @@ def _value_kind(value: str) -> str:
 MAX_NAMED = 20
 
 
-def _unexplained_names(url: str) -> dict:
-    """The unexplained query parameters of a list call that are on the fixed
-    list of names, as {"entry": its place in the list from 1, "kind": the kind
-    of its value}, one for each name, in the order of the call."""
+def _answer_numbers(boxes) -> dict:
+    """The page size and the page number the answer itself gives, as whole
+    numbers, for a failure file to say a parameter's value is the same. Absent
+    when the answer does not say."""
+    out = {}
+    for box in boxes or ():
+        for key in ("size", "pageSize"):
+            if _is_number(box.get(key)):
+                out.setdefault("size", box[key])
+        for key in INDEX_KEYS:
+            if _is_number(box.get(key)):
+                out.setdefault("page", box[key])
+    return out
+
+
+def _unexplained_names(url: str, boxes=None) -> list:
+    """The unexplained query parameters of a list call, as {"entry": its place
+    in the fixed list of names counted from 1, or 0 for a name that is not on
+    it, "kind": the kind of its value}, in the order of the call, a name once.
+    Never a name off the list and never a value. When the value is a number
+    that is the answer's own page size or page number, the entry also says so,
+    with "size" or "page" true, which is proof of what the parameter does that
+    the next fix can rest on."""
     try:
         pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
     except ValueError:
         return []
-    named = {}
+    got = _answer_numbers(boxes)
+    seen = set()
+    out = []
     for key, value in pairs:
         name = key.lower()
-        explained = ((name in SIZE_PARAMS and value.isdigit() and int(value) > 0)
-                     or (name in START_PARAMS and value in ("0", ""))
-                     or (name in SORT_PARAMS and SORT_VALUE_RE.fullmatch(value)))
-        if not explained and name in NAMED_QUERY_PARAMS:
-            named.setdefault(name, _value_kind(value))
-    return [{"entry": NAMED_QUERY_PARAMS.index(name) + 1, "kind": kind}
-            for name, kind in named.items()]
+        if _explained(name, value, got) or name in seen:
+            continue
+        seen.add(name)
+        entry = {"entry": NAMED_QUERY_PARAMS.index(name) + 1 if name in NAMED_QUERY_PARAMS else 0,
+                 "kind": _value_kind(value)}
+        if value.isdigit() and len(value) < 10:
+            for word in ("size", "page"):
+                if word in got and got[word] == int(value):
+                    entry[word] = True
+        out.append(entry)
+    return out
 
 
-def _query_check(url: str) -> None:
-    explained, unexplained = _query_facts(url)
+def _query_check(url: str, boxes=None) -> None:
+    explained, unexplained = _query_facts(url, boxes)
     _facts.update(query_params=explained + unexplained, query_unexplained=unexplained)
     if unexplained:
-        named = _unexplained_names(url)
+        named = _unexplained_names(url, boxes)
         # A failure file keeps 20 of a list, so the rest are counted.
         _facts["query_named"] = named[:MAX_NAMED]
         if len(named) > MAX_NAMED:
             _facts["query_named_left_out"] = len(named) - MAX_NAMED
-    if unexplained:
         raise _stop("AOK's list was asked for with a parameter this app cannot explain.",
                     "list_query_unknown")
 
@@ -877,7 +919,7 @@ def _whole(boxes, shown: int, url: str = "") -> str:
     """What in the answer says the entries given are all there are, or a
     stop. A sign of a further page, a cursor or a next link, or a page that
     is not the first, is never whole, and signs that disagree stop it."""
-    _query_check(url)
+    _query_check(url, boxes)
     _values_understood(boxes)
     for box in boxes:
         for key, value in box.items():
@@ -1570,7 +1612,8 @@ def shape_facts() -> dict:
             if k in ("list_answers", "list_body_shape", "list_body_shape_second", "list_body_shape_third",
                      "list_entry_counts",
                      "list_entry_types", "query_params", "query_unexplained", "entries",
-                     "unread_mark_unclear", "list_values_not_understood", "list_status",
+                     "unread_mark_unclear", "tab_path_segments", "tab_ends_in_inbox",
+                     "tab_has_a_query", "waited_for_postbox", "list_values_not_understood", "list_status",
                      "query_named", "query_named_left_out", "reload_answer", "after_reload",
                      "list_calls_pending", "entries_need_own_page", "read_values_unknown",
                      "entries_with_other_attachment_keys", "attachments_with_own_address",
@@ -1586,6 +1629,44 @@ def shown_read() -> Optional[set]:
     return None if _SHOWN_READ is None else set(_SHOWN_READ)
 
 
+# How long a tab on AOK's site that is not yet at the Postfach is watched, and
+# the step it is looked at in.
+OPEN_WAIT_MS = 10000
+OPEN_STEP_MS = 500
+
+
+def _tab_facts(page) -> None:
+    """How the tab's address looks when it is not the Postfach, as counts and
+    yes or no and never a word of it, so a failure file says what page a run
+    began on."""
+    try:
+        parts = urlsplit(page.url or "")
+        segments = [x for x in parts.path.split("/") if x]
+        _facts["tab_path_segments"] = min(len(segments), 20)
+        _facts["tab_ends_in_inbox"] = segments[-1:] == ["inbox"]
+        _facts["tab_has_a_query"] = bool(parts.query)
+    except Exception:
+        pass
+
+
+def _wait_for_postbox(page) -> bool:
+    """Whether the tab came to the Postfach within a few seconds of its own
+    accord. Only its address is read, and it is never loaded or pressed. Not
+    waited for while a code or a check is asked for."""
+    try:
+        if detect_security_challenge(page):
+            return False
+        for _ in range(OPEN_WAIT_MS // OPEN_STEP_MS):
+            page.wait_for_timeout(OPEN_STEP_MS)
+            if looks_signed_out(page) or not is_safe_url(page.url or ""):
+                return False
+            if is_postbox(page):
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def list_documents(page) -> List[dict]:
     """Every document of the postbox, or a stop that names its guard. The
     list is read whole or not at all."""
@@ -1596,7 +1677,17 @@ def list_documents(page) -> List[dict]:
     if not is_safe_url(page.url or "") or looks_signed_out(page):
         raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_signed_in")
     if not is_postbox(page):
-        raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_open")
+        _tab_facts(page)
+        # The page may still be on its way back to the Postfach, as it is after
+        # a run loaded it again, so the tab's address is watched a little. Nothing
+        # is loaded, pressed or moved, and a code or a check that shows is waited
+        # for by no one.
+        if not _wait_for_postbox(page):
+            raise _stop("The AOK window is not on the Postfach. If a run has just ended, AOK's "
+                        "page may still be loading, so wait until the Postfach shows in the "
+                        "window, then run again. Otherwise open the Postfach yourself first.",
+                        "postbox_not_open")
+        _facts["waited_for_postbox"] = True
     if dialog_shown(page):
         raise _stop("AOK shows a dialog over the Postfach. Answer or close it yourself, "
                     "then run again.", "dialog_shown")
@@ -1649,7 +1740,7 @@ def _read_list(page, guard, before: str) -> List[dict]:
     if not has_boxes:
         raise _stop("AOK's list does not say it is the whole list.", "list_not_known_whole")
     for answer in answers:
-        _query_check(answer.url or "")
+        _query_check(answer.url or "", boxes)
         _headers_check(answer, len(entries))
     _facts["whole_by"] = {_whole(boxes, len(entries), answers[-1].url or ""): True}
     states = [_read_state(e) for e in entries]
