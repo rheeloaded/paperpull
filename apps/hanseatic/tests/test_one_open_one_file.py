@@ -8,7 +8,6 @@ import base64
 import io
 import json
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -160,11 +159,6 @@ def _completed(tmp_path):
     return sorted(r["date"] for r in progress.values() if r.get("state") == "Completed")
 
 
-# Seconds into the app's listening at which the stray is sent, inside the
-# window these tests give it (conftest.WINDOW, 3).
-STRAY_AFTER = 2.0
-
-
 def _stray_while_listening(monkeypatch, phase):
     run_phase = getattr(hanseatic_docs.App, phase)
     listen = site.Catcher.listen
@@ -172,18 +166,17 @@ def _stray_while_listening(monkeypatch, phase):
 
     def with_stray(catcher, seconds, until=None):
         wait = catcher.page.wait_for_timeout
-        began = time.monotonic()
 
         def send_on_poll(ms):
             nonlocal sent
-            # On a poll of the app's own listening, so a slow machine cannot
-            # make it come before the app listens. Two seconds in, or on the
-            # last poll the window has room for, whichever is first, so it
-            # always comes while the app still listens.
-            gone = time.monotonic() - began
-            if not sent and (gone >= STRAY_AFTER or gone + 2 * ms / 1000 >= seconds):
+            # On the app's first poll while it listens, so it can never come
+            # before the app listens, and the download event is handed to
+            # the app before the poll returns, so no timing decides it. A
+            # run that does not listen makes no poll and gets no stray.
+            if not sent:
                 sent = True
-                catcher.page.evaluate("deliver(1)")
+                with catcher.page.expect_download():
+                    catcher.page.evaluate("deliver(1)")
             return wait(ms)
 
         # The app's own listen hears the download it starts.
