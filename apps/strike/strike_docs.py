@@ -1233,7 +1233,10 @@ class App:
             except OSError:
                 there = False
             if there:
-                problem = self._csv_file_problem(beside)
+                # A CSV beside a PDF is a monthly statement's, and is checked
+                # as one, so an annual export saved there is refused (#305).
+                # Only that a month is asked for matters, as no year is.
+                problem = self._csv_file_problem(beside, month=1)
                 if problem:
                     bad += 1
                     print(f"  BAD {beside.name}: {problem}")
@@ -1253,9 +1256,10 @@ class App:
         return f if isinstance(f, str) else ""
 
     @staticmethod
-    def _csv_file_problem(path: Path) -> str:
+    def _csv_file_problem(path: Path, month: Optional[int] = None) -> str:
         try:
-            return site.csv_problem(intake.read_file(path, "A saved statement CSV"))
+            return site.csv_problem(intake.read_file(path, "A saved statement CSV"),
+                                    None, month)
         except intake.TooLarge:
             return "the file is larger than a statement CSV can be"
         except OSError:

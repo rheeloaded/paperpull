@@ -160,6 +160,9 @@ function cell(html) { const td = document.createElement('td'); td.innerHTML = ht
 function control(id, kind) {
   if (kind === 'download') return '<button type="button" class="dl" data-row="' + id + '">Download' +
     '<span role="img" aria-label="download" class="icon"><svg width="8" height="8"></svg></span></button>';
+  if (kind === 'herunterladen') return '<button type="button" class="dl" data-row="' + id + '">' +
+    'Herunterladen<span role="img" aria-label="download" class="icon"><svg width="8" height="8">' +
+    '</svg></span></button>';
   if (kind === 'csv') return '<button type="button" class="flag" data-what="csv">Download CSV</button>';
   if (kind === 'generate') return '<button type="button" class="flag" data-what="generate">' +
     'Generate statement</button>';

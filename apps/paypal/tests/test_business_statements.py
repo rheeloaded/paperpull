@@ -816,3 +816,99 @@ def test_two_statements_ending_the_same_day_with_a_two_digit_year_lose_neither(
     held = list(B.statements(tmp_path, "Manual Review").values())
     assert held == [SHORT_YEAR[1][3]], said
     assert result["manual_review"] == 1 and not result["wrong_document"]
+
+
+# -- a German account's rows, day first with a two digit year (#284) ---------
+
+def _german_statement(first, last, before, moved, due):
+    """The text of a German statement, every day written day first with a
+    four digit year, 01.10.2026. What PayPal's own German statement prints
+    has not been seen, so this is the form the account's list is written in."""
+    from paperpull_core.testkit import text_pdf
+    return text_pdf(["PayPal", "Kontoauszug",
+                     "Zeitraum %s bis %s" % (first, last),
+                     "Anfangssaldo zum %s" % before]
+                    + ["%s %s" % pair for pair in moved]
+                    + ["Endsaldo zum %s" % last, "Faellig am %s" % due])
+
+
+GERMAN = [
+    # (id, written duration, the table's own words, statement text, file name)
+    ("1", "01.07.26 - 30.09.26", "01.07.26 - 30.09.26",
+     _german_statement("01.07.2026", "30.09.2026", "30.06.2026",
+                       (("10.07.2026", "Zahlung erhalten"), ("15.08.2026", "Gebuehr")),
+                       "25.10.2026"),
+     "2026-09-30 PayPal Statement.pdf"),
+    ("2", "01.10.26 - 08.12.26 Bis 20:29", "01.10.26 - 08.12.26\nBis 20:29",
+     _german_statement("01.10.2026", "08.12.2026", "30.09.2026",
+                       (("03.11.2026", "Zahlung erhalten"), ("17.11.2026", "Gebuehr")),
+                       "25.12.2026"),
+     "2026-12-08 PayPal Statement.pdf"),
+    ("3", "01.10.26 - 31.10.26", "01.10.26 - 31.10.26",
+     _german_statement("01.10.2026", "31.10.2026", "30.09.2026",
+                       (("03.10.2026", "Zahlung erhalten"), ("17.10.2026", "Gebuehr")),
+                       "25.11.2026"),
+     "2026-10-31 PayPal Monthly Statement.pdf"),
+    ("4", "01.11.26 - 30.11.26", "01.11.26 - 30.11.26",
+     _german_statement("01.11.2026", "30.11.2026", "31.10.2026",
+                       (("05.11.2026", "Zahlung erhalten"), ("20.11.2026", "Gebuehr")),
+                       "25.12.2026"),
+     "2026-11-30 PayPal Monthly Statement.pdf"),
+]
+
+
+def _german_list(fake, rows=GERMAN):
+    fake.pages = [[B.row(B.ACCOUNT_ID + i, written, created="2026-12-08T21:41:32Z")
+                   for i, written, _t, _p, _n in rows]]
+    fake.shown = {B.ACCOUNT_ID + i: B.shown(table, "08.12.202622:41:32", "PDF", "Bereit",
+                                            "herunterladen")
+                  for i, _w, table, _p, _n in rows}
+    fake.served = {B.ACCOUNT_ID + i: pdf for i, _w, _t, pdf, _n in rows}
+
+
+def test_a_german_list_of_four_rows_is_saved_each_under_its_own_name(
+        business, tmp_path, monkeypatch, capsys):
+    """The four rows a tester's business account showed, the second a period
+    still running (Bis 20:29, as the American Until 5:59 PM) and two of them
+    both starting on 1 October. Each is pressed by its Herunterladen control
+    and saved apart, the running one as a custom statement like the
+    American one is (#284)."""
+    fake, context = business
+    _german_list(fake)
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
+    assert B.statements(tmp_path) == {name: pdf for *_x, pdf, name in GERMAN}, said
+    assert sorted(fake.pressed) == sorted(B.ACCOUNT_ID + i for i, *_r in GERMAN)
+    assert fake.flags == []
+    assert result and result["new_files"] == 4 and not result["stopped"], said
+    assert not result["manual_review"] and not result["wrong_document"]
+    assert not result["failed"] and "unread" not in said
+
+
+def test_the_correct_german_pdf_is_kept_even_with_a_report_starting_on_january_10(
+        business, tmp_path, monkeypatch, capsys):
+    """01.10.2026 in October's text is the 1st of October. Read month first it
+    was the 10th of January, another report's day, and the right file was
+    refused and, with refuse_wrong_documents set, deleted (#284)."""
+    fake, context = business
+    january = _german_statement("10.01.2026", "31.01.2026", "09.01.2026",
+                                (("12.01.2026", "Zahlung erhalten"),), "25.02.2026")
+    rows = GERMAN[2:3] + [("5", "10.01.26 - 31.01.26", "10.01.26 - 31.01.26", january,
+                           "2026-01-31 PayPal Statement.pdf")]
+    _german_list(fake, rows)
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys,
+                           cfg={"refuse_wrong_documents": True})
+    assert B.statements(tmp_path) == {name: pdf for *_x, pdf, name in rows}, said
+    assert not result["wrong_document"] and not result["manual_review"], said
+
+
+def test_a_german_pdf_of_another_month_is_still_refused(
+        business, tmp_path, monkeypatch, capsys):
+    """October's row answers with November's statement. With
+    refuse_wrong_documents set it is destroyed and nothing is filed."""
+    fake, context = business
+    _german_list(fake, GERMAN[2:])
+    fake.served[B.ACCOUNT_ID + "3"] = GERMAN[3][3]       # November's text under October's row
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys,
+                           cfg={"refuse_wrong_documents": True})
+    assert B.statements(tmp_path).get("2026-10-31 PayPal Monthly Statement.pdf") is None, said
+    assert result["wrong_document"] == 1, said

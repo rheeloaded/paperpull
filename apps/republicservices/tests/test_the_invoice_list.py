@@ -1412,3 +1412,163 @@ def test_the_kind_of_control_pressed_is_counted_for_a_failure_file(read, want):
     link = SimpleNamespace(evaluate=lambda js: read)
     assert site._control_facts(link) == want
     assert site._control_facts(SimpleNamespace()) == {}
+
+
+# -- the infopro address (#286) -----------------------------------------------
+
+def infopro_url(number=ONE, year="2026", month="12", first="invoices", second="infopro",
+                host=HOST, name=None):
+    digits = number.replace("-", "")
+    name = name or "301234567890_%s_20261215.pdf" % digits
+    return ("https://%s/%s/%s/%s/%s/%s?X-Amz-Signature=0a1b2c&x-id=GetObject"
+            % (host, first, second, year, month, name))
+
+
+def test_the_infopro_address_names_its_invoice():
+    url = infopro_url()
+    assert site.invoice_of_pdf_url(url) == DIGITS
+    assert site.is_invoice_pdf_url(url, ONE)
+    assert not site.is_invoice_pdf_url(url, TWO)
+    assert site.address_kind(url) == "invoice_pdf"
+    assert site.invoice_of_pdf_url(infopro_url(month="01")) == DIGITS
+
+
+@pytest.mark.parametrize("change", [
+    dict(first="Invoices"), dict(first="invoice"), dict(first="pdfs"), dict(first="credits"),
+    dict(second="Infopro"), dict(second="archive"), dict(second="infopro2"),
+    dict(month="13"), dict(month="00"), dict(month="3"), dict(month="March"), dict(month="Mar"),
+    dict(year="26"), dict(year="1999"), dict(year="2026x"), dict(year="March"),
+    dict(host="example.com"), dict(host="abc-docs-billing.s3.us-east-1.amazonaws.com"),
+    dict(name="301234567890_%s_2026121.pdf" % DIGITS),
+    dict(name="30123456789_%s_20261215.pdf" % DIGITS),
+    dict(name="301234567890_%s_20261215-R.pdf" % DIGITS),
+    dict(name="Credit_%s_20261215.pdf" % DIGITS),
+    dict(name="301234567890_0412001234_20261215.pdf"),
+])
+def test_only_the_exact_infopro_folders_and_name_are_taken(change):
+    assert site.invoice_of_pdf_url(infopro_url(**change)) == ""
+
+
+@pytest.mark.parametrize("url", [
+    "https://%s/invoices/infopro/2026/12/extra/301234567890_%s_20261215.pdf" % (HOST, DIGITS),
+    "https://%s/x/invoices/infopro/2026/12/301234567890_%s_20261215.pdf" % (HOST, DIGITS),
+    "https://%s/invoices/infopro/2026/301234567890_%s_20261215.pdf" % (HOST, DIGITS),
+    "https://%s/invoices/infopro/2026/12/301234567890_%s_20261215.pdf/more" % (HOST, DIGITS),
+    "http://%s/invoices/infopro/2026/12/301234567890_%s_20261215.pdf" % (HOST, DIGITS),
+])
+def test_other_depths_and_hosts_are_not_taken(url):
+    assert site.invoice_of_pdf_url(url) == ""
+
+
+def test_an_infopro_address_is_taken_when_no_payment_answer_is_heard(payment_press):
+    """No payment request at all, which is what the tester's run saw. Like
+    the other spellings, the address is taken by its file name alone once
+    the whole wait for the payment service has passed, and asked once more
+    when the tab's own answer cannot be read."""
+    press, client, pdf = payment_press
+    assert press(infopro_url(), own=pdf) == pdf
+    assert press(infopro_url()) == pdf
+    assert len(client.asked) == 1
+
+
+def test_an_infopro_address_of_another_invoice_is_never_taken(payment_press):
+    press, client, pdf = payment_press
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(infopro_url(TWO), own=pdf)
+    assert stopped.value.reason == "the tab names another invoice"
+    assert client.asked == []
+
+
+def test_an_infopro_address_a_payment_answer_speaks_against_is_not_taken(payment_press):
+    press, client, pdf = payment_press
+    url = infopro_url()
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": TWO.replace("-", ""), "url": url}, own=pdf)
+    assert stopped.value.reason == "the tab is not at a known pdf address"
+    assert client.asked == []
+
+
+def test_a_payment_answer_that_names_this_invoice_and_address_vouches_for_an_infopro_address(
+        payment_press):
+    press, _, pdf = payment_press
+    url = infopro_url()
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf
+
+
+def test_the_failure_file_of_an_infopro_address_names_its_shape_only(payment_press, tmp_path):
+    facts = site._pdf_address_facts(infopro_url(), DIGITS, False)
+    assert facts["pdf_host_matches"] is True and facts["path_segments"] == 5
+    assert facts["pdf_path_start_matches"] is False
+    assert facts["file_name_has_invoice_number"] is True
+    text = json.dumps(facts)
+    for private in (HOST, BUCKET, DIGITS, "infopro", "invoices"):
+        assert private not in text
+
+
+def test_an_infopro_address_naming_another_invoice_is_refused_whatever_the_payment_says(
+        payment_press):
+    """A payment answer that names this invoice and this very address cannot
+    make a file name holding another invoice's number this one's."""
+    press, client, pdf = payment_press
+    url = infopro_url(TWO)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf)
+    assert stopped.value.reason == "the tab names another invoice"
+    with pytest.raises(site.pressing.Stop):
+        press(url, {"invoiceNumber": DIGITS, "url": url})
+    assert client.asked == []
+
+
+def test_the_older_forms_are_still_left_to_the_payment_answer(payment_press):
+    """The recordings of the other spellings show a payment answer naming an
+    invoice that the digits in the file name do not, so only infopro is held
+    to its file name."""
+    press, _, pdf = payment_press
+    url = pdf_url(TWO, month="Mar")
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf
+
+
+@pytest.mark.parametrize("name", [
+    "301234567890_%s_20261215-R.pdf" % DIGITS, "301234567890_%s_20261215.pdf.bak" % DIGITS,
+    "x301234567890_%s_20261215.pdf" % DIGITS, "301234567890_%s_2026121.pdf" % DIGITS,
+])
+def test_an_infopro_file_name_that_is_not_exactly_the_recorded_form_is_refused(
+        payment_press, name):
+    """The payment service naming this invoice and repeating the address does
+    not let through a file name that is not exactly the recorded one."""
+    press, client, pdf = payment_press
+    url = infopro_url(name=name)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf)
+    assert stopped.value.reason == "the tab names another invoice"
+    assert client.asked == []
+
+
+def test_the_recorded_infopro_form_is_still_taken_with_a_vouching_answer(payment_press):
+    press, _, pdf = payment_press
+    url = infopro_url()
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf
+
+
+def test_the_older_forms_with_an_odd_file_name_are_left_to_the_payment_answer(payment_press):
+    press, _, pdf = payment_press
+    url = pdf_url(month="Mar").replace("20260315.pdf", "20260315-R.pdf")
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf
+
+
+@pytest.mark.parametrize("path", [
+    "invoices/infopro/2026/3/301234567890_%s_20261215.pdf" % TWO.replace("-", ""),
+    "invoices/infopro/2026/3/301234567890_%s_20261215.pdf" % DIGITS,
+    "invoices/infopro/2026/12/extra/301234567890_%s_20261215.pdf" % TWO.replace("-", ""),
+    "invoices/infopro/20261/12/301234567890_%s_20261215.pdf" % TWO.replace("-", ""),
+    "Invoices/Infopro/2026/12/301234567890_%s_20261215.pdf" % TWO.replace("-", ""),
+    "invoices/infopro/other.pdf",
+])
+def test_anything_under_invoices_infopro_but_the_exact_recorded_address_is_refused(
+        payment_press, path):
+    press, client, pdf = payment_press
+    url = "https://%s/%s?X-Amz-Signature=0" % (HOST, path)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf)
+    assert stopped.value.reason == "the tab names another invoice"
+    assert client.asked == []

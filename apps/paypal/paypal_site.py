@@ -159,7 +159,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"learn\s+more|dismiss)", re.I)
 
 SAFE_DOC_CONTROL_RE = re.compile(
-    r"(download|view|open|print|\bpdf\b|statement|document|all\s+transactions|"
+    r"(download|herunterladen|view|open|print|\bpdf\b|statement|document|all\s+transactions|"
     r"tax\s+(form|document)|1099|history|"
     r"see\s+(more|all|older)|show\s+(more|all|older)|load\s+more)", re.I)
 
@@ -876,7 +876,9 @@ NEXT_PAGE_SELECTOR = ("table tfoot button, table tfoot a, table tfoot [role='but
 
 # A control that downloads one statement, matched whole. The tester's said
 # Download.
-DOWNLOAD_LABEL_RE = re.compile(r"^download(?:\s+(?:pdf|statement|report|file))?$", re.I)
+# A German account's said Herunterladen (#284).
+DOWNLOAD_LABEL_RE = re.compile(
+    r"^(?:download(?:\s+(?:pdf|statement|report|file))?|herunterladen)$", re.I)
 
 # The words a row's status is read by. A status naming any word of the
 # second set is not ready, whatever else it says, so NOT_READY is never
@@ -925,12 +927,20 @@ _MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(
         r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 # A day, written any of the ways a list or a table might write one. ISO with
 # or without a time after it, eight digits or a fourteen digit stamp,
-# month/day/year with a four or a two digit year (read as 20YY), "Aug 31, 2031" and "31 Aug 2031".
+# month/day/year with a four or a two digit year (read as 20YY), "Aug 31, 2031" and "31 Aug 2031",
+# and day.month.year with a two or four digit year (a two digit one read as
+# 20YY), always day first, as a German account writes 31.10.26 and a US one
+# never does (#284). An ISO day may be followed by its time, so a range of
+# two timestamps is two days like any other. The dotted form needs no digit
+# or point before it and none after it, so the date and time a created cell
+# runs together, 08.12.202622:41:32, are not cut at 08.12.20.
 _DAY_RE = re.compile(
-    r"(?<!\d)(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})(?!\d)"
+    r"(?<!\d)(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
     r"|(?<!\d)(?P<sy>\d{4})(?P<sm>\d{2})(?P<sd>\d{2})(?:\d{6})?(?!\d)"
     r"|(?<![\d/])(?P<um>\d{1,2})/(?P<ud>\d{1,2})/(?P<uy>\d{4})(?![\d/])"
     r"|(?<![\d/])(?P<tm>\d{1,2})/(?P<td>\d{1,2})/(?P<ty>\d{2})(?![\d/])"
+    r"|(?<![\d./])(?P<gd>\d{1,2})\.(?P<gm>\d{1,2})\.(?P<gy>\d{4}|\d{2})(?!\d|\.\d)"
     r"|(?<![a-z])(?P<nm>" + _MON + r")\.?\s+(?P<nd>\d{1,2}),?\s+(?P<ny>\d{4})(?!\d)"
     r"|(?<!\d)(?P<dd>\d{1,2})\s+(?P<dm>" + _MON + r")\.?,?\s+(?P<dy>\d{4})(?!\d)",
     re.I)
@@ -968,6 +978,8 @@ def days_in(text) -> List[str]:
             day = _day(g["uy"], g["um"], g["ud"])
         elif g["ty"]:
             day = _day("20" + g["ty"], g["tm"], g["td"])
+        elif g["gy"]:
+            day = _day(g["gy"] if len(g["gy"]) == 4 else "20" + g["gy"], g["gm"], g["gd"])
         elif g["ny"]:
             day = _day(g["ny"], _MONTHS[g["nm"][:3].lower()], g["nd"])
         else:
@@ -1034,6 +1046,92 @@ def _days_of(value, depth: int = 0) -> List[str]:
     return []
 
 
+def german_variants(iso: str) -> List[str]:
+    """The ways a German account writes a day in a statement's row, day first,
+    31.10.26 or 31.10.2026, and with no zero before a day or a month, 1.9.26
+    (#284), which the list's own reading accepts too (_DAY_RE). Kept here and
+    not in date_variants, which is American orderings only, since 01.02.26
+    would name both January 2nd and February 1st to an app that read both."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
+    if not m:
+        return []
+    y, mo, d = m.group(1), int(m.group(2)), int(m.group(3))
+    out = []
+    for year in (y[2:], y):
+        for day in ("%02d" % d, "%d" % d):
+            for month in ("%02d" % mo, "%d" % mo):
+                out.append("%s.%s.%s" % (day, month, year))
+    return list(dict.fromkeys(out))
+
+
+def paypal_variants(iso: str) -> List[str]:
+    """The ways a day is printed, core's American ones with every dotted day
+    read day first, never month first, whatever the account or the form the
+    list sent its days in, since no American PayPal page shows a dotted day
+    and 01.10.2026 is the 1st of October, not the 10th of January (#284)."""
+    kept = [v for v in date_variants(iso) if not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", v)]
+    return list(dict.fromkeys(kept + german_variants(iso)))
+
+
+class PayPalIdentity(Identity):
+    """What a saved statement's text is checked against. Core's Identity
+    reads a dotted day month first, so its first and last day are looked for
+    by paypal_variants instead, and nothing else of Identity differs."""
+
+    def strong(self) -> dict:
+        out = super().strong()
+        for name, iso in (("date", self.date), ("start", self.start)):
+            if name in out:
+                out[name] = paypal_variants(iso)
+        return out
+
+
+_RANGE_GAP_RE = re.compile(r"\s*(?:[-/\u2013\u2014]|\bto\b|\bbis\b)\s*", re.I)
+_RANGE_TIME_RE = re.compile(r"\s*(?:until|bis)\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?", re.I)
+
+
+def split_ranges(text: str) -> Tuple[List[Tuple[str, str]], str]:
+    """A row's words as the period ranges they hold, each as its first and
+    last day, and the words with every range taken out, a day, a dash, a day
+    and any Until or Bis time after them, whatever way the days are written
+    (#284). A made day is looked for only in what is left, and a period only
+    in a range, so one is never taken for the other where they share a day."""
+    text = str(text or "")
+    found = list(_DAY_RE.finditer(text))
+    ranges, cut, i = [], [], 0
+    while i + 1 < len(found):
+        a, b = found[i], found[i + 1]
+        if _RANGE_GAP_RE.fullmatch(text[a.end():b.start()]):
+            days = days_in(text[a.start():b.end()])
+            end = b.end()
+            t = _RANGE_TIME_RE.match(text, end)
+            if t:
+                end = t.end()
+            if len(days) == 2:
+                ranges.append((days[0], days[1]))
+            cut.append((a.start(), end))
+            i += 2
+        else:
+            i += 1
+    rest, at = [], 0
+    for start, end in cut:
+        rest.append(text[at:start])
+        at = end
+    rest.append(text[at:])
+    return ranges, " | ".join(rest)
+
+
+def _made_in(iso: str, low: str) -> bool:
+    """Whether the words left of a row, once its ranges are out, hold the made
+    day as a day of its own, in an American or an ISO writing. A dotted day is
+    never a made day. A German row shows its made day beside its time in local
+    time, 08.12.202622:41:32, while the list gives it in UTC, so near midnight
+    it would name the row of the day before. Such a report is left for the
+    person to save (#284)."""
+    return any(on_its_own(v, low) for v in date_variants(iso)
+               if not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", v))
+
+
 @dataclass(frozen=True)
 class Period:
     """The days one business statement covers, its first and its last, or
@@ -1084,7 +1182,7 @@ class Period:
         prints that."""
         if not self.start:
             return None
-        return Identity(date=self.end, start=self.start, kind="statement")
+        return PayPalIdentity(date=self.end, start=self.start, kind="statement")
 
     def named_in(self, text: str) -> int:
         """How plainly a row's words name these days. 2 for the month or
@@ -1094,20 +1192,31 @@ class Period:
         August 2026 or Aug 2026, never as digits, since July written 07/2031
         is found inside the September day 09/07/2031 and the ISO 2031-07
         begins every ISO day of July."""
-        low = (text or "").lower()
+        ranges, rest = split_ranges(text)
+        low = rest.lower()
 
         def has(variants):
             return any(on_its_own(v, low) for v in variants)
 
+        def written(iso):
+            return paypal_variants(iso)
+
         if not self.start:
-            return 2 if has(date_variants(self.created)) else 0
+            return 2 if _made_in(self.created, low) else 0
+        if ranges:
+            # A row that shows a range fits only the range of both days, so a
+            # range that shares one day with these names another statement.
+            return 2 if (self.start, self.end) in ranges else 0
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
-        if any(month_on_its_own(v, low) for v in named):
+        if any(month_on_its_own(v, (text or "").lower()) for v in named):
             return 2
-        last = has(date_variants(self.end))
-        if last and has(date_variants(self.start)):
+        # A day named outside a range names the period less plainly than a
+        # range does, as it always did, and a range's own days are looked for
+        # as a range's.
+        last = has(written(self.end))
+        if last and has(written(self.start)):
             return 2
         return 1 if last else 0
 

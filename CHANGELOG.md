@@ -39,15 +39,45 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- **Strike's annual transactions CSV from a European account is still turned
-  down, and its failure file now says why (#305, thanks @OberstK).** The
-  monthly CSV is accepted since 0.80.0, but the annual one has 11 columns
-  where the monthly one has 12, so its header is not yet known. It is still
-  refused, as any header that is not Strike's is. When the
-  first line looks like a Strike header, the failure file now says which of
-  Strike's own column names each of its cells is, by its place in the app's
-  own list of those names, and which cells are none of them. It never writes
-  a cell's text, so no value of the file is told.
+- **Strike accepts a European account's annual transactions CSV, and its failure
+  file says which names it holds (#305, thanks @OberstK).** The annual CSV
+  has 11 columns where the monthly one has 12, and it names its id Transaction
+  ID, its time Time (UTC) and adds a Status column. A tester pasted the exact
+  header and it is now accepted for the annual entry, whole and in order, and
+  never for a month. Only the euro form has been seen, so a dollar twin is
+  still turned down. Every row is checked as before for its width, its quotes
+  and whether the file is whole, and its time is checked against the year.
+  No row of the annual file has been seen, so its time is read the way a
+  monthly row's is, and a time written any other way is refused with the check
+  named "date" in the failure file, with no value from the row. When the
+  first line of a file that is turned down looks like a Strike header, the
+  failure file still says which of Strike's own column names each of its
+  cells is, by its place in the app's own list, now also when the first cell
+  is Transaction ID. It never writes a cell's text. Verify also refuses an
+  annual CSV saved beside a monthly statement, as the download does.
+- **PayPal reads a German business account's statement rows (#284, thanks
+  @OberstK).** The four rows of a German account could not be read, since
+  their days are written day first, such as 01.10.26 - 31.10.26. Dotted dates
+  are now always read day first, in the list, in a row and in the saved PDF.
+  A period still running, written Bis 20:29, is saved as a custom statement as
+  the American Until 5:59 PM is, and a row's Herunterladen button is pressed as
+  Download is. A row that shows a range is chosen only when both days fit,
+  and when more than one row fits nothing is pressed. A German report listed
+  with no period is left for you to save, since the day it was made cannot be
+  matched safely. A German statement that prints 01.10.2026 is not taken
+  for a report starting on the 10th of January and deleted. What a German
+  statement's own text prints has not been seen.
+- **Republic Services accepts the invoice PDF address of an infopro folder
+  (#286, thanks @crazyhorse90210).** An account's invoice PDF opened at an
+  address with the folders invoices and infopro before the year and a month
+  of two digits, and the run stopped. Exactly that form is now accepted, on
+  the same PDF host and with the same file name as before, which must hold
+  this invoice's own number. Like the other spellings of the address, it is
+  taken by its file name only when no payment answer was heard at all after
+  the whole wait, and a payment answer that does not vouch for the invoice
+  still stops it. Anything under that address other than exactly this invoice's
+  recorded form is refused whatever the payment service says. A run that saw no payment request at all
+  takes it this way.
 - **A Scalable Capital trade confirmation that cannot be had now says how, in
   the failure file (#170, thanks @MelleD).** On a real account the first
   document of Try the newest few first was not taken, and the failure file
