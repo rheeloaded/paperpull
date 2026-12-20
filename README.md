@@ -74,7 +74,7 @@ signed installer and automatic updates. Or download it free from the
 [Releases page](https://github.com/rheeloaded/paperpull/releases). Nothing
 is held back from the free build. See [Support](#support).
 
-One hundred one providers are supported today, all built on the same pattern.
+One hundred two providers are supported today, all built on the same pattern.
 Seventeen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
 Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank and norisbank, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
@@ -191,6 +191,7 @@ MBNA, Progressive, Office Depot and Sam's Club are first shells waiting for a te
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements, tax docs | "View More" pagination |
 | [`samsclub`](apps/samsclub) | Sam's Club | United States | Receipts | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/samsclub/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one receipt. Requested in [#371](https://github.com/rheeloaded/paperpull/issues/371) |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank) | Germany | Card statements and other Postbox PDFs | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#279](https://github.com/rheeloaded/paperpull/pull/279)). A download may mark an unread document read at the bank. Each row's own download button in Postbox, Alle Dokumente, taken once its date, title and card match the list. Requested in [#177](https://github.com/rheeloaded/paperpull/issues/177) |
+| [`santanderus`](apps/santanderus) | Santander Bank | United States | Mortgage statements and tax forms, checking and savings statements | **Run in full on the contributor's own account.** Opens both statements pages by address and presses only each statement's own ID or PDF icon and the list's page arrows. One account so far. For the German Santander card, use `santander` |
 | [`sba`](apps/sba) | SBA (MySBA Loan Portal) | United States | Loan statements, 1098 | **Untested, built without an account. Have an SBA loan? [Help test it](apps/sba/README.md#help-test-it-no-programming-needed)** |
 | [`scalable`](apps/scalable) | Scalable Capital | Germany | Statements, securities documents, tax certificates and the other documents of the mailbox | **Untested, built from a tester's recording. Have an account? [Help test it](apps/scalable/README.md#help-test-it-no-programming-needed)** The mailbox's own list is heard when the page loads it, nothing clicked, and each document's file is asked for from inside the signed-in page. A document the mailbox shows as unread is never opened, since opening one marks it read, so it waits until you open it in Scalable yourself. One account at a time, the one the mailbox shows. Trade confirmations, which are never in the mailbox, are read from a portfolio's Transaktionen page when `read_trade_confirmations` is turned on. Requested in [#170](https://github.com/rheeloaded/paperpull/issues/170) |
 | [`schwab`](apps/schwab) | Charles Schwab | United States | Statements, tax forms, letters, trade confirmations | Ported by [@davidrudnick](https://github.com/davidrudnick); fresh live pilot pending |
@@ -1082,9 +1083,9 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 ## Status & roadmap
 
-- ✅ All **one hundred twenty-three** apps pass their tests, the one hundred one that are
+- ✅ All **one hundred twenty-four** apps pass their tests, the one hundred two that are
   supported, the seventeen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot and Sam's Club shells, 63,514 of them
+  Progressive, Office Depot and Sam's Club shells, 64,063 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
@@ -1192,6 +1193,8 @@ found a bug and diagnosed it to the line.
 - [@dertbv](https://github.com/dertbv), three exporter and Navy Federal
   bugs, each diagnosed so exactly there was nothing to add, and the fix
   for Navy Federal Visa statements' closing date in 0.53.0 (#32).
+- [@ae-17](https://github.com/ae-17), the Santander Bank app, built and run
+  on their own mortgage, checking and savings statements.
 - [@liamrotheram](https://github.com/liamrotheram) and
   [@OberstK](https://github.com/OberstK), Amazon outside the United States.
 - [@jpfieber](https://github.com/jpfieber), who asked for eBay and became
