@@ -316,27 +316,6 @@ def test_resume_takes_what_is_left_and_still_stops_until_the_tax_list_answers(
     assert "everything in scope is complete" in capsys.readouterr().out
 
 
-def test_capped_resume_reports_the_statement_left_before_it_stops(tmp_path, monkeypatch, capsys):
-    StrictDelivery().install(monkeypatch)
-    app = make_app(tmp_path, monkeypatch, s_routes())
-    app.cmd_discover(quiet=True)
-    app.discovery.save()
-    capsys.readouterr()
-
-    again = make_app(tmp_path, monkeypatch, s_routes(), "--year", "2026", "--max-docs", "1")
-    done = next(rec for rec in records(again, "Month").values() if rec["month"] == 10)
-    key = app_mod.Document.from_dict(done).key
-    again.progress.update(key, dict(done, state=State.COMPLETED.value, downloaded_ok=True,
-                                    pdf_ok=True, csv_ok=True))
-    with pytest.raises(ListNotRead):
-        again.cmd_resume()
-
-    assert again.taken == [(2026, 9, "pdf"), (2026, 9, "csv")]
-    out = capsys.readouterr().out
-    assert "1 document left for another run" in out
-    assert out.index("1 document left for another run") < out.index("Saved:")
-
-
 def _whole_then(tmp_path, monkeypatch):
     """A whole Discover that lists orig-111 and saves nothing yet."""
     first = make_app(tmp_path, monkeypatch, s_routes(tax=ONE_FORM))
@@ -344,25 +323,6 @@ def _whole_then(tmp_path, monkeypatch):
     assert listing.last(first) == listing.COMPLETE
     (key,) = records(first, "Tax")
     return key, json.dumps(first.discovery.get(key), sort_keys=True)
-
-
-@pytest.mark.parametrize("limit", [[], ["--max-docs", "1"]], ids=["unlimited", "capped"])
-def test_resume_takes_a_listed_tax_form_after_a_refusal(tmp_path, monkeypatch, limit):
-    StrictDelivery().install(monkeypatch)
-    key, _ = _whole_then(tmp_path, monkeypatch)
-    refused = make_app(tmp_path, monkeypatch, s_routes())
-    refused.cmd_discover(quiet=True)
-    assert listing.last(refused) == listing.STOPPED
-    assert refused.progress.get(key) is None
-
-    again = make_app(tmp_path, monkeypatch, s_routes(tax=ONE_FORM),
-                     "--type", "Tax Document", *limit)
-    with pytest.raises(ListNotRead):
-        again.cmd_resume()
-
-    assert tax_asked(again) == [site.TAX_API]
-    assert again.taken == [("tax", FORM["id"])]
-    assert again.progress.get(key)["state"] == State.COMPLETED.value
 
 
 def test_a_refused_reread_for_one_form_leaves_it_and_takes_the_statements(

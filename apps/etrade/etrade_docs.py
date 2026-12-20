@@ -1476,12 +1476,10 @@ class App:
         a stopped run, so Resume reads the lists first, the way Pilot and Run
         do (#36, review). Lists read whole here let the run finish clean."""
         self.cmd_discover(quiet=True)
-        pending = [d for d in self._select(limit=0)
-                   if not self._already_done(d) and not self._no_longer_shared(d)]
-        docs, waiting = listing.resume_batch(self, pending)
+        docs, waiting = listing.resume_batch(self)
         print(f"The lists, read again, leave {len(docs)} document(s) to take.")
-        listing.say_waiting(waiting)
         self.process(docs, dry_run=self.args.dry_run)
+        listing.say_waiting(waiting)
 
 
     def cmd_rename(self):

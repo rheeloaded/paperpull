@@ -631,21 +631,22 @@ class App:
         downloaded once is done FOR GOOD - it is not re-downloaded even if you
         later delete the PDF (e.g. after importing it into paperless-ngx). Use
         --redownload to override and fetch everything in scope again."""
+        if getattr(self.args, "redownload", False):
+            return False
         rec = self.progress.get(doc.key)
         if not rec:
             return False
-        state = rec.get("state")
-        # Even a Download again has nothing to fetch until Activity lists it.
-        if state == State.NO_LONGER_LISTED.value:
-            return True
-        if getattr(self.args, "redownload", False):
-            return False
         if rec.get("downloaded_ok"):
             return True
+        state = rec.get("state")
         # terminal / already-completed (incl. records from before the
         # downloaded_ok marker existed): done, do not re-download.
         if state in (State.COMPLETED.value, State.PDF_VERIFIED.value,
                      State.NO_RECEIPT_AVAILABLE.value, State.CANCELED.value):
+            return True
+        # A bill Activity no longer lists has nothing left to fetch. A
+        # discovery that finds it listed again puts it back (#250).
+        if state == State.NO_LONGER_LISTED.value:
             return True
         # a review copy counts only if its PDF is still present and valid;
         # a quarantined / failed one should be retried.

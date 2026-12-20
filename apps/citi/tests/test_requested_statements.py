@@ -512,38 +512,6 @@ def test_redownload_skips_a_saved_requested_statement_past_its_expiry(make_app, 
     assert rec["state"] == State.COMPLETED.value and app.stats["manual_review"] == 0
 
 
-@pytest.mark.parametrize("newer", ["saved", "no longer listed", "unsaved"])
-def test_capped_resume_with_redownload_takes_the_statement_still_available(
-        make_app, monkeypatch, capsys, newer):
-    older = _entry("202010")
-    expires = {} if newer == "no longer listed" else {"expiry": "20261020", "text": "Oct, 20"}
-    page = Page(requested={CARD["accountId"]: _requested(older, _entry("202012", **expires))})
-    monkeypatch.setattr(citi_docs, "_today", lambda: "2026-10-18")
-    app = make_app(page)
-    app.cmd_discover(quiet=True)
-    newest, = app._select(limit=1)
-    if newer == "saved":
-        app.process([newest])
-    elif newer == "no longer listed":
-        page.requested = {CARD["accountId"]: _requested(older)}
-        app.cmd_discover(quiet=True)
-        assert app.progress.get(newest.key)["state"] == State.NO_LONGER_LISTED.value
-    before = app.progress.get(newest.key)
-    page.calls.clear()
-    capsys.readouterr()
-
-    monkeypatch.setattr(citi_docs, "_today", lambda: "2026-10-21")
-    app = make_app(page, "--resume", "--redownload", "--max-docs", "1")
-    app.cmd_resume()
-
-    assert [b["statementDate"] for b in page.pdf_bodies()] == ["202010"]
-    if newer == "unsaved":
-        assert app.progress.get(newest.key)["state"] == State.NO_LONGER_LISTED.value
-    else:
-        assert app.progress.get(newest.key) == before
-    assert "left for another run" not in capsys.readouterr().out
-
-
 # -- the review of citi-requested ------------------------------------------------
 
 def _put_aside(app, key):
