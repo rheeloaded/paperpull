@@ -70,8 +70,9 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
-from typing import Iterator, List, Optional, Tuple
+from typing import List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
 from paperpull_core import shared_folder
@@ -1329,18 +1330,6 @@ def read_row(row) -> Tuple[str, Optional[Period]]:
     return READY, period
 
 
-def _running_periods(text: str) -> Iterator[Period]:
-    """Ranges with a cutoff after their last day. The cutoff only flags
-    reports that can differ even when they cover the same days."""
-    found = list(_DAY_RE.finditer(text))
-    for first, last in zip(found, found[1:]):
-        if (_RANGE_GAP_RE.fullmatch(text[first.end():last.start()])
-                and _RANGE_TIME_RE.match(text, last.end())):
-            days = days_in(text[first.start():last.end()])
-            if len(days) == 2:
-                yield Period(*days)
-
-
 def row_facts(row: dict, verdict: str) -> dict:
     """What a refused report may say in a failure file. What it was read as,
     its status and its kind of file as one of this app's own categories,
@@ -1453,7 +1442,6 @@ class Reports:
     def __init__(self, tab):
         self.tab = tab
         self.pages: list = []
-        self.running: set = set()
         self.first = None
         self.seen = 0
         self.unread = 0
@@ -1499,12 +1487,6 @@ class Reports:
                 continue
             self.pages.append(read)
             added += 1
-        if added:
-            # A cutoff may only be visible in the table. Keep the periods
-            # before paging leaves these rows, without tying rows to reports.
-            for text in _drawn_rows(self.tab):
-                if not OTHER_KIND_RE.search(text):
-                    self.running.update(_running_periods(text))
         return added
 
 
@@ -1657,7 +1639,7 @@ def listing_of(view: Reports) -> Listing:
     of a running period or naming only the same made day are counted with
     the reports this app could not tell apart."""
     rows, taken, docs, unread = set(), set(), [], []
-    running, repeated = view.running.copy(), []
+    running, repeated = set(), []
     counts = {k: 0 for k in (READY, NOT_READY, OTHER_TYPE, UNREAD_TYPE, UNREAD_STATUS,
                              UNREAD_PERIOD, UNREAD_SAME_DAY)}
     for reports, _more in view.pages:
@@ -1668,9 +1650,14 @@ def listing_of(view: Reports) -> Listing:
             rows.add(mark)
             verdict, period = read_row(row)
             if verdict == READY:
-                duration = _plain(row.get("duration"))
-                if period.start and isinstance(duration, str):
-                    running.update(_running_periods(duration))
+                if period.start:
+                    # Use the UTC day as the list gives it. The made day
+                    # only flags copies that may differ, so a local day
+                    # either side near midnight needs no adjustment here.
+                    made = _days_of(_plain(row.get("createdOn")))
+                    if (len(made) == 1
+                            and date.fromisoformat(made[0]) <= date.fromisoformat(period.end)):
+                        running.add(period)
                 if period in taken:
                     if period.start:
                         repeated.append((period, row))

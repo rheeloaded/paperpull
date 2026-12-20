@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from paperpull_core.testkit import text_pdf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -344,20 +345,19 @@ def _discover(tmp_path, monkeypatch, capsys, found):
     return app, " ".join(capsys.readouterr().out.split())
 
 
-@pytest.mark.parametrize("days, cutoffs", [
-    ("6/1/31 - 8/12/31", ("Until 4:10 PM", "Until 5:20 PM")),
-    ("01.06.31 - 12.08.31", ("Bis 16:10", "Bis 17:20")),
+@pytest.mark.parametrize("days, cutoff", [
+    ("6/1/31 - 8/12/31", "Until 4:10 PM"),
+    ("01.06.31 - 12.08.31", "Bis 16:10"),
 ], ids=["US", "German"])
-@pytest.mark.parametrize("time_in_list", [False, True], ids=["drawn", "list"])
-def test_same_dates_with_a_cutoff_leave_the_saved_report_and_warn_about_the_other(
-        tmp_path, monkeypatch, capsys, days, cutoffs, time_in_list):
-    first, second = [dict(READY, id=rid, duration=f"{days}\n{cutoff}" if time_in_list else days)
-                     for rid, cutoff in zip(("r1", "r2"), cutoffs)]
-    page = _Page([] if time_in_list else [f"PDF {days} {cutoffs[0]}"])
+def test_running_reports_stop_before_the_table_draws_and_keep_the_saved_copy(
+        tmp_path, monkeypatch, capsys, days, cutoff):
+    first = dict(READY, duration=days, createdOn="2031-08-11T20:10:00Z")
+    second = dict(first, id="r2", createdOn={"value": "2031-08-12T20:10:00Z"})
+    page = _Page([])
     view = site.Reports(page)
     view.take([(200, [{"reports": [first], "hasMore": True}])])
-    page.answer = [] if time_in_list else [f"PDF {days}"]
     view.take([(200, [{"reports": [second], "hasMore": False}])])
+    page.answer = [f"PDF {days} {cutoff}"]
     app = _app(tmp_path, monkeypatch, site.listing_of(view))
 
     old, = site.listing_of(_view(first))
@@ -377,8 +377,7 @@ def test_same_dates_with_a_cutoff_leave_the_saved_report_and_warn_about_the_othe
         app.cmd_run("all")
 
     said = " ".join(capsys.readouterr().out.split())
-    assert "ready PDF report(s) with the same dates as another" in said
-    assert "save them from PayPal's statements page yourself" in said
+    assert "Save each of them by hand" in said
     assert app.stats["failed"] == 1
     assert app._already_done(doc)
     assert [p.read_bytes() for p in paths] == before
@@ -386,6 +385,36 @@ def test_same_dates_with_a_cutoff_leave_the_saved_report_and_warn_about_the_othe
     facts = json.loads(failure.read_text(encoding="utf-8"))["extra"]["postmortem"]
     assert facts["unread"] == [{"reads_as": "unread same period",
                                "status": "ready", "type": "pdf", "period": "named"}]
+
+
+@pytest.mark.parametrize("running_first", [True, False])
+def test_a_report_made_on_the_last_day_and_one_made_later_stop_the_run(
+        tmp_path, monkeypatch, running_first):
+    running = dict(READY, createdOn="2031-08-31T23:59:00Z")
+    later = dict(READY, id="r2")
+    rows = (running, later) if running_first else (later, running)
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(*rows)))
+    app.args.yes = True
+    monkeypatch.setattr(app, "process", lambda *_a, **_k: pytest.fail("reached downloads"))
+
+    with pytest.raises(SystemExit):
+        app.cmd_run("all")
+
+    assert app.discovery.data == {} and app.stats["failed"] == 1
+
+
+def test_two_unsaved_running_reports_must_both_be_saved_by_hand(tmp_path, monkeypatch, capsys):
+    first = dict(READY, duration="6/1/31 - 8/12/31 Until 4:10 PM", createdOn="2031-08-11")
+    second = dict(first, id="r2", createdOn="2031-08-12")
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(first, second)))
+
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Save each of them by hand from PayPal's statements page" in said
+    assert "this app takes" not in said
+    assert app.discovery.data == {}
 
 
 def test_when_none_are_ready_discover_says_they_are_made_on_request_and_fails_nothing(
@@ -752,6 +781,62 @@ class _Table:
         return self.row
 
 
+@pytest.mark.parametrize("copies", ["whole", "expired", "unknown creation", "single running"])
+def test_reports_that_can_be_taken_keep_one_record_and_one_download(tmp_path, monkeypatch, copies):
+    shown = "01.08.31 - 31.08.31"
+    el = _El("Download", tag="button", type="button")
+    el.click = lambda timeout=None: setattr(el, "clicked", el.clicked + 1)
+    tab = _Table([el])
+    tab.url = site.REPORTS_PAGE
+    tab.rows = [f"{shown} PDF Download"]
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: page.rows)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: True)
+
+    first = dict(READY, createdOn="2031-09-01T00:01:00Z")
+    second = dict(READY, id="r2")
+    if copies == "single running":
+        first["createdOn"] = "2031-08-30T20:29:00Z"
+        tab.rows = [f"{shown} Bis 20:29 PDF Download"]
+    elif copies == "unknown creation":
+        del first["createdOn"]
+        first["duration"] += " Until 8:29 PM"
+        second["createdOn"] = "unknown"
+    view = site.Reports(tab)
+    view.take([(200, [{"reports": [first], "hasMore": copies != "single running"}])])
+    if copies != "single running":
+        view.take([(200, [{"reports": [second], "hasMore": copies == "expired"}])])
+    if copies == "expired":
+        expired = dict(READY, id="r3", reportStatus="Expired", createdOn="2031-08-31T20:29:00Z")
+        tab.rows = [f"{shown} Bis 20:29 PDF Expired"]
+        view.take([(200, [{"reports": [expired], "hasMore": False}])])
+        tab.rows = [f"{shown} PDF Download"]
+
+    app = _app(tmp_path, monkeypatch, site.listing_of(view))
+    press_view = site.Reports(tab)
+    press_view.take([(200, [{"reports": [first], "hasMore": view.pages[0][1]}])])
+    monkeypatch.setattr(app, "_on_its_site", lambda: tab)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_business_view", lambda page: press_view)
+    loads = iter((view, press_view))
+    monkeypatch.setattr(site, "open_reports", lambda page: next(loads))
+    pdf = text_pdf(["PayPal", "Statement period 08/01/2031 to 08/31/2031"])
+
+    def deliver(page, request, path, **kwargs):
+        request.trigger()
+        return paypal_docs.delivery.place(pdf, path, expect=request.expect)
+
+    monkeypatch.setattr(paypal_docs.delivery, "deliver", deliver)
+    app._dl_dir = tmp_path
+    app.args.yes = True
+    app.cmd_run("all")
+
+    doc, = app._select()
+    saved, = app.paths.folder_for(doc.category).glob("*.pdf")
+    assert saved.read_bytes() == pdf and el.clicked == 1
+    assert app._already_done(doc)
+
+
 @pytest.mark.parametrize("press,asked", [
     ({"tag": "button", "type": "button", "inForm": False}, True),
     ({"tag": "button", "type": None, "inForm": True}, False),        # a form's Download submits
@@ -893,19 +978,24 @@ def test_a_matching_reload_that_also_got_an_unreadable_answer_is_not_verified(
         app._whole_reports(_Footer(), _view(READY, more=True))
 
 
-def test_a_reports_list_rechecked_before_download_says_when_two_running_reports_collide(
+def test_the_download_recheck_stops_for_running_reports_before_the_cutoff_draws(
         tmp_path, monkeypatch, capsys):
     app = _app(tmp_path, monkeypatch, [])
-    first = dict(READY, duration="6/1/31 - 8/12/31 Until 4:10 PM")
-    second = dict(first, id="r2", duration="6/1/31 - 8/12/31 Until 5:20 PM")
+    first = dict(READY, createdOn="2031-08-30T20:10:00Z")
+    second = dict(first, id="r2", createdOn="2031-08-31T20:10:00Z")
     view = _view(first, second)
-    monkeypatch.setattr(site, "open_reports", lambda page: view)
+    page = _Page(["PDF Aug 1, 2031 - Aug 31, 2031 Until 4:10 PM"])
+    again = site.Reports(page)
+    again.take([(200, [{"reports": [first, second], "hasMore": False}])])
+    loads = iter((view, again))
+    monkeypatch.setattr(site, "open_reports", lambda page: next(loads))
 
     with pytest.raises(site.ReportsCutShort):
-        app._whole_reports(_AtReports(), view)
+        app._whole_reports(_AtReports(), _view(first, more=True))
 
     said = " ".join(capsys.readouterr().out.split())
-    assert "ready PDF report(s) with the same dates as another" in said
+    assert "Save each of them by hand" in said
+    assert not again.verified
 
 
 def test_a_span_inside_a_submit_button_in_a_row_is_never_the_download_pressed(monkeypatch):

@@ -610,7 +610,11 @@ class App:
             print(f"page held {rows} report(s).")
         else:
             print(f"\nPayPal's list of business statements held {rows} report(s).")
-        print(f"  {counts.get(site.READY, 0)} ready PDF statement(s) this app takes.")
+        repeated = counts.get(site.UNREAD_SAME_RANGE, 0)
+        if repeated:
+            print("  This run stops before downloading from this list.")
+        else:
+            print(f"  {counts.get(site.READY, 0)} ready PDF statement(s) this app takes.")
         if counts.get(site.OTHER_TYPE):
             print(f"  {counts[site.OTHER_TYPE]} in another kind of file, like CSV, left alone.")
         if counts.get(site.NOT_READY):
@@ -626,11 +630,10 @@ class App:
             if same:
                 print(f"    That count includes {same} known only by the day PayPal made them,")
                 print("    the same day as another, so which is which could not be told.")
-            repeated = counts.get(site.UNREAD_SAME_RANGE, 0)
             if repeated:
-                print(f"    That count includes {repeated} ready PDF report(s) with the same dates as another")
-                print("    report for a period still running. To get these reports, save them")
-                print("    from PayPal's statements page yourself.")
+                print("    Some ready PDF reports cover the same dates, and PayPal made at least")
+                print("    one while the period was still running. Save each of them by hand")
+                print("    from PayPal's statements page. Keep any copies you already saved.")
         if not found.whole:
             if getattr(found.view, "more", None) is True:
                 print("  PayPal said more of the list follows, and this app could not page")
