@@ -1635,7 +1635,7 @@ class Listing(list):
 
 
 # A UTC time as the list may give it, to the minute.
-_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:[Zz]|\+00:?00)$")
+_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:[Zz]|\+00:?00)$")
 
 
 def _made_maybe_running(created, last_day: str) -> bool:
@@ -1666,6 +1666,9 @@ def listing_of(view: Reports) -> Listing:
     the same made day count as reports this app could not tell apart."""
     rows, taken, docs, unread = set(), set(), [], []
     running, repeated = set(), []
+    # The ids of the ready reports taken for each period, so one report the
+    # list gives twice, with a field changed by a refresh, is not two copies.
+    ids = {}
     counts = {k: 0 for k in (READY, NOT_READY, OTHER_TYPE, UNREAD_TYPE, UNREAD_STATUS,
                              UNREAD_PERIOD, UNREAD_SAME_DAY)}
     for reports, _more in view.pages:
@@ -1679,6 +1682,12 @@ def listing_of(view: Reports) -> Listing:
                 if period.start:
                     if _made_maybe_running(row.get("createdOn"), period.end):
                         running.add(period)
+                rid = _plain(row.get("id"))
+                rid = rid if isinstance(rid, (str, int)) and rid != "" else None
+                if rid is not None and rid in ids.get(period, ()):
+                    continue
+                if rid is not None:
+                    ids.setdefault(period, set()).add(rid)
                 if period in taken:
                     if period.start:
                         repeated.append((period, row))

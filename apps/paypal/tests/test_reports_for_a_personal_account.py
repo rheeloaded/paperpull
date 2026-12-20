@@ -419,6 +419,7 @@ def test_one_report_made_by_the_day_after_the_period_ends_is_enough_to_stop_the_
     ("2031-09-01T12:00:30Z", False),
     ("2031-09-01 18:00:00Z", False),
     ("2031-09-01T18:00:00z", False),
+    ("2031-09-01t18:00:00z", False),
     ("2031-02-29T20:00:00Z", False),
     ("2031-09-01T18:00:00.000+00:00", False),
     ({"value": "2031-09-01T19:00:00Z"}, False),
@@ -438,6 +439,16 @@ def test_whole_period_copies_made_after_it_ended_everywhere_are_one_statement(co
     first = dict(READY, createdOn=copies[0])
     second = dict(READY, id="r2", createdOn=copies[1])
     found = site.listing_of(_view(first, second))
+    assert len(found) == 1 and not found.unread
+
+
+def test_one_running_report_the_list_gives_twice_is_one_report():
+    """A refresh can give the same report again with a field changed. It is
+    the same report by its id, so it is not two copies (the review of the
+    sixth round)."""
+    running = dict(READY, createdOn="2031-08-31T20:00:00Z", action="DOWNLOAD")
+    again = dict(running, action="Download")
+    found = site.listing_of(_view(running, again))
     assert len(found) == 1 and not found.unread
 
 
