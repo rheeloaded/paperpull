@@ -2008,6 +2008,34 @@ def page_to_watch(page, is_safe_url):
     return best or page
 
 
+# The id the panel gives a recording it starts (RECORDING_ENV in
+# gui/app.py). Its Stop button writes STOP_FILE-<id>, so a Stop for another
+# recording, an earlier one or another account's in the same folder, is
+# never this one's. A recording started anywhere else has no id and answers
+# STOP_FILE itself.
+RECORDING_ENV = "PAPERPULL_RECORDING_ID"
+STOP_FILE = ".stop-recording"
+
+
+def stop_file_for(diagnostics_dir):
+    """The file that ends this recording, in `diagnostics_dir`."""
+    from pathlib import Path
+    import os
+    run = os.environ.get(RECORDING_ENV, "").strip()
+    named = STOP_FILE + "-" + run if re.fullmatch(r"[0-9a-f]{1,64}", run) else STOP_FILE
+    return Path(diagnostics_dir) / named
+
+
+def _stop_pressed(stop_file) -> bool:
+    """Whether a Stop is there. Only a regular file counts, and nothing in
+    it is read, so a FIFO or a device left at that path can never hold the
+    wait."""
+    try:
+        return stop_file.is_file()
+    except OSError:
+        return False
+
+
 def _wait_for_stop(page, stop_file, say) -> None:
     """Enter at a console, or the panel's Stop button, whichever comes.
 
@@ -2025,7 +2053,13 @@ def _wait_for_stop(page, stop_file, say) -> None:
     stop. can_ask() decides which, and the prompt is only printed when
     somebody could answer it. input() on a closed stdin raises
     ValueError rather than EOFError, which a live run found, so both are
-    caught."""
+    caught.
+
+    The file is removed here, once it has ended the wait, and it is this
+    recording's own (stop_file_for), so nothing meant for another recording
+    is ever removed. A panel recording's file is removed nowhere else, so a
+    Stop pressed while it starts stays until it is read. A terminal one
+    also clears a plain file left by an interrupted run before it starts."""
     import threading
     say("")
     done = threading.Event()
@@ -2051,13 +2085,18 @@ def _wait_for_stop(page, stop_file, say) -> None:
     say("Recording. Click through to a document, then press Enter here."
         if console else
         "Recording. Press Stop in the control panel when you are done.")
-    while not done.is_set() and not stop_file.exists():
+    while not done.is_set() and not _stop_pressed(stop_file):
         try:
             page.wait_for_timeout(400)
         except Exception:
             # The page is gone, or this is not a real one. Either way
             # there is nothing left to hear.
             time.sleep(0.4)
+    if _stop_pressed(stop_file):
+        try:
+            stop_file.unlink()
+        except OSError:
+            pass
 
 
 def record_session(page, site, diagnostics_dir, provider: str = "",
@@ -2114,6 +2153,15 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
             " written as its shape anyway, unless it is also an ordinary"
             " word, like Bill or May. Look for one when you read the file.")
         say("")
+    stop_file = stop_file_for(diagnostics_dir)
+    if stop_file.name == STOP_FILE:
+        # A recording with no id was started from a terminal, where no
+        # panel Stop can be waiting for it, so a plain file here is one an
+        # interrupted run left. A panel recording's file is left alone.
+        try:
+            stop_file.unlink()
+        except OSError:
+            pass
     # An app's own watch over the page's answers reads none of them meanwhile.
     api_census.pause(True)
     try:
@@ -2121,11 +2169,6 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
     except BaseException:
         api_census.pause(False)
         raise
-    stop_file = Path(diagnostics_dir) / ".stop-recording"
-    try:
-        stop_file.unlink()
-    except OSError:
-        pass
     try:
         _wait_for_stop(page, stop_file, say)
     except KeyboardInterrupt:
@@ -2133,10 +2176,6 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
     finally:
         report = rec.stop()
         api_census.pause(False)
-        try:
-            stop_file.unlink()
-        except OSError:
-            pass
 
     out = Path(diagnostics_dir) / "recording.json"
     write_shaped(out, report, words, full_list=True)

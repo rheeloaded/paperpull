@@ -114,17 +114,42 @@ All notable changes to PaperPull are recorded here. Versioning follows
   whether a dialog shows, with no text from the page. When a list call is
   refused for a parameter this app cannot explain, the file also says which
   entry of a fixed list of names that parameter is, with the kind of its value
-  and never the value, for up to 20 of them and a count of any more. No fix is made yet, since the cause is not clear from the
-  files. @OberstK, please run it again and attach the new failure file.
+  and never the value, for up to 20 of them and a count of any more. What the
+  next files showed is told in the entry below.
+- **AOK says more when it cannot read the list (#303, thanks @OberstK).**
+  A run started while AOK's page was loading again after the last run stopped
+  because the Postfach was not open. It still stops at once, and now says that
+  the page may still be loading, to wait until the Postfach shows, and run
+  again. Other runs heard the list and stopped on two settings of its request
+  that the app does not know. They still stop it, since one could be leaving
+  documents out. The failure file now says what kind of value each has and
+  whether it equals the page size or the page number, and never the value.
 - **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**
   On 0.79.0 a run stopped on a dialog although the PostBox's 11 rows were
   showing, and the file could not say which dialog it was. It now keeps counts
   of the dialogs on the page and how the ones that are no row's own menu
   are laid out, such as inside the main part of the page or beside it, fixed
   in place, covering the window, and holding a field, a button or a link.
-  It keeps no word of a dialog and presses nothing in it. No fix is made yet,
-  since an unknown dialog is never answered. @OberstK, please run it again
-  and attach the new failure file.
+  It keeps no word of a dialog and presses nothing in it. An unknown dialog
+  over a list is still never answered, and the next entry says what the later
+  files showed.
+- **comdirect says to open the PostBox and enter the TAN first (#259, thanks
+  @OberstK).** comdirect asks for a TAN when the PostBox is opened and not at
+  sign-in, so a run started before that found no documents and blamed a
+  notice on the page. The message now says to open the PostBox, enter the TAN,
+  wait until the documents show and run again. When the PostBox is already
+  open, it says to check that the page has finished loading. The failure file
+  says whether the tab was at the PostBox. The app still opens no address
+  itself, never touches the TAN step and closes no notice.
+- **A Stop pressed while the recording itself starts is no longer lost
+  (#373).** The recording used to clear the stop request after it had started,
+  which could delete one made in between, and then wait for a Stop that never
+  came. Each Stop is now a file named for its recording, which that recording
+  removes only once it has acted on it. A late Stop from the previous
+  recording no longer ends the next, nor does one account's Stop end another
+  account's recording in the same folder, and a Stop that names no recording
+  is refused. A recording started from a terminal clears a stop file left by
+  an interrupted run before it starts, so it is not ended at once.
 
 ## [0.80.0] - 2026-12-17
 

@@ -35,6 +35,7 @@ import mimetypes
 import os
 from datetime import date, datetime, timedelta
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -5100,6 +5101,13 @@ def api_aside_download(app: str = "", account: str = "primary"):
     return StreamingResponse(chunks(), media_type="application/zip", headers=_attachment(named))
 
 
+# A recording run is told its id in this, the name paperpull_core.recorder
+# reads, and its Stop is written to STOP_FILE-<id>, a file no other
+# recording watches or removes, even another account's in the same folder.
+RECORDING_ENV = "PAPERPULL_RECORDING_ID"
+STOP_FILE = ".stop-recording"
+
+
 @app.post("/api/record/stop", dependencies=[Depends(_same_origin_only), Depends(_terms_first)])
 async def api_record_stop(request: Request):
     """End a recording that is waiting on us.
@@ -5112,14 +5120,25 @@ async def api_record_stop(request: Request):
     apps = discover_apps()
     if name not in apps:
         raise HTTPException(404, "That account is no longer here. Reload the page.")
+    account = _account_named(apps[name], (body or {}).get("account"))
     try:
-        target = _diagnostics_of(apps[name], _account_named(apps[name], (body or {}).get("account")))
+        target = _diagnostics_of(apps[name], account)
     except ValueError:
         raise HTTPException(404, "PaperPull cannot find this account's folder. Check its config.json, "
                                  "or remove the provider and add it again.")
+    # A Stop names the recording it is for, and only the one the panel is
+    # running now gets its file. One that names none could be from a tab
+    # that never knew which recording it stopped, so it is refused. One for
+    # an earlier recording, arriving late, writes nothing.
+    run = (body or {}).get("run")
+    if not isinstance(run, str) or not run:
+        raise HTTPException(400, "This Stop does not say which recording it is for. "
+                                 "Reload the page, then press Stop recording again.")
+    if run != (_RUNS.get((name, account)) or {}).get("recording"):
+        return {"app": name, "stopping": False}
     try:
         _make_folder(target)
-        _write_text(target / ".stop-recording", "stop\n")
+        _write_text(target / (STOP_FILE + "-" + run), "stop\n")
     except OSError as e:
         raise HTTPException(500, "Could not stop the recording (%s). Press Stop recording again." % e)
     return {"app": name, "stopping": True}
@@ -5799,6 +5818,7 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
             root = None
         _RUNS[(app, account)] = {"action": action,
                                  "started": datetime.now().isoformat(timespec="seconds")}
+        recording = secrets.token_hex(8) if action == "record" else None
         if action == "login":
             # What to watch is this sign-in's from now, or nothing, and a
             # wait for an earlier one ends (api_sign_in_wait).
@@ -5837,6 +5857,9 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
             if review is not None:
                 handed = _hand_over(review)
                 env[REVIEW_ANSWERS_ENV] = str(handed / HANDED)
+            if recording is not None:
+                _RUNS[(app, account)]["recording"] = recording
+                env[RECORDING_ENV] = recording
             proc = subprocess.Popen(
                 cmd, cwd=meta["dir"],
                 # No stdin. The panel cannot answer a prompt, so an app must
@@ -5887,6 +5910,9 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
         result = None
         read_all = False
         try:
+            if recording is not None:
+                # What the page's Stop sends back, so it can only end this run.
+                yield _event(recording, "recording")
             while True:
                 # readline blocks, so it goes to a worker thread rather than
                 # stalling the event loop for every other request.
