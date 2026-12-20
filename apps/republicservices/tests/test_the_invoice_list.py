@@ -1526,3 +1526,31 @@ def test_the_older_forms_are_still_left_to_the_payment_answer(payment_press):
     press, _, pdf = payment_press
     url = pdf_url(TWO, month="Mar")
     assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf
+
+
+@pytest.mark.parametrize("name", [
+    "301234567890_%s_20261215-R.pdf" % DIGITS, "301234567890_%s_20261215.pdf.bak" % DIGITS,
+    "x301234567890_%s_20261215.pdf" % DIGITS, "301234567890_%s_2026121.pdf" % DIGITS,
+])
+def test_an_infopro_file_name_that_is_not_exactly_the_recorded_form_is_refused(
+        payment_press, name):
+    """The payment service naming this invoice and repeating the address does
+    not let through a file name that is not exactly the recorded one."""
+    press, client, pdf = payment_press
+    url = infopro_url(name=name)
+    with pytest.raises(site.pressing.Stop) as stopped:
+        press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf)
+    assert stopped.value.reason == "the tab names another invoice"
+    assert client.asked == []
+
+
+def test_the_recorded_infopro_form_is_still_taken_with_a_vouching_answer(payment_press):
+    press, _, pdf = payment_press
+    url = infopro_url()
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf
+
+
+def test_the_older_forms_with_an_odd_file_name_are_left_to_the_payment_answer(payment_press):
+    press, _, pdf = payment_press
+    url = pdf_url(month="Mar").replace("20260315.pdf", "20260315-R.pdf")
+    assert press(url, {"invoiceNumber": DIGITS, "url": url}, own=pdf) == pdf

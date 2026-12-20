@@ -180,7 +180,7 @@ def test_a_rows_words_name_its_days_only_as_dates_of_their_own():
     assert period.named_in("Monthly statement Aug 1, 2031 - Aug 31, 2031 PDF Ready") == 2
     assert period.named_in("August 2031") == 2 and period.named_in("Aug 2031") == 2
     assert period.named_in("Requested 08/31/2031") == 1
-    assert period.named_in("Aug 11, 2031 - Aug 31, 2031") == 1, "the 1st found inside the 11th"
+    assert period.named_in("Aug 11, 2031 - Aug 31, 2031") == 0, "the 1st found inside the 11th"
     assert period.named_in("Aug 01, 2031 - Aug 31, 2031") == 2
     assert period.named_in("Statement 2031-08-15") == 0, "an ISO day of the month is not the month"
     assert period.named_in("Jul 1, 2031 - Jul 31, 2031 Requested Aug 2, 2031") == 0
@@ -213,9 +213,11 @@ def test_a_row_is_chosen_by_the_days_it_names_never_by_its_place():
     csv = "Aug 1, 2031 - Aug 31, 2031 Sep 2, 2031 CSV Ready Download CSV"
     assert site.choose_row([JULY_ROW, csv, AUGUST_ROW], aug) == (2, 2, "")
     assert site.choose_row([CUSTOM_ROW, AUGUST_ROW], aug) == (1, 2, "")
-    assert site.choose_row([CUSTOM_ROW], aug) == (0, 1, "")
+    # A range that shares only the last day is another statement's.
+    assert site.choose_row([CUSTOM_ROW], aug) == (-1, 0, site.NO_ROW)
     assert site.choose_row([AUGUST_ROW, JULY_ROW, AUGUST_ROW], aug) == (-1, 0, site.MANY_ROWS)
-    assert site.choose_row([CUSTOM_ROW, "Requested 08/31/2031 PDF"], aug) == \
+    assert site.choose_row([CUSTOM_ROW, "Requested 08/31/2031 PDF"], aug) == (1, 1, "")
+    assert site.choose_row(["Requested 08/31/2031 PDF", "Created 08/31/2031 PDF"], aug) == \
         (-1, 0, site.MANY_ROWS)
     assert site.choose_row([JULY_ROW, csv], aug) == (-1, 0, site.NO_ROW)
 

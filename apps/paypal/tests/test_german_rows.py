@@ -178,7 +178,7 @@ def test_every_spelling_the_list_is_read_by_is_matched_in_a_row(row):
 
 def test_a_day_is_not_found_inside_a_longer_one():
     period = site.period_of({"duration": "1.9.26 - 30.9.26"})
-    assert period.named_in("11.9.26 - 30.9.26") == 1      # the 30th only
+    assert period.named_in("11.9.26 - 30.9.26") == 0      # another range
     assert period.named_in("1.9.26 - 130.9.26") == 0
     assert period.named_in("21.9.26 - 30.9.261") == 0
 
@@ -258,3 +258,32 @@ def test_the_day_order_is_read_from_the_same_values_whatever_the_shape(duration)
 def test_an_american_or_iso_structured_duration_is_not_day_first(duration):
     period = site.period_of({"duration": duration})
     assert period == site.Period("2026-10-01", "2026-10-31") and not period.dayfirst
+
+
+def test_a_range_that_shares_only_the_last_day_is_never_the_period():
+    nov = site.period_of({"duration": "01.11.26 - 08.12.26"})
+    running = "07.12.202622:41:25 01.10.26 - 08.12.26 Bis 20:29 PDF Bereit Herunterladen"
+    assert nov.named_in(running) == 0
+    assert site.choose_row([running], nov)[0] == -1
+    assert nov.named_in("01.11.26 - 08.12.26 PDF") == 2
+    # A row with no range at all still names a last day alone.
+    assert nov.named_in("Requested 08.12.26 PDF") == 1
+
+
+def test_a_dotted_made_day_is_read_day_first_only():
+    august_12 = site.Period(created="2026-08-12")
+    december_8 = site.Period(created="2026-12-08")
+    for row in ("08.12.2026 22:41:32 PDF", "08.12.202622:41:32 PDF"):
+        assert december_8.named_in(row) == 2
+        assert august_12.named_in(row) == 0, row
+    assert august_12.named_in("12.08.2026 22:41 PDF") == 2
+    assert site.choose_row(["08.12.2026 22:41:32 PDF", "12.08.2026 10:00:00 PDF"],
+                           december_8) == (0, 2, "")
+
+
+def test_a_range_in_iso_timestamps_is_a_range_and_its_days_are_no_made_day():
+    text = "2031-08-01T07:00:00Z/2031-08-31T23:59:59Z Sep 2, 2031 PDF"
+    ranges, rest = site.split_ranges(text)
+    assert ranges == [("2031-08-01", "2031-08-31")] and "2031-08-31" not in rest
+    assert site.Period(created="2031-08-31").named_in(text) == 0
+    assert site.Period(created="2031-09-02").named_in(text) == 2

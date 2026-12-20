@@ -1307,11 +1307,12 @@ def take_invoice(page, number: str, date: str, *, staged: bool,
             if is_safe_url(there) and any(m in there.lower() for m in LOGIN_URL_MARKERS):
                 raise SessionExpired("the invoice's tab landed on the sign-in page")
             recorded = invoice_of_pdf_url(there)
-            if (recorded and recorded != digits
+            if (recorded != digits
                     and re.match(INFOPRO_PATH_PREFIX + "/", urlsplit(there).path)):
-                # An infopro address has only been seen with its own invoice's
-                # number in its file name, so a file name that holds another
-                # invoice's refuses it, whatever the payment service answers.
+                # An infopro address has only been seen with exactly this
+                # invoice's number in its recorded file name, so any other
+                # file name there, another invoice's or one with a suffix, is
+                # refused, whatever the payment service answers.
                 # The older forms are left to the payment answer, which is
                 # known to name an invoice that the digits in them do not.
                 raise _stop("The invoice's tab is another invoice's PDF address, so nothing was "

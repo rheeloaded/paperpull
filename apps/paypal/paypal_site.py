@@ -1102,7 +1102,7 @@ class DayFirstIdentity(Identity):
         return out
 
 
-_RANGE_GAP_RE = re.compile(r"\s*(?:-|\u2013|\u2014|\bto\b|\bbis\b)\s*", re.I)
+_RANGE_GAP_RE = re.compile(r"\s*(?:-|\u2013|\u2014|\bto\b|\bbis\b|T[\d:.+-]*Z?\s*/\s*)\s*", re.I)
 _RANGE_TIME_RE = re.compile(r"\s*(?:until|bis)\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?", re.I)
 
 
@@ -1143,7 +1143,9 @@ def _made_in(iso: str, low: str) -> bool:
     first with a four digit year and a time of day right after it, as a
     German row shows it, run together or not, 08.12.202622:41:32. A German
     day that no time follows is no made day."""
-    if any(on_its_own(v, low) for v in date_variants(iso)):
+    # A dotted day is read day first only, never month first, here.
+    if any(on_its_own(v, low) for v in date_variants(iso)
+           if not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", v)):
         return True
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
     if not m:
@@ -1231,8 +1233,10 @@ class Period:
 
         if not self.start:
             return 2 if _made_in(self.created, low) else 0
-        if (self.start, self.end) in ranges:
-            return 2
+        if ranges:
+            # A row that shows a range fits only the range of both days, so a
+            # range that shares one day with these names another statement.
+            return 2 if (self.start, self.end) in ranges else 0
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
@@ -1244,7 +1248,7 @@ class Period:
         last = has(written(self.end))
         if last and has(written(self.start)):
             return 2
-        return 1 if last or any(end == self.end for _s, end in ranges) else 0
+        return 1 if last else 0
 
 
 _REF_RE = re.compile(r"^" + re.escape(REPORTS_PATH) + r"#(?:period=(\d{4}-\d{2}-\d{2})\.\."

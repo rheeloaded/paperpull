@@ -75,8 +75,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   this invoice's own number. Like the other spellings of the address, it is
   taken by its file name only when no payment answer was heard at all after
   the whole wait, and a payment answer that does not vouch for the invoice
-  still stops it. A file name that holds another invoice's number is refused
-  whatever the payment service says. A run that saw no payment request at all
+  still stops it. Any file name there other than exactly this invoice's, another
+  invoice's or one with a suffix, is refused whatever the payment service
+  says. A run that saw no payment request at all
   takes it this way.
 - **A Scalable Capital trade confirmation that cannot be had now says how, in
   the failure file (#170, thanks @MelleD).** On a real account the first
