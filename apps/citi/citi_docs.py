@@ -920,7 +920,11 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs, waiting = listing.resume_batch(self)
+        pending = None
+        if self.args.max_docs:
+            pending = [d for d in self._select(limit=0) if not self._already_done(d)
+                       and not self._unlisted(d, dry_run=self.args.dry_run)]
+        docs, waiting = listing.resume_batch(self, pending)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 

@@ -45,6 +45,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **Resume leaves unavailable documents out of its limit.** It reports how many
   are deferred before downloads begin. Santander dry runs preview notices left
   for download by hand without recording them.
+- **Citi skips expired or unlisted statements before applying the Resume limit.**
+  Strike Resume retries previously listed tax forms after a refused tax list.
 - **Strike accepts a European account's annual transactions CSV, and its failure
   file says which names it holds (#305, thanks @OberstK).** The annual CSV
   has 11 columns where the monthly one has 12, and it names its id Transaction

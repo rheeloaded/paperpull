@@ -337,26 +337,6 @@ def test_capped_resume_reports_the_statement_left_before_it_stops(tmp_path, monk
     assert out.index("1 document left for another run") < out.index("Saved:")
 
 
-def test_capped_resume_leaves_an_unread_tax_form_out_of_the_batch(tmp_path, monkeypatch, capsys):
-    StrictDelivery().install(monkeypatch)
-    app = make_app(tmp_path, monkeypatch, s_routes())
-    form = app_mod.App.tax_doc({"id": "sample-111", "year": 2026, "file_name": "Form-Sample.pdf"})
-    form.category = "Tax Document"
-    app.discovery.update(form.key, form.to_dict())
-    app.cmd_discover(quiet=True)
-    app.discovery.save()
-    capsys.readouterr()
-
-    again = make_app(tmp_path, monkeypatch, s_routes(), "--max-docs", "1")
-    with pytest.raises(ListNotRead):
-        again.cmd_resume()
-
-    assert again.taken == [(2026, 10, "pdf"), (2026, 10, "csv")]
-    assert again.routed.asked == []
-    assert again.progress.get(form.key) is None
-    assert "3 documents left for another run" in capsys.readouterr().out
-
-
 def _whole_then(tmp_path, monkeypatch):
     """A whole Discover that lists orig-111 and saves nothing yet."""
     first = make_app(tmp_path, monkeypatch, s_routes(tax=ONE_FORM))
@@ -364,6 +344,25 @@ def _whole_then(tmp_path, monkeypatch):
     assert listing.last(first) == listing.COMPLETE
     (key,) = records(first, "Tax")
     return key, json.dumps(first.discovery.get(key), sort_keys=True)
+
+
+@pytest.mark.parametrize("limit", [[], ["--max-docs", "1"]], ids=["unlimited", "capped"])
+def test_resume_takes_a_listed_tax_form_after_a_refusal(tmp_path, monkeypatch, limit):
+    StrictDelivery().install(monkeypatch)
+    key, _ = _whole_then(tmp_path, monkeypatch)
+    refused = make_app(tmp_path, monkeypatch, s_routes())
+    refused.cmd_discover(quiet=True)
+    assert listing.last(refused) == listing.STOPPED
+    assert refused.progress.get(key) is None
+
+    again = make_app(tmp_path, monkeypatch, s_routes(tax=ONE_FORM),
+                     "--type", "Tax Document", *limit)
+    with pytest.raises(ListNotRead):
+        again.cmd_resume()
+
+    assert tax_asked(again) == [site.TAX_API]
+    assert again.taken == [("tax", FORM["id"])]
+    assert again.progress.get(key)["state"] == State.COMPLETED.value
 
 
 def test_a_refused_reread_for_one_form_leaves_it_and_takes_the_statements(

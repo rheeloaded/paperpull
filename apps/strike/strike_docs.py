@@ -1173,11 +1173,7 @@ class App:
         self.stats["mode"] = "resume"
         if self.no_tax_section:
             self._stop_on_tax_contradiction()
-        # A tax list already known to be unread waits for a listing that reads it.
-        tax_unread = self._tax_left_unread()
-        pending = [d for d in self._select(limit=0) if not self._already_done(d)
-                   and not (tax_unread and d.kind == "Tax")]
-        docs, waiting = listing.resume_batch(self, pending)
+        docs, waiting = listing.resume_batch(self)
 
         def carry_on(left):
             self.process(left, dry_run=self.args.dry_run)
@@ -1186,7 +1182,7 @@ class App:
             # run again that no run can follow (#274).
             self._stop_if_tax_unread()
 
-        if not docs and (tax_unread or self._tax_not_asked()):
+        if not docs and (self._tax_left_unread() or self._tax_not_asked()):
             listing.before_resume(self)
             if waiting:
                 listing.say_waiting(waiting)
