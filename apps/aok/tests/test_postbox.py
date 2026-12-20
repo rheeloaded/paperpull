@@ -2291,3 +2291,10 @@ def test_the_failure_file_of_a_tab_that_stayed_away_says_the_address_in_counts_a
     assert report["extra"]["tab_path_segments"] == 3
     assert report["extra"]["tab_ends_in_inbox"] is False
     assert "profil" not in text
+
+
+@pytest.mark.parametrize("value, explained", [
+    ("10", True), ("2147483647", True), ("9223372036854775807", True),
+    ("0", False), ("\u00b2", False), ("", False), ("9" * 5000, False)])
+def test_a_page_size_may_be_the_largest_number_and_never_another_digit(value, explained):
+    assert site._explained("size", value) is explained

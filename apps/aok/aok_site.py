@@ -651,9 +651,11 @@ def _is_number(value) -> bool:
 
 
 def _plain_number(value: str) -> bool:
-    """Whether a value is a short run of the ASCII digits 0 to 9 and nothing
-    else. str.isdigit() also takes a superscript two, which int() refuses."""
-    return value.isascii() and value.isdigit() and len(value) < 10
+    """Whether a value is a run of the ASCII digits 0 to 9 and nothing else, no
+    longer than the largest whole number a server keeps (2147483647 is a size
+    for "all of them"). str.isdigit() also takes a superscript two, which
+    int() refuses."""
+    return value.isascii() and value.isdigit() and len(value) <= 19
 
 
 def _explained(name: str, value: str) -> bool:
