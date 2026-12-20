@@ -1771,8 +1771,8 @@ EMPTY_WITH_NOTICE = page_html() .replace("</main>", '<div role="dialog" aria-lab
 HIDDEN_TABLE_WITH_NOTICE = page_html(row("one")).replace(
     '<div id="wrap">', '<div id="wrap" style="display:none">').replace(
     "</main>", '<div role="dialog" aria-label="Hinweis"><p>Neu</p></div></main>')
-COUNTS = {"tables_shown": 0, "table_rows_shown": 0, "row_links_shown": 0,
-          "row_menus_shown": 0, "dialogs_shown": 1}
+COUNTS = {"on_postbox_address": 0, "tables_shown": 0, "table_rows_shown": 0,
+          "row_links_shown": 0, "row_menus_shown": 0, "dialogs_shown": 1}
 
 
 @pytest.mark.parametrize("html", [START_PAGE, EMPTY_WITH_NOTICE, HIDDEN_TABLE_WITH_NOTICE])
@@ -1784,8 +1784,11 @@ def test_no_list_with_a_notice_says_only_what_is_known(open_page, html):
         site.list_documents(page)
     assert stop.value.guard == "no_list_with_notice"
     assert str(stop.value) == site.NO_LIST_WORDS
-    assert "not the PostBox" not in str(stop.value) and "open the PostBox" in str(stop.value)
-    assert "Answer or close the notice" in str(stop.value) or "answer or close" in str(stop.value)
+    words = str(stop.value)
+    # Told to open the PostBox and answer the TAN comdirect asks for there, which
+    # comes midway, and a notice is only something to close by hand (#259).
+    assert "open the PostBox yourself" in words and "TAN" in words
+    assert "close it yourself" in words and "probably not open yet" in words
     assert stop.value.facts["dialogs_shown"] == 1
     assert "Neu bei uns" not in json.dumps(stop.value.facts)
 
@@ -1835,11 +1838,45 @@ def test_the_counts_made_off_the_site_are_not_kept(open_page):
     assert site._rows_shown(page) is True
 
 
+def test_a_stop_with_no_rows_says_whether_the_tab_is_at_the_postbox_address(open_page):
+    # The address the tester gave, a fixed path and nothing else of the page, so
+    # a failure file says which page a run began on (#259).
+    page = open_page(Served(START_PAGE))
+    assert site.shape_facts(page)["on_postbox_address"] == 0
+    page.goto(site.BASE + "/itx/posteingangsuche?execution=e1s1")
+    assert site.shape_facts(page)["on_postbox_address"] == 1
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "no_list_with_notice" and stop.value.facts["on_postbox_address"] == 1
+    assert "execution" not in json.dumps(stop.value.facts)
+    page.goto(site.BASE + "/itx/posteingangsuche.html")
+    assert site.shape_facts(page)["on_postbox_address"] == 0
+
+
+def test_a_start_page_with_many_unshown_and_shown_dialog_layers_is_not_a_list(open_page):
+    """The tester's failure page held 16 dialog elements, 15 of them rendered,
+    two tables of 8 rows, 3 title-like links and 1 menu button, and no row
+    that is a document. None of that is the PostBox, and nothing is pressed
+    or read from it (#259)."""
+    layers = "".join('<div role="dialog" aria-label="L%d"><p>x</p></div>' % n for n in range(15))
+    start = ('<!doctype html><title>Start</title><main><h1>Willkommen</h1>'
+             '<table><tr><td>Konto</td></tr><tr><td>Depot</td></tr></table>'
+             '<table><tr><td>a</td></tr><tr><td>b</td></tr></table>'
+             '<a href="/x" target="_blank" aria-label="Eins">Eins</a></main>' + layers + SCRIPT)
+    page = open_page(Served(start))
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "no_list_with_notice"
+    assert stop.value.facts["tables_shown"] == 2 and stop.value.facts["dialogs_shown"] == 15
+    assert page.evaluate("window.clicks") == 0
+
+
 def test_a_page_with_no_rows_names_what_shape_it_shows(open_page):
     page = open_page(Served('<!doctype html><main><table><tr><td>a</td></tr></table></main>'))
     with pytest.raises(site.ListStopped) as stop:
         site.list_documents(page)
     assert stop.value.guard == "no_visible_rows"
+    assert "open the PostBox yourself" in str(stop.value) and "TAN" in str(stop.value)
     assert stop.value.facts["tables_shown"] == 1 and stop.value.facts["table_rows_shown"] == 1
 
 
@@ -1859,8 +1896,9 @@ def test_a_dialog_over_a_real_list_still_stops_as_a_dialog(open_page):
 
 def test_the_shape_counts_reach_the_failure_file_as_written():
     from paperpull_core import failure, words
-    facts = {"no_list_with_notice": True, "tables_shown": 0, "table_rows_shown": 2,
-             "row_links_shown": 0, "row_menus_shown": 0, "dialogs_shown": 1}
+    facts = {"no_list_with_notice": True, "on_postbox_address": 1, "tables_shown": 0,
+             "table_rows_shown": 2, "row_links_shown": 0, "row_menus_shown": 0,
+             "dialogs_shown": 1}
     assert words.shape_tree(failure._only_safe(facts), words.words_for("comdirect")) == facts
 
 
@@ -2087,8 +2125,9 @@ def test_a_key_the_page_adds_to_the_no_list_counts_never_reaches_the_file(
     (path,) = list((tmp_path / "out").rglob("*failure*.json"))
     text = path.read_text(encoding="utf-8")
     extra = json.loads(text)["extra"]
-    assert extra == {"no_list_with_notice": True, "tables_shown": 0, "table_rows_shown": 1000,
-                     "row_links_shown": 0, "row_menus_shown": 0, "dialogs_shown": 1}
+    assert extra == {"no_list_with_notice": True, "on_postbox_address": 0, "tables_shown": 0,
+                     "table_rows_shown": 1000, "row_links_shown": 0, "row_menus_shown": 0,
+                     "dialogs_shown": 1}
     assert "47123" not in text and "4711000" not in text
 
 

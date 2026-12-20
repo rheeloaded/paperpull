@@ -95,9 +95,26 @@ All notable changes to PaperPull are recorded here. Versioning follows
   of the dialogs on the page and how the ones that are no row's own menu
   are laid out, such as inside the main part of the page or beside it, fixed
   in place, covering the window, and holding a field, a button or a link.
-  It keeps no word of a dialog and presses nothing in it. No fix is made yet,
-  since an unknown dialog is never answered. @OberstK, please run it again
-  and attach the new failure file.
+  It keeps no word of a dialog and presses nothing in it. An unknown dialog
+  over a list is still never answered, and the next entry says what the later
+  files showed.
+- **comdirect now tells a run that began on the page after sign-in to open the
+  PostBox and enter the TAN (#259, thanks @OberstK).** On 0.80.0 a run stopped
+  with no document list, 2 tables of 8 rows, 3 title-like links, 1 menu button
+  and 15 dialogs shown, and said a notice was the reason. Those counts match
+  the page after sign-in that the 0.77.0 run stopped on, and not the PostBox
+  that the 0.79.0 run found with 11 rows. So the rows it saw were not the
+  PostBox's. What is a dialog among those 15 is not known, and the recording
+  shows the banners as plain closable blocks and not as dialogs, so no
+  dialog is taken for a banner and nothing is pressed or closed. The stop now
+  says the PostBox is probably not open, to open it yourself, enter the TAN
+  comdirect asks for there, since it asks when the PostBox opens and not at
+  sign-in, wait until the documents show and run again. It adds that a notice
+  may be closed by hand, and the failure file says whether the tab is at
+  /itx/posteingangsuche. No address is opened by the app and the TAN step is
+  never touched. @OberstK, please open the PostBox, enter the TAN, wait until
+  the rows show and run again. If it stops, please attach the failure file,
+  which now says the kind of dialog and the page it was on.
 
 ## [0.80.0] - 2026-12-17
 
