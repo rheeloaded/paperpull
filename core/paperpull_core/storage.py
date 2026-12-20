@@ -715,6 +715,20 @@ def set_kind_filename_patterns(cfg: dict, path) -> Dict[str, str]:
     from . import naming
     naming.set_kind_filename_patterns({})
     raw = cfg.get(naming.KIND_FILENAME_PATTERNS_KEY)
+    if raw is not None and raw != {} and _SPEC is not None and fields_telling_kinds_apart() is None:
+        name = Path(path).name if path else "config.json"
+        kinds = _kinds_filed()
+        _refused(
+            "kind_filename_patterns in %s cannot be used for %s, which files %s, and "
+            "some of them by folder name rather than by a record's category, so per-kind "
+            "overrides would not reach every kind. This run stopped before saving or "
+            "moving anything. Take kind_filename_patterns out, and run again."
+            % (name, spec().provider, _listed_kinds(kinds)),
+            "kind_filename_patterns in %s cannot be used for %s, which files some kinds "
+            "by folder name rather than by category" % (name, spec().provider))
+        cfg[naming.KIND_FILENAME_PATTERNS_KEY] = {}
+        naming.set_kind_filename_patterns({})
+        return {}
     allow_fixed = not kind_folders_for(cfg.get("output_dir") or ".")
     patterns, entry, why = naming.read_kind_filename_patterns(
         raw, allow_fixed_folders=allow_fixed)

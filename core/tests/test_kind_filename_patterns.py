@@ -296,6 +296,37 @@ def test_unused_kind_in_map_does_not_stop_a_run(tmp_path):
     assert stmt == "2025-01-31 Statement.pdf" and folder_of(stmt) == "2025"
 
 
+def test_app_filing_kinds_by_name_refuses_kind_filename_patterns(tmp_path, monkeypatch):
+    """An app that files some kinds by folder name rather than by record
+    category (fields_telling_kinds_apart() is None, like Anthem) refuses
+    kind_filename_patterns with a clear message."""
+    unrouted_spec = AppSpec(
+        provider="Healthco",
+        project_dir=tmp_path,
+        kind=DOCUMENT,
+        folders=(
+            Folder("eobs", "EOBs"),
+            Folder("tax_documents", "Tax Documents"),
+            Folder("letters", "Letters"),
+            Folder("manual_review", "Manual Review"),
+        ),
+        routes={"Insurance Document": "eobs", "Tax Document": "tax_documents"},
+        default_route="eobs",
+    )
+    monkeypatch.setattr(storage, "_SPEC", unrouted_spec)
+    assert storage.fields_telling_kinds_apart() is None
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(
+            tmp_path,
+            {"Tax Document": "{date:yyyy-mm-dd} Coverage Form"},
+            kind_folders=True,
+        )
+    msg = str(stopped.value)
+    assert "kind_filename_patterns" in msg
+    assert "Healthco" in msg
+    assert naming.kind_filename_patterns() == {}
+
+
 # -- naming behavior -----------------------------------------------------------
 
 def test_omitted_kind_filename_patterns_changes_nothing(tmp_path):
@@ -660,4 +691,49 @@ def test_rename_after_changing_override_moves_to_root_not_inside_old_kind_folder
         app.docs_by_key["tax-2025"]: "Tax Forms/2025-02-15 Tax Document.pdf",
     }
     assert not (app.docs / "Tax Documents" / "Tax Forms").exists()
+    app.assert_ledgers_match()
+
+
+def test_move_documents_preserves_fixed_folder_with_subfolders_when_kind_folders_is_false(
+    tmp_path, monkeypatch
+):
+    """With kind_folders=false and 'Tax Documents/{year}/{date} {kind}',
+    moving the archive to a new documents_dir must preserve 'Tax Documents/2025/'
+    rather than dropping 'Tax Documents/'."""
+    tax_yearly = "Tax Documents/{year}/{date:yyyy-mm-dd}[ {kind}][ ({part})]"
+    app = _FlatBrokerage(tmp_path)
+    app.set_kind_patterns({"Tax Document": tax_yearly})
+    app.saved("tax-2025", "2025-02-15", "Tax Document", "1099-DIV")
+    app.saved("stmt-2025", "2025-01-31", "Statement", "Monthly Statement")
+    assert app.pdfs() == {
+        app.docs_by_key["tax-2025"]: "Tax Documents/2025/2025-02-15 Tax Document.pdf",
+        app.docs_by_key["stmt-2025"]: "2025/2025-01-31 Statement.pdf",
+    }
+
+    # Record the old flat documents folder, then point documents_dir at a new folder.
+    app.paths.remember_documents()
+    new_docs = tmp_path / "new_docs"
+    new_docs.mkdir()
+    cfg = {
+        "output_dir": str(app.out),
+        "documents_dir": str(new_docs),
+        "kind_folders": False,
+        "filename_pattern": YEARLY,
+        "filename_pattern_statements": YEARLY,
+        "kind_filename_patterns": {"Tax Document": tax_yearly},
+    }
+    app.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    app.config = storage.load_config(app.cfg_path)
+    app.config["max_path_length"] = max(240, len(str(new_docs)) + 120)
+    app.paths = storage.Paths(app.out)
+
+    monkeypatch.setenv(renaming.MOVE_DOCUMENTS_ENV, "1")
+    code, said = app.rename(apply_changes=True)
+    assert code == 0, said
+    moved = {p.read_bytes(): p.relative_to(new_docs).as_posix()
+             for p in new_docs.rglob("*.pdf")}
+    assert moved == {
+        app.docs_by_key["tax-2025"]: "Tax Documents/2025/2025-02-15 Tax Document.pdf",
+        app.docs_by_key["stmt-2025"]: "2025/2025-01-31 Statement.pdf",
+    }
     app.assert_ledgers_match()

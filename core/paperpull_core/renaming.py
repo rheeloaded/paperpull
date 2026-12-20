@@ -271,7 +271,8 @@ class _Homes:
     folders of a pattern's, Manual Review, where a file that failed its
     check is put aside."""
 
-    def __init__(self, folders: Iterable[Path], flat: Iterable[Path] = ()):
+    def __init__(self, folders: Iterable[Path], flat: Iterable[Path] = (),
+                 *, prefer_flat: bool = False):
         # Each folder as the app spells it, with where it really is.
         self._pairs = []
         for folder in folders:
@@ -280,6 +281,7 @@ class _Homes:
                 self._pairs.append((Path(folder), real[0]))
         self.real = [real for _folder, real in self._pairs]
         self._flat = _real(flat)
+        self._prefer_flat = prefer_flat
         self._seen = {}
 
     def _where(self, path: Path) -> Optional[Path]:
@@ -324,6 +326,20 @@ class _Homes:
         except (OSError, RuntimeError, ValueError):
             return False
 
+    def flat_outer(self, home: Path, path: Path) -> Optional[Path]:
+        """The outer FlatRoot home holding `path` when `home` is a child
+        folder inside it (for example a pattern folder named like a kind
+        folder, such as 'Tax Documents' under kind_folders: false), or None."""
+        real = self._where(path)
+        inner = self._where(home)
+        if real is None or inner is None:
+            return None
+        for outer, where in self._pairs:
+            if (where in inner.parents and _flat(where)
+                    and callable(getattr(where, "holds", None)) and where.holds(real)):
+                return outer
+        return None
+
     def placed(self, path: Path, name):
         """(the folder a file at `path` is filed in, the name it takes
         there). A name a pattern gave folders keeps them, unless the file
@@ -342,16 +358,18 @@ class _Homes:
         # without kind folders), or whose pattern's folders put it just where
         # it is in the outer one, belongs to the outer home so Rename files
         # it at the documents root rather than nesting inside the old folder.
+        if self._prefer_flat:
+            outer = self.flat_outer(home, path)
+            if outer is not None:
+                return outer, name
         folder = getattr(name, "folder", "")
         real = self._where(path)
-        if real is not None:
+        if folder and real is not None:
             inner = self._where(home)
             for outer, where in self._pairs:
-                if inner is not None and where in inner.parents:
-                    if _flat(where) and callable(getattr(where, "holds", None)) and where.holds(real):
-                        return outer, name
-                    if folder and self._where(where / folder) == real.parent:
-                        return outer, name
+                if (inner is not None and where in inner.parents
+                        and self._where(where / folder) == real.parent):
+                    return outer, name
         return home, name
 
 
@@ -403,7 +421,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     `recorded` gives the names held by the account's records in each
     folder (recorded_names). Without it, the rows supply those names.
     """
-    homes = _Homes(folders, flat)
+    homes = _Homes(folders, flat, prefer_flat=moved_to is None)
     inside = homes.real
     changes: List[Change] = []
     wanted = []        # (slot, row, old_path, name cut to fit, whole name, home, folder)
@@ -1720,7 +1738,9 @@ def run_for(app, apply_changes: bool = False, say=print,
             % (storage_filed_name(app.paths), Path(app.paths.root).name))
     # Manual Review keeps a file put aside with no folders of a pattern's.
     flat = [f for f in (getattr(app.paths, "manual_review", None),) if f is not None]
-    homes = _Homes(folders, flat)
+    mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
+    documents = mode in ("1", "new")
+    homes = _Homes(folders, flat, prefer_flat=not documents)
 
     def filed_in(row, name) -> Path:
         """The folder a row's file is filed in under `name`, as plan and a
@@ -1735,8 +1755,6 @@ def run_for(app, apply_changes: bool = False, say=print,
     # aside in Manual Review, and with "new", only what the last download
     # run saved and listed in new-this-run.txt, as the panel asks once a
     # download run has ended.
-    mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
-    documents = mode in ("1", "new")
     # Each account the config's account_documents_dirs names (#201), with a
     # documents folder of its own. None for every account that never set
     # the map, and then the Move is exactly what it was before the map.
@@ -1830,11 +1848,25 @@ def run_for(app, apply_changes: bool = False, say=print,
             if isinstance(e, dict) and e.get("kept", True)] + _also_saved(record)
         if not any(_text(n) and _one_file(_text(n), raw) for n in named):
             return ""
+        row_doc_dir = _documents_of(row)
+        outer = homes.flat_outer(home, Path(raw)) if flat_here else None
+        if outer is not None:
+            # Without kind folders (#201) a folder inside a flat documents
+            # folder named like a kind folder may be one a pattern made
+            # (such as "Tax Documents/{year}/..." from kind_filename_patterns).
+            # When the file sits where its pattern puts it under `outer`,
+            # keep its folders relative to `outer` on a cross-folder Move,
+            # or leave it in place when `outer` is already the destination.
+            planned = build_name(row)
+            if planned and _one_folder_of(
+                    filing_folder(outer, planned, limit), Path(raw).parent):
+                if _one_folder_of(outer, row_doc_dir):
+                    return ""
+                home = outer
         try:
             inside = Path(raw).resolve().relative_to(Path(home).resolve())
         except (OSError, RuntimeError, ValueError):
             return ""
-        row_doc_dir = _documents_of(row)
         if flat_here and _one_folder_of(moved_to(home, row), row_doc_dir):
             # Without kind folders (#201) a folder of the documents folder
             # named like a kind folder may be one a pattern made, {type}
