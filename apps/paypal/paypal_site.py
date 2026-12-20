@@ -1635,7 +1635,7 @@ class Listing(list):
 
 
 # A UTC time as the list may give it, to the minute.
-_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:?00)$")
+_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:?00)$")
 
 
 def _made_maybe_running(created, last_day: str) -> bool:
@@ -1643,17 +1643,20 @@ def _made_maybe_running(created, last_day: str) -> bool:
     ended, in the account's time zone, which the list does not give. The
     list gives the made day, sometimes with a time, in UTC. The last day
     ends at the latest at noon UTC the day after (UTC-12), so a report made
-    later than that was made after the period everywhere. Given only a day,
+    then or later was made after the period everywhere. Given only a day,
     one made by the day after the last day may still be from a running
     period. A made day this app cannot read counts as after, as before."""
     end = date.fromisoformat(last_day) + timedelta(days=1)
     plain = _plain(created)
     timed = _UTC_TIME.match(plain.strip()) if isinstance(plain, str) else None
-    if timed:
-        day = date.fromisoformat(timed.group(1))
-        return (day, int(timed.group(2)), int(timed.group(3))) < (end, 12, 1)
-    made = _days_of(plain)
-    return len(made) == 1 and date.fromisoformat(made[0]) <= end
+    try:
+        if timed:
+            day = date.fromisoformat(timed.group(1))
+            return (day, int(timed.group(2)), int(timed.group(3))) < (end, 12, 0)
+        made = _days_of(plain)
+        return len(made) == 1 and date.fromisoformat(made[0]) <= end
+    except ValueError:
+        return False
 
 
 def listing_of(view: Reports) -> Listing:
