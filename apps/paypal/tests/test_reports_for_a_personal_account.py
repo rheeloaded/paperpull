@@ -345,17 +345,20 @@ def _discover(tmp_path, monkeypatch, capsys, found):
     return app, " ".join(capsys.readouterr().out.split())
 
 
-@pytest.mark.parametrize("days, cutoff", [
-    ("6/1/31 - 8/12/31", "Until 4:10 PM"),
-    ("01.06.31 - 12.08.31", "Bis 16:10"),
-], ids=["US", "German"])
-def test_running_reports_stop_before_the_table_draws_and_keep_the_saved_copy(
-        tmp_path, monkeypatch, capsys, days, cutoff):
-    first = dict(READY, duration=days, createdOn="2031-08-11T20:10:00Z")
-    second = dict(first, id="r2", createdOn={"value": "2031-08-12T20:10:00Z"})
+@pytest.mark.parametrize("days, cutoff, first_made, second_made", [
+    ("6/1/31 - 8/12/31", "Until 4:10 PM", "2031-08-11T20:10:00Z", "2031-08-12T20:10:00Z"),
+    ("01.06.31 - 12.08.31", "Bis 16:10", "2031-08-11T20:10:00Z", "2031-08-12T20:10:00Z"),
+    ("11/1/31 - 11/30/31", "Until 5:59 PM", "2031-12-01T01:59:00Z", "2031-12-01T06:59:00Z"),
+    ("01.11.31 - 30.11.31", "", "2031-11-30T23:05:00Z", "2031-11-30T23:20:00Z"),
+], ids=["US", "German", "running Pacific", "complete CET"])
+def test_reports_that_may_differ_stop_before_the_table_draws_and_keep_the_saved_copy(
+        tmp_path, monkeypatch, capsys, days, cutoff, first_made, second_made):
+    first = dict(READY, duration=days, createdOn=first_made)
+    second = dict(first, id="r2", createdOn={"value": second_made})
+    unrelated = dict(READY, id="r3")
     page = _Page([])
     view = site.Reports(page)
-    view.take([(200, [{"reports": [first], "hasMore": True}])])
+    view.take([(200, [{"reports": [first, unrelated], "hasMore": True}])])
     view.take([(200, [{"reports": [second], "hasMore": False}])])
     page.answer = [f"PDF {days} {cutoff}"]
     app = _app(tmp_path, monkeypatch, site.listing_of(view))
@@ -377,10 +380,12 @@ def test_running_reports_stop_before_the_table_draws_and_keep_the_saved_copy(
         app.cmd_run("all")
 
     said = " ".join(capsys.readouterr().out.split())
+    assert "may have been made while the period was still running" in said
     assert "Save each of them by hand" in said
     assert app.stats["failed"] == 1
     assert app._already_done(doc)
     assert [p.read_bytes() for p in paths] == before
+    assert len(app.discovery.data) == 1
     failure, = app.paths.diagnostics.glob("failure-*.json")
     facts = json.loads(failure.read_text(encoding="utf-8"))["extra"]["postmortem"]
     assert facts["unread"] == [{"reads_as": "unread same period",
@@ -388,9 +393,11 @@ def test_running_reports_stop_before_the_table_draws_and_keep_the_saved_copy(
 
 
 @pytest.mark.parametrize("running_first", [True, False])
-def test_a_report_made_on_the_last_day_and_one_made_later_stop_the_run(
-        tmp_path, monkeypatch, running_first):
-    running = dict(READY, createdOn="2031-08-31T23:59:00Z")
+@pytest.mark.parametrize("made", ["2031-08-31T23:59:00Z", "2031-09-01T23:59:00Z"],
+                         ids=["last day", "day after"])
+def test_one_report_made_by_the_day_after_the_period_ends_is_enough_to_stop_the_run(
+        tmp_path, monkeypatch, running_first, made):
+    running = dict(READY, createdOn=made)
     later = dict(READY, id="r2")
     rows = (running, later) if running_first else (later, running)
     app = _app(tmp_path, monkeypatch, site.listing_of(_view(*rows)))
@@ -793,7 +800,7 @@ def test_reports_that_can_be_taken_keep_one_record_and_one_download(tmp_path, mo
     monkeypatch.setattr(site, "_table_drawn", lambda page: True)
     monkeypatch.setattr(site.blob_capture, "arm", lambda page: True)
 
-    first = dict(READY, createdOn="2031-09-01T00:01:00Z")
+    first = dict(READY, createdOn="2031-09-02T00:00:00Z")
     second = dict(READY, id="r2")
     if copies == "single running":
         first["createdOn"] = "2031-08-30T20:29:00Z"
@@ -978,24 +985,36 @@ def test_a_matching_reload_that_also_got_an_unreadable_answer_is_not_verified(
         app._whole_reports(_Footer(), _view(READY, more=True))
 
 
-def test_the_download_recheck_stops_for_running_reports_before_the_cutoff_draws(
-        tmp_path, monkeypatch, capsys):
-    app = _app(tmp_path, monkeypatch, [])
+@pytest.mark.parametrize("earlier_failure", [False, True], ids=["first failure", "earlier failure"])
+def test_the_download_recheck_stops_for_running_reports_and_says_what_the_failure_file_holds(
+        tmp_path, monkeypatch, capsys, earlier_failure):
     first = dict(READY, createdOn="2031-08-30T20:10:00Z")
     second = dict(first, id="r2", createdOn="2031-08-31T20:10:00Z")
-    view = _view(first, second)
-    page = _Page(["PDF Aug 1, 2031 - Aug 31, 2031 Until 4:10 PM"])
-    again = site.Reports(page)
-    again.take([(200, [{"reports": [first, second], "hasMore": False}])])
-    loads = iter((view, again))
-    monkeypatch.setattr(site, "open_reports", lambda page: next(loads))
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(first)))
+    app.args.yes = True
+    monkeypatch.setattr(app, "_on_its_site", _AtReports)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_business_view", lambda page: _view(first, more=True))
+    monkeypatch.setattr(site, "open_reports", lambda page: _view(first, second))
+    monkeypatch.setattr(site, "statement_request", lambda *_a, **_k: pytest.fail("reached downloads"))
+    if earlier_failure:
+        app.write_failure("find the statement row", site.NO_CONTROL, command="all")
 
-    with pytest.raises(site.ReportsCutShort):
-        app._whole_reports(_AtReports(), _view(first, more=True))
+    with pytest.raises(paypal_docs.listing.ListNotRead):
+        app.cmd_run("all")
 
     said = " ".join(capsys.readouterr().out.split())
     assert "Save each of them by hand" in said
-    assert not again.verified
+    promised = "the file this run writes says what kind of value it was" in said.lower()
+    assert promised == (not earlier_failure)
+    failure = _file(tmp_path, "failure-all-*.json")
+    if earlier_failure:
+        assert failure["reason"] == site.NO_CONTROL
+    else:
+        facts = failure["extra"]["postmortem"]
+        assert facts["unread_same_period"] == 1
+        assert facts["unread"] == [{"reads_as": "unread same period",
+                                   "status": "ready", "type": "pdf", "period": "named"}]
 
 
 def test_a_span_inside_a_submit_button_in_a_row_is_never_the_download_pressed(monkeypatch):

@@ -624,16 +624,19 @@ class App:
         if unread:
             print(f"  {unread} this app could not read, a status, a kind of file or the")
             print("    days it covers it does not know. Each was left alone and is")
-            print("    counted as failed, and the file this run writes says what kind")
-            print("    of value it was without saying the value.")
+            print("    counted as failed.")
+            if not getattr(self, "stats", {}).get("failure_files"):
+                print("    The file this run writes says what kind of value it was")
+                print("    without saying the value.")
             same = found.counts.get(site.UNREAD_SAME_DAY, 0)
             if same:
                 print(f"    That count includes {same} known only by the day PayPal made them,")
                 print("    the same day as another, so which is which could not be told.")
             if repeated:
-                print("    Some ready PDF reports cover the same dates, and PayPal made at least")
-                print("    one while the period was still running. Save each of them by hand")
-                print("    from PayPal's statements page. Keep any copies you already saved.")
+                print("    Some ready PDF reports cover the same dates, and at least one")
+                print("    may have been made while the period was still running. Save each")
+                print("    of them by hand from PayPal's statements page. Keep any copies")
+                print("    you already saved.")
         if not found.whole:
             if getattr(found.view, "more", None) is True:
                 print("  PayPal said more of the list follows, and this app could not page")
@@ -866,7 +869,8 @@ class App:
                 # a run that lists carries on (listing.read_again_stopped).
                 self.write_failure("read the statements list",
                                    "the list was not read whole" if isinstance(e, site.ReportsCutShort)
-                                   else "the list never arrived")
+                                   else "the list never arrived",
+                                   postmortem=getattr(e, "facts", None))
                 if isinstance(e, site.ReportsCutShort):
                     self._say_cut_short()
                 elif isinstance(e, site.ReportsUnread):
@@ -966,9 +970,11 @@ class App:
             raise site.why_unlisted(page, probe)
         found = site.listing_of(probe) if site.read_through(page, probe) else None
         if found is None or found.unread:
+            facts = None
             if found is not None and found.counts.get(site.UNREAD_SAME_RANGE):
                 self._say_business_listing(found)
-            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen)
+                facts = dict(site.reports_facts(found), unread=found.unread[:20])
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen, facts=facts)
         again = site.open_reports(page)
         if not again.listed:
             raise site.why_unlisted(page, again)

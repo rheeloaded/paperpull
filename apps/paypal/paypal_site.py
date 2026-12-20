@@ -70,7 +70,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import List, Optional, Tuple
 from urllib.parse import unquote, urlparse
@@ -1353,11 +1353,12 @@ class ReportsUnread(RuntimeError):
 
 
 class ReportsCutShort(ReportsUnread):
-    """The reports list said more follows, and this app could not page to
-    all of it, so nothing is taken from it as if it were whole."""
+    """The reports list could not be read whole. `facts` holds only counts
+    and this app's categories when it finds rows it cannot tell apart."""
 
-    def __init__(self, where: str, seen: int = 0):
+    def __init__(self, where: str, seen: int = 0, facts: Optional[dict] = None):
         super().__init__(where, seen)
+        self.facts = facts
         self.args = ("PayPal's statements list said more follows, and this app could "
                      "not page to it",)
 
@@ -1636,8 +1637,8 @@ class Listing(list):
 def listing_of(view: Reports) -> Listing:
     """The statements every page of the list read holds, newest first, each
     once. A report of a whole period is kept by its days. Extra reports
-    of a running period or naming only the same made day are counted with
-    the reports this app could not tell apart."""
+    that may have been made while a period was running or that name only
+    the same made day count as reports this app could not tell apart."""
     rows, taken, docs, unread = set(), set(), [], []
     running, repeated = set(), []
     counts = {k: 0 for k in (READY, NOT_READY, OTHER_TYPE, UNREAD_TYPE, UNREAD_STATUS,
@@ -1651,12 +1652,15 @@ def listing_of(view: Reports) -> Listing:
             verdict, period = read_row(row)
             if verdict == READY:
                 if period.start:
-                    # Use the UTC day as the list gives it. The made day
-                    # only flags copies that may differ, so a local day
-                    # either side near midnight needs no adjustment here.
+                    # The list gives the made day in UTC. The account's
+                    # time zone can shift it a day either way, so a copy
+                    # made by the day after the last day may be from a
+                    # running period. If all copies were made at least two
+                    # days later, keep one statement.
                     made = _days_of(_plain(row.get("createdOn")))
                     if (len(made) == 1
-                            and date.fromisoformat(made[0]) <= date.fromisoformat(period.end)):
+                            and date.fromisoformat(made[0])
+                            <= date.fromisoformat(period.end) + timedelta(days=1)):
                         running.add(period)
                 if period in taken:
                     if period.start:

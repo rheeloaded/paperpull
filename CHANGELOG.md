@@ -39,9 +39,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- **PayPal stops when ready reports cover the same dates and one was made
-  before the period ended (#384).** Save each copy by hand and keep any you
-  already saved. Copies made after the period ends still count as one statement.
+- **PayPal stops when ready reports cover the same dates and at least one was
+  made by the day after the period's last day (#384).** The check uses PayPal's
+  UTC creation date. Save each copy by hand and keep any you already saved.
+  A download recheck also records the overlap in its failure file.
 - **Strike accepts a European account's annual transactions CSV, and its failure
   file says which names it holds (#305, thanks @OberstK).** The annual CSV
   has 11 columns where the monthly one has 12, and it names its id Transaction
