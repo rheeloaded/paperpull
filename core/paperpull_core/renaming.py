@@ -484,8 +484,10 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     # about to stop existing. Freeing them is apply's job.
     leaving = {}
     for _, row, source, *_ in wanted:
-        folder = leaving.setdefault(recorded.folder_key(source.parent), {})
-        folder.setdefault(_name_key(source.name), recorded.moving_owners(row, source))
+        key = recorded.folder_key(source.parent), _collision_name(source.name)
+        sources, owners = leaving.setdefault(key, (set(), {}))
+        sources.add(str(source))
+        owners.setdefault(_name_key(source.name), recorded.moving_owners(row, source))
     claimed = {}                      # a folder -> the names given out in it
     on_disk_names = {}                # a folder -> the names already on disk
     planned = {}                      # a file (_file_key) -> the change planned for it
@@ -513,10 +515,11 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
         same_folder = _same_folder(where, old_path.parent)
         own = {_name_key(old_path.name)} if same_folder else set()
         held = recorded.in_folder(where, _row_owner(row), own)
-        vacated = leaving.get(folder, {})
         name = _collision_name(new_name)
+        sources, vacated = leaving.get((folder, name), ((), {}))
         occupied = target.exists()
-        free = (name not in given and (not occupied or _name_key(target.name) in vacated)
+        free = (name not in given
+                and (not occupied or any(_one_file(str(target), source) for source in sources))
                 and not held(name, vacated))
         if not free:
             token = ""

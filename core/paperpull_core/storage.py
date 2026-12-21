@@ -3133,6 +3133,9 @@ class CsvFile:
                 if self._document_index:
                     self._index_header = columns
                 if offset:
+                    # The appended rows use the writer's columns even when
+                    # the existing index header no longer matches them.
+                    reader.fieldnames = self._append_columns()
                     f.seek(offset)
                 rows = [read_stored_row(r) for r in reader]
         return rows + [{c: read_stored(e["row"].get(c, "")) for c in self._append_columns()}

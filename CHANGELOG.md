@@ -13,7 +13,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 - Downloads and Rename reserve deleted files' names for their documents,
   including companion files and copies in Manual Review. New index rows keep
-  their data after a header edit in Excel.
+  their data after a header edit in Excel. On case-insensitive drives,
+  Rename can change capitalization even when files trade names.
 
 ## [0.81.0] - 2026-12-20
 

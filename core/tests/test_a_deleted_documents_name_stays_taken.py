@@ -340,25 +340,31 @@ def test_linux_names_in_two_unicode_forms_can_be_distinct(tmp_path, monkeypatch)
     assert storage.unique_path(tmp_path, "Cafe\u0301.pdf", held={"Café.pdf"}).name == "Cafe\u0301.pdf"
 
 
-@pytest.mark.parametrize("edit", ["semicolon", "renamed-column", "blank"])
+@pytest.mark.parametrize("edit", ["semicolon", "renamed-column", "renamed-path", "blank"])
 def test_an_edited_header_still_gets_the_whole_new_bill(tmp_path, monkeypatch, edit):
     sonic = fixtures(monkeypatch, "sonic", "test_bills")
-    index = sonic._app(tmp_path, monkeypatch, sonic.Page()).index_csv
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    index = app.index_csv
     columns = list(index.columns)
     delimiter = ";" if edit == "semicolon" else ","
     if edit == "renamed-column":
         columns[columns.index("Notes")] = "My notes"
+    if edit == "renamed-path":
+        columns[columns.index("PDF Full Path")] = "My path"
     with index.path.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f, delimiter=delimiter)
         writer.writerow([] if edit == "blank" else columns)
         writer.writerow(["first"] * len(columns))
     before = index.path.read_bytes()
-    row = {"PDF Full Path": str(tmp_path / "Second.pdf"), "Notes": "Second note"}
+    folder = app.paths.folder_for("Statement")
+    path = storage.unique_path(folder, "Second.pdf")
+    row = {"PDF Full Path": str(path), "Notes": "Second note"}
     index.append_rows([row])
     data = index.path.read_bytes()
     assert data.startswith(before)
     assert list(csv.reader(io.StringIO(data[len(before):].decode()))) == [
         [row.get(c, "") for c in index.columns]]
+    assert storage.unique_path(folder, "Second.pdf").name == "Second (2).pdf"
 
 
 @pytest.mark.parametrize("zipped", [False, True])

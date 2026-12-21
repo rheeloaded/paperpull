@@ -223,6 +223,22 @@ def test_a_name_stays_taken_if_its_file_disappears_after_planning(tmp_path, want
 
 
 @pytest.mark.parametrize("wants", [CASE_ONLY, CROSSED_CASE], ids=["case_only", "crossed_case"])
+def test_planning_accepts_a_moving_name_in_another_case(tmp_path, monkeypatch, wants):
+    rows = _wanting(tmp_path, wants)
+    sources = {old.lower(): tmp_path / old for old, _ in wants}
+    stat = os.stat
+
+    def stat_ignoring_case(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and Path(path).parent == tmp_path:
+            path = sources.get(Path(path).name.lower(), path)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_ignoring_case)
+    changes = _plan_wanted(tmp_path, rows)
+    assert [(c.old_name, c.new_path.name) for c in changes if c.renaming] == list(wants)
+
+
+@pytest.mark.parametrize("wants", [CASE_ONLY, CROSSED_CASE], ids=["case_only", "crossed_case"])
 def test_a_name_in_another_case_is_the_files_own_where_linux_ignores_case(
         tmp_path, monkeypatch, wants):
     """Linux spells a path as written, yet a share or a USB drive there can
