@@ -177,8 +177,13 @@ def _classes(value) -> list:
 
 
 def _enum(value, allowed, fallback="other") -> str:
+    """A word from a fixed list, so an owner's name never masks it."""
     v = str(value or "").lower().strip()
-    return v if v in allowed else fallback
+    return Fixed(v if v in allowed else fallback)
+
+
+# Keys of a failure's extra that the summary looks up by name.
+_READ_EXTRA_KEYS = frozenset(("postmortem", "parser"))
 
 
 _DISPLAY = frozenset("""block inline inline-block flex inline-flex grid
@@ -674,7 +679,9 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
             report["page"] = page_state(page)
             report["selectors"] = census(page, selectors)
         if isinstance(extra, dict):
-            report["extra"] = _only_safe(extra)
+            # The keys the summary reads by name are the code's own.
+            report["extra"] = _only_safe({Fixed(k) if k in _READ_EXTRA_KEYS else k: v
+                                          for k, v in extra.items()})
         if identity is not None:
             # A document that was saved and then refused is the one
             # failure that leaves a plausible file behind, so the reason

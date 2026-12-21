@@ -50,7 +50,7 @@ import time
 from typing import Optional
 
 from .failure import _count, _enum, _only_safe, _step, error_kind
-from .words import _fixed_fields
+from .words import Fixed, _fixed_fields
 
 # A run that saves two hundred documents does not need two hundred
 # thousand entries, and a file nobody can open helps nobody. The oldest
@@ -161,6 +161,8 @@ class Journal:
     # -- writing -----------------------------------------------------------
 
     def _add(self, entry: dict) -> None:
+        # An entry's kind is the code's own word, read back by name.
+        entry["kind"] = Fixed(entry["kind"])
         entry["at_ms"] = _count((time.time() - self._started) * 1000)
         entry["i"] = len(self.entries) + self.dropped
         self.entries.append(_fixed_fields(**entry))
@@ -283,7 +285,7 @@ class Journal:
             url = page.url or "" if page else ""
         except Exception:
             url = ""
-        entry["route_change"] = _route_change(self._last_url, url)
+        entry["route_change"] = Fixed(_route_change(self._last_url, url))
         self._last_url = url
         self._add(entry)
         return entry

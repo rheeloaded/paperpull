@@ -657,3 +657,63 @@ def test_a_checkout_with_no_panel_still_knows(monkeypatch):
     monkeypatch.delenv("PAPERPULL_VERSION", raising=False)
     got = failure.app_version()
     assert failure._VERSION_RE.match(got), got
+
+
+def _journal_summary(owner):
+    from paperpull_core import journal, redact
+    from paperpull_core.words import _fixed_fields, shape_tree, words_for
+
+    class Page:
+        url = "https://example.com/x"
+
+        def __init__(self):
+            self.n = 0
+
+        def evaluate(self, js, arg=None):
+            self.n += 1
+            return {"row": [3, 3] if self.n == 1 else [3, 0],
+                    "__page": ["hidden", "hidden", 100, "complete"]}
+
+    class NotReady:
+        ready, winner, elapsed_ms, attempts = False, "", 10, []
+
+    page = Page()
+    j = journal.Journal(page, {"row": ".row"})
+    j.op("load", "open the receipt", 1)
+    j.chose("receipt button", "rows", 3, 5, "visible")
+    j.checkpoint("first", page)
+    page.url = "https://example.com/x#y"
+    j.checkpoint("second", page)
+    j.waited("list", NotReady())
+    redact.set_private_words([owner] if owner else [])
+    shaped = shape_tree(_fixed_fields(journal=j.report()), words_for("pge"), full_list=True)
+    return journal.summarize(shaped["journal"])
+
+
+@pytest.mark.parametrize("owner", ["Hidden", "Hash", "Chose", "Waited"])
+def test_an_owner_named_like_a_journal_word_keeps_every_journal_line(owner):
+    """The journal's kinds and states are the code's own words, read back
+    by name, so an account holder of that name loses no line."""
+    assert _journal_summary(owner) == _journal_summary(None)
+
+
+@pytest.mark.parametrize("owner", ["Parser", "Postmortem"])
+def test_an_owner_named_like_an_extra_key_keeps_its_summary_line(owner, tmp_path):
+    from paperpull_core import redact
+    page = FakePage(nodes={".row": [node()]},
+                    kept={"tag": "div", "class": "", "text_len": 0, "box": [0, 0],
+                          "display": "block", "visibility": "visible",
+                          "position": "static", "scroll_height": 0})
+    extra = {"postmortem": failure.postmortem(page, ".row", 5, 100),
+             "parser": failure.parser_counts(12, 0, {"no currency sign": 12})}
+
+    def summary(name, folder):
+        redact.set_private_words([name] if name else [])
+        out = failure.write_failure(folder, "run", "open the list", page=page,
+                                    selectors={"row": ".row"}, extra=extra,
+                                    say=lambda *_: None)
+        return failure.summarize(json.loads(Path(out).read_text()))
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert summary(owner + " Smith", tmp_path / "a") == summary(None, tmp_path / "b")
