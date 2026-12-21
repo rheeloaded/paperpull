@@ -381,6 +381,12 @@ def _rename_refusing(src, dst) -> None:
     for it that Python does not offer, so the C library is asked. OSError
     with one of _NO_SUCH_RENAME where there is none, NFS among them."""
     if os.name == "nt":
+        # Windows refuses a name another file has, but moves a file onto a
+        # second name of its own, a hard link, as if the name were free.
+        # A name that differs only in case is the file's own and is moved.
+        if (os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(dst))
+                and _second_name(src, dst)):
+            raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
         os.rename(src, dst)
         return
     source, target = os.fsencode(src), os.fsencode(dst)
