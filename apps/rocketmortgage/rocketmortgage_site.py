@@ -184,7 +184,9 @@ def looks_signed_out(page) -> bool:
         # own query away. Both checks below read these same routes.
         # The shared check below tells words apart by their case too, as
         # "verifyOtp", so it reads them before they are lowered.
-        cased = tuple(_decoded(r).partition("?")[0] for r in (parts.path, parts.fragment))
+        # A path has no query of its own, since urlsplit took it away, so
+        # only a fragment's is cut.
+        cased = (_decoded(parts.path), _decoded(parts.fragment).partition("?")[0])
         if any(len(r) > 2000 or "%" in r for r in cased):
             return True
         routes = tuple(r.lower() for r in cased)
@@ -192,7 +194,10 @@ def looks_signed_out(page) -> bool:
             return True
         # A route may name its step without a leading slash, as "#oauth".
         words = {w for route in routes for w in re.split(r"[/?#&=.]+", route)}
-        if words & AUTH_ROUTE_WORDS or sign_in_address("https://host%s#%s" % cased):
+        # The decoded path goes back with its "?" and "#" encoded, so the
+        # shared check reads all of it as the path it is.
+        path = cased[0].replace("%", "%25").replace("?", "%3F").replace("#", "%23")
+        if words & AUTH_ROUTE_WORDS or sign_in_address("https://host%s#%s" % (path, cased[1])):
             return True
         return page.locator("input[type='password']").count() > 0
     except Exception:
@@ -234,8 +239,12 @@ def detect_security_challenge(page, whole: bool = False) -> Optional[str]:
     try:
         body = page.locator("body").inner_text(timeout=5000).lower()
     except Exception:
+        if whole:
+            # Record cannot tell what the page asks, so it does not start.
+            return "Security challenge not ruled out: the page could not be read"
         body = ""
-    hay = title + "\n" + (body if whole else body[:2000])
+    # A prompt may break its line anywhere, so every run of space is one.
+    hay = " ".join((title + "\n" + (body if whole else body[:2000])).split())
     for m in SECURITY_CHALLENGE_MARKERS:
         if m in hay:
             return f"Security challenge detected: '{m}'"

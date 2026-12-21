@@ -567,3 +567,21 @@ def test_record_never_starts_while_the_page_asks_for_a_code():
                 text="Loan summary " * 400 + "Enter the code we sent you")
     assert site.recording_refusal(long) is not None
     assert site.recording_refusal(Page("https://www.rocket.com/a", sign_out=True)) is None
+
+
+def test_record_finds_a_code_prompt_broken_over_lines():
+    page = Page("https://www.rocket.com/a", sign_out=True, text="Enter the\ncode we sent you")
+    assert site.recording_refusal(page) is not None
+
+
+def test_record_never_starts_on_a_page_it_cannot_read():
+    class Unread(Page):
+        def locator(self, selector):
+            if selector == "body":
+                raise TimeoutError("slow")
+            return super().locator(selector)
+    assert site.recording_refusal(Unread("https://www.rocket.com/a", sign_out=True)) is not None
+
+
+def test_an_encoded_question_mark_in_a_path_hides_no_sign_in_step():
+    assert site.looks_signed_out(Page("https://www.rocket.com/account%3Fflow/verifyOtp"))
