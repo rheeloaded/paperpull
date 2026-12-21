@@ -957,7 +957,7 @@ class App:
         """Read the list to its end before pressing Download."""
         if not view.listed:
             raise site.why_unlisted(page, view)
-        if view.verified or view.forward_only:
+        if view.verified or view.forward_pages:
             return view
         found = site.listing_of(view) if site.read_through(page, view) else None
         if not site.on_reports(page):
@@ -970,14 +970,14 @@ class App:
             raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen, facts=facts)
         if view.forward and not site.has_previous_reports_page(page):
             # Without Previous, getting back to page one takes a new load.
-            # Only its first page is checked again before downloading.
+            # Each page it visits must still match the whole list.
             view.require_load(page)
             again = site.open_reports(page)
             if not again.listed:
                 raise site.why_unlisted(page, again)
-            if again.unread or again.pages[:1] != view.pages[:1]:
+            if again.unread or again.pages != view.pages[:len(again.pages)]:
                 raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
-            again.forward_only = True
+            again.forward_pages = view.pages
             self._reports = again
             return again
         view.verified = True

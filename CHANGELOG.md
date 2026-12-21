@@ -26,6 +26,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   page did not load. Diagnose checks for monthly statements once, even for an
   account without a monthly list.
 
+- **PayPal stops when a later statements page fails or changes (#346).**
+  Cached Previous pages and lists that add a URL fragment still work, and
+  Diagnose checks only once when PayPal says there is no monthly list.
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a

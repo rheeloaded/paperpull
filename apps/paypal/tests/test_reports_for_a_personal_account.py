@@ -796,6 +796,40 @@ def test_a_list_answer_that_arrived_before_the_reload_is_never_taken_for_the_new
     assert page.listeners == {}
 
 
+def test_a_fragment_added_after_the_list_arrives_keeps_the_answer():
+    class FragmentPage(_Footer):
+        main_frame = object()
+
+        def __init__(self):
+            super().__init__()
+            self.listeners = {}
+
+        def on(self, event, handler):
+            self.listeners[event] = handler
+
+        def remove_listener(self, event, handler):
+            del self.listeners[event]
+
+        def goto(self, url, **kwargs):
+            self.load += 1
+            self.navigate(url)
+            self.listeners["response"](SimpleNamespace(
+                url=site.BASE + site.REPORTS_LIST_PATH, request=SimpleNamespace(method="POST"),
+                status=200, headers={"content-type": "application/json"},
+                json=lambda: [{"reports": [READY], "hasMore": False}]))
+            self.navigate(url + "#statements")
+
+        def navigate(self, url):
+            self.url = url
+            if "framenavigated" in self.listeners:
+                self.listeners["framenavigated"](self.main_frame)
+
+    page = FragmentPage()
+    view = site.open_reports(page, wait_ms=0)
+    assert view.whole and view.drawn == [READY]
+    assert page.listeners == {}
+
+
 def test_a_reload_while_looking_for_a_row_does_not_mark_it_for_review(tmp_path, monkeypatch):
     page = _Footer()
     view = _view(READY, page=page)
@@ -829,7 +863,7 @@ def test_returning_to_a_checked_page_requires_the_same_list(monkeypatch, row):
     monkeypatch.setattr(site, "_ListAnswers", lambda page: answers)
     monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
 
-    def wait(page, listening, wait_ms):
+    def wait(page, listening, wait_ms, cached_rows=()):
         listening.got.append((200, [{"reports": [row], "hasMore": True}]))
         return True
 
@@ -924,7 +958,8 @@ class _DiagPage:
     (_answer(body={"data": {"statements": []}}), 0),
     (_answer(404), 0),
     (_answer(410), 0),
-], ids=["with statements", "empty monthly list", "404", "410"])
+    (dict(_answer(403), ct="text/html"), 0),
+], ids=["with statements", "empty monthly list", "404", "410", "HTML 403"])
 def test_diagnose_uses_one_monthly_list_for_the_survey_documents_and_samples(
         tmp_path, monkeypatch, reports, answer, months):
     app = _app(tmp_path, monkeypatch, None)
@@ -989,6 +1024,109 @@ class _Table(_Footer):
 
     def nth(self, _i):
         return self.row
+
+
+class _PagingTable(_Table):
+    def __init__(self, *els):
+        super().__init__(els)
+        self.listeners = {}
+        self.rows = []
+
+    def evaluate(self, js, *args):
+        if js == site.ROWS_JS:
+            return self.rows
+        return super().evaluate(js)
+
+    def locator(self, sel):
+        if sel == site.PAGINATION_SELECTOR:
+            return _Footer(*self.els)
+        return super().locator(sel)
+
+    def on(self, event, handler):
+        self.listeners[event] = handler
+
+    def remove_listener(self, event, handler):
+        del self.listeners[event]
+
+    def answer(self, status, rows=(), more=False):
+        self.listeners["response"](SimpleNamespace(
+            url=site.BASE + site.REPORTS_LIST_PATH, request=SimpleNamespace(method="POST"),
+            status=status, headers={"content-type": "application/json"},
+            json=lambda: [{"reports": list(rows), "hasMore": more}]))
+
+
+def test_previous_can_return_to_the_checked_rows_from_cache(monkeypatch):
+    previous = _El("Previous", aria="Previous page")
+    page = _PagingTable()
+    first_rows = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"]
+    page.rows = first_rows
+    view = _view(READY, more=True, page=page)
+
+    def next_page(tab):
+        tab.rows = ["Jul 1, 2031 - Jul 31, 2031 PDF Processing"]
+        tab.answer(200, [PENDING])
+        return True
+
+    monkeypatch.setattr(site, "next_reports_page", next_page)
+    assert site.read_through(page, view)
+    page.els = (previous,)
+    waits = []
+
+    def wait(ms):
+        waits.append(ms)
+        if len(waits) == 2:
+            page.rows = first_rows
+
+    page.wait_for_timeout = wait
+    assert site.show_report_page(page, view, 0)
+    assert previous.clicked == 1 and view.drawn == [READY]
+
+
+@pytest.mark.parametrize("later", ["failed", "failed then readable", "added running copy"])
+def test_resume_on_a_next_only_list_stops_if_the_later_page_fails_or_changes(
+        tmp_path, monkeypatch, later):
+    page = _PagingTable(_El("Download"))
+    first = dict(READY, createdOn="2031-08-30T20:10:00Z")
+    target = dict(PENDING, reportStatus="Ready")
+    copy = dict(first, id="r3")
+    view = _view(first, more=True, page=page)
+    app = _app_for_download(tmp_path, monkeypatch)
+    raw, = site.listing_of(_view(target))
+    app._record_rawdoc(raw, site.REPORTS_PAGE)
+    doc, = app._select()
+    app._record(doc, paypal_docs.State.FAILED, notes="Earlier attempt")
+    before = app.paths.progress_json.read_bytes()
+    app._reports = view
+    app._dl_dir = tmp_path
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: None)
+    monkeypatch.setattr(paypal_docs.delivery, "deliver",
+                        lambda *a, **k: pytest.fail("reached downloads"))
+
+    def next_page(tab):
+        if tab.load == 1:
+            tab.answer(200, [target])
+        else:
+            if later.startswith("failed"):
+                tab.answer(500)
+            if later != "failed":
+                rows = [target, copy] if later == "added running copy" else [target]
+                tab.answer(200, rows)
+                tab.rows = ["Jul 1, 2031 - Jul 31, 2031 PDF Download"]
+        return True
+
+    def reopen(tab):
+        tab.load += 1
+        return _view(first, more=True, page=tab)
+
+    monkeypatch.setattr(site, "next_reports_page", next_page)
+    monkeypatch.setattr(site, "open_reports", reopen)
+    with pytest.raises(site.ReportsCutShort):
+        app._take_business(page, doc, site.business_ref(doc.href), tmp_path / "s.pdf")
+    assert page.load == 2
+    assert app.paths.progress_json.read_bytes() == before
+    assert not (tmp_path / "s.pdf").exists()
 
 
 @pytest.mark.parametrize("same_page", [True, False], ids=["same page", "changed page"])

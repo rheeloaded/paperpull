@@ -1418,24 +1418,26 @@ class _ListAnswers:
     def __init__(self, page, opening=False):
         self.page = page
         self.got: list = []
-        self.opening = opening
+        # A fragment change can leave the same document answering.
+        self.by_load = {} if opening else None
+        self.requested = False
         try:
             page.on("response", self._answered)
-            if opening:
-                page.on("framenavigated", self._navigated)
+            if not opening:
+                page.on("request", self._requested)
         except Exception:
             pass
 
-    def _navigated(self, frame):
-        if frame == self.page.main_frame:
-            # An answer can still come from the page we are leaving.
-            self.got = []
+    def _requested(self, request):
+        if is_list_answer(request.url, request.method):
+            self.requested = True
 
     def _answered(self, response):
         try:
-            got = self.got
             if not is_list_answer(response.url, response.request.method):
                 return
+            got = self.got if self.by_load is None else self.by_load.setdefault(
+                _reports_load(self.page), [])
             body = None
             kind = ((response.headers or {}).get("content-type") or "").lower()
             if response.status == 200 and "json" in kind:
@@ -1450,8 +1452,8 @@ class _ListAnswers:
     def stop(self) -> None:
         try:
             self.page.remove_listener("response", self._answered)
-            if self.opening:
-                self.page.remove_listener("framenavigated", self._navigated)
+            if self.by_load is None:
+                self.page.remove_listener("request", self._requested)
         except Exception:
             pass
 
@@ -1472,10 +1474,11 @@ class Reports:
         self.seen = 0
         self.unread = 0
         self.forward = 0
+        self.checked_rows = {}
         # Set once the list this view holds has been paged to its end.
         self.verified = False
-        # Set on a new load whose first page matched a whole forward-only list.
-        self.forward_only = False
+        # The pages to compare on a new load of a whole list with only Next.
+        self.forward_pages = []
         # The load of the reports address failed and the tab stayed on the
         # page it was on, so it never went anywhere else.
         self.stayed_at = None
@@ -1559,15 +1562,17 @@ def _pause(page, ms: int) -> bool:
         return False
 
 
-def _wait_for_list(page, listening, wait_ms: int) -> bool:
-    """Wait until the page's own list answer has come, then a moment more
-    for the table. False at a sign-in page, a security check, a page other
-    than the business statements page, or the time limit."""
+def _wait_for_list(page, listening, wait_ms: int, cached_rows=()) -> bool:
+    """Wait for the page's own list answer and give the table time to draw.
+    Previous can also draw checked rows from its cache without a request."""
     waited, step = 0, 500
     while waited < wait_ms:
         if listening.got:
             _pause(page, REPORTS_SETTLE_MS)
             return True
+        if cached_rows and not listening.requested:
+            if _drawn_rows(page) == cached_rows and not listening.requested and not listening.got:
+                return True
         if waited % 2000 == 0 and (not on_reports(page) or detect_security_challenge(page)):
             return bool(listening.got)
         if not _pause(page, step):
@@ -1594,6 +1599,7 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
             _pause(page, REPORTS_SETTLE_MS)
         else:
             view.load = _reports_load(page)
+            listening.got = listening.by_load.setdefault(view.load, [])
         _wait_for_list(page, listening, REPORTS_WAIT_MS if wait_ms is None else wait_ms)
     finally:
         listening.stop()
@@ -1679,7 +1685,7 @@ def _is_pagination_control(old, careful, matches) -> bool:
 
 def more_reports(page, view: Reports) -> bool:
     """The list's next page, by its own next-page control, added to `view`.
-    False when there is no such control or no new page came."""
+    True when a new page came and every answer could be read."""
     listening = _ListAnswers(page)
     try:
         if not view.on_load(page) or not next_reports_page(page):
@@ -1688,12 +1694,12 @@ def more_reports(page, view: Reports) -> bool:
         _wait_for_list(page, listening, REPORTS_WAIT_MS)
     finally:
         listening.stop()
-    return view.on_load(page) and view.take(listening.got) > 0
+    return view.on_load(page) and view.take(listening.got) > 0 and not view.unread
 
 
 def show_report_page(page, view: Reports, target: int) -> bool:
     """Return to a page of the checked list using its own pagination.
-    Each page visited again must still give the same answer."""
+    Previous can redraw the checked rows from the page's cache."""
     if not view.on_load(page):
         return False
     if target == view.current:
@@ -1704,12 +1710,22 @@ def show_report_page(page, view: Reports, target: int) -> bool:
     try:
         while view.current != target:
             listening.got.clear()
-            if not _press_pagination(page, allowed) or not _wait_for_list(page, listening, REPORTS_WAIT_MS):
-                return False
-            reread = Reports(page)
-            reread.take(listening.got)
+            listening.requested = False
             index = view.current + step
-            if reread.unread or reread.pages != [view.pages[index]] or not view.on_load(page):
+            cached_rows = view.checked_rows.get(index) if step == -1 else None
+            if cached_rows and cached_rows == _drawn_rows(page):
+                cached_rows = None
+            if not _press_pagination(page, allowed) or not _wait_for_list(
+                    page, listening, REPORTS_WAIT_MS, cached_rows=cached_rows):
+                return False
+            if not view.on_load(page):
+                return False
+            if listening.got:
+                reread = Reports(page)
+                reread.take(listening.got)
+                if reread.unread or reread.pages != [view.pages[index]]:
+                    return False
+            elif listening.requested:
                 return False
             view.current = index
     except PlaywrightError:
@@ -1841,6 +1857,7 @@ def read_through(page, view: Reports) -> bool:
     says no more follow, or none can be pressed. True when the whole list
     was read."""
     while view.more is True and not view.unread and len(view.pages) < REPORTS_MAX_PAGES:
+        view.checked_rows[view.current] = _drawn_rows(page)
         if not more_reports(page, view):
             break
     return view.whole
@@ -1976,18 +1993,21 @@ def statement_request(page, ref: Period, view: Reports,
 
     The statement is found in the checked list, and its page shown again
     when the tab is on another. A forward-only list is paged from its
-    checked first page. Then its row is found in the drawn table, by the
-    days its words name and never by a position (choose_row). In that row,
-    the one control whose two readings both call it Download
+    checked first page, comparing each later page as it comes. Its row is
+    found in the drawn table by the days its words name (choose_row). In
+    that row, the one control whose two readings both call it Download
     (is_download_control, which holds every label to is_safe_control) is
     the one pressed. At the moment of the press the rows are read again and
     the whole choice made again, and it has to come to the same row naming
     the days as plainly, and the control has to read the same."""
-    if view.forward_only:
+    if view.forward_pages:
         while _index_in(view.drawn, ref) < 0:
-            if view.more is not True or len(view.pages) >= REPORTS_MAX_PAGES \
-                    or not more_reports(page, view):
+            if view.more is False:
                 return None, NOT_LISTED
+            if view.more is not True or len(view.pages) >= REPORTS_MAX_PAGES \
+                    or not more_reports(page, view) \
+                    or view.pages != view.forward_pages[:len(view.pages)]:
+                raise ReportsCutShort(page_named(page.url or ""), seen=view.seen)
     else:
         target = next((i for i, (rows, _) in enumerate(view.pages) if _index_in(rows, ref) >= 0), None)
         if target is None:
@@ -2124,7 +2144,7 @@ def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> Tuple[dict, List[
     report = {"page": _page_summary(page), "accounts": [], "api": {}}
     docs = None
     try:
-        r = _get(page, LIST_API)
+        r = _get(page, LIST_API, soft_403=True)
         answer = r.get("json") if isinstance(r.get("json"), dict) else {}
         items = statements_in(answer)
         report["api"]["statements"] = {
