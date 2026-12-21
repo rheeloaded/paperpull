@@ -645,7 +645,7 @@ def goto_documents(page) -> bool:
         _open(page)
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("Activity did not open: %s", e)
+        log.info("Activity did not open: %s", type(e).__name__)
         return False
 
 
@@ -662,14 +662,14 @@ def bill_list_state(page) -> Tuple[bool, str]:
     try:
         seen = _open(page)
     except (SessionExpired, ListStopped) as e:
-        log.info("Activity could not be read: %s", e)
+        log.info("Activity could not be read: %s", type(e).__name__)
         stopped = isinstance(e, ListStopped) and str(e) not in (NOT_OPENED, NOT_DRAWN)
         return False, str(e) if stopped else ""
     try:
         _bills(seen)
         return True, ""
     except ListStopped as stop:
-        log.info("Activity was read but stopped: %s", stop)
+        log.info("Activity was read but stopped: %s", type(stop).__name__)
         return False, str(stop)
 
 
@@ -1112,7 +1112,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
         found = [d for d in _bills(_open(page))
                  if d.document_id == number and d.date_text == (iso_date or "")]
     except ListStopped as stop:
-        log.info("the bill list stopped while looking for the bill dated %s: %s", iso_date, stop)
+        log.info("the bill list stopped while looking for the bill: %s", type(stop).__name__)
         raise
     if len(found) != 1:
         log.info("%d rows match the recorded bill and date %s, none taken", len(found), iso_date)

@@ -23,6 +23,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
   stop was refused, could not be written, or got no answer. It now comes back
   after an answer that is not a confirmation, or after ten seconds, and says
   the recording may still be running.
+- Cross-drive moves to Manual Review preserve file metadata on macOS and
+  publish complete files on shares that only support plain rename. PayPal
+  leaves a replacement statement alone and records the original review copy
+  when one was saved (#362).
+- On shares that refuse new folders, only complete copies appear under their
+  Manual Review names. PayPal keeps the original if the share cannot publish
+  the copy safely. Moves across drives also stop before copying a file that
+  PaperPull can tell it cannot remove (#362).
+- If another file takes a name in Manual Review, PaperPull keeps it and puts
+  the incoming document under the next free name (#362).
+- **Scalable Capital keeps both failure reasons in one file when three
+  consecutive document refusals stop a run (#170).**
+- Declining or leaving the Run All prompt unanswered keeps the previous run's
+  summary and list of saved files.
+- **More apps keep exception text out of their logs (#308).** They show the
+  kind of error without including a path, address or page text from it.
 - Normal runs mask the configured account holder's name in diagnostic text,
   including names with hyphens and apostrophes, and keep failure summaries
   readable. Diagnose shapes headings and titles and masks email addresses

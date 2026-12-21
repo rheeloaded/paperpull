@@ -338,7 +338,7 @@ def goto_documents(page) -> bool:
             if _drawn_within(page):
                 return True
         except Exception as e:
-            log.info("documents URL %s failed: %s", url, e)
+            log.info("navigation to documents failed: %s", type(e).__name__)
     # in-page nav link
     try:
         link = page.get_by_role("link", name=re.compile(
@@ -505,7 +505,7 @@ def collect_documents_via_api(page) -> Optional[List[dict]]:
         try:
             page.goto(URLS["documents_alt"], wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
-            log.info("documents page did not load: %s", str(e).splitlines()[0][:90])
+            log.info("documents page did not load: %s", type(e).__name__)
         if not _drawn_within(page):
             return None
         deadline = time.monotonic() + ANSWER_WAIT_S
@@ -581,7 +581,7 @@ def download_by_id(page, document_id: str, document_date: str, out_path) -> bool
                 return True
             log.info("deep-link blob for %s not a PDF (%d bytes)", document_id, len(data))
     except Exception as e:
-        log.info("download_by_id failed for %s: %s", document_id, e)
+        log.info("download_by_id failed: %s", type(e).__name__)
     return False
 
 
@@ -635,7 +635,7 @@ def download_document_row(page, title: str, date_text: str, account: str,
     try:
         page.goto(URLS["documents_alt"], wait_until="domcontentloaded", timeout=60000)
     except Exception as e:
-        log.info("documents page did not load: %s", str(e).splitlines()[0][:90])
+        log.info("documents page did not load: %s", type(e).__name__)
     if not _drawn_within(page):
         log.info("no fresh document list to find %r in", title)
         return False
@@ -669,7 +669,7 @@ def download_document_row(page, title: str, date_text: str, account: str,
                 return True
             log.info("blob for %r was not a PDF (%d bytes)", title, len(data))
     except Exception as e:
-        log.info("capture failed for %r: %s", title, e)
+        log.info("capture failed: %s", type(e).__name__)
     return False
 
 

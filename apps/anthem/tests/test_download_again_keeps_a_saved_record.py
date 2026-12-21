@@ -24,7 +24,7 @@ sys.path.insert(0, str(APP))
 
 import storage  # noqa: E402,F401  binds this provider's AppSpec
 import anthem_docs as app_mod  # noqa: E402
-from paperpull_core import saved_copy  # noqa: E402
+from paperpull_core import saved_copy, shared_folder  # noqa: E402
 from paperpull_core.models import State  # noqa: E402
 
 ROW = {"label": "Summary of Benefits and Coverage", "key": "member:900000000000001",
@@ -117,18 +117,18 @@ def test_a_copy_left_where_the_saved_one_was_is_never_vouched_for(build, monkeyp
         app.progress.update(ROW["key"], {"pdf_size": ""})
         app.progress.save()
     Path(before["pdf_path"]).unlink()
-    moving = Path.replace
+    moving = shared_folder._rename_refusing
 
     def refused(self, target):
         if "Manual Review" in str(target):
             raise OSError("another program holds the file open")
         return moving(self, target)
 
-    monkeypatch.setattr(Path, "replace", refused)
+    monkeypatch.setattr(shared_folder, "_rename_refusing", refused)
     after = save(build(redownload=True), FAILING)
     assert Path(after["pdf_path"]).read_bytes() == FAILING, "the attempt left no copy, so this shows nothing"
     assert not after.get("downloaded_ok"), "the record says the attempt's copy is the one saved"
-    monkeypatch.setattr(Path, "replace", moving)
+    monkeypatch.setattr(shared_folder, "_rename_refusing", moving)
     assert a_plain_run_takes_it_again(build)
 
 
