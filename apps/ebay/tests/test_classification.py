@@ -373,7 +373,7 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, click_
     assert listing.last(app) == listing.STOPPED
 
 
-def test_a_blank_year_does_not_count_as_an_empty_year(tmp_path, monkeypatch):
+def test_a_year_that_raised_does_not_count_as_an_empty_year(tmp_path, monkeypatch):
     import ebay_receipts
     from paperpull_core import testkit
 
@@ -387,7 +387,9 @@ def test_a_blank_year_does_not_count_as_an_empty_year(tmp_path, monkeypatch):
 
     def open_year(page, year):
         asked.append(year)
-        return year != 2025
+        if year == 2025:
+            raise TimeoutError
+        return True
 
     monkeypatch.setattr(site, "goto_orders", open_year)
     monkeypatch.setattr(site, "scroll_all_orders", lambda page, **kwargs: None)
@@ -401,3 +403,49 @@ def test_a_blank_year_does_not_count_as_an_empty_year(tmp_path, monkeypatch):
     testkit.check_partial_listing(app, "discover")
     assert asked == [2026, 2025, 2024, 2023]
     assert len(app.discovery.data) == 1
+
+
+@pytest.mark.parametrize("challenge", [True, False])
+def test_two_empty_years_finish_whole_unless_ebay_shows_a_check(tmp_path, monkeypatch, challenge):
+    from unittest.mock import Mock
+    import ebay_receipts
+    from paperpull_core import listing, testkit
+
+    app = testkit.receipt_app(ebay_receipts, tmp_path, default_start_date="")
+    app.page = object
+    app.check_session = lambda page: False
+    app._open_orders = lambda page: None
+    app._years_to_walk = lambda: [2026, 2025, 2024]
+    opened = Mock(return_value=False)
+    monkeypatch.setattr(site, "goto_orders", opened)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: challenge)
+    monkeypatch.setattr(site, "scroll_all_orders", lambda page, **kwargs: None)
+    monkeypatch.setattr(site, "collect_cards", lambda page: [])
+
+    app.cmd_discover(quiet=True, finish=False)
+    assert opened.call_count == (1 if challenge else 2)
+    assert listing.last(app) == (listing.STOPPED if challenge else listing.COMPLETE)
+
+
+def test_diagnose_continues_after_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import ebay_receipts
+    from paperpull_core import listing, testkit
+
+    app = testkit.receipt_app(ebay_receipts, tmp_path, default_start_date="")
+    app.page = object
+    app._open_orders = lambda page: None
+    app._years_to_walk = lambda: []
+    survey = Mock(return_value={})
+    monkeypatch.setattr(site, "history_survey", survey)
+    monkeypatch.setattr(site, "goto_orders", lambda *args: True)
+
+    def scroll(page, *, unread=None):
+        if unread is not None:
+            unread.append("the purchase history could not be scrolled")
+
+    monkeypatch.setattr(site, "scroll_all_orders", scroll)
+    monkeypatch.setattr(site, "collect_cards", lambda page: [])
+    app.cmd_diagnose()
+    assert survey.call_count == 2
+    assert listing.last(app) == listing.STOPPED

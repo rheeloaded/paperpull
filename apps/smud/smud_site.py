@@ -455,10 +455,12 @@ def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     seen: set = set()
     _read_bill_rows(page, docs, seen)
     try:
-        page.goto(ARCHIVE_URL, wait_until="domcontentloaded", timeout=60000)
+        response = page.goto(ARCHIVE_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(4000)
         dismiss_overlay(page)
-        if is_safe_url(page.url or "") and not looks_signed_out(page):
+        failed = response is not None and (response.status in (401, 403) or response.status >= 500)
+        if (not failed and is_safe_url(page.url or "") and not looks_signed_out(page)
+                and not detect_security_challenge(page)):
             _read_bill_rows(page, docs, seen)
         elif unread is not None:
             unread.append("the archive page did not open")

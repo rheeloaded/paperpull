@@ -80,3 +80,36 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+def test_an_account_without_tax_info_finishes_whole(tmp_path, monkeypatch):
+    from paperpull_core import listing, testkit
+
+    app = testkit.receipt_app(docs, tmp_path, default_start_date="")
+    app.page = object
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_collect_inbox", lambda page: [])
+    monkeypatch.setattr(site, "_goto_tax", lambda page: False)
+
+    app.cmd_discover(quiet=True)
+    assert listing.last(app) == listing.COMPLETE
+
+
+@pytest.mark.parametrize("status, signed_out, stopped", [(404, False, False), (200, False, False),
+                                                         (503, False, True), (403, False, True),
+                                                         (200, True, True)])
+def test_tax_info_can_be_absent_on_a_signed_in_account(monkeypatch, status, signed_out, stopped):
+    from unittest.mock import Mock
+
+    page = Mock(url=site.TAX_URL)
+    page.goto.return_value.status = status
+    monkeypatch.setattr(site, "dismiss_overlay", lambda page: None)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: signed_out)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: None)
+    monkeypatch.setattr(site, "_tax_forms", lambda page: {})
+    if stopped:
+        with pytest.raises(site.ListStopped):
+            site._collect_tax(page)
+    else:
+        assert site._collect_tax(page) == []

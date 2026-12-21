@@ -1107,7 +1107,7 @@ class App:
         words = words_for('Gap', site)
         page = self.page()
         if not self.discovery.data:
-            self.cmd_discover(quiet=True)
+            self.cmd_discover(quiet=True, finish=False)
         for ptype in (ONLINE, IN_STORE):
             candidates = self._select_purchases(ptype, limit=1)
             if self.args.order_number:

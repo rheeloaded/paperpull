@@ -387,6 +387,16 @@ class App:
         first = int(floor[:4]) if floor else this - len(site.YEAR_FILTER_WORDS) + 1
         return [y for y in range(this, first - 1, -1) if site.year_filter_word(y)]
 
+    def _open_year(self, page, year) -> Optional[bool]:
+        """True on arrival, False at a security check, None if navigation failed."""
+        try:
+            listed = site.goto_orders(page, year)
+        except Exception as e:
+            log.info("the purchase history year did not open (%s)", type(e).__name__)
+            return None
+        # An empty year need not use the words in eBay's empty-page check.
+        return listed or not site.detect_security_challenge(page)
+
     def cmd_discover(self, types: Optional[List[str]] = None, quiet: bool = False,
                      *, finish: bool = True) -> dict:
         """Discovery pass: one year of the purchase history at a time,
@@ -418,14 +428,20 @@ class App:
         cards.extend(unfiltered)
 
         for year in self._years_to_walk():
-            opened = site.goto_orders(page, year)
-            # Signing in again at a console leaves the page on the
-            # unfiltered history, which would be read as this year, every
-            # card on it already seen, and this year's own orders never
-            # found. So the year is opened again for as long as the check
-            # had to ask.
-            while self.check_session(page):
-                opened = site.goto_orders(page, year)
+            opened = self._open_year(page, year)
+            if opened:
+                # Signing in again leaves the unfiltered history on screen.
+                while self.check_session(page):
+                    opened = self._open_year(page, year)
+                    if not opened:
+                        break
+            if opened is None:
+                unread.append("a year of purchase history did not load")
+                empty_run = 0
+                continue
+            if not opened:
+                unread.append("eBay showed a security check")
+                break
             site.scroll_all_orders(page, unread=unread)
             found = site.collect_cards(page)
             fresh = [c for c in found
@@ -433,10 +449,7 @@ class App:
             log.info("Purchase history %d: %d order(s), %d not already seen",
                      year, len(found), len(fresh))
             cards.extend(fresh)
-            if not opened:
-                unread.append("a year of purchase history did not load")
-                empty_run = 0
-            elif found:
+            if found:
                 empty_run = 0
             else:
                 empty_run += 1
@@ -1162,7 +1175,7 @@ class App:
         words = words_for('eBay', site)
         page = self.page()
         if not self.discovery.data:
-            self.cmd_discover(quiet=True)
+            self.cmd_discover(quiet=True, finish=False)
         # The history first. A survey of one ORDER page cannot say why a
         # history of nine reported two, which is how this went two rounds
         # without moving (#44).

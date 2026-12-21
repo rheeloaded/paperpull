@@ -939,5 +939,29 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
 def test_an_earlier_year_fetch_has_a_deadline_through_the_body_read():
     # The browser's timeout signal stays active after fetch resolves, while
     # the response body is read. A timeout on page navigation cannot do this.
-    assert "signal: AbortSignal.timeout(" in site._FETCH_JSON
+    assert "signal: AbortSignal.timeout(15000)" in site._FETCH_JSON
+    assert "if (!(e instanceof SyntaxError)) throw e" in site._FETCH_JSON
     assert "await r.json()" in site._FETCH_JSON
+
+
+@pytest.mark.parametrize("reply", [{"status": 400}, {"status": 404}, {"status": 204},
+                                   {"status": 200, "body": []}, {"status": 200, "body": {"data": 1}}])
+def test_older_years_with_no_documents_finish_whole(tmp_path, monkeypatch, reply):
+    from datetime import date
+    from unittest.mock import Mock
+    import statefarm_docs
+    from paperpull_core import listing, testkit
+
+    page = Mock(**{"evaluate.return_value": reply})
+    app = testkit.receipt_app(statefarm_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    url = _LIST + "?year=" + str(date.today().year)
+    answer = {"data": {"attributes": [{"type": "Bill", "creationDate": "2025-06-30"}]}}
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_capture_docs", lambda page: ([answer], [url], []))
+
+    app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert page.evaluate.call_count == 2
+    assert listing.last(app) == listing.COMPLETE

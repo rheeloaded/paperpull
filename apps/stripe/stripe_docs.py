@@ -398,8 +398,8 @@ class App:
         try:
             docs = site.collect_download_docs(page, unread=unread)
         except site.SessionExpired:
-            self.check_session(page)
             unread.clear()
+            self.check_session(page)
             docs = site.collect_download_docs(page, unread=unread)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)

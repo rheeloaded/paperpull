@@ -524,10 +524,14 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, tab_op
                  headers={"content-type": "application/json"}, status=503)
     reply.text.return_value = '{"error": "unavailable"}'
 
-    def open_tax_tab(page):
-        if tab_opens:
-            page.on.call_args.args[1](reply)
-        return tab_opens
+    control = page.get_by_role.return_value
+    control.count.return_value = 1
+    tab = control.nth.return_value
+    tab.inner_text.return_value = "Tax Forms"
+    if tab_opens:
+        tab.click.side_effect = lambda: page.on.call_args.args[1](reply)
+    else:
+        tab.click.side_effect = TimeoutError
 
     app = testkit.receipt_app(ally_docs, tmp_path, default_start_date="",
                              document_types=["Statement", "Tax Document"])
@@ -537,7 +541,8 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, tab_op
     monkeypatch.setattr(site, "ally_collect_via_api", lambda page, labels: [
         {"documentId": "test-statement", "date": "2025-06-30",
          "title": "Monthly Statement", "account": "", "label": "Checking"}])
-    monkeypatch.setattr(site, "click_tax_tab", open_tax_tab)
+    monkeypatch.setattr(site, "dismiss_timeout", lambda page: None)
+    page.url = "https://secure.ally.com/"
     monkeypatch.setattr(site, "year_select", lambda page: (None, []))
 
     testkit.check_partial_listing(app, mode)
@@ -567,3 +572,79 @@ def test_a_readable_tax_answer_finishes_the_list(monkeypatch, body, count):
     unread = []
     assert len(site.ally_collect_tax_via_api(page, unread=unread)) == count
     assert unread == []
+
+
+@pytest.mark.parametrize("tax_area", ["missing tab", "no documents page", "empty answer", "other shape"])
+def test_an_account_with_no_tax_forms_finishes_whole(tmp_path, monkeypatch, tax_area):
+    from unittest.mock import Mock
+    import ally_docs
+    from paperpull_core import listing, testkit
+
+    site = ally_docs.site
+    page = Mock()
+    app = testkit.receipt_app(ally_docs, tmp_path, default_start_date="",
+                              document_types=["Statement", "Tax Document"])
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "ensure_statements", Mock(side_effect=[True, tax_area != "no documents page"]))
+    monkeypatch.setattr(site, "ally_collect_via_api", lambda page, labels: [])
+    reply = Mock(url="https://secure.ally.com/acs/v1/bank-statements?docType=TAXFORMS",
+                 headers={"content-type": "application/json"}, status=200)
+    reply.text.return_value = '{}' if tax_area == "empty answer" else '{"other": []}'
+
+    def open_tab(page):
+        if tax_area == "missing tab":
+            return False
+        hear = page.on.call_args.args[1]
+        hear(Mock(url="https://secure.ally.com/acs/v1/profile", status=503))
+        hear(reply)
+        return True
+
+    monkeypatch.setattr(site, "click_tax_tab", open_tab)
+    monkeypatch.setattr(site, "year_select", lambda page: (None, []))
+
+    app.cmd_discover(quiet=True)
+    assert listing.last(app) == listing.COMPLETE
+
+
+@pytest.mark.parametrize("stop", ["http", "exception"])
+def test_a_later_tax_failure_keeps_the_forms_already_read(monkeypatch, stop):
+    from unittest.mock import Mock
+
+    page = Mock()
+    reply = Mock(url="https://secure.ally.com/acs/v1/bank-statements?docType=TAXFORMS",
+                 headers={"content-type": "application/json"}, status=200)
+    reply.text.return_value = '{"forms": [{"documentId": "test-form", "taxYear": 2025}]}'
+
+    def open_tab(page):
+        hear = page.on.call_args.args[1]
+        hear(reply)
+        if stop == "http":
+            hear(Mock(url=reply.url, status=503))
+        return True
+
+    monkeypatch.setattr(site, "ensure_statements", lambda page: True)
+    monkeypatch.setattr(site, "click_tax_tab", open_tab)
+    monkeypatch.setattr(site, "year_select", Mock(side_effect=TimeoutError) if stop == "exception"
+                        else lambda page: (None, []))
+    unread = []
+    forms = site.ally_collect_tax_via_api(page, unread=unread)
+    assert [form["documentId"] for form in forms] == ["test-form"]
+    assert unread
+
+
+def test_a_tax_tab_that_stayed_unselected_is_unread(monkeypatch):
+    from unittest.mock import Mock
+
+    page = Mock(url="https://secure.ally.com/")
+    loc = page.get_by_role.return_value
+    loc.count.side_effect = [1, 0, 0]
+    tab = loc.nth.return_value
+    tab.inner_text.return_value = "Tax Forms"
+    tab.get_attribute.return_value = "false"
+    monkeypatch.setattr(site, "ensure_statements", lambda page: True)
+    monkeypatch.setattr(site, "dismiss_timeout", lambda page: None)
+    unread = []
+    assert site.ally_collect_tax_via_api(page, unread=unread) == []
+    tab.click.assert_called_once()
+    assert unread == ["the tax forms tab could not be opened"]

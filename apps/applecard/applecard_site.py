@@ -836,6 +836,8 @@ def _arrived(page, kind: str, seconds: Optional[int] = None, old=None,
     if trace is not None:
         entry = {"note": "the list on screen was not taken", "kind": kind}
         entry.update(checks)
+        if count and not checks["documents_drawn"]:
+            entry["documents_expected"] = True
         trace.append(entry)
     return False
 

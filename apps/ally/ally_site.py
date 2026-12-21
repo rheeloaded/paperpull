@@ -1775,14 +1775,16 @@ DATE_KEYS = ("uploadDate", "documentDate", "postedDate", "createdDate", "date")
 YEAR_KEYS = ("taxYear", "year")
 
 
-def click_tax_tab(page) -> bool:
+def click_tax_tab(page) -> Optional[bool]:
     """Open the tax area of the documents page. The control must clear the
-    read-only guard like any other."""
+    read-only guard like any other. False when absent, None if a press failed."""
+    failed = False
     for role in ("tab", "link", "button"):
         try:
             loc = page.get_by_role(role, name=TAX_TAB_RE)
             n = min(loc.count(), 4)
         except Exception:
+            failed = True
             continue
         for i in range(n):
             c = loc.nth(i)
@@ -1791,6 +1793,7 @@ def click_tax_tab(page) -> bool:
                     continue
                 label = (c.inner_text(timeout=1000) or "").strip()
             except Exception:
+                failed = True
                 continue
             if not is_safe_control(label):
                 continue
@@ -1798,10 +1801,16 @@ def click_tax_tab(page) -> bool:
                 c.click()
                 page.wait_for_timeout(3000)
                 dismiss_timeout(page)
+                if role == "tab" and c.count() and c.get_attribute("aria-selected", timeout=1000) == "false":
+                    failed = True
+                    continue
                 log.info("opened tax area via %s %r -> %s", role, shape_label(label), where_it_leads(page.url))
                 return True
             except Exception as e:
+                failed = True
                 log.info("tax tab click failed: %s", error_kind(e))
+    if failed:
+        return None
     log.info("no tax tab found on the documents page")
     return False
 
@@ -1818,7 +1827,7 @@ def _find_doc_list(data):
     for key, items in data.items():
         if isinstance(items, list) and items and isinstance(items[0], dict):
             return key, items
-    return next((key for key in DOC_LIST_KEYS if data.get(key) == []), None), []
+    return None, []
 
 
 def _first_key(rec: dict, keys) -> str:
@@ -1865,22 +1874,25 @@ def ally_collect_tax_via_api(page, *, unread=None) -> List[dict]:
     covers all years, even those the year picker does not offer."""
     captured: List[dict] = []
     seen_shapes: List[str] = []
-    answered = False
 
     def on_resp(r):
-        nonlocal answered
+        tax_call = False
         try:
-            if not ACS_API_RE.search(r.url) or not 200 <= r.status < 300:
+            if not ACS_API_RE.search(r.url) or _statements_call(r.url):
+                return
+            # Other ACS requests can fail while the tax list opens normally.
+            tax_call = bool(STATEMENTS_API_RE.search(r.url))
+            if not 200 <= r.status < 300:
+                if tax_call and unread is not None:
+                    unread.append("the tax forms request failed")
                 return
             if "json" not in (r.headers.get("content-type", "") or "").lower():
                 return
-            if STATEMENTS_API_RE.search(r.url) and "statements" in r.url.lower() \
-                    and "tax" not in r.url.lower():
-                return                     # that is the statements list
-            body = whole_json(json.loads(r.text()))
+            raw = r.text()
+            if not raw.strip():
+                return
+            body = whole_json(json.loads(raw))
             key, items = _find_doc_list(body)
-            if key is not None:
-                answered = True
             if items:
                 captured.extend(items)
                 shape = f"{r.url.split('?')[0]} key={key} fields={','.join(sorted(items[0].keys()))}"
@@ -1890,33 +1902,39 @@ def ally_collect_tax_via_api(page, *, unread=None) -> List[dict]:
                     log.info("tax payload at %s key=%s fields=%s",
                              shape_url(r.url, query=False)[:120], key,
                              ",".join(sorted(items[0].keys()))[:120])
-        except Exception:
-            pass
+        except json.JSONDecodeError:
+            pass  # An unrecognized answer need not contain tax forms.
+        except Exception as e:
+            if tax_call and unread is not None:
+                log.info("reading a tax forms response failed (%s)", type(e).__name__)
+                unread.append("a tax forms response could not be read")
 
+    # Some accounts have no tax tab, and an off-season answer can be empty.
+    if not ensure_statements(page):
+        return []
     page.on("response", on_resp)
     try:
-        if not ensure_statements(page):
-            if unread is not None:
-                unread.append("the documents page did not reopen")
-            return []
-        if not click_tax_tab(page):
-            if unread is not None:
-                unread.append("the tax forms tab could not be opened")
-            return []
-        page.wait_for_timeout(2500)
-        sel, years = year_select(page)
-        if sel is not None and years:
-            for y in sorted(years):
-                if _select_option(page, sel, y):
-                    page.wait_for_timeout(1200)
+        opened = click_tax_tab(page)
+        if opened:
+            page.wait_for_timeout(2500)
+            sel, years = year_select(page)
+            if sel is not None and years:
+                for y in sorted(years):
+                    if _select_option(page, sel, y):
+                        page.wait_for_timeout(1200)
+        elif opened is None and unread is not None:
+            unread.append("the tax forms tab could not be opened")
+    except Exception as e:
+        if unread is None:
+            raise
+        log.info("reading the tax forms list failed (%s)", type(e).__name__)
+        unread.append("the tax forms list could not be read")
     finally:
         try:
             page.remove_listener("response", on_resp)
         except Exception:
             pass
 
-    if not answered and unread is not None:
-        unread.append("the tax forms list did not answer")
     out, seen = [], set()
     for rec in captured:
         norm = _normalize_tax_record(rec)

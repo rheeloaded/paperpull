@@ -313,3 +313,42 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, tax_ti
     testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("tax", [[], [_Resp(TAX_API, {})], [_Resp(TAX_API, None, status=404)]])
+def test_an_account_with_no_tax_list_finishes_whole(tmp_path, monkeypatch, tax):
+    import stripe_docs
+    from paperpull_core import listing, testkit
+
+    lists = _lists([{"id": "in_1", "created": 1751241600}], [])
+    lists[site.TAX_PATH] = tax
+    page = _Page(lists)
+    app = testkit.receipt_app(stripe_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+
+    app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.COMPLETE
+
+
+@pytest.mark.parametrize("failure", ["navigation", "server", "continuation"])
+def test_a_failed_page_keeps_the_invoice_it_already_listed(failure):
+    class Page(_Page):
+        def goto(self, url, **kwargs):
+            super().goto(url, **kwargs)
+            if url.endswith(site.TAX_PATH):
+                if failure == "navigation":
+                    raise OSError("navigation failed")
+                if failure == "server":
+                    return _Resp(url, None, status=503)
+
+    invoices = [{"id": "in_1", "created": 1751241600}]
+    lists = _lists(invoices, [], has_more=failure == "continuation")
+    lists[site.TAX_PATH] = []
+    page = Page(lists, {site.cursor_url(INV_API, "in_1"): {"status": 200, "json": {"data": 1}}})
+    unread = []
+    rows = site.list_documents(page, unread=unread)
+    assert [row["id"] for row in rows] == ["in_1"]
+    assert unread

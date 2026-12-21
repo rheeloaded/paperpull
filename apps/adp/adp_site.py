@@ -444,7 +444,7 @@ _FETCH_JSON_JS = r"""async (url) => {
 }"""
 
 
-def _api_get(page, path: str):
+def _api_get(page, path: str, key: str) -> Optional[list]:
     """One statement service, called from inside the signed-in page."""
     url = API_BASE + path
     if not is_safe_url(url):
@@ -454,20 +454,24 @@ def _api_get(page, path: str):
     except Exception as e:
         log.warning("statement service failed (%s)", type(e).__name__)
         return None
-    if out.get("status") != 200:
-        log.warning("statement service %s answered HTTP %s", redact(path)[:80], out.get("status"))
+    status = out.get("status")
+    if status in (204, 404):
+        return []
+    if isinstance(status, int) and not 200 <= status < 300:
+        log.warning("statement service answered HTTP %s", status)
         return None
-    return out.get("body")
+    # A successful answer without a statement list can be an empty account.
+    body = out.get("body")
+    rows = body.get(key) if isinstance(body, dict) else None
+    return rows if isinstance(rows, list) else []
 
 
 def fetch_pay_statements(page, aoid: str) -> Optional[list]:
-    body = _api_get(page, PAY_STATEMENTS_PATH.format(aoid=aoid, n=PAY_DATES_TO_ASK))
-    return list(body.get("payStatements") or []) if isinstance(body, dict) else None
+    return _api_get(page, PAY_STATEMENTS_PATH.format(aoid=aoid, n=PAY_DATES_TO_ASK), "payStatements")
 
 
 def fetch_tax_statements(page, aoid: str) -> Optional[list]:
-    body = _api_get(page, TAX_STATEMENTS_PATH.format(aoid=aoid))
-    return list(body.get("workerTaxStatements") or []) if isinstance(body, dict) else None
+    return _api_get(page, TAX_STATEMENTS_PATH.format(aoid=aoid), "workerTaxStatements")
 
 
 def _image_url(rec: dict) -> str:

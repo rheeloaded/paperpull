@@ -1968,7 +1968,10 @@ _FETCH_JSON = r"""async (arg) => {
     const r = await fetch(u, {credentials: 'include', headers, signal: AbortSignal.timeout(15000)});
     const out = {status: r.status, type: r.headers.get('content-type') || ''};
     if (!r.ok) return out;
-    try { out.body = await r.json(); } catch (e) { out.unreadable = true; }
+    try { out.body = await r.json(); } catch (e) {
+        if (!(e instanceof SyntaxError)) throw e;
+        out.unreadable = true;
+    }
     return out;
 }"""
 
@@ -2107,11 +2110,13 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
         entry["type"] = _kind_of(str(got_raw.get("type") or ""))
         if got_raw.get("unreadable"):
             entry["answer"] = "not readable as json"
-        answered = 200 <= entry["status"] < 300 and body is not None
-        got = _docs_from_api(body) if answered else []
+        status = entry["status"]
         entry["listed"] = _listed(body)
+        got = _docs_from_api(body) if 200 <= status < 300 and entry["listed"] else []
         entry["kept"] = len(got)
-        if not answered:
+        # Older years outside the available history can answer 400 or 404.
+        outside_history = year < this_year and status in (400, 404)
+        if status and not 200 <= status < 300 and not outside_history:
             stopped = unread_reason
             break
         out.extend(got)

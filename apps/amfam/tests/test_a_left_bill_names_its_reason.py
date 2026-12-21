@@ -80,3 +80,24 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("reason", [site.NOTHING_SHOWN, site.NEVER_SETTLED, site.NO_ACCOUNT])
+def test_a_bill_without_statements_finishes_whole(tmp_path, monkeypatch, reason):
+    from unittest.mock import Mock
+    from paperpull_core import listing, testkit
+
+    app = testkit.receipt_app(amfam_docs, tmp_path, default_start_date="")
+    app.page = object
+    app.check_session = lambda page: None
+    app.write_failure = Mock()
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+
+    def read(page, refused):
+        refused.append(reason)
+        return []
+
+    monkeypatch.setattr(site, "collect_download_docs", read)
+    app.cmd_discover(quiet=True)
+    assert app.write_failure.call_args_list[0].kwargs["postmortem"]["refused"] == [reason]
+    assert listing.last(app) == listing.COMPLETE

@@ -343,7 +343,9 @@ def capture_list(page, page_path: str, api_path: str, wait_ms: int = 20000) -> C
 
     page.on("response", on_response)
     try:
-        page.goto(BASE + acct + page_path, wait_until="domcontentloaded", timeout=60000)
+        response = page.goto(BASE + acct + page_path, wait_until="domcontentloaded", timeout=60000)
+        if response is not None and response.status >= 400 and not got.status:
+            got.status = response.status
         waited = 0
         while got.body is None and waited < wait_ms:
             page.wait_for_timeout(500)
@@ -402,7 +404,8 @@ def all_rows(page, cap: Captured, *, unread=None) -> List[dict]:
     """Every row of one list, the first page as the page received it and
     the rest asked for the same way, a page at a time."""
     body = cap.body or {}
-    rows = [r for r in body.get("data") or [] if isinstance(r, dict)]
+    data = body.get("data")
+    rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
     pages = 1
     while body.get("has_more") and rows and pages < MAX_PAGES:
         last = row_id(rows[-1])
@@ -421,7 +424,10 @@ def all_rows(page, cap: Captured, *, unread=None) -> List[dict]:
         next_body = r.get("json")
         if not 200 <= r.get("status", 0) < 300 or not isinstance(next_body, dict):
             break
-        more = [x for x in next_body.get("data") or [] if isinstance(x, dict)]
+        data = next_body.get("data")
+        if not isinstance(data, list):
+            break
+        more = [x for x in data if isinstance(x, dict)]
         if not more:
             break
         rows.extend(more)
@@ -533,13 +539,26 @@ def list_documents(page, *, unread=None) -> List[dict]:
     for kind, page_path, api_path in LISTS:
         try:
             cap = capture_list(page, page_path, api_path)
+        except SessionExpired:
+            raise
         except (BrowserTimeout, TimeoutError):
             log.info("the %s list page timed out", kind)
             if unread is not None:
                 unread.append("a list page timed out")
             continue
-        if cap.body is None or not 200 <= cap.status < 300 \
-                or not isinstance(cap.body.get("data"), list):
+        except Exception as e:
+            if unread is None:
+                raise
+            log.info("opening a list page failed (%s)", type(e).__name__)
+            unread.append("a list page did not open")
+            continue
+        # Accounts without a tax page may never request the tax list.
+        if kind == "tax" and cap.status in (0, 404):
+            if unread is not None and ((page.url or "").startswith("chrome-error://")
+                                       or detect_security_challenge(page)):
+                unread.append("the tax forms page did not open")
+            continue
+        if not 200 <= cap.status < 300:
             log.info("the %s page did not receive a readable list", kind)
             if unread is not None:
                 unread.append("a list response could not be read")

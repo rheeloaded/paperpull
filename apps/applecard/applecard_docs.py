@@ -175,13 +175,18 @@ def _refusal(trace, kind: str) -> dict:
     or without tax forms does on an ordinary day."""
     last = None
     for entry in trace or []:
-        if isinstance(entry, dict) and entry.get("note") == "the list on screen was not taken":
-            last = entry
+        if isinstance(entry, dict):
+            if entry.get("note") == "the list on screen was not taken":
+                last = entry
+            elif entry.get("note") == "the list's link counted none":
+                last = None
     if last is None:
         return {}
     out = {"kind": kind}
     for name in _LIST_CHECKS:
         out[name] = bool(last.get(name))
+    if last.get("documents_expected"):
+        out["documents_expected"] = True
     return out
 
 
@@ -549,18 +554,23 @@ class App:
             # file carries no page text.
             self.write_failure("open a statements section", "a list did not pass its checks",
                                postmortem={"refused": refused})
-            print("\n!! An Apple Card document list did not pass its checks.")
-            listing.read_partial(self, finish=finish)
         elif not found_any:
             self.write_failure("open a statements section",
                                "no section with a document control was found")
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        if not refused:
+        # A section at the right address can simply have no document buttons.
+        unread = any(checks.get("documents_expected") or
+                     not all(checks[name] for name in _LIST_CHECKS if name != "documents_drawn")
+                     for checks in refused)
+        if unread:
+            print("\n!! An Apple Card document list did not pass its checks.")
+            listing.read_partial(self, finish=finish)
+        else:
             listing.read_whole(self)
 
-        if not quiet and not refused:
+        if not quiet and not unread:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print(f"\nDiscovery complete. Documents known: {len(docs)}")
             by_cat = {}

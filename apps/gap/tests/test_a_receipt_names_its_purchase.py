@@ -72,3 +72,23 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     check_partial_listing(app, mode, types=[ONLINE])
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_diagnose_continues_after_listing_an_empty_history(tmp_path, monkeypatch, capsys, interrupted):
+    from unittest.mock import Mock
+    import gap_site as site
+    from paperpull_core import listing
+
+    app = receipt_app(app_mod, tmp_path, default_start_date="")
+    page = Mock()
+    page.evaluate.return_value = 0
+    if interrupted:
+        page.mouse.wheel.side_effect = TimeoutError
+        page.evaluate.side_effect = TimeoutError
+    app.page = lambda: page
+    app._open_orders = lambda page: None
+    monkeypatch.setattr(site, "collect_cards", lambda page: [])
+    app.cmd_diagnose()
+    assert "purchase available to diagnose" in capsys.readouterr().out
+    assert listing.last(app) == (listing.STOPPED if interrupted else listing.COMPLETE)

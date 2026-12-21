@@ -607,15 +607,22 @@ def _collect_inbox(page) -> List[RawDoc]:
 _TAX_YEAR_RE = re.compile(r"tax\s+year\s+((?:19|20)\d{2})", re.I)
 
 
-def _goto_tax(page) -> bool:
+def _goto_tax(page) -> Optional[bool]:
+    """False for an absent Tax Info page, None when the read failed."""
     try:
-        page.goto(TAX_URL, wait_until="domcontentloaded", timeout=60000)
+        response = page.goto(TAX_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
     except Exception as e:
         log.info("Tax Info did not open (%s)", type(e).__name__)
-        return False
+        return None
     dismiss_overlay(page)
-    return not looks_signed_out(page)
+    if ((page.url or "").startswith("chrome-error://") or looks_signed_out(page)
+            or detect_security_challenge(page)):
+        return None
+    if response is not None and (response.status in (401, 403) or response.status >= 500):
+        return None
+    # Some accounts have no Tax Info page.
+    return response is None or response.status != 404
 
 
 _YEAR_IN_LABEL_RE = re.compile(r"\b((?:19|20)\d{2})\b")
@@ -665,8 +672,11 @@ def _tax_forms(page) -> dict:
 def _collect_tax(page) -> List[RawDoc]:
     """The 1098-E on Tax Info for each tax year it can be told for, filed at
     the end of that year."""
-    if not _goto_tax(page):
+    opened = _goto_tax(page)
+    if opened is None:
         raise ListStopped("Tax Info did not open")
+    if not opened:
+        return []
     return [RawDoc(title=f"1098-E Tax Year {year}", date_text=f"{year}-12-31",
                    text=f"Nelnet 1098-E Tax Year {year}", kind="tax")
             for year in sorted(_tax_forms(page), reverse=True)]

@@ -477,9 +477,10 @@ class App:
             reasons = list(dict.fromkeys(refused))
             self.write_failure("open each bill", first_reason(reasons),
                                postmortem={"refused": reasons})
-            print("\n!! Some American Family bill lists could not be read whole.")
-            listing.read_partial(self, finish=finish)
-        elif not docs:
+        # A bill can have no statements, or no account to file them under.
+        unread = any(reason in (site.NOT_LOADED, site.UNREAD_BUTTON, site.UNREAD, site.PRESS_FAILED,
+                                site.NEW_TAB, site.ADDRESS_REFUSED, site.LEFT_THE_VIEW) for reason in refused)
+        if not docs and not unread:
             # Finding nothing is written down too. A Pilot that found nothing
             # finished with no file to send, and the page it read is the
             # thing to look at (#45).
@@ -487,10 +488,13 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        if not refused:
+        if unread:
+            print("\n!! Some American Family bill lists could not be read whole.")
+            listing.read_partial(self, finish=finish)
+        else:
             listing.read_whole(self)
 
-        if not quiet and not refused:
+        if not quiet and not unread:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print(f"\nDiscovery complete. Documents known: {len(docs)}")
             by_cat = {}

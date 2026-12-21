@@ -158,3 +158,24 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("button_still_offered", [True, False])
+def test_a_selected_empty_year_finishes_whole(tmp_path, monkeypatch, button_still_offered):
+    from unittest.mock import Mock
+    import redcard_docs
+    from paperpull_core import listing, testkit
+
+    page = Mock(url="https://rcam.target.com/statements")
+    button = page.get_by_role.return_value
+    button.count.side_effect = [1, int(button_still_offered)]
+    app = testkit.receipt_app(redcard_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_row_dates", lambda page: [])
+    monkeypatch.setattr(site, "_year_buttons", lambda page: ["2024"])
+
+    app.cmd_discover(quiet=True, finish=False)
+    button.first.click.assert_called_once()
+    assert listing.last(app) == (listing.STOPPED if button_still_offered else listing.COMPLETE)

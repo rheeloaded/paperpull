@@ -346,21 +346,20 @@ def _year_buttons(page) -> List[str]:
     return sorted(set(years), reverse=True)
 
 
-def _select_year(page, year: str) -> bool:
-    """Click the year switcher for `year`; return whether the table changed to
-    show that year."""
-    btn = page.get_by_role("button", name=re.compile(rf"^{year}$"))
-    if btn.count() == 0:
-        # already the active year?
-        return any(d.startswith(year) for d in _row_dates(page))
+def _select_year(page, year: str) -> Optional[bool]:
+    """True with rows for the year, None for an empty active year, False on failure."""
     try:
+        btn = page.get_by_role("button", name=re.compile(rf"^{year}$"))
+        if btn.count() == 0:
+            return True if any(d.startswith(year) for d in _row_dates(page)) else None
         btn.first.scroll_into_view_if_needed(timeout=3000)
         btn.first.click()
         for _ in range(20):                    # up to ~5s for the table to swap
             page.wait_for_timeout(250)
             if any(d.startswith(year) for d in _row_dates(page)):
                 return True
-        return any(d.startswith(year) for d in _row_dates(page))
+        # The active year has no button, even when it has no rows.
+        return False if btn.count() else None
     except Exception as e:
         log.info("a year click failed (%s)", type(e).__name__)
         return False
@@ -405,9 +404,10 @@ def collect_download_docs(page, keep=None, *, unread=None) -> List[RawDoc]:
                      len(years) - len(wanted))
         years = wanted
     for year in years:
-        if _select_year(page, year):
+        selected = _select_year(page, year)
+        if selected:
             harvest()
-        elif unread is not None:
+        elif selected is False and unread is not None:
             unread.append("an offered year did not show its statements")
     return docs
 

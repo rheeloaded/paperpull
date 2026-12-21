@@ -184,3 +184,24 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("challenge, status", [(False, 200), (True, 200), (False, 503)])
+def test_an_empty_archive_finishes_whole_unless_the_page_failed(tmp_path, monkeypatch, challenge, status):
+    from unittest.mock import Mock
+    import smud_docs
+    from paperpull_core import listing, testkit
+
+    page = Mock(url=site.ARCHIVE_URL)
+    page.goto.return_value.status = status
+    app = testkit.receipt_app(smud_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "dismiss_overlay", lambda page: None)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: challenge)
+    monkeypatch.setattr(site, "_read_bill_rows", lambda page, docs, seen: None)
+
+    app.cmd_discover(quiet=True, finish=False)
+    assert listing.last(app) == (listing.STOPPED if challenge or status == 503 else listing.COMPLETE)

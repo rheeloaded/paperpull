@@ -12,7 +12,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ### Fixed
 
 - When a provider's list stops partway through, PaperPull downloads the eligible
-  documents it found and tells you the list still needs to be read again.
+  documents it found and asks you to read the list again. Empty years and
+  accounts without tax forms can still finish normally.
 
 ## [0.81.0] - 2026-12-20
 
