@@ -163,6 +163,18 @@ def test_a_chain_or_ring_of_renames_lands_as_the_preview_said(tmp_path, wants, o
         "a second Rename finds nothing to do"
 
 
+@pytest.mark.parametrize("wanted", ["B.pdf", "b.pdf"])
+def test_a_name_stays_taken_if_its_file_disappears_after_planning(tmp_path, wanted):
+    rows = _wanting(tmp_path, [("A.pdf", wanted), ("B.pdf", "C.pdf")])
+    changes = _plan_wanted(tmp_path, rows)
+    (tmp_path / "B.pdf").unlink()
+
+    result = renaming.apply(changes, say=lambda *_: None)
+
+    assert result.renamed == 0
+    assert _holding(tmp_path) == {"A.pdf": "A.pdf"}
+
+
 @pytest.mark.parametrize("wants", [CASE_ONLY, CROSSED_CASE], ids=["case_only", "crossed_case"])
 def test_a_name_in_another_case_is_the_files_own_where_linux_ignores_case(
         tmp_path, monkeypatch, wants):

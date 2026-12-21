@@ -868,8 +868,9 @@ MUST_FIND = {
     # An append writes the rows a ledger could not take before, then its
     # own (CsvFile._write_in).
     "core/paperpull_core/storage.py::_write_in": {"writes"},
-    "core/paperpull_core/storage.py::read_all": {"reads"},
-    "core/paperpull_core/storage.py::rewrite": {"writes"},
+    "core/paperpull_core/storage.py::_read_rows": {"reads"},
+    "core/paperpull_core/storage.py::_add_document_key_column": {"reads"},
+    "core/paperpull_core/storage.py::_replace_rows": {"writes"},
     "tools/export_purchases.py::load_purchases": {"reads"},
     "tools/export_transactions.py::_index_rows": {"reads"},
     "tools/export_purchases.py::write_csv": {"writes"},

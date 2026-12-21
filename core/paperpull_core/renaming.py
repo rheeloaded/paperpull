@@ -71,8 +71,9 @@ from typing import Callable, Iterable, List, Optional
 from . import shared_folder
 from .characters import whole_json
 from .models import State
-from .storage import (FileName, FlatRoot, account_name, build_pdf_filename, filing_folder,
-                      fitted_name, flat_root, free_to_write, name_length, path_length,
+from .storage import (DOCUMENT_KEY_COLUMN, FileName, FlatRoot, account_name,
+                      build_pdf_filename, document_digest, filing_folder, fitted_name,
+                      flat_root, free_to_write, name_length, named_document_id, path_length,
                       remove_empty, sanitize_component, title_case, unique_path)
 
 
@@ -91,6 +92,8 @@ class Change:
     # The folder the file is filed in, Statements or the like, inside which
     # a pattern's folders are (_Homes), for saying where a file moves.
     home: Optional[Path] = None
+    # Recorded names in the destination folder, for a second choice at apply.
+    held: Optional[set] = None
 
     @property
     def renaming(self) -> bool:
@@ -353,7 +356,8 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
          name_key: str = "PDF Filename",
          max_path_length: int = 240,
          flat: Iterable[Path] = (),
-         moved_to: Optional[Callable[[Path, dict], Optional[Path]]] = None) -> List[Change]:
+         moved_to: Optional[Callable[[Path, dict], Optional[Path]]] = None,
+         recorded: Optional[Callable[..., set]] = None) -> List[Change]:
     """What every file would be called, without touching anything.
 
     `build_name` is handed a ledger row and returns the name that row
@@ -389,12 +393,18 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     folder it is to be filed in instead, or None to keep it there. Moving
     the documents saved before into an account's documents folder plans
     so (#102).
+
+    `recorded` gives the names held by the account's records in each
+    folder (recorded_names). Without it, the rows supply those names.
     """
     homes = _Homes(folders, flat)
     inside = homes.real
     changes: List[Change] = []
     wanted = []        # (slot, row, old_path, name cut to fit, whole name, home, folder)
 
+    if recorded is None:
+        rows = list(rows)
+        recorded = recorded_names(rows, {}, path_key=path_key)
     for row in rows:
         raw = (row.get(path_key) or "").strip()
         old_name = (row.get(name_key) or "").strip()
@@ -471,7 +481,9 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     # that want each other's names is the case that proves it, and without
     # this pass each would be pushed to a " (2)" by a collision that was
     # about to stop existing. Freeing them is apply's job.
-    leaving = {str(w[2]).lower() for w in wanted}
+    leaving = {}
+    for _, _, source, *_ in wanted:
+        leaving.setdefault(_same_file(str(source.parent)), set()).add(_name_key(source.name))
     claimed = {}                      # a folder -> the names given out in it
     planned = {}                      # a file (_file_key) -> the change planned for it
 
@@ -494,8 +506,15 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
             continue
         target = where / new_name
         given = claimed.setdefault(str(where).lower(), set())
-        free = ((not target.exists() or str(target).lower() in leaving)
-                and new_name.lower() not in given)
+        owner = _row_owner(row)
+        own = {_name_key(old_path.name)} if _same_folder(where, old_path.parent) else set()
+        held = recorded(where, owner, own)
+        vacated = leaving.get(_same_file(str(where)), ())
+        occupied = target.exists()
+        free = new_name.lower() not in given and (
+            not occupied or _name_key(target.name) in vacated)
+        if free and new_name.lower() in held:
+            free = new_name.lower() not in recorded(where, owner, vacated)
         if not free:
             token = ""
             if distinguisher is not None:
@@ -512,7 +531,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
             # plan() never returned. The file stands in its own way only in
             # the folder it is in, and a preview makes no folder.
             target = unique_path(home, whole, max_path_length, distinguisher=token,
-                                 ignoring=old_path, held=given, make=False)
+                                 ignoring=old_path, held=given | held, make=False)
             # Told apart already, by the same order number it would be told
             # apart by now. It used to be pushed on to " (2)" because its own
             # name counted as taken, and five real files were asked to move.
@@ -524,7 +543,8 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
                 continue
         given.add(target.name.lower())
         changes[slot] = planned[key] = Change(row, old_path, target.name, new_path=target,
-                                              max_path_length=max_path_length, home=home)
+                                              max_path_length=max_path_length, home=home,
+                                              held=held)
     return changes
 
 
@@ -602,8 +622,17 @@ def apply(changes: Iterable[Change], say=print) -> Result:
     # The file each new name is held by, asked of the disk before anything
     # moves, so a name spelled in another case is the file's own wherever
     # the folder ignores case, a share or a USB drive on Linux included.
-    holds = {id(c): by_old.get(_file_key(c.new_path)) if c.new_path.exists() else None
-             for c in todo}
+    by_name = {}
+    for c in todo:
+        by_name[(_same_file(str(c.old_path.parent)), c.old_name.lower())] = c
+    holds = {}
+    for c in todo:
+        occupant = by_old.get(_file_key(c.new_path))
+        # A reserved name released by the plan still depends on its file
+        # moving. The file might have disappeared since the plan was made.
+        if occupant is None and c.held and c.new_path.name.lower() in c.held:
+            occupant = by_name.get((_same_file(str(c.new_path.parent)), c.new_path.name.lower()))
+        holds[id(c)] = occupant
 
     def holder(c: Change) -> Optional[Change]:
         """The change whose file has c's new name now."""
@@ -731,7 +760,7 @@ def _land(c: Change, source: Path, result: Result) -> Optional[Exception]:
         _make_folders(c.new_path.parent, result)
         if c.new_path.exists():
             c.new_path = unique_path(c.new_path.parent, c.new_path.name,
-                                     c.max_path_length)
+                                     c.max_path_length, held=c.held)
         _retried_rename(source, c.new_path)
     except (OSError, ValueError) as e:
         # ValueError when no name beside it fits the folder's limit.
@@ -1299,6 +1328,73 @@ def _also_saved(rec) -> List[str]:
     return [str(folder / name) for name in _also_saved_names(rec.get("notes"))]
 
 
+def _row_owner(row: dict) -> str:
+    number = _text(row.get("Order or Receipt Number"))
+    kind = _text(row.get("Purchase Type"))
+    if number and kind:
+        return document_digest(f"{kind}:{number}")
+    return _text(row.get(DOCUMENT_KEY_COLUMN))
+
+
+def recorded_names(rows: Iterable[dict], records: dict, *, folder=None,
+                   path_key: str = "PDF Full Path") -> Callable[..., set]:
+    """Names claimed in each folder, even after their files are gone.
+
+    Every claim must give the same known owner to let that owner reuse the
+    name. A row without a key reserves its name for everyone.
+    """
+    claims = {}
+    folders = {}
+    only = _same_file(str(folder)) if folder is not None else None
+    # Some downloads name a document from a dict carrying its provider ID.
+    # Join it to the progress key only when that ID identifies one record.
+    aliases = {}
+    for key, record in records.items():
+        if isinstance(record, dict):
+            alias = named_document_id(record.get("document_id"))
+            if alias:
+                aliases[alias] = "" if alias in aliases else document_digest(key)
+
+    def remember(raw, owner):
+        if not _text(raw):
+            return
+        path = Path(raw.strip())
+        parent = str(path.parent)
+        if parent not in folders:
+            folders[parent] = _same_file(parent)
+        where = folders[parent]
+        if where and (only is None or where == only):
+            claims.setdefault(where, {}).setdefault(_name_key(path.name), set()).add(owner)
+
+    for row in rows:
+        owner = _row_owner(row)
+        owner = aliases.get(owner, owner)
+        raw = _text(row.get(path_key))
+        remember(raw, owner)
+        if raw:
+            for name in _also_saved_names(row.get("Notes")):
+                remember(str(Path(raw).parent / name), owner)
+    for key, record in records.items():
+        if not isinstance(record, dict):
+            continue
+        owner = document_digest(key)
+        remember(record.get("pdf_path"), owner)
+        for field in ("invoices", "set_aside"):
+            entries = record.get(field)
+            for entry in entries if isinstance(entries, list) else ():
+                if isinstance(entry, dict):
+                    remember(entry.get("file"), owner)
+        for raw in _also_saved(record):
+            remember(raw, owner)
+
+    def held(where: Path, owner: str, leaving=()) -> set:
+        owner = aliases.get(owner, owner)
+        return {name.lower() for name, owners in claims.get(_same_file(str(where)), {}).items()
+                if name not in leaving and (not owner or owners != {owner})}
+
+    return held
+
+
 def _follow_also_saved(notes, new_name: Callable[[str], Optional[str]]) -> Optional[str]:
     """Notes with each name an "Also saved" list in them gives replaced by
     the name `new_name` gives for it, or None when no name changed. The
@@ -1701,7 +1797,10 @@ def run_for(app, apply_changes: bool = False, say=print,
 
     changes = plan(planned_rows, name_for, folders=folders, flat=flat,
                    distinguisher=distinguisher, max_path_length=limit,
-                   moved_to=moved_to if documents else None)
+                   moved_to=moved_to if documents else None,
+                   recorded=recorded_names(
+                       (row for _csv, rows in ledgers for row in rows),
+                       getattr(app.progress, "data", None) or {}))
     describe(changes, say=say, limit=0 if apply_changes else 20, documents=documents)
 
     if not apply_changes:
@@ -1896,6 +1995,7 @@ def _invoices_alone(app, rows, documents: bool = True) -> List[dict]:
             row = dict(own or {}, **{
                 "PDF Full Path": raw, "PDF Filename": Path(raw).name,
                 "Order or Receipt Number": number,
+                "Purchase Type": (own or {}).get("Purchase Type") or rec.get("purchase_type"),
                 "Purchase Date": str((own or {}).get("Purchase Date")
                                      or rec.get("purchase_date") or ""),
                 "Processing Status": "Completed", "Notes": "", _LISTED: not number})
