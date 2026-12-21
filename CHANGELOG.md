@@ -9,6 +9,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Declining or leaving the Run All prompt unanswered keeps the previous run's
+  summary and list of saved files.
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a

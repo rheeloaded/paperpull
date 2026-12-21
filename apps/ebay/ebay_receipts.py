@@ -965,13 +965,13 @@ class App:
         print("e.g.:  python ebay_receipts.py --all")
 
     def cmd_run(self, types: List[str], mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             print("This will download your FULL available eBay purchase history")
             print(f"({', '.join(types)}). Type YES to continue:")
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover(types=types, quiet=False)
         selected: List[Purchase] = []
         for t in types:

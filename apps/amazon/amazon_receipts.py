@@ -1831,11 +1831,15 @@ class App:
         self.stats["mode"] = mode_name
         self._hold_while_the_day_is_spent()
         if mode_name == "all" and not self.args.yes:
+            # The check above reports a held run. A declined prompt has
+            # no run to report.
+            self.stats["mode"] = ""
             print("This will download your FULL available Amazon purchase history")
             print(f"({', '.join(types)}). Type YES to continue:")
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+            self.stats["mode"] = mode_name
         self.cmd_discover(types=types, quiet=False, finish=False)
         selected: List[Purchase] = []
         for t in types:
