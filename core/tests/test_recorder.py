@@ -273,9 +273,8 @@ def test_a_field_is_never_named_by_what_is_already_in_it():
     FakePage cannot produce."""
     body = _CAPTURE_JS[_CAPTURE_JS.index("const nameOf"):
                        _CAPTURE_JS.index("const locate")]
-    fallback = [ln for ln in body.splitlines() if "el.innerText" in ln]
-    assert len(fallback) == 1, fallback
-    assert "typed ?" in fallback[0], fallback[0]
+    assert 'typed ? "" : ownText(el)' in body
+    assert 'el.innerText' not in body and 'el.textContent' not in body
     assert 'tag === "textarea"' in body
     assert 'tag === "select"' in body
 
@@ -349,6 +348,39 @@ def test_a_request_is_described_by_names_and_shapes_not_values():
     blob = json.dumps(r.report())
     for value in ("1234.56", "X1", "99887766"):
         assert value not in blob, value
+
+
+@pytest.mark.parametrize("body", [
+    {"password": "sample"}, {"accountPIN": "sample"}, {"pass_code": "sample"},
+    {"otp": "sample"}, {"clientSecret": "sample"}, {"memorableword": "sample"},
+    {"securityAnswer": "sample"}, {"operationName": "LoginMutation"},
+    [{"operationName": "DocumentList"}] * 10 + [{"operationName": "AccountSignIn"}],
+    {"variables": [{"input": {"security_answer": "sample"}}]},
+])
+def test_a_sign_in_body_at_an_ordinary_address_is_not_described(body):
+    r, page = rec()
+    response = FakeResponse("https://bank.example/api/submit?ref=sample",
+                            method="POST", post=json.dumps(body))
+    reads = []
+    response.json = lambda: reads.append(True)
+    page.emit("response", response)
+    (entry,) = r.requests
+    assert entry["shape"] == recorder.NOT_READ
+    assert not {"post_keys", "post_items", "operation", "batch", "query"} & set(entry)
+    assert r.dropped["sign_in_request"] == 1 and reads == []
+
+    page.emit("response", FakeResponse("https://bank.example/api/docs", body={"count": 1}))
+    assert r.requests[-1]["shape"] == recorder.NOT_READ
+    assert r.dropped["sign_in_request"] == 2
+
+
+def test_a_click_after_a_sign_in_keeps_no_name():
+    r, page = rec()
+    page.fire({"action": "sign_in"})
+    page.fire({"action": "click", "locator": {"how": "role", "role": "button", "name": "7"},
+               "label": "7"})
+    (step,) = r.report()["steps"]
+    assert step["label"] == "" and step["locator"] == {"how": "unresolved"}
 
 
 def test_html_responses_are_not_recorded_by_default():
@@ -479,7 +511,8 @@ def test_a_hashed_id_is_not_treated_as_stable():
 
 
 def test_role_and_name_come_first_in_the_preference_order():
-    order = [m for m in re.findall(r'how: "(\w+)"', _CAPTURE_JS)]
+    locate = _CAPTURE_JS.split("const locate = ", 1)[1].split("const up = ", 1)[0]
+    order = re.findall(r'how: "(\w+)"', locate)
     assert order[0] == "role"
     assert order.index("testid") < order.index("text")
     assert order[-1] == "unresolved"

@@ -112,6 +112,7 @@ def test_a_sign_in_page_refuses(browser_page):
 
 def test_naming_a_clicked_input_never_reads_its_value(browser_page):
     browser_page.set_content("""
+      <style>input {visibility: hidden}</style>
       <input type="password" value="sample">
       <input autocomplete="section-a CURRENT-PASSWORD" aria-label="Personal">
       <input autocomplete="new-password" data-testid="personal">

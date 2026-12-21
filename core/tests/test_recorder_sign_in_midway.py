@@ -23,96 +23,97 @@ CANARY = "Zorvexquill7"
 
 SEND = """function send(to) { return fetch(to, {method: "POST",
   headers: {"content-type": "application/json"},
-  body: JSON.stringify({username: "u", password: "%s", year: 2031})}); }""" % CANARY
+  body: JSON.stringify(to === "/api/exchange"
+    ? {username: "u", password: "%s"} : {year: 2031})}); }""" % CANARY
 FORM = '<input id="pin" type="password">'
 
 PAGES = {
     "/docs": "<button id=list onclick=\"send('/api/documents')\">Show</button>"
              "<a id=open href=/welcome target=_blank>Open</a>",
     # An address that says nothing, so only the password field does.
-    "/welcome": FORM + "<button id=go onclick=\"send('/api/session')\">Go</button>",
+    "/welcome": FORM + "<button id=go onclick=\"send('/api/exchange')\">Go</button>",
     # The form goes away as the button is pressed, before the request is seen.
     "/quick": FORM + "<button id=go onclick=\"document.getElementById('pin').remove();"
-              "send('/api/session')\">Go</button>",
+              "send('/api/exchange')\">Go</button>",
     # A token fetched by the page that shows the form.
-    "/asks": FORM + "<button id=go onclick=\"fetch('/api/session')\">Go</button>",
+    "/asks": FORM + "<button id=go onclick=\"fetch('/api/exchange')\">Go</button>",
     # A code sent as its last digit arrives, from a field that then goes.
     "/code": "<input id=pin autocomplete=one-time-code><script>"
              "const f = document.getElementById('pin'); f.addEventListener('input', () => {"
-             "if (f.value.length === 6) { f.remove(); send('/api/session'); } });</script>",
+             "if (f.value.length === 6) { f.remove(); send('/api/exchange'); } });</script>",
     "/codes": "<input id=pin name=otp><button id=go onclick=\""
-              "document.getElementById('pin').remove();send('/api/session')\">Go</button>",
+              "document.getElementById('pin').remove();send('/api/exchange')\">Go</button>",
     "/file": FORM + "<button id=go onclick=\"document.getElementById('pin').remove();"
-             "send('/api/session')\">Go</button><a id=file href=/nothing>File</a>",
+             "send('/api/exchange')\">Go</button><a id=file href=/nothing>File</a>",
     # A form that goes as a form does, filled in by the browser.
-    "/login/form": "<form method=post action=/api/session><input type=hidden name=p value=%s>"
+    "/login/form": "<form method=post action=/api/exchange><input type=hidden name=p value=%s>"
                    "<button id=go>Go</button></form>" % CANARY,
     "/pdf": "<form method=post action=/api/pdf><button id=go>Go</button></form>",
     "/section": "<input id=pin autocomplete='section-a One-Time-Code'>"
-                "<button id=go onclick=\"fetch('/api/session')\">Go</button>",
+                "<button id=go onclick=\"fetch('/api/exchange')\">Go</button>",
     # A frame that is there from the start and asks for the password later.
     "/outer": "<iframe src=/inner></iframe>",
     "/inner": "<button id=ask onclick=\"document.body.insertAdjacentHTML('beforeend',"
               "'<input id=pin type=password>')\">Ask</button><button id=go onclick=\""
-              "document.getElementById('pin').remove();send('/api/session')\">Go</button>",
+              "document.getElementById('pin').remove();send('/api/exchange')\">Go</button>",
     # A code whose field is told by its label alone, and a password the
     # browser fills in, sent from a form in an open shadow root.
     "/label": "<label>TAN eingeben <input id=pin type=text></label><button id=go onclick=\""
-              "this.previousSibling.remove();send('/api/session')\">Go</button>",
+              "this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     "/shadow": "<my-form></my-form><script>const r = document.querySelector('my-form')"
                ".attachShadow({mode: 'open'}); r.innerHTML = '<input type=password value=x>"
                "<button id=go>Go</button>'; r.getElementById('go').onclick = () => {"
-               "r.querySelector('input').remove(); send('/api/session'); };</script>",
+               "r.querySelector('input').remove(); send('/api/exchange'); };</script>",
     # Words beside the field that no label ties to it.
     "/beside": "<div><span>Bitte SMS-Code eingeben</span><input id=pin type=number></div>"
-               "<button id=go onclick=\"this.previousSibling.remove();send('/api/session')\">"
+               "<button id=go onclick=\"this.previousSibling.remove();send('/api/exchange')\">"
                "Go</button>",
     "/boxes": "<div><p>Enter your verification code</p>" + "<input maxlength=1>" * 6 + "</div>"
-              "<button id=go onclick=\"this.previousSibling.remove();send('/api/session')\">"
+              "<button id=go onclick=\"this.previousSibling.remove();send('/api/exchange')\">"
               "Go</button>",
     "/hcode": "<h1>Bitte geben Sie den Code ein</h1><input name=code><button id=go "
-              "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+              "onclick=\"this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     "/scode": "<p>Enter the code we sent to your phone.</p><input type=text><button id=go "
-              "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+              "onclick=\"this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     "/six": "<div><p>" + "<input maxlength=1>" * 6 + "</p></div><button id=go "
-            "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+            "onclick=\"this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     "/keeps": "<iframe id=f src=/welcome style='visibility:hidden'></iframe>"
               "<button id=list onclick=\"send('/api/documents')\">Show</button>",
     "/headed": "<h1>Wir haben Ihnen eine TAN per SMS geschickt</h1><main><form><p><label>"
                "Bestätigungsnummer <input></label></p></form></main><button id=go onclick=\""
-               "this.previousSibling.remove();send('/api/session')\">Go</button>",
+               "this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     "/french": "<label>Code de vérification <input type=tel name=answer></label><button id=go "
-               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+               "onclick=\"this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     "/wrapped": "<label>One-time\n   code for your credit card account <input name=challenge>"
                 "</label><button id=go onclick=\"this.previousSibling.remove();"
-                "send('/api/session')\">Go</button>",
+                "send('/api/exchange')\">Go</button>",
     "/fully": "<label>One-time verification code for your credit card account <input></label>"
-              "<button id=go onclick=\"this.previousSibling.remove();send('/api/session')\">"
+              "<button id=go onclick=\"this.previousSibling.remove();send('/api/exchange')\">"
               "Go</button>",
     "/unique": "<label>Code à usage unique <input></label><button id=go "
-               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+               "onclick=\"this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     "/access": "<label>One-time access code <input></label><button id=go "
-               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+               "onclick=\"this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     "/digits": "<input placeholder='Enter the one-time 6-digit verification code for your "
                "credit card account'><button id=go "
-               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+               "onclick=\"this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     "/titled": "<input name=answer title='One-time code'><button id=go "
-               "onclick=\"this.previousSibling.remove();send('/api/session')\">Go</button>",
+               "onclick=\"this.previousSibling.remove();send('/api/exchange')\">Go</button>",
     # The button is outside the shadow root that holds the field.
     "/outside": "<my-form></my-form><button id=go onclick=\"document.querySelector('my-form')"
-                ".remove();send('/api/session')\">Go</button><script>"
+                ".remove();send('/api/exchange')\">Go</button><script>"
                 "document.querySelector('my-form').attachShadow({mode: 'open'}).innerHTML = "
                 "'<input type=password value=x>';</script>",
     # The page asks for a challenge as its frame shows the password field.
     "/parent": "<iframe src=/inner></iframe><button id=go onclick=\"frames[0].document"
-               ".getElementById('ask').click();setTimeout(() => fetch('/api/session'), 0)\">"
+               ".getElementById('ask').click();setTimeout(() => fetch('/api/exchange'), 0)\">"
                "Go</button>",
     "/accounts/signin/home": "<button id=list onclick=\"send('/api/documents')\">Show</button>",
-    "/popup": FORM + "<button id=go onclick=\"opener.send('/api/session');window.close()\">"
+    "/popup": FORM + "<button id=go onclick=\"opener.send('/api/exchange');window.close()\">"
               "Go</button>",
     "/framed": "<iframe src=/welcome></iframe>",
     # The first step of a sign-in, with no password field yet.
-    "/login": "<button id=go onclick=\"send('/api/session')\">Next</button>",
+    "/login": "<button id=go onclick=\"send('/api/exchange')\">Next</button>",
     "/kept": "<div style=display:none>%s</div>"
              "<button id=list onclick=\"send('/api/documents')\">Show</button>" % FORM,
 }
@@ -137,16 +138,21 @@ def _route(route):
 @pytest.fixture()
 def context():
     pw = pytest.importorskip("playwright.sync_api")
+    driver = None
     try:
         driver = pw.sync_playwright().start()
         browser = driver.chromium.launch(headless=True)
     except Exception as e:
+        if driver is not None:
+            driver.stop()
         pytest.skip("no browser to drive: %s" % e)
-    ctx = browser.new_context()
-    ctx.route("**/*", _route)
-    yield ctx
-    browser.close()
-    driver.stop()
+    try:
+        ctx = browser.new_context()
+        ctx.route("**/*", _route)
+        yield ctx
+    finally:
+        browser.close()
+        driver.stop()
 
 
 def _start(ctx, path="/docs", **kw):
@@ -446,7 +452,7 @@ def test_a_code_field_that_comes_and_goes_in_a_shadow_root_is_seen(context, bodi
     page.wait_for_timeout(150)
     page.evaluate("""() => { const r = document.querySelector('my-code').shadowRoot;
       r.innerHTML = '<input autocomplete=one-time-code>';
-      setTimeout(() => { r.innerHTML = ''; send('/api/session'); }, 150); }""")
+      setTimeout(() => { r.innerHTML = ''; send('/api/exchange'); }, 150); }""")
     page.wait_for_timeout(600)
     _unread(rec.stop())
     assert bodies_read == []
@@ -464,7 +470,7 @@ def test_a_field_that_becomes_one_for_a_code_is_seen(context, bodies_read, chang
     assert not rec._sign_in_seen
     page.evaluate(change)
     page.wait_for_timeout(150)
-    page.evaluate("document.getElementById('step').remove(); send('/api/session')")
+    page.evaluate("document.getElementById('step').remove(); send('/api/exchange')")
     page.wait_for_timeout(300)
     _unread(rec.stop())
     assert bodies_read == []
@@ -680,7 +686,133 @@ def test_the_apps_own_sign_in_check_is_not_asked_for_each_request(context, bodie
     assert "post_keys" in rec.stop()["requests"][0] and len(asked) == 1
 
 
+@pytest.mark.parametrize("attr", ["contenteditable", "role=textbox", "role=searchbox",
+                                  "role=combobox"])
+def test_a_field_with_text_nodes_is_named_only_by_its_label(context, attr):
+    page, rec = _start(context)
+    page.evaluate("""attr => {
+      document.body.innerHTML = '<div id=field ' + attr + '><span></span></div>';
+      const text = document.querySelector('#field span').appendChild(document.createTextNode(''));
+      text.data = 'Personal';
+      window.reads = 0;
+      Object.defineProperty(text, 'data', {get() { window.reads++; return 'Personal'; }});
+    }""", attr)
+    page.click("#field span")
+    page.locator("#field").evaluate("el => el.setAttribute('aria-label', 'Search statements')")
+    page.click("#field span")
+    unnamed, named = rec.stop()["steps"]
+    assert unnamed["label"] == "" and "name" not in unnamed["locator"]
+    assert named["label"] == "Search statements"
+    assert page.evaluate("window.reads") == 0
+
+
+@pytest.mark.parametrize("test_id, locator", [
+    ("", {"how": "role", "role": "form"}),
+    ("data-testid=statements", {"how": "testid", "value": "statements"}),
+])
+def test_a_submit_never_uses_the_forms_words(context, test_id, locator):
+    page, rec = _start(context)
+    page.evaluate("""attr => {
+      document.body.innerHTML = '<form id=statement ' + attr +
+        '><div contenteditable>Personal</div></form>';
+      const form = document.querySelector('form');
+      window.reads = 0;
+      const text = form.innerText;
+      Object.defineProperty(form, 'innerText', {get() { window.reads++; return text; }});
+      form.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+    }""", test_id)
+    (step,) = rec.stop()["steps"]
+    assert step["action"] == "submit" and step["locator"] == locator and step["label"] == ""
+    assert page.evaluate("window.reads") == 0
+
+
+@pytest.mark.parametrize("markup", [
+    '<label><span>Statement</span><textarea id=field>Personal</textarea></label>',
+    '<div id=words><span>Statement </span><button>Personal</button>'
+    '<div contenteditable>Personal</div><div role=textbox>Personal</div></div>'
+    '<input id=field aria-labelledby=words>',
+])
+def test_a_wrapping_label_only_reads_text_outside_controls(context, markup):
+    page, rec = _start(context)
+    page.evaluate("markup => { document.body.innerHTML = markup; }", markup)
+    page.click("#field")
+    (step,) = rec.stop()["steps"]
+    assert step["label"] == "Statement" and step["locator"]["name"] == "Statement"
+
+
+@pytest.mark.parametrize("navigate", [False, True], ids=["field-shown", "after-sign-in"])
+def test_a_sign_in_keypad_click_keeps_no_name(context, navigate):
+    page, rec = _start(context)
+    page.goto(HOST + "/welcome")
+    if navigate:
+        page.focus("#pin")
+        page.wait_for_timeout(150)
+        assert rec._sign_in_seen
+        page.goto(HOST + "/docs")
+    page.evaluate("""() => {
+      document.body.insertAdjacentHTML('beforeend', '<button id=key>7</button>');
+      const key = document.querySelector('#key');
+      window.reads = 0;
+      Object.defineProperty(key, 'innerText', {get() { window.reads++; return '7'; }});
+    }""")
+    page.click("#key")
+    report = rec.stop()
+    assert report["dropped"]["sign_in_seen"] == 1
+    (step,) = report["steps"]
+    assert step["action"] == "click" and step["label"] == ""
+    assert not {"name", "value"} & set(step["locator"])
+    if not navigate:
+        assert page.evaluate("window.reads") == 0
+
+
+@pytest.mark.parametrize("markup", [
+    '<style>.masked {-webkit-text-security:disc}</style><input class=masked>',
+    '<label>Memorable word <input></label>',
+    '<label>Security question answer <input></label>',
+    '<input name=accountPIN>',
+    '<input aria-label="Pass code">',
+    '<input name=accountSecret>',
+])
+def test_a_secret_field_protects_a_post_to_a_generic_address(context, bodies_read, markup):
+    page, rec = _start(context)
+    page.evaluate("""markup => {
+      document.body.innerHTML = markup + '<button id=go>Go</button>';
+      document.getElementById('go').onclick = () => send('/api/submit');
+    }""", markup)
+    _press(page, page)
+    report = rec.stop()
+    _unread(report)
+    assert report["dropped"]["sign_in_seen"] == 1 and bodies_read == []
+
+
+def test_a_post_from_a_closed_shadow_root_is_checked_by_its_keys(context, monkeypatch):
+    pw = pytest.importorskip("playwright.sync_api")
+    reads = []
+    real = pw.Response.json
+    monkeypatch.setattr(pw.Response, "json", lambda response: (reads.append(True), real(response))[1])
+    page, rec = _start(context)
+    page.evaluate("""word => {
+      const host = document.body.appendChild(document.createElement('div'));
+      const root = host.attachShadow({mode: 'closed'});
+      root.innerHTML = '<input type=password><button>Go</button>';
+      const field = root.querySelector('input');
+      field.value = word;
+      root.querySelector('button').onclick = () => fetch('/api/submit?ref=' + word, {
+        method: 'POST', headers: {'content-type': 'application/json'},
+        body: JSON.stringify({variables: {credentials: {password: field.value}}})
+      });
+      window.press = () => root.querySelector('button').click();
+    }""", CANARY)
+    with page.expect_response("**/api/submit?*"):
+        page.evaluate("press()")
+    page.wait_for_timeout(300)
+    _unread(rec.stop())
+    assert reads == []
+
+
 @pytest.mark.parametrize("url, is_one", [
+    *[("https://a.test/api/" + word, True)
+      for word in ("auth", "identity", "consent", "session", "verify", "challenge", "reauth")],
     ("https://a.test/login", True), ("https://a.test/auth/sign-in", True),
     ("https://a.test/api/signIn", True), ("https://a.test/v1/accessToken", True),
     ("https://a.test/oauth2/v1/x", True), ("https://a.test/#/log-in?x=1", True),
@@ -690,7 +822,8 @@ def test_the_apps_own_sign_in_check_is_not_asked_for_each_request(context, bodie
     ("https://a.test/sso/exchange", True), ("https://a.test/api/edocs-sso/members", False),
     ("https://login.a.test/documents", False), ("https://a.test/documents?next=/login", False),
     ("https://a.test/blogin/statements", False), ("https://a.test/design/inbox", False),
-    ("https://a.test/authors/documents", False), ("", False)])
+    ("https://a.test/authors/documents", False),
+    ("https://a.test/api/preauth/sessionless", False), ("", False)])
 def test_an_address_is_a_sign_ins_by_its_words(url, is_one):
     assert recorder.sign_in_address(url) is is_one
 
@@ -711,7 +844,7 @@ def test_a_redirect_of_a_sign_in_is_not_read(bodies_read):
 
         def do_POST(self):
             self.rfile.read(int(self.headers.get("content-length") or 0))
-            to = {"/oauth/token": "/api/session", "/api/old": "/api/new"}.get(self.path)
+            to = {"/oauth/token": "/api/exchange", "/api/old": "/api/new"}.get(self.path)
             if to:
                 self._say(307, "text/plain", "", to)
             else:

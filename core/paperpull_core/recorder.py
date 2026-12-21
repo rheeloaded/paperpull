@@ -141,6 +141,12 @@ _KINDS = {list: "list", dict: "dict", str: "str", int: "int", float: "float",
 # provider's API, and stays counted.
 _PAGE_CALLS = frozenset(("xhr", "fetch"))
 
+_CAMEL_WORD = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_SECRET_KEY = re.compile(
+    r"(?<![a-z])(?:pass[ _-]*(?:word|wd|code)|pin(?:[ _-]*code)?|otp|secret|"
+    r"memorable(?:[ _-]*word)?|(?:security[ _-]*(?:question[ _-]*)?)?answer)s?(?![a-z])", re.I)
+_SIGN_IN_OPERATION = re.compile(r"(?<![a-z])(?:log|sign)[ _-]*in(?![a-z])", re.I)
+
 # ---------------------------------------------------------------------------
 # The shape of the page around a step
 # ---------------------------------------------------------------------------
@@ -222,6 +228,12 @@ _CAPTURE_JS = r"""
   // sc-, and a site's own test id was thrown over for its words (#45).
   const HASHY = /(?:[0-9]{6,})|(?:^|[-_])[a-f0-9]{8,}(?:$|[-_])|^(?:ng-|css-|sc-|jsx-|emotion-)/i;
   const stable = (v) => !!v && v.length < 80 && !HASHY.test(v);
+  const nameWords = (s) => s.replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
+  const EDITABLE = '[contenteditable]:not([contenteditable="false" i]), ' +
+    '[role~="textbox" i], [role~="searchbox" i], [role~="combobox" i]';
+  const FIELDS = "input, textarea, select, " + EDITABLE;
+  const LABEL_SKIP = FIELDS + ", button, option, output, meter, progress, object";
 
   const secretInput = (el) => {
     if (!el || el.localName !== "input") return false;
@@ -230,8 +242,7 @@ _CAPTURE_JS = r"""
     if (/(^|\s)(current-password|new-password|one-time-code)(\s|$)/i.test(completion))
       return true;
     return ["name", "id"].some(attr => {
-      const name = (el.getAttribute(attr) || "")
-        .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
+      const name = nameWords(el.getAttribute(attr) || "");
       return /pass[\s_-]*(word|wd|code)|(^|[^a-z])(pin(code)?|pwd)([^a-z]|$)/i.test(name);
     });
   };
@@ -252,7 +263,37 @@ _CAPTURE_JS = r"""
       if (t === "submit" || t === "button" || t === "reset") return "button";
       return "textbox";
     }
+    if (el.matches(EDITABLE)) return "textbox";
     return null;
+  };
+
+  // A label can wrap the very field it names. Pass over the whole field
+  // before visiting any of its text nodes.
+  const hiddenText = (el) => {
+    const style = getComputedStyle(el);
+    return style.display === "none" || style.visibility === "hidden";
+  };
+  const textOutside = (el, skip, most = Infinity, visible = false) => {
+    if (!el || el.closest(skip) || (visible && hiddenText(el))) return "";
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+      { acceptNode(node) {
+        if (node.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
+        if (node.matches(skip + ", script, style") || (visible && hiddenText(node)))
+          return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_SKIP;
+      } });
+    let text = "";
+    while (walk.nextNode()) {
+      text += walk.currentNode.data;
+      if (text.length > most) break;
+    }
+    return text;
+  };
+  const labelText = (el) => textOutside(el, LABEL_SKIP);
+  const ownText = (el, most = Infinity, visible = false) => {
+    if (!el || el.closest(FIELDS)) return "";
+    if (el.querySelector(FIELDS)) return textOutside(el, FIELDS, most, visible);
+    return el.innerText || (!visible && el.textContent) || "";
   };
 
   // The accessible name, the way a screen reader would say it.
@@ -264,14 +305,15 @@ _CAPTURE_JS = r"""
       // Inside a shadow root the label is in that root, not the document.
       const root = (el.getRootNode && el.getRootNode().getElementById) ? el.getRootNode() : el.ownerDocument;
       const parts = by.split(/\s+/)
-        .map((id) => (root.getElementById(id) || {}).textContent || "")
+        .map((id) => labelText(root.getElementById(id)))
         .join(" ").trim();
       if (parts) return parts;
     }
     const tag = el.tagName.toLowerCase();
     const typed = (tag === "input" || tag === "textarea" || tag === "select");
     if (typed && el.labels && el.labels.length)
-      return (el.labels[0].textContent || "").trim();
+      return labelText(el.labels[0]).trim();
+    if (!typed && el.matches(EDITABLE)) return "";
     const alt = el.getAttribute("alt");
     if (alt && alt.trim()) return alt.trim();
     const title = el.getAttribute("title");
@@ -279,7 +321,7 @@ _CAPTURE_JS = r"""
     // Not for a field. A textarea's text content is whatever was in it,
     // which on a server-rendered page is the account holder's own words,
     // and a field is named by its label or it is not named at all.
-    const text = typed ? "" : (el.innerText || el.textContent || "").trim();
+    const text = typed ? "" : ownText(el).trim();
     return text.replace(/\s+/g, " ");
   };
 
@@ -344,6 +386,9 @@ _CAPTURE_JS = r"""
   // Up from what was really clicked to the thing a person would say they
   // clicked, across shadow roots.
   const control = (start) => {
+    // A child of a rich text field may have a role of its own.
+    for (let el = start; el; el = up(el))
+      if (el.nodeType === 1 && el.matches(EDITABLE)) return el;
     let el = start;
     for (let i = 0; el && i < 6; i++) {
       if (el.nodeType === 1 && (roleOf(el) || testIdOf(el)))
@@ -417,7 +462,7 @@ _CAPTURE_JS = r"""
         const style = getComputedStyle(el);
         node.visible = box.width >= 1 && box.height >= 1
           && style.display !== "none" && style.visibility !== "hidden";
-        node.text = Array.from(el.childNodes).some(
+        node.text = !el.closest(FIELDS) && Array.from(el.childNodes).some(
           (c) => c.nodeType === 3 && /\S/.test(c.data || ""));
         return node;
       };
@@ -497,6 +542,8 @@ _CAPTURE_JS = r"""
   } catch (e) {}
 
   document.addEventListener("click", (ev) => {
+    // The window's capture listener looks for a sign-in before this runs.
+    if (told) { send({ action: "click", at: Date.now() }); return; }
     const target = clicked(ev);
     if (secretInput(target)) { secretStep("click"); return; }
     const el = control(target);
@@ -551,6 +598,7 @@ _CAPTURE_JS = r"""
     "code (de|d.)? ?(v.{1,2}rification|s.{1,2}curit|acc.{1,2}s|confirmation)";
   const CODE = new RegExp("passw|kennwort|" + PHRASE +
     "|(^|[^a-z])(otp(code)?|totp|mfa|2fa|pin|tan)([^a-z]|$)");
+  const SECRET = /(^|[^a-z])(memorable[ _-]*word|security[ _-]*(question[ _-]*)?answer|pin|pass[ _-]*code|secret)([^a-z]|$)/i;
   const NEAR = new RegExp(PHRASE + "|(^|[^a-z])(pin|tan|code)([^a-z].{0,20})?.ein(geben)?([^a-z]|$)|" +
     "(^|[^a-z])(tan|code)[^a-z].{0,30}(geschickt|gesendet)|" +
     "enter.{1,20}[^a-z]pin([^a-z]|$)|enter (the|your|this)( [a-z0-9-]+)? code|" +
@@ -569,15 +617,17 @@ _CAPTURE_JS = r"""
   };
   // The words the page shows in a part of it, when they are few.
   const words = (el, most) => {
-    if (!el || (el.textContent || "").length > 4 * most) return "";
+    if (!el) return "";
     const box = el.getBoundingClientRect();
     if (!box.width || !box.height) return "";
-    const t = el.innerText || "";
+    const t = ownText(el, most, true);
     return t.length > most ? "" : t;
   };
   const asks = (el) => {
     const type = (el.getAttribute("type") || "text").toLowerCase();
     if (type === "password") return true;
+    const security = getComputedStyle(el).getPropertyValue("-webkit-text-security");
+    if (security && security !== "none") return true;
     if (["text", "tel", "number"].indexOf(type) < 0) return false;
     if (/one-time-code/i.test(el.getAttribute("autocomplete") || "")) return true;
     if (/(^| )cc-/i.test(el.getAttribute("autocomplete") || "")) return false;
@@ -590,17 +640,17 @@ _CAPTURE_JS = r"""
     }
     const said = ["name", "id", "placeholder", "aria-label", "title"].map(
       k => el.getAttribute(k) || "");
-    for (const l of el.labels || []) said.push((l.textContent || "").slice(0, 200));
+    for (const l of el.labels || []) said.push(labelText(l).slice(0, 200));
     for (const id of (el.getAttribute("aria-labelledby") || "").split(/\s+/)) {
       const l = id && el.getRootNode().getElementById && el.getRootNode().getElementById(id);
-      if (l) said.push((l.textContent || "").slice(0, 200));
+      if (l) said.push(labelText(l).slice(0, 200));
     }
-    const own = said.join(" ");
-    if (says(CODE, own)) return true;
-    const by = (el.parentElement && el.parentElement.textContent || "").slice(0, 400);
+    const own = nameWords(said.join(" ")).replace(/\s+/g, " ");
+    if (SECRET.test(own) || says(CODE, own)) return true;
     // One called a code in any words, unless it is a code of another kind.
     if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own) &&
-        !OTHER.test((own + " " + by).toLowerCase())) return true;
+        !OTHER.test((own + " " + textOutside(el.parentElement, FIELDS, 400).slice(0, 400)).toLowerCase()))
+      return true;
     if (el.closest("[role='search']") || /search|such|recherche|filter|buscar/i.test(own))
       return false;
     // Words beside it that no label ties to it, while they are few and no
@@ -697,7 +747,9 @@ _CAPTURE_JS = r"""
 
   document.addEventListener("submit", (ev) => {
     const el = ev.target;
-    send({ action: "submit", locator: el ? locate(el) : { how: "unresolved" },
+    const id = el && testIdOf(el);
+    const loc = stable(id) ? { how: "testid", value: id } : { how: "role", role: "form" };
+    send({ action: "submit", locator: loc,
            at: Date.now(), structure: el ? shapeOf(ev, el) : null });
   }, true);
 
@@ -1077,6 +1129,9 @@ class Recorder:
             return
         if action not in ("click", "select", "check", "fill", "submit"):
             return
+        if action == "click" and self._sign_in_seen:
+            # The sign-in may have been seen in another document.
+            record = {"at": record.get("at")}
         loc = record.get("locator")
         loc = loc if isinstance(loc, dict) else {}
         label = str(record.get("label") or "")
@@ -1547,15 +1602,6 @@ class Recorder:
             unread = not html and self._is_sign_in(response.request, held)
             if self._stopping:
                 return
-            # A form that brings a PDF has nothing here to leave out but its
-            # own body, so it is no sign-in to count.
-            form = unread and response_type == "pdf" \
-                and response.request.resource_type == "document"
-            if unread and not form:
-                # One already on its way when this began is no sign-in known.
-                unnoted = held is None and not self._sign_in_seen and not sign_in_address(url)
-                key = Fixed("unnoted_request" if unnoted else "sign_in_request")
-                self.dropped[key] = self.dropped.get(key, 0) + 1
             step = self._current()
             entry = {
                 "step": step["i"] if step else None,
@@ -1565,6 +1611,28 @@ class Recorder:
             }
             if off_host:
                 entry["on_the_providers_own_site"] = False
+            batched = False
+            try:
+                method = str(response.request.method or "").upper()
+                entry["method"] = method if method in _METHODS else "other"
+                if not html and not unread:
+                    body = response.request.post_data or ""
+                    if len(body) <= _MAX_BODY_BYTES:
+                        batched = self._describe_body(body, entry)
+                        if batched is None:
+                            self._sign_in_seen = unread = True
+            except Exception:
+                if html:
+                    raise
+            # A form that brings a PDF has nothing here to leave out but its
+            # own body, so it is no sign-in to count.
+            form = unread and response_type == "pdf" \
+                and response.request.resource_type == "document"
+            if unread and not form:
+                # One already on its way when this began is no sign-in known.
+                unnoted = held is None and not self._sign_in_seen and not sign_in_address(url)
+                key = Fixed("unnoted_request" if unnoted else "sign_in_request")
+                self.dropped[key] = self.dropped.get(key, 0) + 1
             if (unread and not form) or not self._may_keep_query(url):
                 pass                  # its address may carry a code or a token
             elif html or off_host:
@@ -1577,17 +1645,6 @@ class Recorder:
                 query = shape_query(url, self.words)
                 if query:
                     entry["query"] = query[:240]
-            batched = False
-            try:
-                method = str(response.request.method or "").upper()
-                entry["method"] = method if method in _METHODS else "other"
-                if not html and not unread:
-                    body = response.request.post_data or ""
-                    if len(body) <= _MAX_BODY_BYTES:
-                        batched = self._describe_body(body, entry)
-            except Exception:
-                if html:
-                    raise
             if unread and not form:
                 entry["shape"] = Fixed(NOT_NOTED if unnoted else NOT_READ)
             elif "json" in kind:
@@ -1617,7 +1674,7 @@ class Recorder:
             key = Fixed("unreadable_response")
             self.dropped[key] = self.dropped.get(key, 0) + 1
 
-    def _describe_body(self, body: str, entry: dict) -> bool:
+    def _describe_body(self, body: str, entry: dict) -> Optional[bool]:
         """The names in a JSON request body, never a value, written into
         `entry`. Says whether the body was a batch, an array of calls.
 
@@ -1625,14 +1682,18 @@ class Recorder:
         An array keeps how many calls it held and, for the first few, each
         call's keys and operation's name, or what kind of thing it was when
         it is not an object. Every name goes through the word list, and the
-        query's text and its variables are never read. Anything that will
-        not parse costs these fields and nothing else."""
+        query's text and its variables are not described. None means a
+        sign-in, which keeps no description. Anything that will not parse
+        costs these fields and nothing else."""
         start = body.lstrip()[:1]
         if start not in ("{", "["):
             return False
         import json as _json
         try:
-            parsed = whole_json(_json.loads(body))
+            parsed = _json.loads(body)
+            if self._has_sign_in_fields(parsed):
+                return None
+            parsed = whole_json(parsed)
         except (ValueError, RecursionError):
             return False
         found: dict = {}
@@ -1658,6 +1719,23 @@ class Recorder:
             return False
         entry.update(found)
         return "batch" in found
+
+    @staticmethod
+    def _has_sign_in_fields(body) -> bool:
+        pending = [body]
+        while pending:
+            part = pending.pop()
+            if isinstance(part, dict):
+                if any(_SECRET_KEY.search(_CAMEL_WORD.sub(" ", key)) for key in part):
+                    return True
+                operation = part.get("operationName")
+                if isinstance(operation, str) and _SIGN_IN_OPERATION.search(
+                        _CAMEL_WORD.sub(" ", operation)):
+                    return True
+                pending.extend(part.values())
+            elif isinstance(part, list):
+                pending.extend(part)
+        return False
 
     def _keys_of(self, obj: dict) -> list:
         return sorted(shape(str(k), self.words)[:40] for k in obj)[:30]
