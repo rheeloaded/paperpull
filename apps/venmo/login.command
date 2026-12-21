@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Venmo Documents - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'Your own Edge or Chrome will open, with a separate profile. Then:'
 echo '1. Sign in to Venmo (do the text or email code yourself)'
 echo '2. Open Statements from the menu on the left'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run:  ./paperpull venmo diagnose   (a survey for the maintainer)'
+printf '%s\n' '4. Then run:' "  $(next_command venmo diagnose 'venmo_docs.py')" '(a survey for the maintainer)'
 
 "$PY" venmo_docs.py --open-browser $CFG

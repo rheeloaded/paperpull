@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Invest529 Documents - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'A browser window with a profile of its own will open. Then:'
 echo '1. Sign in to Invest529 (do the 2FA yourself)'
 echo '2. Open your Documents / Statements page'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run:  ./paperpull invest529 pilot   (downloads the newest few)'
+printf '%s\n' '4. Then run:' "  $(next_command invest529 pilot 'invest529_docs.py')" '(downloads the newest few)'
 
 "$PY" invest529_docs.py --open-browser $CFG

@@ -23,13 +23,27 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Stripe Documents - sign in'
 echo '============================================================'
 echo 'Your own Edge or Chrome will open, with a separate profile. Then:'
 echo '1. Sign in to the Stripe Dashboard yourself, including any code it sends'
 echo '2. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '3. Then run:  ./paperpull stripe pilot   (the five newest documents)'
+printf '%s\n' '3. Then run:' "  $(next_command stripe pilot 'stripe_docs.py')" '(the five newest documents)'
 echo 'READ-ONLY: this tool only downloads your invoice and tax form PDFs. It NEVER'
 
 "$PY" stripe_docs.py --open-browser $CFG

@@ -421,17 +421,18 @@ def test_no_app_file_still_points_at_a_deleted_launcher():
     files = _shipped_app_files()
     assert sum(f.suffix == ".bat" for f in files) > 100, len(files)
     assert sum(f.suffix == ".command" for f in files) > 100, len(files)
-    # a checkout on a Mac has no paperpull on its path, README.md says ./paperpull
-    bare = re.compile(r"(?<![\w./])paperpull [a-z0-9]+ [a-z-]+")
+    # The sign-in window can be opened from anywhere, including Finder.
+    relative = re.compile(r"(?<![\w./])(?:\./)?paperpull [a-z0-9]+ [a-z-]+")
     stale, mac = [], []
     for f in files:
         for i, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if gone.search(line):
                 stale.append("%s:%d" % (f.relative_to(REPO).as_posix(), i))
-            if f.suffix == ".command" and line.startswith("echo ") and bare.search(line):
+            if (f.suffix == ".command" and line.lstrip().startswith(("echo ", "printf "))
+                    and relative.search(line)):
                 mac.append("%s:%d" % (f.relative_to(REPO).as_posix(), i))
     assert not stale, "still names a deleted launcher: " + ", ".join(stale)
-    assert not mac, "a Mac banner without ./paperpull: " + ", ".join(mac)
+    assert not mac, "a Mac banner needs the PaperPull path: " + ", ".join(mac)
 
 
 def test_the_packaged_app_defaults_to_documents_not_its_templates(tmp_path, monkeypatch):

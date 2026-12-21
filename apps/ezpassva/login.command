@@ -23,13 +23,27 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'E-ZPass Virginia Documents - sign in'
 echo '============================================================'
 echo 'Your own Edge or Chrome will open, with a separate profile. Then:'
 echo '1. Sign in to E-ZPass Virginia yourself'
 echo '2. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '3. Then run:  ./paperpull ezpassva pilot   (the five newest statements)'
+printf '%s\n' '3. Then run:' "  $(next_command ezpassva pilot 'ezpassva_docs.py')" '(the five newest statements)'
 echo 'READ-ONLY: this tool only downloads your statement PDFs. It NEVER'
 
 "$PY" ezpassva_docs.py --open-browser $CFG

@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'T-Mobile Documents - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'A browser window with a profile of its own will open. Then:'
 echo '1. Sign in to T-Mobile (do all the 2FA / device approval yourself)'
 echo '2. Open your Bills page (Account -> Bill -> View bill history)'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run:  ./paperpull tmobile pilot   (downloads the newest few)'
+printf '%s\n' '4. Then run:' "  $(next_command tmobile pilot 'tmobile_docs.py')" '(downloads the newest few)'
 
 "$PY" tmobile_docs.py --open-browser $CFG

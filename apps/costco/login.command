@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Costco Receipts - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'A browser window will open. Then:'
 echo '1. Sign in to your Costco account (handle any code or passkey yourself)'
 echo '2. Open Orders & Purchases and confirm you can see your purchases'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Run:  ./paperpull costco record   and click your way to one receipt'
+printf '%s\n' '4. Run:' "  $(next_command costco record 'costco_receipts.py')" 'and click your way to one receipt'
 
 "$PY" costco_receipts.py --open-browser $CFG

@@ -23,13 +23,27 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'AliExpress Receipts - sign in'
 echo '============================================================'
 echo 'Your own Edge or Chrome will open, with a separate profile. Then:'
 echo '1. Sign in to AliExpress yourself and clear any slider or code check'
 echo '2. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '3. Then run:  ./paperpull aliexpress pilot   (a sample of the newest receipts)'
+printf '%s\n' '3. Then run:' "  $(next_command aliexpress pilot 'aliexpress_docs.py')" '(a sample of the newest receipts)'
 echo 'READ-ONLY: this tool only saves your AliExpress receipts and seller invoices. It'
 
 "$PY" aliexpress_docs.py --open-browser $CFG

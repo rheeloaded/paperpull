@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Coinbase Documents - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'Your own Edge or Chrome will open, with a separate profile'
 echo '1. Sign in to Coinbase (do all the 2FA / device approval yourself)'
 echo '2. Stay signed in. The app opens the Statements and Taxes pages itself'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run  ./paperpull coinbase diagnose  for a survey to send the maintainer'
+printf '%s\n' '4. Then run' "  $(next_command coinbase diagnose 'coinbase_docs.py')" 'for a survey to send the maintainer'
 
 "$PY" coinbase_docs.py --open-browser $CFG

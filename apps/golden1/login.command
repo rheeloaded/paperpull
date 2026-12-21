@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Golden 1 Documents - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'Your own Edge or Chrome will open, with a separate profile. Then:'
 echo '1. Sign in to Golden 1 (do all the 2FA / device approval yourself)'
 echo '2. Open your documents or statements page if you know where it is'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run:  ./paperpull golden1 diagnose   (a survey for the maintainer)'
+printf '%s\n' '4. Then run:' "  $(next_command golden1 diagnose 'golden1_docs.py')" '(a survey for the maintainer)'
 
 "$PY" golden1_docs.py --open-browser $CFG

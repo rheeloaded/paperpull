@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'AT&T Documents - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'Your own Edge or Chrome will open, with a separate profile. Then:'
 echo '1. Sign in to AT&T (do all the 2FA / device approval yourself)'
 echo '2. Open your billing page (myAT&T, Billing, bill history)'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run:  ./paperpull att diagnose   (a survey for the maintainer)'
+printf '%s\n' '4. Then run:' "  $(next_command att diagnose 'att_docs.py')" '(a survey for the maintainer)'
 
 "$PY" att_docs.py --open-browser $CFG

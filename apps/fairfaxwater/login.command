@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Fairfax Water - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'A browser window will open on fidelity.com. Then:'
 echo '1. Sign in to the Fairfax Water customer portal yourself'
 echo '2. Open your statements or messages area if you know where it is'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run:  ./paperpull fairfaxwater diagnose   (a safe look, downloads nothing)'
+printf '%s\n' '4. Then run:' "  $(next_command fairfaxwater diagnose 'fairfaxwater_docs.py')" '(a safe look, downloads nothing)'
 
 "$PY" fairfaxwater_docs.py --open-browser $CFG

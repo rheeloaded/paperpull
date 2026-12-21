@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Best Buy Receipts - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'A browser window will open. Then:'
 echo '1. Sign in to your Best Buy account (handle any OTP / puzzle yourself)'
 echo '2. Open Account, Purchases, and confirm you see your purchases'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run:  ./paperpull bestbuy pilot   (downloads the newest few)'
+printf '%s\n' '4. Then run:' "  $(next_command bestbuy pilot 'bestbuy_receipts.py')" '(downloads the newest few)'
 
 "$PY" bestbuy_receipts.py --open-browser $CFG

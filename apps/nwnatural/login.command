@@ -23,6 +23,20 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    if [ -f ../../paperpull.py ]; then
+        local root
+        root="$(cd ../.. && pwd)"
+        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'NW Natural Documents - sign in'
 echo '============================================================'
@@ -30,6 +44,6 @@ echo 'Your own Edge or Chrome will open, with a separate profile. Then:'
 echo '1. Sign in to nwnatural.com (answer any verification code yourself)'
 echo '2. Go on to your bills on NW Natural'\''s payment portal, and stay there'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run:  ./paperpull nwnatural diagnose   (a survey for the maintainer)'
+printf '%s\n' '4. Then run:' "  $(next_command nwnatural diagnose 'nwnatural_docs.py')" '(a survey for the maintainer)'
 
 "$PY" nwnatural_docs.py --open-browser $CFG

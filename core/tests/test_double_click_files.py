@@ -529,6 +529,39 @@ def test_login_outside_a_checkout_asks_for_its_own_setup(launcher, tmp_path):
     assert r.returncode == 1
 
 
+@pytest.mark.parametrize("checkout", [True, False], ids=["checkout", "standalone"])
+def test_login_prints_a_followup_command_that_runs_from_another_folder(checkout, tmp_path):
+    bash = _bash()
+    if not bash:
+        pytest.skip("no bash to run a .command with")
+    app, script = "santander", "santander_docs.py"
+    parent = tmp_path / "PaperPull's folders"
+    if checkout:
+        folder = _checkout_with(parent, app, "login.command", script, shared=False, own=True)
+        root = folder.parents[1]
+        shutil.copy2(REPO / "paperpull.py", root)
+        shutil.copy2(REPO / "paperpull", root)
+        (root / "paperpull").chmod(0o644)
+    else:
+        folder = parent / app
+        folder.mkdir(parents=True)
+        shutil.copy2(REPO / "apps" / app / "login.command", folder)
+        (folder / script).write_text(FAKE_APP_SAYS_WHERE, encoding="utf-8")
+        _venv(folder / ".venv")
+
+    r = _launch(tmp_path, folder / "login.command", None, "spouse")
+    assert r.returncode == 4, r.stdout + r.stderr
+    lines = r.stdout.splitlines()
+    command = lines[lines.index("4. Then run:") + 1].strip()
+
+    env = dict(os.environ, APPS_ROOT=str(tmp_path / "other apps"))
+    r = subprocess.run([bash, "-c", command], cwd=tmp_path, env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert "APP GOT ['--pilot', '--config', 'config.spouse.json', '--max-docs', '1']" in r.stdout
+    assert os.path.samefile(_ran_in(r.stdout), folder / ".venv")
+
+
 def _block(lines: list, first: str, last: str) -> list:
     start = lines.index(first)
     return lines[start:lines.index(last, start) + 1]
