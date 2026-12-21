@@ -347,7 +347,10 @@ def _press_show_more(page) -> Optional[bool]:
     try:
         control = _show_more(page)
         if control is not None:
-            label = (control.inner_text(timeout=800) or "").strip()
+            try:
+                label = (control.inner_text(timeout=800) or "").strip()
+            except Exception:
+                return False if _show_more(page) is None else None
             if is_safe_control(label):
                 control.click(timeout=5000)
                 return True
@@ -379,7 +382,7 @@ def scroll_all_orders(page, max_rounds: int = 25, delay_ms: Optional[int] = None
     last = _order_count(page)
     last_height = 0
     stable = 0
-    pressed = False
+    show_more_failed = False
     for _ in range(max_rounds):
         try:
             page.mouse.wheel(0, 4000)
@@ -387,7 +390,9 @@ def scroll_all_orders(page, max_rounds: int = 25, delay_ms: Optional[int] = None
             page.keyboard.press("End")
             page.wait_for_timeout(delay_ms)
             pressed = _press_show_more(page)
-            if pressed:
+            if pressed is None:
+                show_more_failed = True
+            elif pressed:
                 page.wait_for_timeout(delay_ms)
         except Exception:
             if unread is not None:
@@ -406,14 +411,10 @@ def scroll_all_orders(page, max_rounds: int = 25, delay_ms: Optional[int] = None
             stable = 0
             last = now
             last_height = height
-    if pressed is None and unread is not None:
+    # A visible button can stay at the end of the list or through the
+    # unfiltered scroll limit. Only a failed read or press counts here.
+    if show_more_failed and unread is not None:
         unread.append("the Show more control could not be read or pressed")
-    elif pressed and unread is not None:
-        try:
-            if _show_more(page) is not None:
-                unread.append("the Show more control still offers more orders")
-        except Exception:
-            unread.append("the Show more control could not be read")
     try:
         page.evaluate("() => window.scrollTo(0, 0)")
     except Exception:

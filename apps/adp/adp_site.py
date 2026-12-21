@@ -649,8 +649,6 @@ def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     aoid = worker_id(page)
     if not aoid:
         log.warning("could not learn the worker id from the page's own calls")
-        if unread is not None:
-            unread.append("the worker id could not be read")
         return []
     docs: List[RawDoc] = []
     pay = fetch_pay_statements(page, aoid)

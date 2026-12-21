@@ -398,6 +398,22 @@ def test_empty_statement_services_finish_whole(tmp_path, monkeypatch, reply):
     assert listing.last(app) == listing.COMPLETE
 
 
+def test_a_missing_worker_id_warns_and_finishes_empty(tmp_path, monkeypatch, caplog):
+    import adp_docs
+    from paperpull_core import listing, testkit
+
+    app = testkit.receipt_app(adp_docs, tmp_path, default_start_date="")
+    app.page = object
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "worker_id", lambda page: "")
+
+    assert app.cmd_discover(quiet=True) == 0
+    assert not app.discovery.data
+    assert listing.last(app) == listing.COMPLETE
+    assert "could not learn the worker id from the page's own calls" in caplog.text
+
+
 @pytest.mark.parametrize("mode", ["pilot", "all"])
 def test_a_download_error_after_a_partial_list_keeps_its_exception_and_stop(tmp_path, monkeypatch, mode):
     from unittest.mock import Mock

@@ -700,7 +700,9 @@ def collect_download_docs(page, *, unread=None) -> List[dict]:
         if len(pages) > 1 and not goto_page_number(page, pages[0]):
             if unread is not None:
                 unread.append("the first page of the bill history could not be reached")
-            return results
+            # Keep the bills in view. The picker may have changed while
+            # the table stayed where it was, so the page number is unknown.
+            pages = [None]
         last_sig = None
         for p_num in pages:
             if len(pages) > 1 and p_num != pages[0]:
@@ -1937,7 +1939,6 @@ def download_bill(page, doc: dict, out_path: Path, config: dict) -> bool:
     existing_pages = None
     try:
         idx = doc.get("row_index", -1)
-        target_page = int(doc.get("page_number", 1))
         link = None
         want_date = doc.get("date_text") or doc.get("date") or ""
 
@@ -1947,6 +1948,10 @@ def download_bill(page, doc: dict, out_path: Path, config: dict) -> bool:
         # history is walked until the date turns up.
         row = None
         pages = get_pagination_pages(page)
+        target_page = doc.get("page_number", 1)
+        if target_page is None:
+            target_page = _current_page(page) or pages[0]
+        target_page = int(target_page)
         order = [target_page] + [p for p in pages if p != target_page]
         for p_num in order:
             if p_num != (_current_page(page) or pages[0]):

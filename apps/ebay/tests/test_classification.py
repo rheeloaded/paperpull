@@ -346,9 +346,50 @@ def test_the_scroll_waits_for_the_page_to_stop_growing():
     assert site.scroll_all_orders.__defaults__[0] >= 20, "more rounds than the first version"
 
 
+@pytest.mark.parametrize("growing", [True, False], ids=["capped", "exhausted"])
+def test_a_visible_show_more_alone_does_not_make_the_list_partial(monkeypatch, growing):
+    from unittest.mock import Mock
+
+    page = Mock(**{"evaluate.return_value": 100})
+    control = page.get_by_role.return_value.or_.return_value
+    control.count.return_value = 1
+    control.first.is_visible.return_value = True
+    control.first.inner_text.return_value = "Show more"
+    press = control.first.click
+    monkeypatch.setattr(site, "_order_count", lambda page: 1 + press.call_count * growing)
+
+    unread = []
+    assert site.scroll_all_orders(page, unread=unread) == (26 if growing else 1)
+    assert press.call_count == (25 if growing else 4)
+    assert unread == []
+
+
+@pytest.mark.parametrize("disappears", [True, False], ids=["last-control-gone", "earlier-press-failed"])
+def test_show_more_distinguishes_a_gone_control_from_an_earlier_failure(disappears):
+    from unittest.mock import Mock
+
+    page = Mock(**{"evaluate.return_value": 1})
+    control = page.get_by_role.return_value.or_.return_value
+    control.first.is_visible.return_value = True
+    if disappears:
+        control.count.side_effect = [1, 1, 0]
+        control.first.inner_text.side_effect = ["Show more", TimeoutError()]
+        expected = []
+    else:
+        control.count.side_effect = [1, 0]
+        control.first.inner_text.return_value = "Show more"
+        control.first.click.side_effect = TimeoutError
+        expected = ["the Show more control could not be read or pressed"]
+
+    unread = []
+    site.scroll_all_orders(page, max_rounds=2, unread=unread)
+    control.first.click.assert_called_once()
+    assert unread == expected
+
+
 @pytest.mark.parametrize("mode", ["discover", "pilot", "all", "resume"])
-@pytest.mark.parametrize("click_raises", [True, False])
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, click_raises):
+@pytest.mark.parametrize("failing_action", ["click", "inner_text"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, failing_action):
     from unittest.mock import Mock
 
     import ebay_receipts
@@ -357,8 +398,7 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, click_
     page = Mock()
     control = Mock(**{"count.return_value": 1, "first.is_visible.return_value": True,
                       "first.inner_text.return_value": "Show more"})
-    if click_raises:
-        control.first.click.side_effect = TimeoutError
+    getattr(control.first, failing_action).side_effect = TimeoutError
     page.get_by_role.return_value.or_.return_value = control
     app = testkit.receipt_app(ebay_receipts, tmp_path, default_start_date="")
     app.page = lambda: page

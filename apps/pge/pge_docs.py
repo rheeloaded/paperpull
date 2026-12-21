@@ -85,7 +85,7 @@ class Document:
         self.downloaded_ok = kw.get("downloaded_ok", False)
         self.href = href
         self.row_index = row_index
-        self.page_number = int(page_number or kw.get("page_number", 1))
+        self.page_number = int(page_number or 1) if page_number is not None else None
         self.confidence = confidence
         self.state = kw.get("state", State.DISCOVERED.value)
         self.pdf_filename = kw.get("pdf_filename", "")
@@ -364,7 +364,7 @@ class App:
                 rec["state"] = State.DISCOVERED.value
                 self.discovery.update(doc.key, rec, save=False)
                 n_new += 1
-            else:
+            elif doc.page_number is not None:
                 # The row can move between runs as bills post. Its position
                 # is refreshed, its state and history are not touched.
                 self.discovery.update(doc.key, {"row_index": doc.row_index,

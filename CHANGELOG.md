@@ -12,8 +12,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ### Fixed
 
 - When a provider's list stops partway through, PaperPull downloads the eligible
-  documents it found and asks you to read the list again. Empty years and
-  accounts without tax forms can still finish normally.
+  documents it found and asks you to read the list again. PG&E keeps the bills
+  in view if the first page cannot open. Empty years, accounts without tax
+  forms, leftover eBay Show more buttons, and unavailable ADP worker IDs can
+  finish normally.
 
 ## [0.81.0] - 2026-12-20
 
