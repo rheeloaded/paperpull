@@ -1319,8 +1319,8 @@ class App:
         if unread and not any(map(self._of_this_list, map(
                 Document.from_dict, self.discovery.data.values()))):
             self._stop_unread()
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, self._resume_from_the_mailbox)
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, self._resume_from_the_mailbox, waiting=waiting)
         if unread:
             self._stop_unread()
 

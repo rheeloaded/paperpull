@@ -840,9 +840,10 @@ class App:
         if not self.args.dry_run:
             listing.read_again_first(self, noun="documents")
             self.cmd_discover(quiet=True, checkpoint=checkpoint)
-        docs = self._select(pending_only=True, pending_ids=pending_ids)
+        pending = self._select(limit=0, pending_only=True, pending_ids=pending_ids)
+        docs, waiting = listing.resume_batch(self, pending)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
-                       noun="documents")
+                       noun="documents", waiting=waiting)
         if not self.args.dry_run and checkpoint is not None:
             intended = docs if pending_ids is None else [
                 Document.from_dict(record) for record in self.discovery.data.values()
