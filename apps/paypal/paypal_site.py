@@ -358,7 +358,7 @@ class ListUnread(ListRefused):
 
 class ListAbsent(ListRefused):
     """The list's address answered that there is no such list, a 404 or a
-    410, or answered in JSON with no "data" in it at all. Some personal
+    410, or a 403 that _get recognizes as an absent monthly list. Some personal
     accounts keep no monthly list and have their statements made on request
     on the reports page instead (#284). A ListRefused still, so PayPal's own
     error page in the tab, the one other reason for a refusal, is checked
@@ -656,7 +656,7 @@ def _monthly_docs(statements) -> List[RawDoc]:
 
 
 def collect_download_docs(page, page_forward: bool = True,
-                          monthly: Optional[List[RawDoc]] = None) -> List[RawDoc]:
+                          monthly: List[RawDoc] | ListAbsent | None = None) -> List[RawDoc]:
     """Every monthly statement the site lists. `href` is the download
     address, built back from the month so nothing else rides along.
 
@@ -665,10 +665,8 @@ def collect_download_docs(page, page_forward: bool = True,
     address instead and its own list is read (business_statements). Another
     PayPal page that is not a sign-in page or a security check raises
     SentElsewhere. A sign-in page, a check, or a page off paypal.com raises
-    SessionExpired. Diagnose can pass the monthly list it already read."""
-    if monthly is not None:
-        return monthly or _from_reports_page(page, None, page_forward)
-    if not goto_documents(page, fresh=True):
+    SessionExpired. Diagnose can pass the monthly list or its absence."""
+    if monthly is None and not goto_documents(page, fresh=True):
         if is_business_page(page.url or ""):
             return business_statements(page, landed=page.url or "", page_forward=page_forward)
         where = error_page(page)
@@ -683,7 +681,9 @@ def collect_download_docs(page, page_forward: bool = True,
     # a page that drew a notice but whose list still comes is read as it
     # always was. Only a list that did not come is put down to that page.
     try:
-        found = _listed(page)
+        if isinstance(monthly, ListAbsent):
+            raise monthly
+        found = _listed(page) if monthly is None else monthly
     except (SessionExpired, PlaywrightError) as e:
         where = unavailable_from(page, e)
         if where:
@@ -1415,16 +1415,25 @@ class _ListAnswers:
     JSON. Nothing is asked for here. Guarded whole, since it runs inside
     Playwright's event loop."""
 
-    def __init__(self, page):
+    def __init__(self, page, opening=False):
         self.page = page
         self.got: list = []
+        self.opening = opening
         try:
             page.on("response", self._answered)
+            if opening:
+                page.on("framenavigated", self._navigated)
         except Exception:
             pass
 
+    def _navigated(self, frame):
+        if frame == self.page.main_frame:
+            # An answer can still come from the page we are leaving.
+            self.got = []
+
     def _answered(self, response):
         try:
+            got = self.got
             if not is_list_answer(response.url, response.request.method):
                 return
             body = None
@@ -1434,13 +1443,15 @@ class _ListAnswers:
                     body = whole_json(response.json())
                 except Exception:
                     body = None
-            self.got.append((response.status, body))
+            got.append((response.status, body))
         except Exception:
             pass
 
     def stop(self) -> None:
         try:
             self.page.remove_listener("response", self._answered)
+            if self.opening:
+                self.page.remove_listener("framenavigated", self._navigated)
         except Exception:
             pass
 
@@ -1454,6 +1465,7 @@ class Reports:
 
     def __init__(self, tab):
         self.tab = tab
+        self.load = None
         self.pages: list = []
         self.current = 0
         self.first = None
@@ -1482,6 +1494,16 @@ class Reports:
     def whole(self) -> bool:
         """Every page of the list was read, the last saying no more follow."""
         return bool(self.pages) and self.more is False and self.unread == 0
+
+    def on_load(self, page) -> bool:
+        """Whether this is still the document that answered for the list."""
+        return self.tab is page and self.load is not None and self.load == _reports_load(page)
+
+    def require_load(self, page) -> None:
+        if not self.on_load(page):
+            if not on_reports(page):
+                raise why_unlisted(page, self)
+            raise ReportsCutShort(page_named(page.url or ""), seen=self.seen)
 
     def take(self, got) -> int:
         """Add the answers a listener kept, and say how many were new pages.
@@ -1514,6 +1536,15 @@ def on_reports(page) -> bool:
         return False
     return (is_safe_url(url) and u.hostname == "www.paypal.com"
             and u.path.rstrip("/") == REPORTS_PATH and not looks_signed_out(page))
+
+
+def _reports_load(page) -> Optional[float]:
+    if on_reports(page):
+        try:
+            return page.evaluate("performance.timeOrigin")
+        except PlaywrightError:
+            pass
+    return None
 
 
 def _pause(page, ms: int) -> bool:
@@ -1549,7 +1580,7 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
     is never asked for here. A session is proven by that list, so this
     waits for it, and stops waiting at a sign-in page or a security check."""
     view = Reports(page)
-    listening = _ListAnswers(page)
+    listening = _ListAnswers(page, opening=True)
     before = getattr(page, "url", "") or ""
     try:
         try:
@@ -1559,10 +1590,13 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
             view.stayed_at = before
             # Chromium can finish showing its error page after goto fails.
             _pause(page, REPORTS_SETTLE_MS)
+        else:
+            view.load = _reports_load(page)
         _wait_for_list(page, listening, REPORTS_WAIT_MS if wait_ms is None else wait_ms)
     finally:
         listening.stop()
-    view.take(listening.got)
+    if view.on_load(page):
+        view.take(listening.got)
     return view
 
 
@@ -1630,18 +1664,20 @@ def more_reports(page, view: Reports) -> bool:
     False when there is no such control or no new page came."""
     listening = _ListAnswers(page)
     try:
-        if not next_reports_page(page):
+        if not view.on_load(page) or not next_reports_page(page):
             return False
         view.forward += 1
         _wait_for_list(page, listening, REPORTS_WAIT_MS)
     finally:
         listening.stop()
-    return view.take(listening.got) > 0
+    return view.on_load(page) and view.take(listening.got) > 0
 
 
 def show_report_page(page, view: Reports, target: int) -> bool:
     """Return to a page of the checked list using its own pagination.
     Each page visited again must still give the same answer."""
+    if not view.on_load(page):
+        return False
     if target == view.current:
         return True
     step = 1 if target > view.current else -1
@@ -1649,7 +1685,6 @@ def show_report_page(page, view: Reports, target: int) -> bool:
         lambda old, careful: _is_pagination_control(old, careful, PREVIOUS_PAGE_RE.fullmatch))
     listening = _ListAnswers(page)
     try:
-        start = page.evaluate("performance.timeOrigin")
         while view.current != target:
             listening.got.clear()
             if not _press_pagination(page, allowed) or not _wait_for_list(page, listening, REPORTS_WAIT_MS):
@@ -1657,8 +1692,7 @@ def show_report_page(page, view: Reports, target: int) -> bool:
             reread = Reports(page)
             reread.take(listening.got)
             index = view.current + step
-            if (reread.unread or reread.pages != [view.pages[index]] or not on_reports(page)
-                    or page.evaluate("performance.timeOrigin") != start):
+            if reread.unread or reread.pages != [view.pages[index]] or not view.on_load(page):
                 return False
             view.current = index
     except PlaywrightError:
@@ -1768,7 +1802,7 @@ def why_unlisted(page, view: Reports, landed: str = "") -> Exception:
     stops on. `landed` is the address the statements address landed on
     before, said when the business statements page did not open at all."""
     url = page.url or ""
-    if url.startswith("chrome-error:"):
+    if url == "about:blank" or url.startswith("chrome-error:"):
         return ReportsUnread(page_named(REPORTS_PAGE), seen=view.seen, browser=True)
     if looks_signed_out(page):
         return SessionExpired("PayPal showed a sign-in page")
@@ -1967,6 +2001,7 @@ def statement_request(page, ref: Period, view: Reports,
             raise RuntimeError("the rows no longer choose this statement's row")
         if not is_download_control(*read_twice(control)) or not is_plain_press(control):
             raise RuntimeError("the control no longer reads as its Download")
+        view.require_load(page)
         control.click(timeout=8000)
 
     return DocumentRequest(trigger=press, expect=ref.identity(), rivals=tuple(rivals),
@@ -2058,10 +2093,10 @@ def _page_summary(page) -> dict:
     return out
 
 
-def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> Tuple[dict, Optional[List[RawDoc]]]:
+def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> Tuple[dict, List[RawDoc] | ListAbsent | None]:
     """The statements page and what the list answers, without downloading
-    anything. A readable monthly list also supplies the documents for
-    Diagnose. Nothing is clicked."""
+    anything. Diagnose reuses a readable or absent monthly list. Nothing
+    is clicked."""
     report = {"page": _page_summary(page), "accounts": [], "api": {}}
     docs = None
     try:
@@ -2075,6 +2110,8 @@ def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> Tuple[dict, Optio
             "shape": _shape(answer.get("data") or {})}
         try:
             docs = _monthly_docs(_statements_from_answer(r))
+        except ListAbsent as e:
+            docs = e
         except ListRefused:
             pass
     except Exception as e:

@@ -11,6 +11,7 @@ words the run says.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from paperpull_core.testkit import text_pdf
@@ -32,8 +33,10 @@ MONTHLY = {"data": {"statements": [
     {"year": "2031", "details": [{"date": "20310201"}]}]}}
 
 
-def _view(*rows, more=False):
-    view = site.Reports(None)
+def _view(*rows, more=False, page=None):
+    view = site.Reports(page)
+    if page is not None:
+        view.load = page.load
     view.take([(200, [{"reports": list(rows), "hasMore": more}])])
     return view
 
@@ -233,6 +236,11 @@ class _Footer:
 
     def __init__(self, *els):
         self.els = els
+        self.load = 1
+
+    def evaluate(self, js):
+        assert js == "performance.timeOrigin"
+        return self.load
 
     def locator(self, _sel):
         return self
@@ -645,8 +653,9 @@ def _app_for_download(tmp_path, monkeypatch):
     return _app(tmp_path, monkeypatch, [])
 
 
+@pytest.mark.parametrize("reload", [False, True], ids=["after discovery", "same URL reload"])
 def test_a_second_page_that_fails_on_the_download_load_leaves_the_record_and_file(
-        tmp_path, monkeypatch, capsys):
+        tmp_path, monkeypatch, capsys, reload):
     page = _Footer()
     app = _app_for_download(tmp_path, monkeypatch)
     app.args.redownload = True
@@ -662,8 +671,7 @@ def test_a_second_page_that_fails_on_the_download_load_leaves_the_record_and_fil
     loads = []
 
     def open_(tab):
-        view = _view(READY, more=True)
-        view.tab = tab
+        view = _view(READY, more=True, page=tab)
         loads.append(view)
         return view
 
@@ -680,6 +688,12 @@ def test_a_second_page_that_fails_on_the_download_load_leaves_the_record_and_fil
     monkeypatch.setattr(site, "statement_request", lambda *a, **k: pytest.fail("reached download"))
     app._reports = open_(page)
     assert site.read_through(page, app._reports)
+    if reload:
+        # The previous download used page one of the checked list. A reload
+        # shows the same row but its own second page no longer comes.
+        app._reports.current = 0
+        app._reports.verified = True
+        page.load += 1
 
     with pytest.raises(SystemExit):
         app.process([doc])
@@ -721,12 +735,64 @@ def test_a_reload_that_says_more_follows_is_checked_though_an_earlier_load_was_w
         app._whole_reports(_Footer(), _view(READY, more=True))     # the reloaded one
 
 
+@pytest.mark.parametrize("aborted", [False, True], ids=["new document", "aborted"])
+def test_a_list_answer_that_arrived_before_the_reload_is_never_taken_for_the_new_list(aborted):
+    class ReloadingPage(_Footer):
+        main_frame = object()
+
+        def __init__(self):
+            super().__init__()
+            self.listeners = {}
+
+        def on(self, event, handler):
+            self.listeners[event] = handler
+
+        def remove_listener(self, event, handler):
+            del self.listeners[event]
+
+        def goto(self, url, **kwargs):
+            self.listeners["response"](SimpleNamespace(
+                url=site.BASE + site.REPORTS_LIST_PATH, request=SimpleNamespace(method="POST"),
+                status=200, headers={"content-type": "application/json"},
+                json=lambda: [{"reports": [READY], "hasMore": False}]))
+            if aborted:
+                raise site.PlaywrightError("net::ERR_ABORTED")
+            self.load += 1
+            if "framenavigated" in self.listeners:
+                self.listeners["framenavigated"](self.main_frame)
+
+    page = ReloadingPage()
+    assert not site.open_reports(page, wait_ms=0).listed
+    assert page.listeners == {}
+
+
+def test_a_reload_while_looking_for_a_row_does_not_mark_it_for_review(tmp_path, monkeypatch):
+    page = _Footer()
+    view = _view(READY, page=page)
+    app = _app_for_download(tmp_path, monkeypatch)
+    raw, = site.listing_of(view)
+    app._record_rawdoc(raw, site.REPORTS_PAGE)
+    doc, = app._select()
+    app._record(doc, paypal_docs.State.FAILED, notes="Earlier attempt")
+    before = app.progress.get(doc.key).copy()
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    app._reports = view
+
+    def disappeared(*args, **kwargs):
+        page.load += 1
+        return None, site.NO_ROWS
+
+    monkeypatch.setattr(site, "statement_request", disappeared)
+    with pytest.raises(SystemExit):
+        app.process([doc])
+    assert app.progress.get(doc.key) == before
+
+
 @pytest.mark.parametrize("row", [READY, PENDING], ids=["same page", "changed page"])
 def test_returning_to_a_checked_page_requires_the_same_list(monkeypatch, row):
     el = _El("Previous page", tag="button", type="button")
     page = _Footer(el)
-    page.evaluate = lambda js: 1
-    view = _view(READY, more=True)
+    view = _view(READY, more=True, page=page)
     view.take([(200, [{"reports": [PENDING], "hasMore": False}])])
     assert view.drawn == [PENDING]
     answers = site._ListAnswers(page)
@@ -823,11 +889,16 @@ class _DiagPage:
         return self.locator()
 
 
-@pytest.mark.parametrize("months", [1, 0], ids=["with statements", "empty monthly list"])
+@pytest.mark.parametrize("answer, months", [
+    (_answer(body=MONTHLY), 1),
+    (_answer(body={"data": {"statements": []}}), 0),
+    (_answer(404), 0),
+    (_answer(410), 0),
+], ids=["with statements", "empty monthly list", "404", "410"])
 def test_diagnose_uses_one_monthly_list_for_the_survey_documents_and_samples(
-        tmp_path, monkeypatch, reports, months):
+        tmp_path, monkeypatch, reports, answer, months):
     app = _app(tmp_path, monkeypatch, None)
-    page = _Page(_answer(body=MONTHLY if months else {"data": {"statements": []}}))
+    page = _Page(answer)
     monkeypatch.setattr(app, "page", lambda: page)
     app.cmd_diagnose()
     out = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text("utf-8"))
@@ -876,11 +947,14 @@ class _Row:
         return _Footer(*self.els)
 
 
-class _Table:
+class _Table(_Footer):
     def __init__(self, els):
+        super().__init__(*els)
         self.row = _Row(els)
 
-    def locator(self, _sel):
+    def locator(self, sel):
+        if sel == "input[type='password']":
+            return _Footer()
         return self
 
     def nth(self, _i):
@@ -909,6 +983,7 @@ def test_reports_that_can_be_taken_keep_one_record_and_one_download(tmp_path, mo
         first["duration"] += " Until 8:29 PM"
         second["createdOn"] = "unknown"
     view = site.Reports(tab)
+    view.load = tab.load
     view.take([(200, [{"reports": [first], "hasMore": copies != "single running"}])])
     if copies != "single running":
         view.take([(200, [{"reports": [second], "hasMore": copies == "expired"}])])
@@ -955,7 +1030,7 @@ def test_a_row_download_is_pressed_only_when_it_would_not_submit_a_form(
     page = _Table([el])
     page.url = "https://www.paypal.com/reports/accountStatements"
     ref = site.Period(start="2031-08-01", end="2031-08-31")
-    request, why = site.statement_request(page, ref, _view(READY))
+    request, why = site.statement_request(page, ref, _view(READY, page=page))
     assert (request is not None) is asked, why
 
 
@@ -1008,7 +1083,7 @@ def test_a_control_that_changes_between_the_choice_and_the_press_is_not_pressed(
     page = _Table([el])
     page.url = "https://www.paypal.com/reports/accountStatements"
     request, why = site.statement_request(page, site.Period(start="2031-08-01", end="2031-08-31"),
-                                          _view(READY))
+                                          _view(READY, page=page))
     assert request is not None, why
     el.press.update(change)
     with pytest.raises(RuntimeError):
@@ -1016,7 +1091,8 @@ def test_a_control_that_changes_between_the_choice_and_the_press_is_not_pressed(
     assert el.clicked == 0
 
 
-def test_a_control_that_still_reads_the_same_is_pressed_at_the_press(monkeypatch):
+@pytest.mark.parametrize("reload", [False, True], ids=["same load", "same URL reload"])
+def test_a_control_that_still_reads_the_same_is_pressed_only_on_its_load(monkeypatch, reload):
     monkeypatch.setattr(site, "_table_drawn", lambda page, wait_ms=0: True)
     monkeypatch.setattr(site, "_drawn_rows", lambda page: ["Aug 1, 2031 - Aug 31, 2031 Download"])
     monkeypatch.setattr(site.blob_capture, "arm", lambda page: True)
@@ -1025,9 +1101,15 @@ def test_a_control_that_still_reads_the_same_is_pressed_at_the_press(monkeypatch
     page = _Table([el])
     page.url = "https://www.paypal.com/reports/accountStatements"
     request, _ = site.statement_request(page, site.Period(start="2031-08-01", end="2031-08-31"),
-                                        _view(READY))
-    request.trigger()
-    assert el.clicked == 1
+                                        _view(READY, page=page))
+    if reload:
+        page.load += 1
+        with pytest.raises(site.ReportsCutShort):
+            request.trigger()
+        assert el.clicked == 0
+    else:
+        request.trigger()
+        assert el.clicked == 1
 
 
 def test_an_icon_inside_a_next_control_need_not_say_next_but_may_not_be_forbidden():
@@ -1112,7 +1194,7 @@ def test_a_span_inside_a_submit_button_in_a_row_is_never_the_download_pressed(mo
     page = _Table([el])
     page.url = "https://www.paypal.com/reports/accountStatements"
     request, _ = site.statement_request(page, site.Period(start="2031-08-01", end="2031-08-31"),
-                                        _view(READY))
+                                        _view(READY, page=page))
     assert request is None
 
 
@@ -1639,10 +1721,15 @@ def test_a_reports_load_that_times_out_during_a_download_leaves_the_record_alone
     assert got.value.stayed and recorded == []
 
 
-@pytest.mark.parametrize("sign_in", [False, True], ids=["browser error page", "sign-in page"])
+@pytest.mark.parametrize("landed", ["chrome-error://chromewebdata/", "about:blank", site.BASE + "/signin"],
+                         ids=["browser error page", "blank tab", "sign-in page"])
 def test_a_failed_reports_load_is_reported_without_changing_the_statement_record(
-        tmp_path, monkeypatch, capsys, sign_in):
+        tmp_path, monkeypatch, capsys, landed):
+    sign_in = landed.endswith("/signin")
+
     class FailedLoad(_StaysPut):
+        url = "about:blank" if landed == "about:blank" else _StaysPut.url
+
         def goto(self, url, **kwargs):
             if sign_in:
                 self.url = site.BASE + "/signin"
@@ -1650,7 +1737,7 @@ def test_a_failed_reports_load_is_reported_without_changing_the_statement_record
             raise site.PlaywrightError("net::ERR_CONNECTION_REFUSED")
 
         def wait_for_timeout(self, ms):
-            self.url = "chrome-error://chromewebdata/"
+            self.url = landed
 
     page = FailedLoad()
     app = _app_for_download(tmp_path, monkeypatch)

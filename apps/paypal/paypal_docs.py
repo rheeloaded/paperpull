@@ -921,8 +921,7 @@ class App:
         """Use the list checked for downloads or a load still on its first
         page. After Discover paged through a list, open it for downloading."""
         view = self._reports
-        if view is not None and view.tab is page and (view.verified or view.forward == 0) \
-                and site.on_reports(page):
+        if view is not None and (view.verified or view.forward == 0) and view.on_load(page):
             return view
         self._reports = site.open_reports(page)
         return self._reports
@@ -988,6 +987,7 @@ class App:
         rivals = same_day or near
         request, why = site.statement_request(page, ref, view, rivals=rivals)
         if request is None:
+            view.require_load(page)
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
                          notes="Not pressed for, because %s" % why)
             self._write_row(doc, "Not pressed for", "Needs Manual Review")
@@ -1007,6 +1007,7 @@ class App:
             is_safe_url=site.is_safe_url, dl_dir=self._dl_dir, rivals=rivals,
             settle_ms=site.BUSINESS_SETTLE_MS, journal=self.journal, strict=False)
         if got.outcome in (delivery.NOTHING, delivery.NOT_A_PDF):
+            view.require_load(page)
             data = site.taken_from_the_page(page, out_path)
             if data:
                 got = delivery.place(data, out_path, expect=request.expect, rivals=rivals,
@@ -1576,7 +1577,9 @@ class App:
             info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
                                              "account": site.redact(b.account)}
                                             for b in found_docs[:40]]
-            docs = found_docs if found else monthly or []
+            docs = found_docs
+            if not found and isinstance(monthly, list):
+                docs = monthly
             if info[Fixed("reports_page_used")]:
                 docs = []
             info["rows_collected"] = len(docs)
