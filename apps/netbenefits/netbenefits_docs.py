@@ -878,7 +878,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -1020,7 +1021,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, path.name,
                                      self.config["max_path_length"])
             try:
-                path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    path, quarantine, self.config["max_path_length"])
                 path = quarantine
             except OSError:
                 pass
@@ -1042,7 +1044,8 @@ class App:
         and nothing held, when it cannot be moved there."""
         held = unique_path(self.paths.manual_review, out_path.name, self.config["max_path_length"])
         try:
-            out_path.replace(held)
+            held = receipt_pdf.move_to_review(
+                out_path, held, self.config["max_path_length"])
         except OSError:
             return False
         log.info("%s %s waits for a statement that places another plan: %s", doc.title, doc.date, why)

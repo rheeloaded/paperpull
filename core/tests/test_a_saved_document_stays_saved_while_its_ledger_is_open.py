@@ -741,7 +741,7 @@ def _made(tree) -> dict:
 # called on it.
 LEDGER_CALLS = {"append_rows", "rewrite", "_ensure_header"}
 WRITES = {"atomic_write_text", "atomic_write_json", "write_text", "write_bytes",
-          "open_to_write", "write_whole", "copy_whole", "backup_file"}
+          "open_to_write", "write_whole", "copy_whole", "backup_file", "move_to_review"}
 MOVES = {"shutil": {"move", "copy", "copy2", "copyfile"}, "os": {"replace", "rename"}}
 # The one write the core makes safe for a document saved and checked. An
 # append to a ledger waits for it and keeps what it cannot write (CsvFile).
