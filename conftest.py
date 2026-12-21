@@ -13,6 +13,7 @@ the run was given. It reads the apps folder only when one of those paths
 holds every app.
 """
 import os
+import sys
 
 import pytest
 
@@ -118,3 +119,19 @@ def pytest_sessionstart(session):
                 reached.append(suite)
     if len(reached) > 1:
         raise pytest.UsageError(refusal(reached))
+
+
+@pytest.fixture(autouse=True)
+def _no_owner_name_carries_over():
+    """Loading an account's config makes its owner's name private for the
+    rest of the process, as a run of one account wants. A suite loads many
+    configs, and a test after one would find its fixtures' names hidden, so
+    each test starts and ends with none. The core is looked up, not
+    imported, so a run that never loads it stays as it was."""
+    def clear():
+        redact = sys.modules.get("paperpull_core.redact")
+        if redact is not None:
+            redact.set_private_words([])
+    clear()
+    yield
+    clear()
