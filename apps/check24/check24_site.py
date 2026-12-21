@@ -29,10 +29,11 @@ What the recording does not show, and how each is handled:
   - The two-letter words and the 7-letter one. An address is told by its
     known words and its shape (ACTIVITIES_API_RE, CONTRACT_PATH_RE,
     DOCUMENT_PATH_RE), never by a guess at the missing one.
-  - Other products. The recording opened one contract, and only a page of
-    exactly that shape is opened, host, path and query (_refused_load). Any
-    other activity is passed over, counted by why and with the shape of its
-    address as counts, and the run ends as one whose list was not read whole.
+  - Other products. The recording opened one contract. A later failure file
+    shows two more forms for travel and energy links, both without a query.
+    Those pages are opened only at the address the activity gives. Other
+    forms are passed over and counted by why and by the shape of the address.
+    The run ends as one whose list was not read whole.
   - Whether the link in the list is the address the person's press opened. If
     it is another, the failure file shows its shape.
   - Whether a contract's page works without its query, which may name the
@@ -51,8 +52,8 @@ What the recording does not show, and how each is handled:
     one that was not read whole.
 
 How documents are told apart. A document is known by a hash of its
-contract's host and id and its own row's type, name, description and
-datetime_changed, never by its address, which may be another on each visit.
+contract's key and its own row's type, name, description and datetime_changed,
+never by its address, which may be another on each visit.
 A row is only ever taken from the answer the contract's page asked for at
 its own address, and its PDF only from that page's own host. Two rows of a
 contract that are the same in all four, or any two rows that give one
@@ -65,7 +66,7 @@ report a claim.
   form or confirms a dialog. Two kinds of page are opened, the activities and
   a contract's, each in a tab this run opened itself. Every page load of that
   tab, a redirect's next step too, is held until its address is found to be
-  one of the two, exactly as recorded, and no contract but the one asked for
+  of a known form, and no contract but the one asked for
   (_Guard). No word of an action may be in it either, as a second check. The
   guard below is what Record marks each control a person pressed against.
   What a page does inside itself is CHECK24's own traffic (SECURITY.md).
@@ -362,13 +363,19 @@ def open_activities(page) -> bool:
 # The one call the activities page's list comes from, on the page's own host.
 # The first part is a word of two letters in the recording, not known here.
 ACTIVITIES_API_RE = re.compile(r"/[A-Za-z]{2,20}/api/activities/?")
-# The only other page the run's tab may load, a contract's, held to what the
-# recording shows of it. Its host is one name of 9 letters under check24.de,
-# and its path a word of two letters and an id of 18 letters and digits, both
-# among them, with nothing after it.
+# The contract page in the recording. Its host is one name of 9 letters
+# under check24.de, and its path a word of two letters and an id of 18
+# letters and digits, both among them, with nothing after it.
 CONTRACT_HOST_RE = re.compile(r"[a-z]{9}\.check24\.de")
 CONTRACT_ID_RE = re.compile(r"(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[0-9A-Za-z]{18}")
 CONTRACT_PATH_RE = re.compile(r"/[A-Za-z]{2}/(" + CONTRACT_ID_RE.pattern + ")")
+# The travel link in the failure file keeps that host form and has its id
+# at the end of a deeper path. Energy links have two labels before check24.de
+# and eight digits between two path words. Neither form had a query.
+TRAVEL_PATH_RE = re.compile(r"/[A-Za-z]{2}/[A-Za-z]{7}/[A-Za-z]{4}/[A-Za-z]{7}/"
+                            + CONTRACT_ID_RE.pattern)
+ENERGY_HOST_RE = re.compile(r"[a-z0-9_-]{13}\.[a-z0-9_-]+\.check24\.de")
+ENERGY_PATH_RE = re.compile(r"/[A-Za-z]{5}/([0-9]{8})/[A-Za-z]{7}")
 # Its query has three names in the recording, one of 8 letters, one of 9 and
 # one of 6 before _holding_session_id, with a digit, nothing and a digit. The
 # page may not work without them, which the recording cannot tell, so they
@@ -545,8 +552,8 @@ def names_an_action(url: str) -> bool:
 
 def _refused_load(url: str, method: str = "GET", asked: str = "") -> str:
     """Why a page load is not let go, in this file's own words, or "". Only
-    two kinds of page are, the activities and a contract's, each of exactly
-    the recorded shape, and while the contract `asked` is opened no other
+    two kinds of page are, the activities and a contract's, each of a known
+    shape, and while the contract `asked` is opened no other
     contract's. Anything else is refused, whatever its words are."""
     if not is_safe_url(url):
         # CHECK24's sign-in may be on another site than check24.de.
@@ -560,6 +567,9 @@ def _refused_load(url: str, method: str = "GET", asked: str = "") -> str:
     contract = contract_of(url)
     if not contract or not _query_known(url) or "#" in url:
         return "sent_to_a_sign_in" if sign_in_address(url) else "another_address"
+    # Only an activity link can ask for one of the newer forms.
+    if not asked and not CONTRACT_PATH_RE.fullmatch(_path(url)):
+        return "another_address"
     if asked and _key_of(contract) != asked:
         return "another_contract"
     return ""
@@ -581,19 +591,31 @@ def _query_known(url: str) -> bool:
 def contract_of(url: str) -> str:
     """The contract a page address is of, as its host and path, or "" for an
     address that is not a contract's page."""
-    if not is_safe_url(url) or not CONTRACT_HOST_RE.fullmatch(_netloc(url)):
+    if not is_safe_url(url):
         return ""
-    return _netloc(url) + _path(url) if CONTRACT_PATH_RE.fullmatch(_path(url)) else ""
+    host, path = _netloc(url), _path(url)
+    recorded_host = CONTRACT_HOST_RE.fullmatch(host)
+    if recorded_host and CONTRACT_PATH_RE.fullmatch(path):
+        return host + path
+    if "?" in url or "#" in url or sign_in_address(url):
+        return ""
+    if ((recorded_host and TRAVEL_PATH_RE.fullmatch(path))
+            or (ENERGY_HOST_RE.fullmatch(host) and ENERGY_PATH_RE.fullmatch(path))):
+        return host + path
+    return ""
 
 
 def _id_of(contract: str) -> str:
-    return contract.rsplit("/", 1)[-1]
+    energy = ENERGY_PATH_RE.fullmatch(_path("https://" + contract))
+    return energy[1] if energy else contract.rsplit("/", 1)[-1]
 
 
 def _key_of(contract: str) -> str:
-    """What a contract is known by, its host and its own id, or "" for none.
-    The two letters before the id are the page's way there and no part."""
-    return contract.split("/", 1)[0] + "/" + _id_of(contract) if contract else ""
+    """The recorded form is known by its host and id. The travel and energy
+    forms keep the whole path since no other route to either is known."""
+    host, _, path = contract.partition("/")
+    recorded = CONTRACT_PATH_RE.fullmatch("/" + path)
+    return host + "/" + recorded[1] if recorded else contract
 
 
 def address_shape(url: str) -> dict:
@@ -603,7 +625,7 @@ def address_shape(url: str) -> dict:
     try:
         parts = urlsplit(url or "")
         host = (parts.hostname or "").split(".")
-        names = [name for name, _ in parse_qsl(parts.query, keep_blank_values=True)]
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
     except ValueError:
         return {"address_readable": False}
     path = [unquote(p) for p in parts.path.split("/") if p]
@@ -613,20 +635,27 @@ def address_shape(url: str) -> dict:
     # a failure file says which form a page lacks. A file keeps no number
     # below nought, and an entry of a list is counted from 1 for the same
     # reason. They are one record of their own, since a file keeps only the
-    # first 20 fields of a record and a skipped link's already has 16.
+    # first 20 fields of a record and a skipped link can reach that limit.
     forms = {"host_form": bool(CONTRACT_HOST_RE.fullmatch(parts.netloc.lower())),
              "path_form": bool(CONTRACT_PATH_RE.fullmatch(parts.path)),
              "query_form": _query_known(url),
              "id_at": next((i for i, p in enumerate(path, 1) if CONTRACT_ID_RE.fullmatch(p)), 0)}
     if found:
         forms.update(action_in=found[0], action_list=found[1], action_entry=found[2])
-    return {"on_site": is_safe_url(url), "host_labels": len(host),
-            "host_length": len(host[0]), "path_fields": len(path),
-            "path_length": [len(p) for p in path[:8]],
-            "path_holds": [_holds(p) for p in path[:8]],
-            "query_fields": len(names), "query_length": [len(n) for n in names[:8]],
-            "with_fragment": bool(parts.fragment), "names_an_action": found is not None,
-            "forms": forms}
+    shape = {"on_site": is_safe_url(url), "host_labels": len(host),
+             "host_length": len(host[0]), "path_fields": len(path),
+             "path_length": [len(p) for p in path[:8]],
+             "path_holds": [_holds(p) for p in path[:8]],
+             "query_fields": len(pairs), "query_length": [len(n) for n, _ in pairs[:8]],
+             "with_fragment": bool(parts.fragment), "names_an_action": found is not None,
+             "forms": forms}
+    if pairs and shape["on_site"] and not forms["query_form"] and not found:
+        # A refused query may hold the contract's id. Keep only the shape
+        # of its values in the same order as the lengths of the names.
+        values = [value for _, value in pairs[:8]]
+        shape["query_value_length"] = [len(value) for value in values]
+        shape["query_value_holds"] = [_holds(value) if value else "empty" for value in values]
+    return shape
 
 
 def _holds(part: str) -> str:
@@ -829,7 +858,7 @@ class _Tab:
         self.opened = False
         del self.guard.refused[:], self._asked[:], self._answers[:], self._finished[:]
         self.guard.asked = _key_of(contract_of(address))
-        why = _refused_load(address)
+        why = _refused_load(address, asked=self.guard.asked)
         if why:
             return why
         try:
@@ -987,7 +1016,8 @@ def _weigh_activities(tab: "_Tab", found: list) -> None:
     """Whether `found` is every activity there is, counted when it may not
     be. The page is looked at for a control that brings more of them, and
     every answer it had is weighed, not the one that was read alone."""
-    drawn = _drawn(tab, "^(?:%s)$" % CONTRACT_PATH_RE.pattern)
+    paths = "|".join(form.pattern for form in (CONTRACT_PATH_RE, TRAVEL_PATH_RE, ENERGY_PATH_RE))
+    drawn = _drawn(tab, "^(?:%s)$" % paths)
     if drawn in ("paging", "not_readable"):
         _count("activities", "with_a_paging_control" if drawn == "paging" else "page_not_readable")
         _count("not_whole", "activities")
@@ -1089,7 +1119,7 @@ def _account(activity: dict, contract: str) -> str:
     and the last four of its id, so two contracts of one product stay apart."""
     product = activity.get("product")
     label = _line(product.get("label"), 40) if isinstance(product, dict) else ""
-    return "%s %s" % (label or "Vertrag", contract.rsplit("/", 1)[-1][-4:].upper())
+    return "%s %s" % (label or "Vertrag", _id_of(contract)[-4:].upper())
 
 
 def _document_id(contract: str, row: dict) -> str:
@@ -1384,13 +1414,14 @@ def list_documents(page) -> List[dict]:
             if not link:
                 _note_skipped(tab, activity, "no_link")
                 continue
-            if link in links.values() or _key_of(contract_of(link)) in links:
+            asked = _key_of(contract_of(link))
+            if link in links.values() or asked in links:
                 _count("contracts", "seen_again")
                 continue
             if link in tried:
                 _note_skipped(tab, activity, tried[link], link)
                 continue
-            if halted and not _refused_load(link):
+            if halted and not _refused_load(link, asked=asked):
                 _note_skipped(tab, activity, "not_opened_after_code", link)
                 continue
             before = facts()        # put back for a contract already read
@@ -1411,7 +1442,7 @@ def list_documents(page) -> List[dict]:
                 _count("contracts_read_by_product", _product(activity))
                 if not rows:
                     _count("contracts", "without_documents")
-                ident = contract.rsplit("/", 1)[-1]
+                ident = _id_of(contract)
                 extra = [v for v in activity.values() if isinstance(v, dict)]
                 _count("contracts", "named_by_the_activity" if ident == activity.get("id") or any(
                     ident == e.get("orderId") for e in extra) else "not_named_by_the_activity")

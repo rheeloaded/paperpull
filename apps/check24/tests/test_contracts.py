@@ -20,6 +20,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from pypdf import PdfWriter
@@ -31,7 +33,7 @@ import storage  # noqa: F401  binds this provider's AppSpec
 import check24_docs as app_mod
 import check24_site as site
 from paperpull_core import browser as browser_launcher
-from paperpull_core import listing, tabs, testkit
+from paperpull_core import failure, listing, tabs, testkit
 from paperpull_core.run_reporting import ListNotRead
 from paperpull_core.urls import sign_in_address
 
@@ -1330,6 +1332,110 @@ def test_the_pilot_steps_name_columns_the_index_has():
 
 # -- what a failure file says of a link passed over (#290) ----------------------------------------
 
+def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monkeypatch):
+    """The activity and document answers are made up, with the reported link shapes."""
+    travel = "https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    energy = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/%08d/zzzzzzz"
+    contracts = [travel] + [energy % n for n in range(2, 6)]
+    insurance = ("https://zzz.check24.de/zzzzzzzzzz/zzz/zorvex-%05d"
+                 "?zzz=1&xxxx=1&yyyy=1&zzzzzzzzzzzz=change&zzzzzzzz=1&xxxxx=1")
+    activities = [activity(1, link=travel, key="travel", label="Reise")]
+    activities += [activity(n, link=energy % n, zzzData={"orderId": "%08d" % n})
+                   for n in range(2, 6)]
+    activities += [activity(n, link=insurance % n, key="insurance") for n in (6, 7)]
+    activities += [
+        activity(8, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz?zzzzzz=12345678&zzzzzzzzzzzz=q1",
+                 key="internet"),
+        activity(9, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz/zzzzzz?zzzzzzzzzz=1&zzzzzzzzzzzz=",
+                 key="internet")]
+    answers = {REAL_ACTIVITIES_URL: (
+        "https://kundenbereich.check24.de/zz/api/activities", {"activities": activities})}
+    for n, link in enumerate(contracts, 1):
+        answers[link] = (link + "/documents", {"success": True, "data": [document(n)]})
+
+    page = Mock()
+    session = page.context.new_cdp_session.return_value
+    session.send.return_value = {"frameTree": {"frame": {"id": "main"}}}
+    page.wait_for_function.return_value.json_value.return_value = "rows"
+    visited = []
+
+    def goto(url, **_):
+        if url != "about:blank":
+            paused = session.on.call_args.args[1]
+            paused({"requestId": "page", "frameId": "main", "request": {"url": url, "method": "GET"}})
+            if session.send.call_args.args[0] != "Fetch.continueRequest":
+                return
+            visited.append(url)
+            where, body = answers[url]
+            request = SimpleNamespace(method="GET", url=where)
+            response = SimpleNamespace(url=where, request=request, status=200,
+                                       headers={"content-type": "application/json"},
+                                       body=lambda: json.dumps(body).encode())
+            listeners = dict(call.args for call in page.on.call_args_list)
+            for event, value in (("request", request), ("response", response), ("requestfinished", request)):
+                listeners[event](value)
+        page.url = url
+
+    page.goto.side_effect = goto
+    monkeypatch.setattr(tabs, "is_own", lambda candidate: candidate is page)
+    rows = site.collect_documents(page)
+    assert visited == [REAL_ACTIVITIES_URL, *contracts]
+    assert len(rows) == len({row["document_id"] for row in rows}) == 5
+    assert {row["account"] for row in rows} == {
+        "Reise " + contract_id(1)[-4:].upper(), "Strom 0002", "Strom 0003", "Strom 0004", "Strom 0005"}
+    facts = site.facts()
+    assert facts["contracts"]["named_by_the_activity"] == 5
+    activity_paths = page.wait_for_function.call_args_list[0].kwargs["arg"]
+    assert all(re.fullmatch(activity_paths, site._path(link)) for link in contracts)
+    assert facts["skipped"] == {"names_an_action": 2, "another_address": 2}
+    refused, _, internet = facts["each_skipped"]
+    assert refused["times"] == 2
+    assert refused["forms"]["action_in"] == "query value"
+    assert refused["forms"]["action_list"] == "whole words" and refused["forms"]["action_entry"] == 5
+    assert internet["query_value_holds"] == ["numbers", "empty"]
+    assert not site.list_is_whole()
+
+
+def test_a_new_contract_shape_is_only_opened_for_the_contract_requested():
+    page = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/12345678/zzzzzzz"
+    asked = site._key_of(site.contract_of(page))
+    assert asked and site._refused_load(page, asked=asked) == ""
+    assert site._refused_load(page) == "another_address"
+    for link in (page.replace(".zzzz.", ".yyyy."), page.replace("12345678", "12345679"),
+                 page.replace("/zzzzzzz", "/yyyyyyy")):
+        assert site._refused_load(link, asked=asked) == "another_contract"
+    for link in (page.replace(".de/", ".com/"), page.replace(".de/", ".de.other.test/"),
+                 page.replace(".de/", ".de:8443/"), "http" + page[5:]):
+        assert site._refused_load(link, asked=asked) == "left_check24"
+    assert site._refused_load(page.replace("/zzzzz/", "/login/"), asked=asked) == "sent_to_a_sign_in"
+    assert site._refused_load(page, "POST", asked) == "not_a_plain_load"
+    assert site._refused_load(page + "?zzzzzz=change", asked=asked) == "names_an_action"
+    for suffix in ("?zzzzzzzz=1", "#zzzz", "/documents"):
+        assert site._refused_load(page + suffix, asked=asked) == "another_address"
+
+
+def test_a_failure_file_tells_the_missing_query_value_shapes(tmp_path):
+    class Tab:
+        opened = False
+
+    site.reset()
+    try:
+        link = "https://zzzzzzzz.check24.de/zorvexquilled?vexorb=34700182&quillzorvexx=zx47"
+        site._note_skipped(Tab(), activity(1, key="internet"), "another_address", link)
+        path = failure.write_failure(str(tmp_path), "all", "read every contract",
+                                     "some were passed over", provider="CHECK24",
+                                     extra=site.facts(), say=lambda *a: None)
+        text = Path(path).read_text(encoding="utf-8")
+        (note,) = json.loads(text)["extra"]["each_skipped"]
+        assert note["query_length"] == [6, 12]
+        assert note["query_value_length"] == [8, 4]
+        assert note["query_value_holds"] == ["numbers", "both"]
+        for private in ("zorvexquilled", "vexorb", "34700182", "quillzorvexx", "zx47"):
+            assert private not in text
+    finally:
+        site.reset()
+
+
 def test_a_link_of_a_deeper_path_says_which_form_it_lacks():
     """The shapes a tester's failure file showed, made up again: a host of
     the recorded kind with a longer path, a host of another length, and a
@@ -1399,7 +1505,6 @@ def test_links_of_one_shape_with_different_action_words_are_one_entry_and_a_late
     app's lists must not fill every entry of the failure file. They are one,
     with the others counted, and a later skip for another reason has its own."""
     import glob
-    from paperpull_core import failure
     site.reset()
 
     class Tab:
