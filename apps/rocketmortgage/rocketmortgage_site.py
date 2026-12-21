@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import List, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -108,7 +108,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"\bsend\b|\bdeposit|withdraw|\brefund|\breschedule|"
     # Loan actions
     r"\brefinanc|\bquote|\bforbearance\b|\bloss\s+mitigation\b|\bmodif|"
-    r"\brequest|\bupload|\bsign\b|\be-?sign|\bpaperless|\bapprov|\baccept|\bagree|\bconsent|\backnowledg|\bconfirm|"
+    r"\brequest|\bupload|\bsign\b|\be-?sign|\bpaperless|\bapprov|\baccept|\bagree|\bconsent|\backnowledg|\bconfirm|\border|\breorder|\bmail\b|"
     # The account and the person's own data, and every way to change something
     r"\block\b|\bunlock|\bfreeze|\bunfreeze|\breplac|\bactivat|\bpin\b|\blost\b|\bstolen\b|"
     r"\bfraud\b|\bdispute|\balerts?\b|"
@@ -169,7 +169,9 @@ def looks_signed_out(page) -> bool:
         if not is_safe_url(url):
             return True
         parts = urlsplit(url)
-        routes = (parts.path.lower(), parts.fragment.partition("?")[0].lower())
+        # Read as the browser would, so "%2D" is the hyphen it stands for.
+        routes = tuple(unquote(unquote(r)).lower() for r in
+                       (parts.path, parts.fragment.partition("?")[0]))
         if any(m in route for route in routes for m in LOGIN_URL_MARKERS):
             return True
         # A route may name its step without a leading slash, as "#oauth".

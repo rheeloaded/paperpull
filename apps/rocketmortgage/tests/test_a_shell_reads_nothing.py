@@ -524,7 +524,9 @@ def test_sign_in_and_challenge_checks_read_nothing_off_site():
                                  "https://www.rocket.com/#/oauth2?x=1",
                                  "https://www.rocket.com/#authorize",
                                  "https://www.rocket.com/#sign-in",
-                                 "https://www.rocket.com/#log-in?next=x"])
+                                 "https://www.rocket.com/#log-in?next=x",
+                                 "https://www.rocket.com/#sign%2Din",
+                                 "https://www.rocket.com/%6Fauth/start"])
 def test_an_authorization_page_is_signed_out(url):
     """Rocket asks for consent on an authorization page, which can show a
     Sign out control beside it. Record never starts there."""
@@ -533,6 +535,7 @@ def test_an_authorization_page_is_signed_out(url):
 
 @pytest.mark.parametrize("name", ["Approve documents", "Accept documents",
                                   "Agree to statements", "Consent to documents",
-                                  "Acknowledge receipt of documents", "Confirm statements"])
+                                  "Acknowledge receipt of documents", "Confirm statements",
+                                  "Order statements", "Mail documents"])
 def test_a_control_that_approves_is_never_safe(name):
     assert not site.is_safe_control(name)
