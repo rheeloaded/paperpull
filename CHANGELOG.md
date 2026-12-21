@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **PayPal no longer skips the later of two reports with the same dates
+  (#384).** A report made before its period ended can hold less than one made
+  after, and both carry the same dates. When two ready reports share their
+  dates and one may have been made before the period ended, the run now stops
+  before downloading and asks you to save each of them manually from PayPal's
+  statements page, keeping any copy you already saved. Copies made after the
+  period ended are still saved once, as before.
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a
