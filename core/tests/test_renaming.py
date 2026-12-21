@@ -74,6 +74,42 @@ def test_a_row_too_thin_to_name_does_not_stop_the_rest(tmp_path):
     assert not changes[1].renaming and "could not work out a name" in changes[1].reason
 
 
+def test_planning_reads_each_folders_names_once(tmp_path, monkeypatch):
+    folder = str(tmp_path)
+    rows = [row(tmp_path, f"old-{i}.pdf", want=f"new-{i}.pdf") for i in range(200)]
+    missing = [{PATH: str(tmp_path / r["want"]), "want": r["want"]} for r in rows]
+    same_file = renaming._same_file
+    iterdir = Path.iterdir
+    folder_reads = []
+    directory_reads = []
+
+    def counted(raw):
+        if raw == folder:
+            folder_reads.append(raw)
+        return same_file(raw)
+
+    def listed(path):
+        if path == tmp_path:
+            directory_reads.append(path)
+        return iterdir(path)
+
+    monkeypatch.setattr(renaming, "_same_file", counted)
+    monkeypatch.setattr(Path, "iterdir", listed)
+    changes = renaming.plan(rows + missing, lambda r: r["want"], folders=[tmp_path])
+    assert [c.new_name for c in changes if c.renaming] == [
+        f"new-{i} (2).pdf" for i in range(len(rows))]
+    assert len(directory_reads) == 1
+    assert len(folder_reads) == 1
+
+
+def test_a_rename_reserves_a_recorded_name_in_another_unicode_form(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    other = row(tmp_path, "Other.pdf", want="CAFE\u0301.pdf")
+    missing = {PATH: str(tmp_path / "Café.pdf"), "want": "Café.pdf"}
+    [change, _] = renaming.plan([other, missing], lambda r: r["want"], folders=[tmp_path])
+    assert change.new_name == "CAFE\u0301 (2).pdf"
+
+
 # -- doing it ----------------------------------------------------------------
 
 def test_the_file_is_renamed_and_nothing_else_moves(tmp_path):

@@ -1,6 +1,7 @@
 """A missing PDF still has a name in the index or run state."""
 import csv
 import importlib.util
+import io
 import sys
 from pathlib import Path
 
@@ -58,8 +59,8 @@ def test_a_second_sonic_bill_cannot_take_a_deleted_bills_name(
         assert Path(app.progress.get(first.key)["pdf_path"]) != missing
         assert not missing.exists()
         older, newer = app.index_csv.read_all()
-        assert older["Document Key"] == ""
-        assert newer["Document Key"] == storage.document_digest(first.key)
+        assert "Document Key" not in older
+        assert "Document Key" not in newer
         return
 
     app.process([second])
@@ -99,3 +100,76 @@ def test_rename_keeps_a_missing_amazon_invoices_name_for_its_order(tmp_path, mon
     assert asked == [amazon.LINKS[1]]
     assert restored.stats["new_files"] == [str(missing)]
     assert missing.read_bytes() == amazon.BODIES[amazon.LINKS[1]]
+
+
+@pytest.mark.parametrize("change", ["column", "extra-fields", "torn-line", "held-for-replace"])
+def test_sonic_appends_to_an_existing_index_without_replacing_it(tmp_path, monkeypatch, change):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    index = app.index_csv
+    columns = [name for name in index.columns if name != "Document Key"]
+    if change == "column":
+        columns.insert(1, "My Note")
+    row = {"Document Summary": "First bill", "My Note": "Paid by check"}
+    with index.path.open("w", encoding="utf-8-sig", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(columns)
+        values = [row.get(name, "") for name in columns]
+        if change == "extra-fields":
+            values += ["extra", "fields"]
+        writer.writerow(values)
+    if change == "torn-line":
+        with index.path.open("ab") as file:
+            file.write(b"Partial,")
+    if change == "held-for-replace":
+        def refuse(*args, **kwargs):
+            raise PermissionError()
+
+        monkeypatch.setattr(index, "_replace_rows", refuse)
+
+    before = index.path.read_bytes()
+    index.append_rows([{"Document Summary": "Second bill"}])
+
+    appended = io.StringIO(newline="")
+    csv.writer(appended).writerow(
+        ["Second bill" if name == "Document Summary" else "" for name in columns])
+    separator = b"\r\n" if change == "torn-line" else b""
+    assert index.path.read_bytes() == before + separator + appended.getvalue().encode()
+    assert not index.waiting_path.exists()
+
+
+def test_downloads_read_the_index_once_and_reserve_new_rows_and_progress(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    old = folder / "Old.pdf"
+    app.index_csv.append_rows([{"PDF Full Path": str(old)}])
+    read = app.index_csv._rows_for_names
+    reads = []
+
+    def counted():
+        reads.append(1)
+        return read()
+
+    monkeypatch.setattr(app.index_csv, "_rows_for_names", counted)
+    assert storage.unique_path(folder, old.name).name == "Old (2).pdf"
+
+    indexed = folder / "New index row.pdf"
+    app.index_csv.append_rows([{"PDF Full Path": str(indexed)}])
+    progress = folder / "New progress record.pdf"
+    app.progress.update("another bill", {"pdf_path": str(progress)})
+    assert storage.unique_path(folder, indexed.name).name == "New index row (2).pdf"
+    assert storage.unique_path(folder, progress.name).name == "New progress record (2).pdf"
+    app.progress.update("another bill", {"pdf_path": str(folder / "Moved.pdf")})
+    assert storage.unique_path(folder, progress.name) == progress
+    assert storage.unique_path(folder, "Moved.pdf").name == "Moved (2).pdf"
+    assert len(reads) == 1
+
+
+def test_download_reserves_a_recorded_name_in_another_unicode_form(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    app.index_csv.append_rows([{"PDF Full Path": str(folder / "Café.pdf")}])
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert storage.unique_path(folder, "CAFE\u0301.pdf").name == "CAFE\u0301 (2).pdf"

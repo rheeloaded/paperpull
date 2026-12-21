@@ -11,7 +11,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- Downloads and Rename keep a deleted file's name reserved for its original document.
+- Downloads and Rename keep deleted files' names reserved. Downloads also
+  preserve existing index columns.
 
 ## [0.81.0] - 2026-12-20
 

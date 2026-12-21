@@ -17,9 +17,10 @@ import sys
 import shutil
 import tempfile
 import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path, PurePath
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 from weakref import WeakValueDictionary
 
 from . import shared_folder
@@ -1333,6 +1334,7 @@ class Paths:
             setattr(self, csv_spec.attr, self.root / name)
         self.progress_json = self.root / "progress.json"
         self._progress = None
+        self._name_claims = None
         # The key a download chose its path for, for the index row it writes.
         self._selected_names = {}
         _PATHS[_folder_key(self.root)] = self
@@ -1341,21 +1343,23 @@ class Paths:
         self.last_listing = self.root / "last-listing.json"
         self.run_summary = self.root / "run-summary.txt"
 
-    def _recorded_names(self, folder: Path, owner: str) -> set:
+    def _recorded_names(self, folder: Path, owner: str):
         from .renaming import recorded_names
 
-        rows = []
-        try:
-            for csv_spec in self._spec.csv_files:
-                if "PDF Full Path" not in csv_spec.columns:
-                    continue
-                ledger = _LEDGERS.get(_held_key(getattr(self, csv_spec.attr)))
-                if ledger is not None:
-                    rows.extend(ledger._rows_for_names())
-            records = self._progress.data if self._progress is not None else {}
-            return recorded_names(rows, records, folder=folder)(folder, owner)
-        except (OSError, ValueError, csv.Error):
-            raise OSError("Could not read the recorded document names.") from None
+        if self._name_claims is None:
+            rows = []
+            try:
+                for csv_spec in self._spec.csv_files:
+                    if "PDF Full Path" not in csv_spec.columns:
+                        continue
+                    ledger = _LEDGERS.get(_held_key(getattr(self, csv_spec.attr)))
+                    if ledger is not None:
+                        rows.extend(ledger._rows_for_names())
+                records = self._progress.data if self._progress is not None else {}
+                self._name_claims = recorded_names(rows, records)
+            except (OSError, ValueError, csv.Error):
+                raise OSError("Could not read the recorded document names.") from None
+        return self._name_claims.in_folder(folder, owner)
 
     def documents_for(self, account: Optional[str] = None) -> Path:
         """The documents folder for `account` (#201), or the general
@@ -2199,9 +2203,20 @@ def title_case(text: str) -> str:
     return " ".join(out)
 
 
+def _collision_name(name: str) -> str:
+    """A spelling for comparing names that a download tells apart."""
+    folded = name.casefold() if os.name == "nt" or sys.platform == "darwin" else name.lower()
+    return unicodedata.normalize("NFC", folded)
+
+
+def _names_on_disk(folder: Path) -> set:
+    return {_collision_name(p.name) for p in folder.iterdir()} if folder.exists() else set()
+
+
 def unique_path(directory: Path, filename: str, max_path_length: int = 240,
                 distinguisher: str = "", ignoring="",
-                held: Optional[Iterable[str]] = None, make: bool = True) -> Path:
+                held: Optional[Iterable[str] | Callable[[str], bool]] = None,
+                make: bool = True) -> Path:
     """Return a path in *directory* that does not collide with any existing
     file, case-insensitively. Never returns a path to an existing file.
 
@@ -2224,8 +2239,8 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
     (#49, and the same complaint on #43).
 
     A download also keeps names the index or progress gives to another
-    document. Rename passes `held` with recorded names and the names it has
-    already planned for other files.
+    document. Rename can supply names in `held` or pass a function that
+    checks a candidate's comparison spelling against the recorded names.
 
     `ignoring` is the file being renamed, as a path, which does not stand
     in its own way in the folder it is in. Given as a name alone it is a
@@ -2235,7 +2250,7 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
     directory = filing_folder(base, filename, max_path_length)
     if make and directory != base and not _make_folder(directory):
         directory = base
-    existing = {p.name.lower() for p in directory.iterdir()} if directory.exists() else set()
+    existing = _names_on_disk(directory)
     # A file being renamed does not stand in its own way. Rename asks where a
     # file belongs while it is still there, and without this a file already
     # told apart by its order number was pushed on to " (2)".
@@ -2243,16 +2258,21 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
         own = ignoring.name if _one_folder(ignoring.parent, directory) else ""
     else:
         own = ignoring if directory == base else ""
-    existing.discard((own or "").lower())
+    existing.discard(_collision_name(own or ""))
     paths = _paths_for(base) if held is None else None
+    is_held = held if callable(held) else None
     owner = getattr(filename, "document_key", "")
     if paths is not None:
         if not owner and isinstance(ignoring, PurePath):
             owner = paths._selected_names.get(_folder_key(ignoring), "")
-        existing.update(paths._recorded_names(directory, owner))
-    elif held is not None:
-        existing.update(name.lower() for name in held)
-    path = directory / _free_name(directory, filename, max_path_length, existing, distinguisher)
+        is_held = paths._recorded_names(directory, owner)
+    elif held is not None and not callable(held):
+        existing.update(_collision_name(name) for name in held)
+
+    def taken(name):
+        return name in existing or (is_held is not None and is_held(name))
+
+    path = directory / _free_name(directory, filename, max_path_length, taken, distinguisher)
     if paths is not None:
         if owner:
             paths._selected_names[_folder_key(path)] = owner
@@ -2331,13 +2351,13 @@ def fitted_name(directory: Path, filename: str, max_path_length: int = 240) -> s
     to rename. Raises ValueError, as unique_path does, for a folder too
     deep to file into."""
     where = filing_folder(Path(directory), filename, max_path_length)
-    return _free_name(where, filename, max_path_length, set(), "")
+    return _free_name(where, filename, max_path_length, lambda name: False, "")
 
 
 def _free_name(directory: Path, filename: str, max_path_length: int,
-               existing: set, distinguisher: str) -> str:
-    """The name unique_path gives *filename* in *directory*, where `existing`
-    is every name held there, in lower case.
+               taken: Callable[[str], bool], distinguisher: str) -> str:
+    """The name unique_path gives *filename* in *directory*. `taken` checks
+    whether a name's comparison spelling is held there.
 
     It fits two limits. The room the path leaves under max_path_length,
     measured as the system measures it (path_length), takes off the end of
@@ -2394,14 +2414,14 @@ def _free_name(directory: Path, filename: str, max_path_length: int,
     raw_token = str(distinguisher or "").strip()
     token = sanitize_component(raw_token).strip(" .") if raw_token else ""
     told = ""
-    if candidate.lower() in existing and token and token.lower() not in stem.lower():
+    if taken(_collision_name(candidate)) and token and token.lower() not in stem.lower():
         candidate = named(" " + token)
-        if candidate.lower() not in existing:
+        if not taken(_collision_name(candidate)):
             return candidate
         told = " " + token
 
     n = 1
-    while candidate.lower() in existing:
+    while taken(_collision_name(candidate)):
         n += 1
         candidate = named(told, " (%d)" % n)
     return candidate
@@ -2642,8 +2662,10 @@ class CsvFile:
         paths = _PATHS.get(_folder_key(self.path.parent))
         self._document_index = (paths is not None and self.path == getattr(
             paths, "document_index_csv", None) and "PDF Full Path" in columns)
-        if self._document_index and DOCUMENT_KEY_COLUMN not in columns:
-            self.columns = [*columns, DOCUMENT_KEY_COLUMN]
+        self._index_columns = ([*columns, DOCUMENT_KEY_COLUMN]
+                               if self._document_index and DOCUMENT_KEY_COLUMN not in columns
+                               else None)
+        self._index_header = None
         self.backups_dir = backups_dir
         # A file that holds each row once. A document app's index gets a row
         # for each outcome, and an outcome that is tried again on the next
@@ -2667,26 +2689,35 @@ class CsvFile:
         return self.path.with_name(self.path.stem + WAITING_ENDING)
 
     def _stored(self, row: dict) -> dict:
-        return {c: store_value(row.get(c, "")) for c in self.columns}
+        return {c: store_value(row.get(c, "")) for c in self._append_columns()}
 
     def _as_read(self, stored: dict) -> tuple:
         """A stored row as read_stored gives it back from the file, the way
         _held reads the rows already there."""
-        return tuple(read_stored(stored.get(c, "")) or "" for c in self.columns)
+        return tuple(read_stored(stored.get(c, "")) or "" for c in
+                     (self._index_columns or self.columns))
 
     def _ensure_header(self) -> None:
         if not self.path.exists() or self.path.stat().st_size == 0:
+            columns = self._index_columns or self.columns
             with shared_folder.open_to_write(self.path, "w", encoding="utf-8-sig", newline="") as f:
-                csv.DictWriter(f, fieldnames=self.columns, quoting=csv.QUOTE_MINIMAL).writeheader()
+                csv.DictWriter(f, fieldnames=columns, quoting=csv.QUOTE_MINIMAL).writeheader()
+            self._index_header = columns
 
-    def _add_document_key_column(self, tries: int) -> None:
-        with shared_folder.open_to_read(self.path, "r", encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f)
-            if DOCUMENT_KEY_COLUMN in (reader.fieldnames or ()):
-                return
-            rows = [read_stored_row(row) for row in reader]
-        # The older rows have no recorded owner. Their keys stay empty.
-        self._replace_rows(rows, tries=tries)
+    def _append_columns(self) -> List[str]:
+        """An existing document index keeps the header it has. Only a new
+        one gets a document key column."""
+        if not self._document_index:
+            return self.columns
+        if self._index_header is None:
+            try:
+                with shared_folder.open_to_read(self.path, "rb") as raw:
+                    with io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace",
+                                          newline="") as f:
+                        self._index_header = next(csv.reader(f), None)
+            except (OSError, csv.Error):
+                pass
+        return self._index_header or self.columns
 
     def _held(self) -> Optional[set]:
         """Every row the file holds, as read_stored gives it back, by this
@@ -2699,9 +2730,10 @@ class CsvFile:
         written, with the files that run saved counted as failed."""
         if not self.path.exists():
             return set()
+        columns = self._index_columns or self.columns
         try:
             with shared_folder.open_to_read(self.path, "r", encoding="utf-8-sig", newline="") as f:
-                return {tuple(r.get(c) or "" for c in self.columns)
+                return {tuple(r.get(c) or "" for c in columns)
                         for r in (read_stored_row(row) for row in csv.DictReader(f))}
         except (OSError, UnicodeError, csv.Error):
             return None
@@ -2712,15 +2744,14 @@ class CsvFile:
         and the rows it will not take are kept beside it, said, and written
         in later (the class's own words)."""
         rows = list(rows)
-        if self._document_index:
-            paths = _PATHS.get(_folder_key(self.path.parent))
-            if paths is not None:
-                for i, row in enumerate(rows):
-                    raw = row.get("PDF Full Path")
-                    if raw and not row.get(DOCUMENT_KEY_COLUMN):
-                        owner = paths._selected_names.get(_folder_key(raw))
-                        if owner:
-                            rows[i] = {**row, DOCUMENT_KEY_COLUMN: owner}
+        paths = self._name_paths()
+        if self._document_index and paths is not None:
+            for i, row in enumerate(rows):
+                raw = row.get("PDF Full Path")
+                if raw and not row.get(DOCUMENT_KEY_COLUMN):
+                    owner = paths._selected_names.get(_folder_key(raw))
+                    if owner:
+                        rows[i] = {**row, DOCUMENT_KEY_COLUMN: owner}
         kept = self._kept()
         entries = self._not_written(kept) if kept else []
         key = _held_key(self.path)
@@ -2728,6 +2759,7 @@ class CsvFile:
         began = None
         try:
             self._write_in(entries, rows, _LOCKED_TRIES if first else 1)
+            self._remember_rows(paths, rows)
             return
         except _BrokeOff as e:
             refused, began = e.error, e.began
@@ -2740,8 +2772,9 @@ class CsvFile:
             have = (self._held() or set()) | {self._as_read(e["row"]) for e in entries}
             fresh = []
             for stored in new:
-                if self._as_read(stored) not in have:
-                    have.add(self._as_read(stored))
+                value = self._as_read(stored)
+                if value not in have:
+                    have.add(value)
                     fresh.append(stored)
             new = fresh
         if not new:
@@ -2753,7 +2786,18 @@ class CsvFile:
             # Neither written nor kept, which only a folder that takes no
             # file at all does, and then nothing is saved anyway.
             raise refused
+        self._remember_rows(paths, [read_stored_row(row) for row in new])
         self._said_kept(new, refused, first)
+
+    def _name_paths(self):
+        if "PDF Full Path" in self.columns:
+            return _PATHS.get(_folder_key(self.path.parent))
+        return None
+
+    def _remember_rows(self, paths, rows) -> None:
+        if paths is not None and paths._name_claims is not None:
+            for row in rows:
+                paths._name_claims.add_row(read_stored_row(self._stored(row)))
 
     def _open_to_append(self, tries: int):
         """The file opened to append to, tried `tries` times _LOCKED_PAUSE_S
@@ -2781,8 +2825,7 @@ class CsvFile:
         opened, and then nothing of it was written. _BrokeOff when the write
         failed after the file opened, with where it began."""
         self._ensure_header()
-        if self._document_index:
-            self._add_document_key_column(tries)
+        columns = self._append_columns()
         held = self._held() if self.once else None
         cut = self._ends_mid_line()
         f = self._open_to_append(tries)
@@ -2806,9 +2849,9 @@ class CsvFile:
                         self._keep(entries, writing_from=began)
                     except OSError:
                         pass
-                w = csv.DictWriter(f, fieldnames=self.columns, extrasaction="ignore",
+                w = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore",
                                    quoting=csv.QUOTE_MINIMAL)
-                new = [{c: store_value(row.get(c, "")) for c in self.columns} for row in rows]
+                new = [{c: store_value(row.get(c, "")) for c in columns} for row in rows]
                 for stored in [e["row"] for e in entries] + new:
                     if held is not None:
                         written = self._as_read(stored)
@@ -2928,6 +2971,7 @@ class CsvFile:
         if not entries or at is None:
             return entries
         import io
+        columns = self._append_columns()
         done = 0
         try:
             with shared_folder.open_to_read(self.path, "rb") as f:
@@ -2938,7 +2982,7 @@ class CsvFile:
             for line, entry in zip(csv.reader(io.StringIO(tail.decode("utf-8", "replace"),
                                                           newline="")), entries):
                 if [read_stored(v) for v in line] != [read_stored(entry["row"].get(c, ""))
-                                                      for c in self.columns]:
+                                                      for c in columns]:
                     break
                 done += 1
         except (OSError, UnicodeError, csv.Error):
@@ -2984,8 +3028,11 @@ class CsvFile:
         if self.path.exists():
             with shared_folder.open_to_read(self.path, "r", encoding="utf-8-sig",
                                             newline="") as f:
-                rows = [read_stored_row(r) for r in csv.DictReader(f)]
-        return rows + [{c: read_stored(e["row"].get(c, "")) for c in self.columns}
+                reader = csv.DictReader(f)
+                if self._document_index:
+                    self._index_header = reader.fieldnames
+                rows = [read_stored_row(r) for r in reader]
+        return rows + [{c: read_stored(e["row"].get(c, "")) for c in self._append_columns()}
                        for e in waiting]
 
     def rewrite(self, rows: List[dict], backup: bool = True) -> None:
@@ -3009,6 +3056,9 @@ class CsvFile:
             still = {e["id"] for e in self._not_written(kept)}
             already = {e["id"] for e in kept["rows"] if e["id"] not in still}
         self._replace_rows(rows)
+        paths = self._name_paths()
+        if paths is not None:
+            paths._name_claims = None
         read, self._read_waiting = self._read_waiting, set()
         if not kept or not kept["rows"]:
             return
@@ -3025,14 +3075,17 @@ class CsvFile:
             return
         self._write_waiting()
 
-    def _replace_rows(self, rows: List[dict], *, tries: Optional[int] = None) -> None:
+    def _replace_rows(self, rows: List[dict]) -> None:
+        columns = self._index_columns or self.columns
+        if self._document_index and self.path.exists():
+            columns = self._append_columns()
         buf = io.StringIO()
-        w = csv.DictWriter(buf, fieldnames=self.columns, quoting=csv.QUOTE_MINIMAL)
+        w = csv.DictWriter(buf, fieldnames=columns, quoting=csv.QUOTE_MINIMAL)
         w.writeheader()
         for row in rows:
-            w.writerow({c: store_value(row.get(c, "")) for c in self.columns})
-        how = {} if tries is None else {"tries": tries}
-        atomic_write_text(self.path, "\ufeff" + buf.getvalue(), **how)
+            w.writerow({c: store_value(row.get(c, "")) for c in columns})
+        atomic_write_text(self.path, "\ufeff" + buf.getvalue())
+        self._index_header = columns
 
 
 def rows_left_waiting() -> list:
@@ -3100,6 +3153,7 @@ class JsonStore:
         paths = _PATHS.get(_folder_key(self.path.parent))
         if paths is not None and self.path == paths.progress_json:
             paths._progress = self
+            paths._name_claims = None
         self.backups_dir = backups_dir
         self.data: Dict[str, dict] = {}
         self._loaded = False
@@ -3131,6 +3185,10 @@ class JsonStore:
     def _canonical(self) -> str:
         return json.dumps(self.data, sort_keys=True, ensure_ascii=False, default=str)
 
+    def _name_paths(self):
+        paths = _PATHS.get(_folder_key(self.path.parent))
+        return paths if paths is not None and paths._progress is self else None
+
     def load(self) -> Dict[str, dict]:
         if self.path.exists():
             broken = False
@@ -3157,6 +3215,9 @@ class JsonStore:
                 recovered = self._recover_from_backup()
                 self.data = recovered if recovered is not None else {}
         self._loaded = True
+        paths = self._name_paths()
+        if paths is not None:
+            paths._name_claims = None
         return self.data
 
     def _recover_from_backup(self) -> Optional[Dict[str, dict]]:
@@ -3192,6 +3253,10 @@ class JsonStore:
         after it. A file this run already waited for and could not write, as
         when Rename's check finds progress.json held and stops, is tried once
         more and not waited for again."""
+        # Some callers change the records directly before asking for a save.
+        paths = self._name_paths()
+        if paths is not None:
+            paths._name_claims = None
         if backup and self.backups_dir is not None:
             backup_file(self.path, self.backups_dir)
         if not leaving:
@@ -3242,8 +3307,14 @@ class JsonStore:
         existing.update(whole_json(record))
         existing["updated_at"] = datetime.now().isoformat(timespec="seconds")
         self.data[key] = existing
+        paths = self._name_paths()
+        claims = paths._name_claims if paths is not None else None
         if save:
             self.save()
+        if claims is not None:
+            # Only this record changed, so the rest of the cache still holds.
+            claims.set_record(key, existing)
+            paths._name_claims = claims
 
 
 def now_iso() -> str:
