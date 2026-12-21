@@ -641,49 +641,73 @@ def test_a_monthly_list_that_cannot_be_read_stops_discover_with_a_failure_file(
 
 # -- the download path checks the list is whole -------------------------------
 
-class _Reopened:
-    """Stands in for the reports list the download path reopens. Each load
-    answers `loads` in turn (a list of (reports, more))."""
-
-    def __init__(self, monkeypatch, loads, pages_forward=False):
-        self.opened = 0
-        self.loads = list(loads)
-        self.paged = pages_forward
-        monkeypatch.setattr(site, "open_reports", self.open)
-        monkeypatch.setattr(site, "more_reports", self.more)
-
-    def open(self, page, wait_ms=None):
-        self.opened += 1
-        rows, more = self.loads[min(self.opened - 1, len(self.loads) - 1)]
-        return _view(*rows, more=more)
-
-    def more(self, page, view):
-        if not self.paged:
-            return False
-        view.take([(200, [{"reports": [PENDING], "hasMore": False}])])
-        return True
-
-
 def _app_for_download(tmp_path, monkeypatch):
     return _app(tmp_path, monkeypatch, [])
+
+
+def test_a_second_page_that_fails_on_the_download_load_leaves_the_record_and_file(
+        tmp_path, monkeypatch, capsys):
+    page = _Footer()
+    app = _app_for_download(tmp_path, monkeypatch)
+    app.args.redownload = True
+    raw, = site.listing_of(_view(READY))
+    app._record_rawdoc(raw, site.REPORTS_PAGE)
+    doc, = app._select()
+    saved = app.paths.folder_for(doc.category) / "Saved statement.pdf"
+    saved.write_bytes(b"%PDF- saved copy")
+    doc.pdf_path, doc.pdf_filename = str(saved), saved.name
+    app._record(doc, paypal_docs.State.COMPLETED)
+    paths = app.paths.discovery_json, app.paths.progress_json, saved
+    before = [p.read_bytes() for p in paths]
+    loads = []
+
+    def open_(tab):
+        view = _view(READY, more=True)
+        view.tab = tab
+        loads.append(view)
+        return view
+
+    def more(tab, view):
+        view.forward += 1
+        if len(loads) % 2 == 0:
+            return view.take([(500, None)]) > 0
+        return view.take([(200, [{"reports": [PENDING], "hasMore": False}])]) > 0
+
+    monkeypatch.setattr(site, "open_reports", open_)
+    monkeypatch.setattr(site, "more_reports", more)
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    monkeypatch.setattr(app, "check_session", lambda tab: None)
+    monkeypatch.setattr(site, "statement_request", lambda *a, **k: pytest.fail("reached download"))
+    app._reports = open_(page)
+    assert site.read_through(page, app._reports)
+
+    with pytest.raises(SystemExit):
+        app.process([doc])
+
+    assert "could not page" in capsys.readouterr().out
+    assert len(loads) == 2 and loads[-1].unread == 1
+    assert [p.read_bytes() for p in paths] == before
+    assert set(app.paths.folder_for(doc.category).glob("*.pdf")) == {saved}
 
 
 @pytest.mark.parametrize("on_first_page", [True, False])
 def test_a_reopened_list_that_cannot_be_paged_to_its_end_stops_before_any_download(
         tmp_path, monkeypatch, on_first_page):
     app = _app_for_download(tmp_path, monkeypatch)
-    _Reopened(monkeypatch, [([READY], True)])
     view = _view(READY if on_first_page else PENDING, more=True)
     with pytest.raises(site.ReportsCutShort):
         app._whole_reports(_Footer(), view)
 
 
-def test_a_reopened_list_paged_to_its_end_is_loaded_again_at_its_first_page(
+def test_a_list_paged_to_its_end_is_kept_for_the_press(
         tmp_path, monkeypatch):
     app = _app_for_download(tmp_path, monkeypatch)
-    gate = _Reopened(monkeypatch, [([READY], True)], pages_forward=True)
-    got = app._whole_reports(_Footer(), _view(READY, more=True))
-    assert gate.opened == 2 and len(got.pages) == 1 and got.verified
+    monkeypatch.setattr(site, "open_reports", lambda page: pytest.fail("reloaded the checked list"))
+    monkeypatch.setattr(site, "more_reports", lambda page, view: view.take(
+        [(200, [{"reports": [PENDING], "hasMore": False}])]) > 0)
+    view = _view(READY, more=True)
+    assert app._whole_reports(_Footer(), view) is view
+    assert view.whole and view.drawn == [PENDING]
 
 
 def test_a_reload_that_says_more_follows_is_checked_though_an_earlier_load_was_whole(
@@ -693,38 +717,54 @@ def test_a_reload_that_says_more_follows_is_checked_though_an_earlier_load_was_w
     app = _app_for_download(tmp_path, monkeypatch)
     whole_before = _view(READY, more=False)
     assert whole_before.whole
-    _Reopened(monkeypatch, [([READY], True)])
     with pytest.raises(site.ReportsCutShort):
         app._whole_reports(_Footer(), _view(READY, more=True))     # the reloaded one
 
 
-def test_a_reload_that_changed_between_the_check_and_the_press_is_refused(
-        tmp_path, monkeypatch):
-    app = _app_for_download(tmp_path, monkeypatch)
-    _Reopened(monkeypatch, [([READY], True), ([PENDING], True)], pages_forward=True)
-    with pytest.raises(site.ReportsCutShort):
-        app._whole_reports(_Footer(), _view(READY, more=True))
+@pytest.mark.parametrize("row", [READY, PENDING], ids=["same page", "changed page"])
+def test_returning_to_a_checked_page_requires_the_same_list(monkeypatch, row):
+    el = _El("Previous page", tag="button", type="button")
+    page = _Footer(el)
+    page.evaluate = lambda js: 1
+    view = _view(READY, more=True)
+    view.take([(200, [{"reports": [PENDING], "hasMore": False}])])
+    assert view.drawn == [PENDING]
+    answers = site._ListAnswers(page)
+    monkeypatch.setattr(site, "_ListAnswers", lambda page: answers)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+
+    def wait(page, listening, wait_ms):
+        listening.got.append((200, [{"reports": [row], "hasMore": True}]))
+        return True
+
+    monkeypatch.setattr(site, "_wait_for_list", wait)
+    if row is READY:
+        assert site.show_report_page(page, view, 0)
+        assert view.drawn == [READY]
+    else:
+        ref = site.business_ref(site.listing_of(view)[0].href)
+        with pytest.raises(site.ReportsCutShort):
+            site.statement_request(page, ref, view)
+    assert view.whole and el.clicked == 1
 
 
 def test_a_list_holding_a_report_that_cannot_be_read_is_not_pressed_from(
         tmp_path, monkeypatch):
     app = _app_for_download(tmp_path, monkeypatch)
-    _Reopened(monkeypatch, [([READY, dict(READY, id="r9", reportStatus="Zorvex")], False)])
     with pytest.raises(site.ReportsCutShort):
         app._whole_reports(_Footer(), _view(READY, dict(READY, id="r9", reportStatus="Zorvex")))
 
 
 def test_a_list_already_whole_and_readable_is_not_opened_again(tmp_path, monkeypatch):
     app = _app_for_download(tmp_path, monkeypatch)
-    gate = _Reopened(monkeypatch, [([READY], False)])
+    monkeypatch.setattr(site, "open_reports", lambda page: pytest.fail("reloaded the checked list"))
     view = _view(READY, more=False)
-    assert app._whole_reports(_Footer(), view) is view and gate.opened == 0
+    assert app._whole_reports(_Footer(), view) is view
 
 
 def test_the_run_stops_as_a_list_cut_short_when_a_download_meets_one(
         tmp_path, monkeypatch, capsys):
     app = _app_for_download(tmp_path, monkeypatch)
-    _Reopened(monkeypatch, [([READY], True)])
     monkeypatch.setattr(paypal_docs.App, "_business_view",
                         lambda self, page: _view(READY, more=True))
     monkeypatch.setattr(paypal_docs.App, "_on_its_site", lambda self: _Footer())
@@ -757,11 +797,10 @@ def test_diagnose_on_the_reports_fallback_never_pages_forward_and_says_whether_m
     app = _app(tmp_path, monkeypatch, None)
     monkeypatch.setattr(paypal_docs.App, "page", lambda self: _DiagPage())
     monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
-    monkeypatch.setattr(site, "survey", lambda page: {})
+    monkeypatch.setattr(site, "survey", lambda page: ({}, None))
     monkeypatch.setattr(site, "_listed", lambda page: [])
     monkeypatch.setattr(site, "expand_all", lambda page: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda page: None)
-    monkeypatch.setattr(site, "collect_documents", lambda page: [])
     app.cmd_diagnose()
     out = json.loads(next((tmp_path / "out").rglob("diagnose-documents.json")).read_text("utf-8"))
     assert seen["page_forward"] is False
@@ -782,6 +821,24 @@ class _DiagPage:
 
     def get_by_role(self, _r):
         return self.locator()
+
+
+@pytest.mark.parametrize("months", [1, 0], ids=["with statements", "empty monthly list"])
+def test_diagnose_uses_one_monthly_list_for_the_survey_documents_and_samples(
+        tmp_path, monkeypatch, reports, months):
+    app = _app(tmp_path, monkeypatch, None)
+    page = _Page(_answer(body=MONTHLY if months else {"data": {"statements": []}}))
+    monkeypatch.setattr(app, "page", lambda: page)
+    app.cmd_diagnose()
+    out = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text("utf-8"))
+
+    assert out["survey"]["api"]["statements"]["months"] == months
+    assert len(out["documents_recognized"]) == 1
+    assert out["rows_collected"] == len(out["samples"]) == months
+    if months:
+        assert out["samples"][0]["category"] == "Statement"
+    assert reports.asked == 1 - months
+    assert page.calls == [site.LIST_API]
 
 
 def test_a_file_that_cannot_be_read_back_is_logged_by_its_type_only(monkeypatch, tmp_path, caplog):
@@ -862,13 +919,10 @@ def test_reports_that_can_be_taken_keep_one_record_and_one_download(tmp_path, mo
         tab.rows = [f"{shown} PDF Download"]
 
     app = _app(tmp_path, monkeypatch, site.listing_of(view))
-    press_view = site.Reports(tab)
-    press_view.take([(200, [{"reports": [first], "hasMore": view.pages[0][1]}])])
     monkeypatch.setattr(app, "_on_its_site", lambda: tab)
     monkeypatch.setattr(app, "check_session", lambda page: None)
-    monkeypatch.setattr(app, "_business_view", lambda page: press_view)
-    loads = iter((view, press_view))
-    monkeypatch.setattr(site, "open_reports", lambda page: next(loads))
+    monkeypatch.setattr(app, "_business_view", lambda page: view)
+    monkeypatch.setattr(site, "show_report_page", lambda page, view, target: True)
     pdf = text_pdf(["PayPal", "Statement period 08/01/2031 to 08/31/2031"])
 
     def deliver(page, request, path, **kwargs):
@@ -916,14 +970,13 @@ def test_an_unreadable_answer_during_paging_means_not_whole_whatever_a_later_one
     assert not site.listing_of(view).whole
 
 
-def test_a_probe_that_is_not_listed_at_all_is_why_it_is_not_listed_never_cut_short(
+def test_a_load_that_is_not_listed_at_all_is_why_it_is_not_listed_never_cut_short(
         tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch, [])
-    monkeypatch.setattr(site, "open_reports", lambda page, wait_ms=None: site.Reports(None))
     sentinel = site.SessionExpired("PayPal showed a sign-in page")
     monkeypatch.setattr(site, "why_unlisted", lambda page, view, landed="": sentinel)
     with pytest.raises(site.SessionExpired) as got:
-        app._whole_reports(_Footer(), _view(READY, more=True))
+        app._whole_reports(_Footer(), site.Reports(None))
     assert got.value is sentinel and not isinstance(got.value, site.ReportsCutShort)
 
 
@@ -931,7 +984,6 @@ def test_a_target_beyond_the_pages_that_cannot_be_paged_to_stops_the_run_not_man
         tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch, [])
     view = _view(PENDING, more=True)
-    view.verified = True
     monkeypatch.setattr(paypal_docs.App, "_business_view", lambda self, page: view)
     monkeypatch.setattr(site, "more_reports", lambda page, v: False)
     ref = site.Period(start="2031-08-01", end="2031-08-31")
@@ -1009,22 +1061,14 @@ def test_a_page_that_will_not_load_is_logged_by_the_type_of_its_error_only(caplo
     assert "Zorvexquill" not in caplog.text and "denied" not in caplog.text
 
 
-def test_a_matching_reload_that_also_got_an_unreadable_answer_is_not_verified(
+def test_a_load_that_also_got_an_unreadable_answer_is_not_verified(
         tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch, [])
-    box = {"n": 0}
-
-    def open_(page, wait_ms=None):
-        box["n"] += 1
-        view = _view(READY, more=True)
-        if box["n"] == 2:
-            view.take([(500, None)])
-        return view
-    monkeypatch.setattr(site, "open_reports", open_)
-    monkeypatch.setattr(site, "more_reports", lambda page, v: v.take(
-        [(200, [{"reports": [PENDING], "hasMore": False}])]) > 0)
+    view = _view(READY)
+    view.take([(500, None)])
     with pytest.raises(site.ReportsCutShort):
-        app._whole_reports(_Footer(), _view(READY, more=True))
+        app._whole_reports(_Footer(), view)
+    assert not view.verified
 
 
 @pytest.mark.parametrize("earlier_failure", [False, True], ids=["first failure", "earlier failure"])
@@ -1037,7 +1081,8 @@ def test_the_download_recheck_stops_for_running_reports_and_says_what_the_failur
     monkeypatch.setattr(app, "_on_its_site", _AtReports)
     monkeypatch.setattr(app, "check_session", lambda page: None)
     monkeypatch.setattr(app, "_business_view", lambda page: _view(first, more=True))
-    monkeypatch.setattr(site, "open_reports", lambda page: _view(first, second))
+    monkeypatch.setattr(site, "more_reports", lambda page, view: view.take(
+        [(200, [{"reports": [second], "hasMore": False}])]) > 0)
     monkeypatch.setattr(site, "statement_request", lambda *_a, **_k: pytest.fail("reached downloads"))
     if earlier_failure:
         app.write_failure("find the statement row", site.NO_CONTROL, command="all")
@@ -1334,11 +1379,10 @@ def test_diagnose_counts_reports_it_could_not_read_and_none_of_their_words(
     app = _app(tmp_path, monkeypatch, None)
     monkeypatch.setattr(paypal_docs.App, "page", lambda self: _DiagPage())
     monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
-    monkeypatch.setattr(site, "survey", lambda page: {})
+    monkeypatch.setattr(site, "survey", lambda page: ({}, None))
     monkeypatch.setattr(site, "_listed", lambda page: [])
     monkeypatch.setattr(site, "expand_all", lambda page: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda page: None)
-    monkeypatch.setattr(site, "collect_documents", lambda page: [])
     app.cmd_diagnose()
     text = next((tmp_path / "out").rglob("diagnose-documents.json")).read_text("utf-8")
     counts = json.loads(text)["reports_counts"]
@@ -1420,14 +1464,15 @@ def _diag(tmp_path, monkeypatch, read, asked=None, shown=lambda page: ERROR_AT):
     app = _app(tmp_path, monkeypatch, None)
     monkeypatch.setattr(paypal_docs.App, "page", lambda self: _DiagPage())
     monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
-    monkeypatch.setattr(site, "survey", lambda page: {})
+    monkeypatch.setattr(site, "survey", lambda page: ({}, None))
 
     def absent(page):
+        if asked is not None:
+            asked.append("list")
         raise site.ListAbsent("none")
     monkeypatch.setattr(site, "_listed", absent)
     monkeypatch.setattr(site, "expand_all", lambda page: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda page: None)
-    monkeypatch.setattr(site, "collect_documents", lambda page: (asked if asked is not None else []).append("again") or [])
     app.cmd_diagnose()
     return json.loads(next((tmp_path / "out").rglob("diagnose-documents.json")).read_text("utf-8"))
 
@@ -1469,8 +1514,6 @@ def test_a_browser_error_reading_the_reports_page_is_kept_as_one(monkeypatch):
 def test_diagnose_after_the_error_page_asks_for_nothing_more_and_notes_the_page(
         tmp_path, monkeypatch):
     asked = []
-    monkeypatch.setattr(site, "collect_documents",
-                        lambda page: asked.append("list") or [])
     shown = iter([False, True])          # the error page appears only after the reload
     read = site.listing_of(_view(PENDING))
     monkeypatch.setattr(site, "business_statements",
@@ -1480,7 +1523,7 @@ def test_diagnose_after_the_error_page_asks_for_nothing_more_and_notes_the_page(
     monkeypatch.setattr(site, "goto_documents", lambda page, fresh=False: True)
     monkeypatch.setattr(site, "error_page",
                         lambda page: ERROR_AT if next(shown, True) else "")
-    monkeypatch.setattr(site, "survey", lambda page: {})
+    monkeypatch.setattr(site, "survey", lambda page: ({}, None))
     monkeypatch.setattr(site, "expand_all", lambda page: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda page: None)
 
@@ -1596,6 +1639,42 @@ def test_a_reports_load_that_times_out_during_a_download_leaves_the_record_alone
     assert got.value.stayed and recorded == []
 
 
+@pytest.mark.parametrize("sign_in", [False, True], ids=["browser error page", "sign-in page"])
+def test_a_failed_reports_load_is_reported_without_changing_the_statement_record(
+        tmp_path, monkeypatch, capsys, sign_in):
+    class FailedLoad(_StaysPut):
+        def goto(self, url, **kwargs):
+            if sign_in:
+                self.url = site.BASE + "/signin"
+                return
+            raise site.PlaywrightError("net::ERR_CONNECTION_REFUSED")
+
+        def wait_for_timeout(self, ms):
+            self.url = "chrome-error://chromewebdata/"
+
+    page = FailedLoad()
+    app = _app_for_download(tmp_path, monkeypatch)
+    raw, = site.listing_of(_view(READY))
+    app._record_rawdoc(raw, site.REPORTS_PAGE)
+    doc, = app._select()
+    app._record(doc, paypal_docs.State.FAILED, notes="Earlier attempt")
+    before = app.progress.get(doc.key).copy()
+    discovery_before = app.discovery.get(doc.key).copy()
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+
+    with pytest.raises(SystemExit):
+        app.process([doc])
+
+    said = capsys.readouterr().out
+    if sign_in:
+        assert "Sign in again" in said
+    else:
+        assert "business statements page did not load" in said
+        assert "Sign in again" not in said
+    assert app.progress.get(doc.key) == before
+    assert app.discovery.get(doc.key) == discovery_before
+
+
 def test_diagnose_after_unreadable_reports_asks_for_no_monthly_list_again(
         tmp_path, monkeypatch):
     asked = []
@@ -1604,7 +1683,7 @@ def test_diagnose_after_unreadable_reports_asks_for_no_monthly_list_again(
     listing.on_request = True
     out = _diag(tmp_path, monkeypatch, listing, asked)
     assert out["reports_page_used"] is True and out["rows_collected"] == 0
-    assert asked == []
+    assert asked == ["list"]
 
 
 def test_diagnose_notes_the_error_page_when_the_reports_behind_it_could_not_be_read(

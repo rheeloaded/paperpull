@@ -182,13 +182,17 @@ function draw(list) {
     tr.appendChild(cell(control(row.id, s.control)));
     body.appendChild(tr);
   }
-  document.getElementById('foot').innerHTML = (list.hasMore && K.next)
+  const previous = pageNo > 1
+    ? '<button type="button" class="previous" aria-label="Previous page">&lt;</button>' : '';
+  const next = (list.hasMore && K.next)
     ? '<button type="button" class="next" aria-label="Next page">&gt;</button>' : '';
+  document.getElementById('foot').innerHTML = previous + next;
   for (const b of document.querySelectorAll('button.dl')) b.onclick = () => {
     tell('%(pressed)s?row=' + b.dataset.row);
     setTimeout(() => save(b.dataset.row), 200);
   };
   for (const b of document.querySelectorAll('button.flag')) b.onclick = () => flag(b.dataset.what);
+  for (const b of document.querySelectorAll('button.previous')) b.onclick = () => { pageNo -= 1; load(); };
   for (const b of document.querySelectorAll('button.next')) b.onclick = () => { pageNo += 1; load(); };
 }
 async function load() {
