@@ -56,6 +56,7 @@ from paperpull_core import doc_types, receipt_pdf
 from paperpull_core import browser as browser_launcher
 import paypal_site as site
 from paperpull_core.models import State
+from paperpull_core.shared_folder import ReviewSourceChanged
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.keys import migrate_account_keys as _migrate_account_keys
 from paperpull_core.words import Fixed, shape_tree, words_for, write_shaped
@@ -1112,19 +1113,13 @@ class App:
         review = unique_path(self.paths.manual_review, out_path.name,
                              self.config["max_path_length"])
         try:
-            review = receipt_pdf.move_to_review(
-                out_path, review, self.config["max_path_length"])
-            kept, left = review, False
-        except OSError as e:
-            log.info("could not move the statement to Manual Review: %s", e)
-            kept = None
-            try:
-                kept = self._copied(out_path, review)
-                out_path.unlink()
-                left = False
-            except OSError as error:
-                log.info("left the statement where it was saved: %s", type(error).__name__)
-                left = True
+            kept = receipt_pdf.move_to_review(out_path, review, self.config["max_path_length"])
+            left = False
+        except ReviewSourceChanged as changed:
+            kept, left = changed.kept, False
+        except OSError as error:
+            log.info("could not move the statement to Manual Review: %s", type(error).__name__)
+            kept, left = self._copy_held_statement(out_path, review)
         if left:
             doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
             why += (", and it could not be safely removed from where it was saved, so it is "
@@ -1148,17 +1143,24 @@ class App:
         else:
             print("  %s, so it was put in Manual Review rather than filed." % why)
 
-    def _copied(self, source, review) -> Optional[Path]:
-        """A copy in Manual Review when the source could not be moved."""
+    def _copy_held_statement(self, source, review) -> tuple[Optional[Path], bool]:
+        """Return the review copy, if any, and whether the statement stayed in the archive."""
         try:
-            return receipt_pdf.move_to_review(source, review, self.config["max_path_length"],
+            kept = receipt_pdf.move_to_review(source, review, self.config["max_path_length"],
                                               copy_only=True)
-        except OSError as e:
-            if e.errno == errno.ENOTSUP:
-                # The share cannot publish the copy safely. Keep the original.
-                raise
-            log.info("could not copy the statement to Manual Review: %s", type(e).__name__)
-            return None
+        except ReviewSourceChanged as changed:
+            return changed.kept, False
+        except OSError as error:
+            if error.errno == errno.ENOTSUP:
+                return None, True
+            log.info("could not copy the statement to Manual Review: %s", type(error).__name__)
+            kept = None
+        try:
+            source.unlink()
+        except OSError as error:
+            log.info("left the statement where it was saved: %s", type(error).__name__)
+            return kept, True
+        return kept, False
 
     def download_one(self, page, doc: Document, filename: str):
         """Save one statement. For a personal account the site layer asks

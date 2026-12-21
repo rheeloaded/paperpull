@@ -300,6 +300,46 @@ def test_a_statement_that_cannot_be_moved_to_review_is_copied_there(
     assert "so it was put in Manual Review" in said
 
 
+@pytest.mark.parametrize("when", ["before reading", "after copying", "after fallback copy"])
+def test_a_replacement_statement_is_left_out_of_the_originals_record(tmp_path, monkeypatch, when):
+    Refused().install(monkeypatch)
+    app, _failures, _pressed = _app(tmp_path, monkeypatch)
+    rename = shared_folder._rename_refusing
+    write = shared_folder._write_review_copy
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"a later statement")
+
+    def across(source, target):
+        if source.parent == tmp_path and source.suffix == ".pdf":
+            if when == "after fallback copy":
+                raise PermissionError(errno.EACCES, "held")
+            raise OSError(errno.EXDEV, "different drives")
+        return rename(source, target)
+
+    def copy(source, *args, **kwargs):
+        if when == "before reading" and replacement.exists():
+            replacement.replace(source)
+        copied = write(source, *args, **kwargs)
+        if replacement.exists():
+            replacement.replace(source)
+        return copied
+
+    monkeypatch.setattr(shared_folder, "_rename_refusing", across)
+    monkeypatch.setattr(shared_folder, "_write_review_copy", copy)
+    app.process(_docs()[:1])
+    (left,) = tmp_path.glob("*.pdf")
+    assert left.read_bytes() == b"a later statement"
+    record = _record(app)
+    assert app.stats["manual_review"] == 1
+    if when == "before reading":
+        assert not list(app.paths.manual_review.iterdir())
+        assert record["pdf_path"] == record["pdf_filename"] == ""
+    else:
+        (kept,) = app.paths.manual_review.iterdir()
+        assert kept.read_bytes() == sample_pdf()
+        assert record["pdf_path"] == str(kept) and record["pdf_filename"] == kept.name
+
+
 def test_the_copy_after_a_refused_move_leaves_an_occupied_review_name_alone(tmp_path, monkeypatch):
     Refused().install(monkeypatch)
     app, _failures, _pressed = _app(tmp_path, monkeypatch)

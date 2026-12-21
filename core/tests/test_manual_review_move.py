@@ -198,6 +198,55 @@ def test_the_copy_keeps_permissions_and_needs_no_longer_path(files, monkeypatch,
     assert stat.S_IMODE(dst.stat().st_mode) == mode
 
 
+def test_a_desktop_copy_preserves_flags_when_chflags_requires_a_path(files, monkeypatch):
+    src, dst = files
+    drive(monkeypatch, src, "across")
+    original = src.stat()
+    real_stat = os.stat
+    flags = []
+
+    def stat_with_flags(path, **kw):
+        st = real_stat(path, **kw)
+        if os.path.samestat(st, original):
+            return SimpleNamespace(st_mode=st.st_mode, st_atime_ns=st.st_atime_ns,
+                                   st_mtime_ns=st.st_mtime_ns, st_flags=stat.UF_NODUMP)
+        return st
+
+    def chflags(path, value, **kw):
+        os.fspath(path)  # Like macOS chflags, refuse a file descriptor.
+        flags.append(value)
+
+    monkeypatch.setattr(os, "stat", stat_with_flags)
+    monkeypatch.setattr(os, "chflags", chflags, raising=False)
+    assert shared_folder.move_to_review(src, dst) == dst
+    assert flags == [stat.UF_NODUMP] and dst.stat().st_mtime_ns == original.st_mtime_ns
+    assert dst.read_bytes() == b"the incoming file" and not src.exists()
+
+
+@pytest.mark.parametrize("copy_only", [False, True], ids=["cross-drive move", "held file"])
+def test_a_share_with_only_plain_rename_never_opens_the_review_name_for_writing(
+        files, monkeypatch, copy_only):
+    src, dst = files
+    drive(monkeypatch, src, "across without either")
+    real_open = os.open
+
+    def staged_only(path, flags, *args, **kwargs):
+        if path == dst and flags & os.O_WRONLY:
+            pytest.fail("a write failure here would leave a partial review file")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", staged_only)
+    if copy_only:
+        with pytest.raises(OSError) as error:
+            shared_folder.move_to_review(src, dst, copy_only=True)
+        assert error.value.errno == errno.ENOTSUP
+        assert src.read_bytes() == b"the incoming file" and not list(dst.parent.iterdir())
+    else:
+        assert shared_folder.move_to_review(src, dst) == dst
+        assert dst.read_bytes() == b"the incoming file" and not src.exists()
+        assert list(dst.parent.iterdir()) == [dst]
+
+
 @pytest.mark.parametrize("kind", ["across", "across without either"])
 def test_an_arrival_during_the_copy_keeps_its_bytes_and_permissions(files, monkeypatch, kind):
     src, dst = files
@@ -249,8 +298,12 @@ def test_a_short_copy_keeps_the_source_and_an_unrelated_destination(files, monke
 
 @pytest.fixture
 def share_without_subfolders(files, monkeypatch):
-    def no_folder(*args, **kwargs):
-        raise PermissionError(errno.EACCES, "cannot make a subfolder")
+    mkdir = Path.mkdir
+
+    def no_folder(folder, *args, **kwargs):
+        if folder.parent == files[1].parent:
+            raise PermissionError(errno.EACCES, "cannot make a subfolder")
+        return mkdir(folder, *args, **kwargs)
 
     monkeypatch.setattr(Path, "mkdir", no_folder)
     return files
@@ -302,15 +355,38 @@ def test_a_share_without_subfolders_publishes_only_a_finished_copy(
     assert set(dst.parent.iterdir()) == {dst, occupied[0]}
 
 
-def test_a_share_without_subfolders_or_exclusive_publish_leaves_the_source(
+def test_a_held_file_stays_on_a_share_without_subfolders_or_exclusive_publish(
         share_without_subfolders, monkeypatch):
     src, dst = share_without_subfolders
     drive(monkeypatch, src, "across without either")
 
     with pytest.raises(OSError) as error:
-        shared_folder.move_to_review(src, dst)
+        shared_folder.move_to_review(src, dst, copy_only=True)
     assert error.value.errno == errno.ENOTSUP
     assert src.read_bytes() == b"the incoming file" and not list(dst.parent.iterdir())
+
+
+@pytest.mark.parametrize("arrival", [False, True], ids=["free name", "taken during copy"])
+def test_an_archive_moves_to_a_file_only_share_with_plain_rename(
+        share_without_subfolders, monkeypatch, arrival):
+    src, dst = share_without_subfolders
+    archive = dst.with_suffix(".zip")
+    drive(monkeypatch, src, "across without either")
+    write = shared_folder._write_review_copy
+
+    def staged(*args, **kwargs):
+        copied = write(*args, **kwargs)
+        if arrival and not archive.exists():
+            archive.write_bytes(b"another archive")
+        return copied
+
+    monkeypatch.setattr(shared_folder, "_write_review_copy", staged)
+    kept = receipt_pdf._set_aside(src, archive.parent)
+    assert kept == (archive.with_name("file (2).zip") if arrival else archive)
+    assert kept.read_bytes() == b"the incoming file" and not src.exists()
+    if arrival:
+        assert archive.read_bytes() == b"another archive"
+    assert set(archive.parent.iterdir()) == {archive, kept}
 
 
 def test_a_reused_source_is_left_after_a_checked_copy(files, monkeypatch):
@@ -369,8 +445,9 @@ def test_another_file_at_the_source_is_left_if_a_hard_link_was_made(files, monke
         later.replace(src)
 
     monkeypatch.setattr(os, "link", reused)
-    with pytest.raises(OSError):
+    with pytest.raises(shared_folder.ReviewSourceChanged) as changed:
         shared_folder.move_to_review(src, dst)
+    assert changed.value.kept is None
     assert src.read_bytes() == b"later file" and dst.read_bytes() == b"the incoming file"
 
 

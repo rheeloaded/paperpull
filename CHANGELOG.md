@@ -39,6 +39,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Cross-drive moves to Manual Review preserve file metadata on macOS and
+  publish complete files on shares that only support plain rename. PayPal
+  leaves a replacement statement alone and records the original review copy
+  when one was saved (#362).
 - On shares that refuse new folders, only complete copies appear under their
   Manual Review names. PayPal keeps the original if the share cannot publish
   the copy safely. Moves across drives also stop before copying a file that
