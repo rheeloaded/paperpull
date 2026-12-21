@@ -25,6 +25,7 @@ from . import browser as _launcher
 from . import intake as _intake
 from . import pdf_reader as _pdf_reader
 from . import shared_folder as _shared_folder
+from .shared_folder import move_to_review
 from .characters import whole_characters
 from .identity import MIN_TEXT, amount_variants, date_variants, on_its_own
 from .models import ValidationResult
@@ -1602,18 +1603,31 @@ def _set_aside(path: Path, folder=None) -> Optional[Path]:
     try:
         where.mkdir(parents=True, exist_ok=True)
         target = where / (path.stem + ".zip")
+        original = path.lstat()
         n = 1
         # lexists, so a link left at a name takes the name, and only a plain
         # file of its own is opened to compare, never a link or a pipe,
         # whose open would wait for good.
-        while os.path.lexists(target):
-            if _plain_file(target) and _same_archive(target, path):
-                path.unlink()
-                return target
+        while True:
+            if not os.path.samestat(original, path.lstat()):
+                return None
+            if not os.path.lexists(target):
+                try:
+                    return move_to_review(path, target, max_path_length=None)
+                except FileExistsError:
+                    pass
+            if _plain_file(target):
+                existing = target.lstat()
+                if _same_archive(target, path):
+                    if not os.path.samestat(existing, target.lstat()):
+                        continue
+                    if not os.path.samestat(original, path.lstat()):
+                        return None
+                    if not path.samefile(target):
+                        path.unlink()
+                    return target
             n += 1
             target = where / ("%s (%d).zip" % (path.stem, n))
-        _shared_folder.move(path, target)
-        return target
     except OSError as e:
         log.warning("could not keep the archive: %s", type(e).__name__)
         return path if path.exists() else None
