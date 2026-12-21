@@ -165,9 +165,9 @@ def plan_for(start: str, urls: dict, markers: Iterable[str], ready: Optional[dic
 
 
 def _ready_address(url: str, address: str) -> bool:
-    """The app's exact page, allowing the tab's query to vary."""
+    """The app's exact page, allowing the tab's query and fragment to vary."""
     try:
-        return urlsplit(url)._replace(query="") == urlsplit(address)
+        return urlsplit(url)._replace(query="", fragment="") == urlsplit(address)
     except ValueError:
         return False
 
@@ -182,15 +182,13 @@ def _place(url: str, title: str, plan: dict) -> Optional[str]:
     sites = {_site(_parts(plan["start"])[0])} | {_site(_parts(v)[0]) for v in plan["inside"]}
     if _site(host) not in sites:
         return None
-    ready = plan.get("ready")
-    at_ready_address = ready and _ready_address(url, ready["url"])
-    address = ready["url"] if at_ready_address else url
-    if _is_sign_in_address(address, plan["markers"]) or _TITLE_WORDS.search((title or "").lower()):
+    if _is_sign_in_address(url, plan["markers"]) or _TITLE_WORDS.search((title or "").lower()):
         return SIGNING_IN
     if not (title or "").strip():
         return None
+    ready = plan.get("ready")
     if ready:
-        return AN_ACCOUNT_PAGE if at_ready_address else None
+        return AN_ACCOUNT_PAGE if _ready_address(url, ready["url"]) else None
     if _same_page(url, plan["start"]):
         return STARTED_HERE
     if host in plan["hosts"]:
@@ -300,6 +298,7 @@ def _probe_ready_page(port, ready: dict, python: str) -> bool:
 def _shows_ready_page(port, ready: dict) -> bool:
     """Count matches on the app's page through the local debugging port."""
     from playwright._impl._errors import TargetClosedError
+    from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
     from .browser import open_local
 
@@ -332,6 +331,10 @@ def _shows_ready_page(port, ready: dict) -> bool:
                     return True
     except (PlaywrightTimeout, TargetClosedError):
         return False
+    except PlaywrightError as exc:
+        # A reload can replace the document while the rows are being counted.
+        if "Execution context was destroyed" not in str(exc):
+            raise
     return False
 
 
@@ -381,7 +384,7 @@ def announce(start: str) -> None:
 
             # Older versions change the sign-in browser's settings on attach.
             if "no_defaults" not in inspect.signature(BrowserType.connect_over_cdp).parameters:
-                ready = None
+                return
         plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or (), ready)
         if plan is not None:
             print(marked(PLAN_PREFIX, plan), flush=True)

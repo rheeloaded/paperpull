@@ -11,7 +11,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- The panel prompts you to open comdirect's PostBox after signing in and starts the run once document rows appear and any blocking dialog is closed (#336).
+- After sign-in, the panel waits for comdirect's PostBox to show documents and for sign-in challenges and blocking dialogs to clear, even if the PostBox reloads. On older installs, open the PostBox and press **Get new documents** yourself (#336).
 
 ## [0.81.0] - 2026-12-20
 

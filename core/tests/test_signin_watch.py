@@ -132,9 +132,20 @@ def test_a_provider_with_no_way_to_tell_has_no_plan():
     assert watch.plan_for("nowhere", {}, []) is None
 
 
-def test_the_ready_page_can_have_a_sign_in_word_in_its_query():
-    page = READY["url"] + "?loginStatus=complete"
+def test_the_ready_page_can_have_a_query():
+    page = READY["url"] + "?view=all"
     assert settles(dict(BANK, ready=READY), tab(page, "PostBox"))
+
+
+def test_a_challenge_in_the_ready_pages_query_holds_the_wait(monkeypatch):
+    current = tab(READY["url"] + "?challenge=otp", "PostBox")
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [current])
+    monkeypatch.setattr(watch, "_probe_ready_page", lambda port, ready, python: True)
+    w = watch.Watch(dict(BANK, ready=READY))
+    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * SETTLED
+
+    current["url"] = READY["url"]
+    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * (SETTLED - 1) + [True]
 
 
 def test_sign_in_markers_hold_the_wait_even_at_the_ready_address():
@@ -170,7 +181,7 @@ def test_the_ready_probe_leaves_browser_defaults_alone(ready_browser):
     assert defaults == [True]
 
 
-def test_old_playwright_keeps_the_address_based_wait(monkeypatch, capsys):
+def test_old_playwright_leaves_a_page_check_to_the_person(monkeypatch, capsys):
     from playwright.sync_api import BrowserType
 
     def old_connect(self, url, *, timeout):
@@ -184,12 +195,7 @@ def test_old_playwright_keeps_the_address_based_wait(monkeypatch, capsys):
     monkeypatch.setenv("PAPERPULL_RUN_MARK", "ab" * 16)
     monkeypatch.setattr(BrowserType, "connect_over_cdp", old_connect)
     watch.announce(BANK["start"])
-    plan = json.loads(capsys.readouterr().out.split(" ", 2)[2])
-    assert "ready" not in plan
-
-    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab("https://bank.example/accounts")])
-    w = watch.Watch(plan)
-    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * (SETTLED - 1) + [True]
+    assert capsys.readouterr().out == ""
 
 
 def test_a_tab_closed_during_the_count_can_be_replaced(ready_browser, monkeypatch):
@@ -214,14 +220,38 @@ def test_a_tab_closed_during_the_count_can_be_replaced(ready_browser, monkeypatc
     assert w.poll(9238) is True
 
 
+def test_a_postbox_reload_during_the_count_keeps_the_wait_open(ready_browser, monkeypatch):
+    from playwright.sync_api import Error
+
+    _, browser = ready_browser
+    ready = dict(READY, dialog_selectors=["table tr", "button"])
+    reloaded = Error("Locator.evaluate_all: Execution context was destroyed, most likely because of a navigation")
+    results = iter([reloaded, 0, 1])
+
+    def evaluate_all(expression, selectors):
+        result = next(results)
+        if isinstance(result, Error):
+            raise result
+        return result
+
+    browser.contexts[0].pages[0].locator = lambda selector: SimpleNamespace(evaluate_all=evaluate_all)
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(ready["url"], "PostBox")])
+    monkeypatch.setattr(watch, "_probe_ready_page",
+                        lambda port, ready, python: watch._shows_ready_page(port, ready))
+    w = watch.Watch(dict(BANK, ready=ready))
+    assert [w.poll(9238) for _ in range(SETTLED + 2)] == [False] * (SETTLED + 1) + [True]
+
+
 def test_an_unexpected_ready_probe_error_is_not_treated_as_no_rows(ready_browser):
+    from playwright.sync_api import Error
+
     chromium, _ = ready_browser
 
     def broken_connect(url, **options):
-        raise TypeError("Unexpected probe error")
+        raise Error("Unexpected probe error")
 
     chromium.connect_over_cdp = broken_connect
-    with pytest.raises(TypeError):
+    with pytest.raises(Error, match="Unexpected probe error"):
         watch._shows_ready_page(9238, READY)
 
 

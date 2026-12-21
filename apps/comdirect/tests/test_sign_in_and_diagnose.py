@@ -292,7 +292,8 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_open_the_postb
     assert "Sign in, open the PostBox (Postfach, at the top right)" in said
 
 
-def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypatch):
+@pytest.mark.parametrize("fragment", ["", "#documents"])
+def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypatch, fragment):
     from playwright import sync_api
 
     def connect(url, *, timeout, no_defaults):
@@ -307,7 +308,7 @@ def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypa
     assert plan["ready"]["instruction"] == "After signing in, open the PostBox (Postfach, at the top right)."
     overview = Page(site.BASE + "/itx/overview", rows=1)
     other = Page("https://www.comdirect.de/itx/posteingangsuche", rows=1)
-    postbox = Page(site.BASE + "/itx/posteingangsuche?loginStatus=complete", text="Bitte TAN eingeben")
+    postbox = Page(site.BASE + "/itx/posteingangsuche?view=all" + fragment, text="Bitte TAN eingeben")
     context = SimpleNamespace(pages=[overview, other, postbox])
     local = "ws://127.0.0.1:9337/devtools/browser/example"
     endpoint = local
