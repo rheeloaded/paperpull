@@ -70,6 +70,7 @@ from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.recorder import PASSWORD_FIELD
+from paperpull_core.signin_watch import ROW_DIALOG_SHOWN_JS
 from paperpull_core.words import words_for
 from paperpull_core.urls import is_safe_url as _host_allows
 
@@ -299,8 +300,12 @@ TITLE_LINK = "a[href][target][aria-label]"
 ROW_MENU = '[role="combobox"][aria-expanded]'
 
 POSTBOX_PATH = "/itx/posteingangsuche"
-RUN_READY = {"url": BASE + POSTBOX_PATH, "selector": ROWS + ":visible",
-             "instruction": "After signing in, open the PostBox (Postfach, at the top right)."}
+RUN_READY = {
+    "url": BASE + POSTBOX_PATH,
+    "selector": ROWS + ":visible",
+    "dialog_selectors": [ROWS, ROW_MENU],
+    "instruction": "After signing in, open the PostBox (Postfach, at the top right).",
+}
 
 FALLBACK = {"document rows": ROWS}
 
@@ -446,15 +451,7 @@ _WORDS_OUTSIDE_ROWS_JS = r"""(sel) => {
 # menu panels are dialogs. Nothing of it is read but that it is shown.
 # Only a row's own menu panel, a role="dialog" whose aria-labelledby names
 # that row's menu button, is none (review of 2833a881).
-_DIALOG_JS = (r"""(sel) => Array.from(document.body.querySelectorAll(
-    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => {
-  const row = d.closest(sel);
-  const ids = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-  const own = !!row && d.getAttribute('role') === 'dialog' && d.tagName !== 'DIALOG'
-    && Array.from(row.querySelectorAll(%r)).some(b => b.id && ids.includes(b.id));
-  return !own && !!(d.offsetWidth || d.offsetHeight || d.getClientRects().length)
-    && getComputedStyle(d).visibility !== 'hidden';
-})""" % ROW_MENU)
+_DIALOG_JS = "(sel) => (" + ROW_DIALOG_SHOWN_JS + ")([sel, %r])" % ROW_MENU
 
 
 def dialog_shown(page) -> bool:

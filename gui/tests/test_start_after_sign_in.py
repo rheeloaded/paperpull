@@ -153,7 +153,8 @@ def test_the_window_is_watched_until_the_sign_in_is_done(install, tabs):
 def test_a_run_waits_for_the_page_named_by_its_app(install, tabs, monkeypatch):
     from paperpull_core import signin_watch
 
-    ready = {"url": "https://bank.example/docs", "selector": "table tr:visible"}
+    ready = {"url": "https://bank.example/docs", "selector": "table tr:visible",
+             "dialog_selectors": ["table tr", '[role="combobox"]']}
     mark = run_result.new_mark()
     line = "PAPERPULL_SIGN_IN_PLAN %s %s" % (mark, json.dumps(dict(PLAN, ready=ready)))
     app_module._SIGN_IN_PLANS[(APP, "primary")] = run_result.sign_in_plan(line, mark)
@@ -164,7 +165,7 @@ def test_a_run_waits_for_the_page_named_by_its_app(install, tabs, monkeypatch):
                 + [_on("https://bank.example/docs?step=2"), None])
     checked = []
 
-    def shows_page(port, check):
+    def shows_page(port, check, python):
         checked.append((port, check, len(tabs)))
         return len(checked) == 2
 
@@ -175,10 +176,32 @@ def test_a_run_waits_for_the_page_named_by_its_app(install, tabs, monkeypatch):
     assert checked == [(9238, ready, 2), (9238, ready, 1)]
 
 
+def test_the_ready_probe_runs_with_the_apps_python(install, tabs, monkeypatch):
+    python = install / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    meta = app_module.discover_apps()[APP]
+    meta["python"] = app_module._python_for(install)
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(
+        PLAN, ready={"url": "https://bank.example/docs", "selector": "table tr"})
+    tabs.append(_on("https://bank.example/docs"))
+    called = []
+
+    def run(cmd, **options):
+        called.append(cmd[0])
+        return subprocess.CompletedProcess(cmd, 0 if cmd[0] == str(python) else 1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert _wait()[-1] == ("ended", "signed_in")
+    assert called == [str(python)]
+
+
 def test_the_wait_shows_the_apps_ready_page_instruction(install, tabs):
     ready = {"url": "https://bank.example/docs", "selector": "table tr",
              "instruction": "After signing in, open the PostBox (Postfach)."}
     script = STANDIN.replace('sys.modules["bank_site"] = site',
+                             'from playwright.sync_api import BrowserType\n'
+                             'BrowserType.connect_over_cdp = lambda self, url, *, no_defaults: None\n'
                              'site.RUN_READY = %r\nsys.modules["bank_site"] = site' % ready)
     (install / "bank_docs.py").write_text(script % {"core": str(CORE)}, encoding="utf-8")
     events = _events(_collect(app_module._start_run(APP, "primary", "login", ())))

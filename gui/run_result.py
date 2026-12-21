@@ -127,6 +127,12 @@ def sign_in_plan(line, mark):
                                                   for k in ("url", "selector")):
             return None
         plan["ready"] = {k: ready[k] for k in ("url", "selector")}
+        if "dialog_selectors" in ready:
+            selectors = ready["dialog_selectors"]
+            if not isinstance(selectors, list) or len(selectors) != 2 or not all(
+                    isinstance(s, str) and s.strip() for s in selectors):
+                return None
+            plan["ready"]["dialog_selectors"] = selectors
         instruction = ready.get("instruction")
         if isinstance(instruction, str) and instruction.strip():
             plan["ready"]["instruction"] = instruction.strip()

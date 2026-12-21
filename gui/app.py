@@ -5602,7 +5602,7 @@ def api_sign_in_wait(app: str, account: str = "primary"):
         ready_page = plan.get("ready")
         instruction = ready_page.get("instruction", "After signing in, open the documents page.") if ready_page else ""
         yield _event(instruction, "waiting")
-        watch = signin_watch.Watch(plan)
+        watch = signin_watch.Watch(plan, meta["python"])
         silent = 0
         deadline = time.monotonic() + SIGN_IN_WAIT_SECONDS
         while time.monotonic() < deadline:

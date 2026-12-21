@@ -31,7 +31,7 @@ sys.path.insert(0, str(APP))
 
 import storage  # noqa: F401  binds this provider's AppSpec
 import comdirect_docs
-from paperpull_core import run_reporting
+from paperpull_core import run_reporting, signin_watch
 from paperpull_core.models import State
 import comdirect_site as site
 
@@ -1361,11 +1361,18 @@ def test_a_dialog_shown_over_the_list_stops_it_and_its_field_is_never_read(open_
     dialog = ('<div role="dialog" aria-label="Sicherheitsabfrage"><input data-trap '
               'autocomplete="one-time-code" name="q" value="123456"></div>')
     page = open_page(Served(page_html(row("one"), after=dialog + TRAP)))
+    ready = site.RUN_READY
+    rows = page.locator(ready["selector"])
+    assert rows.count() == 1
+    assert rows.evaluate_all(signin_watch._COUNT_CLEAR_ROWS_JS, ready["dialog_selectors"]) == 0
     _stops(page, "dialog_shown")
     assert page.evaluate("window.reads") == 0
     # A dialog not shown, as every row's own panel is, is no stop.
     hidden = dialog.replace('<div role="dialog"', '<div role="dialog" style="display:none"')
-    assert len(site.list_documents(open_page(Served(page_html(row("one"), after=hidden))))) == 1
+    page = open_page(Served(page_html(row("one"), after=hidden)))
+    rows = page.locator(ready["selector"])
+    assert rows.evaluate_all(signin_watch._COUNT_CLEAR_ROWS_JS, ready["dialog_selectors"]) == 1
+    assert len(site.list_documents(page)) == 1
 
 
 @pytest.mark.parametrize("field, filtered", [

@@ -1,5 +1,4 @@
-"""Whether a person has finished signing in, from their window's address and
-title alone, for every provider there is.
+"""Whether a person has finished signing in and reached the page the app needs.
 
 The panel starts Get new by itself once the person is signed in
 (signin_watch), and a provider has 81 ways of signing in. So the rule is held
@@ -138,6 +137,12 @@ def test_the_ready_page_can_have_a_sign_in_word_in_its_query():
     assert settles(dict(BANK, ready=READY), tab(page, "PostBox"))
 
 
+def test_sign_in_markers_hold_the_wait_even_at_the_ready_address():
+    plan = dict(BANK, ready=READY)
+    assert not settles(plan, tab(READY["url"], "PostBox – Security check"))
+    assert not settles(dict(plan, markers=["/docs"]), tab(READY["url"], "PostBox"))
+
+
 @pytest.fixture()
 def ready_browser(monkeypatch):
     from playwright import sync_api
@@ -145,28 +150,68 @@ def ready_browser(monkeypatch):
     browser = SimpleNamespace(contexts=[SimpleNamespace(pages=[
         SimpleNamespace(url=READY["url"], locator=lambda selector: SimpleNamespace(count=lambda: 1))
     ])])
-    chromium = SimpleNamespace()
+    chromium = SimpleNamespace(connect_over_cdp=lambda url, *, timeout, no_defaults: browser)
     monkeypatch.setattr(browser_launcher, "open_local",
                         lambda url, timeout: StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}'))
     monkeypatch.setattr(sync_api, "sync_playwright", lambda: nullcontext(SimpleNamespace(chromium=chromium)))
     return chromium, browser
 
 
-def test_the_ready_probe_uses_no_defaults_only_when_supported(ready_browser):
+def test_the_ready_probe_leaves_browser_defaults_alone(ready_browser):
     chromium, browser = ready_browser
     defaults = []
 
-    def old_connect(url, *, timeout):
-        return browser
-
-    def new_connect(url, *, timeout, no_defaults=False):
+    def connect(url, *, timeout, no_defaults=False):
         defaults.append(no_defaults)
         return browser
 
-    for connect in (old_connect, new_connect):
-        chromium.connect_over_cdp = connect
-        assert watch._shows_ready_page(9238, READY)
+    chromium.connect_over_cdp = connect
+    assert watch._shows_ready_page(9238, READY)
     assert defaults == [True]
+
+
+def test_old_playwright_keeps_the_address_based_wait(monkeypatch, capsys):
+    from playwright.sync_api import BrowserType
+
+    def old_connect(self, url, *, timeout):
+        pytest.fail("The sign-in wait must leave this browser alone")
+
+    site = type(sys)("bank_site")
+    site.URLS = {"login": BANK["start"], "documents": READY["url"]}
+    site.LOGIN_URL_MARKERS = BANK["markers"]
+    site.RUN_READY = READY
+    monkeypatch.setitem(sys.modules, "bank_site", site)
+    monkeypatch.setenv("PAPERPULL_RUN_MARK", "ab" * 16)
+    monkeypatch.setattr(BrowserType, "connect_over_cdp", old_connect)
+    watch.announce(BANK["start"])
+    plan = json.loads(capsys.readouterr().out.split(" ", 2)[2])
+    assert "ready" not in plan
+
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab("https://bank.example/accounts")])
+    w = watch.Watch(plan)
+    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * (SETTLED - 1) + [True]
+
+
+def test_a_tab_closed_during_the_count_can_be_replaced(ready_browser, monkeypatch):
+    from playwright._impl._errors import TargetClosedError
+
+    _, browser = ready_browser
+    page = browser.contexts[0].pages[0]
+
+    def closed():
+        raise TargetClosedError()
+
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(READY["url"])])
+    monkeypatch.setattr(watch, "_probe_ready_page",
+                        lambda port, ready, python=None: watch._shows_ready_page(port, ready))
+    w = watch.Watch(dict(BANK, ready=READY))
+    for _ in range(SETTLED - 1):
+        assert not w.poll(9238)
+    browser.contexts[0].pages = [SimpleNamespace(
+        url=READY["url"], locator=lambda selector: SimpleNamespace(count=closed))]
+    assert w.poll(9238) is False
+    browser.contexts[0].pages = [page]
+    assert w.poll(9238) is True
 
 
 def test_an_unexpected_ready_probe_error_is_not_treated_as_no_rows(ready_browser):
@@ -206,7 +251,7 @@ class Driver:
     def __exit__(self, *args):
         stall("shutdown")
 
-    def connect(self, url, **options):
+    def connect(self, url, *, timeout, no_defaults):
         stall("connect")
         page = SimpleNamespace(url=%r, locator=lambda selector: SimpleNamespace(count=self.count))
         return SimpleNamespace(contexts=[SimpleNamespace(pages=[page])])
@@ -306,6 +351,27 @@ def _plan(site):
     urls = site.URLS
     start = urls.get("login") or urls.get("documents") or urls.get("home") or ""
     return watch.plan_for(start, urls, getattr(site, "LOGIN_URL_MARKERS", ()) or ())
+
+
+def test_a_blocking_dialog_keeps_the_postbox_waiting(providers, ready_browser):
+    _, browser = ready_browser
+    site = providers["comdirect"]
+    ready = site.RUN_READY
+    covered = True
+
+    def count_when_clear(expression, selectors):
+        assert watch.ROW_DIALOG_SHOWN_JS in expression
+        assert selectors == [site.ROWS, site.ROW_MENU]
+        return 0 if covered else 1
+
+    def locator(selector):
+        assert selector == site.ROWS + ":visible"
+        return SimpleNamespace(count=lambda: 1, evaluate_all=count_when_clear)
+
+    browser.contexts[0].pages = [SimpleNamespace(url=ready["url"], locator=locator)]
+    assert watch._shows_ready_page(9238, ready) is False
+    covered = False
+    assert watch._shows_ready_page(9238, ready) is True
 
 
 def test_every_provider_is_watched_or_is_named_as_one_that_cannot_be(providers):

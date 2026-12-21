@@ -10,9 +10,9 @@ WHAT IS LOOKED AT
 The address and the title of each tab, as the browser's own debugging port
 on this computer lists them (/json/list). An app can also name a page and
 a selector in RUN_READY. Its url is fixed and has no query. Once a tab
-settles at that address, the watch checks whether the selector matches
-there. No page is opened, no control is pressed, and nothing is sent to
-the provider. The panel page hears only the answer.
+settles at that address, the probe counts matches and can count them as
+zero while a dialog is shown. No page is opened, no control is pressed,
+and nothing is sent to the provider. The panel page hears only the answer.
 
 Every app can say whether it is looking at a sign-in page, in its own
 looks_signed_out, but that asks the page for a password field, which is
@@ -183,12 +183,14 @@ def _place(url: str, title: str, plan: dict) -> Optional[str]:
     if _site(host) not in sites:
         return None
     ready = plan.get("ready")
-    if ready and _ready_address(url, ready["url"]):
-        return AN_ACCOUNT_PAGE if (title or "").strip() else None
-    if _is_sign_in_address(url, plan["markers"]) or _TITLE_WORDS.search((title or "").lower()):
+    at_ready_address = ready and _ready_address(url, ready["url"])
+    address = ready["url"] if at_ready_address else url
+    if _is_sign_in_address(address, plan["markers"]) or _TITLE_WORDS.search((title or "").lower()):
         return SIGNING_IN
-    if ready or not (title or "").strip():
+    if not (title or "").strip():
         return None
+    if ready:
+        return AN_ACCOUNT_PAGE if at_ready_address else None
     if _same_page(url, plan["start"]):
         return STARTED_HERE
     if host in plan["hosts"]:
@@ -206,8 +208,9 @@ class Watch:
     says True once a tab has settled on an eligible address. poll() also
     checks what the app needs that page to show."""
 
-    def __init__(self, plan: dict):
+    def __init__(self, plan: dict, python: str = sys.executable):
         self.plan = plan
+        self.python = python
         # A window that opened on a sign-in page has already been on one.
         self.saw_sign_in = bool(plan.get("dedicated"))
         self._last = None
@@ -245,7 +248,7 @@ class Watch:
         if tabs is None:
             return None
         ready = self.plan.get("ready")
-        return self.look(tabs) and (ready is None or _probe_ready_page(port, ready))
+        return self.look(tabs) and (ready is None or _probe_ready_page(port, ready, self.python))
 
 
 class ReadyProbeFailed(RuntimeError):
@@ -261,14 +264,28 @@ _PROBE = (
     "sys.exit(0 if _shows_ready_page(port, ready) else _NOT_READY)\n"
 )
 
+# A shown dialog blocks the list unless its label points to its own row's menu.
+ROW_DIALOG_SHOWN_JS = r"""([rows, menu]) => Array.from(document.body.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => {
+  const row = d.closest(rows);
+  const ids = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+  const own = !!row && d.getAttribute('role') === 'dialog' && d.tagName !== 'DIALOG'
+    && Array.from(row.querySelectorAll(menu)).some(b => b.id && ids.includes(b.id));
+  return !own && !!(d.offsetWidth || d.offsetHeight || d.getClientRects().length)
+    && getComputedStyle(d).visibility !== 'hidden';
+})"""
 
-def _probe_ready_page(port, ready: dict) -> bool:
+_COUNT_CLEAR_ROWS_JS = ("(rows, selectors) => rows.length && (("
+                        + ROW_DIALOG_SHOWN_JS + ")(selectors) ? 0 : rows.length)")
+
+
+def _probe_ready_page(port, ready: dict, python: str) -> bool:
     # A stalled renderer can leave Playwright waiting for a reply or for
     # shutdown. End the probe process if it runs out of time.
     core = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
         probe = subprocess.run(
-            [sys.executable, "-P", "-c", _PROBE], input=json.dumps([core, port, ready]).encode("utf-8"),
+            [python, "-P", "-c", _PROBE], input=json.dumps([core, port, ready]).encode("utf-8"),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=READY_PROBE_SECONDS,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
@@ -282,6 +299,7 @@ def _probe_ready_page(port, ready: dict) -> bool:
 
 def _shows_ready_page(port, ready: dict) -> bool:
     """Count matches on the app's page through the local debugging port."""
+    from playwright._impl._errors import TargetClosedError
     from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
     from .browser import open_local
 
@@ -300,17 +318,19 @@ def _shows_ready_page(port, ready: dict) -> bool:
     try:
         with sync_playwright() as pw:
             # Leave the browser's focus, media and download settings alone.
-            connect = pw.chromium.connect_over_cdp
-            options = {"no_defaults": True} if "no_defaults" in inspect.signature(connect).parameters else {}
-            browser = connect(endpoint.geturl(), timeout=3000, **options)
+            browser = pw.chromium.connect_over_cdp(endpoint.geturl(), timeout=3000, no_defaults=True)
             if not browser.contexts:
                 return False
             for page in browser.contexts[0].pages:
                 before = page.url
-                if _ready_address(before, ready["url"]) and page.locator(ready["selector"]).count():
-                    if page.url == before:
-                        return True
-    except PlaywrightTimeout:
+                if not _ready_address(before, ready["url"]):
+                    continue
+                rows = page.locator(ready["selector"])
+                selectors = ready.get("dialog_selectors")
+                count = rows.evaluate_all(_COUNT_CLEAR_ROWS_JS, selectors) if selectors else rows.count()
+                if count > 0 and page.url == before:
+                    return True
+    except (PlaywrightTimeout, TargetClosedError):
         return False
     return False
 
@@ -355,8 +375,14 @@ def announce(start: str) -> None:
         # step after its sign-in is a recording, which the person starts.
         if getattr(site, "NOT_MAPPED", ""):
             return
-        plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or (),
-                        getattr(site, "RUN_READY", None))
+        ready = getattr(site, "RUN_READY", None)
+        if ready is not None:
+            from playwright.sync_api import BrowserType
+
+            # Older versions change the sign-in browser's settings on attach.
+            if "no_defaults" not in inspect.signature(BrowserType.connect_over_cdp).parameters:
+                ready = None
+        plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or (), ready)
         if plan is not None:
             print(marked(PLAN_PREFIX, plan), flush=True)
     except Exception:

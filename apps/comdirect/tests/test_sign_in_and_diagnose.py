@@ -52,6 +52,10 @@ class Locator:
         self.page.asked.append(("count", self.selector))
         return self.n
 
+    def evaluate_all(self, expression, selectors):
+        self.page.asked.append(("evaluate_all", self.selector, selectors))
+        return self.n
+
     def nth(self, i):
         return Locator(self.page, self.selector, 1, self.text)
 
@@ -291,6 +295,12 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_open_the_postb
 def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypatch):
     from playwright import sync_api
 
+    def connect(url, *, timeout, no_defaults):
+        assert no_defaults
+        connections.append(url)
+        return SimpleNamespace(contexts=[context])
+
+    monkeypatch.setattr(sync_api.BrowserType, "connect_over_cdp", connect)
     monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
     signin_watch.announce(site.URLS["login"])
     plan = json.loads(capsys.readouterr().out.split(" ", 2)[2])
@@ -307,15 +317,12 @@ def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypa
         assert url == "http://127.0.0.1:9337/json/version"
         return StringIO(json.dumps({"webSocketDebuggerUrl": endpoint}))
 
-    def connect(url, **kwargs):
-        connections.append(url)
-        return SimpleNamespace(contexts=[context])
-
     chromium = SimpleNamespace(connect_over_cdp=connect)
     monkeypatch.setattr(app_mod.browser_launcher, "open_local", open_local)
     monkeypatch.setattr(sync_api, "sync_playwright",
                         lambda: nullcontext(SimpleNamespace(chromium=chromium)))
-    monkeypatch.setattr(signin_watch, "_probe_ready_page", signin_watch._shows_ready_page)
+    monkeypatch.setattr(signin_watch, "_probe_ready_page",
+                        lambda port, ready, python: signin_watch._shows_ready_page(port, ready))
     monkeypatch.setattr(signin_watch, "read_tabs",
                         lambda port: [{"url": p.url, "title": p.title()} for p in context.pages])
     watch = signin_watch.Watch(plan)
@@ -328,7 +335,7 @@ def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypa
     assert watch.poll(9337)
     assert connections == [local, local]
     assert overview.asked == other.asked == []
-    assert postbox.asked == [("count", site.ROWS + ":visible")] * 2
+    assert postbox.asked == [("evaluate_all", site.ROWS + ":visible", [site.ROWS, site.ROW_MENU])] * 2
 
 
 def test_a_sign_in_window_that_never_opened_says_so_to_the_panel(tmp_path, monkeypatch):
