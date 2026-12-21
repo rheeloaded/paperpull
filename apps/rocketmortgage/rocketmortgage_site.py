@@ -162,8 +162,8 @@ RATE_LIMIT_MARKERS = ["too many requests", "rate limit", "try again later",
 
 
 def _decoded(text: str) -> str:
-    """Text decoded until decoding changes nothing, a few times at most."""
-    for _ in range(4):
+    """Text decoded until decoding changes nothing."""
+    for _ in range(16):
         plain = unquote(text)
         if plain == text:
             break
@@ -182,13 +182,17 @@ def looks_signed_out(page) -> bool:
         # Read as the browser would, however many times it was encoded, so
         # "%2D" is the hyphen it stands for, and only then cut each route's
         # own query away. Both checks below read these same routes.
-        routes = tuple(_decoded(r).partition("?")[0].lower()
-                       for r in (parts.path, parts.fragment))
+        # The shared check below tells words apart by their case too, as
+        # "verifyOtp", so it reads them before they are lowered.
+        cased = tuple(_decoded(r).partition("?")[0] for r in (parts.path, parts.fragment))
+        if any(len(r) > 2000 or "%" in r for r in cased):
+            return True
+        routes = tuple(r.lower() for r in cased)
         if any(m in route for route in routes for m in LOGIN_URL_MARKERS):
             return True
         # A route may name its step without a leading slash, as "#oauth".
         words = {w for route in routes for w in re.split(r"[/?#&=.]+", route)}
-        if words & AUTH_ROUTE_WORDS or sign_in_address("https://host%s#%s" % routes):
+        if words & AUTH_ROUTE_WORDS or sign_in_address("https://host%s#%s" % cased):
             return True
         return page.locator("input[type='password']").count() > 0
     except Exception:
@@ -200,7 +204,7 @@ def recording_refusal(page) -> Optional[str]:
     if looks_signed_out(page):
         return ("you are not signed in yet. Sign in, open the page with your "
                 "documents on it, and start again")
-    if detect_security_challenge(page):
+    if detect_security_challenge(page, whole=True):
         return ("the page is asking you to confirm it is you. Finish that, "
                 "open the page with your documents on it, and start again")
     try:
@@ -213,10 +217,11 @@ def recording_refusal(page) -> Optional[str]:
             "your account menu so the control is visible, then start again")
 
 
-def detect_security_challenge(page) -> Optional[str]:
+def detect_security_challenge(page, whole: bool = False) -> Optional[str]:
     """Names the code, CAPTCHA or throttling prompt on screen, or None.
     Visible text only, and never a reason to think a session is signed in
-    when it finds nothing."""
+    when it finds nothing. Record asks for the whole page, since a prompt
+    may sit below a long summary."""
     try:
         if not is_safe_url(page.url or ""):
             return None
@@ -230,7 +235,7 @@ def detect_security_challenge(page) -> Optional[str]:
         body = page.locator("body").inner_text(timeout=5000).lower()
     except Exception:
         body = ""
-    hay = title + "\n" + body[:2000]
+    hay = title + "\n" + (body if whole else body[:2000])
     for m in SECURITY_CHALLENGE_MARKERS:
         if m in hay:
             return f"Security challenge detected: '{m}'"
