@@ -94,6 +94,8 @@ class Page:
         self.asked.append(("locator", selector))
         if "password" in selector:
             return Locator(self, selector, self.password)
+        if "one-time-code" in selector:
+            return Locator(self, selector, getattr(self, "code_fields", 0))
         if selector == "body":
             return Locator(self, selector, 1, self.text)
         return Locator(self, selector, 1, "Statements")
@@ -585,3 +587,32 @@ def test_record_never_starts_on_a_page_it_cannot_read():
 
 def test_an_encoded_question_mark_in_a_path_hides_no_sign_in_step():
     assert site.looks_signed_out(Page("https://www.rocket.com/account%3Fflow/verifyOtp"))
+
+
+@pytest.mark.parametrize("text", ["Enter your security code", "Enter your passcode",
+                                  "We texted a code. Enter the 6-digit code",
+                                  "Verify it's you"])
+def test_record_never_starts_beside_any_wording_of_a_code_prompt(text):
+    page = Page("https://www.rocket.com/a", text=text, sign_out=True)
+    assert site.recording_refusal(page) is not None
+
+
+def test_record_reads_every_frame_for_a_code_prompt():
+    class Framed(Page):
+        @property
+        def frames(self):
+            return [self, Page("https://www.rocket.com/frame", text="Enter the code we sent you")]
+    page = Framed("https://www.rocket.com/a", sign_out=True)
+    assert site.recording_refusal(page) is not None
+
+
+def test_record_never_starts_beside_a_field_for_a_code():
+    page = Page("https://www.rocket.com/a", sign_out=True)
+    page.code_fields = 1
+    assert site.recording_refusal(page) is not None
+
+
+def test_record_starts_on_a_page_whose_menu_names_two_step_verification():
+    page = Page("https://www.rocket.com/a", sign_out=True,
+                text="Statements Settings Two-step verification Profile")
+    assert site.recording_refusal(page) is None

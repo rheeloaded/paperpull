@@ -209,7 +209,7 @@ def recording_refusal(page) -> Optional[str]:
     if looks_signed_out(page):
         return ("you are not signed in yet. Sign in, open the page with your "
                 "documents on it, and start again")
-    if detect_security_challenge(page, whole=True):
+    if detect_security_challenge(page, whole=True) or _verification_in_view(page):
         return ("the page is asking you to confirm it is you. Finish that, "
                 "open the page with your documents on it, and start again")
     try:
@@ -220,6 +220,41 @@ def recording_refusal(page) -> Optional[str]:
         pass
     return ("this page does not show a sign-out control. Sign in and open "
             "your account menu so the control is visible, then start again")
+
+
+# Any wording of a request for a code, in any frame. Wider than the prompts
+# above, since Record would rather wait than start during one. Not the bare
+# name of a second step, which a settings menu on any page may show.
+_VERIFICATION_WORDS = re.compile(
+    r"\b(security|verification|one[- ]?time|access|authentication|confirmation|"
+    r"sms|text|email)\s+(pass)?code\b|\benter\s+(the|your|a)\s+([\w-]+\s+)?code\b|"
+    r"\b(texted|sent|emailed|called)\s+(you\s+)?a\s+code\b|"
+    r"\bcode\s+(we|was)\s+(just\s+)?sent\b|\bpasscode\b|"
+    r"\bverify\s+(it'?s|it\s+is)\s+you\b", re.I)
+# A field for a code, as pages commonly mark one.
+_CODE_FIELDS = ("input[autocomplete~='one-time-code' i], input[name*='otp' i], "
+                "input[id*='otp' i], input[name*='passcode' i], input[id*='passcode' i], "
+                "input[name*='verification' i], input[id*='verification' i]")
+
+
+def _verification_in_view(page) -> bool:
+    """Whether any frame of the page asks for a code or a second step, by
+    its words or by a field for one. A frame that cannot be read counts as
+    asking, so Record does not start beside it."""
+    try:
+        frames = list(getattr(page, "frames", None) or [page])
+    except Exception:
+        return True
+    for frame in frames:
+        try:
+            if frame.locator(_CODE_FIELDS).count() > 0:
+                return True
+            text = " ".join(frame.locator("body").inner_text(timeout=5000).split())
+        except Exception:
+            return True
+        if _VERIFICATION_WORDS.search(text):
+            return True
+    return False
 
 
 def detect_security_challenge(page, whole: bool = False) -> Optional[str]:
