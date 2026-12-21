@@ -123,15 +123,12 @@ def pytest_sessionstart(session):
 
 @pytest.fixture(autouse=True)
 def _no_owner_name_carries_over():
-    """Loading an account's config makes its owner's name private for the
-    rest of the process, as a run of one account wants. A suite loads many
-    configs, and a test after one would find its fixtures' names hidden, so
-    each test starts and ends with none. The core is looked up, not
-    imported, so a run that never loads it stays as it was."""
-    def clear():
-        redact = sys.modules.get("paperpull_core.redact")
-        if redact is not None:
-            redact.set_private_words([])
-    clear()
+    """Keep owner words set by broader fixtures and undo changes a test makes.
+
+    Look up the core without importing it for suites that never load it."""
+    redact = sys.modules.get("paperpull_core.redact")
+    before = redact.private_words() if redact is not None else []
     yield
-    clear()
+    redact = sys.modules.get("paperpull_core.redact")
+    if redact is not None:
+        redact.set_private_words(before)

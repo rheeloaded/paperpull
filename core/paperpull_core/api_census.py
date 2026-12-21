@@ -50,7 +50,7 @@ import re
 from .characters import whole_json
 from .failure import _count, _enum
 from .urls import sign_in_address
-from .words import Fixed, shape
+from .words import Fixed, _fixed_fields, shape
 
 # What a body is, as a word.
 _KINDS = (("json", ("json",)), ("pdf", ("pdf",)), ("html", ("html",)),
@@ -169,8 +169,8 @@ class Requests:
         self.page = page
         self.limit = max(4, int(limit))
         self.seen: list = []
-        self.counts = {"provider": 0, "elsewhere": 0, "bodies_read": 0,
-                       "too_large": 0, "unreadable": 0}
+        self.counts = _fixed_fields(provider=0, elsewhere=0, bodies_read=0,
+                                    too_large=0, unreadable=0)
         self._is_safe = is_safe_url or (lambda u: True)
         self._started = False
 
@@ -255,13 +255,12 @@ class Requests:
                     self.counts["unreadable"] += 1
                     entry["shape"] = "unreadable"
 
-        self.seen.append(entry)
+        self.seen.append(_fixed_fields(**entry))
         while len(self.seen) > self.limit:
             self.seen.pop(0)
 
     def report(self) -> dict:
-        return {"seen": list(self.seen), "counts": dict(self.counts),
-                "limit": self.limit}
+        return _fixed_fields(seen=list(self.seen), counts=dict(self.counts), limit=self.limit)
 
 
 def summarize(report: dict) -> list:

@@ -47,7 +47,7 @@ from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
                                           after_sign_in, lists_what_it_saved, not_signed_in, report_run_result)
-from paperpull_core.words import shape_label, shape_tree, shape_url, words_for, write_shaped
+from paperpull_core.words import Fixed, shape_label, shape_tree, shape_url, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -779,7 +779,7 @@ class App:
             found = False
         print(f"Current URL: {shape_url(page.url, words)}")
         title = page.title()
-        print(f"Page title: {shape_tree({'title': title}, words).get('title')}")
+        print(f"Page title: {shape_tree({Fixed('title'): title}, words)['title']}")
 
         info = {
             "url": page.url,

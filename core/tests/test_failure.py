@@ -16,12 +16,13 @@ and asserts that none of them comes out.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from paperpull_core import failure, storage
+from paperpull_core import api_census, failure, storage
 
 
 class FakePage:
@@ -307,14 +308,49 @@ def test_an_owner_word_is_shaped_in_report_text_and_kept_in_field_names(tmp_path
     config.write_text(json.dumps({"owner": name + " Turner"}), encoding="utf-8")
     storage.load_config(config)
     page = FakePage(state={"counts": {"passwords": 1}})
-    out = failure.write_failure(tmp_path, "run", "open the list", page=page,
-                                extra={name.lower(): name, "About " + name: 1},
-                                say=lambda *_: None)
+    requests = api_census.Requests(page)
+    requests._on_response(SimpleNamespace(
+        url="https://example.com/", status=200, headers={"content-type": "application/json"},
+        request=SimpleNamespace(method="get"), json=lambda: {name.lower(): 1}))
+    out = failure.write_failure(
+        tmp_path, "run", "open the list", page=page, requests=requests,
+        extra={name.lower(): name, name.lower() + " turner": 1}, say=lambda *_: None)
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     assert any("password field" in line and "session probably ended" in line
                for line in failure.summarize(report))
     shaped = "a" * len(name)
-    assert report["extra"] == {name.lower(): shaped, "about_" + shaped: 1}
+    assert report["extra"] == {shaped: shaped, shaped + "_aaaaaa": 1}
+    assert report["requests"]["seen"][0]["status"] == 200
+    assert report["requests"]["seen"][0]["shape"] == {shaped: "number"}
+
+
+@pytest.mark.parametrize("owner, value, shaped", [
+    ("Mayfield Turner", "mayfield", "aaaaaaaa"),
+    ("Mayfield Turner", "MayField2", "aaaaaaaa9"),
+    ("D’Re Turner", "D’Re", "a’aa"),
+])
+def test_a_report_value_masks_an_owner_word_that_the_shaper_could_keep(
+        tmp_path, owner, value, shaped):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": owner}), encoding="utf-8")
+    storage.load_config(config)
+    out = failure.write_failure(tmp_path, "run", "open the list", page=FakePage(),
+                                selectors={value: ".row"}, say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["selectors"][0]["name"] == shaped
+
+
+def test_a_locked_page_is_called_out_when_the_owner_is_named_hidden(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": "Hidden Turner"}), encoding="utf-8")
+    storage.load_config(config)
+    page = FakePage(state={"body_overflow": "hidden"})
+    out = failure.write_failure(tmp_path, "run", "open the list", page=page,
+                                extra={"status": "hidden"}, say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert any("Scrolling is locked" in line for line in failure.summarize(report))
+    assert report["page"]["body_overflow"] == "hidden"
+    assert report["extra"]["status"] == "aaaaaa"
 
 
 # -- what may leave at all -----------------------------------------------------

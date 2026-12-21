@@ -475,6 +475,8 @@ def test_loading_an_owner_keeps_the_name_out_of_diagnostics_before_diagnose(
 @pytest.mark.parametrize("owner, label, held, shaped", [
     ("May-Day", "May-Day", ["May", "Day"], "aaa-aaa"),
     ("Dr. O'Neil, Jr.", "O'Neil", ["Neil"], "a'aaaa"),
+    ("Mayfield Turner", "mayfield", ["Mayfield", "Turner"], "aaaaaaaa"),
+    ("D’Re Turner", "D’Re", ["Re", "Turner"], "a’aa"),
 ])
 def test_a_covering_control_cannot_name_the_owner(tmp_path, owner, label, held, shaped):
     config = tmp_path / "config.json"

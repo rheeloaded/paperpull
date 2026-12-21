@@ -35,6 +35,7 @@ they attach it. It is the floor, not the ceiling.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 # An account, a phone, a claim or a policy number. Six is low enough to
 # catch them and high enough to leave a year, a dollar amount or a count.
@@ -87,11 +88,15 @@ _ALIAS_WORDS: list = []
 # Titles and suffixes are not names, and redacting them would turn every
 # "Jr" and "II" on the page into [name].
 _NOT_A_NAME = {"mr", "mrs", "ms", "dr", "jr", "sr", "ii", "iii"}
+_EAST_ASIAN_LETTERS = ("CJK UNIFIED IDEOGRAPH", "CJK COMPATIBILITY IDEOGRAPH",
+                       "HIRAGANA LETTER", "KATAKANA LETTER", "HALFWIDTH KATAKANA LETTER",
+                       "HANGUL ")
 
 
 def set_private_words(words) -> None:
     """Words that must never reach a diagnostic file, the account holder's
-    name in every part of two letters or more.
+    name in every part of two letters or more. A Han, kana or Hangul
+    letter can be a name on its own.
 
     Loading an account's config replaces the previous run's words.
     Passing an empty list or None clears them."""
@@ -104,7 +109,9 @@ def add_private_words(words) -> None:
     seen = set(_PRIVATE_WORDS)
     for w in words or []:
         for part in re.split(r"[\W_]+", str(w or "")):
-            if len(part) >= 2 and part.lower() not in _NOT_A_NAME and part not in seen:
+            is_name = len(part) >= 2 or (
+                part.isalpha() and unicodedata.name(part, "").startswith(_EAST_ASIAN_LETTERS))
+            if is_name and part.lower() not in _NOT_A_NAME and part not in seen:
                 _PRIVATE_WORDS.append(part)
                 seen.add(part)
 

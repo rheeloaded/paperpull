@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from .characters import whole_characters
+from .words import _fixed_fields
 
 # The outcomes. There are four because collapsing any two of them loses
 # the difference between a wrong document and an unreadable one, and
@@ -360,10 +361,9 @@ class Verdict:
         This is the whole reason the module reports rather than returning
         what it saw. A date that disagreed is ours to publish. The date
         is not."""
-        return {"outcome": self.outcome,
-                "checked": sorted(self.checked),
-                "matched": sorted(self.matched),
-                "text_chars": min(int(self.text_chars), 1_000_000)}
+        return _fixed_fields(outcome=self.outcome, checked=sorted(self.checked),
+                             matched=sorted(self.matched),
+                             text_chars=min(int(self.text_chars), 1_000_000))
 
     def say(self) -> str:
         """One sentence, for a run's own output."""

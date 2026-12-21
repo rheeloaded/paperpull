@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from paperpull_core import words as W  # noqa: E402
+from paperpull_core import storage, words as W  # noqa: E402
 from paperpull_core.redact import set_private_words  # noqa: E402
 
 import test_what_diagnose_prints_keeps_no_word_off_the_list as census  # noqa: E402
@@ -149,10 +149,22 @@ def test_diagnose_headings_replace_addresses_amounts_and_unlisted_symbols(tmp_pa
         "headings": ["<email> <amount> • ? aaaa"]}
 
 
-@pytest.mark.parametrize("slug, prefix", [("pge", "Page title:"),
-                                          ("capitalone", "Rendered: headings=")])
+@pytest.mark.parametrize("owner, surname", [("王 小明", "王"), ("あ さくら", "あ"), ("김 민준", "김")])
+def test_diagnose_masks_a_control_with_a_one_character_owner_name(tmp_path, owner, surname):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": owner}), encoding="utf-8")
+    storage.load_config(config)
+    out = tmp_path / "diagnose-documents.json"
+    W.write_shaped(out, {"controls": [{"text": surname}]})
+    assert json.loads(out.read_text(encoding="utf-8")) == {"controls": [{"text": "a"}]}
+
+
+@pytest.mark.parametrize("slug, prefix, owner", [("pge", "Page title:", ""),
+                                               ("pge", "Page title:", "Title Turner"),
+                                               ("capitalone", "Rendered: headings=", "")])
 def test_the_console_keeps_no_words_in_page_headings_and_titles(
-        slug, prefix, tmp_path, monkeypatch):
+        slug, prefix, owner, tmp_path, monkeypatch):
+    set_private_words([owner])
     monkeypatch.setattr(census, "CANARY", "April Bill")
     app = REPO / "apps" / slug
     tree = ast.parse(entry_of(app).read_text(encoding="utf-8"))

@@ -27,6 +27,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   including names with hyphens and apostrophes, and keep failure summaries
   readable. Diagnose shapes headings and titles and masks email addresses
   and amounts in them.
+- Diagnostics mask more name spellings, including single-character names
+  in Chinese, Japanese and Korean. Failure reports still flag locked
+  scrolling, and PG&E Diagnose prints the masked page title.
 
 ## [0.81.0] - 2026-12-20
 

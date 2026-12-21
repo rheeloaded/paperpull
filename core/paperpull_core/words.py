@@ -463,6 +463,11 @@ class Fixed(str):
     __slots__ = ()
 
 
+def _fixed_fields(**fields) -> dict:
+    """Mark field names written by the program. The values still get shaped."""
+    return {Fixed(key): value for key, value in fields.items()}
+
+
 # ---------------------------------------------------------------------------
 # One string
 # ---------------------------------------------------------------------------
@@ -624,11 +629,13 @@ def _camel(run: str) -> list:
     return pieces
 
 
-def _known(piece: str, vocab: frozenset) -> bool:
+def _known(piece: str, vocab: frozenset, private: tuple) -> bool:
     """A word of the list, in any case. Words written together are looked
     for only in lowercase, the way an address or a key joins them, since a
     capitalized word is how a page writes a name."""
     low = piece.lower()
+    if low in private:
+        return False
     if low in vocab:
         return True
     if not piece.islower():
@@ -841,7 +848,7 @@ def _plain_chain(parts: list, vocab: frozenset) -> bool:
                for p in parts)
 
 
-def _token(tok: str, vocab: frozenset) -> str:
+def _token(tok: str, vocab: frozenset, private: tuple = ()) -> str:
     """One run of letters and digits. Kept whole when it is a word of the
     list, or its letters are all words of the list (statementDate,
     page2, acct123Summary), with every digit a 9 either way. Otherwise each
@@ -861,10 +868,12 @@ def _token(tok: str, vocab: frozenset) -> str:
     for run in re.findall(r"[^\W\d_]+|\d+", tok):
         if run[0].isdigit():
             pieces.append((run, None))
-        elif _known(run, vocab):
+        elif run.lower() in private:
+            pieces.append((run, False))
+        elif _known(run, vocab, private):
             pieces.append((run, True))
         else:
-            pieces.extend((p, _known(p, vocab)) for p in _camel(run))
+            pieces.extend((p, _known(p, vocab, private)) for p in _camel(run))
     # Hex letters right against a digit are part of an id glued to a word,
     # be12Payment or statementBE99, so they are never read as a word.
     for i, (piece, known) in enumerate(pieces):
@@ -877,6 +886,8 @@ def _token(tok: str, vocab: frozenset) -> str:
         # Letters and digits mixed. Words and a short number, page2 or
         # acct123Summary, a number and its unit, 30000ms, or an identifier,
         # shaped whole.
+        if private and not whole and any(p.lower() in private for p, known in pieces if not known):
+            return _whole(tok)
         unit = len(pieces) == 2 and pieces[0][1] is None and (
             pieces[1][1] or pieces[1][0] in _UNITS)
         if _key_of_ours(pieces) or (unit and len(pieces[0][0]) < _LONG_DIGITS):
@@ -900,20 +911,19 @@ def _token(tok: str, vocab: frozenset) -> str:
 
 def _greeted(text: str) -> list:
     """Where a greeting's name stands, "Welcome back, Bill", which leaves as
-    its shape whatever the list says about its words. The owner's own name
-    is taken off the list instead (_vocabulary), which covers it wherever
-    it stands, alone, joined to another word or inside an address."""
+    its shape whatever the list says about its words. Registered owner
+    words are checked whether or not the page greets the owner."""
     from .redact import _GREETING_RE
     return [(m.end(1), m.end()) for m in _GREETING_RE.finditer(text)]
 
 
 def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
            base: frozenset = KNOWN, alias: tuple = ()) -> str:
-    # One letter and nothing else is kept. It says nothing about anyone,
-    # and it is what an element's tag (p, b, i) and a step's own key are.
-    # Inside a longer string a letter alone is an initial, and is shaped.
-    if len(text.strip()) == 1 and text.strip().isalpha():
-        return text.strip() if collapse else text
+    # Keep a lone letter used as an element tag or step key unless it is
+    # a private word. A letter inside a longer string can be an initial.
+    stripped = text.strip()
+    if len(stripped) == 1 and stripped.isalpha() and stripped.lower() not in private:
+        return stripped if collapse else text
     text = _emails(text)
     text = _MONEY_RE.sub(AMOUNT, text)
     vocab = _vocabulary(words, private, base, alias)
@@ -933,8 +943,8 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
         if tok[0].isspace():
             out.append(" " if collapse else " " * len(tok))
         elif tok[0].isalnum():
-            if any(whole[m.start():m.end()]):
-                out.append("".join("9" if c.isdigit() else "a" for c in tok))
+            if tok.lower() in private or any(whole[m.start():m.end()]):
+                out.append(_whole(tok))
                 word_kept = False
                 before = tok
                 continue
@@ -948,7 +958,7 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
                 # the name, so Smith_J stays aaaaa_a.
                 shaped = tok
             else:
-                shaped = _token(tok, vocab)
+                shaped = _token(tok, vocab, private)
             out.append(shaped)
             word_kept = shaped == tok and not set(tok) <= {"9"}
         else:
@@ -1092,8 +1102,8 @@ def shape_tree(value, words: Iterable = (), depth: int = 0, *, full_list: bool =
     row, a control or an option can name a card or an account in words that
     are all on the list. Headings and titles keep only their shape. Beneath
     a key of MACHINERY, an address or the fields of an answer, every word
-    on the list stays. A failure file or recording uses full_list because
-    every field is already built from fixed lists."""
+    on the list stays. A failure file or recording uses full_list for its
+    states and field names."""
     return _tree(value, frozenset(words), depth, FULL if full_list else LABEL)
 
 
@@ -1101,10 +1111,6 @@ def _key(k, words: frozenset, mode: str) -> str:
     if isinstance(k, Fixed):
         return k
     k = str(k)
-    if mode == FULL and _OUR_KEY.fullmatch(k):
-        # The summary looks up the report's field names as written. They
-        # still go through the word list even if one is also an owner's name.
-        return _shape_cached(k, words, True, (), KNOWN, _alias())[:80]
     if mode == FULL or (_OUR_KEY.fullmatch(k) if mode == LABEL else _FIELD_KEY.fullmatch(k)):
         return shape(k, words)[:80]
     return shape_label(k, words)[:80]
