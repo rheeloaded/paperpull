@@ -1474,6 +1474,8 @@ class Reports:
         self.forward = 0
         # Set once the list this view holds has been paged to its end.
         self.verified = False
+        # Set on a new load whose first page matched a whole forward-only list.
+        self.forward_only = False
         # The load of the reports address failed and the tab stayed on the
         # page it was on, so it never went anywhere else.
         self.stayed_at = None
@@ -1606,12 +1608,12 @@ def next_reports_page(page) -> bool:
     return _press_pagination(page, is_next_page_control)
 
 
-def _press_pagination(page, allowed) -> bool:
+def _pagination_controls(page, allowed):
     try:
         loc = page.locator(PAGINATION_SELECTOR)
         count = loc.count()
     except Exception:
-        return False
+        return
     for i in range(min(count, 8)):
         try:
             el = loc.nth(i)
@@ -1621,6 +1623,14 @@ def _press_pagination(page, allowed) -> bool:
                 continue
             if not is_plain_press(el):
                 continue
+        except Exception:
+            continue
+        yield el
+
+
+def _press_pagination(page, allowed) -> bool:
+    for el in _pagination_controls(page, allowed):
+        try:
             el.click()
             page.wait_for_timeout(500)
             return True
@@ -1643,6 +1653,14 @@ def is_next_page_control(old, careful) -> bool:
     icon's name need not say next. A control that says nothing of its own is
     refused."""
     return _is_pagination_control(old, careful, is_next_control)
+
+
+def _is_previous_page_control(old, careful) -> bool:
+    return _is_pagination_control(old, careful, PREVIOUS_PAGE_RE.fullmatch)
+
+
+def has_previous_reports_page(page) -> bool:
+    return next(_pagination_controls(page, _is_previous_page_control), None) is not None
 
 
 def _is_pagination_control(old, careful, matches) -> bool:
@@ -1681,8 +1699,7 @@ def show_report_page(page, view: Reports, target: int) -> bool:
     if target == view.current:
         return True
     step = 1 if target > view.current else -1
-    allowed = is_next_page_control if step == 1 else (
-        lambda old, careful: _is_pagination_control(old, careful, PREVIOUS_PAGE_RE.fullmatch))
+    allowed = is_next_page_control if step == 1 else _is_previous_page_control
     listening = _ListAnswers(page)
     try:
         while view.current != target:
@@ -1958,20 +1975,27 @@ def statement_request(page, ref: Period, view: Reports,
     or None and why not, in words of this app's own.
 
     The statement is found in the checked list, and its page shown again
-    when the tab is on another. Then its row in the drawn table, by the
+    when the tab is on another. A forward-only list is paged from its
+    checked first page. Then its row is found in the drawn table, by the
     days its words name and never by a position (choose_row). In that row,
     the one control whose two readings both call it Download
     (is_download_control, which holds every label to is_safe_control) is
     the one pressed. At the moment of the press the rows are read again and
     the whole choice made again, and it has to come to the same row naming
     the days as plainly, and the control has to read the same."""
-    target = next((i for i, (rows, _) in enumerate(view.pages) if _index_in(rows, ref) >= 0), None)
-    if target is None:
-        return None, NOT_LISTED
-    if not show_report_page(page, view, target):
-        if not on_reports(page):
-            raise why_unlisted(page, view)
-        raise ReportsCutShort(page_named(page.url or ""), seen=view.seen)
+    if view.forward_only:
+        while _index_in(view.drawn, ref) < 0:
+            if view.more is not True or len(view.pages) >= REPORTS_MAX_PAGES \
+                    or not more_reports(page, view):
+                return None, NOT_LISTED
+    else:
+        target = next((i for i, (rows, _) in enumerate(view.pages) if _index_in(rows, ref) >= 0), None)
+        if target is None:
+            return None, NOT_LISTED
+        if not show_report_page(page, view, target):
+            if not on_reports(page):
+                raise why_unlisted(page, view)
+            raise ReportsCutShort(page_named(page.url or ""), seen=view.seen)
     if not _table_drawn(page):
         return None, NO_ROWS
     chosen, level, why = choose_row(_drawn_rows(page), ref)

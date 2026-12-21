@@ -647,20 +647,23 @@ def test_a_business_runs_failure_file_counts_the_business_pages_own_selectors(
 
 # -- a list of more than one page ---------------------------------------------------
 
-def test_a_list_of_two_pages_is_paged_by_its_own_next_control(business, tmp_path,
-                                                              monkeypatch, capsys):
+@pytest.mark.parametrize("previous", [True, False], ids=["with Previous", "Next only"])
+def test_a_list_of_two_pages_is_paged_by_its_own_next_control(
+        business, tmp_path, monkeypatch, capsys, previous):
     fake, context = business
     later = B.OTHER_ID + "6"
     fake.pages = [B.ROWS, [B.row(later, "May 1, 2031 - May 31, 2031")]]
     fake.next = True
+    fake.previous = previous
     fake.shown[later] = B.shown("May 1, 2031 - May 31, 2031", "Jun 2, 2031", "PDF", "Ready",
                                 "download")
     fake.served[later] = B.MAY
     said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
     saved = B.statements(tmp_path)
-    assert saved.get("2031-05-31 PayPal Monthly Statement.pdf") == B.MAY, said
-    assert len(saved) == 3 and not result["stopped"]
-    assert fake.report_loads == 2
+    assert saved == {**B.FILED, "2031-05-31 PayPal Monthly Statement.pdf": B.MAY}, said
+    assert result["new_files"] == 3 and not result["stopped"]
+    if previous:
+        assert fake.report_loads == 2
     assert fake.flags == []
 
 

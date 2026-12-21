@@ -182,7 +182,7 @@ function draw(list) {
     tr.appendChild(cell(control(row.id, s.control)));
     body.appendChild(tr);
   }
-  const previous = pageNo > 1
+  const previous = pageNo > 1 && K.previous
     ? '<button type="button" class="previous" aria-label="Previous page">&lt;</button>' : '';
   const next = (list.hasMore && K.next)
     ? '<button type="button" class="next" aria-label="Next page">&gt;</button>' : '';
@@ -214,9 +214,10 @@ class Business:
 
     `pages` is the list, one answer a page. `variant` is how a press hands
     its statement over, "blob" or "direct". `next` puts a next-page control
-    under a list with more to come, and `reverse` draws the table in the
-    opposite order to the answer. `list_answers` and `reports_page` say
-    whether the list request and the statements page are answered at all.
+    under a list with more to come, `previous` lets it go back, and
+    `reverse` draws the table in the opposite order to the answer.
+    `list_answers` and `reports_page` say whether the list request and
+    the statements page are answered at all.
     `served` is the PDF each row's download gives. `pressed` holds each
     press on a Download button by its row, and `flags` each press on a
     control the app must never press."""
@@ -225,6 +226,7 @@ class Business:
         self.variant = variant
         self.pages = [list(ROWS)]
         self.next = False
+        self.previous = True
         self.reverse = False
         self.list_answers = True
         self.reports_page = True
@@ -240,7 +242,8 @@ class Business:
         self.pressed, self.flags = [], []
 
     def page_html(self) -> str:
-        knobs = {"variant": self.variant, "next": self.next, "reverse": self.reverse,
+        knobs = {"variant": self.variant, "next": self.next, "previous": self.previous,
+                 "reverse": self.reverse,
                  "name": SAVED_NAME, "shown": self.shown,
                  "files": {rid: base64.b64encode(pdf).decode() for rid, pdf in self.served.items()}}
         return REPORTS_HTML % {"title": self.title, "heading": self.heading, "extra": self.extra,

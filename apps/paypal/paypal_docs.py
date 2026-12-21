@@ -954,10 +954,10 @@ class App:
         return same_day, near
 
     def _whole_reports(self, page, view):
-        """Read the download's own list to its end before pressing Download."""
+        """Read the list to its end before pressing Download."""
         if not view.listed:
             raise site.why_unlisted(page, view)
-        if view.verified:
+        if view.verified or view.forward_only:
             return view
         found = site.listing_of(view) if site.read_through(page, view) else None
         if not site.on_reports(page):
@@ -968,6 +968,18 @@ class App:
                 self._say_business_listing(found)
                 facts = dict(site.reports_facts(found), unread=found.unread[:20])
             raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen, facts=facts)
+        if view.forward and not site.has_previous_reports_page(page):
+            # Without Previous, getting back to page one takes a new load.
+            # Only its first page is checked again before downloading.
+            view.require_load(page)
+            again = site.open_reports(page)
+            if not again.listed:
+                raise site.why_unlisted(page, again)
+            if again.unread or again.pages[:1] != view.pages[:1]:
+                raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
+            again.forward_only = True
+            self._reports = again
+            return again
         view.verified = True
         return view
 

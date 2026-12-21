@@ -20,9 +20,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   period ended are still saved once, as before.
 
 - **PayPal keeps your statement records and files when the reports list cannot
-  be read whole, including after a refresh (#346, #307).** A blank tab or
-  browser error says the page did not load. Diagnose checks for monthly
-  statements once, even for an account without a monthly list.
+  be read whole before downloading (#346, #307).** With Previous, downloads
+  use the list that was checked. With only Next, PayPal reloads and compares
+  the first page before downloading. A blank tab or browser error says the
+  page did not load. Diagnose checks for monthly statements once, even for an
+  account without a monthly list.
 
 ## [0.81.0] - 2026-12-20
 

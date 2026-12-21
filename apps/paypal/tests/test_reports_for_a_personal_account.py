@@ -716,12 +716,42 @@ def test_a_reopened_list_that_cannot_be_paged_to_its_end_stops_before_any_downlo
 def test_a_list_paged_to_its_end_is_kept_for_the_press(
         tmp_path, monkeypatch):
     app = _app_for_download(tmp_path, monkeypatch)
+    page = _Footer(_El("Previous page"))
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
     monkeypatch.setattr(site, "open_reports", lambda page: pytest.fail("reloaded the checked list"))
-    monkeypatch.setattr(site, "more_reports", lambda page, view: view.take(
-        [(200, [{"reports": [PENDING], "hasMore": False}])]) > 0)
-    view = _view(READY, more=True)
-    assert app._whole_reports(_Footer(), view) is view
+
+    def more(page, view):
+        view.forward += 1
+        return view.take([(200, [{"reports": [PENDING], "hasMore": False}])]) > 0
+
+    monkeypatch.setattr(site, "more_reports", more)
+    view = _view(READY, more=True, page=page)
+    assert app._whole_reports(page, view) is view
     assert view.whole and view.drawn == [PENDING]
+    assert page.els[0].clicked == 0
+
+
+def test_a_list_with_previous_that_stops_partway_through_is_not_used_for_downloads(
+        tmp_path, monkeypatch):
+    app = _app_for_download(tmp_path, monkeypatch)
+    previous = _El("Previous page")
+    page = _Footer()
+    view = _view(READY, more=True, page=page)
+
+    def more(page, view):
+        if view.forward:
+            return False
+        view.forward += 1
+        page.els = (previous,)
+        return view.take([(200, [{"reports": [PENDING], "hasMore": True}])]) > 0
+
+    monkeypatch.setattr(site, "more_reports", more)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "open_reports", lambda page: pytest.fail("reloaded a partial list"))
+
+    with pytest.raises(site.ReportsCutShort):
+        app._whole_reports(page, view)
+    assert view.drawn == [PENDING] and not view.verified and previous.clicked == 0
 
 
 def test_a_reload_that_says_more_follows_is_checked_though_an_earlier_load_was_whole(
@@ -959,6 +989,41 @@ class _Table(_Footer):
 
     def nth(self, _i):
         return self.row
+
+
+@pytest.mark.parametrize("same_page", [True, False], ids=["same page", "changed page"])
+def test_a_forward_only_list_reloads_and_checks_page_one_before_pressing_download(
+        tmp_path, monkeypatch, same_page):
+    app = _app_for_download(tmp_path, monkeypatch)
+    el = _El("Download")
+    el.click = lambda timeout=None: setattr(el, "clicked", el.clicked + 1)
+    page = _Table([el])
+    view = _view(READY, more=True, page=page)
+
+    def more(page, view):
+        view.forward += 1
+        return view.take([(200, [{"reports": [PENDING], "hasMore": False}])]) > 0
+
+    def reopen(page):
+        page.load += 1
+        return _view(READY if same_page else PENDING, more=True, page=page)
+
+    monkeypatch.setattr(site, "more_reports", more)
+    monkeypatch.setattr(site, "open_reports", reopen)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: ["Aug 1, 2031 - Aug 31, 2031 Download"])
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: None)
+    if same_page:
+        checked = app._whole_reports(page, view)
+        ref = site.business_ref(site.listing_of(view)[0].href)
+        request, why = site.statement_request(page, ref, checked)
+        assert request is not None, why
+        request.trigger()
+        assert el.clicked == 1 and page.load == 2
+    else:
+        with pytest.raises(site.ReportsCutShort):
+            app._whole_reports(page, view)
+        assert el.clicked == 0 and page.load == 2
 
 
 @pytest.mark.parametrize("copies", ["whole", "expired", "unknown creation", "single running"])
