@@ -466,25 +466,8 @@ def _link_new(src, dst, staged) -> bool:
     except OSError:
         # A caller that staged the file cleans up its private source.
         if not staged:
-            # The source still holds the file, so the second name this made
-            # goes again, or each retry would leave one more.
-            try:
-                _drop_own_copy(dst, os.lstat(src))
-            except OSError:
-                pass
             raise
     return True
-
-
-def _drop_own_copy(dst, own) -> None:
-    """Remove dst only while it is still the file own describes, the one
-    this move put there. Anything else at the name is left alone."""
-    try:
-        there = os.lstat(dst)
-        if os.path.samestat(there, own) and there.st_size == own.st_size:
-            os.unlink(dst)
-    except OSError:
-        pass
 
 
 def _second_name(src, dst) -> bool:
@@ -589,18 +572,10 @@ def _copy_review_file(src: Path, dst: Path, before, *, copy_only: bool) -> None:
         current = os.lstat(src)
         if (not os.path.samestat(before, current) or before.st_size != current.st_size
                 or before.st_mtime_ns != current.st_mtime_ns):
-            # Another file has the source's name, so the copy is the only
-            # one of the file that was there and stays.
             raise OSError(errno.EIO, "the review file changed during the copy")
         # A file can still arrive between the check and unlink. Separate
         # drives have no single move and the complete copy is already kept.
-        try:
-            src.unlink()
-        except OSError:
-            # The source still holds the file, so the copy this made goes
-            # again, or each retry would leave one more in Manual Review.
-            _drop_own_copy(dst, installed)
-            raise
+        src.unlink()
 
 
 def _remove_review_part(part, created):
