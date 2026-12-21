@@ -231,21 +231,34 @@ _VERIFICATION_WORDS = re.compile(
     r"\b(texted|sent|emailed|called)\s+(you\s+)?a\s+code\b|"
     r"\bcode\s+(we|was)\s+(just\s+)?sent\b|\bpasscode\b|"
     r"\bverify\s+(it'?s|it\s+is)\s+you\b", re.I)
-# A field for a code, as pages commonly mark one.
-_CODE_FIELDS = ("input[autocomplete~='one-time-code' i], input[name*='otp' i], "
-                "input[id*='otp' i], input[name*='passcode' i], input[id*='passcode' i], "
-                "input[name*='verification' i], input[id*='verification' i]")
+# A field for a code, as pages commonly mark one, and only while it shows.
+_CODE_FIELDS = ", ".join("input[%s]:visible" % a for a in (
+    "autocomplete~='one-time-code' i", "name*='otp' i", "id*='otp' i",
+    "name*='passcode' i", "id*='passcode' i", "name*='verification' i",
+    "id*='verification' i"))
+# Words in the address of another site's frame that mark it as a check of
+# who is there: a CAPTCHA, a bot check or a sign-in. Its text is never read.
+_CHECK_FRAME_WORDS = re.compile(
+    r"captcha|challenge|arkose|funcaptcha|perimeterx|px-cdn|akamai|turnstile|"
+    r"verif|otp|auth|login|logon|sign-?in|identity|mfa|2fa", re.I)
 
 
 def _verification_in_view(page) -> bool:
-    """Whether any frame of the page asks for a code or a second step, by
-    its words or by a field for one. A frame that cannot be read counts as
-    asking, so Record does not start beside it."""
+    """Whether any frame of the page asks for a code or shows a security
+    check, by its words or by a field for a code. A frame of Rocket's own,
+    or one with no address of its own, is read. Another site's frame is
+    never read: its address alone decides. A frame that cannot be read
+    counts as asking, so Record does not start beside it."""
     try:
         frames = list(getattr(page, "frames", None) or [page])
     except Exception:
         return True
     for frame in frames:
+        url = str(getattr(frame, "url", "") or "")
+        if url and not url.startswith(("about:", "data:")) and not is_safe_url(url):
+            if _CHECK_FRAME_WORDS.search(url):
+                return True
+            continue
         try:
             if frame.locator(_CODE_FIELDS).count() > 0:
                 return True
@@ -253,6 +266,9 @@ def _verification_in_view(page) -> bool:
         except Exception:
             return True
         if _VERIFICATION_WORDS.search(text):
+            return True
+        lowered = text.lower()
+        if any(marker in lowered for marker in SECURITY_CHALLENGE_MARKERS):
             return True
     return False
 

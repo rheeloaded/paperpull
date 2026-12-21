@@ -616,3 +616,33 @@ def test_record_starts_on_a_page_whose_menu_names_two_step_verification():
     page = Page("https://www.rocket.com/a", sign_out=True,
                 text="Statements Settings Two-step verification Profile")
     assert site.recording_refusal(page) is None
+
+
+def _framed(frame):
+    class Framed(Page):
+        @property
+        def frames(self):
+            return [self, frame]
+    return Framed("https://www.rocket.com/a", sign_out=True)
+
+
+def test_record_never_starts_beside_a_challenge_in_a_frame():
+    page = _framed(Page("https://www.rocket.com/frame", text="Press and hold to confirm"))
+    assert site.recording_refusal(page) is not None
+
+
+def test_record_never_starts_beside_another_sites_check_frame():
+    page = _framed(Page("https://www.example-captcha.com/challenge", text=""))
+    assert site.recording_refusal(page) is not None
+
+
+def test_record_never_reads_another_sites_frame():
+    frame = Page("https://widget.example.com/chat", text="Enter the code we sent you")
+    page = _framed(frame)
+    assert site.recording_refusal(page) is None
+    assert frame.asked == []
+
+
+def test_a_hidden_code_field_is_asked_for_only_while_it_shows():
+    parts = site._CODE_FIELDS.split(", ")
+    assert parts and all(p.endswith(":visible") for p in parts)
