@@ -782,7 +782,7 @@ def goto_documents(page) -> bool:
         _open(page, "transcript")
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("the transcript page did not open: %s", e)
+        log.info("the transcript page did not open: %s", type(e).__name__)
         return False
 
 
@@ -794,7 +794,7 @@ def bill_list_opens(page, notices: bool = True) -> bool:
         collect_download_docs(page, notices=notices)
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("the IRS lists could not be read: %s", e)
+        log.info("the IRS lists could not be read: %s", type(e).__name__)
         return False
 
 
@@ -927,7 +927,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
         found = [d for d in _transcripts(page)
                  if d.document_id == doc_id and d.date_text == (iso_date or "") and d.href == href]
     except ListStopped as stop:
-        log.info("the transcript list stopped while looking for the one dated %s: %s", iso_date, stop)
+        log.info("the transcript list stopped while looking for the document: %s", type(stop).__name__)
         raise
     if not found:
         log.info("the transcript list no longer holds the recorded transcript dated %s", iso_date)

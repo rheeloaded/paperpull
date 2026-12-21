@@ -37,6 +37,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   consecutive document refusals stop a run (#170).**
 - Declining or leaving the Run All prompt unanswered keeps the previous run's
   summary and list of saved files.
+- **More apps keep exception text out of their logs (#308).** They show the
+  kind of error without including a path, address or page text from it.
 ### Added
 
 - **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
