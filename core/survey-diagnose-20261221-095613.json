@@ -1,0 +1,11 @@
+{
+  "kind": "paperpull-survey",
+  "schema": 2,
+  "provider": "",
+  "version": "0.81.0",
+  "at": "2026-12-21T09:56:13",
+  "command": "diagnose",
+  "step": "survey the page",
+  "reason": "",
+  "note": "Written because you asked for a survey with Diagnose. It holds counts and states and no text from the page, so there is nothing in it from your account. This is the file to attach to an issue. The detailed file Diagnose writes beside it keeps a word only when it is on PaperPull's fixed list and writes any other as its shape, so it can go with it. A screenshot, where Diagnose takes one, shows the page as it is and stays on this machine."
+}
