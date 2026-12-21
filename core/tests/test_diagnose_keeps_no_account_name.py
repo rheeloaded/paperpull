@@ -142,6 +142,13 @@ def test_headings_and_titles_keep_no_words_even_when_they_are_on_the_list(tmp_pa
          "heading": "aaaaa aaaa"}]}}
 
 
+def test_diagnose_headings_replace_addresses_amounts_and_unlisted_symbols(tmp_path):
+    out = tmp_path / "diagnose-documents.json"
+    W.write_shaped(out, {"headings": ["  pat@example.com \t $25.95 • ☃ Bill  "]})
+    assert json.loads(out.read_text(encoding="utf-8")) == {
+        "headings": ["<email> <amount> • ? aaaa"]}
+
+
 @pytest.mark.parametrize("slug, prefix", [("pge", "Page title:"),
                                           ("capitalone", "Rendered: headings=")])
 def test_the_console_keeps_no_words_in_page_headings_and_titles(

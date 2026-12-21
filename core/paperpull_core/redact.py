@@ -103,7 +103,7 @@ def add_private_words(words) -> None:
     """Register more private words for the current run."""
     seen = set(_PRIVATE_WORDS)
     for w in words or []:
-        for part in re.split(r"[\s,]+", str(w or "")):
+        for part in re.split(r"[\W_]+", str(w or "")):
             if len(part) >= 2 and part.lower() not in _NOT_A_NAME and part not in seen:
                 _PRIVATE_WORDS.append(part)
                 seen.add(part)

@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from paperpull_core import failure, storage
+from paperpull_core import failure, pressing, storage
 from paperpull_core.redact import private_words, redact, set_private_words
 from paperpull_core.spec import (AppSpec, CsvSpec, DOCUMENT, Folder,
                                  INFRASTRUCTURE_FOLDERS, RECEIPT)
@@ -470,6 +470,21 @@ def test_loading_an_owner_keeps_the_name_out_of_diagnostics_before_diagnose(
         assert private_words() == []
     finally:
         set_private_words(previous)
+
+
+@pytest.mark.parametrize("owner, label, held, shaped", [
+    ("May-Day", "May-Day", ["May", "Day"], "aaa-aaa"),
+    ("Dr. O'Neil, Jr.", "O'Neil", ["Neil"], "a'aaaa"),
+])
+def test_a_covering_control_cannot_name_the_owner(tmp_path, owner, label, held, shaped):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": owner}), encoding="utf-8")
+    storage.load_config(config)
+    cover = pressing.described({"widget": {"tag": "div", "label": label}, "same": True},
+                               {"neil"})
+    said = " ".join(pressing.covering_lines("the Download link", cover))
+    assert 'labeled "%s"' % shaped in said
+    assert private_words() == held
 
 
 def test_an_owner_just_typed_joins_words_already_read(tmp_path, monkeypatch, capsys):

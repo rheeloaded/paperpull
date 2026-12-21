@@ -23,8 +23,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   stop was refused, could not be written, or got no answer. It now comes back
   after an answer that is not a confirmation, or after ten seconds, and says
   the recording may still be running.
-- Normal runs now mask the configured account holder's name in diagnostic text,
-  and Diagnose writes headings and titles as shapes.
+- Normal runs mask the configured account holder's name in diagnostic text,
+  including names with hyphens and apostrophes, and keep failure summaries
+  readable. Diagnose shapes headings and titles and masks email addresses
+  and amounts in them.
 
 ## [0.81.0] - 2026-12-20
 

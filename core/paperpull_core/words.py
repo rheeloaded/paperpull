@@ -1101,6 +1101,10 @@ def _key(k, words: frozenset, mode: str) -> str:
     if isinstance(k, Fixed):
         return k
     k = str(k)
+    if mode == FULL and _OUR_KEY.fullmatch(k):
+        # The summary looks up the report's field names as written. They
+        # still go through the word list even if one is also an owner's name.
+        return _shape_cached(k, words, True, (), KNOWN, _alias())[:80]
     if mode == FULL or (_OUR_KEY.fullmatch(k) if mode == LABEL else _FIELD_KEY.fullmatch(k)):
         return shape(k, words)[:80]
     return shape_label(k, words)[:80]
@@ -1154,7 +1158,11 @@ def _text(text: str, words: frozenset, mode: str) -> str:
     runs on past another _MAX_READ is written letter for letter instead
     (_whole), so the cost stays bounded and no word of it is kept."""
     if mode == _HEADING:
-        return _whole(" ".join(text[:_MAX_READ].split()))[:_MAX_TEXT]
+        text = _MONEY_RE.sub(AMOUNT, _emails(str(text)[:_MAX_READ]))
+        parts = re.split(f"({EMAIL}|{AMOUNT})", " ".join(text.split()))
+        shaped = "".join(p if p in (EMAIL, AMOUNT) else _whole(p) for p in parts)
+        return "".join(c if c.isalnum() or c in _MARKS or c == " " else "?"
+                       for c in shaped[:_MAX_TEXT])
     shape_it = shape_label if mode == LABEL else shape
     if len(text) > _MAX_READ:
         rest = re.match(r"\S*", text[_MAX_READ:_MAX_READ * 2 + 1]).group()

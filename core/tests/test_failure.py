@@ -17,9 +17,11 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from paperpull_core import failure
+from paperpull_core import failure, storage
 
 
 class FakePage:
@@ -297,6 +299,22 @@ def test_a_password_field_says_the_session_probably_ended():
     said = " ".join(failure.summarize({"page": failure.page_state(page),
                                        "selectors": []}))
     assert "session" in said
+
+
+@pytest.mark.parametrize("name", ["Page", "Title", "Url", "Bill", "Status"])
+def test_an_owner_word_is_shaped_in_report_text_and_kept_in_field_names(tmp_path, name):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": name + " Turner"}), encoding="utf-8")
+    storage.load_config(config)
+    page = FakePage(state={"counts": {"passwords": 1}})
+    out = failure.write_failure(tmp_path, "run", "open the list", page=page,
+                                extra={name.lower(): name, "About " + name: 1},
+                                say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert any("password field" in line and "session probably ended" in line
+               for line in failure.summarize(report))
+    shaped = "a" * len(name)
+    assert report["extra"] == {name.lower(): shaped, "about_" + shaped: 1}
 
 
 # -- what may leave at all -----------------------------------------------------
