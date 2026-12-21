@@ -11,6 +11,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **PayPal no longer skips the later of two reports with the same dates
+  (#384).** A report made before its period ended can hold less than one made
+  after, and both carry the same dates. When two ready reports share their
+  dates and one may have been made before the period ended, the run now stops
+  before downloading and asks you to save each of them manually from PayPal's
+  statements page, keeping any copy you already saved. Copies made after the
+  period ended are still saved once, as before.
+- **Stop recording can be pressed again when the panel cannot confirm it was
+  passed on (#382).** The button used to stay on Stopping for good if the
+  stop was refused, could not be written, or got no answer. It now comes back
+  after an answer that is not a confirmation, or after ten seconds, and says
+  the recording may still be running.
 - Normal runs now mask the configured account holder's name in diagnostic text,
   and Diagnose writes headings and titles as shapes.
 
