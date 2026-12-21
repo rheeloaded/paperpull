@@ -129,7 +129,7 @@ def test_a_year_still_reaches_back_past_what_one_page_shows():
     src = (Path(site.__file__).parent / "ebay_receipts.py").read_text(encoding="utf-8")
     block = src.split("def cmd_discover")[1][:2600]
     assert "_years_to_walk()" in block, "the filter is still walked for older history"
-    assert block.count("scroll_all_orders(page,") >= 2, "both passes scroll"
+    assert block.count("scroll_all_orders(page)") >= 2, "both passes scroll"
 
 
 def test_a_control_that_pages_is_found_by_its_label_as_well_as_its_words():

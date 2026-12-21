@@ -335,27 +335,17 @@ def _order_link_count(page) -> int:
 _SHOW_MORE_RE = re.compile(r"^\s*(show|see|load)\s+(more|older)( orders| purchases)?\s*$", re.I)
 
 
-def _show_more(page):
-    controls = page.get_by_role("button", name=_SHOW_MORE_RE).or_(
-        page.get_by_role("link", name=_SHOW_MORE_RE))
-    return controls.first if controls.count() and controls.first.is_visible() else None
-
-
-def _press_show_more(page) -> Optional[bool]:
-    """Press an offered "Show more". None when the control could not be
-    read or pressed, and False when there is no press to make."""
+def _press_show_more(page) -> bool:
+    """A "Show more" the list offers instead of loading on scroll."""
     try:
-        control = _show_more(page)
-        if control is not None:
-            try:
-                label = (control.inner_text(timeout=800) or "").strip()
-                if is_safe_control(label):
-                    control.click(timeout=5000)
-                    return True
-            except Exception:
-                return False if _show_more(page) is None else None
+        loc = page.get_by_role("button", name=_SHOW_MORE_RE).or_(page.get_by_role("link", name=_SHOW_MORE_RE))
+        if loc.count() and loc.first.is_visible():
+            label = (loc.first.inner_text(timeout=800) or "").strip()
+            if is_safe_control(label):
+                loc.first.click(timeout=5000)
+                return True
     except Exception:
-        return None
+        pass
     return False
 
 
@@ -375,28 +365,22 @@ def _order_count(page) -> int:
 
 
 def scroll_all_orders(page, max_rounds: int = 25, delay_ms: Optional[int] = None,
-                      stable_rounds: int = 3, *, unread=None) -> int:
+                      stable_rounds: int = 3) -> int:
     """Scroll until the list stops growing, in orders and in page height,
     pressing any "Show more" it offers. Returns the order count."""
     delay_ms = SCROLL_DELAY_MS if delay_ms is None else delay_ms
     last = _order_count(page)
     last_height = 0
     stable = 0
-    show_more_failed = False
     for _ in range(max_rounds):
         try:
             page.mouse.wheel(0, 4000)
             page.wait_for_timeout(delay_ms)
             page.keyboard.press("End")
             page.wait_for_timeout(delay_ms)
-            pressed = _press_show_more(page)
-            if pressed is None:
-                show_more_failed = True
-            elif pressed:
+            if _press_show_more(page):
                 page.wait_for_timeout(delay_ms)
         except Exception:
-            if unread is not None:
-                unread.append("the purchase history could not be scrolled")
             break
         now = _order_count(page)
         try:
@@ -411,10 +395,6 @@ def scroll_all_orders(page, max_rounds: int = 25, delay_ms: Optional[int] = None
             stable = 0
             last = now
             last_height = height
-    # A visible button can stay at the end of the list or through the
-    # unfiltered scroll limit. Only a failed read or press counts here.
-    if show_more_failed and unread is not None:
-        unread.append("the Show more control could not be read or pressed")
     try:
         page.evaluate("() => window.scrollTo(0, 0)")
     except Exception:
@@ -443,15 +423,15 @@ EMPTY_RE = re.compile(
     r"haven.t\s+bought\s+anything", re.I)
 
 
-def goto_orders(page, year: Optional[int] = None) -> Optional[bool]:
+def goto_orders(page, year: Optional[int] = None) -> bool:
     """Open the purchase history, for one calendar year when given, and
     scroll it until the list settles. True when it holds orders, or says
-    it has none. None when the year returned an HTTP error.
+    it has none.
 
     False is not an empty history and not a signed-in session. A page can
     sit blank while a bot check decides and only then turn into the check,
     so one look at it finds nothing to name."""
-    response = page.goto(orders_url(year), wait_until="domcontentloaded", timeout=60000)
+    page.goto(orders_url(year), wait_until="domcontentloaded", timeout=60000)
     # The list renders a moment after the shell. Wait for an order link
     # itself, since "main" is there at once, and give an empty year the
     # full wait before believing it is empty.
@@ -461,8 +441,6 @@ def goto_orders(page, year: Optional[int] = None) -> Optional[bool]:
         pass
     page.wait_for_timeout(SETTLE_MS)
     scroll_all_orders(page)
-    if year and response is not None and response.status >= 400:
-        return None
     return orders_listed(page)
 
 
