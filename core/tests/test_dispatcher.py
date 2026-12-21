@@ -410,6 +410,15 @@ def _shipped_app_files():
             and not (f.name.startswith("config.") and f.name != "config.example.json")]
 
 
+# The sign-in window can be opened from anywhere, including Finder.
+RELATIVE_DISPATCHER = re.compile(r"(?<![\w./])(?:\.{1,2}/)*paperpull [a-z0-9]+ [a-z-]+")
+
+
+def test_the_banner_census_finds_a_parent_relative_dispatcher():
+    assert RELATIVE_DISPATCHER.search("echo 'Then run ../../paperpull santander pilot'")
+    assert not RELATIVE_DISPATCHER.search("echo 'Then run /opt/PaperPull/paperpull santander pilot'")
+
+
 def test_no_app_file_still_points_at_a_deleted_launcher():
     """run_pilot.bat and its siblings went for #23, when paperpull <app>
     <command> replaced them. Thirteen login.bat banners still ended with
@@ -421,15 +430,13 @@ def test_no_app_file_still_points_at_a_deleted_launcher():
     files = _shipped_app_files()
     assert sum(f.suffix == ".bat" for f in files) > 100, len(files)
     assert sum(f.suffix == ".command" for f in files) > 100, len(files)
-    # The sign-in window can be opened from anywhere, including Finder.
-    relative = re.compile(r"(?<![\w./])(?:\./)?paperpull [a-z0-9]+ [a-z-]+")
     stale, mac = [], []
     for f in files:
         for i, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if gone.search(line):
                 stale.append("%s:%d" % (f.relative_to(REPO).as_posix(), i))
             if (f.suffix == ".command" and line.lstrip().startswith(("echo ", "printf "))
-                    and relative.search(line)):
+                    and RELATIVE_DISPATCHER.search(line)):
                 mac.append("%s:%d" % (f.relative_to(REPO).as_posix(), i))
     assert not stale, "still names a deleted launcher: " + ", ".join(stale)
     assert not mac, "a Mac banner needs the PaperPull path: " + ", ".join(mac)

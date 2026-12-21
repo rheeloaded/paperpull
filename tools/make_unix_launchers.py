@@ -61,12 +61,14 @@ if [ ! -x "$PY" ]; then
 
 NEXT_COMMAND = """# Print a command for a new terminal, using the Python that opened sign-in.
 next_command() {
-    if [ -f ../../paperpull.py ]; then
-        local root
-        root="$(cd ../.. && pwd)"
-        printf '%q %q --root %q %s %s' "$PWD/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    local folder root
+    folder="$(pwd -P)"
+    root="${folder%/*/*}"
+    # Use the checkout's dispatcher only for its own copy of the app.
+    if [ "$folder" = "$root/apps/$1" ] && [ -f "$root/paperpull.py" ]; then
+        printf '%q %q --root %q %s %s' "$folder/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
     else
-        printf 'cd %q && %q %q --%s' "$PWD" "$PY" "$3" "$2"
+        printf 'cd %q && %q %q --%s' "$folder" "$PY" "$3" "$2"
     fi
     if [ -n "$CFG" ]; then
         printf ' --config %q' "${CFG#--config }"

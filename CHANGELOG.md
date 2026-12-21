@@ -12,6 +12,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ### Fixed
 
 - macOS sign-in launchers print a follow-up command you can run from any folder.
+- The macOS follow-up command uses the same install as sign-in, including when
+  the launcher was opened through a symlink.
 
 ## [0.81.0] - 2026-12-20
 
