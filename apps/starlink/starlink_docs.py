@@ -683,9 +683,9 @@ class App:
         if not self.args.dry_run:
             listing.read_again_first(self, noun="bills")
             self.cmd_discover(quiet=True)
-        docs = self._select(pending_only=True)
+        docs, waiting = listing.resume_batch(self, self._select(limit=0, pending_only=True))
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
-                       noun="bills")
+                       noun="bills", waiting=waiting)
 
 
     def cmd_rename(self):

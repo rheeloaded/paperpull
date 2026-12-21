@@ -631,13 +631,15 @@ class App:
                   "did not show them when it was last read.")
         return len(docs)
 
-    def _select(self, limit: Optional[int] = None) -> List[Document]:
+    def _select(self, limit: Optional[int] = None, *, pending_for=None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
         pages = [k for k in self._pages() if k not in self._closed]
         docs = [d for d in docs if d.listing in pages and not (d.unlisted or d.ambiguous)]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
+        if pending_for is not None:
+            docs = pending_for(docs)
         docs = docs[:limit] if limit else docs
         # One page's documents and then the other's, so each opens once.
         return sorted(docs, key=lambda d: pages.index(d.listing))
@@ -920,7 +922,7 @@ class App:
             print(f"{d.date}  {d.summary}  left for a download by hand, as its STATUS "
                   "is not one this app knows.")
         self.stats["by_hand"] += len(held)
-        docs = [d for d in self._select() if not self._already_done(d)]
+        docs, waiting = listing.resume_batch(self, select=self._select)
         if self._say_passed_over():
             # A run of another year may have left the list noted as whole.
             listing.started(self)
@@ -936,7 +938,7 @@ class App:
                 before += len(its)
             if self._missing:
                 self._stop_if_cut_short()
-        listing.resume(self, docs, take)
+        listing.resume(self, docs, take, waiting=waiting)
 
     def _opens_for_resume(self, kind: str) -> bool:
         """Whether a page shows its list, opened before any of its documents

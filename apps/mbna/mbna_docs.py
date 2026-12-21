@@ -635,8 +635,8 @@ class App:
         # Resume reads no list of its own. This first build never lists, so
         # with nothing listed it says so and stops as a run that stopped,
         # and Pilot then says it is not built yet (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.

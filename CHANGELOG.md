@@ -9,6 +9,37 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Cross-drive moves to Manual Review preserve file metadata on macOS and
+  publish complete files on shares that only support plain rename. PayPal
+  leaves a replacement statement alone and records the original review copy
+  when one was saved (#362).
+- On shares that refuse new folders, only complete copies appear under their
+  Manual Review names. PayPal keeps the original if the share cannot publish
+  the copy safely. Moves across drives also stop before copying a file that
+  PaperPull can tell it cannot remove (#362).
+- If another file takes a name in Manual Review, PaperPull keeps it and puts
+  the incoming document under the next free name (#362).
+
+## [0.81.0] - 2026-12-20
+
+Santander Bank in the United States is a new app, contributed and run on a
+real account by a tester, and Progressive, Office Depot and Sam's Club get
+first shells to record steps with. PayPal reads a German business account's
+statement rows, and a business statement's dates written like 10/31/26, month
+first with slashes and a two-digit year. Strike accepts the header of a
+European account's annual transactions CSV in euros, though no row of one has
+been seen yet, and Republic Services takes the infopro invoice address. Resume
+with a document limit skips finished documents first and says how many the
+limit leaves for the next run. A Stop pressed as a recording starts is no
+longer lost, and a Stop meant for another recording no longer ends this one.
+AOK and comdirect say what to do when they cannot read the list, and AOK,
+comdirect, CHECK24, Scalable Capital and Strike say more in their failure
+files. A Windows copy installed with the installer before 0.78.0 takes this
+version once manually, with `PaperPull-0.81.0-setup.exe` from the release
+page, and one on 0.78.0 or later updates from the panel.
+
 ### Added
 
 - **Progressive, Office Depot and Sam's Club, first shells for a tester (#369,
@@ -39,16 +70,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- Cross-drive moves to Manual Review preserve file metadata on macOS and
-  publish complete files on shares that only support plain rename. PayPal
-  leaves a replacement statement alone and records the original review copy
-  when one was saved (#362).
-- On shares that refuse new folders, only complete copies appear under their
-  Manual Review names. PayPal keeps the original if the share cannot publish
-  the copy safely. Moves across drives also stop before copying a file that
-  PaperPull can tell it cannot remove (#362).
-- If another file takes a name in Manual Review, PaperPull keeps it and puts
-  the incoming document under the next free name (#362).
+- **Resume with a document limit skips finished documents first (#379).**
+  It takes up to the limit in unfinished documents and says how many the
+  limit leaves for another run, before it starts downloading.
+- **A Santander (Germany) dry run no longer records the notices it would leave
+  for you to save manually.**
 - **Strike accepts a European account's annual transactions CSV, and its failure
   file says which names it holds (#305, thanks @OberstK).** The annual CSV
   has 11 columns where the monthly one has 12, and it names its id Transaction

@@ -1285,11 +1285,12 @@ class App:
         # so first and stops at its end, rather than call the run finished
         # (paperpull_core.listing).
         listing.before_resume(self, "EOBs")
-        docs = [d for d in self._select() if not self._already_done(d)]
+        docs, waiting = listing.resume_batch(self)
+        listing.say_waiting(waiting)
         if docs:
             print(f"Resuming: {len(docs)} EOB document(s) remaining.")
             self.process(docs, dry_run=self.args.dry_run)
-        else:
+        elif not waiting:
             print("EOBs: nothing to resume.")
         # A run that stopped after the EOBs must still finish the other surfaces.
         # They are idempotent - each already-downloaded document is skipped - so

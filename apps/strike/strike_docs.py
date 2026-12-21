@@ -1174,7 +1174,7 @@ class App:
         self.stats["mode"] = "resume"
         if self.no_tax_section:
             self._stop_on_tax_contradiction()
-        docs = [d for d in self._select() if not self._already_done(d)]
+        docs, waiting = listing.resume_batch(self)
 
         def carry_on(left):
             self.process(left, dry_run=self.args.dry_run)
@@ -1185,10 +1185,13 @@ class App:
 
         if not docs and (self._tax_left_unread() or self._tax_not_asked()):
             listing.before_resume(self)
-            print("Nothing left to %s from the documents listed so far."
-                  % ("continue" if under_panel() else "resume"))
+            if waiting:
+                listing.say_waiting(waiting)
+            else:
+                print("Nothing left to %s from the documents listed so far."
+                      % ("continue" if under_panel() else "resume"))
             self._stop_if_tax_unread()
-        listing.resume(self, docs, carry_on)
+        listing.resume(self, docs, carry_on, waiting=waiting)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.

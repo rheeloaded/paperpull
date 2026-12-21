@@ -833,8 +833,8 @@ class App:
         # (paperpull_core.listing). Each document it takes is looked up in
         # the dashboard's list first, for the customer whose dashboard is
         # open (_select, site.listed_now).
-        docs = self._select(pending_only=True)
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self, self._select(limit=0, pending_only=True))
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 
     def cmd_rename(self):
