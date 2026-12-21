@@ -114,6 +114,27 @@ def test_a_link_is_not_counted_as_a_move_if_the_source_cannot_be_removed(files, 
     assert src.read_bytes() == b"the incoming file"
 
 
+@pytest.mark.parametrize("kind", ["links", "across", "across without either"])
+def test_a_source_that_cannot_be_removed_leaves_no_copy_behind(files, monkeypatch, kind):
+    """The move fails and the source keeps the file, so the second name or
+    copy it made goes again, or each retry would add one to Manual Review."""
+    src, dst = files
+    drive(monkeypatch, src, kind)
+    unlink = os.unlink
+
+    def locked(path, *a, **kw):
+        if os.fspath(path) == os.fspath(src):
+            raise PermissionError(errno.EACCES, "locked")
+        return unlink(path, *a, **kw)
+
+    monkeypatch.setattr(os, "unlink", locked)
+    for _ in range(2):
+        with pytest.raises(PermissionError):
+            shared_folder.move_to_review(src, dst)
+    assert src.read_bytes() == b"the incoming file"
+    assert list(dst.parent.iterdir()) == []
+
+
 @pytest.mark.parametrize("entry", ["symbolic link", "hard link", "directory", "pipe"])
 def test_server_refuses_a_linked_or_nonregular_source(files, monkeypatch, entry):
     src, dst = files
