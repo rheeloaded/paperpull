@@ -1274,7 +1274,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename, doc.pdf_sha256 = str(quarantine), quarantine.name, digest
@@ -1296,7 +1297,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name

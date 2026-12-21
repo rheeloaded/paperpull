@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  (binds this provider's AppSpec)
 import netbenefits_site as site
 import netbenefits_docs as docs
-from paperpull_core import intake, listing, receipt_pdf
+from paperpull_core import intake, listing, receipt_pdf, shared_folder
 from paperpull_core.models import State
 from paperpull_core.run_reporting import ListNotRead
 from paperpull_core.testkit import receipt_app, text_pdf
@@ -1666,13 +1666,13 @@ def test_download_again_sets_aside_a_copy_it_cannot_hold(monkeypatch, tmp_path, 
 
 def test_a_statement_that_cannot_be_moved_to_wait_is_set_aside(monkeypatch, tmp_path):
     app, page = his_login(monkeypatch, tmp_path)
-    real = Path.replace
+    real = shared_folder._rename_refusing
 
     def held_open(self, target):
         if Path(target).parent == app.paths.manual_review:
             raise OSError("another program has it open")
         return real(self, target)
-    monkeypatch.setattr(Path, "replace", held_open)
+    monkeypatch.setattr(shared_folder, "_rename_refusing", held_open)
     app.process(his_457_first(app))
     own = record_of(app, D457)
     assert own["state"] == State.NEEDS_MANUAL_REVIEW.value and own["held"] is False

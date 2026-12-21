@@ -12,7 +12,9 @@ asked of it, and every address and title in it is invented.
 """
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -261,6 +263,42 @@ def test_record_will_not_start_on_the_e_mail_step_of_the_sign_in():
 def _app(tmp_path, *argv):
     args = app_mod.build_parser().parse_args([*argv, "--config", str(_config(tmp_path))])
     return app_mod.App(args)
+
+
+def test_three_refusals_leave_one_failure_file_with_both_reasons(tmp_path, monkeypatch):
+    documents = [app_mod.Document(document_id="D-%d" % n, date="2031-03-03")
+                 for n in range(4)]
+    page = Page("https://de.scalable.capital/broker/a")
+    asked = []
+
+    def refused(page, *, document_id, **_):
+        asked.append(document_id)
+        return site.Fetched(site.REFUSED)
+
+    def strftime(fmt):
+        # The old reports could land on the same name in a fast run.
+        return datetime(2031, 3, 3, 0, 0, len(asked)).strftime(fmt)
+
+    monkeypatch.setattr(app_mod.failure, "time", SimpleNamespace(strftime=strftime))
+    monkeypatch.setattr(app_mod.App, "cmd_discover", lambda self: None)
+    monkeypatch.setattr(app_mod.App, "_select", lambda self: documents)
+    monkeypatch.setattr(app_mod.App, "_on_its_site", lambda self: page)
+    monkeypatch.setattr(app_mod.App, "_delay", lambda self: None)
+    monkeypatch.setattr(site, "document_bytes", refused)
+    monkeypatch.setattr(site, "last_counts", lambda: {"documents": len(documents)})
+
+    with pytest.raises(SystemExit) as stop:
+        app_mod.main(["--all", "--yes", "--config", str(_config(tmp_path))])
+
+    assert stop.value.code == 0
+    assert len(asked) == 3
+    files = list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
+    assert len(files) == 1
+    report = json.loads(files[0].read_text(encoding="utf-8"))
+    assert report["reason"] == "three documents in a row were refused"
+    assert report["extra"]["mailbox"]["documents"] == 4
+    assert report["first_failure"]["reason"] == "the document file was not taken"
+    assert report["first_failure"]["extra"]["outcome"] == "refused"
 
 
 def test_the_sign_in_window_opens_the_request_address_and_says_a_run_opens_the_mailbox(
