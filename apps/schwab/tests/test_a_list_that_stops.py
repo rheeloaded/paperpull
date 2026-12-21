@@ -8,7 +8,6 @@ the list. Discover records nothing new and leaves the listing noted as
 stopped. A download reads one account's one day, so a refusal there leaves the
 id the record keeps to try, and costs no other document its turn.
 """
-import io
 import json
 import sys
 from pathlib import Path
@@ -19,7 +18,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from paperpull_core import run_reporting
-from paperpull_core import storage as core_storage
 import schwab_docs as docs
 import schwab_site as site
 
@@ -81,35 +79,6 @@ def gateway(accounts, documents):
     return answer
 
 
-def setup_app(tmp_path, monkeypatch):
-    for name in ("_SPEC", "_FILENAME_PATTERN", "_PATTERN_OWNER", "_FILENAME_OWNER"):
-        monkeypatch.setattr(core_storage, name, getattr(core_storage, name))
-    config = json.loads((Path(docs.__file__).parent / "config.example.json")
-                        .read_text(encoding="utf-8"))
-    config.update({
-        "owner": "Test Owner", "output_dir": str(tmp_path / "out"),
-        "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
-        "delay_min_seconds": 0, "delay_max_seconds": 0, "default_start_date": "",
-    })
-    cfg = tmp_path / "config.json"
-    cfg.write_text(json.dumps(config), encoding="utf-8")
-    monkeypatch.setattr(docs.App, "page", lambda app: PAGE)
-    monkeypatch.setattr(docs.App, "_on_its_site", lambda app: PAGE)
-    monkeypatch.setattr(docs.App, "check_session", lambda app, *_a, **_kw: None)
-    monkeypatch.setattr(site, "ensure_statements", lambda page: True)
-    monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
-    return cfg, Path(config["output_dir"])
-
-
-def pdf() -> bytes:
-    from pypdf import PdfWriter
-    writer = PdfWriter()
-    writer.add_blank_page(width=612, height=792)
-    out = io.BytesIO()
-    writer.write(out)
-    return out.getvalue().ljust(4000, b" ")
-
-
 def note_of(out: Path) -> dict:
     return json.loads((out / "last-listing.json").read_text(encoding="utf-8"))
 
@@ -152,8 +121,8 @@ def test_an_empty_list_beside_a_list_with_rows_is_no_stop(monkeypatch, full, oth
 ], ids=[*(f"accounts {name}" for name in ACCOUNTS_THAT_STOP),
         *(f"documents {name}" for name in DOCUMENTS_THAT_STOP)])
 def test_discover_stops_with_nothing_recorded_and_the_list_not_whole(
-        tmp_path, monkeypatch, capsys, accounts, documents):
-    cfg, out = setup_app(tmp_path, monkeypatch)
+        schwab_app, monkeypatch, capsys, accounts, documents):
+    cfg, out = schwab_app
     monkeypatch.setattr(site, "_gateway_call", gateway(accounts, documents))
 
     with pytest.raises(SystemExit) as stopped:
@@ -199,11 +168,11 @@ def the_result(said: str) -> dict:
 ], ids=[*(f"accounts {name}" for name in REFUSED), "documents 401", "accounts 500",
         "no account", "documents not a list"])
 def test_only_a_stop_a_sign_in_cannot_cure_is_said_as_a_page(
-        tmp_path, monkeypatch, capsys, accounts, documents, why):
+        schwab_app, monkeypatch, capsys, accounts, documents, why):
     """A list stopped by a refused answer is said with no reason, so the
     panel offers the sign-in first, and any other stop of the list is said
     as a page that was not what the app expected."""
-    cfg, out = setup_app(tmp_path, monkeypatch)
+    cfg, out = schwab_app
     monkeypatch.setattr(site, "_gateway_call", gateway(accounts, documents))
 
     with pytest.raises(SystemExit) as stopped:
@@ -216,8 +185,8 @@ def test_only_a_stop_a_sign_in_cannot_cure_is_said_as_a_page(
     assert note_of(out)["complete"] is False
 
 
-def test_a_stopped_discover_keeps_what_an_earlier_one_found(tmp_path, monkeypatch):
-    cfg, out = setup_app(tmp_path, monkeypatch)
+def test_a_stopped_discover_keeps_what_an_earlier_one_found(schwab_app, monkeypatch):
+    cfg, out = schwab_app
     monkeypatch.setattr(site, "_gateway_call", gateway(ONE_ACCOUNT, ONE_DOCUMENT))
     docs.main(["--config", str(cfg), "--discover"])
     known = (out / "discovery.json").read_text(encoding="utf-8")
@@ -231,8 +200,8 @@ def test_a_stopped_discover_keeps_what_an_earlier_one_found(tmp_path, monkeypatc
     assert note_of(out)["complete"] is False
 
 
-def test_a_whole_list_after_a_stop_is_noted_whole(tmp_path, monkeypatch):
-    cfg, out = setup_app(tmp_path, monkeypatch)
+def test_a_whole_list_after_a_stop_is_noted_whole(schwab_app, monkeypatch):
+    cfg, out = schwab_app
     monkeypatch.setattr(site, "_gateway_call", gateway(
         ACCOUNTS_THAT_STOP["refused"], ONE_DOCUMENT))
     with pytest.raises(SystemExit):
@@ -245,8 +214,9 @@ def test_a_whole_list_after_a_stop_is_noted_whole(tmp_path, monkeypatch):
     assert note_of(out)["complete"] is True
 
 
-def two_documents_found(tmp_path, monkeypatch):
-    cfg, out = setup_app(tmp_path, monkeypatch)
+@pytest.fixture
+def two_documents_found(schwab_app, monkeypatch):
+    cfg, out = schwab_app
     two = {"status": 200, "body": {"documents": [
         {**ONE_DOCUMENT["body"]["documents"][0], "documentId": f"DOC-{n}",
          "date": f"{n:02d}/15/2031"} for n in (9, 10)]}}
@@ -262,14 +232,14 @@ def states(out: Path) -> list:
 
 @pytest.mark.parametrize("answer", DOCUMENTS_THAT_STOP.values(), ids=DOCUMENTS_THAT_STOP.keys())
 def test_a_days_list_that_will_not_answer_leaves_the_id_the_record_keeps(
-        tmp_path, monkeypatch, answer):
+        two_documents_found, blank_pdf, monkeypatch, answer):
     """A run that lists nothing still saves what the records say how to ask
     for, as it did before a refusal had a name."""
-    cfg, out = two_documents_found(tmp_path, monkeypatch)
+    cfg, out = two_documents_found
     fetched = []
     monkeypatch.setattr(site, "_gateway_call", gateway(ONE_ACCOUNT, answer))
     monkeypatch.setattr(site, "fetch_pdf", lambda _p, doc: (
-        fetched.append(doc["documentId"]) or (200, pdf())))
+        fetched.append(doc["documentId"]) or (200, blank_pdf)))
 
     docs.main(["--config", str(cfg), "--resume"])
 
@@ -277,14 +247,14 @@ def test_a_days_list_that_will_not_answer_leaves_the_id_the_record_keeps(
     assert states(out) == ["Completed", "Completed"]
 
 
-def test_a_document_that_will_not_come_costs_the_next_one_nothing(tmp_path, monkeypatch):
+def test_a_document_that_will_not_come_costs_the_next_one_nothing(two_documents_found, blank_pdf, monkeypatch):
     """One account's day may be refused while the rest answer, so a run goes
     on past it, and the one refused is a failure the next run tries again."""
-    cfg, out = two_documents_found(tmp_path, monkeypatch)
+    cfg, out = two_documents_found
     monkeypatch.setattr(site, "_gateway_call",
                         gateway(ONE_ACCOUNT, DOCUMENTS_THAT_STOP["refused"]))
     monkeypatch.setattr(site, "fetch_pdf", lambda _p, doc: (
-        (403, b"") if doc["documentId"] == "DOC-10" else (200, pdf())))
+        (403, b"") if doc["documentId"] == "DOC-10" else (200, blank_pdf)))
 
     docs.main(["--config", str(cfg), "--resume"])
 
@@ -294,13 +264,13 @@ def test_a_document_that_will_not_come_costs_the_next_one_nothing(tmp_path, monk
 @pytest.mark.parametrize("documents", [{}, {"documents": None}, {"documents": []}],
                          ids=["no key", "null", "empty"])
 def test_a_document_no_longer_listed_goes_on_to_the_id_its_record_keeps(
-        tmp_path, monkeypatch, documents):
-    cfg, out = two_documents_found(tmp_path, monkeypatch)
+        two_documents_found, blank_pdf, monkeypatch, documents):
+    cfg, out = two_documents_found
     fetched = []
     monkeypatch.setattr(site, "_gateway_call",
                         gateway(ONE_ACCOUNT, {"status": 200, "body": documents}))
     monkeypatch.setattr(site, "fetch_pdf", lambda _p, doc: (
-        fetched.append(doc["documentId"]) or (200, pdf())))
+        fetched.append(doc["documentId"]) or (200, blank_pdf)))
 
     docs.main(["--config", str(cfg), "--resume"])
 
@@ -312,8 +282,8 @@ def test_a_document_no_longer_listed_goes_on_to_the_id_its_record_keeps(
     (ONE_ACCOUNT, DOCUMENTS_THAT_STOP["refused"], 1),
 ], ids=["accounts", "documents"])
 def test_diagnose_keeps_what_the_page_shows_when_the_list_stops(
-        tmp_path, monkeypatch, accounts, documents, listed):
-    cfg, out = setup_app(tmp_path, monkeypatch)
+        schwab_app, monkeypatch, accounts, documents, listed):
+    cfg, out = schwab_app
     monkeypatch.setattr(site, "_gateway_call", gateway(accounts, documents))
     monkeypatch.setattr(site, "goto_documents", lambda _page: True)
     monkeypatch.setattr(site, "looks_signed_out", lambda _page: False)

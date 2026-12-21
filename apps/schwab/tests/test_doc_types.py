@@ -118,13 +118,24 @@ def test_all_five_kinds_are_in_scope_by_default():
     assert not doc_types.wanted("Other Document", cfg)
 
 
-def test_the_documents_call_asks_for_all_five_types():
-    url = site._documents_url("08/20/2016", "08/20/2026")
+def test_the_brokerage_documents_call_asks_for_all_five_types(monkeypatch):
+    sent = []
+
+    def gateway(_page, url, headers):
+        sent.append(url)
+        return {"status": 200, "body": {"documents": []}}
+
+    monkeypatch.setattr(site, "_gateway_call", gateway)
+    site.list_brokerage_documents(None, [{"account_id": "12345678", "charitable": False}],
+                                  "08/20/2016", "08/20/2026")
+    url, = sent
+    assert url.startswith(site.GATEWAY + "/brokerage/documents?")
     for t in ["STATEMENTS", "TAXFORMS", "LETTERS", "REPORTS_AND_PLANNING",
               "CONFIRMS"]:
         assert f"documentTypes={t}" in url, t
     assert "timeFrame=Last10Years" in url
     assert "fromDate=08/20/2016" in url and "toDate=08/20/2026" in url
+    assert "isNonAllianceAccountAvailable=true" in url
 
 
 def test_the_daf_rides_in_its_own_header():

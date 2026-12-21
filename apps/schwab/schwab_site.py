@@ -1,4 +1,4 @@
-"""Read the statements gateway for brokerage and charitable accounts. Gateway
+"""Read the statements gateway for brokerage, charitable and bank accounts. Gateway
 headers distinguish charitable IDs. Documents use descriptor-plus-occurrence
 identity because download identifiers are opaque; re-resolve before download.
 The page can contain a trade ticket, so document retrieval uses API requests
@@ -49,7 +49,8 @@ URLS = {
 API = {
     "token": "/api/auth/authorize/scope/api",
     "accounts": f"{GATEWAY}/accounts",
-    "documents": f"{GATEWAY}/brokerage/documents",
+    "brokerage_documents": f"{GATEWAY}/brokerage/documents",
+    "banking_documents": f"{GATEWAY}/banking/documents",
     "download": f"{GATEWAY}/download",
 }
 DOCUMENT_URL_CANDIDATES = [URLS["documents"], URLS["documents_legacy"]]
@@ -71,8 +72,9 @@ LOGIN_URL_MARKERS = ["/areas/access/login", "/areas/login/", "sessiontimeout=",
 LOOKBACK_YEARS = 10
 
 
-DOCUMENT_TYPE_PARAMS = ["STATEMENTS", "TAXFORMS", "LETTERS",
-                        "REPORTS_AND_PLANNING", "CONFIRMS"]
+BROKERAGE_DOCUMENT_TYPE_PARAMS = ["STATEMENTS", "TAXFORMS", "LETTERS",
+                                  "REPORTS_AND_PLANNING", "CONFIRMS"]
+BANKING_DOCUMENT_TYPE_PARAMS = ["STATEMENTS", "TAXFORMS"]
 
 
 FORBIDDEN_CONTROL_RE = re.compile(
@@ -149,6 +151,11 @@ TYPE_TAX = "Tax Forms"
 TYPE_LETTERS = "Letters"
 TYPE_CONFIRMS = "Trade Confirms"
 TYPE_REPORTS = "Reports & Plans"
+
+BANKING_DOWNLOAD_TYPES = {
+    TYPE_STATEMENTS: "BankStatements",
+    TYPE_TAX: "BankTaxForms",
+}
 
 CATEGORY_STATEMENT = "Statement"
 CATEGORY_TAX = "Tax Document"
@@ -449,8 +456,66 @@ def _answer_stopped(what: str, status) -> ListStopped:
     return (AnswerRefused if refused else ListStopped)(f"the {what} answer came back as {status}")
 
 
+def _account_rows(section, *keys) -> List[dict]:
+    if section is None:
+        return []
+    if not isinstance(section, dict):
+        raise ListStopped("a list in the accounts answer could not be read")
+    rows = []
+    for key in keys:
+        items = section.get(key)
+        # Schwab also represents an empty account list as null or {}.
+        if items is None or items == {}:
+            continue
+        if not isinstance(items, list):
+            raise ListStopped("a list in the accounts answer could not be read")
+        for row in items:
+            if not isinstance(row, dict) or not row.get("id"):
+                raise ListStopped("a row of the accounts answer has no account id")
+            rows.append(row)
+    return rows
+
+
+def _account_record(row: dict, nickname: str, *, banking: bool) -> dict:
+    account_id = str(row["id"])
+    account_type = row.get("accountType")
+    return {
+        "account_id": account_id,
+        "label": account_label(nickname, account_id[-4:]),
+        "nickname": nickname,
+        "last4": account_id[-4:],
+        "account_type": "" if account_type is None else account_type,
+        "banking": banking,
+        "charitable": bool(row.get("isCharitable")),
+        "closed": bool(row.get("isClosed")),
+    }
+
+
+def _brokerage_accounts(selector: dict) -> List[dict]:
+    section = selector.get("brokerageAccountList")
+    keys = ("brokerageAccounts", "viewOnlyAccounts")
+    rows = _account_rows(section, *keys)
+    if section and not any(key in section for key in keys):
+        raise ListStopped("the brokerage accounts answer holds no recognized list")
+    accounts = []
+    for row in rows:
+        nickname = row.get("nickName") or str(row.get("accountType") or "Account")
+        accounts.append(_account_record(row, nickname, banking=False))
+    return accounts
+
+
+def _bank_accounts(selector: dict) -> List[dict]:
+    section = selector.get("bankingAccountList")
+    accounts = []
+    for key, fallback in (("checkingAccounts", "Checking"), ("savingAccounts", "Savings")):
+        for row in _account_rows(section, key):
+            nickname = row.get("nickName") or row.get("accountName") or fallback
+            accounts.append(_account_record(row, nickname, banking=True))
+    return accounts
+
+
 def list_accounts(page) -> List[dict]:
-    """Every account of this sign-in, from the two lists Charles Schwab has
+    """Every supported account of this sign-in, from the lists Charles Schwab has
     been seen to keep them in. A sign-in with accounts has rows in one of
     them, so no rows, or a row with no id, stops the list (ListStopped)
     rather than leave a short list to be called whole."""
@@ -461,39 +526,20 @@ def list_accounts(page) -> List[dict]:
                  (res.get("text") or "")[:120])
         raise _answer_stopped("accounts", res.get("status"))
     selector = body.get("accountSelectorData")
-    brokerage = selector.get("brokerageAccountList") if isinstance(selector, dict) else None
-    if not isinstance(brokerage, dict):
+    if not isinstance(selector, dict):
         raise ListStopped("the accounts answer holds no list of accounts")
-    rows: list = []
-    for key in ("brokerageAccounts", "viewOnlyAccounts"):
-        items = brokerage.get(key)
-        if not items:
-            continue
-        if not isinstance(items, list):
-            raise ListStopped("a list in the accounts answer could not be read")
-        rows.extend(items)
-    if not rows:
+    accounts = _brokerage_accounts(selector) + _bank_accounts(selector)
+    if not accounts:
         raise ListStopped("the accounts answer holds no account")
-    out = []
-    seen = set()
-    for a in rows:
-        acct_id = str(a.get("id") or "") if isinstance(a, dict) else ""
-        if not acct_id:
-            raise ListStopped("a row of the accounts answer has no account id")
-        if acct_id in seen:
+    by_id = {}
+    for account in accounts:
+        account_id = account["account_id"]
+        if account_id in by_id:
+            if by_id[account_id]["banking"] != account["banking"]:
+                raise ListStopped("an account id occurs in both banking and brokerage lists")
             continue
-        seen.add(acct_id)
-        nick = a.get("nickName") or a.get("accountType") or "Account"
-        out.append({
-            "account_id": acct_id,
-            "label": account_label(nick, acct_id[-4:]),
-            "nickname": nick,
-            "last4": acct_id[-4:],
-            "account_type": a.get("accountType") or "",
-            "charitable": bool(a.get("isCharitable")),
-            "closed": bool(a.get("isClosed")),
-        })
-    return out
+        by_id[account_id] = account
+    return list(by_id.values())
 
 
 def _id_headers(accounts: List[dict]) -> Dict[str, str]:
@@ -507,26 +553,41 @@ def _id_headers(accounts: List[dict]) -> Dict[str, str]:
     return headers
 
 
-def _documents_url(from_mdy: str, to_mdy: str) -> str:
-    params = "&".join(f"documentTypes={t}" for t in DOCUMENT_TYPE_PARAMS)
-    return (f"{API['documents']}?{params}&timeFrame=Last10Years"
-            f"&fromDate={from_mdy}&toDate={to_mdy}"
-            f"&isNonAllianceAccountAvailable=true")
-
-
 def list_documents(page, accounts: List[dict],
                    from_mdy: str = "", to_mdy: str = "") -> List[dict]:
     if not accounts:
         return []
     if not from_mdy or not to_mdy:
         from_mdy, to_mdy = lookback_window()
-    res = _gateway_call(page, _documents_url(from_mdy, to_mdy),
-                        _id_headers(accounts))
+    # The brokerage list can be asked for in one call. The bank page has
+    # been seen to request one checking account at a time; follow that path
+    # without using the account-switching control or endpoint.
+    brokerage = [a for a in accounts if not a.get("banking")]
+    documents = []
+    if brokerage:
+        documents.extend(list_brokerage_documents(page, brokerage, from_mdy, to_mdy))
+    for account in accounts:
+        if account.get("banking"):
+            documents.extend(list_banking_documents(page, account, from_mdy, to_mdy))
+    return documents
+
+
+def _documents_answer(page, url: str, accounts: List[dict]) -> dict:
+    res = _gateway_call(page, url, _id_headers(accounts))
     body = res.get("body")
     if res.get("status") != 200 or not isinstance(body, dict):
         log.info("documents API answered %s %r", res.get("status"),
                  (res.get("text") or "")[:120])
         raise _answer_stopped("documents", res.get("status"))
+    return body
+
+
+def list_brokerage_documents(page, accounts: List[dict], from_mdy: str, to_mdy: str) -> List[dict]:
+    params = "&".join(f"documentTypes={t}" for t in BROKERAGE_DOCUMENT_TYPE_PARAMS)
+    url = (f"{API['brokerage_documents']}?{params}&timeFrame=Last10Years"
+           f"&fromDate={from_mdy}&toDate={to_mdy}"
+           f"&isNonAllianceAccountAvailable=true")
+    body = _documents_answer(page, url, accounts)
     if body.get("nonCharitableSuccess") is False:
         log.warning("documents API: nonCharitableSuccess=false (brokerage list may be partial)")
     if body.get("charitableSuccess") is False:
@@ -537,6 +598,29 @@ def list_documents(page, accounts: List[dict],
     return [d for d in (documents or []) if isinstance(d, dict)]
 
 
+def list_banking_documents(page, account: dict, from_mdy: str, to_mdy: str) -> List[dict]:
+    params = "&".join(f"documentTypes={t}" for t in BANKING_DOCUMENT_TYPE_PARAMS)
+    url = (f"{API['banking_documents']}?{params}&timeFrame=Last10Years"
+           f"&fromDate={from_mdy}&toDate={to_mdy}")
+    body = _documents_answer(page, url, [account])
+    documents = body.get("documents")
+    if not isinstance(documents, list):
+        raise ListStopped("the banking documents answer holds no list of documents")
+    # Each bank list was asked for by its account id. Do not assign a
+    # document to that account unless the row itself agrees.
+    for doc in documents:
+        if not isinstance(doc, dict) or not all(
+                isinstance(doc.get(key), str) and doc[key].strip()
+                for key in ("accountDisplayName", "documentId", "documentName", "date", "type")):
+            raise ListStopped("a banking document row could not be read")
+        if (account_id_from_display(doc["accountDisplayName"]) != account["account_id"]
+                or doc["type"] not in BANKING_DOWNLOAD_TYPES
+                or not parse_date(doc["date"])):
+            raise ListStopped("the banking documents answer could not be read for the requested account")
+    # Use the download types sent by the bank's document viewer.
+    return [dict(d, onDemandDocumentType=BANKING_DOWNLOAD_TYPES[d["type"]]) for d in documents]
+
+
 def classify_document(doc: dict) -> Tuple[str, str, str, str]:
     dtype = (doc.get("type") or "").strip()
     title = re.sub(r"\s+", " ", doc.get("documentName") or "").strip()
@@ -544,7 +628,7 @@ def classify_document(doc: dict) -> Tuple[str, str, str, str]:
     category = CATEGORY_FOR_TYPE.get(dtype, CATEGORY_OTHER)
     period = ""
     if category == CATEGORY_TAX:
-        period = (doc.get("taxYear") or "").strip()
+        period = str(doc.get("taxYear") or "").strip()
         if not period:
             m = TAX_YEAR_RE.search(title)
             if m:
@@ -593,11 +677,9 @@ def _write_if_pdf(data: bytes, out_path: Path) -> bool:
     return True
 
 
-def listed_alike(page, account_id: str, charitable: bool, doc_type: str,
-                 title: str, date: str) -> List[dict]:
+def listed_alike(page, account: dict, doc_type: str, title: str, date: str) -> List[dict]:
     """Every document a fresh list for that day gives with this type, title
     and account, in the order it gives them."""
-    account = {"account_id": account_id, "charitable": charitable}
     day = mdy(date)
     try:
         docs = list_documents(page, [account], from_mdy=day, to_mdy=day)
@@ -612,7 +694,7 @@ def listed_alike(page, account_id: str, charitable: bool, doc_type: str,
     for doc in docs:
         d_type, d_title, d_date, d_display = document_descriptor(doc)
         if (d_type == doc_type and d_title == want_title and d_date == date
-                and account_id_from_display(d_display) == account_id):
+                and account_id_from_display(d_display) == account["account_id"]):
             out.append(doc)
     return out
 
@@ -642,8 +724,10 @@ def fetch_pdf(page, doc: dict) -> Tuple[int, bytes]:
         "documentId": doc.get("documentId") or "",
         "documentName": doc.get("documentName") or "",
         "documentType": doc.get("onDemandDocumentType") or doc.get("type") or "",
-        "downloadFileType": "PDF",
     }
+    # The bank document viewer does not send downloadFileType.
+    if body["documentType"] not in BANKING_DOWNLOAD_TYPES.values():
+        body["downloadFileType"] = "PDF"
 
     def attempt(token: str):
         return _retrying(page, lambda: intake.evaluate(page, _DOWNLOAD_JS, {
@@ -683,7 +767,10 @@ def download_document(page, account_id: str, charitable: bool, doc_type: str,
     run whose own list surely numbered it, its place in a list of as many
     alike (`place`, as (place, count)), for ids that change with every
     list."""
-    alike = listed_alike(page, account_id, charitable, doc_type, title, date)
+    # The document type kept for the download also identifies the bank list.
+    account = {"account_id": account_id, "charitable": charitable,
+               "banking": on_demand_type in BANKING_DOWNLOAD_TYPES.values()}
+    alike = listed_alike(page, account, doc_type, title, date)
     own = [doc for doc in alike
            if document_id and (doc.get("documentId") or "") == document_id]
     tries = list(own)

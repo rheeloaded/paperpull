@@ -937,6 +937,7 @@ class App:
                 info["error"] = "the list stopped"
             info["accounts_api"] = [{"label": site.redact_label(a["label"]),
                                      "account_type": a["account_type"],
+                                     "banking": bool(a.get("banking")),
                                      "charitable": a["charitable"],
                                      "closed": a["closed"]}
                                     for a in accounts]
