@@ -383,19 +383,44 @@ def _folders_problem(nodes, *, allow_fixed_folders: bool = False,
             return ('the folder "%s" names no field. Every folder has to name one, as '
                     "{provider} or {year} does, since files are already filed in a folder "
                     "of their kind" % words)
+        # Strict folder checks (used only for kind_filename_patterns):
+        # 1. Refuse any optional section with no field inside it (which would
+        #    render unconditionally) and any invisible/control char in folder text.
+        import unicodedata
+        from .run_reporting import on_one_line
+        opt_stack: List[bool] = []
+        all_chars = []
         depth = 0
         required_text = []
         has_required_field = False
         for item in piece:
             if item is _OPENS:
+                opt_stack.append(False)
                 depth += 1
             elif item is _CLOSES:
+                if opt_stack:
+                    had_field = opt_stack.pop()
+                    if not had_field:
+                        words = "".join(c for c in piece if isinstance(c, str)).strip()
+                        return ('the folder "%s" has an optional section with no field in it'
+                                % words)
                 depth = max(0, depth - 1)
-            elif depth == 0:
-                if item is _A_FIELD:
+            elif item is _A_FIELD:
+                for idx in range(len(opt_stack)):
+                    opt_stack[idx] = True
+                if depth == 0:
                     has_required_field = True
-                elif isinstance(item, str):
+            elif isinstance(item, str):
+                all_chars.append(item)
+                if depth == 0:
                     required_text.append(item)
+        all_text = "".join(all_chars)
+        if not on_one_line(all_text):
+            return ('the folder "%s" holds a line break or another control character'
+                    % all_text.strip())
+        if any(unicodedata.category(c) == "Cf" for c in all_text):
+            return ('the folder "%s" holds an invisible character that changes how text '
+                    "is shown" % all_text.strip())
         required_words = "".join(required_text).strip()
         if _A_FIELD in piece:
             if required_words:
@@ -409,9 +434,14 @@ def _folders_problem(nodes, *, allow_fixed_folders: bool = False,
                         return problem
                 else:
                     # Even with a required field, empty field values leave
-                    # `required_words`, whose cleaned folder name (e.g. after
-                    # stripping a leading dot from ".LPT¹") must not be a
-                    # Windows device name or hold invisible formatting marks.
+                    # `required_words`, which must not collapse to a Windows
+                    # device name (before or after _folder_name strips dots)
+                    # or hold invisible formatting marks.
+                    if required_words.strip(" .").split(".")[0].strip().upper() in _DEVICE_NAMES:
+                        return (
+                            'the folder "%s" cannot be used: its name is a Windows device name'
+                            % required_words
+                        )
                     from .storage import _folder_name
                     cleaned = _folder_name(required_words)
                     if cleaned:

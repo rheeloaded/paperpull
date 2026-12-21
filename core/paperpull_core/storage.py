@@ -715,39 +715,51 @@ def set_kind_filename_patterns(cfg: dict, path) -> Dict[str, str]:
     from . import naming
     naming.set_kind_filename_patterns({})
     raw = cfg.get(naming.KIND_FILENAME_PATTERNS_KEY)
-    if raw is not None and raw != {} and _SPEC is not None and fields_telling_kinds_apart() is None:
-        name = Path(path).name if path else "config.json"
-        kinds = _kinds_filed()
-        _refused(
-            "kind_filename_patterns in %s cannot be used for %s, which files %s, and "
-            "some of them by folder name rather than by a record's category, so per-kind "
-            "overrides would not reach every kind. This run stopped before saving or "
-            "moving anything. Take kind_filename_patterns out, and run again."
-            % (name, spec().provider, _listed_kinds(kinds)),
-            "kind_filename_patterns in %s cannot be used for %s, which files some kinds "
-            "by folder name rather than by category" % (name, spec().provider))
-        cfg[naming.KIND_FILENAME_PATTERNS_KEY] = {}
-        naming.set_kind_filename_patterns({})
-        return {}
+    if raw is not None and raw != {} and _SPEC is not None:
+        need = fields_telling_kinds_apart()
+        if spec().kind == RECEIPT or need is None or any(f != "kind" for f in need):
+            name = Path(path).name if path else "config.json"
+            _refused(
+                "kind_filename_patterns in %s cannot be used for %s, because this app "
+                "needs more than {kind} to tell its documents apart (or files some kinds "
+                "by folder name rather than by a record's category). This run stopped "
+                "before saving or moving anything. Take kind_filename_patterns out, and "
+                "run again." % (name, spec().provider),
+                "kind_filename_patterns in %s cannot be used for %s" % (name, spec().provider))
+            cfg[naming.KIND_FILENAME_PATTERNS_KEY] = {}
+            naming.set_kind_filename_patterns({})
+            return {}
     allow_fixed = not kind_folders_for(cfg.get("output_dir") or ".")
     patterns, entry, why = naming.read_kind_filename_patterns(
         raw, allow_fixed_folders=allow_fixed)
     if not why and allow_fixed and patterns:
         need = fields_telling_kinds_apart() or []
         if need:
+            import unicodedata
             fallback_folders = {}
             if _FILENAME_PATTERN:
                 sp = spec()
-                for route_kind in sp.routes:
+                fallback_kinds = list(sp.routes)
+                if sp.default_route and "Other Document" not in fallback_kinds:
+                    fallback_kinds.append("Other Document")
+                for route_kind in fallback_kinds:
                     if naming._kind_key(route_kind) in patterns:
                         continue
                     rendered = naming.render_path(
                         _FILENAME_PATTERN, {"kind": naming.kind_alias_of(route_kind)})
                     if len(rendered) >= 2:
-                        first = _folder_name(rendered[0]).casefold()
-                        if first:
+                        first_clean = next(
+                            (f for f in (_folder_name(p) for p in rendered[:-1]) if f), ""
+                        )
+                        if first_clean:
+                            first = unicodedata.normalize("NFC", first_clean).casefold()
                             fallback_folders.setdefault(first, route_kind)
-            seen_fixed = {}
+            all_fixed = {}
+            for idx, (raw_key, _) in enumerate(raw.items(), 1):
+                kind_key = naming._kind_key(raw_key)
+                fixed = naming.fixed_folder_prefix(patterns[kind_key])
+                if fixed:
+                    all_fixed.setdefault(fixed, []).append((kind_key, idx))
             for idx, (raw_key, _) in enumerate(raw.items(), 1):
                 kind_key = naming._kind_key(raw_key)
                 pat = patterns[kind_key]
@@ -763,12 +775,14 @@ def set_kind_filename_patterns(cfg: dict, path) -> Dict[str, str]:
                         % _listed_kinds(["{%s}" % f for f in need])
                     )
                     break
-                if fixed in seen_fixed and seen_fixed[fixed][0] != kind_key:
+                rivals = [other_idx for other_kind, other_idx in all_fixed.get(fixed, ())
+                          if other_kind != kind_key]
+                if rivals:
                     entry = idx
                     why = (
                         'it shares the fixed folder "%s" with entry %d without carrying '
                         "%s, so two kinds could want the same file name"
-                        % (fixed, seen_fixed[fixed][1],
+                        % (fixed, rivals[0],
                            _listed_kinds(["{%s}" % f for f in need]))
                     )
                     break
@@ -782,7 +796,6 @@ def set_kind_filename_patterns(cfg: dict, path) -> Dict[str, str]:
                            fallback_folders[fixed])
                     )
                     break
-                seen_fixed.setdefault(fixed, (kind_key, idx))
     if why:
         name = Path(path).name if path else "config.json"
         which = ("Entry %d of kind_filename_patterns in %s" % (entry, name) if entry

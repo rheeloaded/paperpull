@@ -381,7 +381,8 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
          max_path_length: int = 240,
          flat: Iterable[Path] = (),
          moved_to: Optional[Callable[[Path, dict], Optional[Path]]] = None,
-         recorded: Optional[_RecordedNames] = None) -> List[Change]:
+         recorded: Optional[_RecordedNames] = None,
+         prefer_flat: bool = False) -> List[Change]:
     """What every file would be called, without touching anything.
 
     `build_name` is handed a ledger row and returns the name that row
@@ -421,7 +422,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     `recorded` gives the names held by the account's records in each
     folder (recorded_names). Without it, the rows supply those names.
     """
-    homes = _Homes(folders, flat, prefer_flat=moved_to is None)
+    homes = _Homes(folders, flat, prefer_flat=prefer_flat)
     inside = homes.real
     changes: List[Change] = []
     wanted = []        # (slot, row, old_path, name cut to fit, whole name, home, folder)
@@ -1695,6 +1696,9 @@ def run_for(app, apply_changes: bool = False, say=print,
         progress.refresh_for_rename()
     current = _Known(app, primary_rows)
 
+    from . import naming
+    has_kind_overrides = bool(naming.kind_filename_patterns())
+
     def build_name(row):
         # The whole record, not the row alone, because a pattern can name
         # a file for its order number, account or total (#50), and a
@@ -1714,6 +1718,8 @@ def run_for(app, apply_changes: bool = False, say=print,
         # Ally names a statement from what its PDF says.
         saved = current.record_for(row, saved=True) or {}
         record = dict(record, **{k: saved.get(k, "") for k in (*_AS_SAVED, *as_saved)})
+        if has_kind_overrides and not record.get("category") and _text(row.get("Category")):
+            record["category"] = _text(row.get("Category"))
         summary = _text(record.get("summary")) or _first(row, _SUMMARY_KEYS)
         raw = (row.get("PDF Full Path") or "").strip()
         orig_ext = Path(raw).suffix if raw else ""
@@ -1740,7 +1746,12 @@ def run_for(app, apply_changes: bool = False, say=print,
     flat = [f for f in (getattr(app.paths, "manual_review", None),) if f is not None]
     mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
     documents = mode in ("1", "new")
-    homes = _Homes(folders, flat, prefer_flat=not documents)
+    prefer_flat = (
+        not documents
+        and getattr(app.paths, "kind_folders", True) is False
+        and has_kind_overrides
+    )
+    homes = _Homes(folders, flat, prefer_flat=prefer_flat)
 
     def filed_in(row, name) -> Path:
         """The folder a row's file is filed in under `name`, as plan and a
@@ -1849,20 +1860,29 @@ def run_for(app, apply_changes: bool = False, say=print,
         if not any(_text(n) and _one_file(_text(n), raw) for n in named):
             return ""
         row_doc_dir = _documents_of(row)
-        outer = homes.flat_outer(home, Path(raw)) if flat_here else None
+        outer = homes.flat_outer(home, Path(raw)) if (flat_here and has_kind_overrides) else None
         if outer is not None:
-            # Without kind folders (#201) a folder inside a flat documents
-            # folder named like a kind folder may be one a pattern made
-            # (such as "Tax Documents/{year}/..." from kind_filename_patterns).
-            # When the file sits where its pattern puts it under `outer`,
-            # keep its folders relative to `outer` on a cross-folder Move,
-            # or leave it in place when `outer` is already the destination.
-            planned = build_name(row)
-            if planned and _one_folder_of(
-                    filing_folder(outer, planned, limit), Path(raw).parent):
-                if _one_folder_of(outer, row_doc_dir):
-                    return ""
+            # Without kind folders (#201) and with kind_filename_patterns (#340),
+            # a folder inside a flat documents folder named like a kind folder
+            # (such as "Tax Documents/2025/...") may be one an override made.
+            # On a cross-folder Move, keep each file's path relative to the old
+            # flat documents folder without depending on the current pattern.
+            # On a same-folder Move, leave files in place when their leading
+            # folder matches the current pattern's leading folder (so changing
+            # subfolders under "Tax Documents/" does not strip "Tax Documents/"),
+            # while still lifting legacy kind_folders=true files out.
+            if not _one_folder_of(outer, row_doc_dir):
                 home = outer
+            else:
+                planned = build_name(row)
+                planned_folder = getattr(planned, "folder", "") if planned else ""
+                try:
+                    rel_parts = Path(raw).resolve().relative_to(Path(outer).resolve()).parts
+                except (OSError, RuntimeError, ValueError):
+                    rel_parts = ()
+                if (planned_folder and len(rel_parts) >= 2
+                        and rel_parts[0].casefold() == planned_folder.split("/")[0].casefold()):
+                    return ""
         try:
             inside = Path(raw).resolve().relative_to(Path(home).resolve())
         except (OSError, RuntimeError, ValueError):
@@ -1925,7 +1945,8 @@ def run_for(app, apply_changes: bool = False, say=print,
                    moved_to=moved_to if documents else None,
                    recorded=recorded_names(
                        (row for _csv, rows in ledgers for row in rows),
-                       getattr(app.progress, "data", None) or {}))
+                       getattr(app.progress, "data", None) or {}),
+                   prefer_flat=prefer_flat)
     describe(changes, say=say, limit=0 if apply_changes else 20, documents=documents)
 
     if not apply_changes:
