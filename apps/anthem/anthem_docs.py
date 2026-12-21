@@ -904,7 +904,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Anthem documents ({scope}).")
@@ -912,6 +911,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         # An EOB list that would not open stops a run that reads the other
         # lists at its end, after those, and any other run at once.
         others = mode_name == "all" and not self.args.dry_run

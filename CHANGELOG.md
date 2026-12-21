@@ -35,6 +35,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   the incoming document under the next free name (#362).
 - **Scalable Capital keeps both failure reasons in one file when three
   consecutive document refusals stop a run (#170).**
+- Declining or leaving the Run All prompt unanswered keeps the previous run's
+  summary and list of saved files.
 
 ## [0.81.0] - 2026-12-20
 
