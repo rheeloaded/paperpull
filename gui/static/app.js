@@ -879,8 +879,9 @@ const RUN = {state: 'idle'};
 let es = null;
 // recordingRun is the id the panel gave this recording, which its Stop sends
 // back so it can never end a later one. A Stop pressed before the id has
-// come is held until it does.
+// come is held while the page waits for it.
 let recordingApp = null, recordingAccount = 'primary', recordingRun = null, stopHeld = false;
+let recordingStop = null, recordingStopFailed = false;
 let failureApp = null, failureAccount = 'primary';
 const RUN_ACTIONS_WITH_DATES = ['pilot', 'all', 'resume', 'discover'];
 // Said when a run that downloads again ends before it is through. Continue
@@ -982,6 +983,7 @@ function startRun(r, action, opts) {
   recordingAccount = account;
   recordingRun = null;
   stopHeld = false;
+  recordingStopFailed = false;
   // Review Names carries what the person typed, in a body to its own address.
   es = opts.review ? postRun({ app, account, answers: opts.review }, '/api/review-names/apply')
      : again ? postRun(Object.assign({ app, account, action, redownload: true, confirmed: true },
@@ -1059,31 +1061,75 @@ function stopRun() {
   recordingApp = null;
   finishRun('stopped');
 }
+// The button comes back if no confirmation comes within ten seconds, counted
+// again from when the Stop is sent. The request itself is never cut off, so
+// one the browser still holds in its queue can still arrive and stop it.
+function timeRecordingStop(stop) {
+  clearTimeout(stop.timer);
+  stop.timer = setTimeout(() => retryRecordingStop(stop), 10000);
+}
+function beginRecordingStop() {
+  const stop = {controller: new AbortController()};
+  recordingStop = stop;
+  recordingStopFailed = false;
+  paintRecordingStop();
+  timeRecordingStop(stop);
+  return stop;
+}
 async function stopRecording() {
-  if (!recordingApp) return;
-  const b = $('stoprec');
-  if (b) { b.disabled = true; b.textContent = 'Stopping…'; }
+  if (!recordingApp || recordingStop) return;
+  const stop = beginRecordingStop();
+  // A press before the id has come is kept until it comes, even after the
+  // button is back, so a slow start is still stopped once it is known.
   if (!recordingRun) { stopHeld = true; return; }
-  await sendStop();
+  await sendStop(stop);
 }
 function recordingStarted(run) {
   recordingRun = run;
-  if (stopHeld) sendStop();
+  if (stopHeld && recordingRun && recordingApp) sendStop(recordingStop || beginRecordingStop());
 }
-async function sendStop() {
+async function sendStop(stop) {
   stopHeld = false;
-  if (!recordingApp || !recordingRun) return;
+  timeRecordingStop(stop);
   try {
-    await fetch('/api/record/stop', { method: 'POST',
+    const r = await fetch('/api/record/stop', { method: 'POST', signal: stop.controller.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ app: recordingApp, account: recordingAccount, run: recordingRun }) });
-  } catch (e) { /* the run's own end says what happened */ }
+    if (r.ok && (await r.json())?.stopping === true) {
+      clearTimeout(stop.timer);
+      return;
+    }
+  } catch (e) { /* no confirmation */ }
+  retryRecordingStop(stop);
+}
+function retryRecordingStop(stop) {
+  if (!recordingApp || recordingStop !== stop) return;
+  clearTimeout(stop.timer);
+  recordingStop = null;
+  if (recordingRun) stopHeld = false;
+  recordingStopFailed = true;
+  paintRecordingStop();
+}
+function paintRecordingStop() {
+  const b = $('stoprec');
+  if (!b) return;
+  b.disabled = Boolean(recordingStop);
+  if (recordingStop) b.textContent = 'Stopping…';
+  else b.innerHTML = STOP + 'Stop recording';
+  $('stoprec-status').textContent = recordingStopFailed
+    ? 'The recording may still be running. Press Stop recording again.' : '';
 }
 // streamed: the refusal's words already came as a line of the run.
 function finishRun(code, refused, streamed) {
   if (RUN.state !== 'running') return;
   if (es) { es.close(); es = null; }
   recordingApp = null;
+  if (recordingStop) {
+    clearTimeout(recordingStop.timer);
+    recordingStop.controller.abort();
+    recordingStop = null;
+    stopHeld = false;
+  }
   Object.assign(RUN, {state: 'done', code: String(code), refused: refused || '', endedAt: new Date()});
   if (RUN.refused && RUN.sink && !streamed) RUN.sink.textContent += RUN.refused + '\n';
   RUN.outcome = runOutcome();
@@ -1576,7 +1622,8 @@ function renderRun() {
         ? '<div class="keepopen"><p>This goes on to its end even if this tab closes, since stopping it partway ' +
           'would leave its records naming files that have moved. You can move to other pages of PaperPull meanwhile.</p></div>'
         : '<div class="keepopen"><p>Keep this tab open, since closing it stops the run. Anything already saved stays saved. ' +
-          'You can move to other pages of PaperPull meanwhile.</p>' +
+          'You can move to other pages of PaperPull meanwhile.' +
+          (RUN.action === 'record' ? '<span id="stoprec-status" role="status" style="display:block"></span>' : '') + '</p>' +
           (RUN.action === 'record' ? '<button type="button" class="btn btn-p" id="stoprec" data-do="stop-recording">' + STOP + 'Stop recording</button>'
             : '<button type="button" class="btn btn-s" data-do="stop-run">' + STOP + 'Stop</button>') + '</div>') +
       techDetails(false) + '</section>';
@@ -1671,6 +1718,7 @@ function renderRun() {
   }
   html += queueHeld();
   body.innerHTML = html;
+  if (RUN.action === 'record' && RUN.state === 'running') paintRecordingStop();
   lockStarts();
 }
 function techDetails(open) {

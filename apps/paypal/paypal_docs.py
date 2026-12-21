@@ -611,7 +611,11 @@ class App:
             print(f"page held {rows} report(s).")
         else:
             print(f"\nPayPal's list of business statements held {rows} report(s).")
-        print(f"  {counts.get(site.READY, 0)} ready PDF statement(s) this app takes.")
+        repeated = counts.get(site.UNREAD_SAME_RANGE, 0)
+        if repeated:
+            print("  This run stops before downloading from this list.")
+        else:
+            print(f"  {counts.get(site.READY, 0)} ready PDF statement(s) this app takes.")
         if counts.get(site.OTHER_TYPE):
             print(f"  {counts[site.OTHER_TYPE]} in another kind of file, like CSV, left alone.")
         if counts.get(site.NOT_READY):
@@ -621,12 +625,19 @@ class App:
         if unread:
             print(f"  {unread} this app could not read, a status, a kind of file or the")
             print("    days it covers it does not know. Each was left alone and is")
-            print("    counted as failed, and the file this run writes says what kind")
-            print("    of value it was without saying the value.")
+            print("    counted as failed.")
+            if not getattr(self, "stats", {}).get("failure_files"):
+                print("    The file this run writes says what kind of value it was")
+                print("    without saying the value.")
             same = found.counts.get(site.UNREAD_SAME_DAY, 0)
             if same:
                 print(f"    That count includes {same} known only by the day PayPal made them,")
                 print("    the same day as another, so which is which could not be told.")
+            if repeated:
+                print("    Some ready PDF reports cover the same dates, and at least one")
+                print("    may have been made while the period was still running. Save each")
+                print("    of them manually from PayPal's statements page. Keep any copies")
+                print("    you already saved.")
         if not found.whole:
             if getattr(found.view, "more", None) is True:
                 print("  PayPal said more of the list follows, and this app could not page")
@@ -859,7 +870,8 @@ class App:
                 # a run that lists carries on (listing.read_again_stopped).
                 self.write_failure("read the statements list",
                                    "the list was not read whole" if isinstance(e, site.ReportsCutShort)
-                                   else "the list never arrived")
+                                   else "the list never arrived",
+                                   postmortem=getattr(e, "facts", None))
                 if isinstance(e, site.ReportsCutShort):
                     self._say_cut_short()
                 elif isinstance(e, site.ReportsUnread):
@@ -957,9 +969,13 @@ class App:
         probe = site.open_reports(page)
         if not probe.listed:
             raise site.why_unlisted(page, probe)
-        if not (probe.listed and site.read_through(page, probe)
-                and not site.listing_of(probe).unread):
-            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen)
+        found = site.listing_of(probe) if site.read_through(page, probe) else None
+        if found is None or found.unread:
+            facts = None
+            if found is not None and found.counts.get(site.UNREAD_SAME_RANGE):
+                self._say_business_listing(found)
+                facts = dict(site.reports_facts(found), unread=found.unread[:20])
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen, facts=facts)
         again = site.open_reports(page)
         if not again.listed:
             raise site.why_unlisted(page, again)
