@@ -9,6 +9,24 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-20
+
+Santander Bank in the United States is a new app, contributed and run on a
+real account by a tester, and Progressive, Office Depot and Sam's Club get
+first shells to record steps with. PayPal reads a German business account's
+statement rows, and a business statement's dates written like 10/31/26, month
+first with slashes and a two-digit year. Strike accepts the header of a
+European account's annual transactions CSV in euros, though no row of one has
+been seen yet, and Republic Services takes the infopro invoice address. Resume
+with a document limit skips finished documents first and says how many the
+limit leaves for the next run. A Stop pressed as a recording starts is no
+longer lost, and a Stop meant for another recording no longer ends this one.
+AOK and comdirect say what to do when they cannot read the list, and AOK,
+comdirect, CHECK24, Scalable Capital and Strike say more in their failure
+files. A Windows copy installed with the installer before 0.78.0 takes this
+version once manually, with `PaperPull-0.81.0-setup.exe` from the release
+page, and one on 0.78.0 or later updates from the panel.
+
 ### Added
 
 - **Progressive, Office Depot and Sam's Club, first shells for a tester (#369,
