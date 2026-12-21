@@ -1464,8 +1464,9 @@ class App:
         # whole list, Resume says so and stops as a run that stopped, rather
         # than call the run finished (paperpull_core.listing). It reads the
         # lists again only once it has something to carry on with.
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, self._resume_from_the_lists)
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, self._resume_from_the_lists,
+                       waiting=0 if docs else waiting)
 
     def _resume_from_the_lists(self, _known):
         """Carry on once the lists are read again. The download chooses a row
@@ -1475,9 +1476,10 @@ class App:
         a stopped run, so Resume reads the lists first, the way Pilot and Run
         do (#36, review). Lists read whole here let the run finish clean."""
         self.cmd_discover(quiet=True)
-        docs = [d for d in self._select() if not self._already_done(d)]
+        docs, waiting = listing.resume_batch(self)
         print(f"The lists, read again, leave {len(docs)} document(s) to take.")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.say_waiting(waiting)
 
 
     def cmd_rename(self):
