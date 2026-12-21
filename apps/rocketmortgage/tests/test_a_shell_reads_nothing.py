@@ -518,8 +518,11 @@ def test_sign_in_and_challenge_checks_read_nothing_off_site():
     assert not page.asked
 
 
-@pytest.mark.parametrize("url", ["https://www.rocket.com/oauth/authorize?client_id=x",
-                                 "https://www.rocket.com/authorize"])
+@pytest.mark.parametrize("url", ["https://www.rocket.com/oauth/start?client_id=x",
+                                 "https://www.rocket.com/authorize",
+                                 "https://www.rocket.com/#oauth",
+                                 "https://www.rocket.com/#/oauth2?x=1",
+                                 "https://www.rocket.com/#authorize"])
 def test_an_authorization_page_is_signed_out(url):
     """Rocket asks for consent on an authorization page, which can show a
     Sign out control beside it. Record never starts there."""

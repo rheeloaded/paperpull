@@ -152,6 +152,8 @@ SECURITY_CHALLENGE_MARKERS = [
 # one on. The password field below notices any sign-in form these miss.
 LOGIN_URL_MARKERS = ["/login", "/logon", "/signin", "/sign-in", "/sign_in", "/identity/",
                      "/oauth", "/authorize"]
+# Route steps that ask for consent or a sign-in, wherever they sit.
+AUTH_ROUTE_WORDS = frozenset(("oauth", "oauth2", "authorize", "login", "signin"))
 SIGN_OUT_NAME = re.compile(r"^(?:sign|log)[ -]?(?:out|off)$", re.I)
 
 RATE_LIMIT_MARKERS = ["too many requests", "rate limit", "try again later",
@@ -168,6 +170,10 @@ def looks_signed_out(page) -> bool:
         parts = urlsplit(url)
         routes = (parts.path.lower(), parts.fragment.partition("?")[0].lower())
         if any(m in route for route in routes for m in LOGIN_URL_MARKERS):
+            return True
+        # A route may name its step without a leading slash, as "#oauth".
+        words = {w for route in routes for w in re.split(r"[/?#&=.]+", route)}
+        if words & AUTH_ROUTE_WORDS:
             return True
         return page.locator("input[type='password']").count() > 0
     except Exception:
