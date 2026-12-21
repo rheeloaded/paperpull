@@ -715,7 +715,7 @@ class App:
                 # to review.
                 self.list_changed(stop)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -845,7 +845,7 @@ class App:
                     out_path, kept, self.config["max_path_length"])
         except OSError as e:
             # Never left in the archive under this month's name.
-            log.info("could not move the statement out of the archive: %s", e)
+            log.info("could not move the statement out of the archive: %s", type(e).__name__)
             try:
                 out_path.unlink()
             except OSError:
@@ -945,7 +945,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Coinbase documents ({scope}).")
@@ -953,6 +952,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Stopped, and nothing was downloaded. Run the pilot first if you have not.")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover(then_take=True)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")

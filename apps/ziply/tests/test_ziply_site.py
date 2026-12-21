@@ -346,6 +346,20 @@ class ListWhole(unittest.TestCase):
             site.collect_download_docs(Gone(settled="https://ziplyfiber.com/login", asks=False))
 
 
+def test_billing_that_does_not_open_logs_only_the_error_kind(caplog, monkeypatch):
+    stop = site.ListStopped("could not open /home/alex/Bills/statement.pdf")
+
+    def cannot_open(page):
+        raise stop
+
+    monkeypatch.setattr(site, "_open", cannot_open)
+    monkeypatch.setattr(site, "_last_open_stop", None)
+    with caplog.at_level(logging.INFO):
+        assert site.goto_documents(Page()) is False
+    assert site.open_stop() is stop
+    assert caplog.messages == ["Billing did not open: ListStopped"]
+
+
 class Download(unittest.TestCase):
     def setUp(self):
         site._RUN.clear()

@@ -334,7 +334,7 @@ class App:
             try:
                 listed = site.answers_its_list(page)
             except (site.SessionExpired, site.ListStopped) as e:
-                log.info("the Postfach list did not answer: %s", e)
+                log.info("the Postfach list did not answer: %s", type(e).__name__)
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run --login.")
         elif site.looks_signed_out(page):
@@ -463,7 +463,7 @@ class App:
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
         except site.SessionExpired as e:
-            log.info("the list answered as signed out: %s", e)
+            log.info("the list answered as signed out: %s", type(e).__name__)
             self.session_ended()
         except site.ListStopped as stop:
             # Nothing of this listing is recorded, and the listing stays
@@ -607,7 +607,7 @@ class App:
                 # run stops here, with nothing recorded against this one.
                 self.list_changed(stop)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -826,7 +826,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available DKB documents ({scope}).")
@@ -834,6 +833,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")

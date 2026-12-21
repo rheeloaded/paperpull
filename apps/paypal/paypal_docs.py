@@ -880,7 +880,7 @@ class App:
                     self._say_sent_elsewhere(e)
                 listing.read_again_stopped(self)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -1091,7 +1091,7 @@ class App:
         try:
             out_path.unlink()
         except OSError as e:
-            log.info("could not remove the refused statement: %s", e)
+            log.info("could not remove the refused statement: %s", type(e).__name__)
             return False
         return True
 
@@ -1372,7 +1372,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available PayPal documents ({scope}).")
@@ -1380,6 +1379,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")

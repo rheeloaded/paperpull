@@ -35,6 +35,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   the incoming document under the next free name (#362).
 - **Scalable Capital keeps both failure reasons in one file when three
   consecutive document refusals stop a run (#170).**
+- Declining or leaving the Run All prompt unanswered keeps the previous run's
+  summary and list of saved files.
+- **More apps keep exception text out of their logs (#308).** They show the
+  kind of error without including a path, address or page text from it.
 - Downloads and Rename reserve deleted files' names for their documents,
   including companion files and copies in Manual Review. New index rows keep
   their data after a header edit in Excel. On case-insensitive drives,
