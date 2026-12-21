@@ -483,8 +483,9 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     # this pass each would be pushed to a " (2)" by a collision that was
     # about to stop existing. Freeing them is apply's job.
     leaving = {}
-    for _, _, source, *_ in wanted:
-        leaving.setdefault(recorded.folder_key(source.parent), set()).add(_name_key(source.name))
+    for _, row, source, *_ in wanted:
+        folder = leaving.setdefault(recorded.folder_key(source.parent), {})
+        folder.setdefault(_name_key(source.name), recorded.moving_owners(row, source))
     claimed = {}                      # a folder -> the names given out in it
     on_disk_names = {}                # a folder -> the names already on disk
     planned = {}                      # a file (_file_key) -> the change planned for it
@@ -512,7 +513,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
         same_folder = _same_folder(where, old_path.parent)
         own = {_name_key(old_path.name)} if same_folder else set()
         held = recorded.in_folder(where, _row_owner(row), own)
-        vacated = leaving.get(folder, ())
+        vacated = leaving.get(folder, {})
         name = _collision_name(new_name)
         occupied = target.exists()
         free = (name not in given and (not occupied or _name_key(target.name) in vacated)
@@ -1415,10 +1416,7 @@ class _RecordedNames:
             self._owners(self._progress, loc).add(owner)
         self._records[owner] = alias, locations
 
-    def in_folder(self, folder: Path, owner: str, own=()) -> Callable[..., bool]:
-        where = self.folder_key(folder)
-        rows = self._rows.get(where, {})
-        progress = self._progress.get(where, {})
+    def _owner_keys(self, owner: str) -> set:
         # Join a provider ID to the progress key when it identifies one record.
         if owner in self._ids:
             owners = self._ids[owner]
@@ -1427,19 +1425,39 @@ class _RecordedNames:
         alias, _ = self._records.get(owner, ("", ()))
         if alias and self._ids[alias] == {owner}:
             allowed.add(alias)
+        return allowed
 
-        with_keyless = allowed | {""}
+    def moving_owners(self, row: dict, source: Path) -> set:
+        owner = _row_owner(row)
+        if owner:
+            return self._owner_keys(owner)
+        # Tie an older row to progress only for a single owner of this exact path.
+        records = self._progress.get(self.folder_key(source.parent), {})
+        owners = records.get(_collision_name(source.name), {}).get(_name_key(source.name), ())
+        if len(owners) == 1:
+            return {""} | self._owner_keys(next(iter(owners)))
+        return {""}
 
-        def held(name: str, leaving=()) -> bool:
+    def in_folder(self, folder: Path, owner: str, own=()) -> Callable[..., bool]:
+        where = self.folder_key(folder)
+        rows = self._rows.get(where, {})
+        progress = self._progress.get(where, {})
+        allowed = self._owner_keys(owner)
+        empty = frozenset()
+
+        def held(name: str, leaving=None) -> bool:
             records = progress.get(name, {})
-            for spelling, owners in records.items():
-                if spelling not in own and spelling not in leaving and not owners <= allowed:
-                    return True
-            for spelling, owners in rows.get(name, {}).items():
-                if spelling in own or spelling in leaving:
+            indexed = rows.get(name, {})
+            for spelling in records.keys() | indexed.keys():
+                if spelling in own:
                     continue
-                matches = owner and owner in records.get(spelling, ())
-                if not owners <= (with_keyless if matches else allowed):
+                free = allowed.union(leaving.get(spelling, ())) if leaving else allowed
+                owners = records.get(spelling, empty)
+                if not owners <= free:
+                    return True
+                if owners:
+                    free = free | {""}
+                if not indexed.get(spelling, empty) <= free:
                     return True
             return False
 

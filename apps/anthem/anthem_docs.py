@@ -1082,7 +1082,7 @@ class App:
                 shared_folder.write_bytes(out_path, pdf)
                 for ending, data in (beside(r) if beside is not None else ()):
                     path = unique_path(out_path.parent, out_path.stem + ending,
-                                       self.config["max_path_length"])
+                                       self.config["max_path_length"], owner=key)
                     written.append(path)
                     shared_folder.write_bytes(path, data)
                     companions.append(path)

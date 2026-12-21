@@ -1931,3 +1931,14 @@ def test_an_old_copy_whose_ending_would_be_cut_to_fit_settles_after_one_rename(t
                for _run in range(4)]
     assert renamed == [len(rows), 0, 0, 0], renamed
     assert sorted(p.read_bytes() for p in tmp_path.glob("*.pdf")) == bodies
+
+
+def test_a_moving_row_releases_only_its_own_claim(tmp_path):
+    rows = _wanting(tmp_path, CHAIN_OF_TWO)
+    for r in rows:
+        r["Document Key"] = storage.document_digest(r[NAME])
+    records = {r[NAME]: {"pdf_path": r[PATH]} for r in rows}
+    records["deleted"] = {"pdf_path": str(tmp_path / "B.pdf")}
+    changes = renaming.plan(rows, lambda r: r["want"], folders=[tmp_path],
+                            recorded=renaming.recorded_names(rows, records))
+    assert [c.new_name for c in changes] == ["B (2).pdf", "C.pdf"]

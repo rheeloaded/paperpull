@@ -1275,12 +1275,17 @@ def _file_version(st):
     return st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def _name_stamp(path):
+_UNKNOWN_STAMP = object()
+
+
+def _name_stamp(path, *, unknown=None):
     """The version of a ledger used to look up recorded names."""
     try:
         return _file_version(path.stat())
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError:
+        return unknown
 
 
 class Paths:
@@ -1967,6 +1972,21 @@ class FileName(str):
         return self
 
 
+class _SelectedPath(type(Path())):
+    """Keep the selected name's document key when an app files it in Manual Review."""
+
+    document_key = ""
+
+    @property
+    def name(self):
+        name = FileName(super().name)
+        name.document_key = self.document_key
+        return name
+
+    def with_segments(self, *segments):
+        return Path(*segments)
+
+
 def folder_of(filename) -> str:
     """The folders a name is filed in, as FileName.folder gives them, and ""
     for a name that is plain text."""
@@ -2244,7 +2264,7 @@ def title_case(text: str) -> str:
 
 def _collision_name(name: str) -> str:
     """A spelling for comparing names that a download tells apart."""
-    folded = name.casefold() if os.name == "nt" or sys.platform == "darwin" else name.lower()
+    folded = name.lower()
     return unicodedata.normalize("NFC", folded) if sys.platform == "darwin" else folded
 
 
@@ -2255,7 +2275,7 @@ def _names_on_disk(folder: Path) -> set:
 def unique_path(directory: Path, filename: str, max_path_length: int = 240,
                 distinguisher: str = "", ignoring="",
                 held: Optional[Iterable[str] | Callable[[str], bool]] = None,
-                make: bool = True) -> Path:
+                make: bool = True, *, owner: str = "") -> Path:
     """Return a path in *directory* that does not collide with any existing
     file, case-insensitively. Never returns a path to an existing file.
 
@@ -2278,8 +2298,9 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
     (#49, and the same complaint on #43).
 
     A download also keeps names the index or progress gives to another
-    document. Rename can supply names in `held` or pass a function that
-    checks a candidate's comparison spelling against the recorded names.
+    document. Pass the document's progress key as `owner` for a companion
+    whose name is built as plain text. Rename can supply names in `held`
+    or pass a function that checks a candidate against the recorded names.
 
     `ignoring` is the file being renamed, as a path, which does not stand
     in its own way in the folder it is in. Given as a name alone it is a
@@ -2300,7 +2321,7 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
     existing.discard(_collision_name(own or ""))
     paths = _paths_for(base) if held is None else None
     is_held = held if callable(held) else None
-    owner = getattr(filename, "document_key", "")
+    owner = document_digest(owner) or getattr(filename, "document_key", "")
     if paths is not None:
         if not owner and isinstance(ignoring, PurePath):
             owner = paths._selected_names.get(_folder_key(ignoring), "")
@@ -2315,6 +2336,8 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
     if paths is not None:
         if owner:
             paths._selected_names[_folder_key(path)] = owner
+            path = _SelectedPath(path)
+            path.document_key = owner
         else:
             paths._selected_names.pop(_folder_key(path), None)
     return path
@@ -2334,7 +2357,8 @@ def refile(path: Path, directory: Path, filename, max_path_length: int = 240,
     own leaves it where it is, and it is never moved over another file. A
     folder of a pattern's it leaves empty is taken away, and so is one
     made for it when the move is refused, whose OSError is raised."""
-    path = Path(path)
+    if not isinstance(path, Path):
+        path = Path(path)
     target = unique_path(directory, filename, max_path_length,
                          distinguisher=distinguisher, ignoring=path)
     if target.name == path.name and _one_folder(target.parent, path.parent):
@@ -2760,8 +2784,8 @@ class CsvFile:
             self._index_header = columns
 
     def _append_columns(self) -> List[str]:
-        """An existing document index keeps the header it has. Only a new
-        one gets a document key column."""
+        """Keep the order and extra fields of an index that still has the
+        app's columns. A new index also gets a document key column."""
         if not self._document_index:
             return self.columns
         if self._index_header is None:
@@ -2770,7 +2794,11 @@ class CsvFile:
                     self._index_header = next(csv.reader(_index_lines(f)), None)
             except (OSError, csv.Error):
                 pass
-        return self._index_header or self._index_columns or self.columns
+        if self._index_header is None:
+            return self._index_columns or self.columns
+        if all(c in self._index_header for c in self.columns if c != DOCUMENT_KEY_COLUMN):
+            return self._index_header
+        return self.columns
 
     def _held(self) -> Optional[set]:
         """Every row the file holds, as read_stored gives it back, by this
@@ -2893,7 +2921,7 @@ class CsvFile:
         self._index_header = None
         self._ensure_header()
         columns = self._append_columns()
-        if self._document_index and not self._index_header:
+        if self._document_index and self._index_header is None:
             raise OSError("Could not read the document index header.")
         held = self._held() if self.once else None
         cut = self._ends_mid_line()
@@ -3153,7 +3181,8 @@ class CsvFile:
     def _replace_rows(self, rows: List[dict]) -> None:
         columns = self._index_columns or self.columns
         if self._document_index and self.path.exists():
-            columns = self._append_columns()
+            self._append_columns()
+            columns = self._index_header or columns
         buf = io.StringIO()
         w = csv.DictWriter(buf, fieldnames=columns, quoting=csv.QUOTE_MINIMAL)
         w.writeheader()
@@ -3273,14 +3302,20 @@ class JsonStore:
 
     def refresh_for_rename(self):
         # Rename writes the progress records back after moving the files.
-        if self._name_paths() is not None and _name_stamp(self.path) != self._name_stamp:
+        if (self._name_paths() is not None
+                and _name_stamp(self.path, unknown=self._name_stamp) != self._name_stamp):
             self.load()
 
     def load(self) -> Dict[str, dict]:
         paths = self._name_paths()
         if paths is not None:
-            stamp = _name_stamp(self.path)
-        if self.path.exists():
+            stamp = _name_stamp(self.path, unknown=_UNKNOWN_STAMP)
+            if stamp is _UNKNOWN_STAMP and self._loaded:
+                return self.data
+            exists = stamp is not None
+        else:
+            exists = self.path.exists()
+        if exists:
             broken = False
             try:
                 records = _read_records(self.path)

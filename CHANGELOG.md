@@ -11,8 +11,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- Downloads and Rename keep a deleted file's name for its document. Downloads
-  can reuse that name with an older index and preserve edits made in Excel.
+- Downloads and Rename reserve deleted files' names for their documents,
+  including companion files and copies in Manual Review. New index rows keep
+  their data after a header edit in Excel.
 
 ## [0.81.0] - 2026-12-20
 

@@ -1,15 +1,17 @@
 """A missing PDF still has a name in the index or run state."""
 import csv
+import errno
 import importlib.util
 import io
 import json
 import os
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
-from paperpull_core import renaming, storage
+from paperpull_core import receipt_pdf, renaming, storage
 
 APPS = Path(__file__).resolve().parents[2] / "apps"
 
@@ -188,11 +190,16 @@ def test_download_sees_another_writers_rows_and_edits(tmp_path, monkeypatch, sou
         path.write_text(json.dumps({"other": {"pdf_path": str(before)}}), encoding="utf-8")
     else:
         path = app.index_csv.path
-        path.write_text("PDF Full Path,My Column\n" + str(before) + ",one\n", encoding="utf-8")
+        columns = ["My Column", *app.index_csv.columns]
+        with path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.DictWriter(file, columns)
+            writer.writeheader()
+            writer.writerow({"PDF Full Path": str(before), "My Column": "one"})
         # An append of our own must not hide the other writer's row.
         app.index_csv.append_rows([{"PDF Full Path": str(folder / "Mine.pdf")}])
-        assert app.index_csv.read_all()[-1] == {"PDF Full Path": str(folder / "Mine.pdf"),
-                                                "My Column": ""}
+        expected = dict.fromkeys(columns, "")
+        expected["PDF Full Path"] = str(folder / "Mine.pdf")
+        assert app.index_csv.read_all()[-1] == expected
     assert storage.unique_path(folder, before.name).name == "First (2).pdf"
 
     stamp = path.stat()
@@ -244,7 +251,7 @@ def test_an_append_during_our_own_append_keeps_both_names(tmp_path, monkeypatch)
     app = sonic._app(tmp_path, monkeypatch, sonic.Page())
     folder = app.paths.folder_for("Statement")
     index = app.index_csv
-    index.path.write_text("PDF Full Path\n", encoding="utf-8")
+    index.path.write_text(",".join(index.columns) + "\n", encoding="utf-8")
     other = folder / "Other.pdf"
     mine = folder / "Mine.pdf"
     assert storage.unique_path(folder, other.name) == other
@@ -252,7 +259,7 @@ def test_an_append_during_our_own_append_keeps_both_names(tmp_path, monkeypatch)
 
     def another_writer(tries):
         with index.path.open("a", encoding="utf-8", newline="") as file:
-            csv.writer(file).writerow([str(other)])
+            csv.DictWriter(file, index.columns).writerow({"PDF Full Path": str(other)})
         return open_to_append(tries)
 
     monkeypatch.setattr(index, "_open_to_append", another_writer)
@@ -331,3 +338,75 @@ def test_a_pending_first_index_row_keeps_its_document_key(tmp_path, monkeypatch)
 def test_linux_names_in_two_unicode_forms_can_be_distinct(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     assert storage.unique_path(tmp_path, "Cafe\u0301.pdf", held={"Café.pdf"}).name == "Cafe\u0301.pdf"
+
+
+@pytest.mark.parametrize("edit", ["semicolon", "renamed-column", "blank"])
+def test_an_edited_header_still_gets_the_whole_new_bill(tmp_path, monkeypatch, edit):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    index = sonic._app(tmp_path, monkeypatch, sonic.Page()).index_csv
+    columns = list(index.columns)
+    delimiter = ";" if edit == "semicolon" else ","
+    if edit == "renamed-column":
+        columns[columns.index("Notes")] = "My notes"
+    with index.path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f, delimiter=delimiter)
+        writer.writerow([] if edit == "blank" else columns)
+        writer.writerow(["first"] * len(columns))
+    before = index.path.read_bytes()
+    row = {"PDF Full Path": str(tmp_path / "Second.pdf"), "Notes": "Second note"}
+    index.append_rows([row])
+    data = index.path.read_bytes()
+    assert data.startswith(before)
+    assert list(csv.reader(io.StringIO(data[len(before):].decode()))) == [
+        [row.get(c, "") for c in index.columns]]
+
+
+@pytest.mark.parametrize("zipped", [False, True])
+def test_a_download_keeps_its_name_in_manual_review(tmp_path, monkeypatch, zipped):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    assert app.cmd_discover() == 2
+    first, second = app._select()
+    folder = app.paths.folder_for("Statement")
+
+    def review(doc):
+        filename = storage.build_pdf_filename(doc.date, doc.summary, "", record=doc)
+        main = storage.unique_path(folder, filename)
+        if zipped:
+            with zipfile.ZipFile(main, "w") as archive:
+                archive.writestr("Bill.pdf", sonic.pdf())
+            main = receipt_pdf.open_zip(main).pdf
+            main.unlink()
+        return storage.unique_path(app.paths.manual_review, main.name)
+
+    original = review(first)
+    app.progress.update(first.key, {"pdf_path": str(original)})
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    assert review(second) != original
+    assert review(first) == original
+
+
+def test_sharp_s_and_double_s_are_distinct_download_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert storage.unique_path(tmp_path, "Strasse.pdf", held={"Straße.pdf"}).name == "Strasse.pdf"
+
+
+def test_rename_keeps_progress_when_its_stat_is_refused(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    app.progress.update("other bill", {"pdf_path": str(tmp_path / "Other.pdf")})
+    before = app.progress.path.read_bytes()
+    stat = Path.stat
+
+    def refused(path, *args, **kwargs):
+        if path == app.progress.path:
+            # Path.exists() treats a bad file descriptor as a missing file.
+            raise OSError(errno.EBADF, "stat unavailable")
+        return stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as locked:
+        locked.setattr(Path, "stat", refused)
+        app.progress.refresh_for_rename()
+        app.progress.load()
+    app.progress.save()
+    assert app.progress.path.read_bytes() == before

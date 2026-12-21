@@ -1059,7 +1059,8 @@ def open_zip(zip_path, set_aside=None) -> OpenedZip:
     import tempfile
     import zipfile
 
-    zip_path = Path(zip_path)
+    if not isinstance(zip_path, Path):
+        zip_path = Path(zip_path)
     tmp = None
     pdfs = others = 0
     # Why the archive is past a limit, in words, or "". Kept only once the
