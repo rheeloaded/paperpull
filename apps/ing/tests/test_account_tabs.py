@@ -11,6 +11,7 @@ The runs go through the app's main against the stand-in tab of
 test_a_run_against_the_postfach.py, given tabs. Every name, subject and date
 here is invented.
 """
+import csv
 import json
 import re
 import sys
@@ -1543,3 +1544,119 @@ def test_the_failure_file_counts_empty_and_count_only_labels_and_alike_rows(home
     assert tabs["same_labels_in_each_row"] == [0, 0]
     assert tabs["same_classes_in_each_row"] == [1, 1]
     assert (tabs["button_links"], tabs["button_rows"], tabs["script_links"]) == (3, 1, 2)
+
+
+# -- optional folder for the home account -------------------------------------
+
+def test_named_home_folder_keeps_each_accounts_documents_apart(home):
+    three_accounts(home)
+    home.configure(home_account_folder=OWN)
+    code, said = home.run_all()
+    assert code == 0 and home.stopped is None, said
+    assert {w for p, w in home.files().items() if p.startswith("Kontoauszuege/Alex Muster/")} == {
+        "O1", "O3"}
+    assert {w for p, w in home.files().items() if p.startswith("Steuerbescheinigungen/Alex Muster/")} == {
+        "O2"}
+    assert {w for p, w in home.files().items() if p.startswith("Kontoauszuege/Mia Muster/")} == {
+        "M1", "M2"}
+    assert {w for p, w in home.files().items() if p.startswith("Kontoauszuege/Leo Muster/")} == {
+        "L1", "L2"}
+    for key, rec in home.store("progress.json").items():
+        if not key.startswith("@"):
+            assert rec["tab"] == "" and rec["account_folder"] == OWN
+    assert all(rec["account_folder"] == OWN for key, rec in
+               home.store("discovery.json").items() if not key.startswith("@"))
+    assert home.run_all()[0] == 0 and home.bank.fetched == []
+
+
+def test_home_folder_rename_moves_only_home_files_and_keeps_history(home):
+    three_accounts(home)
+    assert home.run_all()[0] == 0
+    before = home.files()
+    held = home.held()
+    record_files = [home.out / "progress.json", home.out / "discovery.json",
+                    home.out / "ING Document Index.csv"]
+    before_records = {p: p.read_bytes() for p in record_files}
+    home.configure(home_account_folder=OWN)
+    code, said = home.run("--rename")
+    assert code == 0, said
+    assert home.files() == before and not home.bank.fetched
+    assert {p: p.read_bytes() for p in record_files} == before_records
+    code, said = home.run("--rename", "--apply")
+    assert code == 0, said
+    expected = {}
+    for path, who in before.items():
+        kind, rest = path.split("/", 1)
+        expected[f"{kind}/{OWN}/{rest}" if who.startswith("O") else path] = who
+    assert home.files() == expected
+    assert home.held() == held and not home.bank.fetched
+    with record_files[-1].open(encoding="utf-8-sig", newline="") as stream:
+        index = list(csv.DictReader(stream))
+    assert {Path(row["PDF Full Path"]).relative_to(home.out).as_posix()
+            for row in index} == set(expected)
+    assert home.run("--verify")[0] == 0
+    assert home.run_all()[0] == 0 and not home.bank.fetched
+    assert home.files() == expected
+    # Reverting the option with Rename is also possible, without downloading.
+    home.configure(home_account_folder="")
+    assert home.run("--rename", "--apply")[0] == 0
+    assert home.files() == before and home.held() == held
+
+
+def test_resume_honors_home_folder_set_after_discover(home):
+    three_accounts(home)
+    assert home.run("--discover")[0] == 0
+    home.configure(home_account_folder=OWN)
+    assert home.run("--resume")[0] == 0
+    assert {w for p, w in home.files().items() if f"/{OWN}/" in p} == {"O1", "O2", "O3"}
+    assert len(home.files()) == 7
+
+
+def test_home_folder_collision_with_an_empty_child_is_refused(home):
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.configure(home_account_folder=MIA.lower())
+    code, said = home.run_all()
+    assert home.stopped is not None, (code, said)
+    assert "home_account_folder matches another account's folder" in said
+    assert not home.files() and not home.bank.fetched
+
+
+def test_home_folder_collision_with_previous_child_files_is_refused(home):
+    three_accounts(home)
+    assert home.run_all()[0] == 0
+    before = home.files()
+    home.configure(home_account_folder=MIA.lower())
+    code, _ = home.run("--rename", "--apply")
+    assert "home_account_folder matches another account's folder" in str(code)
+    assert home.files() == before and not home.bank.fetched
+
+
+@pytest.mark.parametrize("folder", ["..", "../outside", "a/b", "a\\b", " trailing ", False])
+def test_bad_home_folder_stops_without_fetching(home, folder):
+    home.configure(home_account_folder=folder)
+    code, _ = home.run_all()
+    assert "home_account_folder must be one safe folder name" in str(code)
+    assert not home.bank.fetched and not home.files()
+
+
+def test_home_folder_must_fit_the_path_limit(home, monkeypatch):
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.configure(home_account_folder=OWN)
+    monkeypatch.setattr(core_storage, "filing_folder",
+                        lambda directory, filename, max_path_length=240: Path(directory))
+    code, _ = home.run_all()
+    assert code != 0 and not home.files()
+    assert any("account's folder could not be used" in n for n in home.failed())
+
+
+def test_setting_home_folder_does_not_move_or_fetch_an_old_file_implicitly(home):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    assert home.run_all()[0] == 0
+    before, held = home.files(), home.held()
+    home.configure(home_account_folder=OWN)
+    home.bank.by_account[OWN]["postbox"].append(statement("O2", 2))
+    assert home.run_all()[0] == 0 and home.bank.fetched == ["O2"]
+    assert {p: w for p, w in home.files().items() if w == "O1"} == before
+    assert {w for p, w in home.files().items() if p.startswith(f"Kontoauszuege/{OWN}/")} == {"O2"}
+    assert all(home.held()[key] == who for key, who in held.items())
