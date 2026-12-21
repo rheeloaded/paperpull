@@ -212,8 +212,14 @@ class App:
         cfg_path = Path(args.config) if getattr(args, "config", None) \
             else (PROJECT_DIR / "config.json")
         self.config = load_config(cfg_path)
+        # A local folder name only, not a tab name or part of a document key.
+        self.home_account_folder = self.config.get("home_account_folder", "")
+        if (not isinstance(self.home_account_folder, str)
+                or (self.home_account_folder
+                    and site.tab_folder(self.home_account_folder) != self.home_account_folder)):
+            raise SystemExit("home_account_folder must be one safe folder name, or an empty string")
         ensure_owner(self.config, cfg_path)
-        site.set_private_words([self.config.get("owner", "")])
+        site.set_private_words([self.config.get("owner", ""), self.home_account_folder])
         set_filename_owner(self.config.get("owner", "") if self.config.get("owner_in_filename") else "")
         self.paths = Paths(Path(self.config["output_dir"]))
         self.paths.ensure()
@@ -223,6 +229,15 @@ class App:
         self.discovery = JsonStore(self.paths.discovery_json, self.paths.backups)
         self.progress.load()
         self.discovery.load()
+        # A child may no longer be on the bank page but still have documents
+        # on disk. Never choose that child's folder as the home folder.
+        if self.home_account_folder:
+            for store in (self.progress, self.discovery):
+                if any(isinstance(rec, dict) and rec.get("tab")
+                       and site.tab_folder(rec["tab"]).casefold()
+                       == self.home_account_folder.casefold()
+                       for rec in store.data.values()):
+                    raise SystemExit("home_account_folder matches another account's folder")
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
@@ -525,16 +540,21 @@ class App:
                        date_text=date, item_id=d.get("item_id", "") if sure else "",
                        client_id=d.get("client_id", ""), occurrence=occurrence,
                        href=d.get("href", ""), tab=tidy(d.get("tab")),
-                       account_folder=d.get("account_folder") or "")
+                       account_folder=((d.get("account_folder") or "")
+                                       if d.get("tab") else self.home_account_folder))
         existing = self.discovery.get(doc.key)
         if existing is None:
             rec = doc.to_dict()
             rec["state"] = State.DISCOVERED.value
             self.discovery.update(doc.key, rec, save=False)
             return 1
+        updates = {}
         if doc.item_id and existing.get("item_id") != doc.item_id:
-            self.discovery.update(doc.key, {"item_id": doc.item_id,
-                                            "client_id": doc.client_id}, save=False)
+            updates.update(item_id=doc.item_id, client_id=doc.client_id)
+        if not doc.tab and (existing.get("account_folder") or "") != doc.account_folder:
+            updates["account_folder"] = doc.account_folder
+        if updates:
+            self.discovery.update(doc.key, updates, save=False)
         return 0
 
 
@@ -673,6 +693,10 @@ class App:
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
+        # Resume can use records listed before this option was set.
+        for doc in docs:
+            if not doc.tab:
+                doc.account_folder = self.home_account_folder
         # 0.71.0 read a section of the Postbox as an account tab (#169), and
         # what it listed there is no account's document. Never sought again,
         # since no list shows it, and nothing of it is fetched or moved.
@@ -809,9 +833,10 @@ class App:
                                distinguisher=(doc.document_id or "")[-6:])
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
-        if doc.tab and not _in_account_folder(out_path, folder, doc.account_folder):
-            # Another account's document is filed in its tab's folder or not
-            # at all. The naming core leaves a name in the folder of its kind
+        if (doc.tab or doc.account_folder) and not _in_account_folder(
+                out_path, folder, doc.account_folder):
+            # A document with an account folder is filed there or not at all.
+            # The naming core leaves a name in the folder of its kind
             # when the folder would leave no room under max_path_length, and
             # there it would sit among the home account's documents (#169).
             self._record(doc, State.FAILED,
@@ -1029,7 +1054,28 @@ class App:
         nothing is asked of the provider here (#43, #49). A preview
         unless --apply is given."""
         self.stats["mode"] = "rename"
-        renaming.run_for(self, apply_changes=bool(getattr(self.args, "apply", False)))
+        apply_changes = bool(getattr(self.args, "apply", False))
+        # Rename reads both records of a document. Give it today's home
+        # folder even for PDFs saved before this option existed. The actual
+        # file paths and download history are left to Rename to update.
+        # A preview must not persist these proposed folder changes.
+        changed = []
+        for store in (self.progress, self.discovery):
+            for key, rec in store.data.items():
+                if (not isinstance(rec, dict) or rec.get("tab") or key.startswith("@")
+                        or (rec.get("account_folder") or "") == self.home_account_folder):
+                    continue
+                changed.append((store, key, "account_folder" in rec, rec.get("account_folder")))
+                rec["account_folder"] = self.home_account_folder
+        try:
+            renaming.run_for(self, apply_changes=apply_changes)
+        finally:
+            if not apply_changes:
+                for store, key, was_present, value in changed:
+                    if was_present:
+                        store.data[key]["account_folder"] = value
+                    else:
+                        store.data[key].pop("account_folder", None)
 
     def cmd_verify(self):
         self.stats["mode"] = "verify"

@@ -1655,7 +1655,9 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     and counted (undated), for Discover to say, as are the rows passed over
     (skipped). A list where no row has a date is not read, and stops."""
     config = config or {}
-    key = (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)))
+    home_folder = config.get("home_account_folder") or ""
+    key = (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)),
+           home_folder)
     now = _time.monotonic()
     if (navigate and not fresh and _listing.get("rows") is not None
             and _listing.get("key") == key and now - _listing.get("at", 0) < LISTING_SECONDS):
@@ -1682,7 +1684,11 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
         # their own (ING's empty notice asks to check "Ihre Suche oder die
         # Filterkriterien"), so a filtered list is never read as the whole.
         # With account tabs, each account's list is read in turn (#169).
-        for tab in (_accounts(page, source) if navigate else [""]):
+        accounts = _accounts(page, source) if navigate else [""]
+        if home_folder and any(tab and tab_folder(tab).casefold() == home_folder.casefold()
+                               for tab in accounts):
+            raise ListStopped("home_account_folder matches another account's folder")
+        for tab in accounts:
             area = _read_area(page, source, config, navigate=navigate, scroll=navigate,
                               again=navigate, tab=tab, just_opened=navigate and not tab)
             rows += [_row_of(c, source, serial, tab) for c in area["rows"]]
