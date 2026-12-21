@@ -778,11 +778,12 @@ class App:
             said_stop = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
             found = False
         print(f"Current URL: {shape_url(page.url, words)}")
-        print(f"Page title: {shape_label(page.title(), words)}")
+        title = page.title()
+        print(f"Page title: {shape_tree({'title': title}, words).get('title')}")
 
         info = {
             "url": page.url,
-            "title": page.title(),
+            "title": title,
             "timestamp": now_iso(),
             "documents_page_found": found,
             "documents_page_opened": bool(found),

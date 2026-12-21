@@ -9,6 +9,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Normal runs now mask the configured account holder's name in diagnostic text,
+  and Diagnose writes headings and titles as shapes.
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a

@@ -129,6 +129,33 @@ def test_a_name_leaves_no_word_wherever_a_file_holds_it():
     assert "statementsByYear" in shape
 
 
+def test_headings_and_titles_keep_no_words_even_when_they_are_on_the_list(tmp_path):
+    name = "April Bill"
+    assert W.shape_label(name) == name
+    out = tmp_path / "diagnose-documents.json"
+    W.write_shaped(out, {"title": name, "survey": {"pages": [
+        {"headings": [name, "A"], "page_title": "April Bill 1234", "heading": name}]}},
+        W.words_for("Testco"))
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report == {"title": "aaaaa aaaa", "survey": {"pages": [
+        {"headings": ["aaaaa aaaa", "a"], "page_title": "aaaaa aaaa 9999",
+         "heading": "aaaaa aaaa"}]}}
+
+
+@pytest.mark.parametrize("slug, prefix", [("pge", "Page title:"),
+                                          ("capitalone", "Rendered: headings=")])
+def test_the_console_keeps_no_words_in_page_headings_and_titles(
+        slug, prefix, tmp_path, monkeypatch):
+    monkeypatch.setattr(census, "CANARY", "April Bill")
+    app = REPO / "apps" / slug
+    tree = ast.parse(entry_of(app).read_text(encoding="utf-8"))
+    said = [line.split(" rows on screen=")[0]
+            for _, line, why in census.what_diagnose_prints(app, tree, tmp_path)
+            if not why and line.startswith(prefix)]
+    assert said and all("aaaaa aaaa" in line and "April" not in line and "Bill" not in line
+                        for line in said), said
+
+
 def test_an_address_and_an_answers_fields_keep_every_word_on_the_list():
     out = W.shape_tree({"landed_on": "https://online.citi.com/US/ag/statements/history",
                         "statements_api": {"fields": ["statementDate", "accountType"]},

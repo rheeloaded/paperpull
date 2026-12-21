@@ -943,7 +943,8 @@ class App:
               f"{shape_tree(info.get('documents_by_category'), words)}")
         print(f"Accounts: {shape_tree(info.get('documents_by_account'), words)}")
         r = info.get("rendered") or {}
-        print(f"Rendered: headings={shape_tree(r.get('headings'), words)} "
+        headings = shape_tree({"headings": r.get("headings")}, words)
+        print(f"Rendered: headings={headings.get('headings')} "
               f"rows on screen={shape_tree(r.get('rows_on_screen'), words)}")
         if info.get("error"):
             print(f"Error: {shape_label(info['error'], words)}")

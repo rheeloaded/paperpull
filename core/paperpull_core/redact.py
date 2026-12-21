@@ -75,9 +75,8 @@ _MONEY_RE = re.compile(r"[$€£]\s?-?\d[\d,]*(?:\.\d{2})?")
 # untouched while "(...1234)" did not.
 _MASKED_TAIL_RE = re.compile(r"([.*•xX]{2,}[\s)\]-]{0,3})\d{2,}")
 
-# The account holder's own name, given by the orchestrator from the
-# config, so a heading or a profile button that shows it never reaches
-# the file. A tester found his in one (#35).
+# The account holder's name from the config, and private words the app
+# finds as it reads the provider's pages.
 _PRIVATE_WORDS: list = []
 
 # The uncommon words of names the person typed that become part of a file
@@ -94,14 +93,20 @@ def set_private_words(words) -> None:
     """Words that must never reach a diagnostic file, the account holder's
     name in every part of two letters or more.
 
-    Called once by the orchestrator before it surveys anything. Passing an
-    empty list or None clears it, which is what an app with no owner set
-    does, and the rest of the redaction still applies."""
+    Loading an account's config replaces the previous run's words.
+    Passing an empty list or None clears them."""
     _PRIVATE_WORDS.clear()
+    add_private_words(words)
+
+
+def add_private_words(words) -> None:
+    """Register more private words for the current run."""
+    seen = set(_PRIVATE_WORDS)
     for w in words or []:
         for part in re.split(r"[\s,]+", str(w or "")):
-            if len(part) >= 2 and part.lower() not in _NOT_A_NAME:
+            if len(part) >= 2 and part.lower() not in _NOT_A_NAME and part not in seen:
                 _PRIVATE_WORDS.append(part)
+                seen.add(part)
 
 
 def set_private_alias_words(names) -> None:

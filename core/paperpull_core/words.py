@@ -1072,7 +1072,10 @@ _MAX_READ = 4 * _MAX_TEXT
 # How shape_tree reads a string. FULL keeps every word on KNOWN, for a file
 # built from fixed fields alone. LABEL keeps only KINDS, for a string a page
 # wrote. MACHINERY keeps KNOWN again, beneath a key of MACHINERY.
-FULL, LABEL, _MACHINE = "full", "label", "machinery"
+# Headings and titles keep only their shape because even the words in
+# KINDS can spell a person's name.
+FULL, LABEL, _MACHINE, _HEADING = "full", "label", "machinery", "heading"
+_HEADINGS = frozenset(("heading", "headings", "page_title", "title"))
 
 
 def shape_tree(value, words: Iterable = (), depth: int = 0, *, full_list: bool = False):
@@ -1086,11 +1089,11 @@ def shape_tree(value, words: Iterable = (), depth: int = 0, *, full_list: bool =
     went in unless it is on the list.
 
     A string keeps only the words of KINDS, as shape_label does, since a
-    title, a row, a control or an option can name a card or an account in
-    words that are all on the list. Beneath a key of MACHINERY, an address
-    or the fields of an answer, every word on the list stays. full_list is
-    for a file whose every field is built from fixed lists already, a
-    failure file or a recording, where the list is the rule throughout."""
+    row, a control or an option can name a card or an account in words that
+    are all on the list. Headings and titles keep only their shape. Beneath
+    a key of MACHINERY, an address or the fields of an answer, every word
+    on the list stays. A failure file or recording uses full_list because
+    every field is already built from fixed lists."""
     return _tree(value, frozenset(words), depth, FULL if full_list else LABEL)
 
 
@@ -1129,6 +1132,8 @@ def _tree(value, words: frozenset, depth: int, mode: str):
             inner = mode
             if mode == LABEL and isinstance(k, str) and k in MACHINERY:
                 inner = _MACHINE
+            elif mode == LABEL and isinstance(k, str) and k in _HEADINGS:
+                inner = _HEADING
             elif mode == _MACHINE and isinstance(k, str) and k in VALUES:
                 inner = LABEL
             out[key] = _tree(v, words, depth + 1, inner)
@@ -1148,6 +1153,8 @@ def _text(text: str, words: frozenset, mode: str) -> str:
     id, the be of be12x, is never shaped as a word of its own. A token that
     runs on past another _MAX_READ is written letter for letter instead
     (_whole), so the cost stays bounded and no word of it is kept."""
+    if mode == _HEADING:
+        return _whole(" ".join(text[:_MAX_READ].split()))[:_MAX_TEXT]
     shape_it = shape_label if mode == LABEL else shape
     if len(text) > _MAX_READ:
         rest = re.match(r"\S*", text[_MAX_READ:_MAX_READ * 2 + 1]).group()

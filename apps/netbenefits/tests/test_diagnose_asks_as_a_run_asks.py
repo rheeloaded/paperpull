@@ -74,7 +74,7 @@ def test_a_monthly_run_gets_a_monthly_report(tmp_path, monkeypatch):
     monthly = [p["range"] for p in site.periods("monthly")]
     assert asked == monthly[:3], "the newest months, then the error page that ends the walk"
     assert info["collected"] == 2
-    assert [s["title"] for s in info["samples"]] == ["Monthly Statement"] * 2
+    assert [s["title"] for s in info["samples"]] == ["aaaaaaa aaaaaaaaa"] * 2
 
 
 @pytest.mark.parametrize("written, kind", [("MONTHLY", "monthly"), ("weekly", "quarterly")])

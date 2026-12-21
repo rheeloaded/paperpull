@@ -800,6 +800,21 @@ def test_a_session_writes_the_file_and_says_to_read_it(tmp_path, monkeypatch):
     assert not any("Nothing was recorded" in s for s in said)
 
 
+def test_a_session_keeps_words_registered_before_it_starts(tmp_path, monkeypatch):
+    set_private_words(["April Bill"])
+
+    def make_a_step(page, *_):
+        page.fire({"action": "click", "label": "April Bill June Price",
+                   "locator": {"how": "role", "role": "button",
+                               "name": "April Bill June Price"}, "at": 1})
+
+    site = type("Site", (), {"is_safe_url": staticmethod(safe)})
+    monkeypatch.setattr(recorder, "_wait_for_stop", make_a_step)
+    out = record_session(FakePage(), site, tmp_path, owner="June Price", say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["steps"][0]["label"] == "aaaaa aaaa aaaa aaaaa"
+
+
 def test_an_empty_session_says_so_and_is_not_called_saved(tmp_path, monkeypatch):
     """The file is written, so the person can see it is empty, but the app
     is told nothing was recorded and ends with NOTHING_RECORDED, so the

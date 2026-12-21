@@ -2111,11 +2111,11 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
     values, and omit navigation query strings from step effects. With
     json_depth, keep that many levels of a JSON answer's keys, at most
     _JSON_DEPTH_MOST, never a value."""
-    from .redact import set_private_words
+    from .redact import add_private_words
     from .words import write_shaped
     from pathlib import Path
 
-    set_private_words([owner] if owner else [])
+    add_private_words([owner])
     words = words_for(provider, site)
     watching = page_to_watch(page, site.is_safe_url)
     if watching is not page:
