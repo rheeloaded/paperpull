@@ -811,7 +811,7 @@ class App:
                 print("\nInterrupted. Progress is saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Unhandled failure on %s", purchase.key)
+                log.error("Purchase download failed: %s", type(e).__name__)
                 self._record_state(purchase, State.FAILED, notes=f"Unhandled error: {e}")
                 self.stats["failed"] += 1
             self._delay()
@@ -836,7 +836,7 @@ class App:
                     site.goto_details(page, purchase)
                 break
             except Exception as e:
-                log.warning("Details page failed (attempt %d): %s", attempt, e)
+                log.warning("Details page failed (attempt %d): %s", attempt, type(e).__name__)
                 if attempt == 2:
                     self._record_state(purchase, State.NEEDS_MANUAL_REVIEW,
                                        notes="Details page failed to load twice")
@@ -994,7 +994,7 @@ class App:
             return self._finish_pdf(page, purchase, out_path,
                                     popup=popup, source_page=target_page)
         except Exception as e:
-            log.warning("Primary PDF path failed for %s: %s", purchase.key, e)
+            log.warning("Primary PDF path failed: %s", type(e).__name__)
             # Fallback: local headless render of the receipt/details URL.
             try:
                 url = (popup.url if popup else None) or purchase.receipt_url or page.url
@@ -1005,7 +1005,7 @@ class App:
                                                 hosts=site.PRINT_HOSTS)
                 return self._finish_pdf(page, purchase, out_path, popup=popup)
             except Exception as e2:
-                log.error("Headless fallback failed for %s: %s", purchase.key, e2)
+                log.error("Headless fallback failed: %s", type(e2).__name__)
                 self._record_state(purchase, State.FAILED,
                                    notes=f"PDF generation failed: {e2}")
                 self.stats["failed"] += 1
@@ -1052,7 +1052,7 @@ class App:
                 receipt_pdf.print_html_to_pdf(target_page, snapshot, out_path)
                 return
             except Exception as e:
-                log.warning("Print-snapshot capture failed (%s); falling back", e)
+                log.warning("Print-snapshot capture failed (%s); falling back", type(e).__name__)
         frame = site.find_printing_frame(target_page, wait_ms=3000)
         if frame is not None:
             try:
@@ -1061,7 +1061,7 @@ class App:
                 return
             except Exception as e:
                 log.warning("Print-iframe capture failed (%s); falling back "
-                            "to page isolation", e)
+                            "to page isolation", type(e).__name__)
         log.info("Capture path: page isolation (%s)",
                  content_kind or purchase.purchase_type)
         if content_kind == "store-receipt":
@@ -1088,7 +1088,7 @@ class App:
                 receipt_pdf.print_page_to_pdf(retry_page, out_path)
                 result = receipt_pdf.validate_pdf(out_path, self.config["min_pdf_bytes"], tokens)
             except Exception as e:
-                log.warning("Retry failed: %s", e)
+                log.warning("Retry failed: %s", type(e).__name__)
         if not result.ok:
             # Quarantine the questionable file; never mark Completed.
             quarantine = unique_path(self.paths.manual_review, out_path.name,
@@ -1287,7 +1287,7 @@ class App:
                 self._take_invoice(landing, purchase, k, walk)
                 landing = None
         except Exception as e:
-            log.warning("Stopped among the invoices of %s: %s", purchase.key, e)
+            log.warning("Stopped among the invoices: %s", type(e).__name__)
             walk["missed"].append("an invoice did not open (%s)" % type(e).__name__)
         return True
 
@@ -1363,7 +1363,7 @@ class App:
                     _discard(again)
             self._place_invoice(staged, purchase, part, part, number, result, text, walk)
         except Exception as e:
-            log.warning("Invoice %d of %s could not be saved: %s", k + 1, purchase.key, e)
+            log.warning("Invoice %d could not be saved: %s", k + 1, type(e).__name__)
             walk["missed"].append("invoice %d did not print (%s)" % (k + 1, type(e).__name__))
         finally:
             if not held:
@@ -1394,7 +1394,7 @@ class App:
                     staged, out, self.config["max_path_length"], filename=name,
                     distinguisher=purchase.order_number)
         except OSError as e:
-            log.warning("Could not put an invoice of %s in place: %s", purchase.key, e)
+            log.warning("Could not put an invoice in place: %s", type(e).__name__)
             walk["missed"].append("an invoice could not be put in place")
             return
         if kept:

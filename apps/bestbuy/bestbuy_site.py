@@ -420,7 +420,7 @@ def year_choices(page) -> List[str]:
     except Refused:
         raise
     except Exception as e:
-        log.warning("Could not read the range menu: %s", e)
+        log.warning("Could not read the range menu: %s", type(e).__name__)
         return []
     return sorted(set(texts), reverse=True)
 
@@ -475,7 +475,7 @@ def pick_year(page, year: str, reads: int = 3, gap_ms: int = 1200, limit: int = 
     except Refused:
         raise
     except Exception as e:
-        log.warning("Could not choose %s: %s", year, e)
+        log.warning("Could not choose the year: %s", type(e).__name__)
         return False
     last, same = None, 0
     for _ in range(limit):
@@ -565,7 +565,7 @@ def fetch_year(page, query: dict, year: int, max_pages: int = 30) -> dict:
                 break
             except Exception as e:
                 error = e
-                log.info("History request for %s failed (%s), trying again", year, str(e).splitlines()[0][:120])
+                log.info("History request failed (%s), trying again", type(e).__name__)
                 try:
                     page.wait_for_load_state("domcontentloaded", timeout=15000)
                 except Exception:
@@ -918,7 +918,7 @@ def isolate_receipt(page, number: str = "") -> bool:
     try:
         ok = bool(page.evaluate(_ISOLATE_RECEIPT_JS, number))
     except Exception as e:
-        log.warning("Receipt isolation failed: %s", e)
+        log.warning("Receipt isolation failed: %s", type(e).__name__)
         return False
     if ok:
         page.wait_for_timeout(300)
