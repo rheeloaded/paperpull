@@ -842,10 +842,11 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = self._select(pending_only=True)
+        pending = self._select(limit=0, pending_only=True)
+        docs, waiting_by_limit = listing.resume_batch(self, pending)
         # A mixed archive's statements of the portal or plan that is not open
         # wait for it, and Resume says so rather than call the run complete.
-        here = {d.key for d in self._select(limit=0, pending_only=True)}
+        here = {d.key for d in pending}
         waiting = sum(1 for v in self.discovery.data.values()
                       if (d := Document.from_dict(v)).key not in here
                       and self._in_scope(d) and not self._already_done(d))
@@ -853,13 +854,14 @@ class App:
             print(f"{waiting} statement{' waits' if waiting == 1 else 's wait'} for another "
                   "Vanguard portal or plan. Open its Statements in the signed-in window "
                   "and run Resume again for them.")
-            if not docs:
+            if not docs and not waiting_by_limit:
                 # What a Resume says of the last listing is still said, and a
                 # listing that stopped still stops this run (listing.resume).
                 listing.before_resume(self)
                 listing.after_resume(self)
                 return
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
+                       waiting=waiting_by_limit)
 
 
     def cmd_rename(self):
