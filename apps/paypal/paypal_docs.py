@@ -1394,9 +1394,9 @@ class App:
         stopped on a business account's settings page with nothing listed
         at all."""
         self.stats["mode"] = "resume"
-        docs = [d for d in self._select() if not self._already_done(d)]
+        docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
-                       noun="statements")
+                       noun="statements", waiting=waiting)
 
 
     def cmd_rename(self):
