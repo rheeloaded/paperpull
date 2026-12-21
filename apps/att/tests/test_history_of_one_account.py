@@ -11,6 +11,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds AT&T's AppSpec
@@ -143,13 +145,12 @@ def test_a_period_button_below_the_bills_does_not_hide_next():
     assert (handle, word) == (3, "found")
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from unittest.mock import Mock
 
-    import pytest
     import att_docs
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     page = _HistoryPage(STRAY[1:])
     page.buttons[1].inner_text = Mock(side_effect=TimeoutError)
@@ -160,7 +161,30 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "goto_history", lambda page, capture: True)
     monkeypatch.setattr(site, "current_account_label", lambda page: "Wireless")
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+def test_an_unread_history_page_keeps_older_records(tmp_path, monkeypatch):
+    import att_docs
+    from paperpull_core import testkit
+
+    buttons = ["Bill Jul 23 - Aug 22 $1.00", "Bill Jun 23 - Jul 22 $1.00"]
+    page = _HistoryPage(buttons)
+    pager = _PagerPage(buttons + ["Prev", "Next"])
+    app = testkit.receipt_app(att_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "goto_history", lambda page, capture: True)
+    monkeypatch.setattr(site, "current_account_label", lambda page: "Wireless")
+    find_next = site._next_beside_list
+    monkeypatch.setattr(site, "_next_beside_list", lambda page: find_next(pager))
+    app._record_rawdoc(site.RawDoc(title="Monthly Statement", date_text="2020-01-22",
+                                  account="Wireless"), site.BILLING_URL)
+    [older] = app.discovery.data
+
+    testkit.check_partial_listing(app, "pilot")
+    assert older in app.discovery.data
+    assert len(app.discovery.data) == len(buttons) + 1

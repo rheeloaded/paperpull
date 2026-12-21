@@ -305,10 +305,10 @@ def test_a_run_never_remembers_another_bill_as_one_it_could_not_find(history, tm
     assert _seen(page) == []
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from unittest.mock import Mock
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     app = testkit.receipt_app(app_mod, tmp_path, default_start_date="")
     page = Mock()
@@ -322,7 +322,6 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "goto_documents", lambda page: True)
     monkeypatch.setattr(site, "_panel_dates", lambda page: ["2025-06-30"])
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

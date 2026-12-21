@@ -1162,9 +1162,10 @@ def test_under_the_panel_discovery_still_stops_where_the_session_ran_out(
     assert "press Resume" in out, out
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from paperpull_core import listing
-    from paperpull_core.run_reporting import ListNotRead
+    from paperpull_core.testkit import check_partial_listing
 
     page = SimpleNamespace(url=site.BILLING_URL)
     app = _app(page, tmp_path)
@@ -1185,8 +1186,7 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "collect_download_docs", lambda page, kind: [
         site.RawDoc(title="Apple Card Statement", date_text="2025-06-30", kind=site.CARD)])
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    check_partial_listing(app, mode)
     assert reports[0]["refused"][0]["kind"] == site.TAX
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

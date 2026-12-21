@@ -8,6 +8,8 @@ would pass every other test in this app.
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import tmobile_site as site
@@ -113,13 +115,12 @@ def test_a_date_that_splits_into_three_parts_but_is_not_a_date():
     assert site._btn_re_for("2026-08-12") is not None
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from unittest.mock import Mock
 
-    import pytest
     import tmobile_docs
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     pager = _Btn("View more")
     pager.is_visible = lambda: True
@@ -134,7 +135,6 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "goto_documents", lambda page: True)
     monkeypatch.setattr(site, "_detailed_buttons", lambda page: details)
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

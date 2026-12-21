@@ -697,6 +697,10 @@ def collect_download_docs(page, *, unread=None) -> List[dict]:
     try:
         wait_for_rows(page)
         pages = get_pagination_pages(page)
+        if len(pages) > 1 and not goto_page_number(page, pages[0]):
+            if unread is not None:
+                unread.append("the first page of the bill history could not be reached")
+            return results
         last_sig = None
         for p_num in pages:
             if len(pages) > 1 and p_num != pages[0]:

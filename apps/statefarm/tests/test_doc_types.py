@@ -9,6 +9,8 @@ import inspect
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds the AppSpec
@@ -468,9 +470,9 @@ def test_the_year_walk_says_what_each_year_answered():
     facts = {}
     assert site._years_from(_Refused(), url, this_year, facts) == []
     assert facts["years"] == [
-        {"year": year, "status": 403, "type": "html", "listed": 0, "kept": 0}
-        for year in range(this_year - 1, this_year - site.YEARS_BACK - 1, -1)]
-    assert facts["stopped"] == "asked every year back to the limit"
+        {"year": this_year - 1, "status": 403, "type": "html", "listed": 0, "kept": 0}]
+    assert facts["stopped"] == "a year of the document list could not be read"
+    assert facts["list_unread"]
 
     class _Blocked(_YearPage):
         def evaluate(self, js, target=None):
@@ -478,9 +480,9 @@ def test_the_year_walk_says_what_each_year_answered():
             raise Exception("TypeError: Failed to fetch " + (target or ""))
     facts = {}
     site._years_from(_Blocked(), url, this_year, facts)
-    assert [y.get("failed") for y in facts["years"]] == \
-        ["the browser could not fetch it"] * site.YEARS_BACK
-    assert facts["stopped"] == "asked every year back to the limit"
+    assert [y.get("failed") for y in facts["years"]] == ["the browser could not fetch it"]
+    assert facts["stopped"] == "a year of the document list could not be read"
+    assert facts["list_unread"]
     assert "customerMetadata" not in json.dumps(facts)
 
     one_dated = {"data": {"attributes": [
@@ -905,13 +907,12 @@ def test_discover_says_what_the_year_held_and_how_many_came_with_an_address():
     assert "Jane" not in written and "was another word." in written, written
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from datetime import date
 
-    import pytest
     import statefarm_docs
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     this_year = date.today().year
 
@@ -929,7 +930,14 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "goto_documents", lambda page: True)
     monkeypatch.setattr(site, "_capture_docs", lambda page: ([answer], [url], []))
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
+    assert page.asked == [this_year - 1]
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+def test_an_earlier_year_fetch_has_a_deadline_through_the_body_read():
+    # The browser's timeout signal stays active after fetch resolves, while
+    # the response body is read. A timeout on page navigation cannot do this.
+    assert "signal: AbortSignal.timeout(" in site._FETCH_JSON
+    assert "await r.json()" in site._FETCH_JSON

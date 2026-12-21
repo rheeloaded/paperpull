@@ -9,6 +9,8 @@ import inspect
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds the AppSpec
@@ -157,13 +159,12 @@ def test_a_greeting_never_carries_the_persons_name():
     assert site.redact("Welcome back") == "Welcome back"
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from unittest.mock import Mock
 
-    import pytest
     import smud_docs
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     def open_page(url, **kwargs):
         if url == site.ARCHIVE_URL:
@@ -180,7 +181,6 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "goto_documents", lambda page: True)
     monkeypatch.setattr(site, "_read_bill_rows", read_rows)
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

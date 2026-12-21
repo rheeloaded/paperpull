@@ -495,7 +495,7 @@ class App:
         self.discovery.update(doc.key, {"source_url": source_url}, save=False)
         return 0
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -539,6 +539,7 @@ class App:
             n_new += n_kind
             self.discovery.save()
             log.info("%s section: %d documents, %d new", kind, len(docs), n_kind)
+        self.stats["discovered"] = len(self.discovery.data)
         if refused:
             # A list the walk reached and the checks refused. Those checks
             # have not yet run on a real account, and this is where one
@@ -549,17 +550,17 @@ class App:
             self.write_failure("open a statements section", "a list did not pass its checks",
                                postmortem={"refused": refused})
             print("\n!! An Apple Card document list did not pass its checks.")
-            raise listing.say_unread(self)
+            listing.read_partial(self, finish=finish)
         elif not found_any:
             self.write_failure("open a statements section",
                                "no section with a document control was found")
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
-        self.stats["discovered"] = len(self.discovery.data)
+        if not refused:
+            listing.read_whole(self)
 
-        if not quiet:
+        if not quiet and not refused:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print(f"\nDiscovery complete. Documents known: {len(docs)}")
             by_cat = {}
@@ -812,14 +813,16 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
+            listing.finish_partial(self)
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        listing.finish_partial(self)
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -859,10 +862,11 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"

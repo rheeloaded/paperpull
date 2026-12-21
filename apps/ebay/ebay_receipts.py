@@ -298,10 +298,7 @@ class App:
 
         Discovery used to go on from a history that never came, find no
         orders on the blank page and walk the years from there, so a run
-        could finish as though there were none. The walk itself still takes
-        a year with no orders on it as an empty year, as it always has,
-        since eBay's words for one have not been seen and every walk ends
-        on two of them."""
+        could finish as though there were none."""
         while True:
             listed, challenge = self._look_at_orders(page)
             if listed:
@@ -390,7 +387,8 @@ class App:
         first = int(floor[:4]) if floor else this - len(site.YEAR_FILTER_WORDS) + 1
         return [y for y in range(this, first - 1, -1) if site.year_filter_word(y)]
 
-    def cmd_discover(self, types: Optional[List[str]] = None, quiet: bool = False) -> dict:
+    def cmd_discover(self, types: Optional[List[str]] = None, quiet: bool = False,
+                     *, finish: bool = True) -> dict:
         """Discovery pass: one year of the purchase history at a time,
         scrolled until it settles, every order card recorded."""
         # A listing that stops on the way, however it stops, is noted as one
@@ -420,14 +418,14 @@ class App:
         cards.extend(unfiltered)
 
         for year in self._years_to_walk():
-            site.goto_orders(page, year)
+            opened = site.goto_orders(page, year)
             # Signing in again at a console leaves the page on the
             # unfiltered history, which would be read as this year, every
             # card on it already seen, and this year's own orders never
             # found. So the year is opened again for as long as the check
             # had to ask.
             while self.check_session(page):
-                site.goto_orders(page, year)
+                opened = site.goto_orders(page, year)
             site.scroll_all_orders(page, unread=unread)
             found = site.collect_cards(page)
             fresh = [c for c in found
@@ -435,7 +433,10 @@ class App:
             log.info("Purchase history %d: %d order(s), %d not already seen",
                      year, len(found), len(fresh))
             cards.extend(fresh)
-            if found:
+            if not opened:
+                unread.append("a year of purchase history did not load")
+                empty_run = 0
+            elif found:
                 empty_run = 0
             else:
                 empty_run += 1
@@ -475,19 +476,20 @@ class App:
                     or self.discovery.get(key).get("store_info", ""),
                 }, save=False)
         self.discovery.save()
+        all_recs = list(self.discovery.data.values())
+        self.stats["online_discovered"] = sum(
+            1 for r in all_recs if r.get("purchase_type") == ONLINE)
+
         # The whole list is in, and only now may a Resume carry on from it
         # without reading it again (paperpull_core.listing).
         if unread:
             print("\n!! The eBay purchase history could not be read whole.")
             print("   " + unread[0].capitalize() + ".")
-            raise listing.say_unread(self)
-        listing.read_whole(self)
+            listing.read_partial(self, finish=finish)
+        else:
+            listing.read_whole(self)
 
-        all_recs = list(self.discovery.data.values())
-        self.stats["online_discovered"] = sum(
-            1 for r in all_recs if r.get("purchase_type") == ONLINE)
-
-        if not quiet:
+        if not quiet and not unread:
             print(f"\nDiscovery complete. Purchases known: {len(all_recs)}")
             if dropped_no_id or dropped_by_scope:
                 print(f"  Of {len(cards)} card(s) read off the history, "
@@ -912,10 +914,11 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.")
-        self.cmd_discover(types=[ONLINE], quiet=False)
+        self.cmd_discover(types=[ONLINE], quiet=False, finish=False)
         selected: List[Purchase] = self._select_purchases(
             ONLINE, limit=self.config["pilot_online"])
         if not selected:
+            listing.finish_partial(self)
             print("\nNo purchases discovered to pilot. Run --diagnose to inspect pages.")
             return
         print(f"\nProcessing {len(selected)} pilot purchase(s)...")
@@ -927,6 +930,7 @@ class App:
             not_shown.report_anyway(self._pilot_report, selected)
             raise
         self._pilot_report(selected)
+        listing.finish_partial(self)
 
     def _pilot_report(self, selected: List[Purchase]):
         print("\n" + "=" * 70)
@@ -977,22 +981,23 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
-        self.cmd_discover(types=types, quiet=False)
+        self.cmd_discover(types=types, quiet=False, finish=False)
         selected: List[Purchase] = []
         for t in types:
             selected += self._select_purchases(t)
         print(f"\nProcessing {len(selected)} purchase(s)...")
         self.process_purchases(selected, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
         # Resume works from the purchases a Discover found. After one that
         # stopped before the list was read whole, that is some of them or none,
         # and Resume finished clean with the rest never looked for. So the list
-        # is read before anything else, and a listing that stops again stops
-        # the run (paperpull_core.listing).
+        # is read first. A partial list can supply more purchases before
+        # the run reports the stop (paperpull_core.listing).
         if listing.read_again_first(self):
-            self.cmd_discover(quiet=True)
+            self.cmd_discover(quiet=True, finish=False)
         # Only the purchases inside the run's scope, chosen as Pilot and Run
         # All choose them, so a Resume with a year chosen takes that year
         # alone. The limit waits until the done ones are left out.
@@ -1002,6 +1007,7 @@ class App:
         if self.args.max_purchases:
             pend = pend[:self.args.max_purchases]
         if not pend:
+            listing.finish_partial(self)
             # A scoped Resume knows only that its own part is done.
             print("Nothing to resume - everything in scope is complete."
                   if listing.scoped(self) else
@@ -1009,6 +1015,7 @@ class App:
             return
         print(f"Resuming: {len(pend)} incomplete purchase(s).")
         self.process_purchases(pend, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
 
     def cmd_rename(self):

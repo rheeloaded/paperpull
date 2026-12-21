@@ -2,6 +2,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage
@@ -426,11 +428,10 @@ def test_the_capture_listens_on_the_context_and_puts_the_tab_back():
     assert "page.goto(history_url" in src, "the next bill is looked for on the history page"
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
-    import pytest
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     import pge_docs
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     page = _History(PAGES, sticky=True)
     app = testkit.receipt_app(pge_docs, tmp_path, default_start_date="")
@@ -439,7 +440,34 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "goto_documents", lambda page: True)
     monkeypatch.setattr(site, "get_pagination_pages", lambda page: page.picker.pages)
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == len(PAGES[0])
     assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("can_return", [True, False])
+def test_discover_enters_a_history_left_on_page_two(tmp_path, monkeypatch, can_return):
+    import pge_docs
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    page = _History(PAGES, sticky=not can_return)
+    page.picker.value = page.picker.shown = 2
+    app = testkit.receipt_app(pge_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+
+    if not can_return:
+        with pytest.raises(ListNotRead):
+            app.cmd_discover(quiet=True)
+        assert listing.last(app) == listing.STOPPED
+        assert app.discovery.data == {}
+        return
+
+    assert app.cmd_discover(quiet=True) == sum(map(len, PAGES))
+    assert listing.last(app) == listing.COMPLETE
+    assert {r["date"]: r["page_number"] for r in app.discovery.data.values()} == {
+        site.parse_date(day): number
+        for number, days in enumerate(PAGES, 1) for day in days
+    }

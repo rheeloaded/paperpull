@@ -63,10 +63,10 @@ def test_open_browser_uses_its_own_profile_and_port(tmp_path, monkeypatch):
     assert site.is_safe_url(args[2])
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from unittest.mock import Mock
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     app = testkit.receipt_app(docs, tmp_path, default_start_date="")
     page = Mock(**{"goto.side_effect": TimeoutError})
@@ -77,7 +77,6 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "_collect_inbox", lambda page: [
         site.RawDoc(title="01/15/2024 Statement", date_text="2024-01-15")])
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

@@ -58,7 +58,7 @@ def default_names():
 
 def _app(tmp_path):
     app = object.__new__(robinhood_docs.App)
-    app.args = SimpleNamespace(start_date=None, redownload=False)
+    app.args = robinhood_docs.build_parser().parse_args([])
     app.config = {"document_types": ["Statement", "Tax Document"],
                   "default_start_date": ""}
     app.paths = storage.Paths(tmp_path)
@@ -208,7 +208,7 @@ class _Tab:
         return self.headings.get(self.url) if js == site._HEADINGS_JS else None
 
 
-def _run(tmp_path, monkeypatch, listings, stops=(), repeated=None, *, stopped=False, **tab):
+def _run(tmp_path, monkeypatch, listings, stops=(), repeated=None, *, stopped=False, mode="discover", **tab):
     """Discover over made-up pages. `stops` are the pages whose View More
     stops before the end of their list, and `repeated` the titles a page
     shows twice."""
@@ -230,9 +230,8 @@ def _run(tmp_path, monkeypatch, listings, stops=(), repeated=None, *, stopped=Fa
     monkeypatch.setattr(site, "expand_all", lambda page: page.url not in stops)
     monkeypatch.setattr(site, "scroll_full_page", lambda page, **kw: None)
     if stopped:
-        from paperpull_core.run_reporting import ListNotRead
-        with pytest.raises(ListNotRead):
-            app.cmd_discover(quiet=True)
+        from paperpull_core.testkit import check_partial_listing
+        check_partial_listing(app, mode)
     else:
         app.cmd_discover(quiet=True)
     return app
@@ -339,12 +338,13 @@ def test_a_retirement_page_whose_statements_name_another_account_is_not_read(
                    for n in app.stats["notes"]), titles
 
 
-def test_a_retirement_page_that_shows_a_title_twice_is_not_read(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_a_retirement_page_that_shows_a_title_twice_is_not_read(tmp_path, monkeypatch, mode):
     """Two IRAs can each list a statement of the same month under one
     title, and the second would be dropped as the first without a word."""
     same = [(TITLE, "2010-01-31")]
     app = _run(tmp_path, monkeypatch, {INDIVIDUAL: same, RETIREMENT: same},
-               repeated={RETIREMENT: [TITLE]}, headings={RETIREMENT: ["Retirement"]}, stopped=True)
+               repeated={RETIREMENT: [TITLE]}, headings={RETIREMENT: ["Retirement"]}, stopped=True, mode=mode)
     assert [d.account for d in _docs(app).values()] == [""], "one IRA's statements were kept"
     assert any("lists a statement title more than once" in n for n in app.stats["notes"])
     assert listing.last(app) == listing.STOPPED

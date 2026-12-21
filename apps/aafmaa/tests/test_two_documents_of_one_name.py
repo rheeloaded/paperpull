@@ -178,10 +178,11 @@ def test_a_file_an_older_version_told_apart_by_cument_is_offered_its_name(
         assert "lnkViewDocument" not in (home / "out" / name).read_text(encoding="utf-8")
 
 
-def test_discovery_stops_with_a_partial_list(home, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(home, monkeypatch, mode):
     from unittest.mock import Mock
     from paperpull_core import listing
-    from paperpull_core.run_reporting import ListNotRead
+    from paperpull_core.testkit import check_partial_listing
 
     app = build(home)
     page = Mock()
@@ -199,7 +200,6 @@ def test_discovery_stops_with_a_partial_list(home, monkeypatch):
     app.page = lambda: page
     app.check_session = lambda page: None
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

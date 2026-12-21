@@ -335,15 +335,21 @@ def _order_link_count(page) -> int:
 _SHOW_MORE_RE = re.compile(r"^\s*(show|see|load)\s+(more|older)( orders| purchases)?\s*$", re.I)
 
 
+def _show_more(page):
+    controls = page.get_by_role("button", name=_SHOW_MORE_RE).or_(
+        page.get_by_role("link", name=_SHOW_MORE_RE))
+    return controls.first if controls.count() and controls.first.is_visible() else None
+
+
 def _press_show_more(page) -> Optional[bool]:
     """Press an offered "Show more". None when the control could not be
     read or pressed, and False when there is no press to make."""
     try:
-        loc = page.get_by_role("button", name=_SHOW_MORE_RE).or_(page.get_by_role("link", name=_SHOW_MORE_RE))
-        if loc.count() and loc.first.is_visible():
-            label = (loc.first.inner_text(timeout=800) or "").strip()
+        control = _show_more(page)
+        if control is not None:
+            label = (control.inner_text(timeout=800) or "").strip()
             if is_safe_control(label):
-                loc.first.click(timeout=5000)
+                control.click(timeout=5000)
                 return True
     except Exception:
         return None
@@ -402,6 +408,12 @@ def scroll_all_orders(page, max_rounds: int = 25, delay_ms: Optional[int] = None
             last_height = height
     if pressed is None and unread is not None:
         unread.append("the Show more control could not be read or pressed")
+    elif pressed and unread is not None:
+        try:
+            if _show_more(page) is not None:
+                unread.append("the Show more control still offers more orders")
+        except Exception:
+            unread.append("the Show more control could not be read")
     try:
         page.evaluate("() => window.scrollTo(0, 0)")
     except Exception:

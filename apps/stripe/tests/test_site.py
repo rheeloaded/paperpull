@@ -288,21 +288,28 @@ def test_a_list_never_read_is_read_on_a_computer_just_started(tmp_path, monkeypa
     assert page.fetched[-1][0] == "https://files.stripe.com/new"
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
-    import pytest
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+@pytest.mark.parametrize("tax_timeout", [False, True])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, tax_timeout):
     import stripe_docs
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
+
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+
+    class Page(_Page):
+        def goto(self, url, **kwargs):
+            if tax_timeout and url.endswith(site.TAX_PATH):
+                raise BrowserTimeout("settings page timed out")
+            super().goto(url, **kwargs)
 
     invoices = [{"id": "in_1", "created": 1751241600}]
-    page = _Page(_lists(invoices, [], has_more=True),
-                 {site.cursor_url(INV_API, "in_1"): {"status": 503}})
+    page = Page(_lists(invoices, [], has_more=not tax_timeout),
+                {site.cursor_url(INV_API, "in_1"): {"status": 503}})
     app = testkit.receipt_app(stripe_docs, tmp_path, default_start_date="")
     app.page = lambda: page
     app.check_session = lambda page: None
     monkeypatch.setattr(site, "goto_documents", lambda page: True)
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

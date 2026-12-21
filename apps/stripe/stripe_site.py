@@ -64,6 +64,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 from urllib.parse import urlencode, urlparse, parse_qsl, urlunparse
 
+from playwright.sync_api import TimeoutError as BrowserTimeout
+
 from paperpull_core import shared_folder
 from paperpull_core import intake
 from paperpull_core import redirects
@@ -529,7 +531,13 @@ def list_documents(page, *, unread=None) -> List[dict]:
     """Every fee invoice and tax form the account lists, newest first."""
     docs = []
     for kind, page_path, api_path in LISTS:
-        cap = capture_list(page, page_path, api_path)
+        try:
+            cap = capture_list(page, page_path, api_path)
+        except (BrowserTimeout, TimeoutError):
+            log.info("the %s list page timed out", kind)
+            if unread is not None:
+                unread.append("a list page timed out")
+            continue
         if cap.body is None or not 200 <= cap.status < 300 \
                 or not isinstance(cap.body.get("data"), list):
             log.info("the %s page did not receive a readable list", kind)

@@ -51,9 +51,9 @@ def test_a_reason_past_sixty_letters_is_cut_at_a_word_and_kept(tmp_path):
     assert _written(tmp_path, chosen) == chosen
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     bills = [site.Bill(object(), True, "1111", "account", "1111"),
              site.Bill(object(), True, "2222", "account", "2222")]
@@ -77,7 +77,6 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "_open_bill", open_bill)
     monkeypatch.setattr(site, "_documents_shown", read_bill)
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

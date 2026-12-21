@@ -10,6 +10,8 @@ import inspect
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds the AppSpec
@@ -356,11 +358,10 @@ def test_a_pilot_of_one_still_proves_the_hard_part():
     assert [d.category for d in chosen][-1] == dt.TAX
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
-    import pytest
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     import adp_docs
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     class Page:
         def evaluate(self, js, url):
@@ -374,7 +375,6 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "goto_documents", lambda page: True)
     monkeypatch.setattr(site, "worker_id", lambda page: "G000000000000000")
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

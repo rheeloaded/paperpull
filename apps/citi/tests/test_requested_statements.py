@@ -602,13 +602,25 @@ def test_a_list_that_still_has_entries_still_says_one_is_gone(make_app):
     assert states["202010"] == State.NO_LONGER_LISTED.value
 
 
-def test_discovery_stops_with_a_partial_list(make_app, capsys):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(make_app, capsys, mode):
     page = Page(regular={CARD["accountId"]: _regular("09/22/2026")},
                 requested={CARD["accountId"]: _requested(start=None)})
     app = make_app(page)
 
     with pytest.raises(ListNotRead):
-        app.cmd_discover()
+        if mode == "discover":
+            app.cmd_discover()
+        elif mode == "pilot":
+            app.cmd_pilot()
+        else:
+            app.cmd_run("all")
     assert listing.last(app) == listing.STOPPED
     assert "Discovery complete" not in capsys.readouterr().out
-    assert any(r["date"] == "2026-09-22" for r in app.discovery.data.values())
+    [key] = app.discovery.data
+    assert app.discovery.get(key)["date"] == "2026-09-22"
+    if mode != "discover":
+        assert len(page.pdf_bodies()) == 1
+        saved = app.progress.get(key)
+        assert saved["state"] == State.COMPLETED.value
+        assert Path(saved["pdf_path"]).read_bytes() == PDF

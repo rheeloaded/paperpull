@@ -1818,7 +1818,7 @@ def _find_doc_list(data):
     for key, items in data.items():
         if isinstance(items, list) and items and isinstance(items[0], dict):
             return key, items
-    return None, []
+    return next((key for key in DOC_LIST_KEYS if data.get(key) == []), None), []
 
 
 def _first_key(rec: dict, keys) -> str:
@@ -1879,8 +1879,7 @@ def ally_collect_tax_via_api(page, *, unread=None) -> List[dict]:
                 return                     # that is the statements list
             body = whole_json(json.loads(r.text()))
             key, items = _find_doc_list(body)
-            if key in DOC_LIST_KEYS or (isinstance(body, dict) and
-                                       isinstance(body.get("taxForms"), list)):
+            if key is not None:
                 answered = True
             if items:
                 captured.extend(items)
@@ -1901,6 +1900,8 @@ def ally_collect_tax_via_api(page, *, unread=None) -> List[dict]:
                 unread.append("the documents page did not reopen")
             return []
         if not click_tax_tab(page):
+            if unread is not None:
+                unread.append("the tax forms tab could not be opened")
             return []
         page.wait_for_timeout(2500)
         sel, years = year_select(page)

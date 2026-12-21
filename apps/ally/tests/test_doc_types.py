@@ -2,6 +2,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # binds this provider's AppSpec
@@ -386,7 +388,7 @@ def test_finds_the_document_array_under_any_key():
 
 
 def test_ignores_responses_with_no_document_array():
-    for payload in ({}, {"count": 0}, {"statements": []}, {"x": ["a", "b"]}):
+    for payload in ({}, {"count": 0}, {"renamed": []}, {"x": ["a", "b"]}):
         assert site._find_doc_list(payload) == (None, [])
 
 
@@ -508,13 +510,13 @@ def test_a_bare_save_is_refused_on_purpose():
         assert not site.is_safe_control(label), label
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+@pytest.mark.parametrize("tab_opens", [True, False])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, tab_opens):
     from unittest.mock import Mock
 
-    import pytest
     import ally_docs
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     site = ally_docs.site
     page = Mock()
@@ -523,8 +525,9 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     reply.text.return_value = '{"error": "unavailable"}'
 
     def open_tax_tab(page):
-        page.on.call_args.args[1](reply)
-        return True
+        if tab_opens:
+            page.on.call_args.args[1](reply)
+        return tab_opens
 
     app = testkit.receipt_app(ally_docs, tmp_path, default_start_date="",
                              document_types=["Statement", "Tax Document"])
@@ -537,7 +540,30 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "click_tax_tab", open_tax_tab)
     monkeypatch.setattr(site, "year_select", lambda page: (None, []))
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("body, count", [
+    ('{"renamed": [{"documentId": "test-form", "taxYear": 2025}]}', 1),
+    ('{"taxDocuments": []}', 0),
+])
+def test_a_readable_tax_answer_finishes_the_list(monkeypatch, body, count):
+    from unittest.mock import Mock
+
+    page = Mock()
+    reply = Mock(url="https://secure.ally.com/acs/v1/bank-statements?docType=TAXFORMS",
+                 headers={"content-type": "application/json"}, status=200)
+    reply.text.return_value = body
+
+    def open_tax_tab(page):
+        page.on.call_args.args[1](reply)
+        return True
+
+    monkeypatch.setattr(site, "ensure_statements", lambda page: True)
+    monkeypatch.setattr(site, "click_tax_tab", open_tax_tab)
+    monkeypatch.setattr(site, "year_select", lambda page: (None, []))
+    unread = []
+    assert len(site.ally_collect_tax_via_api(page, unread=unread)) == count
+    assert unread == []

@@ -12,6 +12,8 @@ invented.
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds this provider's AppSpec
@@ -52,13 +54,13 @@ def test_three_letters_in_a_row_are_not_gap(tmp_path):
     assert not filed.kept
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all", "resume"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from unittest.mock import Mock
 
-    import pytest
     import gap_site as site
     from paperpull_core import listing
-    from paperpull_core.run_reporting import ListNotRead
+    from paperpull_core.testkit import check_partial_listing
 
     app = receipt_app(app_mod, tmp_path, default_start_date="")
     page = Mock(**{"mouse.wheel.side_effect": TimeoutError, "evaluate.side_effect": TimeoutError})
@@ -67,7 +69,6 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "collect_cards", lambda page: [Mock(in_store=False)])
     monkeypatch.setattr(site, "card_to_purchase", lambda card: order())
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    check_partial_listing(app, mode, types=[ONLINE])
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

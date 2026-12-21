@@ -531,7 +531,7 @@ class App:
         self.progress.save()
         return marked
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -571,6 +571,7 @@ class App:
             log.info("Statements no longer listed: %d", unlisted)
         self.discovery.save()
 
+        self.stats["discovered"] = len(self.discovery.data)
         if listed.unread:
             # Citi has answered with an empty list and no request date while
             # its page showed requested statements. That is a list not read,
@@ -578,13 +579,11 @@ class App:
             # Resume says so.
             print(f"\n!! Citi did not give the requested statements list for "
                   f"{len(listed.unread)} card(s). The regular statements are listed.")
-            raise listing.say_unread(self)
-        # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
-        self.stats["discovered"] = len(self.discovery.data)
+            listing.read_partial(self, finish=finish)
+        else:
+            listing.read_whole(self)
 
-        if not quiet:
+        if not quiet and not listed.unread:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print(f"\nDiscovery complete. Documents known: {len(docs)}")
             by_cat = {}
@@ -861,14 +860,16 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
+            listing.finish_partial(self)
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        listing.finish_partial(self)
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -908,10 +909,11 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"

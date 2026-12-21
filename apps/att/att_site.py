@@ -835,6 +835,8 @@ def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
                 bills.extend(_history_from_api(body))
         if not bills:
             bills = _history_from_buttons(page, unread=unread)
+            if unread is not None and _next_beside_list(page)[1] == "found":
+                unread.append("the bill history shows another page")
         for b in bills:
             if b["date"] in seen:
                 continue
@@ -1073,7 +1075,7 @@ def _next_beside_list(page):
         handles = page.get_by_role("button").element_handles()[:200]
         states = page.evaluate(_BUTTON_STATES_JS, handles) or []
     except Exception as e:
-        log.info("pager lookup failed: %s", e)
+        log.info("pager lookup failed (%s)", type(e).__name__)
         return None, "unreadable", []
     last = None
     for i, s in enumerate(states):

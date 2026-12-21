@@ -2,6 +2,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # binds this provider's AppSpec
@@ -344,18 +346,19 @@ def test_the_scroll_waits_for_the_page_to_stop_growing():
     assert site.scroll_all_orders.__defaults__[0] >= 20, "more rounds than the first version"
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all", "resume"])
+@pytest.mark.parametrize("click_raises", [True, False])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, click_raises):
     from unittest.mock import Mock
 
-    import pytest
     import ebay_receipts
     from paperpull_core import listing, testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     page = Mock()
     control = Mock(**{"count.return_value": 1, "first.is_visible.return_value": True,
-                      "first.inner_text.return_value": "Show more",
-                      "first.click.side_effect": TimeoutError})
+                      "first.inner_text.return_value": "Show more"})
+    if click_raises:
+        control.first.click.side_effect = TimeoutError
     page.get_by_role.return_value.or_.return_value = control
     app = testkit.receipt_app(ebay_receipts, tmp_path, default_start_date="")
     app.page = lambda: page
@@ -365,7 +368,36 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "collect_cards", lambda page: [
         site.RawCard(href=_Page.url, order_id="25-12345-67890", text=DETAILS)])
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    testkit.check_partial_listing(app, mode, types=[ebay_receipts.ONLINE])
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+def test_a_blank_year_does_not_count_as_an_empty_year(tmp_path, monkeypatch):
+    import ebay_receipts
+    from paperpull_core import testkit
+
+    app = testkit.receipt_app(ebay_receipts, tmp_path, default_start_date="")
+    page = object()
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    app._open_orders = lambda page: None
+    app._years_to_walk = lambda: [2026, 2025, 2024, 2023]
+    asked = []
+
+    def open_year(page, year):
+        asked.append(year)
+        return year != 2025
+
+    monkeypatch.setattr(site, "goto_orders", open_year)
+    monkeypatch.setattr(site, "scroll_all_orders", lambda page, **kwargs: None)
+    def read_cards(page):
+        if asked and asked[-1] == 2023:
+            return [site.RawCard(href=_Page.url, order_id="25-12345-67890", text=DETAILS)]
+        return []
+
+    monkeypatch.setattr(site, "collect_cards", read_cards)
+
+    testkit.check_partial_listing(app, "discover")
+    assert asked == [2026, 2025, 2024, 2023]
+    assert len(app.discovery.data) == 1

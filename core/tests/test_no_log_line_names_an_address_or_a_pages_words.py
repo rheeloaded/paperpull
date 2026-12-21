@@ -295,7 +295,7 @@ LEFT = {
     "apps/anthem/anthem_docs.py": 3,
     "apps/anthem/anthem_site.py": 10,
     "apps/att/att_docs.py": 2,
-    "apps/att/att_site.py": 17,
+    "apps/att/att_site.py": 16,
     "apps/bestbuy/bestbuy_receipts.py": 7,
     "apps/bestbuy/bestbuy_site.py": 4,
     "apps/capitalone/capitalone_site.py": 4,

@@ -11,8 +11,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- When a provider's document or purchase list stops partway through, the affected
-  apps keep what they found and report that the list needs to be read again.
+- When a provider's list stops partway through, PaperPull downloads the eligible
+  documents it found and tells you the list still needs to be read again.
 
 ## [0.81.0] - 2026-12-20
 

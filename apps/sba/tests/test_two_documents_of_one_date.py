@@ -1423,10 +1423,11 @@ def test_a_statement_link_naming_its_kind_under_a_masked_loan_is_still_filed(pag
     assert saved and presses == ["g-statement"], (presses, trace)
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     from unittest.mock import Mock
     from paperpull_core import listing
-    from paperpull_core.run_reporting import ListNotRead
+    from paperpull_core.testkit import check_partial_listing
 
     page = Mock()
     control = page.get_by_role.return_value
@@ -1442,7 +1443,6 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "_survey", lambda page: site._Survey([row]))
     monkeypatch.setattr(site, "_rows_of", lambda controls: controls)
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED

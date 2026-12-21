@@ -283,29 +283,35 @@ def test_an_account_whose_dropdown_lists_other_kinds_and_no_quarterly_is_whole(m
         assert listing.last(app) == listing.COMPLETE and failures(tmp_path) == []
 
 
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+@pytest.mark.parametrize("problem", ["older timed out", "older blank", "kind refused"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, problem):
     from unittest.mock import Mock
     from paperpull_core import testkit
-    from paperpull_core.run_reporting import ListNotRead
 
     page = Mock()
     older = page.get_by_role.return_value
     older.count.return_value = 1
-    older.first.is_visible.return_value = True
+    older.first.is_visible.return_value = problem != "kind refused"
     older.first.is_enabled.return_value = True
-    older.first.click.side_effect = TimeoutError
+    if problem == "older timed out":
+        older.first.click.side_effect = TimeoutError
     app = testkit.receipt_app(app_mod, tmp_path, default_start_date="",
                              document_types=["Statement"])
     app.page = lambda: page
     app.check_session = lambda page: None
     monkeypatch.setattr(site, "goto_documents", lambda page: True)
     monkeypatch.setattr(site, "set_document_type", lambda page, label: label == "Statements")
-    monkeypatch.setattr(site, "has_no_kind", lambda page, label: True)
+    monkeypatch.setattr(site, "has_no_kind", lambda page, label: problem != "kind refused")
     monkeypatch.setattr(site, "scroll_full_page", lambda page, rounds=2: None)
-    monkeypatch.setattr(site, "collect_documents", lambda page: [
-        site.RawDoc(title=SHOWN["Statements"], date_text="06/30/2031", kind="dated")])
 
-    with pytest.raises(ListNotRead):
-        app.cmd_discover(quiet=True)
+    def read_rows(page):
+        if problem == "older blank" and older.first.click.called:
+            return []
+        return [site.RawDoc(title=SHOWN["Statements"], date_text="06/30/2031", kind="dated")]
+
+    monkeypatch.setattr(site, "collect_documents", read_rows)
+
+    testkit.check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
