@@ -1501,7 +1501,12 @@ class App:
             # On PaperPull Server a link or a second name put at the staging
             # name is never carried into place (a release review of
             # 2026-11-15), and the invoice is fetched again next run.
-            shared_folder.move(staged, out)
+            if kept:
+                shared_folder.move(staged, out)
+            else:
+                out = receipt_pdf.move_to_review(
+                    staged, out, self.config["max_path_length"], filename=name,
+                    distinguisher=purchase.order_number)
         except OSError as e:
             log.warning("Invoice %d of %d of %s could not be put in place: %s",
                         part[0], part[1], purchase.key, failure.error_kind(e))
@@ -1669,7 +1674,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             purchase.pdf_path = str(quarantine)
@@ -1831,11 +1837,15 @@ class App:
         self.stats["mode"] = mode_name
         self._hold_while_the_day_is_spent()
         if mode_name == "all" and not self.args.yes:
+            # The check above reports a held run. A declined prompt has
+            # no run to report.
+            self.stats["mode"] = ""
             print("This will download your FULL available Amazon purchase history")
             print(f"({', '.join(types)}). Type YES to continue:")
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+            self.stats["mode"] = mode_name
         self.cmd_discover(types=types, quiet=False, finish=False)
         selected: List[Purchase] = []
         for t in types:

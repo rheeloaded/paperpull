@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: E402  binds this provider's AppSpec
 import robinhood_docs  # noqa: E402
 import robinhood_site as site  # noqa: E402
-from paperpull_core import doc_types  # noqa: E402
+from paperpull_core import doc_types, shared_folder  # noqa: E402
 from paperpull_core import storage as core_storage  # noqa: E402
 from paperpull_core.models import State  # noqa: E402
 
@@ -463,17 +463,17 @@ def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeyp
         Path(out_path).write_bytes(b"%PDF-1.4\n<html>Session expired</html>\n%%EOF\n")
         return True
     monkeypatch.setattr(site, "download_named", expired)
-    real_replace = Path.replace
+    real_replace = shared_folder._rename_refusing
 
     def held_open(self, target):
         if self.name.endswith(".delivering"):
             raise PermissionError(32, "The file is being used by another process")
         return real_replace(self, target)
-    monkeypatch.setattr(Path, "replace", held_open)
+    monkeypatch.setattr(shared_folder, "_rename_refusing", held_open)
     doc = _listed("2004")
     name = storage.build_pdf_filename(doc.date, doc.summary, "")
     app.download_one(_Page(), doc, name)
-    monkeypatch.setattr(Path, "replace", real_replace)
+    monkeypatch.setattr(shared_folder, "_rename_refusing", real_replace)
     staged = "2004-12-31 Robinhood Consolidated 1099 Tax Form.pdf.delivering"
     assert _everything(app) == [staged]
     assert app.progress.get(doc.key)["state"] == State.NEEDS_MANUAL_REVIEW.value

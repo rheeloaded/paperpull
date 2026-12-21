@@ -1094,7 +1094,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             purchase.pdf_path = str(quarantine)
@@ -1386,7 +1387,12 @@ class App:
         out = unique_path(folder, name, self.config["max_path_length"],
                           distinguisher=purchase.order_number)
         try:
-            staged.replace(out)
+            if kept:
+                staged.replace(out)
+            else:
+                out = receipt_pdf.move_to_review(
+                    staged, out, self.config["max_path_length"], filename=name,
+                    distinguisher=purchase.order_number)
         except OSError as e:
             log.warning("Could not put an invoice in place: %s", type(e).__name__)
             walk["missed"].append("an invoice could not be put in place")
@@ -1923,13 +1929,13 @@ class App:
         print("e.g.:  python target_receipts.py --all")
 
     def cmd_run(self, types: List[str], mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             print("This will download your FULL available Target purchase history")
             print(f"({', '.join(types)}). Type YES to continue:")
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover(types=types, quiet=False, finish=False)
         selected: List[Purchase] = []
         for t in types:
