@@ -108,7 +108,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"\bsend\b|\bdeposit|withdraw|\brefund|\breschedule|"
     # Loan actions
     r"\brefinanc|\bquote|\bforbearance\b|\bloss\s+mitigation\b|\bmodif|"
-    r"\brequest|\bupload|\bsign\b|\be-?sign|\bpaperless|\bapprov|\baccept|\bagree|\bconsent|"
+    r"\brequest|\bupload|\bsign\b|\be-?sign|\bpaperless|\bapprov|\baccept|\bagree|\bconsent|\backnowledg|\bconfirm|"
     # The account and the person's own data, and every way to change something
     r"\block\b|\bunlock|\bfreeze|\bunfreeze|\breplac|\bactivat|\bpin\b|\blost\b|\bstolen\b|"
     r"\bfraud\b|\bdispute|\balerts?\b|"
@@ -153,7 +153,8 @@ SECURITY_CHALLENGE_MARKERS = [
 LOGIN_URL_MARKERS = ["/login", "/logon", "/signin", "/sign-in", "/sign_in", "/identity/",
                      "/oauth", "/authorize"]
 # Route steps that ask for consent or a sign-in, wherever they sit.
-AUTH_ROUTE_WORDS = frozenset(("oauth", "oauth2", "authorize", "login", "signin"))
+AUTH_ROUTE_WORDS = frozenset(("oauth", "oauth2", "authorize", "login", "logon", "signin",
+                              "sign-in", "sign_in", "log-in", "identity"))
 SIGN_OUT_NAME = re.compile(r"^(?:sign|log)[ -]?(?:out|off)$", re.I)
 
 RATE_LIMIT_MARKERS = ["too many requests", "rate limit", "try again later",
