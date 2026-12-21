@@ -8,7 +8,9 @@ signed in is held in core/tests/test_signin_watch.py.
 """
 import asyncio
 import json
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -166,10 +168,51 @@ def test_a_run_waits_for_the_page_named_by_its_app(install, tabs, monkeypatch):
         checked.append((port, check, len(tabs)))
         return len(checked) == 2
 
-    monkeypatch.setattr(signin_watch, "_shows_ready_page", shows_page, raising=False)
+    monkeypatch.setattr(signin_watch, "_probe_ready_page", shows_page)
     events = _events(_collect(app_module.api_sign_in_wait(APP, "primary")))
-    assert events == [("waiting", "")] * (2 * looks + 1) + [("ended", "signed_in")]
+    assert events == ([("waiting", "After signing in, open the documents page.")]
+                      + [("waiting", "")] * (2 * looks) + [("ended", "signed_in")])
     assert checked == [(9238, ready, 2), (9238, ready, 1)]
+
+
+def test_the_wait_shows_the_apps_ready_page_instruction(install, tabs):
+    ready = {"url": "https://bank.example/docs", "selector": "table tr",
+             "instruction": "After signing in, open the PostBox (Postfach)."}
+    script = STANDIN.replace('sys.modules["bank_site"] = site',
+                             'site.RUN_READY = %r\nsys.modules["bank_site"] = site' % ready)
+    (install / "bank_docs.py").write_text(script % {"core": str(CORE)}, encoding="utf-8")
+    events = _events(_collect(app_module._start_run(APP, "primary", "login", ())))
+    assert ("done", "0") in events
+    tabs.append(None)
+    assert _wait()[0] == ("waiting", ready["instruction"])
+
+
+def test_the_wait_ends_if_the_ready_probe_fails(install, tabs, monkeypatch):
+    from paperpull_core import browser, signin_watch
+
+    def broken(*args, **kwargs):
+        raise TypeError("Unexpected probe error")
+
+    monkeypatch.setattr(browser, "open_local", broken)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1))
+    monkeypatch.setattr(signin_watch, "SETTLED_LOOKS", 1)
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(
+        PLAN, ready={"url": "https://bank.example/docs", "selector": "table tr"})
+    tabs.extend([_on("https://bank.example/docs"), None])
+    assert _wait()[-1] == ("ended", "cannot_check")
+
+
+def test_the_deadline_ends_a_wait_during_a_slow_probe(install, monkeypatch):
+    from paperpull_core import signin_watch
+
+    def slow_poll(watch, port):
+        time.sleep(0.4)
+        return True
+
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(PLAN)
+    monkeypatch.setattr(app_module, "SIGN_IN_WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(signin_watch.Watch, "poll", slow_poll)
+    assert _wait() == [("waiting", ""), ("ended", "timed_out")]
 
 
 def test_no_plan_means_nothing_can_be_told(install, tabs):
@@ -353,6 +396,18 @@ def test_a_sign_in_that_opened_starts_a_wait_and_then_get_new(panel):
     asked = panel.evaluate("() => asked")
     assert asked == [["all", {"scope": {"year": "", "start": "", "end": ""}, "stay": False}]]
     assert panel.evaluate("() => SIGNIN_WAIT") is None and panel.evaluate("() => opened[0].closed")
+
+
+def test_the_wait_names_the_postbox_outside_technical_details(panel):
+    instruction = "After signing in, open the PostBox (Postfach)."
+    shown = panel.evaluate("""instruction => {
+        VIEW = 'run';
+        loginDone();
+        opened[0].fire('waiting', instruction);
+        return $('r-waiting').textContent;
+    }""", instruction)
+    assert instruction in shown
+    assert "starts automatically once the page is ready" in shown
 
 
 def test_the_run_the_page_was_going_to_offer_is_the_one_that_starts(panel):

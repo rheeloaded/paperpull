@@ -10,10 +10,15 @@ cannot tell is named, so a provider that stops being told is noticed.
 """
 import importlib
 import json
+import subprocess
 import sys
 import threading
+import time
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +44,7 @@ PUBLIC = watch.plan_for("https://www.shop.example/",
 OWN = watch.plan_for("https://acct.example/billing",
                      {"login": "https://acct.example/billing", "documents": "https://acct.example/billing"},
                      ["/signin"])
+READY = {"url": "https://bank.example/docs", "selector": "table tr:visible"}
 
 
 def tab(url, title="Your account"):
@@ -125,6 +131,116 @@ def test_a_tab_on_a_new_address_starts_the_count_again():
 def test_a_provider_with_no_way_to_tell_has_no_plan():
     assert watch.plan_for("https://x.example/", {"login": "https://x.example/", "home": "https://x.example/"}, []) is None
     assert watch.plan_for("nowhere", {}, []) is None
+
+
+def test_the_ready_page_can_have_a_sign_in_word_in_its_query():
+    page = READY["url"] + "?loginStatus=complete"
+    assert settles(dict(BANK, ready=READY), tab(page, "PostBox"))
+
+
+@pytest.fixture()
+def ready_browser(monkeypatch):
+    from playwright import sync_api
+
+    browser = SimpleNamespace(contexts=[SimpleNamespace(pages=[
+        SimpleNamespace(url=READY["url"], locator=lambda selector: SimpleNamespace(count=lambda: 1))
+    ])])
+    chromium = SimpleNamespace()
+    monkeypatch.setattr(browser_launcher, "open_local",
+                        lambda url, timeout: StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}'))
+    monkeypatch.setattr(sync_api, "sync_playwright", lambda: nullcontext(SimpleNamespace(chromium=chromium)))
+    return chromium, browser
+
+
+def test_the_ready_probe_uses_no_defaults_only_when_supported(ready_browser):
+    chromium, browser = ready_browser
+    defaults = []
+
+    def old_connect(url, *, timeout):
+        return browser
+
+    def new_connect(url, *, timeout, no_defaults=False):
+        defaults.append(no_defaults)
+        return browser
+
+    for connect in (old_connect, new_connect):
+        chromium.connect_over_cdp = connect
+        assert watch._shows_ready_page(9238, READY)
+    assert defaults == [True]
+
+
+def test_an_unexpected_ready_probe_error_is_not_treated_as_no_rows(ready_browser):
+    chromium, _ = ready_browser
+
+    def broken_connect(url, **options):
+        raise TypeError("Unexpected probe error")
+
+    chromium.connect_over_cdp = broken_connect
+    with pytest.raises(TypeError):
+        watch._shows_ready_page(9238, READY)
+
+
+@pytest.mark.parametrize("stage", ["connect", "count", "shutdown"])
+def test_the_ready_probe_has_one_time_limit(monkeypatch, tmp_path, stage):
+    from playwright import sync_api
+
+    # Use the same browser stand-in in the probe process and in this process.
+    reached = tmp_path / "reached"
+    stand_in = """
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+from time import sleep
+from paperpull_core import browser
+from playwright import sync_api
+
+def stall(stage):
+    if stage == %r:
+        Path(%r).touch()
+        sleep(4)
+
+class Driver:
+    def __enter__(self):
+        return SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=self.connect))
+
+    def __exit__(self, *args):
+        stall("shutdown")
+
+    def connect(self, url, **options):
+        stall("connect")
+        page = SimpleNamespace(url=%r, locator=lambda selector: SimpleNamespace(count=self.count))
+        return SimpleNamespace(contexts=[SimpleNamespace(pages=[page])])
+
+    def count(self):
+        stall("count")
+        return 1
+
+browser.open_local = lambda url, timeout: StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}')
+sync_api.sync_playwright = Driver
+""" % (stage, str(reached), READY["url"])
+    with monkeypatch.context() as stand_in_patch:
+        # Restore these even when the implementation checks the page in this process.
+        stand_in_patch.setattr(browser_launcher, "open_local", browser_launcher.open_local)
+        stand_in_patch.setattr(sync_api, "sync_playwright", sync_api.sync_playwright)
+        exec(stand_in, {})
+        run = subprocess.run
+
+        def with_stand_in(cmd, **kwargs):
+            cmd = [*cmd[:-1], "import sys; sys.path.insert(0, %r)\n" % str(REPO / "core")
+                   + stand_in + cmd[-1]]
+            return run(cmd, **kwargs)
+
+        stand_in_patch.setattr(subprocess, "run", with_stand_in)
+        stand_in_patch.setattr(watch, "READY_PROBE_SECONDS", 1.5, raising=False)
+        stand_in_patch.setattr(watch, "read_tabs", lambda port: [tab(READY["url"])])
+        w = watch.Watch(dict(BANK, ready=READY))
+        for _ in range(SETTLED - 1):
+            assert not w.poll(9238)
+        started = time.monotonic()
+        result = w.poll(9238)
+    assert reached.exists()
+    assert time.monotonic() - started < 3
+    assert result is False
 
 
 # -- every provider ---------------------------------------------------------------

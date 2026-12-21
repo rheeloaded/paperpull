@@ -299,7 +299,8 @@ TITLE_LINK = "a[href][target][aria-label]"
 ROW_MENU = '[role="combobox"][aria-expanded]'
 
 POSTBOX_PATH = "/itx/posteingangsuche"
-RUN_READY = {"url": BASE + POSTBOX_PATH, "selector": ROWS + ":visible"}
+RUN_READY = {"url": BASE + POSTBOX_PATH, "selector": ROWS + ":visible",
+             "instruction": "After signing in, open the PostBox (Postfach, at the top right)."}
 
 FALLBACK = {"document rows": ROWS}
 

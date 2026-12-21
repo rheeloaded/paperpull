@@ -49,9 +49,11 @@ Open sign-in window ever starts another wait.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
+import subprocess
 import sys
 from typing import Iterable, List, Optional
 from urllib.parse import urlsplit
@@ -66,6 +68,7 @@ PLAN_PREFIX = "PAPERPULL_SIGN_IN_PLAN "
 # How many looks in a row a tab has to stay at one address. The panel looks
 # every two seconds or so.
 SETTLED_LOOKS = 3
+READY_PROBE_SECONDS = 4
 
 # What a tab is, on the provider's site.
 SIGNING_IN, STARTED_HERE, AN_ACCOUNT_PAGE, SOMEWHERE_ELSE = (
@@ -179,13 +182,13 @@ def _place(url: str, title: str, plan: dict) -> Optional[str]:
     sites = {_site(_parts(plan["start"])[0])} | {_site(_parts(v)[0]) for v in plan["inside"]}
     if _site(host) not in sites:
         return None
+    ready = plan.get("ready")
+    if ready and _ready_address(url, ready["url"]):
+        return AN_ACCOUNT_PAGE if (title or "").strip() else None
     if _is_sign_in_address(url, plan["markers"]) or _TITLE_WORDS.search((title or "").lower()):
         return SIGNING_IN
-    if not (title or "").strip():
+    if ready or not (title or "").strip():
         return None
-    ready = plan.get("ready")
-    if ready:
-        return AN_ACCOUNT_PAGE if _ready_address(url, ready["url"]) else None
     if _same_page(url, plan["start"]):
         return STARTED_HERE
     if host in plan["hosts"]:
@@ -234,34 +237,80 @@ class Watch:
         return self._held >= SETTLED_LOOKS
 
     def poll(self, port) -> Optional[bool]:
-        """True when the run can start, or None when the browser did not answer."""
+        """True when the run can start, or None when the browser did not answer.
+
+        Raise ReadyProbeFailed when the page check could not run.
+        """
         tabs = read_tabs(port)
         if tabs is None:
             return None
         ready = self.plan.get("ready")
-        return self.look(tabs) and (ready is None or _shows_ready_page(port, ready))
+        return self.look(tabs) and (ready is None or _probe_ready_page(port, ready))
+
+
+class ReadyProbeFailed(RuntimeError):
+    """The check could not run. Browser and page details stay in the probe."""
+
+
+_NOT_READY = 3
+_PROBE = (
+    "import json, sys\n"
+    "core, port, ready = json.load(sys.stdin)\n"
+    "sys.path.insert(0, core)\n"
+    "from paperpull_core.signin_watch import _shows_ready_page, _NOT_READY\n"
+    "sys.exit(0 if _shows_ready_page(port, ready) else _NOT_READY)\n"
+)
+
+
+def _probe_ready_page(port, ready: dict) -> bool:
+    # A stalled renderer can leave Playwright waiting for a reply or for
+    # shutdown. End the probe process if it runs out of time.
+    core = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        probe = subprocess.run(
+            [sys.executable, "-P", "-c", _PROBE], input=json.dumps([core, port, ready]).encode("utf-8"),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=READY_PROBE_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return False
+    except OSError:
+        raise ReadyProbeFailed("Could not check the documents page.") from None
+    if probe.returncode not in (0, _NOT_READY):
+        raise ReadyProbeFailed("Could not check the documents page.")
+    return probe.returncode == 0
 
 
 def _shows_ready_page(port, ready: dict) -> bool:
     """Count matches on the app's page through the local debugging port."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
     from .browser import open_local
+
+    host = "127.0.0.1:%d" % port
+    # Get the browser's socket directly, without an HTTP proxy.
     try:
-        from playwright.sync_api import sync_playwright
-        host = "127.0.0.1:%d" % port
-        # Get the browser's socket directly, without an HTTP proxy.
         with open_local("http://%s/json/version" % host, timeout=3) as response:
-            endpoint = urlsplit(json.load(response)["webSocketDebuggerUrl"])
-        if endpoint.scheme != "ws" or endpoint.netloc != host:
-            return False
+            version = json.load(response)
+        address = version.get("webSocketDebuggerUrl") if isinstance(version, dict) else None
+        endpoint = urlsplit(address if isinstance(address, str) else "")
+    except (OSError, ValueError):
+        return False
+    if endpoint.scheme != "ws" or endpoint.netloc != host:
+        return False
+
+    try:
         with sync_playwright() as pw:
             # Leave the browser's focus, media and download settings alone.
-            browser = pw.chromium.connect_over_cdp(endpoint.geturl(), timeout=3000, no_defaults=True)
+            connect = pw.chromium.connect_over_cdp
+            options = {"no_defaults": True} if "no_defaults" in inspect.signature(connect).parameters else {}
+            browser = connect(endpoint.geturl(), timeout=3000, **options)
+            if not browser.contexts:
+                return False
             for page in browser.contexts[0].pages:
                 before = page.url
                 if _ready_address(before, ready["url"]) and page.locator(ready["selector"]).count():
                     if page.url == before:
                         return True
-    except Exception:
+    except PlaywrightTimeout:
         return False
     return False
 

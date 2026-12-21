@@ -127,6 +127,9 @@ def sign_in_plan(line, mark):
                                                   for k in ("url", "selector")):
             return None
         plan["ready"] = {k: ready[k] for k in ("url", "selector")}
+        instruction = ready.get("instruction")
+        if isinstance(instruction, str) and instruction.strip():
+            plan["ready"]["instruction"] = instruction.strip()
     return plan
 
 

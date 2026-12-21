@@ -294,9 +294,10 @@ def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypa
     monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
     signin_watch.announce(site.URLS["login"])
     plan = json.loads(capsys.readouterr().out.split(" ", 2)[2])
+    assert plan["ready"]["instruction"] == "After signing in, open the PostBox (Postfach, at the top right)."
     overview = Page(site.BASE + "/itx/overview", rows=1)
     other = Page("https://www.comdirect.de/itx/posteingangsuche", rows=1)
-    postbox = Page(site.BASE + "/itx/posteingangsuche?execution=1", text="Bitte TAN eingeben")
+    postbox = Page(site.BASE + "/itx/posteingangsuche?loginStatus=complete", text="Bitte TAN eingeben")
     context = SimpleNamespace(pages=[overview, other, postbox])
     local = "ws://127.0.0.1:9337/devtools/browser/example"
     endpoint = local
@@ -314,6 +315,7 @@ def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypa
     monkeypatch.setattr(app_mod.browser_launcher, "open_local", open_local)
     monkeypatch.setattr(sync_api, "sync_playwright",
                         lambda: nullcontext(SimpleNamespace(chromium=chromium)))
+    monkeypatch.setattr(signin_watch, "_probe_ready_page", signin_watch._shows_ready_page)
     monkeypatch.setattr(signin_watch, "read_tabs",
                         lambda port: [{"url": p.url, "title": p.title()} for p in context.pages])
     watch = signin_watch.Watch(plan)
