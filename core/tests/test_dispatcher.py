@@ -411,12 +411,14 @@ def _shipped_app_files():
 
 
 # The sign-in window can be opened from anywhere, including Finder.
-RELATIVE_DISPATCHER = re.compile(r"(?<![\w./])(?:\.{1,2}/)*paperpull [a-z0-9]+ [a-z-]+")
+RELATIVE_DISPATCHER = re.compile(r"""(?<![\w./$-])(?:[\w.-]+/)*paperpull["']? [a-z0-9]+ [a-z-]+""")
 
 
-def test_the_banner_census_finds_a_parent_relative_dispatcher():
-    assert RELATIVE_DISPATCHER.search("echo 'Then run ../../paperpull santander pilot'")
+@pytest.mark.parametrize("path", ["../../paperpull", '"../../paperpull"', "../checkout/paperpull"])
+def test_the_banner_census_finds_a_parent_relative_dispatcher(path):
+    assert RELATIVE_DISPATCHER.search(f"echo 'Then run {path} santander pilot'")
     assert not RELATIVE_DISPATCHER.search("echo 'Then run /opt/PaperPull/paperpull santander pilot'")
+    assert not RELATIVE_DISPATCHER.search("""echo 'Then run "/opt/PaperPull/paperpull" santander pilot'""")
 
 
 def test_no_app_file_still_points_at_a_deleted_launcher():

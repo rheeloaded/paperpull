@@ -530,15 +530,27 @@ def test_login_outside_a_checkout_asks_for_its_own_setup(launcher, tmp_path):
     assert r.returncode == 1
 
 
-@pytest.mark.parametrize("layout", ["checkout", "standalone", "nested-standalone", "symlinked"])
+@pytest.mark.parametrize("layout", ["checkout", "standalone", "nested-standalone", "symlinked",
+                                    "python3-only"])
 def test_login_prints_a_followup_command_that_runs_from_another_folder(layout, tmp_path):
     bash = _bash()
     if not bash:
         pytest.skip("no bash to run a .command with")
     app, script = "santander", "santander_docs.py"
     parent = tmp_path / "PaperPull's folders"
-    folder = _checkout_with(parent, app, "login.command", script, shared=False, own=True)
+    shared = layout == "python3-only"
+    folder = _checkout_with(parent, app, "login.command", script, shared=shared, own=not shared)
     root = folder.parents[1]
+    venv = folder / ".venv"
+    stubs = None
+    if shared:
+        # The dispatcher's other Python cannot run the app.
+        python3 = venv / "bin" / "python3"
+        python3.parent.mkdir(parents=True)
+        python3.write_text("#!/bin/sh\nexit 5\n", encoding="utf-8", newline="\n")
+        python3.chmod(0o755)
+        venv = root / "gui" / ".venv"
+        stubs = _stubs(tmp_path)
     shutil.copy2(REPO / "paperpull.py", root)
     shutil.copy2(REPO / "paperpull", root)
     (root / "paperpull").chmod(0o644)
@@ -548,7 +560,8 @@ def test_login_prints_a_followup_command_that_runs_from_another_folder(layout, t
         folder.mkdir(parents=True)
         shutil.copy2(REPO / "apps" / app / "login.command", folder)
         (folder / script).write_text(FAKE_APP_SAYS_WHERE, encoding="utf-8")
-        _venv(folder / ".venv")
+        venv = folder / ".venv"
+        _venv(venv)
 
     launcher = folder / "login.command"
     if layout == "symlinked":
@@ -562,9 +575,9 @@ def test_login_prints_a_followup_command_that_runs_from_another_folder(layout, t
             pytest.skip("Windows does not allow this user to create symlinks")
         launcher = shortcut / launcher.name
 
-    r = _launch(tmp_path, launcher, None, "spouse")
+    r = _launch(tmp_path, launcher, stubs, "spouse")
     assert r.returncode == 4, r.stdout + r.stderr
-    assert os.path.samefile(_ran_in(r.stdout), folder / ".venv"), r.stdout + r.stderr
+    assert os.path.samefile(_ran_in(r.stdout), venv), r.stdout + r.stderr
     lines = r.stdout.splitlines()
     command = lines[lines.index("4. Then run:") + 1].strip()
 
@@ -575,7 +588,7 @@ def test_login_prints_a_followup_command_that_runs_from_another_folder(layout, t
     assert "APP GOT ['--pilot', '--config', 'config.spouse.json', '--max-docs', '1']" in r.stdout
     working_folder = re.search(r"^RAN IN (.+)$", r.stdout, re.M)
     assert working_folder and os.path.samefile(working_folder[1], folder), r.stdout + r.stderr
-    assert os.path.samefile(_ran_in(r.stdout), folder / ".venv"), r.stdout + r.stderr
+    assert os.path.samefile(_ran_in(r.stdout), venv), r.stdout + r.stderr
     if layout in ("checkout", "symlinked"):
         assert "paperpull.py" in command, command
 

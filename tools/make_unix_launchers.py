@@ -64,8 +64,9 @@ next_command() {
     local folder root
     folder="$(pwd -P)"
     root="${folder%/*/*}"
-    # Use the checkout's dispatcher only for its own copy of the app.
-    if [ "$folder" = "$root/apps/$1" ] && [ -f "$root/paperpull.py" ]; then
+    # The dispatcher can pick an app's python3 even when sign-in chose shared Python.
+    if [ "$folder" = "$root/apps/$1" ] && [ -f "$root/paperpull.py" ] &&
+            { [ "$PY" = .venv/bin/python ] || [ ! -e .venv/bin/python3 ]; }; then
         printf '%q %q --root %q %s %s' "$folder/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
     else
         printf 'cd %q && %q %q --%s' "$folder" "$PY" "$3" "$2"
