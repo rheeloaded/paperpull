@@ -42,6 +42,7 @@ from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING
                                           after_sign_in, lists_what_it_saved, not_signed_in, report_run_result)
 
 import argparse
+import errno
 import logging
 import random
 import re
@@ -1116,16 +1117,17 @@ class App:
             kept, left = review, False
         except OSError as e:
             log.info("could not move the statement to Manual Review: %s", e)
-            kept = self._copied(out_path, review)
+            kept = None
             try:
+                kept = self._copied(out_path, review)
                 out_path.unlink()
                 left = False
-            except OSError as gone:
-                log.info("could not remove it from the archive either: %s", gone)
+            except OSError as error:
+                log.info("left the statement where it was saved: %s", type(error).__name__)
                 left = True
         if left:
             doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
-            why += (", and it could not be removed from where it was saved, so it is "
+            why += (", and it could not be safely removed from where it was saved, so it is "
                     "still there under the name it would have been filed by")
             if kept is not None:
                 why += ", with a copy in Manual Review"
@@ -1152,6 +1154,9 @@ class App:
             return receipt_pdf.move_to_review(source, review, self.config["max_path_length"],
                                               copy_only=True)
         except OSError as e:
+            if e.errno == errno.ENOTSUP:
+                # The share cannot publish the copy safely. Keep the original.
+                raise
             log.info("could not copy the statement to Manual Review: %s", type(e).__name__)
             return None
 

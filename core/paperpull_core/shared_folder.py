@@ -508,6 +508,7 @@ def move_to_review(source: Path, target: Path, max_path_length=None, *, filename
                     except OSError as e:
                         if e.errno != errno.EXDEV and getattr(e, "winerror", None) != _NOT_SAME_DEVICE:
                             raise
+                    _check_review_removal(source, current)
                 _copy_review_file(source, target, before, copy_only=copy_only)
                 return target
             except FileExistsError:
@@ -518,6 +519,20 @@ def move_to_review(source: Path, target: Path, max_path_length=None, *, filename
                                      distinguisher=distinguisher, held=taken)
     except OSError as e:
         raise OSError(e.errno, "could not put the file in Manual Review") from None
+
+
+def _check_review_removal(src, before):
+    """Refuse a known delete failure before copying to another drive."""
+    if getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+        raise PermissionError(errno.EACCES, "the review source is read-only")
+    if hasattr(before, "st_flags"):
+        # On macOS, Finder's Locked checkbox sets the immutable flag.
+        flags = before.st_flags | getattr(src.parent.stat(), "st_flags", 0)
+        if flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE | stat.UF_APPEND | stat.SF_APPEND):
+            raise PermissionError(errno.EACCES, "the review source cannot be removed")
+    if os.name == "posix" and not os.access(src.parent, os.W_OK | os.X_OK,
+                                            effective_ids=os.access in os.supports_effective_ids):
+        raise PermissionError(errno.EACCES, "the review source folder refuses removal")
 
 
 def _copy_review_file(src: Path, dst: Path, before, *, copy_only: bool) -> None:
@@ -554,13 +569,28 @@ def _copy_review_file(src: Path, dst: Path, before, *, copy_only: bool) -> None:
                     break  # Some shares allow creating files but not folders.
                 folder = candidate
                 break
-        direct = True
-        if folder is not None:
-            part = folder / "f"
-            with ExitStack() as cleanup:
+        with ExitStack() as cleanup:
+            if folder is not None:
+                part = folder / "f"
                 cleanup.callback(folder.rmdir)
                 copied = _write_review_copy(src, part, before, keep_metadata, cleanup)
-                direct = not _move_exclusive(part, dst, staged=True)
+            else:
+                # Some shares allow files but not subfolders. Finish the
+                # copy under a short exclusive name beside the review name.
+                for _ in range(100):
+                    part = dst.with_name(os.urandom(6).hex()[:len(dst.name)])
+                    if part.name == dst.name.casefold():
+                        continue
+                    try:
+                        copied = _write_review_copy(src, part, before, keep_metadata, cleanup)
+                        break
+                    except FileExistsError:
+                        continue
+                else:
+                    raise OSError(errno.EBUSY, "no free temporary name for the review copy")
+            direct = not _move_exclusive(part, dst, staged=True)
+            if direct and folder is None:
+                raise OSError(errno.ENOTSUP, "cannot publish the review copy exclusively")
         if direct:
             # No exclusive rename or link on the receiving drive. Release
             # the staged space first and create the review name exclusively.
@@ -575,6 +605,7 @@ def _copy_review_file(src: Path, dst: Path, before, *, copy_only: bool) -> None:
             raise OSError(errno.EIO, "the review file changed during the copy")
         # A file can still arrive between the check and unlink. Separate
         # drives have no single move and the complete copy is already kept.
+        # It stays even if the share removes src and then reports an error.
         src.unlink()
 
 

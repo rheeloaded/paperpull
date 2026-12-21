@@ -7,6 +7,7 @@ both for business statements, with the page and the site layer stood in
 for and the capture replaced by paperpull_core.testkit, which holds every
 call to deliver's and place's real signatures.
 """
+import errno
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -332,6 +333,22 @@ def test_a_statement_that_cannot_be_moved_or_copied_is_never_left_under_its_name
     assert _record(app)["pdf_path"] == "" and app.stats["manual_review"] == 1
     said = " ".join(capsys.readouterr().out.split())
     assert "could not be moved to Manual Review, so it was not kept" in said
+
+
+def test_a_share_that_cannot_publish_the_copy_safely_keeps_the_original(
+        tmp_path, monkeypatch, capsys):
+    Refused().install(monkeypatch)
+    app, _failures, _pressed = _app(tmp_path, monkeypatch)
+
+    def unsupported(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "cannot publish exclusively")
+
+    monkeypatch.setattr(app_mod.receipt_pdf, "move_to_review", unsupported)
+    app.process(_docs()[:1])
+    (left,) = tmp_path.glob("*.pdf")
+    assert left.read_bytes().startswith(b"%PDF-") and _record(app)["pdf_path"] == str(left)
+    assert not list(app.paths.manual_review.iterdir())
+    assert "Move it out of that folder yourself" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("copy", [False, True], ids=["copied", "not copied"])

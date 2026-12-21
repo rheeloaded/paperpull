@@ -39,6 +39,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- On shares that refuse new folders, only complete copies appear under their
+  Manual Review names. PayPal keeps the original if the share cannot publish
+  the copy safely. Moves across drives also stop before copying a file that
+  PaperPull can tell it cannot remove (#362).
 - If another file takes a name in Manual Review, PaperPull keeps it and puts
   the incoming document under the next free name (#362).
 - **Strike accepts a European account's annual transactions CSV, and its failure

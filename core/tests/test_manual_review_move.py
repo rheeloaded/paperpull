@@ -2,6 +2,8 @@
 import errno
 import os
 import stat
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,6 +97,43 @@ def test_a_locked_file_stays_and_the_copy_is_not_attempted(files, monkeypatch):
     monkeypatch.setattr(shared_folder, "_rename_refusing", locked)
     with pytest.raises(PermissionError):
         shared_folder.move_to_review(src, dst, 259)
+    assert src.read_bytes() == b"the incoming file" and not list(dst.parent.iterdir())
+
+
+@pytest.mark.parametrize("reason", ["Windows read-only attribute", "macOS locked file",
+                                    "append-only folder", "unwritable source folder"])
+def test_a_move_across_drives_checks_for_a_known_delete_refusal(files, monkeypatch, reason):
+    src, dst = files
+    drive(monkeypatch, src, "across")
+    if reason != "unwritable source folder":
+        before = src.lstat()
+
+        class ReadOnly:
+            st_file_attributes = stat.FILE_ATTRIBUTE_READONLY if reason.startswith("Windows") else 0
+            st_flags = stat.UF_IMMUTABLE if reason.startswith("macOS") else 0
+
+            def __getattr__(self, name):
+                return getattr(before, name)
+
+        lstat = os.lstat
+        monkeypatch.setattr(os, "lstat", lambda p: ReadOnly() if p == src else lstat(p))
+        if reason == "append-only folder":
+            original = os.stat
+            monkeypatch.setattr(os, "stat", lambda p, **kw: SimpleNamespace(st_flags=stat.UF_APPEND)
+                                if p == src.parent else original(p, **kw))
+    else:
+        if os.name == "nt":
+            pytest.skip("POSIX directory permissions")
+        access = os.access
+        monkeypatch.setattr(os, "access", lambda p, mode, **kw:
+                            False if p == src.parent and mode & os.W_OK else access(p, mode, **kw))
+
+    def unexpected_copy(*args, **kwargs):
+        pytest.fail("started copying a file that cannot be removed")
+
+    monkeypatch.setattr(shared_folder, "_write_review_copy", unexpected_copy)
+    with pytest.raises(PermissionError):
+        shared_folder.move_to_review(src, dst)
     assert src.read_bytes() == b"the incoming file" and not list(dst.parent.iterdir())
 
 
@@ -206,6 +245,72 @@ def test_a_short_copy_keeps_the_source_and_an_unrelated_destination(files, monke
         shared_folder.move_to_review(src, dst)
     assert src.read_bytes() == b"the incoming file"
     assert dst.read_bytes() == b"arrived during the failed copy" and list(dst.parent.iterdir()) == [dst]
+
+
+@pytest.fixture
+def share_without_subfolders(files, monkeypatch):
+    def no_folder(*args, **kwargs):
+        raise PermissionError(errno.EACCES, "cannot make a subfolder")
+
+    monkeypatch.setattr(Path, "mkdir", no_folder)
+    return files
+
+
+@pytest.mark.parametrize("copy_only", [True, False], ids=["held file", "cross-drive move"])
+def test_a_partial_copy_leaves_no_review_file_when_subfolders_are_refused(
+        share_without_subfolders, monkeypatch, copy_only):
+    src, dst = share_without_subfolders
+    drive(monkeypatch, src, "across")
+    read = shared_folder.open_to_read
+
+    def broken_read(*args):
+        f = read(*args)
+        original = f.read
+
+        def partial(size):
+            if f.tell():
+                raise OSError(errno.EIO, "read failed")
+            return original(1)
+        f.read = partial
+        return f
+
+    monkeypatch.setattr(shared_folder, "open_to_read", broken_read)
+    with pytest.raises(OSError) as error:
+        shared_folder.move_to_review(src, dst, copy_only=copy_only)
+    assert error.value.errno == errno.EIO
+    assert src.read_bytes() == b"the incoming file" and not list(dst.parent.iterdir())
+
+
+def test_a_share_without_subfolders_publishes_only_a_finished_copy(
+        share_without_subfolders, monkeypatch):
+    src, dst = share_without_subfolders
+    open_file = os.open
+    occupied = []
+
+    def claimed(path, flags, *args, **kwargs):
+        if flags & os.O_EXCL:
+            assert path != dst and path.parent == dst.parent and len(path.name) <= len(dst.name)
+            if not occupied:
+                path.write_bytes(b"already here")
+                occupied.append(path)
+        return open_file(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", claimed)
+    assert shared_folder.move_to_review(src, dst, copy_only=True) == dst
+    assert dst.read_bytes() == src.read_bytes() == b"the incoming file"
+    assert occupied[0].read_bytes() == b"already here"
+    assert set(dst.parent.iterdir()) == {dst, occupied[0]}
+
+
+def test_a_share_without_subfolders_or_exclusive_publish_leaves_the_source(
+        share_without_subfolders, monkeypatch):
+    src, dst = share_without_subfolders
+    drive(monkeypatch, src, "across without either")
+
+    with pytest.raises(OSError) as error:
+        shared_folder.move_to_review(src, dst)
+    assert error.value.errno == errno.ENOTSUP
+    assert src.read_bytes() == b"the incoming file" and not list(dst.parent.iterdir())
 
 
 def test_a_reused_source_is_left_after_a_checked_copy(files, monkeypatch):
