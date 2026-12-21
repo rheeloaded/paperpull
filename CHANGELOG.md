@@ -11,6 +11,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- AOK Run All reads every page of the Postfach when it can identify the
+  page field and stops if a page is missing (#303), thanks @OberstK
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

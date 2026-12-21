@@ -2113,6 +2113,108 @@ def _paged(entries=(), **more):
     return body
 
 
+def _issue_303_page(number, entries, *, pages=3, total=21):
+    return {"content": entries, "pageSize": 10, "pageNumber": number,
+            "totalPages": pages, "totalElements": total}
+
+
+def _issue_303_entries(start, count):
+    return [dict(entry(1, attachments=[]), id=f"{n:08x}-aaaa-4bbb-8ccc-{n:012x}")
+            for n in range(start, start + count)]
+
+
+@pytest.mark.parametrize("query", [
+    "pageSize=10&PageNumber={number}&exampleMode=%69nbox",
+    "exampleMode=%69nbox&sort=createdAt%5Bdesc%5D&page={number}",
+])
+def test_issue_303_reads_all_pages_and_carries_other_query_fields_unchanged(query):
+    urls = [LIST_URL.split("?")[0] + "?" + query.format(number=n) for n in range(3)]
+    first = _issue_303_entries(100, 9) + [entry(1, attachments=[attachment(1)])]
+    second = _issue_303_entries(200, 8) + [entry(2, attachments=[attachment(2)]),
+                                          entry(3, read=None, attachments=[attachment(3)])]
+    later = [Resp(urls[1], _issue_303_page(1, second)),
+             Resp(urls[2], _issue_303_page(2, [entry(4, attachments=[attachment(4)])]))]
+    page = Page(answers=[Resp(urls[0], _issue_303_page(0, first))],
+                served=dict(zip(urls[1:], later)))
+
+    assert [row["id"] for row in site.list_documents(page)] == [A[1], A[2], A[4]]
+    assert site.left_aside()["unread"] == 1
+    assert [(url, kw["max_redirects"]) for url, kw in page.context.request.gets] == [
+        (url, 0) for url in urls[1:]]
+    assert all(answer.disposed for answer in later)
+
+
+@pytest.mark.parametrize("problem, guard", [
+    ("missing", "list_not_json"), ("redirect", "list_not_json"), ("refused", "list_refused"),
+    ("timeout", "list_unreadable"), ("repeated", "list_not_known_whole"),
+    ("changed_total", "list_not_known_whole"),
+    ("truncated", "list_total_wrong"), ("duplicate", "entry_id_shared"),
+    ("headers", "list_not_known_whole"),
+])
+def test_issue_303_stops_before_any_documents_when_a_page_cannot_be_had(
+        problem, guard, tmp_path, monkeypatch):
+    first_url = LIST_URL.replace("size=50", "size=10&page=0")
+    next_url = first_url[:-1] + "1"
+    first = _issue_303_page(0, _issue_303_entries(100, 9) +
+                            [entry(1, attachments=[attachment(1)])])
+    replies = {
+        "missing": None,
+        "redirect": _with_headers(Resp(next_url, status=302), location="https://example.test/"),
+        "refused": Resp(next_url, status=403),
+        "timeout": RuntimeError("Private reply"),
+        "repeated": Resp(next_url, first),
+        "changed_total": Resp(next_url, _issue_303_page(1, _issue_303_entries(200, 10), total=22)),
+        "truncated": Resp(next_url, _issue_303_page(1, _issue_303_entries(200, 9))),
+        "duplicate": Resp(next_url, _issue_303_page(1, first["content"])),
+        "headers": _with_headers(Resp(next_url, _issue_303_page(1, _issue_303_entries(200, 10))),
+                                 x_total_pages="1"),
+    }
+    reply = replies[problem]
+    page = Page(answers=[Resp(first_url, first)], served={next_url: reply})
+
+    with pytest.raises(SystemExit):
+        _docs_app(tmp_path, monkeypatch, page, "--all", "--yes")
+    report, written = the_failure_file(tmp_path)
+    assert report["extra"][guard] is True
+    assert "Private reply" not in written and A[1] not in written
+    assert [url for url, _ in page.context.request.gets] == [next_url]
+    assert site.shown_read() is None
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+    if isinstance(reply, Resp):
+        assert reply.disposed
+
+
+@pytest.mark.parametrize("pages, total", [(1, 10), (3, 21)])
+def test_issue_303_reports_the_query_shape_when_no_page_field_is_identified(
+        pages, total, tmp_path, monkeypatch):
+    url = LIST_URL.replace("size=50", "size=10&exampleMode=inbox&sort=createdAt%5Bdesc%5D")
+    first = _issue_303_page(0, _issue_303_entries(100, 10), pages=pages, total=total)
+    page = Page(answers=[Resp(url, first)])
+
+    with pytest.raises(SystemExit):
+        _docs_app(tmp_path, monkeypatch, page, "--all", "--yes")
+    report, written = the_failure_file(tmp_path)
+    assert report["extra"]["list_query_unknown"] is True
+    assert report["extra"]["list_pages"] == pages
+    assert report["extra"]["query_fields"] == [
+        {"entry": site.NAMED_QUERY_PARAMS.index("size") + 1, "kind": "number", "size": True},
+        {"entry": 0, "kind": "word"},
+        {"entry": 44, "kind": "other"},
+    ]
+    assert "exampleMode" not in written and "createdAt" not in written
+    assert not page.context.request.gets
+
+
+@pytest.mark.parametrize("query", ["page=0&filter=anything", "page=0&continuationToken=opaque",
+                                   "page=0&pageNumber=0"])
+def test_issue_303_does_not_page_a_filtered_or_ambiguous_list(query):
+    url = LIST_URL.split("?")[0] + "?" + query
+    page = Page(answers=[Resp(url, _issue_303_page(0, _issue_303_entries(100, 10)))])
+    with pytest.raises(site.ListStopped):
+        site.list_documents(page)
+    assert not page.context.request.gets
+
+
 @pytest.mark.parametrize("query", ["maxResults=10", "per-page=10", "rows=10", "take=10", "count=10",
                                    "max=10", "limit=10&count=10", "filter=10"])
 def test_a_name_that_could_cap_the_list_is_never_taken_though_its_value_is_the_answers_size(query):
