@@ -565,8 +565,10 @@ def _copy_review_file(src: Path, dst: Path, before, *, copy_only: bool) -> None:
                     candidate.mkdir(mode=0o700)
                 except FileExistsError:
                     continue
-                except PermissionError:
-                    break  # Some shares allow creating files but not folders.
+                except OSError:
+                    # Some shares allow creating files but not folders, and
+                    # say so with one error or another.
+                    break
                 folder = candidate
                 break
         with ExitStack() as cleanup:

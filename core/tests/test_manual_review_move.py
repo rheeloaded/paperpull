@@ -481,3 +481,21 @@ def test_a_desktop_move_carries_the_symbolic_link_itself(files, monkeypatch, kin
     assert shared_folder.move_to_review(src, dst) == dst
     assert dst.is_symlink() and dst.readlink() == other and not os.path.lexists(src)
     assert other.read_bytes() == b"the incoming file"
+
+
+@pytest.mark.parametrize("err", [errno.EACCES, errno.EROFS, errno.EINVAL, errno.ENOTSUP])
+def test_a_share_that_refuses_folders_in_any_way_still_takes_the_copy(files, monkeypatch, err):
+    """A share can refuse a new folder with any of several errors, and the
+    copy then goes the way of a share that allows files only."""
+    src, dst = files
+    drive(monkeypatch, src, "across")
+    real = Path.mkdir
+
+    def refuse(self, *a, **kw):
+        if self.parent == dst.parent:
+            raise OSError(err, "no folders here")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "mkdir", refuse)
+    assert shared_folder.move_to_review(src, dst) == dst
+    assert dst.read_bytes() == b"the incoming file" and not src.exists()
