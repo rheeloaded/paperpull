@@ -130,9 +130,9 @@ How the app holds to that:
   not exactly Alle, Alle Dokumente, All or All documents, a chosen radio
   button not labeled so, or a ticked tick box, around the list, stops it. No other
   field is read: never a password, a code, a name or a field in a
-  dialog. A dialog shown anywhere on the page, a sign-in or a code asked
-  again say, stops the run, and Diagnose, before anything more of the
-  page is read.
+  dialog. A modal, an alert dialog, a dialog fixed on screen or covering
+  the window or list, or a dialog asking for a one-time code stops the
+  run and Diagnose before anything more of the page is read.
   Where no document row shows, whether a dialog does or not, the run says
   that no document list is showing, so the PostBox is probably not open yet,
   and to open it yourself, enter the TAN comdirect asks for there (it asks

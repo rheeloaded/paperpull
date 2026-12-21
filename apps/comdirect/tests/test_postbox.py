@@ -1046,12 +1046,7 @@ def test_a_menu_button_with_no_one_panel_of_its_row_stops_the_list(open_page, as
     html = change(row("one"))
     assert html != row("one")
     page = open_page(Served(page_html(html)))
-    # A dialog in the row that is not its menu's panel, laid out though
-    # empty, is a dialog shown, which stops the list before the panel is
-    # looked for (review of 2833a881).
-    with pytest.raises(site.ListStopped) as stop:
-        site.list_documents(page)
-    assert stop.value.guard in ("menu_panel_not_found", "dialog_shown")
+    _stops(page, "menu_panel_not_found")
     assert asked == []
 
 
@@ -1358,7 +1353,7 @@ def test_a_field_that_may_hold_a_code_or_a_name_is_never_read(open_page, field):
 
 
 def test_a_dialog_shown_over_the_list_stops_it_and_its_field_is_never_read(open_page):
-    dialog = ('<div role="dialog" aria-label="Sicherheitsabfrage"><input data-trap '
+    dialog = ('<div role="dialog" aria-modal="true" aria-label="Sicherheitsabfrage"><input data-trap '
               'autocomplete="one-time-code" name="q" value="123456"></div>')
     page = open_page(Served(page_html(row("one"), after=dialog + TRAP)))
     _stops(page, "dialog_shown")
@@ -1472,9 +1467,12 @@ def test_a_page_whose_requests_never_settle_stops_the_list(browser, asked):
 @pytest.mark.parametrize("dialog", [
     '<div role="alertdialog" aria-label="Freigabe"><p>Bitte in der App freigeben</p></div>',
     '<div role="dialog"><input data-trap autocomplete="one-time-code" value="123456"></div>',
-    '<dialog open><p>Sitzung</p></dialog>',
+    '<dialog id="prompt"><p>Sitzung</p></dialog><script>'
+    'document.getElementById("prompt").showModal()</script>',
+    '<div role="dialog" style="position:fixed;right:0;bottom:0">Hinweis</div>',
+    '<div role="dialog" style="width:100vw;height:50vh">Hinweis</div>',
 ])
-def test_a_dialog_shown_anywhere_on_the_page_stops_the_list_unread(open_page, dialog):
+def test_a_blocking_dialog_stops_the_list_unread(open_page, dialog):
     html = page_html(row("one")).replace("</main>", "</main>" + dialog + TRAP)
     page = open_page(Served(html))
     _stops(page, "dialog_shown")
@@ -1652,7 +1650,7 @@ for (const el of document.querySelectorAll('[data-dialog-trap]')) {
 
 @pytest.mark.parametrize("call", ["list", "facts"])
 def test_a_dialogs_words_are_never_read(open_page, call):
-    dialog = ('<div role="dialog" data-dialog-trap aria-label="Freigabe"><p>Zahl 47 am '
+    dialog = ('<div role="dialog" aria-modal="true" data-dialog-trap aria-label="Freigabe"><p>Zahl 47 am '
               '01.07.2026</p><p>Seite 1 von 1</p></div>')
     page = open_page(Served(page_html(row("one")).replace("</main>", "</main>" + dialog
                                                            + DIALOG_TRAP)))
@@ -1681,6 +1679,7 @@ def test_a_dialog_stop_says_what_kind_of_dialog_by_counts_alone(open_page):
     assert facts["other"] == 2 and facts["other_in_a_row"] == 0
     assert facts["other_in_main"] == 1 and facts["other_beside_main"] == 1
     assert facts["other_fixed"] == 1 and facts["other_over_the_window"] == 1
+    assert facts["other_over_the_list"] == 1
     assert facts["other_with_a_field"] == 1 and facts["other_with_a_button"] == 1
     assert facts["other_with_a_link"] == 1 and facts["other_unnamed"] == 1
     assert facts["other_modal"] == 0 and facts["other_alert"] == 0
@@ -1705,6 +1704,7 @@ def test_a_dialog_stop_is_written_with_every_count_readable_and_no_word_of_the_d
         "dialog_shown": True, "dialogs": 3, "dialogs_shown": 3, "other": 2,
         "other_in_a_row": 0, "other_in_header": 0, "other_in_main": 1, "other_beside_main": 1,
         "other_alert": 0, "other_modal": 0, "other_fixed": 1, "other_over_the_window": 1,
+        "other_over_the_list": 1,
         "other_with_a_field": 1, "other_with_a_button": 1, "other_with_a_link": 1,
         "other_unnamed": 1}
     for private in ("zorvexquill", "4711", "123456", "quintessenz", "vexilla", "hinweis"):
@@ -1718,7 +1718,7 @@ def test_a_key_or_number_the_page_adds_to_the_dialog_counts_never_reaches_the_fi
     monkeypatch.setattr(site, "_DIALOG_FACTS_JS",
                         "(sel) => Object.assign((%s)(sel), {code: 47123, extra_47123: 7, "
                         "dialogs_shown: 4711000})" % site._DIALOG_FACTS_JS)
-    notice = '<div role="dialog" data-dialog-trap aria-label="Hinweis"><p>Info</p></div>'
+    notice = '<div role="dialog" aria-modal="true" data-dialog-trap aria-label="Hinweis"><p>Info</p></div>'
     page = open_page(Served(page_html(row("one")).replace("</main>", "</main>" + notice + DIALOG_TRAP)))
     monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
     with pytest.raises(comdirect_docs.listing.ListNotRead):
@@ -1740,7 +1740,7 @@ def test_the_dialog_counts_are_empty_off_the_site(open_page):
 
 
 def test_diagnose_reads_nothing_of_a_page_showing_a_dialog(browser, tmp_path, monkeypatch, asked):
-    dialog = '<div role="dialog" data-dialog-trap><p>Zahl 47</p></div>'
+    dialog = '<div role="dialog" aria-modal="true" data-dialog-trap><p>Zahl 47</p></div>'
     context = browser.new_context()
     try:
         context.route("**/*", Served(page_html(row("one")).replace(
@@ -1888,14 +1888,28 @@ def test_diagnose_stops_with_no_list_and_a_notice_and_on_a_list_as_a_dialog(open
     guard, words, facts = site.dialog_block(open_page(Served(START_PAGE)))
     assert guard == "no_list_with_notice" and words == site.NO_LIST_WORDS
     assert facts["dialogs_shown"] == 1
-    list_page = page_html(row("one"), after='<div role="dialog"><p>x</p></div>')
+    list_page = page_html(row("one"), after='<div role="dialog" aria-modal="true"><p>x</p></div>')
     assert site.dialog_block(open_page(Served(list_page)))[0] == "dialog_shown"
     assert site.dialog_block(open_page(Served(page_html(row("one"))))) is None
 
 
-def test_a_dialog_over_a_real_list_still_stops_as_a_dialog(open_page):
-    page = open_page(Served(page_html(row("one"), after='<div role="dialog"><p>x</p></div>')))
-    _stops(page, "dialog_shown")
+@pytest.mark.parametrize("z_index", [1, -1])
+def test_an_overlapping_dialog_stops_only_when_it_covers_the_list(open_page, z_index):
+    dialog = ('<div role="dialog" style="position:absolute;inset:0;z-index:%d">x</div>'
+              % z_index)
+    html = page_html(row("one")).replace('<div id="wrap">', '<div id="wrap" '
+                                        'style="position:relative;isolation:isolate">' + dialog)
+    html = html.replace('class="postbox"', 'class="postbox" style="background:white"')
+    page = open_page(Served(html))
+    if z_index > 0:
+        with pytest.raises(site.ListStopped) as stop:
+            site.list_documents(page)
+        assert stop.value.guard == "dialog_shown"
+        assert stop.value.facts["other_over_the_list"] == 1
+        assert site.dialog_block(page)[0] == "dialog_shown"
+    else:
+        assert len(site.list_documents(page)) == 1
+        assert site.dialog_block(page) is None
 
 
 def test_the_shape_counts_reach_the_failure_file_as_written():
@@ -1904,6 +1918,8 @@ def test_the_shape_counts_reach_the_failure_file_as_written():
              "table_rows_shown": 2, "row_links_shown": 0, "row_menus_shown": 0,
              "dialogs_shown": 1}
     assert words.shape_tree(failure._only_safe(facts), words.words_for("comdirect")) == facts
+    facts = {"dialog_shown": True, **dict.fromkeys(site._DIALOG_FACT_KEYS, 1)}
+    assert words.shape_tree(failure._only_safe(facts), words.words_for("comdirect", site)) == facts
 
 
 def test_a_run_on_a_signed_in_page_other_than_the_postbox_stops_and_records_nothing(
@@ -1961,14 +1977,48 @@ def test_a_one_page_pager_in_the_tables_foot_says_the_list_is_whole(open_page):
     assert len(site.list_documents(open_page(Served(html)))) == 1
 
 
-@pytest.mark.parametrize("dialog", [
-    '<div role="alertdialog" aria-label="Freigabe"><p>Bitte freigeben</p></div>',
-    '<div role="dialog" aria-label="Freigabe"><p>Bitte freigeben</p></div>',
-    '<div role="dialog" aria-labelledby="b-two"><p>Bitte freigeben</p></div>',
+@pytest.mark.parametrize("attributes, blocked", [
+    ('role="alertdialog" aria-label="Freigabe"', True),
+    ('role="dialog" aria-label="Info"', False),
+    ('role="dialog" aria-labelledby="b-two"', False),
 ])
-def test_a_dialog_shown_in_a_cell_that_is_not_the_rows_menu_panel_stops(open_page, dialog):
+def test_an_inline_dialog_in_a_cell_stops_only_when_blocking(open_page, attributes, blocked):
+    dialog = f'<div {attributes}><p>Neu am 01.01.2001</p></div>'
     page = open_page(Served(page_html(row("one", status=dialog), row("two"))))
-    _stops(page, "dialog_shown")
+    if blocked:
+        _stops(page, "dialog_shown")
+    else:
+        assert [(d["date"], d["unread"]) for d in site.list_documents(page)] == [
+            ("2026-06-30", False), ("2026-06-30", False)]
+
+
+def test_the_postbox_reads_through_the_inline_panels_from_the_failure_shape(open_page, asked):
+    def panel(index):
+        button = '<button type="button">Info</button>' if index < 29 else ''
+        link = '<a href="#info">Info</a>' if index < 15 else ''
+        return ('<div role="dialog" aria-label="Info"><span data-dialog-trap>Neu am 01.01.2001</span> '
+                '<input type="search" data-trap value="example">' + button + link + '</div>')
+
+    rows = [row(str(n), status=panel(n), address=PATH + f'{n:032d}' + QUERY,
+                title_href=PATH + f'{n:032d}').replace('<div role="dialog" aria-label="Optionen"',
+                                                       '<div role="dialog" style="display:none"')
+            for n in range(12)]
+    beside = '<header>' + panel(12) + '</header>' + ''.join(panel(n) for n in range(13, 30))
+    html = page_html(*rows).replace('</main>', '</main>' + beside +
+                                    '<div role="dialog" hidden></div>' + TRAP + DIALOG_TRAP)
+    page = open_page(Served(html))
+    listed = site.list_documents(page)
+    assert len(listed) == 12 and all(not d["unread"] for d in listed)
+    assert site.postbox_facts(page)["rows"] == 12
+    assert site.dialog_block(page) is None
+    assert site.dialog_facts(page) == {
+        "dialogs": 43, "dialogs_shown": 30, "other": 30, "other_in_a_row": 12,
+        "other_in_header": 1, "other_in_main": 12, "other_beside_main": 18,
+        "other_alert": 0, "other_modal": 0, "other_fixed": 0, "other_over_the_window": 0,
+        "other_over_the_list": 0, "other_with_a_field": 30, "other_with_a_button": 29,
+        "other_with_a_link": 15, "other_unnamed": 0}
+    assert page.evaluate("window.reads") == page.evaluate("window.clicks") == 0
+    assert asked == []
 
 
 def test_the_rows_own_menu_panel_shown_open_is_no_stop(open_page):

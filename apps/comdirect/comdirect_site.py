@@ -438,24 +438,61 @@ _WORDS_OUTSIDE_ROWS_JS = r"""(sel) => {
   }
   return out.join(' ');
 }""" % {"skip": _UNREAD_PARTS}
-# Whether a dialog is shown anywhere on the page outside the rows, whose own
-# menu panels are dialogs. Nothing of it is read but that it is shown.
-# Only a row's own menu panel, a role="dialog" whose aria-labelledby names
-# that row's menu button, is none (review of 2833a881).
-_DIALOG_JS = (r"""(sel) => Array.from(document.body.querySelectorAll(
-    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => {
-  const row = d.closest(sel);
-  const ids = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-  const own = !!row && d.getAttribute('role') === 'dialog' && d.tagName !== 'DIALOG'
-    && Array.from(row.querySelectorAll(%r)).some(b => b.id && ids.includes(b.id));
-  return !own && !!(d.offsetWidth || d.offsetHeight || d.getClientRects().length)
-    && getComputedStyle(d).visibility !== 'hidden';
-})""" % ROW_MENU)
+# The dialog guard and its failure counts use the same layout checks. The
+# row's own menu panel is recognized by the name of its menu button.
+_DIALOG_SHAPE_JS = r"""
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    && getComputedStyle(el).visibility !== 'hidden';
+  const all = Array.from(document.body.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], dialog[open]'));
+  const rows = Array.from(document.querySelectorAll(sel)).filter(shown);
+  const own = (d, row) => {
+    const ids = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    return !!row && d.getAttribute('role') === 'dialog' && d.tagName !== 'DIALOG'
+      && Array.from(row.querySelectorAll(%(menu)s)).some(b => b.id && ids.includes(b.id));
+  };
+  const alert = d => d.getAttribute('role') === 'alertdialog';
+  const modal = d => d.getAttribute('aria-modal') === 'true'
+    || (d.tagName === 'DIALOG' && d.matches(':modal'));
+  const fixed = d => getComputedStyle(d).position === 'fixed';
+  const area = window.innerWidth * window.innerHeight;
+  const overWindow = box => area > 0 && box.width * box.height >= area / 2;
+  // An inline panel may occupy part of its own row. Check its title and
+  // menu for coverage, and the whole of each other row. Overlapping boxes
+  // can also sit behind the list, so check what is on top at the overlap.
+  const coversList = (d, box) => rows.some(row => {
+    if (d.contains(row)) return false;
+    const targets = row.contains(d) ? row.querySelectorAll(%(controls)s) : [row];
+    return Array.from(targets).some(el => {
+      if (!shown(el) || d.contains(el)) return false;
+      const r = el.getBoundingClientRect();
+      const left = Math.max(0, r.left, box.left);
+      const top = Math.max(0, r.top, box.top);
+      const right = Math.min(window.innerWidth, r.right, box.right);
+      const bottom = Math.min(window.innerHeight, r.bottom, box.bottom);
+      return left < right && top < bottom
+        && d.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+    });
+  });
+""" % {"menu": repr(ROW_MENU), "controls": repr(TITLE_LINK + ", " + ROW_MENU)}
+
+# With no visible rows, a shown notice still gets the same PostBox and TAN
+# guidance. A dialog that asks for a one-time code still stops above a list.
+_DIALOG_JS = "(sel) => {" + _DIALOG_SHAPE_JS + r"""
+  return all.some(d => {
+    if (!shown(d) || own(d, d.closest(sel))) return false;
+    if (!rows.length || alert(d) || modal(d) || fixed(d)
+        || Array.from(d.querySelectorAll('input[autocomplete~="one-time-code" i]')).some(shown))
+      return true;
+    const box = d.getBoundingClientRect();
+    return overWindow(box) || coversList(d, box);
+  });
+}"""
 
 
 def dialog_shown(page) -> bool:
-    """Whether a page of comdirect's shows a dialog outside the rows, and
-    nothing more of it. A page that cannot say is taken to show one."""
+    """Whether comdirect shows a blocking dialog or a notice with no list.
+    A page that cannot say is taken to show one."""
     try:
         return is_safe_url(page.url or "") and bool(page.evaluate(_DIALOG_JS, ROWS))
     except Exception:
@@ -466,51 +503,43 @@ def dialog_shown(page) -> bool:
 # own panel, and the failure file could not say which kind it was. Nothing is
 # read of a dialog but its attributes and where it is laid out, never its
 # words or what is in its fields, and nothing is pressed.
-_DIALOG_FACTS_JS = r"""(sel) => {
-  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
-    && getComputedStyle(el).visibility !== 'hidden';
-  const all = Array.from(document.body.querySelectorAll(
-    '[role="dialog"], [role="alertdialog"], dialog[open]'));
-  const none = {dialogs: all.length, dialogs_shown: 0, other: 0, other_in_a_row: 0,
+_DIALOG_FACTS_JS = "(sel) => {" + _DIALOG_SHAPE_JS + r"""
+  const out = {dialogs: all.length, dialogs_shown: 0, other: 0, other_in_a_row: 0,
     other_in_header: 0, other_in_main: 0, other_beside_main: 0, other_alert: 0,
-    other_modal: 0, other_fixed: 0, other_over_the_window: 0,
+    other_modal: 0, other_fixed: 0, other_over_the_window: 0, other_over_the_list: 0,
     other_with_a_field: 0, other_with_a_button: 0, other_with_a_link: 0,
     other_unnamed: 0};
-  const out = Object.assign({}, none);
-  const area = window.innerWidth * window.innerHeight;
   for (const d of all) {
     if (!shown(d)) continue;
     out.dialogs_shown += 1;
     const row = d.closest(sel);
-    const ids = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-    const own = !!row && d.getAttribute('role') === 'dialog' && d.tagName !== 'DIALOG'
-      && Array.from(row.querySelectorAll(%r)).some(b => b.id && ids.includes(b.id));
-    if (own) continue;
+    if (own(d, row)) continue;
     out.other += 1;
     const box = d.getBoundingClientRect();
-    const modal = d.getAttribute('aria-modal') === 'true' || (d.tagName === 'DIALOG' && d.matches(':modal'));
     const add = (name, yes) => { if (yes) out[name] += 1; };
     add('other_in_a_row', !!row);
     add('other_in_header', !!d.closest('header, nav'));
     add('other_in_main', !!d.closest('main'));
     add('other_beside_main', !d.closest('main'));
-    add('other_alert', d.getAttribute('role') === 'alertdialog');
-    add('other_modal', modal);
-    add('other_fixed', getComputedStyle(d).position === 'fixed');
-    add('other_over_the_window', area > 0 && box.width * box.height >= area / 2);
+    add('other_alert', alert(d));
+    add('other_modal', modal(d));
+    add('other_fixed', fixed(d));
+    add('other_over_the_window', overWindow(box));
+    add('other_over_the_list', coversList(d, box));
     add('other_with_a_field', !!d.querySelector('input, select, textarea'));
     add('other_with_a_button', !!d.querySelector('button, [role="button"]'));
     add('other_with_a_link', !!d.querySelector('a[href]'));
     add('other_unnamed', !d.getAttribute('aria-label') && !d.getAttribute('aria-labelledby'));
   }
   return out;
-}""" % ROW_MENU
+}"""
 
 
 _DIALOG_FACT_KEYS = (
     "dialogs", "dialogs_shown", "other", "other_in_a_row", "other_in_header", "other_in_main",
     "other_beside_main", "other_alert", "other_modal", "other_fixed", "other_over_the_window",
-    "other_with_a_field", "other_with_a_button", "other_with_a_link", "other_unnamed")
+    "other_over_the_list", "other_with_a_field", "other_with_a_button", "other_with_a_link",
+    "other_unnamed")
 _DIALOG_FACT_MAX = 1000
 
 
@@ -540,10 +569,21 @@ DATE = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4})$")
 _ROWS_JS = (r"""(sel) => {
   const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
     && getComputedStyle(el).visibility !== 'hidden';
-  // A dialog shown anywhere, and nothing more is read of the page.
+  // A blocking dialog stops the read before any row is read.
   if ((""" + _DIALOG_JS + r""")(sel))
     return {rows: [], tables: 0, strays: 0, busy: false, filtered: false, dialog: true,
             moreRows: false};
+  const dialogPart = '[role="dialog"], [role="alertdialog"], dialog';
+  // A cell's date and status come from the row outside its inline panels.
+  const cellText = cell => {
+    if (!cell.querySelector(dialogPart)) return cell.innerText || '';
+    const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT, {acceptNode: n =>
+      !n.parentElement.closest(dialogPart) && shown(n.parentElement)
+        ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT});
+    const words = [];
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) words.push(n.data);
+    return words.join(' ');
+  };
   const all = Array.from(document.querySelectorAll(sel));
   const tables = [];
   const rows = all.map((row, index) => {
@@ -553,14 +593,15 @@ _ROWS_JS = (r"""(sel) => {
     const link = links.length === 1 ? links[0] : null;
     const titleCell = link ? link.closest('td,th') : null;
     const text = Array.from(row.cells).filter(c => c !== titleCell && shown(c))
-      .map(c => c.innerText || '').join('\n');
+      .map(cellText).join('\n');
     // The shown words of the title's own cell outside the title link, a
     // "Neu" badge beside the title among them.
     const beside = [];
     if (titleCell) {
       const walk = document.createTreeWalker(titleCell, NodeFilter.SHOW_TEXT);
       for (let n = walk.nextNode(); n; n = walk.nextNode())
-        if (!link.contains(n) && n.parentElement && shown(n.parentElement)) beside.push(n.data);
+        if (!link.contains(n) && n.parentElement && !n.parentElement.closest(dialogPart)
+            && shown(n.parentElement)) beside.push(n.data);
     }
     const dates = Array.from(new Set(text.match(/\b\d{2}\.\d{2}\.\d{4}\b/g) || []));
     const menus = own(%(menu)s);
@@ -589,7 +630,7 @@ _ROWS_JS = (r"""(sel) => {
     // action that marks a document unread is no mark.
     const words = [row].concat(own('[aria-label], [title], [alt]').filter(el => shown(el)
         && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
-        && !el.closest('[role="dialog"], [role="alertdialog"], dialog')))
+        && !el.closest(dialogPart)))
       .map(el => ['aria-label', 'title', 'alt'].map(a => el.getAttribute(a) || '').join(' '))
       .join(' ');
     // Every link in that panel whose address has /id/ in its path,
@@ -638,13 +679,13 @@ _ROWS_JS = (r"""(sel) => {
     // there is no mark.
     const classes = [row].concat(own('[class]').filter(el => shown(el)
       && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
-      && !el.closest('[role="menu"], [role="listbox"], [role="dialog"]')))
+      && !el.closest('[role="menu"], [role="listbox"], ' + dialogPart)))
       .map(el => el.getAttribute('class') || '').join(' ');
     // Words the page's style writes before or after what the row shows,
     // a status drawn from a data attribute among them (review of 2833a881).
     const drawn = [row].concat(own('*').filter(el => shown(el)
         && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
-        && !el.closest('[role="menu"], [role="listbox"], [role="dialog"]')))
+        && !el.closest('[role="menu"], [role="listbox"], ' + dialogPart)))
       .flatMap(el => ['::before', '::after'].map(at => {
         const c = getComputedStyle(el, at).content || '';
         return c === 'none' || c === 'normal' ? '' : c.replace(/attr\(\s*([\w-]+)\s*\)/g,
@@ -841,7 +882,7 @@ def _settled_rows(page) -> dict:
             raise ListStopped("The comdirect PostBox could not be read.",
                               guard="rows_unreadable") from None
         if seen.get("dialog"):
-            # Nothing more is read of a page showing a dialog.
+            # Nothing more is read of a page showing a blocking dialog.
             return seen
         # A request of the page's own still out resets the count, so the
         # rows are taken only when none was out for the whole while.
@@ -1028,9 +1069,9 @@ def _no_list_words(facts: dict, notice: bool) -> str:
 
 
 def dialog_block(page):
-    """What a dialog on the page stops, as (guard, words, counts), or None
-    when no dialog is shown. With no document row showing it names that, and
-    says what is known and no more, in place of blaming the dialog."""
+    """What stops the read, as (guard, words, counts), or None when the
+    dialogs leave the list readable. With no document row showing it gives
+    the PostBox guidance instead."""
     if not dialog_shown(page):
         return None
     if not _rows_shown(page):
@@ -1241,7 +1282,7 @@ def postbox_facts(page) -> dict:
                           guard="postbox_not_signed_in")
     seen = _read_rows(page)
     if seen.get("dialog"):
-        # Nothing more is read of a page showing a dialog.
+        # Nothing more is read of a page showing a blocking dialog.
         return {"dialog_shown": True}
     rows = seen["rows"]
     return {
