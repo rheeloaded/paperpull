@@ -9,6 +9,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- When a provider's document or purchase list stops partway through, the affected
+  apps keep what they found and report that the list needs to be read again.
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a

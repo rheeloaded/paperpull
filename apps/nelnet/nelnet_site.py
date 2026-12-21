@@ -612,7 +612,7 @@ def _goto_tax(page) -> bool:
         page.goto(TAX_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
     except Exception as e:
-        log.info("goto %s failed: %s", TAX_URL, e)
+        log.info("Tax Info did not open (%s)", type(e).__name__)
         return False
     dismiss_overlay(page)
     return not looks_signed_out(page)
@@ -666,7 +666,7 @@ def _collect_tax(page) -> List[RawDoc]:
     """The 1098-E on Tax Info for each tax year it can be told for, filed at
     the end of that year."""
     if not _goto_tax(page):
-        return []
+        raise ListStopped("Tax Info did not open")
     return [RawDoc(title=f"1098-E Tax Year {year}", date_text=f"{year}-12-31",
                    text=f"Nelnet 1098-E Tax Year {year}", kind="tax")
             for year in sorted(_tax_forms(page), reverse=True)]
@@ -685,7 +685,10 @@ def collect_download_docs(page) -> List[RawDoc]:
         except ListStopped as stop:
             docs.extend(stop.docs)
             stopped = stop
-    docs.extend(_collect_tax(page))
+    try:
+        docs.extend(_collect_tax(page))
+    except ListStopped as stop:
+        stopped = stopped or stop
     if stopped is not None:
         stopped.docs = docs
         raise stopped

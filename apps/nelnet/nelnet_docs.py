@@ -459,11 +459,10 @@ class App:
             for r in stop.docs:
                 self._record_rawdoc(r, site.BILLING_URL)
             self.discovery.save()
-            print(f"\n!! The Inbox & Statements list stopped partway, since {stop}.")
-            print(f"   The {len(stop.docs)} document(s) listed before it stopped are kept,")
-            print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the inbox list", "the list stopped partway")
-            raise SystemExit(1)
+            print(f"\n!! The Nelnet document list stopped partway, since {stop}.")
+            print(f"   The {len(stop.docs)} document(s) listed before it stopped are kept.")
+            self.write_failure("read the document list", "the list stopped partway")
+            raise listing.say_unread(self)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
         self.discovery.save()

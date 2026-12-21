@@ -488,7 +488,8 @@ class App:
         # Every document on every page of the table, read through its pager.
         # AAFMAA gives a document no id, so each is known by its date, title
         # and policy (Document.key).
-        api_docs = site.collect_all_pages(page)
+        unread = []
+        api_docs = site.collect_all_pages(page, unread=unread)
         log.info("Armed Forces Mutual documents API returned %d unique documents", len(api_docs))
         n_new = 0
         for d in api_docs:
@@ -496,6 +497,10 @@ class App:
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
+        if unread:
+            print("\n!! The Armed Forces Mutual documents table could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            raise listing.say_unread(self)
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 

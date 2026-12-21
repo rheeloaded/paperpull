@@ -432,6 +432,7 @@ class App:
         site.scroll_full_page(page)
         n_new = 0
         passed_over = False
+        pager_stopped = False
 
         # --- Tax documents: one table per "Tax Year: YYYY" tab -------------
         if doc_types.wanted(doc_types.TAX, self.config):
@@ -501,9 +502,14 @@ class App:
                     self.discovery.save()
                     log.info("%s page: %d rows (%d new)", label, len(rows),
                              n_new - before)
-                    if not site.go_older(page):
+                    older = site.go_older(page)
+                    if older is None:
+                        pager_stopped = True
+                    if not older:
                         break
                     self._delay(0.4)
+                else:
+                    pager_stopped = True
                 if not shown:
                     # Every account has statements, and Quarterly Statements
                     # is offered only to one that has them, so a kind chosen
@@ -524,6 +530,9 @@ class App:
             print("  end rather than finish. The next run reads the list again.")
             self.write_failure("read the document list", "some of the list could not be chosen")
         self.discovery.save()
+        if pager_stopped:
+            print("\n!! The Wealthfront statement list could not be paged through.")
+            raise listing.say_unread(self)
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing). A list read
         # in part is not, and the listing stays one that stopped.

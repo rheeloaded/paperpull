@@ -577,12 +577,11 @@ class App:
             # never "none requested", so the listing is not noted whole and
             # Resume says so.
             print(f"\n!! Citi did not give the requested statements list for "
-                  f"{len(listed.unread)} card(s). The regular statements are listed. "
-                  "Run Pilot or Run All again later to read the requested ones.")
+                  f"{len(listed.unread)} card(s). The regular statements are listed.")
+            raise listing.say_unread(self)
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        if not listed.unread:
-            listing.read_whole(self)
+        listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:

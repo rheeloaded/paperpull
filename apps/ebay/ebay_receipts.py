@@ -401,6 +401,7 @@ class App:
         floor = self.args.start_date or self.config.get("default_start_date")
 
         cards = []
+        unread = []
         empty_run = 0
         # The unfiltered history first, because eBay's own year filter is
         # not to be trusted. A tester's survey showed twenty-five orders
@@ -413,7 +414,7 @@ class App:
         # history reaches back past what the unfiltered page will show,
         # and a card already seen is dropped by its order id.
         self._open_orders(page)
-        site.scroll_all_orders(page)
+        site.scroll_all_orders(page, unread=unread)
         unfiltered = site.collect_cards(page)
         log.info("Purchase history, unfiltered: %d order(s)", len(unfiltered))
         cards.extend(unfiltered)
@@ -427,7 +428,7 @@ class App:
             # had to ask.
             while self.check_session(page):
                 site.goto_orders(page, year)
-            site.scroll_all_orders(page)
+            site.scroll_all_orders(page, unread=unread)
             found = site.collect_cards(page)
             fresh = [c for c in found
                      if c.order_id not in {x.order_id for x in cards}]
@@ -476,6 +477,10 @@ class App:
         self.discovery.save()
         # The whole list is in, and only now may a Resume carry on from it
         # without reading it again (paperpull_core.listing).
+        if unread:
+            print("\n!! The eBay purchase history could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            raise listing.say_unread(self)
         listing.read_whole(self)
 
         all_recs = list(self.discovery.data.values())

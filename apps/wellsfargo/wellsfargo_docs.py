@@ -509,7 +509,8 @@ class App:
         listed = [d for d in getattr(self, "_listed", []) if d.account]
         # A listing of some accounts cannot say whose a record of no
         # account was, so none is dropped while only_accounts is set (#221).
-        dropped = 0 if only else drop_unaccounted(
+        expansion_stopped = getattr(docs, "expansion_stopped", False)
+        dropped = 0 if only or expansion_stopped else drop_unaccounted(
             self.discovery.data, listed, lambda rec: self._already_done(Document.from_dict(rec)))
         if dropped:
             log.info("%d documents listed before with no account are each account's own now",
@@ -519,6 +520,9 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
+        if expansion_stopped:
+            print("\n!! A Wells Fargo account's document list could not be expanded whole.")
+            raise listing.say_unread(self)
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 

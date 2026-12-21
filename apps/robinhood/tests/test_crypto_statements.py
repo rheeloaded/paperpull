@@ -208,7 +208,7 @@ class _Tab:
         return self.headings.get(self.url) if js == site._HEADINGS_JS else None
 
 
-def _run(tmp_path, monkeypatch, listings, stops=(), repeated=None, **tab):
+def _run(tmp_path, monkeypatch, listings, stops=(), repeated=None, *, stopped=False, **tab):
     """Discover over made-up pages. `stops` are the pages whose View More
     stops before the end of their list, and `repeated` the titles a page
     shows twice."""
@@ -229,7 +229,12 @@ def _run(tmp_path, monkeypatch, listings, stops=(), repeated=None, **tab):
         repeated.get(page.url, [])))
     monkeypatch.setattr(site, "expand_all", lambda page: page.url not in stops)
     monkeypatch.setattr(site, "scroll_full_page", lambda page, **kw: None)
-    app.cmd_discover(quiet=True)
+    if stopped:
+        from paperpull_core.run_reporting import ListNotRead
+        with pytest.raises(ListNotRead):
+            app.cmd_discover(quiet=True)
+    else:
+        app.cmd_discover(quiet=True)
     return app
 
 
@@ -254,7 +259,7 @@ def test_the_crypto_page_waits_for_the_individual_one(tmp_path, monkeypatch):
     """It is checked against the individual page, so without that page in
     the same run it is not read."""
     app = _run(tmp_path, monkeypatch, {CRYPTO: [(TITLE, "2010-01-31")]},
-               broken=(INDIVIDUAL,))
+               broken=(INDIVIDUAL,), stopped=True)
     assert _docs(app) == {}
     assert any("were not read in this run" in n for n in app.stats["notes"])
 
@@ -339,7 +344,7 @@ def test_a_retirement_page_that_shows_a_title_twice_is_not_read(tmp_path, monkey
     title, and the second would be dropped as the first without a word."""
     same = [(TITLE, "2010-01-31")]
     app = _run(tmp_path, monkeypatch, {INDIVIDUAL: same, RETIREMENT: same},
-               repeated={RETIREMENT: [TITLE]}, headings={RETIREMENT: ["Retirement"]})
+               repeated={RETIREMENT: [TITLE]}, headings={RETIREMENT: ["Retirement"]}, stopped=True)
     assert [d.account for d in _docs(app).values()] == [""], "one IRA's statements were kept"
     assert any("lists a statement title more than once" in n for n in app.stats["notes"])
     assert listing.last(app) == listing.STOPPED
@@ -363,7 +368,7 @@ def test_a_page_that_would_not_open_leaves_the_list_short(tmp_path, monkeypatch)
     """The tax page went unread, and a Resume after it called the run
     finished all the same."""
     app = _run(tmp_path, monkeypatch, {INDIVIDUAL: [(TITLE, "2010-01-31")]},
-               broken=(TAX,))
+               broken=(TAX,), stopped=True)
     assert [d.account for d in _docs(app).values()] == [""], "what was read is kept"
     assert any("tax page would not open" in n for n in app.stats["notes"])
     assert listing.last(app) == listing.STOPPED
@@ -373,7 +378,13 @@ def test_a_view_more_that_stopped_leaves_the_list_short(tmp_path, monkeypatch):
     """What the page showed is kept, and the older statements behind the
     View More that could not be pressed are not taken as not there."""
     app = _run(tmp_path, monkeypatch, {INDIVIDUAL: [(TITLE, "2010-01-31")]},
-               stops=(INDIVIDUAL,))
+               stops=(INDIVIDUAL,), stopped=True)
     assert [d.account for d in _docs(app).values()] == [""], "what showed is kept"
     assert any("statements page's View More stopped" in n for n in app.stats["notes"])
+    assert listing.last(app) == listing.STOPPED
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    app = _run(tmp_path, monkeypatch, {INDIVIDUAL: [(TITLE, "2010-01-31")]},
+               stops=(INDIVIDUAL,), stopped=True)
     assert listing.last(app) == listing.STOPPED

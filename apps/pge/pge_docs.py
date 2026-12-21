@@ -336,7 +336,8 @@ class App:
                 # clean, as a Resume after it does (paperpull_core.listing).
                 raise SystemExit(0)
         self.check_session(page)
-        raw_docs = site.collect_download_docs(page)
+        unread = []
+        raw_docs = site.collect_download_docs(page, unread=unread)
         log.info("PG&E: %d bill row(s) across the history", len(raw_docs))
         n_new = 0
         for rd in raw_docs:
@@ -372,6 +373,10 @@ class App:
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
+        if unread:
+            print("\n!! The PG&E bill history could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            raise listing.say_unread(self)
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
         if not quiet:

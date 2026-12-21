@@ -871,8 +871,9 @@ class App:
         # The whole list is in, unless a page would not open or stopped
         # short, and only then may a Resume that carries on from it call the
         # run finished (paperpull_core.listing).
-        if not short:
-            listing.read_whole(self)
+        if short:
+            raise listing.say_unread(self)
+        listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:

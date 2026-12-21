@@ -290,13 +290,14 @@ def scroll_full_page(page, rounds: int = 8, delay_ms: int = 600) -> None:
         pass
 
 
-def expand_all(page) -> None:
+def expand_all(page) -> bool:
     """Click 'View more' / 'Show more' / 'Load more' repeatedly to surface any
     older bills the history page loads on demand."""
     pat = re.compile(r"^\s*(show|load|view|see)\s+more\s*$|^\s*view\s+all\s*$|"
                      r"^\s*older\s*$", re.I)
     for _ in range(30):
         clicked = False
+        failed = False
         for role in ("button", "link"):
             try:
                 loc = page.get_by_role(role, name=pat)
@@ -308,9 +309,11 @@ def expand_all(page) -> None:
                         clicked = True
                         break
             except Exception:
+                failed = True
                 continue
         if not clicked:
-            break
+            return not failed
+    return True
 
 
 @dataclass
@@ -324,12 +327,13 @@ class RawDoc:
     kind: str = "doc"
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     """Read every downloadable bill from the history page. Each 'Download
     detailed bill' button carries the bill date in its accessible name."""
     docs: List[RawDoc] = []
     seen = set()
-    expand_all(page)
+    if expand_all(page) is False and unread is not None:
+        unread.append("the list could not be expanded")
     btns = _detailed_buttons(page)
     for i in range(btns.count()):
         el = btns.nth(i)

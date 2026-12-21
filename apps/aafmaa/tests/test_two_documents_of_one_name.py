@@ -176,3 +176,30 @@ def test_a_file_an_older_version_told_apart_by_cument_is_offered_its_name(
     assert NAMED_ALREADY in rename(home, capsys)
     for name in ("progress.json", "discovery.json"):
         assert "lnkViewDocument" not in (home / "out" / name).read_text(encoding="utf-8")
+
+
+def test_discovery_stops_with_a_partial_list(home, monkeypatch):
+    from unittest.mock import Mock
+    from paperpull_core import listing
+    from paperpull_core.run_reporting import ListNotRead
+
+    app = build(home)
+    page = Mock()
+    page.get_by_role.side_effect = lambda role, name, **kw: {
+        "1": Mock(**{"count.return_value": 0}),
+        "2": Mock(**{"count.return_value": 1, "first.inner_text.return_value": "2",
+                     "first.click.side_effect": TimeoutError}),
+    }[name]
+    rows = [{"title": "Premium Statement", "documentDate": "2026-06-15",
+             "displayDate": DATE_TEXT, "accountName": "Policy 1234",
+             "documentId": view_control(2), "category": ""}]
+    monkeypatch.setattr(site, "on_documents_page", lambda page: True)
+    monkeypatch.setattr(site, "collect_document_index", lambda page, **kw: rows)
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    app.page = lambda: page
+    app.check_session = lambda page: None
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

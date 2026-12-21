@@ -396,7 +396,7 @@ def cursor_url(url: str, last_id: str) -> str:
     return urlunparse(u._replace(query=urlencode(q)))
 
 
-def all_rows(page, cap: Captured) -> List[dict]:
+def all_rows(page, cap: Captured, *, unread=None) -> List[dict]:
     """Every row of one list, the first page as the page received it and
     the rest asked for the same way, a page at a time."""
     body = cap.body or {}
@@ -407,14 +407,26 @@ def all_rows(page, cap: Captured) -> List[dict]:
         if not last:
             log.info("a list says it has more but its last row has no id")
             break
-        page.wait_for_timeout(1200)
-        r = _get(page, cursor_url(cap.url, last), cap.headers)
-        body = r.get("json") or {}
-        more = [x for x in body.get("data") or [] if isinstance(x, dict)]
+        try:
+            page.wait_for_timeout(1200)
+            r = _get(page, cursor_url(cap.url, last), cap.headers)
+        except SessionExpired:
+            raise
+        except Exception:
+            if unread is None:
+                raise
+            break
+        next_body = r.get("json")
+        if not 200 <= r.get("status", 0) < 300 or not isinstance(next_body, dict):
+            break
+        more = [x for x in next_body.get("data") or [] if isinstance(x, dict)]
         if not more:
             break
         rows.extend(more)
+        body = next_body
         pages += 1
+    if body.get("has_more") and unread is not None:
+        unread.append("a continuation of the list could not be read")
     return rows
 
 
@@ -513,15 +525,18 @@ _READERS = {"invoice": invoice_doc, "tax": tax_doc}
 _cache = {"at": 0.0, "docs": []}
 
 
-def list_documents(page) -> List[dict]:
+def list_documents(page, *, unread=None) -> List[dict]:
     """Every fee invoice and tax form the account lists, newest first."""
     docs = []
     for kind, page_path, api_path in LISTS:
         cap = capture_list(page, page_path, api_path)
-        if cap.body is None:
-            log.info("the %s page never received its list", kind)
+        if cap.body is None or not 200 <= cap.status < 300 \
+                or not isinstance(cap.body.get("data"), list):
+            log.info("the %s page did not receive a readable list", kind)
+            if unread is not None:
+                unread.append("a list response could not be read")
             continue
-        for row in all_rows(page, cap):
+        for row in all_rows(page, cap, unread=unread):
             d = _READERS[kind](row)
             if d:
                 docs.append(d)
@@ -542,10 +557,10 @@ class RawDoc:
     document_id: str = ""
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     return [RawDoc(title=d["title"], date_text=d["date"], href=d["link"], kind=d["kind"],
                    document_id=d["id"], text=f"Stripe {d['title']}")
-            for d in list_documents(page)]
+            for d in list_documents(page, unread=unread)]
 
 
 def _fresh_link(page, document_id: str) -> str:

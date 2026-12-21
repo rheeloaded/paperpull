@@ -37,7 +37,7 @@ def _collect(monkeypatch, bodies, buttons=()):
 
     asked = []
 
-    def from_buttons(page, today=None):
+    def from_buttons(page, today=None, *, unread=None):
         asked.append(True)
         return [{"date": iso, "hint": "", "start": ""} for iso in buttons]
 
@@ -141,3 +141,26 @@ def test_a_period_button_below_the_bills_does_not_hide_next():
                        "Prev", "Next", "Promo Sep 1 - Dec 31 Save on fiber"])
     handle, word, _ = site._next_beside_list(page)
     assert (handle, word) == (3, "found")
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import pytest
+    import att_docs
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    page = _HistoryPage(STRAY[1:])
+    page.buttons[1].inner_text = Mock(side_effect=TimeoutError)
+    app = testkit.receipt_app(att_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "goto_history", lambda page, capture: True)
+    monkeypatch.setattr(site, "current_account_label", lambda page: "Wireless")
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

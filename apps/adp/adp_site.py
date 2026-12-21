@@ -452,7 +452,7 @@ def _api_get(page, path: str):
     try:
         out = page.evaluate(_FETCH_JSON_JS, url) or {}
     except Exception as e:
-        log.warning("statement service %s failed: %s", redact(path)[:80], e)
+        log.warning("statement service failed (%s)", type(e).__name__)
         return None
     if out.get("status") != 200:
         log.warning("statement service %s answered HTTP %s", redact(path)[:80], out.get("status"))
@@ -460,14 +460,14 @@ def _api_get(page, path: str):
     return out.get("body")
 
 
-def fetch_pay_statements(page, aoid: str) -> list:
+def fetch_pay_statements(page, aoid: str) -> Optional[list]:
     body = _api_get(page, PAY_STATEMENTS_PATH.format(aoid=aoid, n=PAY_DATES_TO_ASK))
-    return list((body or {}).get("payStatements") or []) if isinstance(body, dict) else []
+    return list(body.get("payStatements") or []) if isinstance(body, dict) else None
 
 
-def fetch_tax_statements(page, aoid: str) -> list:
+def fetch_tax_statements(page, aoid: str) -> Optional[list]:
     body = _api_get(page, TAX_STATEMENTS_PATH.format(aoid=aoid))
-    return list((body or {}).get("workerTaxStatements") or []) if isinstance(body, dict) else []
+    return list(body.get("workerTaxStatements") or []) if isinstance(body, dict) else None
 
 
 def _image_url(rec: dict) -> str:
@@ -639,19 +639,27 @@ class RawDoc:
     kind: str = "doc"
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     """Every pay statement and tax statement the services list. Nothing on
     the page is read or clicked."""
     aoid = worker_id(page)
     if not aoid:
         log.warning("could not learn the worker id from the page's own calls")
+        if unread is not None:
+            unread.append("the worker id could not be read")
         return []
     docs: List[RawDoc] = []
-    for rec in fetch_pay_statements(page, aoid):
+    pay = fetch_pay_statements(page, aoid)
+    if pay is None and unread is not None:
+        unread.append("the pay statements list did not answer")
+    for rec in pay or ():
         d = pay_statement_doc(rec) if isinstance(rec, dict) else None
         if d:
             docs.append(d)
-    for rec in fetch_tax_statements(page, aoid):
+    tax = fetch_tax_statements(page, aoid)
+    if tax is None and unread is not None:
+        unread.append("the tax statements list did not answer")
+    for rec in tax or ():
         d = tax_statement_doc(rec) if isinstance(rec, dict) else None
         if d:
             docs.append(d)

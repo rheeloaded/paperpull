@@ -377,7 +377,7 @@ class RawDoc:
     kind: str = "doc"
 
 
-def collect_download_docs(page, keep=None) -> List[RawDoc]:
+def collect_download_docs(page, keep=None, *, unread=None) -> List[RawDoc]:
     """Read every billing statement across all available years. The table shows
     one year at a time; harvest the current (latest) year, then click each
     past-year button and harvest again."""
@@ -407,6 +407,8 @@ def collect_download_docs(page, keep=None) -> List[RawDoc]:
     for year in years:
         if _select_year(page, year):
             harvest()
+        elif unread is not None:
+            unread.append("an offered year did not show its statements")
     return docs
 
 

@@ -1860,22 +1860,28 @@ def _normalize_tax_record(rec: dict) -> Optional[dict]:
             "label": "", "occurrence": 0, "ambiguous": False, "kind": "tax"}
 
 
-def ally_collect_tax_via_api(page) -> List[dict]:
-    """Tax forms, read the same way statements are: open the tax area, walk
-    the year picker, and capture the SPA's own JSON."""
+def ally_collect_tax_via_api(page, *, unread=None) -> List[dict]:
+    """Open the tax area and capture the SPA's own JSON. The tax response
+    covers all years, even those the year picker does not offer."""
     captured: List[dict] = []
     seen_shapes: List[str] = []
+    answered = False
 
     def on_resp(r):
+        nonlocal answered
         try:
-            if not ACS_API_RE.search(r.url):
+            if not ACS_API_RE.search(r.url) or not 200 <= r.status < 300:
                 return
             if "json" not in (r.headers.get("content-type", "") or "").lower():
                 return
             if STATEMENTS_API_RE.search(r.url) and "statements" in r.url.lower() \
                     and "tax" not in r.url.lower():
                 return                     # that is the statements list
-            key, items = _find_doc_list(whole_json(json.loads(r.text())))
+            body = whole_json(json.loads(r.text()))
+            key, items = _find_doc_list(body)
+            if key in DOC_LIST_KEYS or (isinstance(body, dict) and
+                                       isinstance(body.get("taxForms"), list)):
+                answered = True
             if items:
                 captured.extend(items)
                 shape = f"{r.url.split('?')[0]} key={key} fields={','.join(sorted(items[0].keys()))}"
@@ -1891,6 +1897,8 @@ def ally_collect_tax_via_api(page) -> List[dict]:
     page.on("response", on_resp)
     try:
         if not ensure_statements(page):
+            if unread is not None:
+                unread.append("the documents page did not reopen")
             return []
         if not click_tax_tab(page):
             return []
@@ -1906,6 +1914,8 @@ def ally_collect_tax_via_api(page) -> List[dict]:
         except Exception:
             pass
 
+    if not answered and unread is not None:
+        unread.append("the tax forms list did not answer")
     out, seen = [], set()
     for rec in captured:
         norm = _normalize_tax_record(rec)

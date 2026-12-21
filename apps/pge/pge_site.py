@@ -686,7 +686,7 @@ def next_page(page) -> bool:
     return False
 
 
-def collect_download_docs(page) -> List[dict]:
+def collect_download_docs(page, *, unread=None) -> List[dict]:
     """Every bill across every page of the history, each with the page and
     row it was seen on. A bill seen twice keeps its first sighting, and a
     page that shows the same rows as the page before it means the jump did
@@ -703,10 +703,14 @@ def collect_download_docs(page) -> List[dict]:
                 if not goto_page_number(page, p_num) and not next_page(page):
                     log.info("could not reach page %d of the history, stopping at %d bill(s)",
                              p_num, len(results))
+                    if unread is not None:
+                        unread.append("a page of the bill history could not be reached")
                     break
             sig = _rows_signature(page)
             if sig and sig == last_sig:
                 log.info("page %d shows the same rows as the page before, stopping", p_num)
+                if unread is not None:
+                    unread.append("a page of the bill history repeated its rows")
                 break
             last_sig = sig
             rows = page.query_selector_all(FALLBACK["doc_row"])
@@ -726,7 +730,9 @@ def collect_download_docs(page) -> List[dict]:
         if len(pages) > 1:
             goto_page_number(page, pages[0])
     except Exception as e:
-        log.debug(f"Error collecting docs: {e}")
+        log.debug("could not read the bill history (%s)", type(e).__name__)
+        if unread is not None:
+            unread.append("the bill history could not be read")
     return results
 
 

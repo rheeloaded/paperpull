@@ -286,3 +286,23 @@ def test_a_list_never_read_is_read_on_a_computer_just_started(tmp_path, monkeypa
     assert site.download_bill(page, None, "2031-01-31", out, href="https://files.stripe.com/old",
                               document_id="inv_1")
     assert page.fetched[-1][0] == "https://files.stripe.com/new"
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    import pytest
+    import stripe_docs
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    invoices = [{"id": "in_1", "created": 1751241600}]
+    page = _Page(_lists(invoices, [], has_more=True),
+                 {site.cursor_url(INV_API, "in_1"): {"status": 503}})
+    app = testkit.receipt_app(stripe_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

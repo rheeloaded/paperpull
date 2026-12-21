@@ -480,22 +480,28 @@ class App:
         # Tax forms live in their own tab on the same page, behind the same
         # API with a different docType. Discovery opens that tab and captures
         # whatever it calls, rather than assuming the parameter's value.
+        unread = []
         if doc_types.wanted(doc_types.TAX, self.config):
             try:
-                tax = site.ally_collect_tax_via_api(page)
+                tax = site.ally_collect_tax_via_api(page, unread=unread)
             except Exception as e:
                 log.info("tax discovery failed (%s)", type(e).__name__)
+                unread.append("the tax forms list could not be read")
                 tax = []
             if tax:
                 log.info("Ally: %d tax form(s) read from the API", len(tax))
                 for d in tax:
                     n_new += self._record_ally_doc(d)
-            else:
+            elif not unread:
                 print("  No tax forms found (Ally posts them seasonally).")
 
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
+        if unread:
+            print("\n!! The Ally tax forms list could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            raise listing.say_unread(self)
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 

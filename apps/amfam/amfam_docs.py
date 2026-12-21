@@ -476,6 +476,8 @@ class App:
             reasons = list(dict.fromkeys(refused))
             self.write_failure("open each bill", first_reason(reasons),
                                postmortem={"refused": reasons})
+            print("\n!! Some American Family bill lists could not be read whole.")
+            raise listing.say_unread(self)
         if not docs:
             # Finding nothing is written down too. A Pilot that found nothing
             # finished with no file to send, and the page it read is the

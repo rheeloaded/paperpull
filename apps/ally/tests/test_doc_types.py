@@ -506,3 +506,38 @@ def test_a_bare_save_is_refused_on_purpose():
     that one names the document."""
     for label in ["Save", "Save Changes", "Save Settings"]:
         assert not site.is_safe_control(label), label
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import pytest
+    import ally_docs
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    site = ally_docs.site
+    page = Mock()
+    reply = Mock(url="https://secure.ally.com/acs/v1/bank-statements?docType=TAXFORMS",
+                 headers={"content-type": "application/json"}, status=503)
+    reply.text.return_value = '{"error": "unavailable"}'
+
+    def open_tax_tab(page):
+        page.on.call_args.args[1](reply)
+        return True
+
+    app = testkit.receipt_app(ally_docs, tmp_path, default_start_date="",
+                             document_types=["Statement", "Tax Document"])
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "ensure_statements", lambda page: True)
+    monkeypatch.setattr(site, "ally_collect_via_api", lambda page, labels: [
+        {"documentId": "test-statement", "date": "2025-06-30",
+         "title": "Monthly Statement", "account": "", "label": "Checking"}])
+    monkeypatch.setattr(site, "click_tax_tab", open_tax_tab)
+    monkeypatch.setattr(site, "year_select", lambda page: (None, []))
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

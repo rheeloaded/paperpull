@@ -2079,6 +2079,7 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
     asked: list = []
     stopped = "asked every year back to the limit"
     empty = 0
+    unread = False
     this_year = _date.today().year
     for year in range(this_year, this_year - YEARS_BACK - 1, -1):
         if year == first_year:
@@ -2095,8 +2096,10 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
         try:
             got_raw = page.evaluate(_FETCH_JSON, [target, headers] if headers else target)
         except Exception as e:
-            log.info("year %d: %s", year, e)
             entry["failed"] = _fetch_failure(e)
+            log.info("a year of the document list could not be fetched (%s)", type(e).__name__)
+            unread = True
+            empty = 0
             continue
         got_raw = got_raw if isinstance(got_raw, dict) else {}
         body = got_raw.get("body") if isinstance(got_raw.get("body"), dict) else None
@@ -2104,9 +2107,14 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
         entry["type"] = _kind_of(str(got_raw.get("type") or ""))
         if got_raw.get("unreadable"):
             entry["answer"] = "not readable as json"
-        got = _docs_from_api(body) if body else []
+        answered = 200 <= entry["status"] < 300 and body is not None
+        got = _docs_from_api(body) if answered else []
         entry["listed"] = _listed(body)
         entry["kept"] = len(got)
+        if not answered:
+            unread = True
+            empty = 0
+            continue
         out.extend(got)
         # The tester's menu only offers back to 2023 and State Farm only
         # keeps two years, so asking for seven is seven calls for nothing.
@@ -2119,6 +2127,8 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
     if facts is not None:
         facts["years"] = asked
         facts["stopped"] = stopped
+        if unread:
+            facts["list_unread"] = True
     return out
 
 

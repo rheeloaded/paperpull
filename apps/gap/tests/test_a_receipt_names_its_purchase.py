@@ -50,3 +50,24 @@ def test_three_letters_in_a_row_are_not_gap(tmp_path):
             "Store hours and directions", "Sign in to see your orders"]
     filed = file_a_receipt(receipt_app(app_mod, tmp_path), order(), page)
     assert not filed.kept
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import pytest
+    import gap_site as site
+    from paperpull_core import listing
+    from paperpull_core.run_reporting import ListNotRead
+
+    app = receipt_app(app_mod, tmp_path, default_start_date="")
+    page = Mock(**{"mouse.wheel.side_effect": TimeoutError, "evaluate.side_effect": TimeoutError})
+    app.page = lambda: page
+    app._open_orders = lambda page: None
+    monkeypatch.setattr(site, "collect_cards", lambda page: [Mock(in_store=False)])
+    monkeypatch.setattr(site, "card_to_purchase", lambda card: order())
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

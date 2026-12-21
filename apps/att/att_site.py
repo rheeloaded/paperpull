@@ -628,7 +628,7 @@ def scroll_full_page(page, rounds: int = 8, delay_ms: int = 600) -> None:
         pass
 
 
-def expand_all(page) -> None:
+def expand_all(page) -> bool:
     """Click 'See more' / 'Show more' / 'View more bills' repeatedly to
     surface any older bills the history page loads on demand. The label is
     checked against the guard before every click."""
@@ -636,6 +636,7 @@ def expand_all(page) -> None:
                      r"^\s*(older|previous)\s+bills?\s*$", re.I)
     for _ in range(30):
         clicked = False
+        failed = False
         for role in ("button", "link"):
             try:
                 loc = page.get_by_role(role, name=pat)
@@ -647,9 +648,11 @@ def expand_all(page) -> None:
                         clicked = True
                         break
             except Exception:
+                failed = True
                 continue
         if not clicked:
-            break
+            return not failed
+    return True
 
 
 @dataclass
@@ -754,7 +757,7 @@ def _period_end(text: str, newest_year: int, prev_month: Optional[int]) -> Tuple
     return f"{year:04d}-{month:02d}-{day:02d}", month
 
 
-def _history_from_buttons(page, today=None) -> List[dict]:
+def _history_from_buttons(page, today=None, *, unread=None) -> List[dict]:
     """The history page's own bill buttons, when the API was not seen.
     Read and dated by the words on them, exactly as download_bill reads
     and dates them, so a bill listed here is the one Download finds. This
@@ -769,7 +772,9 @@ def _history_from_buttons(page, today=None) -> List[dict]:
         for i in range(min(loc.count(), 60)):
             texts.append((loc.nth(i).inner_text(timeout=800) or "").strip())
     except Exception as e:
-        log.info("history buttons: %s", e)
+        log.info("history buttons could not be read (%s)", type(e).__name__)
+        if unread is not None:
+            unread.append("the history buttons could not all be read")
     return [{"date": iso, "hint": "", "start": ""} for _, _, iso in _date_texts(texts, today)]
 
 
@@ -808,7 +813,7 @@ def goto_history(page, capture: Optional[list] = None) -> bool:
         and "billandpaymenthistory" in (page.url or "")
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     """Every bill the account in focus has. The history API as the page
     loads it, else the history page's bill buttons, else the bill
     controls wherever they sit on the page, the way round two read them."""
@@ -829,7 +834,7 @@ def collect_download_docs(page) -> List[RawDoc]:
             for body in bodies:
                 bills.extend(_history_from_api(body))
         if not bills:
-            bills = _history_from_buttons(page)
+            bills = _history_from_buttons(page, unread=unread)
         for b in bills:
             if b["date"] in seen:
                 continue
@@ -840,7 +845,8 @@ def collect_download_docs(page) -> List[RawDoc]:
         if docs:
             return docs
     account = current_account_label(page)
-    expand_all(page)
+    if expand_all(page) is False and unread is not None:
+        unread.append("the bill history could not be expanded")
     scroll_full_page(page)
     ctrls = _bill_controls(page)
     for i in range(ctrls.count()):

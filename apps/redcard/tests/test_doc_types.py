@@ -134,3 +134,27 @@ def test_a_scoped_run_never_clicks_a_past_year_it_will_throw_away(monkeypatch):
     clicked.clear()
     site.collect_download_docs(Page(), keep=None)
     assert clicked == ["2025", "2024", "2023"]
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import pytest
+    import redcard_docs
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    page = Mock(url="https://rcam.target.com/statements")
+    page.get_by_role.return_value.count.return_value = 1
+    page.get_by_role.return_value.first.click.side_effect = TimeoutError
+    app = testkit.receipt_app(redcard_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_row_dates", lambda page: ["2025-06-30"])
+    monkeypatch.setattr(site, "_year_buttons", lambda page: ["2024"])
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

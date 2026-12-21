@@ -34,9 +34,9 @@ def test_a_list_that_stopped_partway_is_kept_and_never_called_whole(tmp_path, mo
     def stopped(page):
         raise site.ListStopped("the rows stayed the same after its pager button was pressed", listed)
     monkeypatch.setattr(site, "collect_download_docs", stopped)
-    with pytest.raises(SystemExit) as code:
+    from paperpull_core.run_reporting import ListNotRead
+    with pytest.raises(ListNotRead):
         app.cmd_discover()
-    assert code.value.code == 1
     assert [r["title"] for r in app.discovery.data.values()] == ["01/15/2024 Statement"]
     assert listing.last(app) == listing.STOPPED
     assert failures == ["the list stopped partway"]
@@ -61,3 +61,23 @@ def test_open_browser_uses_its_own_profile_and_port(tmp_path, monkeypatch):
     assert str(args[1]) == "9283"
     assert kwargs["mode"] == "auto"
     assert site.is_safe_url(args[2])
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    app = testkit.receipt_app(docs, tmp_path, default_start_date="")
+    page = Mock(**{"goto.side_effect": TimeoutError})
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    app.write_failure = lambda *args, **kwargs: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_collect_inbox", lambda page: [
+        site.RawDoc(title="01/15/2024 Statement", date_text="2024-01-15")])
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

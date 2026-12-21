@@ -105,6 +105,9 @@ def page(browser):
     pg.close()
 
 
+REAL_EXPAND = site.expand_all
+
+
 @pytest.fixture(autouse=True)
 def on_this_machine(monkeypatch):
     """The page is set here rather than opened at lending.sba.gov, and it
@@ -1418,3 +1421,28 @@ def test_a_statement_link_naming_its_kind_under_a_masked_loan_is_still_filed(pag
     assert _found(docs) == [(DAY, "statement", STATEMENT)] and docs.unsure == 0
     saved, trace = _download(page, tmp_path, STATEMENT)
     assert saved and presses == ["g-statement"], (presses, trace)
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from paperpull_core import listing
+    from paperpull_core.run_reporting import ListNotRead
+
+    page = Mock()
+    control = page.get_by_role.return_value
+    control.count.return_value = 1
+    control.first.is_visible.return_value = True
+    control.first.inner_text.return_value = "Show more"
+    control.first.click.side_effect = TimeoutError
+    app = receipt_app(app_mod, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "expand_all", REAL_EXPAND)
+    row = Mock(iso=DAY, kind="statement", href="", index=0)
+    monkeypatch.setattr(site, "_survey", lambda page: site._Survey([row]))
+    monkeypatch.setattr(site, "_rows_of", lambda controls: controls)
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

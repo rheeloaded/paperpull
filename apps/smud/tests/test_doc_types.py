@@ -155,3 +155,32 @@ def test_a_greeting_never_carries_the_persons_name():
     assert site.redact("Welcome, ALEX Account 123456789") == "Welcome, [name] #########"
     assert site.redact("Good evening!") == "Good evening!"
     assert site.redact("Welcome back") == "Welcome back"
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import pytest
+    import smud_docs
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    def open_page(url, **kwargs):
+        if url == site.ARCHIVE_URL:
+            raise TimeoutError
+
+    def read_rows(page, docs, seen):
+        docs.append(site.RawDoc(title="Monthly Statement", date_text="2025-06-30",
+                                kind="statement"))
+
+    page = Mock(**{"goto.side_effect": open_page})
+    app = testkit.receipt_app(smud_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_read_bill_rows", read_rows)
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

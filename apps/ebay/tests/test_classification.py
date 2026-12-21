@@ -342,3 +342,30 @@ def test_the_scroll_waits_for_the_page_to_stop_growing():
     src = inspect.getsource(site.scroll_all_orders)
     assert "scrollHeight" in src and "_press_show_more(page)" in src
     assert site.scroll_all_orders.__defaults__[0] >= 20, "more rounds than the first version"
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import pytest
+    import ebay_receipts
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    page = Mock()
+    control = Mock(**{"count.return_value": 1, "first.is_visible.return_value": True,
+                      "first.inner_text.return_value": "Show more",
+                      "first.click.side_effect": TimeoutError})
+    page.get_by_role.return_value.or_.return_value = control
+    app = testkit.receipt_app(ebay_receipts, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app._open_orders = lambda page: None
+    app._years_to_walk = lambda: []
+    monkeypatch.setattr(site, "_order_count", lambda page: 1)
+    monkeypatch.setattr(site, "collect_cards", lambda page: [
+        site.RawCard(href=_Page.url, order_id="25-12345-67890", text=DETAILS)])
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

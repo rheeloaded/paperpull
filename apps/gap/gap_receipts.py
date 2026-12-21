@@ -390,7 +390,8 @@ class App:
         # opened, then scrolled until Gap stops appending orders, so one pass
         # sees the entire available history.
         self._open_orders(page)
-        site.scroll_all_orders(page)
+        unread = []
+        site.scroll_all_orders(page, unread=unread)
         cards = site.collect_cards(page)
         log.info("Purchase history: %d card(s) (%d in-store)",
                  len(cards), sum(1 for c in cards if c.in_store))
@@ -421,6 +422,10 @@ class App:
         self.discovery.save()
         # The whole list is in, and only now may a Resume carry on from it
         # without reading it again (paperpull_core.listing).
+        if unread:
+            print("\n!! The Gap order history could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            raise listing.say_unread(self)
         listing.read_whole(self)
 
         all_recs = list(self.discovery.data.values())

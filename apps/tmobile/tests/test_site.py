@@ -111,3 +111,30 @@ def test_a_date_that_splits_into_three_parts_but_is_not_a_date():
     assert site._btn_re_for("") is None
     assert site._btn_re_for(None) is None
     assert site._btn_re_for("2026-08-12") is not None
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import pytest
+    import tmobile_docs
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    pager = _Btn("View more")
+    pager.is_visible = lambda: True
+    pager.click = Mock(side_effect=TimeoutError)
+    page = _Page(btn=pager)
+    details = Mock()
+    details.count.return_value = 1
+    details.nth.return_value = _Btn("Aug 12, 2026 Download detailed bill PDF")
+    app = testkit.receipt_app(tmobile_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_detailed_buttons", lambda page: details)
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

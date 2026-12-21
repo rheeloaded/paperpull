@@ -599,6 +599,9 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
+        if self._discovery_facts.get("list_unread"):
+            print("\n!! Some years of the State Farm document list could not be read.")
+            raise listing.say_unread(self)
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 

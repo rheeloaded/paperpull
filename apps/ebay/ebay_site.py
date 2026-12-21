@@ -335,8 +335,9 @@ def _order_link_count(page) -> int:
 _SHOW_MORE_RE = re.compile(r"^\s*(show|see|load)\s+(more|older)( orders| purchases)?\s*$", re.I)
 
 
-def _press_show_more(page) -> bool:
-    """A "Show more" the list offers instead of loading on scroll."""
+def _press_show_more(page) -> Optional[bool]:
+    """Press an offered "Show more". None when the control could not be
+    read or pressed, and False when there is no press to make."""
     try:
         loc = page.get_by_role("button", name=_SHOW_MORE_RE).or_(page.get_by_role("link", name=_SHOW_MORE_RE))
         if loc.count() and loc.first.is_visible():
@@ -345,7 +346,7 @@ def _press_show_more(page) -> bool:
                 loc.first.click(timeout=5000)
                 return True
     except Exception:
-        pass
+        return None
     return False
 
 
@@ -365,22 +366,26 @@ def _order_count(page) -> int:
 
 
 def scroll_all_orders(page, max_rounds: int = 25, delay_ms: Optional[int] = None,
-                      stable_rounds: int = 3) -> int:
+                      stable_rounds: int = 3, *, unread=None) -> int:
     """Scroll until the list stops growing, in orders and in page height,
     pressing any "Show more" it offers. Returns the order count."""
     delay_ms = SCROLL_DELAY_MS if delay_ms is None else delay_ms
     last = _order_count(page)
     last_height = 0
     stable = 0
+    pressed = False
     for _ in range(max_rounds):
         try:
             page.mouse.wheel(0, 4000)
             page.wait_for_timeout(delay_ms)
             page.keyboard.press("End")
             page.wait_for_timeout(delay_ms)
-            if _press_show_more(page):
+            pressed = _press_show_more(page)
+            if pressed:
                 page.wait_for_timeout(delay_ms)
         except Exception:
+            if unread is not None:
+                unread.append("the purchase history could not be scrolled")
             break
         now = _order_count(page)
         try:
@@ -395,6 +400,8 @@ def scroll_all_orders(page, max_rounds: int = 25, delay_ms: Optional[int] = None
             stable = 0
             last = now
             last_height = height
+    if pressed is None and unread is not None:
+        unread.append("the Show more control could not be read or pressed")
     try:
         page.evaluate("() => window.scrollTo(0, 0)")
     except Exception:

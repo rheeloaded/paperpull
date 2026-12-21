@@ -574,14 +574,15 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         self.check_session(page)
-        docs = site.collect_download_docs(page)
+        unread = []
+        docs = site.collect_download_docs(page, unread=unread)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
         # A record an earlier round made from a date the history does
         # not list (round two read the current bill's due date off the
         # billing center) is dropped, unless a file was downloaded for
         # it, which stays remembered so it is never fetched twice.
-        if docs:
+        if docs and not unread:
             listed = {r.date_text for r in docs}
             for key, rec in list(self.discovery.data.items()):
                 if rec.get("date") in listed:
@@ -596,6 +597,10 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
+        if unread:
+            print("\n!! The AT&T bill history could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            raise listing.say_unread(self)
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 

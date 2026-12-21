@@ -423,8 +423,9 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         self.check_session(page)
+        unread = []
         docs = site.collect_download_docs(
-            page, keep=scope.period_filter(self.args, self.config))
+            page, keep=scope.period_filter(self.args, self.config), unread=unread)
         for r in docs:
             n_new += self._record_rawdoc(r, page.url)
         self.discovery.save()
@@ -432,6 +433,10 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
+        if unread:
+            print("\n!! Some years of the Target Circle Card statement list could not be read.")
+            print("   " + unread[0].capitalize() + ".")
+            raise listing.say_unread(self)
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 

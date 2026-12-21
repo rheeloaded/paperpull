@@ -49,3 +49,35 @@ def test_a_reason_past_sixty_letters_is_cut_at_a_word_and_kept(tmp_path):
     chosen = amfam_docs.first_reason([long])
     assert len(chosen) <= 60 and long.startswith(chosen) and not chosen.endswith(" ")
     assert _written(tmp_path, chosen) == chosen
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    bills = [site.Bill(object(), True, "1111", "account", "1111"),
+             site.Bill(object(), True, "2222", "account", "2222")]
+
+    def open_bill(page, account, report):
+        if account == "2222":
+            report["refused"] = site.PRESS_FAILED
+            return None, None
+        return "/billing", bills[0]
+
+    def read_bill(page, account, seen, docs, *args):
+        docs.append(site.RawDoc(title="Monthly Statement", account=account,
+                                date_text="2025-06-30", kind="statement"))
+
+    app = testkit.receipt_app(amfam_docs, tmp_path, default_start_date="")
+    app.page = object
+    app.check_session = lambda page: None
+    app.write_failure = lambda *args, **kwargs: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_bills", lambda page: bills)
+    monkeypatch.setattr(site, "_open_bill", open_bill)
+    monkeypatch.setattr(site, "_documents_shown", read_bill)
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

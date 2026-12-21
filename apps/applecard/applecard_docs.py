@@ -548,6 +548,8 @@ class App:
             # file carries no page text.
             self.write_failure("open a statements section", "a list did not pass its checks",
                                postmortem={"refused": refused})
+            print("\n!! An Apple Card document list did not pass its checks.")
+            raise listing.say_unread(self)
         elif not found_any:
             self.write_failure("open a statements section",
                                "no section with a document control was found")

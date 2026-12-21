@@ -468,9 +468,9 @@ def test_the_year_walk_says_what_each_year_answered():
     facts = {}
     assert site._years_from(_Refused(), url, this_year, facts) == []
     assert facts["years"] == [
-        {"year": this_year - 1, "status": 403, "type": "html", "listed": 0, "kept": 0},
-        {"year": this_year - 2, "status": 403, "type": "html", "listed": 0, "kept": 0}]
-    assert facts["stopped"] == "two years running with nothing in them"
+        {"year": year, "status": 403, "type": "html", "listed": 0, "kept": 0}
+        for year in range(this_year - 1, this_year - site.YEARS_BACK - 1, -1)]
+    assert facts["stopped"] == "asked every year back to the limit"
 
     class _Blocked(_YearPage):
         def evaluate(self, js, target=None):
@@ -903,3 +903,33 @@ def test_discover_says_what_the_year_held_and_how_many_came_with_an_address():
     odd = dict(facts, year_value="Jane_Q_Invented", with_no_file_address="Jane")
     written = " ".join(statefarm_docs.discovery_lines(odd))
     assert "Jane" not in written and "was another word." in written, written
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch):
+    from datetime import date
+
+    import pytest
+    import statefarm_docs
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    this_year = date.today().year
+
+    class Page(_YearPage):
+        def evaluate(self, js, target=None):
+            got = super().evaluate(js, target)
+            return {"status": 503} if self.asked[-1] == this_year - 1 else got
+
+    page = Page()
+    app = testkit.receipt_app(statefarm_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    answer = {"data": {"attributes": [{"type": "Bill", "creationDate": "2025-06-30"}]}}
+    url = f"https://edocuments.statefarm.com/DocumentCenterProxyV1/customerMetadata?year={this_year}"
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_capture_docs", lambda page: ([answer], [url], []))
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

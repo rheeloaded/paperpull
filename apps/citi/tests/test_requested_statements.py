@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import citi_docs
 import citi_site as site
+from paperpull_core.run_reporting import ListNotRead
 from paperpull_core import listing
 from paperpull_core.models import State
 from paperpull_core.testkit import sample_pdf
@@ -224,7 +225,8 @@ def test_an_answer_without_a_start_date_is_a_list_not_read(make_app, capsys):
     page = Page(regular={CARD["accountId"]: _regular("09/22/2026")},
                 requested={CARD["accountId"]: _requested(_entry("202010"), start=None)})
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert _by_month(app) == {}
     assert listing.last(app) == listing.STOPPED
     assert "did not give the requested statements list" in capsys.readouterr().out
@@ -235,7 +237,8 @@ def test_an_answer_without_a_start_date_is_a_list_not_read(make_app, capsys):
 def test_the_measured_empty_answer_without_a_start_date_is_not_none_requested(make_app):
     page = Page(requested={CARD["accountId"]: _requested(start=None)})
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert listing.last(app) == listing.STOPPED
 
 
@@ -247,7 +250,8 @@ def test_the_measured_empty_answer_without_a_start_date_is_not_none_requested(ma
 def test_any_other_odd_answer_is_a_list_not_read(make_app, answer):
     page = Page(requested={CARD["accountId"]: answer})
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert listing.last(app) == listing.STOPPED
 
 
@@ -265,7 +269,8 @@ def test_a_list_not_read_never_marks_a_known_one_no_longer_listed(make_app):
     make_app(page).cmd_discover(quiet=True)
     page.requested = {CARD["accountId"]: _requested(start=None)}
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     key = next(iter(_by_month(app).values()))
     assert key["state"] == State.DISCOVERED.value
 
@@ -425,7 +430,8 @@ def test_an_odd_regular_answer_leaves_the_requested_list_unread(make_app):
     page = Page(regular={CARD["accountId"]: _json({"errors": ["x"]}, status=500)},
                 requested={CARD["accountId"]: _requested(_entry("202010"))})
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert _by_month(app) == {}
     assert listing.last(app) == listing.STOPPED
     assert not any(u == site.API_REQUESTED for u, _b in page.calls)
@@ -594,3 +600,15 @@ def test_a_list_that_still_has_entries_still_says_one_is_gone(make_app):
     states = {r["archived_month"]: (app.progress.get(k) or r)["state"]
               for k, r in app.discovery.data.items() if r.get("archived_month")}
     assert states["202010"] == State.NO_LONGER_LISTED.value
+
+
+def test_discovery_stops_with_a_partial_list(make_app, capsys):
+    page = Page(regular={CARD["accountId"]: _regular("09/22/2026")},
+                requested={CARD["accountId"]: _requested(start=None)})
+    app = make_app(page)
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover()
+    assert listing.last(app) == listing.STOPPED
+    assert "Discovery complete" not in capsys.readouterr().out
+    assert any(r["date"] == "2026-09-22" for r in app.discovery.data.values())
